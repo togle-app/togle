@@ -1,14 +1,14 @@
 //! The agent of a task, on the page of that task. It is the same one as in
-//! Agents, with the same terminals and the same connection.
-use super::{Launcher, Page, desk::Desk};
+//! Sessions, with the same terminals and the same connection.
+use super::{Launcher, Page, desk::Desk, refresh::Errand};
 use crate::{
-    Place,
     devices::{PairedSelection, PairedSessions},
     tasks::{AgentScreen, AgentTarget, Shows, Visit},
     terminal_layout::PaneId,
 };
 use eframe::egui::{Context, Ui};
 use togle_native_host::Client;
+use togle_native_terminal::view;
 use togle_session::{Action, Session};
 
 pub(super) struct TaskAgent<'a> {
@@ -21,12 +21,32 @@ pub(super) struct TaskAgent<'a> {
 pub(super) struct Looks {
     now: Option<(u64, u32)>,
     before: Option<(u64, u32)>,
+    /// The last answer that the host heard of, with its process and version.
+    told: Option<((u64, u32, u64), Errand)>,
 }
 
 impl Looks {
     /// Runs before each frame.
     pub fn next_frame(&mut self) {
         self.before = self.now.take();
+    }
+
+    /// Tells the host that someone saw an answer. No frame waits for that. A
+    /// list from before it can have the answer again, which tells nothing new.
+    fn tell(&mut self, client: &mut Client, (session, pid, version): (u64, u32, u64)) {
+        let turn = (session, pid, version);
+        let told = self
+            .told
+            .as_ref()
+            .is_some_and(|(told, errand)| *told == turn && errand.ready(client).is_none());
+        if !told {
+            let action = Action::AgentTurnSeen {
+                session,
+                pid,
+                version,
+            };
+            self.told = Some((turn, Errand::start(client, action)));
+        }
     }
 }
 
@@ -38,12 +58,14 @@ impl AgentScreen for TaskAgent<'_> {
         paired: &mut PairedSessions,
         visit: &Visit<'_>,
     ) -> Shows {
+        if view::covered(ui.ctx()) {
+            return Shows::Nothing;
+        }
         match visit.agent {
             AgentTarget::Local(id) => self.local(ui, *id, visit),
-            AgentTarget::Shared(PairedSelection::Open(device, key)) => {
+            AgentTarget::Shared(PairedSelection { device, key }) => {
                 paired.on_task(ui, client, &self.desk.ghostty, (device, key), visit)
             }
-            _ => Shows::Nothing,
         }
     }
 }
@@ -56,12 +78,12 @@ impl TaskAgent<'_> {
         let Some(window) = self.desk.draw() else {
             return Shows::Nothing;
         };
-        // Someone can read this conversation in Agents meanwhile.
+        // Someone can read this conversation in Sessions meanwhile.
         let reads = window.turn(false);
         if visit.chosen {
             window.enter(ui.ctx(), visit.opens);
         }
-        ui.push_id(id, |ui| window.page(ui, Place::Task));
+        ui.push_id(id, |ui| window.page(ui));
         if window.turn(reads) {
             Shows::Read
         } else {
@@ -71,7 +93,7 @@ impl TaskAgent<'_> {
 }
 
 impl Launcher {
-    /// Someone goes to Agents, and not to one agent. The page is as they left
+    /// Someone goes to Sessions, and not to one agent. The page is as they left
     /// it, also when a task brought its own agent since.
     pub(super) fn show_agents(&mut self) {
         self.page = Page::Agents;
@@ -94,8 +116,26 @@ impl Launcher {
             .window()
             .and_then(|window| window.master_process());
         if before != now {
-            self.refreshed = None;
+            self.list_again();
             ctx.request_repaint();
+        }
+        self.follow_ports(ctx);
+    }
+
+    /// Another session can hold the port that a command wants. Its name comes
+    /// from the list here, and its terminal opens here.
+    fn follow_ports(&mut self, ctx: &Context) {
+        let Some(window) = self.desk.window() else {
+            return;
+        };
+        let (sessions, agents) = (&self.sessions, &self.agents);
+        window.help.others(|id| {
+            let row = sessions.iter().find(|row| row.id == id)?;
+            let root = |id| sessions.iter().find(|root| root.id == id);
+            Some(agents.title(row.parent.and_then(root).unwrap_or(row)))
+        });
+        if let Some(id) = window.help.go.take() {
+            self.enter_place(ctx, super::computers::Place::Local(id));
         }
     }
 
@@ -131,11 +171,30 @@ impl Launcher {
         let Some(version) = row.and_then(|row| row.new_turn.take()) else {
             return false;
         };
-        let _ = self.client.call(Action::AgentTurnSeen {
-            session: id,
-            pid,
-            version,
-        });
+        self.looks.tell(&mut self.client, (id, pid, version));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::made_up_host::Held;
+    use togle_session::Reply;
+
+    #[test]
+    fn a_seen_answer_is_told_once_and_no_frame_waits_for_it() {
+        let host = Held::start(|_| Some(Reply::Ok));
+        let (mut client, _window) = host.client();
+        let mut looks = Looks::default();
+        // A list from before it brings the answer back.
+        for _ in 0..3 {
+            looks.tell(&mut client, (4, 7, 2));
+        }
+        Held::until(|| (host.asked().len() == 1).then_some(()));
+        looks.tell(&mut client, (4, 7, 3));
+        Held::until(|| (host.asked().len() == 2).then_some(()));
+        host.hold(false);
+        assert_eq!(host.asked(), ["AgentTurnSeen"; 2]);
     }
 }

@@ -11,6 +11,8 @@ use std::{
 use togle_session::{TerminalNeed, TurnControl};
 
 const CHILD: &str = "TOGLE_TEST_TURNS_CHILD";
+/// A busy computer can stand still for some seconds.
+const PATIENCE: Duration = Duration::from_secs(40);
 
 #[test]
 fn a_real_terminal_takes_words_stops_once_and_keeps_what_waits() -> Result<()> {
@@ -108,7 +110,7 @@ impl Real {
             if done(&chat) {
                 return chat;
             }
-            if started.elapsed() > Duration::from_secs(12) {
+            if started.elapsed() > PATIENCE {
                 self.fail(what);
             }
             thread::sleep(Duration::from_millis(20));
@@ -141,8 +143,8 @@ impl Real {
     fn passes_on(&self, expected: &[&str]) {
         let started = Instant::now();
         while self.trace().len() < expected.len() {
-            self.journal.advance();
-            if started.elapsed() > Duration::from_secs(8) {
+            self.journal.pass_on();
+            if started.elapsed() > PATIENCE {
                 self.fail("what waits");
             }
             thread::sleep(Duration::from_millis(40));

@@ -161,6 +161,7 @@ mod tests {
                     speech: SpeechState::Asleep,
                     online: None,
                     editor: None,
+                    setup: None,
                 })),
                 VoiceCommand::Finish { id } => {
                     self.finished = true;

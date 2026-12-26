@@ -3,24 +3,17 @@
 use super::{
     super::{ChatDraft, DRAFT_LIMIT, Operation, OutgoingReply, Phone, chat_draft, picture::Viewer},
     outbox::{Go, Job, Press},
-    view::{self, Event},
+    view::Event,
 };
 use crate::foreground;
 use anyhow::{Context as _, Result, ensure};
 use eframe::egui::{Context, OpenUrl};
 use std::time::{Duration, Instant};
 use togle_native_reach::{DeviceAction, DeviceChat};
-use togle_native_terminal::ui::thread::Thread;
 
 impl Phone {
-    /// Does what someone pressed. `below_task` says on which of its two pages.
-    pub(super) fn chat_pressed(
-        &mut self,
-        ctx: &Context,
-        frame: &eframe::Frame,
-        event: Event,
-        below_task: bool,
-    ) {
+    /// Does what someone pressed.
+    pub(super) fn chat_pressed(&mut self, ctx: &Context, frame: &eframe::Frame, event: Event) {
         let open = self.contact.of();
         let Some((host, session)) = open.map(|(host, task)| (host.to_owned(), task.to_owned()))
         else {
@@ -29,14 +22,16 @@ impl Phone {
         self.error = None;
         // A reply can wait here before this phone read the conversation once.
         match event {
-            Event::Send => match self.send_draft(&host) {
-                Ok(key) => Thread::go_to_end(ctx, view::scope(&host, &key, below_task)),
-                Err(error) => self.error = Some(error.to_string()),
-            },
-            Event::Queue => match self.queue_draft(&host, &session) {
-                Ok(key) => Thread::go_to_end(ctx, view::scope(&host, &key, below_task)),
-                Err(error) => self.outbox.complain(&host, &session, error.to_string()),
-            },
+            Event::Send => {
+                if let Err(error) = self.send_draft(&host) {
+                    self.error = Some(error.to_string());
+                }
+            }
+            Event::Queue => {
+                if let Err(error) = self.queue_draft(&host, &session) {
+                    self.outbox.complain(&host, &session, error.to_string());
+                }
+            }
             Event::Unqueue(id) => self.remove_queued(&id),
             Event::SignIn { request, page } => {
                 ctx.open_url(OpenUrl::new_tab(page));
@@ -64,14 +59,6 @@ impl Phone {
             }
             Event::Again(id) => self.send_again(host, &id),
             Event::Forget(id) => self.forget_reply(&id),
-            Event::Quote(quote) => {
-                let key = chat.draft_key();
-                if let Some(draft) = chat_draft::open(&mut self.drafts, &host, &key) {
-                    draft.quote = Some(quote);
-                    self.draft_edited(ctx);
-                    ctx.memory_mut(|memory| memory.request_focus(view::field(&host, &key)));
-                }
-            }
             Event::Earlier => self.history.want(),
             Event::Picture { name, id } => self.picture = Some(Viewer::new(host, chat, name, id)),
             Event::Image(action) => {
@@ -94,8 +81,7 @@ impl Phone {
     }
 
     /// The draft leaves the box and stands in the conversation from now on.
-    /// Returns the key of that conversation.
-    fn send_draft(&mut self, host: &str) -> Result<String> {
+    fn send_draft(&mut self, host: &str) -> Result<()> {
         let chat = self.chat.as_ref().context("Open the conversation first.")?;
         let task = chat.draft_key();
         let key = (host.to_owned(), task.clone());
@@ -106,9 +92,10 @@ impl Phone {
             // Its message stays in the box until the picture is there.
             let instance = picture.instance.clone();
             self.outbox.add(press(Job::Picture { draft, instance }));
-            return Ok(task);
+            return Ok(());
         }
-        let open = self.outgoing.iter().filter(|reply| !reply.queued).count();
+        let open = self.outgoing.iter();
+        let open = open.filter(|reply| !reply.queued && !reply.held).count();
         ensure!(
             open < DRAFT_LIMIT,
             "Review an earlier reply before sending again."
@@ -120,7 +107,7 @@ impl Phone {
         let action = DeviceAction::reply_with_quote(sent.text.clone(), sent.quote.clone())?;
         let mut reply = OutgoingReply {
             host: host.to_owned(),
-            task: task.clone(),
+            task,
             session: Some(chat.task.clone()),
             known: chat_draft::same_words(&chat.activity, &sent.words()).collect(),
             draft: sent,
@@ -129,6 +116,7 @@ impl Phone {
         if let DeviceAction::Send { id, at, .. } = &action {
             reply.id.clone_from(id);
             reply.at = Some(*at);
+            reply.first_try = true;
         }
         let press = press(Job::Act(action));
         let draft = self.drafts.remove(&key);
@@ -139,31 +127,31 @@ impl Phone {
             anyhow::bail!("Could not save this reply on the phone. The draft is still open.");
         }
         self.outbox.add(press);
-        Ok(task)
+        Ok(())
     }
 
-    /// The same message with the same ID, so its computer takes it only once.
+    /// Someone wants a message to go out once more.
     fn send_again(&mut self, host: String, id: &str) {
-        let Some(chat) = &self.chat else {
+        let Some(chat) = self.chat.as_ref().filter(|_| !self.outbox.sends(id)) else {
             return;
         };
         let key = chat.draft_key();
-        let mut sent = self.outgoing.iter_mut();
-        let reply = sent.find(|reply| reply.belongs_to(&host, &key) && reply.id == id);
-        let Some((reply, at)) = reply.and_then(|reply| reply.at.map(|at| (reply, at))) else {
+        let mut sent = self.outgoing.iter();
+        let index = sent.position(|reply| reply.belongs_to(&host, &key) && reply.id == id);
+        let Some(index) = index else {
             return;
         };
-        if self.outbox.sends(id) {
+        let before = self.outgoing[index].clone();
+        let Some(action) = self.outgoing[index].again(chat) else {
             return;
-        }
-        reply.problem = None;
-        let action = DeviceAction::Send {
-            id: id.to_owned(),
-            at,
-            text: reply.draft.text.clone(),
-            quote: reply.draft.quote.clone(),
         };
         let press = Press::new(host, chat, Job::Act(action), foreground::generation());
+        // Its new ID has to outlive the app. Without it a restart would offer
+        // to send the reply a second time.
+        if before.held && !self.checkpoint_drafts() {
+            self.outgoing[index] = before;
+            return;
+        }
         self.outbox.add(press);
     }
 
@@ -208,6 +196,18 @@ impl Phone {
             let task = chat.task.clone();
             self.run_quietly(Operation::EarlierChat(host.clone(), task, cursor));
         }
+    }
+
+    /// Answers what an agent asks from a page that lists it.
+    pub(in crate::phone) fn answer_listed(
+        &mut self,
+        host: String,
+        task: String,
+        action: DeviceAction,
+    ) {
+        let press = Press::listed(host, task, action, foreground::generation());
+        self.outbox.add(press);
+        self.next_request();
     }
 
     fn start_press(&mut self, open: bool) {

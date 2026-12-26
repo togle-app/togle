@@ -299,7 +299,7 @@ mod setup_tests {
                 "Check my GitHub pull requests every weekday",
                 Service::Github,
             ),
-            ("Manage my GitHub checks on TSOL", Service::Github),
+            ("Manage my GitHub checks on VEGA", Service::Github),
         ] {
             assert_eq!(service_setup(input), Some(service), "{input}");
         }

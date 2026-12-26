@@ -12,7 +12,7 @@ impl DeviceReader {
         let value = self
             .native_request("native-start-task", serde_json::to_value(start)?)
             .context(
-                "Check Agents before trying again. The computer did not confirm the new session.",
+                "Check Sessions before trying again. The computer did not confirm the new session.",
             )?;
         let master = match serde_json::from_value::<Outcome>(value)? {
             Outcome::Started(id)
@@ -26,7 +26,7 @@ impl DeviceReader {
             Outcome::Changed => {
                 bail!("The agent, project or permission changed. Review the latest list.")
             }
-            _ => bail!("Check Agents before trying again. No new task was confirmed."),
+            _ => bail!("Check Sessions before trying again. No new task was confirmed."),
         };
         // Once the session exists, even an uncertain reply belongs there.
         // Return its exact key so the person can inspect the terminal.

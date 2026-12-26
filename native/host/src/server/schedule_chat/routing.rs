@@ -3,6 +3,7 @@
 use super::{Actor, Confirm, Host, LIFETIME, Pending, Step};
 use crate::geni::workspace::{Purpose, Question};
 use togle_session::{
+    asks::{WorkIntent, work_intent},
     geni_workspace::{
         Target,
         commands::{self, Page, PreferenceRequest},
@@ -43,6 +44,8 @@ fn purpose(message: &str) -> Option<Purpose> {
                 Target::Goal(title.into())
             } else if let Some(interval) = commands::checks_command(message) {
                 Target::Checks(interval)
+            } else if work_intent(message) == Some(WorkIntent::All { personal: false }) {
+                Target::Checks(None)
             } else if let Some(request) = commands::preference(message) {
                 match request {
                     PreferenceRequest::Settings => Target::Settings,
@@ -212,13 +215,14 @@ mod tests {
                 history: None,
                 review: None,
                 skill: None,
+                thread: None,
             };
             pending
                 .classify(&Actor::Desktop(9), &prompt)
                 .map(|q| q.purpose)
         };
         for text in [
-            "Review open builds every weekday at 9 am on TSOL",
+            "Review open builds every weekday at 9 am on VEGA",
             "Review open builds every weekday at 9 am on this computer",
             "Review open builds every weekday at 9 am on my VPS",
         ] {
@@ -297,6 +301,7 @@ mod tests {
                 history: None,
                 review: None,
                 skill: None,
+                thread: None,
             };
             let request = reviews
                 .classify(&desktop, &prompt)
@@ -322,10 +327,11 @@ mod tests {
             ),
             ("/remember keep this private", Target::Preferences),
             ("/checks", Target::Checks(None)),
+            ("Take care of my work tasks", Target::Checks(None)),
             ("/calendar", Target::Service(Service::Calendar)),
             ("/github-agent", Target::Service(Service::Github)),
             (
-                "Manage my GitHub checks on TSOL",
+                "Manage my GitHub checks on VEGA",
                 Target::Service(Service::Github),
             ),
             ("/setup-vps", Target::ServerSetup),

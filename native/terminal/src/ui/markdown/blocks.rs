@@ -3,21 +3,20 @@
 use super::{
     Prose,
     parse::{Block, Inline, Item, Table},
-    words::{Face, Words},
+    words::{CODE, Face, Words},
 };
 use crate::{
     theme::{palette, semibold},
-    ui::{
-        Density,
-        lines::{self, Lines},
-    },
+    ui::lines::{self, Lines},
 };
 use egui::{
-    Align, Color32, CornerRadius, FontId, Frame, Label, Margin, Rect, RichText, ScrollArea, Sense,
-    Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, text::LayoutJob, vec2,
+    Align, CornerRadius, FontId, Frame, Label, Margin, Rect, RichText, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, text::LayoutJob, vec2,
 };
 use pulldown_cmark::{Alignment, HeadingLevel};
-use togle_session::calls::notes::SectionKind;
+
+/// The round corners of code and tables.
+const RADIUS: u8 = 10;
 
 #[derive(Clone, Copy)]
 pub(super) struct Page {
@@ -25,8 +24,6 @@ pub(super) struct Page {
     /// Quoted words use the muted ink.
     quoted: bool,
     depth: usize,
-    /// The next words belong to a to-do, which starts with its owner.
-    owner: bool,
 }
 
 struct Columns {
@@ -58,19 +55,22 @@ impl Page {
             prose,
             quoted: false,
             depth: 0,
-            owner: false,
         }
     }
 
-    fn touch(self) -> bool {
-        self.prose.density() == Density::Touch
+    /// In a bubble on the page of a task.
+    fn bubble(self) -> bool {
+        matches!(self.prose, Prose::Bubble { .. })
     }
 
     /// The space above and below a block.
     fn margins(self, block: &Block) -> (f32, f32) {
         match block {
+            Block::Heading(..) if self.prose == Prose::Geni => (9., 9.),
+            Block::Quote(_) if self.prose == Prose::Geni => (15., 15.),
+            _ if self.prose == Prose::Geni => (9., 13.),
             Block::Heading(..) if self.prose == Prose::Brief => (20., 8.),
-            Block::Heading(..) if self.section().is_some() => (10., 4.),
+            Block::Text(_) | Block::List { .. } if self.bubble() => (0., 10.),
             Block::Text(_) if self.prose.talks() || self.prose == Prose::Brief => (0., 8.),
             Block::Text(_) | Block::List { .. } => (0., 6.),
             Block::Heading(level, _) if self.prose == Prose::Panel && title(*level) => (9., 4.),
@@ -80,11 +80,8 @@ impl Page {
         }
     }
 
-    /// The larger margin of two neighbors counts. The phone has one gap.
+    /// The larger margin of two neighbors counts.
     fn between(self, above: &Block, below: &Block) -> f32 {
-        if self.touch() {
-            return 6.;
-        }
         let paragraphs = matches!(above, Block::Text(_) | Block::List { start: None, .. })
             && matches!(below, Block::Text(_));
         let least = if self.prose == Prose::Panel && paragraphs {
@@ -102,11 +99,7 @@ impl Page {
             if let Some(above) = above.replace(block) {
                 ui.add_space(self.between(above, block));
             }
-            let page = Self {
-                owner: self.owner && index == 0,
-                ..self
-            };
-            ui.push_id(index, |ui| page.block(ui, block));
+            ui.push_id(index, |ui| self.block(ui, block));
         }
     }
 
@@ -124,18 +117,24 @@ impl Page {
                 ui.painter().rect_filled(rect, 0, colors.line);
             }
             Block::Quote(inner) => {
-                let (bar, left) = if self.touch() { (2., 12) } else { (3., 15) };
+                // Geni quotes a draft that someone can use, so it reads like
+                // the rest of the answer.
+                let draft = self.prose == Prose::Geni;
+                let (bar, left, right, high) = match () {
+                    () if draft => (2., 14, 12, 5),
+                    () => (3., 15, 0, 3),
+                };
                 let page = Self {
-                    quoted: true,
+                    quoted: !draft,
                     depth: self.depth + 1,
                     ..self
                 };
                 let rect = Frame::new()
                     .inner_margin(Margin {
                         left,
-                        top: if self.touch() { 0 } else { 3 },
-                        bottom: if self.touch() { 0 } else { 3 },
-                        right: 0,
+                        right,
+                        top: high,
+                        bottom: high,
                     })
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -144,16 +143,13 @@ impl Page {
                     .response
                     .rect;
                 let edge = Rect::from_min_size(rect.min, vec2(bar, rect.height()));
-                ui.painter().rect_filled(edge, 0, colors.line);
+                let ink = if draft {
+                    colors.accent_line
+                } else {
+                    colors.line
+                };
+                ui.painter().rect_filled(edge, 0, ink);
             }
-        }
-    }
-
-    /// The kind of the notes' section that this belongs to.
-    fn section(self) -> Option<SectionKind> {
-        match self.prose {
-            Prose::Section(kind) => Some(kind),
-            _ => None,
         }
     }
 
@@ -162,9 +158,8 @@ impl Page {
             (prose, None) => (prose.size(), prose.line()),
             (Prose::Brief, Some(level)) if title(level) => (18., 24.3),
             (Prose::Brief, Some(_)) => (15., 21.),
-            (Prose::Section(_), Some(_)) => (12., 16.8),
-            (Prose::Phone, Some(_)) => (16., Prose::Phone.line()),
             (Prose::Panel, Some(level)) if title(level) => (14., 19.6),
+            (Prose::Geni, Some(level)) if title(level) => (15., 20.4),
             (prose, Some(HeadingLevel::H1)) if prose.talks() => (15.12, 21.2),
             (prose, Some(_)) => (prose.size(), prose.size() * 1.4),
         };
@@ -185,9 +180,10 @@ impl Page {
             size,
             line,
             strong,
-            owner: self.owner,
-            ink: if self.quoted || (strong && self.section().is_some() && size < 13.) {
+            ink: if self.quoted {
                 colors.muted
+            } else if (self.prose.quiet() || self.prose == Prose::Geni) && !strong {
+                colors.body
             } else {
                 colors.ink
             },
@@ -198,9 +194,9 @@ impl Page {
     /// The room before the words of a list, and between them and a number.
     fn indent(self, ui: &Ui, start: Option<u64>, count: usize) -> (f32, f32) {
         let size = self.prose.size();
-        let gap = if self.touch() { 7. } else { size * 0.28 };
+        let gap = size * 0.28;
         let Some(first) = start else {
-            return (18., gap);
+            return (if self.bubble() { 19. } else { 18. }, gap);
         };
         let last = first.saturating_add(count.saturating_sub(1) as u64);
         let font = FontId::proportional(size);
@@ -212,29 +208,19 @@ impl Page {
 
     fn list(self, ui: &mut Ui, start: Option<u64>, items: &[Item]) {
         let colors = palette(ui.visuals());
-        let section = self.section();
         let page = Self {
             depth: self.depth + 1,
-            owner: section == Some(SectionKind::Todo),
             ..self
         };
         let font = FontId::proportional(self.prose.size());
         let number =
             |index: usize| start.map(|first| format!("{}.", first.saturating_add(index as u64)));
         // Where a browser puts the marks.
-        let dot = if self.touch() { 9. } else { 13.5 };
-        let (mut indent, gap) = self.indent(ui, start, items.len());
-        let checks = items.iter().any(|item| item.done.is_some());
-        if section.is_some() {
-            indent = match (start, checks) {
-                (Some(_), _) => 24.,
-                (None, true) => 22.,
-                (None, false) => 16.,
-            };
-        }
+        let dot = 13.5;
+        let (indent, gap) = self.indent(ui, start, items.len());
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
-                ui.add_space(if section.is_some() { 7. } else { 4. });
+                ui.add_space(if self.bubble() { 5. } else { 4. });
             }
             let top = ui.cursor().min;
             let body = Rect::from_min_max(top + vec2(indent, 0.), ui.max_rect().max);
@@ -260,9 +246,6 @@ impl Page {
                     };
                     WidgetInfo::selected(WidgetType::Checkbox, false, done, label)
                 });
-            } else if let Some(kind) = section {
-                let number = start.map(|first| first.saturating_add(index as u64));
-                mark(ui, line - vec2(indent, 0.), kind, number);
             } else if let Some(number) = number(index) {
                 let text = ui
                     .painter()
@@ -286,11 +269,8 @@ impl Page {
             0 => {
                 ui.painter().circle_filled(at, 2.5, ink);
             }
-            1 if !self.touch() => {
+            1 => {
                 ui.painter().circle_stroke(at, 2.3, Stroke::new(1_f32, ink));
-            }
-            _ if self.touch() => {
-                ui.painter().circle_filled(at, 2.5, ink);
             }
             _ => {
                 let square = Rect::from_center_size(at, vec2(4.5, 4.5));
@@ -302,28 +282,20 @@ impl Page {
     fn frame(self, ui: &Ui) -> Frame {
         Frame::new()
             .stroke(Stroke::new(1_f32, palette(ui.visuals()).line))
-            .corner_radius(self.radius())
-    }
-
-    fn radius(self) -> u8 {
-        if self.touch() { 9 } else { 10 }
+            .corner_radius(RADIUS)
     }
 
     fn code(self, ui: &mut Ui, language: &str, text: &str) {
         let colors = palette(ui.visuals());
         self.frame(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            // The phone names a language and leaves copying to the message.
-            if !self.touch() || !language.is_empty() {
-                self.code_heading(ui, language, text);
-            }
-            let font = FontId::monospace(self.prose.code());
-            let line = if self.touch() { 22. } else { 16.8 };
+            self.code_heading(ui, language, text);
+            let font = FontId::monospace(CODE);
             ScrollArea::horizontal()
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     Frame::new().inner_margin(10).show(ui, |ui| {
-                        let format = lines::format(font.clone(), colors.ink, line);
+                        let format = lines::format(font.clone(), colors.ink, 16.8);
                         let job = LayoutJob::single_section(text.to_owned(), format);
                         let label = Label::new(job).extend().selectable(true);
                         Lines::place(ui, label, &font).paint(ui);
@@ -334,16 +306,12 @@ impl Page {
 
     fn code_heading(self, ui: &mut Ui, language: &str, text: &str) {
         let colors = palette(ui.visuals());
-        let (height, inset, size) = if self.touch() {
-            (28., 10., 13.)
-        } else {
-            (27., 9., 11.)
-        };
+        let (height, inset, size) = (27., 9., 11.);
         let full = vec2(ui.available_width(), height);
         let (rect, _) = ui.allocate_exact_size(full, Sense::hover());
         let corners = CornerRadius {
-            nw: self.radius() - 1,
-            ne: self.radius() - 1,
+            nw: RADIUS - 1,
+            ne: RADIUS - 1,
             sw: 0,
             se: 0,
         };
@@ -353,10 +321,7 @@ impl Page {
         } else {
             language
         };
-        let place = Rect::from_min_max(
-            rect.min + vec2(inset, 0.),
-            rect.max - vec2(if self.touch() { inset } else { 62. }, 0.),
-        );
+        let place = Rect::from_min_max(rect.min + vec2(inset, 0.), rect.max - vec2(62., 0.));
         let label = RichText::new(name).size(size).color(colors.muted);
         // A child keeps its place. A scope would move the code up.
         ui.new_child(
@@ -365,9 +330,6 @@ impl Page {
                 .layout(egui::Layout::left_to_right(Align::Center)),
         )
         .add(Label::new(label).truncate());
-        if self.touch() {
-            return;
-        }
         let id = ui.id().with("copied-code");
         let now = ui.input(|input| input.time);
         let left = ui
@@ -483,7 +445,7 @@ impl Page {
         let rect = Rect::from_min_size(origin, size);
         ui.expand_to_include_rect(rect);
         if head {
-            let round = self.radius() - 1;
+            let round = RADIUS - 1;
             let corners = CornerRadius {
                 nw: round,
                 ne: round,
@@ -500,12 +462,7 @@ impl Page {
     }
 
     fn cell<'a>(self, ui: &Ui, cell: &'a Inline, head: bool) -> Words<'a> {
-        let (size, line) = if self.touch() {
-            (14., 22.)
-        } else {
-            (12., 17.4)
-        };
-        self.styled(ui, cell, size, line, head)
+        self.styled(ui, cell, 12., 17.4, head)
     }
 
     /// Columns fit their words when there is room, then share what is left.
@@ -517,10 +474,6 @@ impl Page {
                 widths: Vec::new(),
                 total: room,
             };
-        }
-        if self.touch() {
-            let width = (room / count as f32).max(154.);
-            return Columns::new(&vec![width; count], 0.);
         }
         let (best, least) = self.natural(ui, table);
         let sum = |widths: &[f32]| widths.iter().sum::<f32>();
@@ -556,6 +509,7 @@ impl Page {
     }
 
     /// The natural width of these blocks, or nothing when one fills its row.
+    #[cfg(feature = "window")]
     pub fn width(self, ui: &Ui, blocks: &[Block]) -> Option<f32> {
         let mut widest = 0_f32;
         for block in blocks {
@@ -570,20 +524,17 @@ impl Page {
                     }
                     inner + self.indent(ui, *start, items.len()).0
                 }
-                Block::Rule if !self.touch() => 0.,
-                Block::Code { language, text } if !self.touch() => {
+                Block::Rule => 0.,
+                Block::Code { language, text } => {
                     let words = |text: &str, font| {
                         let ink = palette(ui.visuals()).ink;
                         ui.painter().layout_no_wrap(text.to_owned(), font, ink)
                     };
-                    let font = FontId::monospace(self.prose.code());
+                    let font = FontId::monospace(CODE);
                     let heading = words(language, FontId::proportional(11.)).size().x + 71.;
                     (words(text, font).size().x + 22.).max(heading)
                 }
-                Block::Table(table) if !self.touch() => {
-                    self.natural(ui, table).0.iter().sum::<f32>() + 2.
-                }
-                Block::Code { .. } | Block::Table(_) | Block::Rule => return None,
+                Block::Table(table) => self.natural(ui, table).0.iter().sum::<f32>() + 2.,
             };
             widest = widest.max(width);
         }
@@ -594,33 +545,6 @@ impl Page {
 /// The two levels that a reply uses for its main headings.
 fn title(level: HeadingLevel) -> bool {
     matches!(level, HeadingLevel::H1 | HeadingLevel::H2)
-}
-
-/// The color of a section of the notes, and a soft one behind its signs.
-pub(crate) fn section_colors(ui: &Ui, kind: SectionKind) -> (Color32, Color32) {
-    let colors = palette(ui.visuals());
-    match kind {
-        SectionKind::Marked => (colors.wait, colors.wait_soft),
-        SectionKind::Decided => (colors.ok, colors.ok_soft),
-        SectionKind::Todo => (colors.accent, colors.accent_soft),
-        SectionKind::Open | SectionKind::Topic => (colors.muted, colors.raised),
-    }
-}
-
-/// The dot or the number of one point, in the color of its section. `at` is the left end of its first line.
-fn mark(ui: &Ui, at: egui::Pos2, kind: SectionKind, number: Option<u64>) {
-    let (ink, soft) = section_colors(ui, kind);
-    let Some(number) = number else {
-        let dot = ink.gamma_multiply(0.85);
-        ui.painter().circle_filled(at + vec2(6., 0.), 3., dot);
-        return;
-    };
-    let center = at + vec2(8.5, 0.);
-    ui.painter().circle_filled(center, 8.5, soft);
-    let center_text = egui::Align2::CENTER_CENTER;
-    let font = semibold(10.);
-    ui.painter()
-        .text(center, center_text, number.to_string(), font, ink);
 }
 
 fn checkbox(ui: &Ui, rect: Rect, done: bool) {
@@ -645,7 +569,7 @@ mod tests {
 
     #[test]
     fn code_starts_below_its_whole_heading() {
-        for (prose, heading) in [(Prose::Panel, 27.), (Prose::Phone, 28.)] {
+        for prose in [Prose::Panel, Prose::Chat] {
             let ctx = Context::default();
             crate::theme::apply(&ctx);
             let output = ctx.run(RawInput::default(), |ctx| {
@@ -663,8 +587,7 @@ mod tests {
                 });
                 found.expect("the words were painted")
             };
-            let line = if prose == Prose::Phone { 22. } else { 16.8 };
-            let expected = heading / 2. + 10. + line / 2.;
+            let expected = 27. / 2. + 10. + 16.8 / 2.;
             let between = middle("npm test") - middle("sh");
             assert!((between - expected).abs() < 3., "{between} {expected}");
         }

@@ -1,20 +1,21 @@
 //! The pages that set up one background check: the choice of a computer and
 //! a profile, the review of that choice, and the guide for a new VPS.
-use super::{Candidate, Change, Density, Host, Instant, Panel, Pick, Report, Service, State, Ui};
-use crate::{
-    theme::{palette, semibold},
-    ui::{
-        page::{
-            self, ButtonStyle, Card, Item, Page, SmallStyle, Tip, Words, button, segments,
-            small_button,
-        },
-        paragraph,
-    },
+use super::{
+    Candidate, Change, Density, Host, Instant, Panel, Pick, Report, Service, State, Ui, offers_cli,
 };
-use egui::{Color32, Label, RichText};
-use togle_session::service_agents::cadence;
+use crate::{
+    pages::{
+        limits::Limits,
+        settings::{Act, Block, Button, Line, Mark, Part, Row, Seg, show_parts},
+    },
+    ui::{Symbol, asked::code, host_symbol, next_key, page::Page},
+    view::{self, *},
+};
+use std::hash::Hash;
+use togle_session::{Provider, github::source, service_agents::cadence};
 
 /// What a press on these pages asks for.
+#[derive(Clone)]
 enum Step {
     Pick(Pick),
     Review(Pick, String, Change),
@@ -23,6 +24,8 @@ enum Step {
     Service(Service),
     Refresh,
     Guide,
+    /// Copies the command of the installer.
+    Copy,
 }
 
 const fn role(host: &Host) -> &'static str {
@@ -38,8 +41,39 @@ fn place(host: &Host) -> &str {
     }
 }
 
-fn tinted(ui: &mut Ui, text: &str, color: Color32) {
-    paragraph(ui, text, semibold(12.), color, 17.);
+/// Shows parts that nobody can press.
+fn say(ui: &mut Ui, parts: Vec<Part<'_, ()>>) {
+    if parts.is_empty() {
+        return;
+    }
+    let key = next_key(ui);
+    show_parts(ui, key, parts);
+}
+
+/// `key` tells these buttons from the others on the page.
+fn buttons<K: Clone>(ui: &mut Ui, key: impl Hash, buttons: Vec<Button<K>>) -> Option<K> {
+    let row = Part::Line(Line::Buttons(buttons));
+    show_parts(ui, key, vec![row]).into_iter().next()
+}
+
+fn title<'a>(words: impl Into<String>, below: &str) -> Part<'a, ()> {
+    Part::Title(words.into(), below.to_owned())
+}
+
+fn note<'a>(words: impl Into<String>) -> Part<'a, ()> {
+    Part::Line(Line::Small(words.into()))
+}
+
+fn warning<'a>(words: impl Into<String>) -> Part<'a, ()> {
+    Part::Line(Line::Warning(words.into()))
+}
+
+/// Something that goes on now.
+fn working<'a>(ui: &Ui, words: &str) -> Part<'a, ()> {
+    let p = view::colors(ui);
+    let mark = state_mark(p, view::State::Working, 17., 0.);
+    let line = row().gap(9.).px(13.5).line(1.5).ink(p.body).kid(mark);
+    Part::Own(line.kid_if(!words.is_empty(), || text(words).min_w(0.)))
 }
 
 /// The installer of the background host, for a server without a desktop.
@@ -47,7 +81,7 @@ const INSTALL: &str = "curl -fsSL https://togle.app/beta/install.sh | sh -s -- -
 
 /// How a server joins the group. A phone never installs anything. A desktop
 /// that starts Togle Dev shows its private form instead of this page.
-fn guide(ui: &mut Ui, density: Density, hosts: &[Host]) {
+fn guide(ui: &mut Ui, density: Density, hosts: &[Host]) -> Option<Step> {
     let servers: Vec<_> = hosts
         .iter()
         .filter(|host| host.server)
@@ -55,45 +89,72 @@ fn guide(ui: &mut Ui, density: Density, hosts: &[Host]) {
         .collect();
     if !servers.is_empty() {
         let known = format!("VPS in this group · {}", servers.join(", "));
-        Words::Note.show(ui, density, known);
+        say(ui, vec![note(known)]);
     }
-    match density {
+    let copies = match density {
         Density::Touch => {
-            Words::Title.show(ui, density, "Set it up on your computer");
-            Words::Body.show(ui, density, "Open Togle on the managing computer and ask Geni there: “Help me set up Togle on my VPS”. Geni asks for the SSH name, installs Togle on the server and adds it to your group.");
-            Words::Note.show(ui, density, "Your phone shows the VPS as soon as it joins.");
+            say(
+                ui,
+                vec![
+                    title(
+                        "Set it up on your computer",
+                        "Open Togle on the managing computer and ask Geni there: “Help me set up Togle on my VPS”. Geni asks for the SSH name, installs Togle on the server and adds it to your group.",
+                    ),
+                    note("Your phone shows the VPS as soon as it joins."),
+                ],
+            );
+            None
         }
         Density::Desktop => install(ui),
-    }
-    Words::Title.show(ui, density, "Choose what to share");
-    Words::Body.show(ui, density, "On the managing computer, choose which views and controls your phone and that computer get for a project on the VPS. Every change is confirmed there.");
-    Words::Note.show(ui, density, "Background checks use a signed-in CLI profile on the VPS. Agent setup and Ask Geni have separate permissions.");
-    Words::Title.show(ui, density, "Start the first check");
-    Words::Body.show(ui, density, "Ask Geni to set up email or a calendar. Check the VPS, profile and time zone. Recurring checks start after the first successful account check.");
+    };
+    say(
+        ui,
+        vec![
+            title(
+                "Choose what to share",
+                "On the managing computer, choose which views and controls your phone and that computer get for a project on the VPS. Every change is confirmed there.",
+            ),
+            note(
+                "Background checks use a signed-in CLI profile on the VPS. Agent setup and Ask Geni have separate permissions.",
+            ),
+            title(
+                "Start the first check",
+                "Ask Geni to set up email or a calendar. Check the VPS, profile and time zone. Recurring checks start after the first successful account check.",
+            ),
+        ],
+    );
+    copies
 }
 
-fn install(ui: &mut Ui) {
-    let density = Density::Desktop;
-    Words::Title.show(ui, density, "Install Togle on the server");
-    Words::Body.show(ui, density, "Sign in to your Linux server as the user who will run the agents, and run this command. It checks the signed release and starts Togle in the background.");
-    Card::Plain.show(ui, density, |ui| {
-        ui.add(Label::new(RichText::new(INSTALL).monospace()).wrap());
-        if small_button(ui, density, "Copy command", SmallStyle::Plain, true).clicked() {
-            ui.ctx().copy_text(INSTALL.to_owned());
-        }
-    });
-    Words::Title.show(ui, density, "Add it to your group");
-    Words::Body.show(ui, density, "The installer asks for the email of your Togle account and the code sent to it. Then open Devices in Settings here, create an invitation and paste it in the server’s terminal. Approve the server on this computer.");
-    Words::Note.show(
+fn install(ui: &mut Ui) -> Option<Step> {
+    say(
         ui,
-        density,
-        "Keep the code, the invitation, passwords and keys out of Geni.",
+        vec![title(
+            "Install Togle on the server",
+            "Sign in to your Linux server as the user who will run the agents, and run this command. It checks the signed release and starts Togle in the background.",
+        )],
     );
+    let command = code(view::colors(ui), INSTALL).mb(12.);
+    let copy = Button::new(Look::Outline, "Copy command", Step::Copy).symbol(Symbol::Copy);
+    let block = Block::default()
+        .line(Line::Own(command))
+        .line(Line::Buttons(vec![copy]));
+    let pressed = show_parts(ui, "install", vec![block.into()]);
+    say(
+        ui,
+        vec![
+            title(
+                "Add it to your group",
+                "The installer asks for the email of your Togle account and the code sent to it. Then open Devices & access in Settings here, create an invitation and paste it in the server’s terminal. Approve the server on this computer.",
+            ),
+            note("Keep the code, the invitation, passwords and keys out of Geni."),
+        ],
+    );
+    pressed.into_iter().next()
 }
 
 /// One profile on one computer, before its first check or a change.
 struct Review<'a> {
-    density: Density,
     host: &'a Host,
     report: &'a Report,
     worker: &'a Candidate,
@@ -102,92 +163,157 @@ struct Review<'a> {
 
 impl Review<'_> {
     fn show(&self, ui: &mut Ui) -> Option<Change> {
-        let (density, worker) = (self.density, self.worker);
-        self.destination(ui);
-        Words::Title.show(ui, density, &worker.name);
-        if let Some(left) = worker.remaining {
-            let left = format!("{left}% subscription allowance left");
-            Words::Note.show(ui, density, left);
-        }
-        let service = self.report.service;
-        let when = format!("{} · {}", cadence(service), self.report.timezone);
-        Words::Body.show(ui, density, when);
-        self.state(ui);
+        let worker = self.worker;
+        let mut parts = self.about(ui);
+        parts.extend(self.state(ui));
         if matches!(worker.state, State::Checking | State::ManagedElsewhere) {
+            say(ui, parts);
             return None;
         }
         if !matches!(worker.state, State::Scheduled | State::Paused) {
-            Words::Body.show(ui, density, match service {
-                Service::Github => "The first check looks for pull requests awaiting your review and failed checks. Use a read-only GitHub connection.",
-                Service::Calendar => "The first check reads upcoming dates from the primary calendar. Live audio and meeting participation stay off.",
-                _ => "The first check looks for requests and deadlines. It doesn’t send messages or mark mail read.",
-            });
-            Words::Note.show(ui, density, "Uses the profile’s existing MCP connection and allowance. Recurring checks start only after a successful account check.");
+            parts.extend(self.first_check());
         }
         if !worker.ready && worker.state != State::Scheduled {
-            let wait = if self.report.reading {
+            parts.push(note(if self.report.reading {
                 "Checking allowance…"
             } else {
                 "This profile needs a current subscription reading and an idle agent."
-            };
-            Words::Note.show(ui, density, wait);
+            }));
         }
+        say(ui, parts);
         let id = (&self.host.id, &worker.offer);
         ui.push_id(id, |ui| self.actions(ui)).inner
     }
 
-    fn destination(&self, ui: &mut Ui) {
-        let (density, host) = (self.density, self.host);
-        Card::Plain.show(ui, density, |ui| {
-            let new = self.worker.state == State::Available;
-            if new && host.server && self.worker.ready {
-                let accent = palette(ui.visuals()).accent;
-                tinted(ui, "Recommended · VPS", accent);
-            }
-            let name = place(host);
-            Words::Title.show(ui, density, format!("Run on {name}"));
-            let folder = format!("{} · {}", role(host), self.report.folder);
-            Words::Note.show(ui, density, folder);
-            if let Some(geni) = self.geni.filter(|geni| geni.id != host.id) {
-                let split = format!(
-                    "Only the check runs on {name}. Geni stays on {}.",
-                    place(geni)
-                );
-                Words::Note.show(ui, density, split);
-            }
-        });
+    /// Where the check runs, as whom and when.
+    fn about(&self, ui: &Ui) -> Vec<Part<'static, ()>> {
+        let (host, worker) = (self.host, self.worker);
+        let name = place(host);
+        let mut parts: Vec<Part<'static, ()>> = Vec::new();
+        let new = worker.state == State::Available;
+        if new && host.server && worker.ready && !offers_cli(self.report) {
+            let accent = view::colors(ui).accent;
+            let best = text("Recommended · VPS").font(12., 610).ink(accent);
+            parts.push(Part::Own(best));
+        }
+        let folder = format!("{} · {}", role(host), self.report.folder);
+        let left = match worker.remaining {
+            Some(left) => format!("{left}% subscription allowance left"),
+            None if worker.ready => "Usage private".to_owned(),
+            None => String::new(),
+        };
+        let when = format!(
+            "{} · {}",
+            cadence(self.report.service),
+            self.report.timezone
+        );
+        let row = |symbol, title: String| Row::new(title).mark(Mark::Symbol(symbol));
+        let mut block: Block<'static, ()> = Block::default()
+            .line(row(host_symbol(host.server), format!("Run on {name}")).note(folder))
+            .line(row(Symbol::Bot, worker.profile().to_owned()).note(left));
+        if let Some(repository) = &worker.github {
+            block = block.line(row(Symbol::Github, source(name, repository)));
+        }
+        parts.push(block.line(row(Symbol::Clock, when)).into());
+        if let Some(geni) = self.geni.filter(|geni| geni.id != host.id) {
+            let split = format!(
+                "Only the check runs on {name}. Geni stays on {}.",
+                place(geni)
+            );
+            parts.push(Part::Note(Symbol::Info, split));
+        }
+        parts
     }
 
-    fn state(&self, ui: &mut Ui) {
-        let density = self.density;
-        let (tip, text) = match self.worker.state {
-            State::Available => return,
-            State::Checking => (Tip::Note, "Checking the service account…"),
-            State::ManagedElsewhere => (
-                Tip::Note,
-                "Already connected. Manage this check from its original device.",
-            ),
-            State::Scheduled => {
-                let good = palette(ui.visuals()).ok;
-                tinted(ui, "Recurring checks are on", good);
-                return;
+    /// What the first check does and what it uses.
+    fn first_check(&self) -> Vec<Part<'static, ()>> {
+        let worker = self.worker;
+        let does = match self.report.service {
+            Service::Github => {
+                "The first check looks for pull requests awaiting your review and failed checks."
             }
-            State::Paused => (Tip::Note, "Recurring checks are off"),
-            State::Reauthorize => (
-                Tip::Warning,
-                "Access changed. Checks remain off until you verify the original account again on this host.",
-            ),
-            State::NeedsAccess => (
-                Tip::Warning,
-                "Recurring checks are off. Check this profile’s service sign-in on the host before trying again.",
-            ),
+            Service::Calendar => {
+                "The first check reads upcoming dates from the primary calendar. Live audio and meeting participation stay off."
+            }
+            _ => {
+                "The first check looks for requests and deadlines. It doesn’t send messages or mark mail read."
+            }
         };
-        tip.show(ui, density, text);
+        let uses = if worker.github.is_some() {
+            "Uses the profile’s allowance and the sign-in of GitHub CLI there."
+        } else {
+            "Uses the profile’s existing MCP connection and allowance."
+        };
+        let uses = format!("{uses} Recurring checks start only after a successful account check.");
+        let mut parts = vec![Part::About(does.to_owned()), note(uses)];
+        parts.extend(self.limits());
+        let cli = self.report.cli.filter(|_| worker.github.is_none());
+        parts.extend(cli.and_then(|cli| cli.words(place(self.host))).map(note));
+        parts
+    }
+
+    /// What the agent gets in a check, before anybody starts one.
+    fn limits(&self) -> Vec<Part<'static, ()>> {
+        let limits = if self.worker.github.is_some() {
+            Limits::through_github()
+        } else if self.report.tools.is_some() {
+            Limits::of(Provider::Codex, [self.report.service], true)
+        } else {
+            Limits {
+                words: format!(
+                    "Togle on {} is older and doesn’t limit the agent. In a check it can use every tool of its profile. Update Togle there first.",
+                    place(self.host)
+                ),
+                held: false,
+                tools: Vec::new(),
+            }
+        };
+        if !limits.held {
+            return vec![warning(limits.words)];
+        }
+        let mut parts = vec![Part::About(limits.words)];
+        // The computer of the check names what it lets through.
+        if let Some(tools) = self
+            .report
+            .tools
+            .as_ref()
+            .filter(|_| self.worker.github.is_none())
+        {
+            let service = self.report.service.label();
+            parts.push(note(format!("{service} tools: {}", tools.join(", "))));
+        }
+        parts
+    }
+
+    fn state(&self, ui: &Ui) -> Option<Part<'static, ()>> {
+        let quiet = |words: &str| Part::Note(Symbol::Info, words.to_owned());
+        Some(match self.worker.state {
+            State::Available => return None,
+            State::Checking => working(ui, "Checking the service account…"),
+            State::ManagedElsewhere => {
+                quiet("Already connected. Manage this check from its original device.")
+            }
+            State::Scheduled => {
+                let good = row().gap(8.).px(13.5).line(1.5).weight(580);
+                let words = text("Recurring checks are on").min_w(0.);
+                Part::Own(
+                    good.ink(view::colors(ui).ok)
+                        .kids([icon(Symbol::Check, 16.), words]),
+                )
+            }
+            State::Paused => quiet("Recurring checks are off"),
+            State::Reauthorize => warning(
+                "Access changed. Checks remain off until you verify the original account again on that computer.",
+            ),
+            State::NeedsAccess => warning(
+                "Recurring checks are off. Check this profile’s sign-in on the computer before trying again.",
+            ),
+        })
     }
 
     fn actions(&self, ui: &mut Ui) -> Option<Change> {
-        let (density, worker) = (self.density, self.worker);
-        let mut chosen = None;
+        let worker = self.worker;
+        let mut ways = Vec::new();
         if let Some(primary) = worker.primary() {
             let label = match primary {
                 Change::Schedule if worker.state == State::Reauthorize => {
@@ -196,11 +322,10 @@ impl Review<'_> {
                 Change::Schedule => "Check now and schedule",
                 Change::Pause => "Pause checks",
                 Change::Resume => "Resume checks",
+                Change::Remove => "Remove agent",
                 Change::CheckOnce => "Check now",
             };
-            if button(ui, density, label, ButtonStyle::Primary, true).clicked() {
-                chosen = Some(primary);
-            }
+            ways.push(Button::new(Look::Primary, label, primary));
         }
         if worker.allows(Change::CheckOnce) {
             let label = if worker.state == State::Available {
@@ -208,11 +333,12 @@ impl Review<'_> {
             } else {
                 "Check now"
             };
-            if button(ui, density, label, ButtonStyle::Secondary, true).clicked() {
-                chosen = Some(Change::CheckOnce);
-            }
+            ways.push(Button::new(Look::Outline, label, Change::CheckOnce));
         }
-        chosen
+        if ways.is_empty() {
+            return None;
+        }
+        buttons(ui, "actions", ways)
     }
 }
 
@@ -270,6 +396,7 @@ impl Panel {
             Some(Step::Service(service)) => self.choose_service(service),
             Some(Step::Refresh) => self.refresh(),
             Some(Step::Guide) => self.guide = true,
+            Some(Step::Copy) => ui.ctx().copy_text(INSTALL.to_owned()),
             None => {}
         }
     }
@@ -282,65 +409,69 @@ impl Panel {
         geni: &str,
     ) -> Option<Step> {
         let several = self.plan.len() > 1;
-        let title = match self.service {
+        let named = match self.service {
             _ if self.guide => "Set up a VPS".to_owned(),
             _ if several => "Background agents".to_owned(),
             Some(service) => format!("{} agent", service.label()),
             None => String::new(),
         };
-        page::heading(ui, density, &title, None);
+        ui.spacing_mut().item_spacing.y = 17.;
+        let heading = h2(view::colors(ui), named);
+        say(ui, vec![Part::Own(heading)]);
         if self.guide {
-            guide(ui, density, &self.hosts);
-            return None;
+            return guide(ui, density, &self.hosts);
         }
         let mut step = None;
         if several && let Some(current) = self.service {
-            Words::Note.show(ui, density, "Review each service separately.");
-            let choices: Vec<_> = self.plan.iter().map(|item| (*item, item.label())).collect();
-            let mut service = current;
+            say(ui, vec![note("Review each service separately.")]);
+            let options = self.plan.iter().map(|item| {
+                let name = item.label().to_owned();
+                (name, None, Step::Service(*item))
+            });
+            let services = Seg {
+                label: "Service".to_owned(),
+                chosen: self
+                    .plan
+                    .iter()
+                    .position(|item| *item == current)
+                    .unwrap_or_default(),
+                options: options.collect(),
+            };
             let free = !self.writing() && !self.waiting();
-            let bar = ui.add_enabled_ui(free, |ui| segments(ui, density, &choices, &mut service));
-            if bar.inner {
-                step = Some(Step::Service(service));
-            }
+            let pressed = ui.add_enabled_ui(free, |ui| {
+                show_parts(ui, "services", vec![Part::Seg(services)])
+            });
+            let other =
+                |step: &Step| !matches!(step, Step::Service(service) if *service == current);
+            step = pressed.inner.into_iter().find(other);
         }
         if let Some(status) = self.status.as_deref().or_else(|| self.confirmation(now)) {
-            Words::Title.show(ui, density, status);
+            say(ui, vec![title(status, "")]);
         }
         if self.writing() {
-            Words::Note.show(ui, density, "Waiting for the host to confirm…");
+            let words = "Waiting for the computer to confirm…";
+            let line = working(ui, words);
+            say(ui, vec![line]);
             return None;
         }
         let chosen = match &self.selection {
-            Some(pick) => self.reviewing(ui, density, now, geni, pick),
-            None => self.choose(ui, density, now, geni),
+            Some(pick) => self.reviewing(ui, now, geni, pick),
+            None => self.choose(ui, now, geni),
         };
         let free = !self.waiting();
-        page::actions(ui, density, |ui| {
-            for (label, next) in [
-                ("Refresh hosts", Step::Refresh),
-                ("VPS setup guide", Step::Guide),
-            ] {
-                if small_button(ui, density, label, SmallStyle::Quiet, free).clicked() {
-                    step = Some(next);
-                }
-            }
-        });
+        let more = |label: &str, next: Step| Button::new(Look::Text, label, next).when(free);
+        let more = vec![
+            more("Refresh hosts", Step::Refresh),
+            more("VPS setup guide", Step::Guide),
+        ];
+        step = buttons(ui, "more", more).or(step);
         chosen.or(step)
     }
 
-    fn reviewing(
-        &self,
-        ui: &mut Ui,
-        density: Density,
-        now: Instant,
-        geni: &str,
-        pick: &Pick,
-    ) -> Option<Step> {
+    fn reviewing(&self, ui: &mut Ui, now: Instant, geni: &str, pick: &Pick) -> Option<Step> {
         let mut step = None;
         if let Some((host, report, worker)) = self.option(pick, now) {
             let review = Review {
-                density,
                 host,
                 report,
                 worker,
@@ -355,43 +486,42 @@ impl Panel {
                 .get(&pick.id)
                 .is_some_and(|source| source.at.is_none())
         {
-            ui.spinner();
+            let line = working(ui, "");
+            say(ui, vec![line]);
         } else {
             let gone = "This profile or its permission changed. Choose a current connection.";
-            Tip::Warning.show(ui, density, gone);
+            say(ui, vec![warning(gone)]);
         }
-        let other = "Choose another host or profile";
-        if button(ui, density, other, ButtonStyle::Link, true).clicked() {
-            step = Some(Step::ChooseAgain);
-        }
-        step
+        let other = "Choose another computer or profile";
+        let other = Button::new(Look::Text, other, Step::ChooseAgain);
+        buttons(ui, "other", vec![other]).or(step)
     }
 
-    fn choose(&self, ui: &mut Ui, density: Density, now: Instant, geni: &str) -> Option<Step> {
+    fn choose(&self, ui: &mut Ui, now: Instant, geni: &str) -> Option<Step> {
         let mut step = None;
         if let Some(name) = &self.preferred
             && !self.all_hosts
         {
-            let asked = format!("Requested host · {}", name.label());
-            Words::Note.show(ui, density, asked);
+            let mut parts = vec![note(format!("Requested computer · {}", name.label()))];
             let missing = !self
                 .hosts
                 .iter()
                 .any(|host| self.requested_host(host, geni));
             if missing {
-                let unknown = "No paired device matches that request. Check the name in Devices.";
-                Tip::Warning.show(ui, density, unknown);
+                parts.push(warning(
+                    "No paired device matches that request. Check the name in Devices.",
+                ));
             }
-            if button(ui, density, "Show all devices", ButtonStyle::Link, true).clicked() {
-                return Some(Step::ShowAll);
-            }
-            if missing {
-                return None;
+            say(ui, parts);
+            let all = Button::new(Look::Text, "Show all devices", Step::ShowAll);
+            let all = buttons(ui, "all-devices", vec![all]);
+            if all.is_some() || missing {
+                return all;
             }
         }
         let checking = self.checking_hosts(geni);
         if checking {
-            Words::Note.show(ui, density, "Checking available hosts…");
+            say(ui, vec![note("Checking available hosts…")]);
         }
         let mut found = false;
         for host in &self.hosts {
@@ -401,64 +531,84 @@ impl Panel {
             if !self.requested_host(host, geni) {
                 continue;
             }
-            let pressed = ui.push_id(&host.id, |ui| {
-                page::section(ui, density, &host.name, None);
-                let Some(report) = source.current(now) else {
+            let block = match source.current(now) {
+                Some(report) => {
+                    found |= !report.choices.is_empty();
+                    profiles(ui, host, report)
+                }
+                None => {
                     let wait = source.failure.unwrap_or("Checking access…");
-                    Words::Note.show(ui, density, wait);
-                    return None;
-                };
-                found |= !report.choices.is_empty();
-                profiles(ui, density, host, report)
+                    Block::new(&host.name).line(Line::Small(wait.to_owned()))
+                }
+            };
+            let pressed = ui.push_id(&host.id, |ui| {
+                show_parts(ui, "profiles", vec![block.into()])
             });
-            step = pressed.inner.or(step);
+            step = pressed.inner.into_iter().next().or(step);
         }
         if !found && !checking {
-            self.nothing_shared(ui, density);
+            self.nothing_shared(ui);
         }
         step
     }
 
     /// No computer shares a profile that can run this check.
-    fn nothing_shared(&self, ui: &mut Ui, density: Density) {
+    fn nothing_shared(&self, ui: &mut Ui) {
         let (page, checks) = match self.service {
-            Some(Service::Calendar) => ("calendar", "calendar"),
+            Some(Service::Calendar) => ("Calendar", "calendar"),
             Some(Service::Github) => ("Inbox", "GitHub"),
             _ => ("Inbox", "Email, Slack and Jira"),
         };
         let share = format!(
-            "On the host, open Devices in Settings. Share the project {page} and allow setup of {checks} checks."
+            "On the computer, open Settings → Devices & access. Turn on Share {page} and Set up {checks} checks for this device."
         );
-        Tip::Note.show(ui, density, share);
         let server =
             "For a VPS, open its setup on the managing computer and choose Share a VPS project.";
-        Words::Note.show(ui, density, server);
+        say(ui, vec![Part::Note(Symbol::Info, share), note(server)]);
     }
 }
 
-fn profiles(ui: &mut Ui, density: Density, host: &Host, report: &Report) -> Option<Step> {
+/// What one computer offers.
+fn profiles(ui: &Ui, host: &Host, report: &Report) -> Block<'static, Step> {
     let about = format!("{} · {} · {}", role(host), report.folder, report.timezone);
-    Words::Small.show(ui, density, about);
+    let mut card = Block::new(&host.name).line(Line::Small(about));
     if report.reading {
-        Words::Note.show(ui, density, "Checking allowance…");
+        card = card.line(Line::Small("Checking allowance…".to_owned()));
     }
     if report.choices.is_empty() {
-        Words::Note.show(ui, density, "Connect a Codex profile on this host.");
-        return None;
+        let connect = "Connect a Codex profile on that computer.";
+        return card.line(Line::Small(connect.to_owned()));
     }
-    let mut step = None;
-    Card::Rows.show(ui, density, |ui| {
-        for (index, worker) in report.choices.iter().enumerate() {
-            let about = status(worker, host.server);
-            let row = Item::new(&worker.name, about).divided(index > 0);
-            let response = ui.push_id(&worker.key, |ui| row.show(ui, density, true));
-            if response.inner.clicked() {
-                step = Some(Step::Pick(Pick {
-                    id: host.id.clone(),
-                    worker: worker.key.clone(),
-                }));
-            }
+    let p = view::colors(ui);
+    let several = offers_cli(report);
+    let rows = report.choices.iter().enumerate().map(|(index, worker)| {
+        let mut about = status(worker, host.server && !several).to_owned();
+        let mut said = worker.profile().to_owned();
+        if let Some(repository) = &worker.github {
+            about = format!("{} · {about}", source(place(host), repository));
+            said = format!("{said}, GitHub CLI, {repository}");
+        } else if several {
+            about = format!("MCP connection of this profile · {about}");
+            said = format!("{said}, MCP connection");
         }
+        let words = block().grow().text_align(egui::Align::Min).kids([
+            strong(p, worker.profile()).px(13.5).line(1.3),
+            small(p, about).mt(4.),
+        ]);
+        let row = press(p)
+            .wide()
+            .gap(10.)
+            .pad((11., 8.))
+            .mt(if index == 0 { 8. } else { 0. })
+            .when(index > 0, |el| el.border_t(1., p.line))
+            .kids([words, icon(Symbol::Right, 14.)])
+            .label(said)
+            .id(("profile", &worker.key));
+        Line::Own(row.on(Act::Press(Step::Pick(Pick {
+            id: host.id.clone(),
+            worker: worker.key.clone(),
+        }))))
     });
-    step
+    let cli = report.cli.and_then(|cli| cli.words(place(host)));
+    card.lines(rows).lines(cli.map(Line::Small))
 }

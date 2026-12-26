@@ -141,6 +141,7 @@ mod tests {
                 speech: SpeechState::Asleep,
                 online: None,
                 editor: None,
+                setup: None,
             }),
             rows: vec![KeyRow {
                 what: Hotkey::Talk,

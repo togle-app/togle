@@ -223,6 +223,16 @@ impl Geni {
                 work,
                 ..
             } = input;
+            if let Some(thread) = &prompt.thread {
+                ensure!(
+                    thread.topic.valid() && prompt.text.len() + thread.about.len() <= 8000,
+                    togle_session::geni_threads::INVALID
+                );
+                ensure!(
+                    !crate::credentials::contains_secret(&thread.about),
+                    togle_session::credentials::PRIVATE_PROMPT
+                );
+            }
             let mut messages = input.prior;
             messages.push(GeniChatMessage {
                 user: true,
@@ -244,7 +254,9 @@ impl Geni {
                 messages,
                 mode,
                 Some(&context),
-                super::ChatOptions::new(prompt.history, prompt.skill).work(work),
+                super::ChatOptions::new(prompt.history, prompt.skill)
+                    .work(work)
+                    .thread(prompt.thread),
                 profiles,
             );
         }

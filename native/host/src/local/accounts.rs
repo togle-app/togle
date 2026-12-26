@@ -15,7 +15,7 @@ use togle_session::{AgentProfile, Provider};
 
 /// Accounts of one agent. The person can have more folders than this only
 /// when something copies them.
-const LIMIT: usize = 40;
+const LIMIT: usize = 400;
 
 /// The app and the worker of this computer set it. A test leaves it out, so
 /// it never sees the accounts of the person who runs it.

@@ -11,12 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_session::{
-    Task,
-    checks::{CHANGED, CheckCommand, CheckView, Frequency, RESERVE, TASK_CHANGED},
+    Task, TaskAccount,
+    checks::{CHANGED, CheckCommand, CheckView, Frequency, TASK_CHANGED},
 };
 use workers::Roster;
 
 mod allowance;
+mod automatic;
+#[cfg(test)]
+mod automatic_tests;
 mod delivery;
 mod pages;
 #[cfg(feature = "reach-setup")]
@@ -42,6 +45,11 @@ pub(super) struct Runtime {
     wake: Option<Instant>,
     rescan: Option<Instant>,
     receipt: Option<delivery::Receipt>,
+    /// The last request to work through the to-dos.
+    run: Option<automatic::Run>,
+    /// A live meeting, which a test has no microphone for.
+    #[cfg(test)]
+    meeting: bool,
 }
 
 impl Runtime {
@@ -56,6 +64,10 @@ impl Runtime {
 
 impl Host {
     fn meeting_active(&self) -> bool {
+        #[cfg(test)]
+        if self.checks.meeting {
+            return true;
+        }
         #[cfg(feature = "voice")]
         {
             self.voice.recording_meeting().is_some()
@@ -74,12 +86,12 @@ impl Host {
                     .current_checks(folder, &peer.device)?
                     .as_ref()
                     == Some(&peer.grant),
-                "To-do checks access changed. Review the queue on the computer."
+                "Access to automatic tasks changed. Review the queue on the computer."
             );
             #[cfg(not(feature = "reach-setup"))]
             {
                 let _ = (peer, folder);
-                anyhow::bail!("To-do checks access changed.");
+                anyhow::bail!("Access to automatic tasks changed.");
             }
         }
         Ok(())
@@ -95,7 +107,7 @@ impl Host {
         let mut store = self.geni.check_store()?;
         ensure!(
             store.context == context,
-            "The account changed. Open To-do checks again."
+            "The account changed. Open automatic tasks again."
         );
         let folder = folder
             .filter(|path| path.is_absolute() && path.is_dir())
@@ -109,9 +121,11 @@ impl Host {
             )?;
         }
         let mut tasks = self.workspace.tasks();
+        // A look at a running request reads no agents and lists no tasks.
+        let progress = matches!(command, CheckCommand::Progress);
         let mut roster = match folder.as_deref() {
-            Some(folder) => self.check_workers(folder, None)?,
-            None => Roster::default(),
+            Some(folder) if !progress => self.check_workers(folder, None)?,
+            _ => Roster::default(),
         };
         let now = workspace::now();
         let page = match &command {
@@ -119,6 +133,27 @@ impl Host {
             _ => None,
         };
         let meeting = self.meeting_active();
+        match &command {
+            CheckCommand::Work { .. } | CheckCommand::WorkPersonal => {
+                let (only, account) = match &command {
+                    CheckCommand::Work { task } => (*task, TaskAccount::Work),
+                    _ => (None, TaskAccount::Personal),
+                };
+                if let (Some(peer), Some(queue)) = (&phone, &store.plan.queue) {
+                    ensure!(
+                        Some(&queue.folder) == folder.as_ref()
+                            && queue.phone.as_ref().is_none_or(|owner| owner == peer),
+                        "Manage this queue on the computer."
+                    );
+                }
+                let roster = std::mem::take(&mut roster);
+                let wanted = automatic::Wanted { only, account };
+                self.work_through(&mut store, folder.clone(), phone.clone(), wanted, roster)?;
+                tasks = self.workspace.tasks();
+            }
+            CheckCommand::StopWork { request } => self.stop_work(&mut store, request)?,
+            _ => {}
+        }
         if let CheckCommand::Save {
             at,
             frequency,
@@ -138,8 +173,13 @@ impl Host {
                 );
             }
             self.checks.rescan = None;
+            // What is saved here replaces a request from Geni.
+            self.checks.run = None;
             store.schedule(frequency, now);
             if let Some(batch) = batch {
+                if let Some(why) = self.starts_nothing() {
+                    anyhow::bail!(why);
+                }
                 ensure!(
                     !meeting,
                     "Finish recording the meeting before starting work."
@@ -172,9 +212,9 @@ impl Host {
                 store.plan.queue = None;
                 store.save(
                     if frequency == Frequency::Off {
-                        "To-do checks stopped."
+                        "Automatic tasks stopped."
                     } else {
-                        "To-do checks updated."
+                        "Automatic tasks updated."
                     },
                     true,
                 )?;
@@ -211,9 +251,16 @@ impl Host {
                 note = "The queue changed. Review the selected tasks again.".into();
             } else {
                 queued = queue.batch.items.iter().map(|item| item.task).collect();
+                if let Some(why) = self.starts_nothing() {
+                    note = format!("The queue waits. {why}");
+                }
             }
         }
-        let items: Vec<_> = tasks.iter().filter_map(checks::candidate).collect();
+        let items: Vec<_> = tasks
+            .iter()
+            .filter(|_| !progress)
+            .filter_map(checks::candidate)
+            .collect();
         // An unassigned-task grant never discloses other projects' linked work.
         let open = if phone.is_some() {
             items.len()
@@ -229,10 +276,11 @@ impl Host {
                 .unwrap_or_default()
                 .into();
         }
+        let reserve = self.control.reserve();
         let mut workers: Vec<_> = roster
             .choices
             .into_iter()
-            .filter(|row| !row.busy && row.worker.remaining.is_none_or(|left| left > RESERVE))
+            .filter(|row| !row.busy && row.worker.remaining.is_none_or(|left| left > reserve))
             .map(|row| row.worker)
             .collect();
         label_workers(&mut workers);
@@ -251,6 +299,7 @@ impl Host {
                 workers,
                 reading_usage: roster.reading,
                 meeting,
+                automatic: self.automatic(&store),
                 folder: folder.as_deref().map(|folder| {
                     if phone.is_some() {
                         folder
@@ -294,7 +343,7 @@ impl Host {
         let because = match priority {
             0 => "Needs your decision",
             1 => "Check the result",
-            2 => "Next from To-do",
+            2 => "Next from Tasks",
             3 => "In progress",
             4 => "Linked session unavailable",
             _ => return "No open to-dos".into(),
@@ -305,6 +354,12 @@ impl Host {
     pub(super) fn tick_checks(&mut self) {
         if let Some(pending) = self.checks.pending.take() {
             self.poll_checked(pending);
+            if self.checks.pending.is_none() {
+                self.after_delivery();
+            }
+            return;
+        }
+        if self.advance_work() {
             return;
         }
         if self.checks.wake.is_some_and(|wake| wake > Instant::now()) || self.meeting_active() {
@@ -318,7 +373,15 @@ impl Host {
             return;
         };
         let now = workspace::now();
-        if store.due(now) {
+        if store.plan.queue.is_some() && self.starts_nothing().is_some() {
+            return;
+        }
+        let working = self
+            .checks
+            .run
+            .as_ref()
+            .is_some_and(|run| run.active(&store.context));
+        if store.due(now) && !working {
             let tasks = self.workspace.tasks();
             store.schedule(store.plan.frequency, now);
             let result = if let Some(queue) = store.plan.queue.take() {

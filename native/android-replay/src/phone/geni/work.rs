@@ -2,7 +2,7 @@
 //! A late answer or a connection failure never resends a reviewed action.
 use super::{Command, DeviceGeniScope, Duration, Panel, Request, TOUCH, Ui};
 use togle_native_terminal::ui::assistant::work::{self, Go, Pick};
-use togle_session::geni_work::{Request as Read, Response, Show};
+use togle_session::geni_work::{Place, Request as Read, Response, Show};
 
 impl Panel {
     pub(super) fn work_reply(
@@ -74,13 +74,17 @@ impl Panel {
         scope: DeviceGeniScope,
         working: bool,
     ) -> Option<Command> {
+        let names = (self.assistant.name(), host);
         if !self.allowed(desktop, &scope) {
+            // Geni still answers, so nothing on the page can go out.
+            if self.live_host() == Some(desktop) && self.skill_scope.as_ref() == Some(&scope) {
+                ui.add_enabled_ui(false, |ui| self.work.show(ui, TOUCH, names));
+            }
             return None;
         }
         if !working && let Some(link) = self.work.take_location() {
             return Some(Command::Master(desktop.to_owned(), link));
         }
-        let names = (self.assistant.name(), host);
         match self.work.show(ui, TOUCH, names) {
             Some(Go::Session(target)) => self.work.locate(target),
             Some(Go::Show(link)) => {
@@ -107,7 +111,6 @@ impl Panel {
         self.pending_send = None;
         self.pending_page = None;
         self.pending_review = None;
-        self.shortcuts = false;
         match pick {
             Pick::Draft(text) if self.draft.is_empty() && !self.draft.needs_review() => {
                 self.draft.text = text;
@@ -118,7 +121,49 @@ impl Panel {
         }
     }
 
+    /// Opens what something that Geni's computer found or did is about.
+    pub(in crate::phone) fn follow(&mut self, link: Show) {
+        if let Some(scope) = self.live_scope.clone() {
+            self.follow_work(scope, link);
+        }
+    }
+
+    /// Opens everything about something that Geni's computer found.
+    pub(in crate::phone) fn open_finding(&mut self, id: &str) {
+        self.work.finding(id);
+    }
+
+    /// Geni's computer doesn't name this finding again.
+    pub(in crate::phone) fn dismiss_finding(&mut self, id: String) {
+        self.work.dismiss(id);
+    }
+
+    /// Reads what Geni's computer did before the part that is known.
+    pub(in crate::phone) fn read_earlier_activity(&mut self) {
+        self.work.earlier();
+    }
+
+    pub(in crate::phone) fn reads_earlier_activity(&self) -> bool {
+        self.work.reads_earlier()
+    }
+
     fn follow_work(&mut self, scope: DeviceGeniScope, link: Show) {
+        // The phone has these lists itself.
+        let list = match &link {
+            Show::Open {
+                place: Place::Decisions,
+                ..
+            } => Some(false),
+            Show::Open {
+                place: Place::Activity,
+                ..
+            } => Some(true),
+            _ => None,
+        };
+        if list.is_some() {
+            self.overview = list;
+            return;
+        }
         if self.work.follow(&link) {
             return;
         }

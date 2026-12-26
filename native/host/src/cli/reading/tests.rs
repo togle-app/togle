@@ -1,0 +1,249 @@
+//! The exact limits on each command line. Nothing starts here.
+use super::*;
+use std::fs;
+
+const TOOLS: [&str; 2] = ["search_threads", "get_thread"];
+
+fn after<'a>(line: &'a [String], start: &str) -> Vec<&'a str> {
+    let line = line.iter().map(String::as_str);
+    line.filter_map(|word| word.strip_prefix(start)).collect()
+}
+
+#[test]
+fn codex_gets_the_listed_tools_of_its_servers_and_nothing_else() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let settings = r#"
+sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+[mcp_servers.gmail]
+url = "https://mail.example.org/mcp"
+[mcp_servers.narrow]
+command = "server"
+enabled_tools = ["get_thread", "send_message"]
+[mcp_servers.other]
+command = "server"
+enabled_tools = ["send_message"]
+"#;
+    fs::write(&file, settings).unwrap();
+    let line = codex([file.clone()].into_iter(), &TOOLS).unwrap();
+    let start = [
+        "--sandbox",
+        "read-only",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--ignore-rules",
+        "--disable",
+        "shell_tool",
+        "-c",
+        "notify=[]",
+        "-c",
+        "agents.enabled=false",
+        "-c",
+        r#"approval_policy="never""#,
+        "-c",
+        r#"web_search="disabled""#,
+        "-c",
+        "features.unified_exec=false",
+    ];
+    assert_eq!(line[..start.len()], start);
+    for feature in ["hooks", "plugins", "apps", "multi_agent", "browser_use"] {
+        assert_eq!(after(&line, &format!("features.{feature}=")), ["false"]);
+    }
+    // What the person took away stays away.
+    assert_eq!(
+        after(&line, "mcp_servers."),
+        [
+            r#"gmail.enabled_tools=["search_threads","get_thread"]"#,
+            r#"narrow.enabled_tools=["get_thread"]"#,
+            "other.enabled=false",
+        ]
+    );
+    // Each setting stands behind its switch.
+    let settings = line.iter().skip(7).collect::<Vec<_>>();
+    assert!(
+        settings
+            .chunks(2)
+            .all(|pair| pair[0] == "-c" && pair[1].contains('='))
+    );
+
+    // Without a list every server goes.
+    let line = codex([file.clone()].into_iter(), &[]).unwrap();
+    let servers = ["gmail", "narrow", "other"].map(|name| format!("{name}.enabled=false"));
+    assert_eq!(after(&line, "mcp_servers."), servers);
+
+    // Nothing starts with settings that Togle can’t read or name.
+    for broken in [
+        "[mcp_servers",
+        "mcp_servers = 4",
+        "[mcp_servers.\"a.b\"]\ncommand = \"server\"",
+        "[mcp_servers.a]\nenabled_tools = \"all\"",
+        "[mcp_servers.a]\nenabled_tools = [1]",
+        "profile = 4",
+        "profile = \"a.b\"",
+    ] {
+        fs::write(&file, broken).unwrap();
+        let line = codex([file.clone()].into_iter(), &TOOLS);
+        assert_eq!(line.unwrap_err().to_string(), UNREADABLE, "{broken}");
+    }
+    let nowhere = home.path().join("missing.toml");
+    let line = codex([nowhere].into_iter(), &TOOLS).unwrap();
+    assert!(after(&line, "mcp_servers.").is_empty());
+}
+
+/// The settings can choose a named part of themselves, which outranks the rest.
+#[test]
+fn a_named_part_of_the_codex_settings_gets_the_same_limits() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let settings = r#"
+profile = "work"
+[profiles.work]
+approval_policy = "on-request"
+web_search = "live"
+[profiles.work.features]
+shell_tool = true
+unified_exec = true
+[profiles.idle.features]
+shell_tool = true
+"#;
+    fs::write(&file, settings).unwrap();
+    let line = codex([file].into_iter(), &TOOLS).unwrap();
+    let work = after(&line, "profiles.work.");
+    let start = [
+        r#"approval_policy="never""#,
+        r#"web_search="disabled""#,
+        "features.shell_tool=false",
+        "features.unified_exec=false",
+    ];
+    assert_eq!(work[..start.len()], start);
+    // The part has everything that the rest of the settings has.
+    let rest = after(&line, "features.");
+    let part: Vec<_> = work
+        .iter()
+        .filter_map(|word| word.strip_prefix("features."))
+        .filter(|word| *word != "shell_tool=false")
+        .collect();
+    assert_eq!(part, rest);
+    // Nobody chose the other one.
+    assert!(after(&line, "profiles.idle").is_empty());
+}
+
+#[test]
+fn claude_gets_the_listed_tools_of_its_servers_and_nothing_else() {
+    let parent = tempfile::tempdir().unwrap();
+    let home = parent.path().join(".claude");
+    fs::create_dir(&home).unwrap();
+    let folder = Path::new(if cfg!(windows) {
+        r"D:\Work\App"
+    } else {
+        "/work/app"
+    });
+    let here = folder.to_string_lossy().replace('\\', "/");
+    let settings = serde_json::json!({
+        "mcpServers": {"my.mail": {"command": "server"}},
+        "projects": {
+            here: {"mcpServers": {"local": {"command": "server"}}},
+            "/elsewhere": {"mcpServers": {"foreign": {"command": "server"}}},
+        },
+    });
+    // The ordinary account keeps its servers beside the folder.
+    fs::write(parent.path().join(".claude.json"), settings.to_string()).unwrap();
+    let line = claude(&home, folder, &TOOLS).unwrap();
+    let start = [
+        "--restricted",
+        "--tools",
+        "",
+        "--permission-mode",
+        "dontAsk",
+        "--no-chrome",
+        "--disable-slash-commands",
+    ];
+    assert_eq!(line[..start.len()], start);
+    assert_eq!(line.len(), start.len() + 1);
+    let rules = after(&line, "--allowedTools=")[0];
+    let rules: BTreeSet<_> = rules.split(',').collect();
+    for server in ["my_mail", "local", "claude_ai_Gmail"] {
+        for tool in TOOLS {
+            assert!(rules.contains(format!("mcp__{server}__{tool}").as_str()));
+        }
+    }
+    assert_eq!(rules.len(), 2 * (2 + CONNECTORS.len()));
+    // No rule stands for a whole server.
+    let whole = |rule: &&str| !TOOLS.iter().any(|tool| rule.ends_with(tool));
+    assert!(!rules.iter().any(whole));
+
+    let line = claude(&home, folder, &[]).unwrap();
+    let rest = ["--strict-mcp-config", "--disallowedTools=mcp__*"];
+    assert_eq!(line[start.len()..], rest);
+
+    fs::write(home.join(".claude.json"), "{").unwrap();
+    let line = claude(&home, folder, &TOOLS);
+    assert_eq!(line.unwrap_err().to_string(), UNREADABLE);
+}
+
+#[test]
+fn hermes_keeps_its_servers_and_loses_its_own_tools() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.yaml");
+    let line = |tools: &[&str]| hermes(&file, tools).map(|line| line.join(" "));
+    assert_eq!(line(&TOOLS).unwrap(), "--toolsets todo");
+    let settings = "model:\n  default: made-up\nmcp_servers:\n  # Mail\n  gmail:\n    command: server\n    args:\n    - one: two\n  \"work-mail\":\n    url: https://mail.example.org\ntoolsets:\n- all\n";
+    fs::write(&file, settings).unwrap();
+    assert_eq!(
+        line(&TOOLS).unwrap(),
+        "--toolsets todo,mcp-gmail,mcp-work-mail"
+    );
+    assert_eq!(line(&[]).unwrap(), "--toolsets todo");
+    fs::write(&file, "mcp_servers: {}\n").unwrap();
+    assert_eq!(line(&TOOLS).unwrap(), "--toolsets todo");
+    for broken in [
+        "mcp_servers: {a: {command: b}}\n",
+        "mcp_servers:\n  a,all:\n    command: b\n",
+        "mcp_servers:\n  - a\n",
+        "mcp_servers:\n    a:\n      command: b\n  c:\n    command: d\n",
+    ] {
+        fs::write(&file, broken).unwrap();
+        assert_eq!(
+            line(&TOOLS).unwrap_err().to_string(),
+            UNREADABLE,
+            "{broken}"
+        );
+    }
+}
+
+#[test]
+fn an_agent_without_one_of_the_limits_is_too_old() {
+    for words in [
+        "error: unknown option '--restricted'",
+        "error: unexpected argument '--ignore-rules' found",
+        "Error: Unknown feature flag: shell_tool",
+        "hermes: error: unrecognized arguments: --toolsets",
+    ] {
+        assert!(too_old(words), "{words}");
+    }
+    assert!(!too_old("Please sign in again"));
+}
+
+#[cfg(feature = "geni-api")]
+#[test]
+fn a_profile_with_a_github_server_is_known_by_name_or_address() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let has = |settings: &str| {
+        fs::write(&file, settings).unwrap();
+        has_server(home.path(), "github")
+    };
+    assert!(has("[mcp_servers.GitHub]\nurl = \"https://example.org\"\n"));
+    assert!(has(
+        "[mcp_servers.code]\nurl = \"https://api.githubcopilot.com/mcp/\"\n"
+    ));
+    assert!(has(
+        "[mcp_servers.code]\ncommand = \"docker\"\nargs = [\"run\", \"ghcr.io/github/github-mcp-server\"]\n"
+    ));
+    assert!(!has(
+        "[mcp_servers.github]\ncommand = \"a\"\nenabled = false\n"
+    ));
+    assert!(!has("[mcp_servers.gmail]\ncommand = \"a\"\n"));
+    assert!(!has(""));
+}

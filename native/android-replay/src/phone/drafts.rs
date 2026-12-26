@@ -13,7 +13,10 @@ impl Phone {
             return false;
         };
         let result = Drafts::capture(scope, &self.drafts, &self.outgoing, &self.dismissed)
-            .and_then(|saved| Ok(Zeroizing::new(serde_json::to_string(&saved)?)))
+            .and_then(|mut saved| {
+                saved.letters = self.inbox.unsaved();
+                Ok(Zeroizing::new(serde_json::to_string(&saved)?))
+            })
             .and_then(|data| Vault::new(self.store.clone()).save(Record::Drafts, &data));
         self.drafts_changed = chat_draft::retry_after_save(result.is_ok());
         if result.is_err() {

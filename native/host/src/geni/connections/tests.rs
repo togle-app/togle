@@ -6,6 +6,59 @@ use togle_session::geni_connections::Check;
 
 const KEY: &str = "fixture-key-0000000000";
 
+#[test]
+fn captions_cannot_switch_accounts_after_review() -> Result<()> {
+    use togle_session::geni_connections::CaptionReview;
+    let slot = |id: &str| {
+        Slot::Known(Box::new(Entry {
+            id: id.into(),
+            name: "Work".into(),
+            credential: Credential {
+                service: Service::OpenAi,
+                address: String::new(),
+                model: "fixture".into(),
+                key: SecretText(KEY.into()),
+                context: format!("caption-fixture-{id}"),
+            },
+        }))
+    };
+    let mut book = Book {
+        format: FORMAT,
+        revision: "first".into(),
+        entries: vec![slot("a"), slot("b")],
+        routes: BTreeMap::new(),
+        taken: None,
+    };
+    let mut selection = super::super::Selection {
+        profile: None,
+        context: "fixture".into(),
+        connection: Some("b".into()),
+    };
+    let mut review = CaptionReview {
+        connection: "b".into(),
+        at: digest((&book.revision, &selection))?,
+    };
+    let key = caption_key(&book, &selection, Some(&review))?.unwrap();
+    assert_eq!(key.context, "caption-fixture-b");
+    review.connection = "a".into();
+    assert!(caption_key(&book, &selection, Some(&review)).is_err());
+    review.connection = "b".into();
+    selection.connection = Some("a".into());
+    assert!(caption_key(&book, &selection, Some(&review)).is_err());
+    selection.connection = Some("b".into());
+    // Replacing a key can keep both its name and ID.
+    book.revision = "second".into();
+    assert!(caption_key(&book, &selection, Some(&review)).is_err());
+    book.entries.pop();
+    assert!(caption_key(&book, &selection, Some(&review)).is_err());
+    // Older clients still use their single key.
+    assert_eq!(
+        caption_key(&book, &selection, None)?.unwrap().context,
+        "caption-fixture-a"
+    );
+    Ok(())
+}
+
 struct Desktop {
     root: tempfile::TempDir,
     geni: Geni,

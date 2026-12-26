@@ -3,8 +3,12 @@ use super::{
     manager::{Manager, Owner},
     now,
     reads::{Follows, Read, ReadProgress},
+    signed_in,
     vault::{Record, Vault},
 };
+mod channel;
+
+use crate::save::Saves;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -14,13 +18,15 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use togle_native_reach::{
-    Account, Courier, DeviceKind, DevicePresence, Identity, JoinedDevice, PeerExchange,
-    PeerMessage, RelayAuthorization, RelayEndpoint, Roster, stamp_device_protocol,
+    Account, AccountRefused, Courier, DeviceKind, DevicePresence, Identity, JoinedDevice,
+    PeerExchange, PeerMessage, RelayAuthorization, RelayEndpoint, Roster, stamp_device_protocol,
 };
 
 /// How often to ask who is online, and sooner after a device got lost.
 const REFRESH: Duration = Duration::from_secs(12);
 const SEARCH: Duration = Duration::from_secs(2);
+/// How soon to look again whether a change is on the disk.
+const SAVING: Duration = Duration::from_millis(15);
 /// Nothing waits longer than this for a look at the rest.
 const IDLE: Duration = Duration::from_millis(500);
 /// The relay takes so many messages in a second. Screens leave this room for
@@ -34,11 +40,32 @@ pub struct Broker(Arc<AtomicBool>);
 
 /// The host, as its paired devices use it.
 pub(crate) trait Service: Send + 'static {
-    fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Vec<Value>>;
+    fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Answers>;
     /// What devices hear without asking.
     fn news(&self, folder: &Path, book: &Roster, room: usize) -> Result<News>;
     /// The secure channel of this view ended.
     fn left(&self, view: &View);
+}
+
+/// The answers to one request. A device gets them once its change is saved.
+#[derive(Default)]
+pub(crate) struct Answers {
+    pub notes: Vec<Value>,
+    pub saves: Saves,
+}
+
+impl From<Vec<Value>> for Answers {
+    fn from(notes: Vec<Value>) -> Self {
+        let saves = Saves::default();
+        Self { notes, saves }
+    }
+}
+
+/// Answers that wait for the disk, and the connection they belong to.
+struct Late {
+    device: String,
+    connection: String,
+    answers: Answers,
 }
 
 #[derive(Default)]
@@ -99,7 +126,7 @@ impl Broker {
         setup: &mut Setup,
         service: impl Service,
     ) -> Result<Option<Self>> {
-        let taken = setup.reads.take();
+        let taken = setup.reads().take();
         let (reads, follows) = taken.context("Device connection already started")?;
         let Some(connection) = Connection::configured() else {
             return Ok(None);
@@ -130,6 +157,10 @@ impl Work {
             self.signal.attach(None);
             self.follows.lost(None);
             if let Err(error) = ended {
+                match error.downcast_ref::<AccountRefused>() {
+                    Some(why) => self.signal.refuse(Some(*why)),
+                    None => self.signal.unheard(),
+                }
                 trace(|| format!("Device relay disconnected: {error}"));
             }
             let steady = start.elapsed() > STEADY;
@@ -161,6 +192,7 @@ struct Link<'a> {
     headless: bool,
     /// When a device hears something next without asking.
     news: Option<Instant>,
+    late: Vec<Late>,
     work: &'a Work,
 }
 
@@ -210,28 +242,41 @@ impl Work {
             relay
         } else {
             let account = Account::new(&connection.account_origin, &connection.public_key)?;
-            let data = vault
-                .read(Record::Account)?
-                .context("Sign in to the Togle account that paired this computer")?;
-            let mut signed_in = account.restore(&data)?;
             let at = now()?;
-            if signed_in.access(at).is_none() {
-                signed_in = account
-                    .refresh(&signed_in, at)?
-                    .context("Sign in to the Togle account again")?;
-                vault.save(Record::Account, &signed_in.store_payload()?)?;
-            }
+            let session = signed_in(&vault, &account, at)?;
             ensure!(
-                signed_in.user() == joined.relay_pass.account_id(),
+                session.user() == joined.relay_pass.account_id(),
                 "This pairing belongs to a different account"
             );
-            let access = signed_in.access(at).context("The Togle sign-in expired")?;
-            endpoint_relay.connect_member(
+            let access = session.access(at).context("The Togle sign-in expired")?;
+            let opened = endpoint_relay.connect_member(
                 &identity,
                 &joined.relay_pass,
                 RelayAuthorization::Account(access),
-            )?
+            );
+            // The relay can refuse the account for longer than a membership
+            // runs. This computer still manages its group and takes devices
+            // out of it, unless a recovery gave the group to another one.
+            let refused = opened.as_ref().err();
+            let refused = refused.and_then(|error| error.downcast_ref::<AccountRefused>());
+            if refused.is_some_and(|why| *why != AccountRefused::GroupChanged)
+                && (restored || renewed)
+            {
+                let _changes = manager.lock().unwrap();
+                if same_group(&vault, &data)? {
+                    let renewed = joined.store_payload(&identity, &scope, at)?;
+                    vault.save(Record::Membership, &renewed)?;
+                }
+            }
+            opened?
         };
+        let mut owner = (!headless && identity.public_keys() == *joined.roster.owner())
+            .then(|| Owner::connect(manager.clone()));
+        // From here on a device leaves the group through this connection. One
+        // that left before is in the saved group only.
+        if !same_group(&vault, &data)? {
+            return Ok(());
+        }
         if restored || renewed {
             vault.save(
                 Record::Membership,
@@ -239,6 +284,7 @@ impl Work {
             )?;
         }
         signal.attach(Some(relay.waker()));
+        signal.refuse(None);
         trace(|| "Device relay connected".into());
         let mut link = Link {
             relay,
@@ -249,12 +295,14 @@ impl Work {
             reads: Vec::new(),
             headless,
             news: Some(Instant::now()),
+            late: Vec::new(),
             work: self,
         };
-        let mut owner = (!headless && link.identity.public_keys() == *link.joined.roster.owner())
-            .then(|| Owner::connect(manager.clone()));
         link.refresh_peers()?;
         while running.load(Ordering::Acquire) {
+            if signal.take_left() {
+                return Ok(());
+            }
             if let Some(owner) = &mut owner
                 && let Some(previous) = owner.service(
                     &mut link.relay,
@@ -275,7 +323,8 @@ impl Work {
                 Some(folder) => link.tell(folder, signal.take_changed())?,
                 None => None,
             };
-            let next = follows_on.into_iter().chain(news).min();
+            let late = link.answer_late()?;
+            let next = follows_on.into_iter().chain(news).chain(late).min();
             let wait = next.map_or(IDLE, |at| {
                 at.saturating_duration_since(Instant::now()).min(IDLE)
             });
@@ -306,7 +355,16 @@ impl Work {
                     continue;
                 };
                 let before = peer.connection_id().to_owned();
-                let event = match peer.receive(&link.identity, &link.joined.roster, at, packet) {
+                let side = channel::Side {
+                    identity: &link.identity,
+                    joined: &link.joined,
+                };
+                let mut out = Vec::new();
+                let event = channel::take(side, peer, packet, at, &mut out);
+                for packet in out {
+                    link.relay.post(packet)?;
+                }
+                let event = match event {
                     Ok(event) => event,
                     Err(error) => {
                         trace(|| format!("Device packet rejected: {error}"));
@@ -319,11 +377,6 @@ impl Work {
                     follows.lost(Some(&id));
                 }
                 match event {
-                    PeerMessage::Send(outbound) => {
-                        for packet in outbound {
-                            link.relay.post(packet)?;
-                        }
-                    }
                     PeerMessage::Application(request) => {
                         trace(|| match request["kind"].as_str() {
                             Some("want") => "Device session list requested".into(),
@@ -363,10 +416,11 @@ impl Work {
                             continue;
                         }
                         let opened = link.reads.iter().filter(|read| read.host == id);
-                        if let Some((binding, lease, seen)) =
-                            { opened }.find_map(|read| read.follows(&request))
+                        let came = Instant::now();
+                        if let Some((binding, live)) =
+                            { opened }.find_map(|read| read.follows(&request, came))
                         {
-                            follows.add(binding, lease, seen, Instant::now());
+                            follows.add(binding, live, came);
                         }
                         if let Some((index, progress)) =
                             link.reads.iter_mut().enumerate().find_map(|(index, read)| {
@@ -399,12 +453,15 @@ impl Work {
                             device: &id,
                             connection: peer.connection_id(),
                         };
-                        if let Ok(responses) = service.respond(folder, &from, request) {
-                            for mut response in responses {
-                                stamp_device_protocol(&mut response);
-                                let packet = peer.seal(&response, &link.joined.roster, now()?)?;
-                                link.relay.post(packet)?;
-                            }
+                        let connection = peer.connection_id().to_owned();
+                        if let Ok(answers) = service.respond(folder, &from, request) {
+                            link.late.push(Late {
+                                device: id,
+                                connection,
+                                answers,
+                            });
+                            // Most requests save nothing, so they answer now.
+                            link.answer_late()?;
                         }
                     }
                     PeerMessage::Roster(update) => {
@@ -419,8 +476,8 @@ impl Work {
                                         .is_err()
                                     {
                                         // Never reopen with the superseded authorization.
-                                        vault
-                                            .save(Record::Membership, "pairing-refresh-required")?;
+                                        let ended = link.joined.ended_payload(&scope)?;
+                                        vault.save(Record::Membership, &ended)?;
                                     }
                                     return Err(error);
                                 }
@@ -433,7 +490,7 @@ impl Work {
                             link.refresh_peers()?;
                         }
                     }
-                    PeerMessage::Ignore => {}
+                    PeerMessage::Send(_) | PeerMessage::Ignore => {}
                 }
             }
             if link.refresh <= Instant::now() {
@@ -455,6 +512,12 @@ impl Work {
         }
         Ok(())
     }
+}
+
+/// Whether nobody changed the saved group since this connection read it.
+fn same_group(vault: &Vault, read: &str) -> Result<bool> {
+    let saved = vault.read(Record::Membership)?;
+    Ok(saved.is_some_and(|saved| saved.as_str() == read))
 }
 
 fn allowed_peer(headless: bool, kind: DeviceKind) -> bool {
@@ -541,6 +604,28 @@ impl Link<'_> {
         Ok(self.news)
     }
 
+    /// Sends the answers whose changes are on the disk now. The terminals of
+    /// other devices go on while one waits. Returns when to look again.
+    fn answer_late(&mut self) -> Result<Option<Instant>> {
+        let ready = self.late.extract_if(.., |late| late.answers.saves.ready());
+        for late in ready.collect::<Vec<_>>() {
+            let peer = self.peers.get_mut(&late.device);
+            let peer = peer.filter(|peer| peer.ready() && peer.connection_id() == late.connection);
+            let Some(peer) = peer else { continue };
+            if late.answers.saves.wait().is_err() {
+                continue;
+            }
+            for mut note in late.answers.notes {
+                stamp_device_protocol(&mut note);
+                let packet = peer.seal(&note, &self.joined.roster, now()?)?;
+                self.relay.post(packet)?;
+            }
+        }
+        Ok((!self.late.is_empty()).then(|| Instant::now() + SAVING))
+    }
+
+    /// Tells the devices that are connected now. Every other one gets the list
+    /// as soon as its channel is open.
     fn share_roster(&mut self, previous: &Roster) {
         let Ok(at) = now() else { return };
         for (device, peer) in &mut self.peers {
@@ -624,6 +709,7 @@ impl Link<'_> {
             .map(|device| device.device)
             .collect();
         trace(|| format!("Trusted online devices: {}", online.len()));
+        self.work.signal.meet(online.iter().cloned().collect());
         self.reads.retain_mut(|read| {
             !self.peers.contains_key(&read.host) || online.contains(&read.host) || read.reset()
         });

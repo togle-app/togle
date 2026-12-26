@@ -1,14 +1,27 @@
 //! Local requests that can wait on a particular terminal. The session table
 //! protects admission and identity, but no renderer or editor waits on it.
+use super::table::MutexGuard;
 use super::{Host, Mutex, Reply, Result};
 use anyhow::ensure;
-use std::sync::MutexGuard;
 
 /// Autosave and history need the committed journal. Release the table until
 /// the editor is done, then recheck identity before the usual admission and
 /// draft version checks. New sends reserve under this same table lock.
 pub(super) fn after_send(host: &Mutex<Host>, session: u64) -> Result<MutexGuard<'_, Host>> {
     after_editor(host, |table| table.cli.get(&session))
+}
+
+/// An agent can answer a message while the host still looks whether it
+/// arrived. Its tools wait until that is known, or its answer would go to a
+/// message that nobody received.
+#[cfg(feature = "geni-api")]
+pub(super) fn after_message<'a>(
+    host: &'a Mutex<Host>,
+    key: &togle_session::SecretText,
+) -> Result<MutexGuard<'a, Host>> {
+    after_editor(host, |table| {
+        table.cli.values().find(|journal| journal.holds(&key.0))
+    })
 }
 
 fn after_editor<T>(
@@ -46,6 +59,22 @@ pub(super) fn send(
     Ok(Reply::Queued)
 }
 
+/// Stops a turn or sends what waits. The agent can take a moment to show it.
+pub(super) fn control(
+    host: &Mutex<Host>,
+    session: u64,
+    control: togle_session::TurnControl,
+) -> Result<Reply> {
+    let outgoing = {
+        let mut host = after_send(host, session)?;
+        host.admit(false)?;
+        host.ensure_job_idle(session)?;
+        host.journal(session)?.outgoing()?
+    };
+    let draft = outgoing.control(control)?;
+    Ok(draft.map_or(Reply::Ok, Reply::Draft))
+}
+
 pub(super) fn screen(
     host: &Mutex<Host>,
     session: u64,
@@ -63,15 +92,12 @@ pub(super) fn screen(
     };
     let screen = reader.viewer(revision, history_rows, packed)?;
     // A resumed terminal can reuse the same logical ID and even a PID.
-    // Do not deliver its predecessor's pixels or mark the new one viewed.
+    // Do not deliver its predecessor's pixels.
     let mut host = host.lock().unwrap();
     ensure!(
         reader.current(&host.session(session)?.process),
         "The terminal changed. Open the current session."
     );
-    if let Some(agent) = host.cli.get(&session) {
-        agent.viewed();
-    }
     Ok(Reply::Screen(screen))
 }
 
@@ -116,7 +142,7 @@ fn autosave_releases_the_table_and_rechecks_the_editor_and_version() -> Result<(
                 outgoing.send(draft.text, Some(draft.version), None, false)?;
                 "draft changed"
             };
-            let error = saving.join().unwrap().err().expect("refuse a stale draft");
+            let error = saving.join().unwrap().expect_err("refuse a stale draft");
             assert!(error.to_string().contains(expected), "{error}");
             Ok(())
         })?;

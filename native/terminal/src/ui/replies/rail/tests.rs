@@ -80,6 +80,7 @@ fn render_turns(
                     for index in shown.clone() {
                         let text = QUESTIONS[index];
                         let card = YouCard {
+                            sender: None,
                             text,
                             at: Some(1_780_123_456_000),
                             ticks: Ticks::Taken,
@@ -271,6 +272,7 @@ fn a_pinned_task_prompt_masks_the_full_answer_row_including_beside_the_bubble() 
             let mut rail = ThreadRail::new(ui, Id::new("pinned-task"), 1);
             let text = r#"<send_user_message_question_reply>[{"questionItemId":"a","question":"Which devices?","answer":"Use both"}]</send_user_message_question_reply>"#;
             let card = YouCard {
+                sender: None,
                 text, at:None, ticks:Ticks::Taken, pictures:false, page:Some(crate::ui::TaskPage::Wide),
             };
             ui.set_width(620.);

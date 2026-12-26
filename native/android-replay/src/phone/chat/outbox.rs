@@ -5,17 +5,20 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use togle_native_reach::{DeviceAction, DeviceChat};
+use togle_native_reach::{DeviceAction, DeviceChat, DeviceTask};
 
 /// Nobody expects a press to work after this time. A message can wait.
 const LASTS: Duration = Duration::from_secs(10);
 /// A turn needs a moment to end. Stop stays pressed that long.
 const STOPS: Duration = Duration::from_millis(1500);
+/// An agent goes on this soon after an answer, or it did not take it.
+const SETTLES: Duration = Duration::from_secs(5);
 
 const NOT_SENT: &str = "Not sent. Try again.";
 const LATE: &str = "This was not sent in time. Try again.";
 const CHANGED: &str = "This conversation changed. Check it and try again.";
 pub(super) const UNCONFIRMED: &str = "The computer did not confirm the message.";
+const STILL_ASKS: &str = "The computer did not confirm the answer. Open the agent to check.";
 
 pub(in crate::phone) enum Job {
     Act(DeviceAction),
@@ -38,6 +41,9 @@ pub(in crate::phone) struct Press {
     pub host: String,
     pub task: String,
     pub conversation: Option<String>,
+    /// Someone answered on a page that lists what the agent asks. The request
+    /// itself then says where the answer belongs.
+    listed: bool,
     pub job: Job,
     /// A press does not outlive the time that the app stays open.
     generation: u32,
@@ -78,7 +84,22 @@ impl Press {
             host,
             task: chat.task.clone(),
             conversation: chat.conversation.clone(),
+            listed: false,
             job,
+            generation,
+            at: Instant::now(),
+            state: State::Waiting,
+        }
+    }
+
+    /// An answer from a page that lists what the agents ask.
+    pub fn listed(host: String, task: String, action: DeviceAction, generation: u32) -> Self {
+        Self {
+            host,
+            task,
+            conversation: None,
+            listed: true,
+            job: Job::Act(action),
             generation,
             at: Instant::now(),
             state: State::Waiting,
@@ -93,6 +114,7 @@ impl Press {
             host: reply.host.clone(),
             task,
             conversation: conversation.map(str::to_owned),
+            listed: false,
             job: Job::Act(DeviceAction::Send {
                 id: reply.id.clone(),
                 at,
@@ -135,7 +157,8 @@ impl Press {
         if self.message().is_none() && self.at.elapsed() >= LASTS {
             return Go::Never(LATE);
         }
-        if open.is_some_and(|chat| chat.conversation != self.conversation) {
+        let moved = |chat: &DeviceChat| chat.conversation != self.conversation;
+        if !self.listed && open.is_some_and(moved) {
             return Go::Never(CHANGED);
         }
         match (&self.job, open) {
@@ -181,10 +204,10 @@ impl Press {
         match &self.job {
             Job::Act(DeviceAction::Send { .. }) if self.state == State::Waiting => NOT_SENT,
             Job::Act(DeviceAction::Send { .. }) => UNCONFIRMED,
-            Job::Act(DeviceAction::Continue(_)) => "The host could not continue this session.",
+            Job::Act(DeviceAction::Continue(_)) => "The computer could not continue this session.",
             Job::Act(
                 DeviceAction::Choice { .. } | DeviceAction::Decide { .. } | DeviceAction::Answer(_),
-            ) => "The host did not confirm the decision.",
+            ) => "The computer did not confirm the decision.",
             Job::Act(DeviceAction::Yolo { .. }) => "Check the session before trying again.",
             Job::Act(_) => "The computer did not confirm the action.",
             Job::Picture { .. } => NOT_SENT,
@@ -341,7 +364,7 @@ impl Outbox {
                 return true;
             }
             match (&press.job, press.request()) {
-                (Job::Act(DeviceAction::Stop), _) => {
+                (Job::Act(DeviceAction::Stop { .. }), _) => {
                     at.elapsed() < STOPS && chat.state.as_deref() != Some("idle")
                 }
                 // Only the list of sessions says how YOLO stands.
@@ -354,21 +377,66 @@ impl Outbox {
                                 .is_some_and(|token| token.0 == answer.token.0)
                     })
                 }
-                (_, Some(request)) => {
-                    let mut asked = chat.pending.iter().flatten();
-                    asked.any(|asked| asked.id == request)
-                }
+                (_, Some(request)) => chat.waits_with(request),
                 _ => false,
             }
         });
     }
 
-    /// A new list of sessions came from this computer.
-    pub fn listed(&mut self, host: &str) {
+    /// A new list of sessions came from this computer. It shows how YOLO
+    /// stands and what the agents ask. The conversation that is `open` says
+    /// itself what became of an answer.
+    pub fn listed(&mut self, host: &str, rows: &[DeviceTask], open: Option<&str>) {
+        let trouble = &mut self.trouble;
         self.presses.retain(|press| {
-            let yolo = matches!(press.job, Job::Act(DeviceAction::Yolo { .. }));
-            press.host != host || !yolo || !matches!(press.state, State::Taken(_))
+            let State::Taken(at) = press.state else {
+                return true;
+            };
+            if press.host != host {
+                return true;
+            }
+            if matches!(press.job, Job::Act(DeviceAction::Yolo { .. })) {
+                return false;
+            }
+            let Some(request) = press.request() else {
+                return true;
+            };
+            if open == Some(press.task.as_str()) {
+                return true;
+            }
+            let mut rows = rows.iter().filter(|row| row.key == press.task);
+            if !rows.any(|row| row.waits_with(request)) {
+                return false;
+            }
+            if at.elapsed() >= SETTLES {
+                *trouble = Some(Trouble {
+                    host: press.host.clone(),
+                    task: press.task.clone(),
+                    request: Some(request.to_owned()),
+                    yolo: false,
+                    text: STILL_ASKS.to_owned(),
+                });
+                return false;
+            }
+            true
         });
+    }
+
+    /// Someone answered this request, and its computer has not said more yet.
+    pub fn answers(&self, host: &str, task: &str, request: &str) -> bool {
+        let mut presses = self.presses.iter();
+        presses.any(|press| press.belongs_to(host, task) && press.request() == Some(request))
+    }
+
+    /// What went wrong in a session, with this request or with anything else.
+    pub fn trouble_in(&self, host: &str, task: &str, asked: Option<&str>) -> Option<&str> {
+        let trouble = self.trouble.as_ref().filter(|trouble| {
+            trouble.host == host
+                && trouble.task == task
+                && trouble.request.as_deref() == asked
+                && !trouble.yolo
+        });
+        trouble.map(|trouble| trouble.text.as_str())
     }
 
     /// Something that went wrong without a press that waits.
@@ -393,7 +461,7 @@ impl Outbox {
     }
 
     /// Something still needs an answer from a computer.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", test))]
     pub fn is_busy(&self) -> bool {
         let mut presses = self.presses.iter();
         presses.any(|press| !matches!(press.state, State::Taken(_)))
@@ -428,8 +496,8 @@ impl<'a> Presses<'a> {
 
     pub fn stopping(self) -> bool {
         let stops = self.find(|action, state| match (action, state) {
-            (DeviceAction::Stop, State::Taken(at)) => (at.elapsed() < STOPS).then_some(()),
-            (DeviceAction::Stop, _) => Some(()),
+            (DeviceAction::Stop { .. }, State::Taken(at)) => (at.elapsed() < STOPS).then_some(()),
+            (DeviceAction::Stop { .. }, _) => Some(()),
             _ => None,
         });
         stops.is_some()
@@ -520,13 +588,7 @@ impl<'a> Presses<'a> {
 
     /// What went wrong, with this request or with anything else.
     pub fn trouble(self, asked: Option<&str>) -> Option<&'a str> {
-        let trouble = self.outbox.trouble.as_ref().filter(|trouble| {
-            trouble.host == self.host
-                && trouble.task == self.task
-                && trouble.request.as_deref() == asked
-                && !trouble.yolo
-        });
-        trouble.map(|trouble| trouble.text.as_str())
+        self.outbox.trouble_in(self.host, self.task, asked)
     }
 }
 

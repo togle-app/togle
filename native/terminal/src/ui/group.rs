@@ -6,14 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_session::group_reports::{
-    Page, ProjectCalendar, ProjectInbox, ProjectInboxAgent, ProjectInboxItem, Report,
+    CheckStatus, Page, ProjectCalendar, ProjectInbox, ProjectInboxAgent, ProjectInboxItem, Report,
 };
 
 mod calendar;
 mod discussion;
 mod status;
-pub use calendar::{Calendar, CalendarKey, Event, EventKey, prepare_event};
-pub use discussion::{InboxPane, PairedInbox};
+pub use calendar::{Calendar, CalendarKey, Event, EventKey};
+pub use discussion::PairedInbox;
 pub use status::CheckList;
 
 const REFRESH: Duration = Duration::from_secs(5);
@@ -26,9 +26,18 @@ struct Source {
     refresh: bool,
     failed: bool,
     report: Option<Report>,
+    /// How its last checks went, also after it stopped to answer.
+    known: Vec<CheckStatus>,
     preparation: bool,
 }
 impl Source {
+    fn origin<'a>(&'a self, id: &'a str) -> Origin<'a> {
+        Origin {
+            id,
+            name: &self.name,
+            preparation: self.preparation,
+        }
+    }
     fn fresh(&self, now: Instant) -> bool {
         self.checked
             .is_some_and(|at| now.saturating_duration_since(at) < EXPIRE)
@@ -53,17 +62,12 @@ pub struct Row<'a, T> {
 }
 
 /// A shared source starts with its service, such as "Email · Work".
-fn service_named(source: &str) -> Option<togle_session::Service> {
+pub fn service_named(source: &str) -> Option<togle_session::Service> {
     togle_session::Service::INBOX
         .into_iter()
         .find(|service| source.split(" · ").next() == Some(service.label()))
 }
 
-impl Row<'_, ProjectInboxAgent> {
-    pub fn service(&self) -> Option<togle_session::Service> {
-        service_named(&self.data.source)
-    }
-}
 impl Row<'_, ProjectInboxItem> {
     pub fn service(&self) -> Option<togle_session::Service> {
         service_named(&self.data.source)
@@ -105,27 +109,6 @@ impl<'a> InboxList<'a> {
         list.agents
             .sort_by(|a, b| (&a.data.source, a.host.name).cmp(&(&b.data.source, b.host.name)));
         list
-    }
-    pub fn open(&self) -> usize {
-        self.items.iter().filter(|row| !row.data.handled).count()
-    }
-    pub fn pending_for(&self, agent: &Row<'_, ProjectInboxAgent>) -> usize {
-        self.open_for(agent).count()
-    }
-    /// The updates of one agent that still need the person.
-    pub fn open_for<'b>(
-        &'b self,
-        agent: &'b Row<'a, ProjectInboxAgent>,
-    ) -> impl Iterator<Item = &'b Row<'a, ProjectInboxItem>> {
-        self.items.iter().filter(|item| {
-            item.host.id == agent.host.id
-                && !item.data.handled
-                && item.data.access.as_ref().is_some_and(|access| {
-                    access.grant == agent.data.access.grant
-                        && access.target.job == agent.data.access.target.job
-                        && access.target.version == agent.data.access.target.version
-                })
-        })
     }
 }
 impl Feed {
@@ -185,12 +168,44 @@ impl Feed {
         }
         self.last = None;
     }
-    pub fn next(&self, now: Instant, preferred: Option<&str>) -> Option<&str> {
-        self.next_available(now, preferred, |_| true)
+    /// The app was away. What every computer said last stays to look at until
+    /// it answers once more. Nobody acts on it before that.
+    pub fn ask_again(&mut self) {
+        for source in self.sources.values_mut() {
+            source.checked = None;
+            source.refresh = false;
+        }
+        self.last = None;
     }
+    /// Nothing of this computer is there to look at.
+    pub fn lacks(&self, id: &str) -> bool {
+        self.sources
+            .get(id)
+            .is_some_and(|source| source.report.is_none())
+    }
+    /// This computer answered that it shares none of it with this device.
+    pub fn withheld(&self, id: &str) -> bool {
+        self.lacks(id) && !self.sources[id].failed && !self.unread(id)
+    }
+    /// This computer has neither answered nor failed so far.
+    pub fn unread(&self, id: &str) -> bool {
+        self.lacks(id) && self.sources[id].checked.is_none()
+    }
+
     pub fn next_available(
         &self,
         now: Instant,
+        preferred: Option<&str>,
+        available: impl Fn(&str) -> bool,
+    ) -> Option<&str> {
+        self.next_after(now, REFRESH, preferred, available)
+    }
+    /// A feed behind another page is read less often, so `every` says how long
+    /// a report lasts.
+    pub fn next_after(
+        &self,
+        now: Instant,
+        every: Duration,
         preferred: Option<&str>,
         available: impl Fn(&str) -> bool,
     ) -> Option<&str> {
@@ -207,7 +222,7 @@ impl Feed {
                 source.refresh
                     || source
                         .checked
-                        .is_none_or(|at| now.saturating_duration_since(at) >= REFRESH)
+                        .is_none_or(|at| now.saturating_duration_since(at) >= every)
             })
             .min_by_key(|(id, source)| {
                 (
@@ -235,6 +250,11 @@ impl Feed {
         let Some(source) = self.sources.get_mut(id) else {
             return false;
         };
+        source.known = report
+            .as_ref()
+            .map(Report::checks)
+            .unwrap_or_default()
+            .to_vec();
         source.report = report;
         source.checked = Some(now);
         source.refresh = false;
@@ -271,16 +291,20 @@ impl Feed {
         self.sources
             .iter()
             .filter(move |(_, source)| source.fresh(now))
-            .filter_map(|(id, source)| {
-                Some((
-                    Origin {
-                        id,
-                        name: &source.name,
-                        preparation: source.preparation,
-                    },
-                    source.report.as_ref()?,
-                ))
-            })
+            .filter_map(|(id, source)| Some((source.origin(id), source.report.as_ref()?)))
+    }
+    /// What each computer said last. It is there to look at while the next
+    /// answer is on its way. Whoever does something with it needs a fresh one.
+    pub fn last(&self) -> impl Iterator<Item = (Origin<'_>, &Report)> {
+        let sources = self.sources.iter();
+        sources.filter_map(|(id, source)| Some((source.origin(id), source.report.as_ref()?)))
+    }
+    /// The computers that stopped to answer, with how their last checks went.
+    pub fn away(&self) -> impl Iterator<Item = (Origin<'_>, &[CheckStatus])> {
+        let sources = self.sources.iter();
+        sources
+            .filter(|(_, source)| source.failed && !source.known.is_empty())
+            .map(|(id, source)| (source.origin(id), &source.known[..]))
     }
     pub fn inbox(&self, now: Instant) -> InboxList<'_> {
         InboxList::collect(self.live(now).filter_map(|(host, report)| {
@@ -291,34 +315,14 @@ impl Feed {
             }
         }))
     }
+    /// How the last check of every agent went, by computer.
+    pub fn checks(&self, now: Instant) -> impl Iterator<Item = (Origin<'_>, &[CheckStatus])> {
+        self.live(now).map(|(host, report)| (host, report.checks()))
+    }
     pub fn calendars(&self, now: Instant) -> impl Iterator<Item = (Origin<'_>, &ProjectCalendar)> {
         self.live(now).filter_map(|(host, report)| {
             if let Report::Meetings(list) = report {
                 Some((host, list))
-            } else {
-                None
-            }
-        })
-    }
-    /// A fresh full Inbox report supersedes an earlier directory count.
-    /// A denial clears the badge immediately even if the directory is older.
-    pub fn newer_count(&self, id: &str, since: Instant, now: Instant) -> Option<usize> {
-        let source = self.sources.get(id)?;
-        if self.page != Some(Page::Inbox) || !source.fresh(now) || source.checked? < since {
-            return None;
-        }
-        Some(match &source.report {
-            Some(Report::Inbox(list)) => list.items.iter().filter(|item| !item.handled).count(),
-            _ => 0,
-        })
-    }
-    pub fn inbox_counts(&self, now: Instant) -> impl Iterator<Item = (&str, usize)> {
-        self.live(now).filter_map(|(host, report)| {
-            if let Report::Inbox(list) = report {
-                Some((
-                    host.id,
-                    list.items.iter().filter(|item| !item.handled).count(),
-                ))
             } else {
                 None
             }

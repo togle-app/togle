@@ -67,22 +67,31 @@ impl Launcher {
     /// `togle run claude` without a task, or a second start of Togle.
     pub(super) fn take_requests(&mut self, ctx: &Context) {
         ctx.request_repaint_after(LOOK);
-        let waits = self.looked.is_some_and(|last| last.elapsed() < LOOK);
-        if waits || !self.client.supports_agent_start() {
+        let now = Instant::now();
+        // The first look is due at once.
+        let first = || now.checked_sub(LOOK).unwrap_or(now);
+        let last = *self.looked.get_or_insert_with(first);
+        if now.duration_since(last) < LOOK || !self.client.supports_agent_start() {
             return;
         }
-        self.looked = Some(Instant::now());
         let Ok(program) = std::env::current_exe() else {
             return;
         };
-        match self.client.call(Action::TakeWindowRequest { program }) {
-            Ok(Reply::WindowRequest(Some(WindowRequest::Show))) => {
+        let action = || Action::TakeWindowRequest { program };
+        let reply = self.wanted.poll_once(ctx, &self.client, last, action);
+        let Some(reply) = reply else {
+            return;
+        };
+        self.looked = Some(Instant::now());
+        match reply {
+            Reply::WindowRequest(Some(WindowRequest::Show)) => {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
-            Ok(Reply::WindowRequest(Some(WindowRequest::TaskBox { provider, folder }))) => {
-                self.error = self.refresh().err().map(|error| error.to_string());
+            Reply::WindowRequest(Some(WindowRequest::TaskBox { provider, folder })) => {
+                self.error = None;
+                self.reload_sessions();
                 let opening = crate::quick_task::Opening {
                     provider: Some(provider),
                     folder: Some(folder),

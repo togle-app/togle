@@ -1,4 +1,5 @@
 use super::*;
+use crate::devices::Reach;
 
 fn host(id: &str, scope: &str) -> PairedHost {
     serde_json::from_value(serde_json::json!({
@@ -32,6 +33,7 @@ fn report(entry: &mut Entry, at: Instant, rows: Vec<SharedSession>) {
             sessions: rows,
             history: None,
             can_setup: true,
+            geni_sessions: false,
             can_usage: Some(true),
             services: None,
             group_access: None,
@@ -56,52 +58,52 @@ fn shared_review_needs_one_current_readable_agent_on_the_same_pairing() {
         agents: vec!["7".into()],
         revision: None,
     };
-    let mut tasks = PairedTasks::from_report(host("one", "scope"), now, task.clone());
+    let tasks = PairedTasks::from_report(host("one", "scope"), now, task.clone());
     report(
         directory.catalog.entries.get_mut("two").unwrap(),
         now,
         vec![row("7")],
     );
-    assert!(tasks.conversation("one", 8, &directory, false).is_none());
+    // The page shows the conversation of a task only with an agent of its own.
+    let agent = |tasks: &PairedTasks, task: &PairedProjectTask, directory: &PairedSessions| {
+        tasks.agent("one", task, directory)
+    };
+    assert_eq!(agent(&tasks, &task, &directory), None);
     let update = |directory: &mut PairedSessions, at, rows| {
         report(directory.catalog.entries.get_mut("one").unwrap(), at, rows)
     };
     let mut a = row("7");
     update(&mut directory, now - EXPIRY, vec![a.clone()]);
-    assert!(tasks.conversation("one", 8, &directory, false).is_none());
+    assert_eq!(agent(&tasks, &task, &directory), None);
     a.profile_label = Some("Research".into());
     update(&mut directory, now, vec![a.clone()]);
     assert_eq!(
         tasks.activity("one", &task, &directory).status,
         TaskStatus::Working
     );
-    assert_eq!(
-        tasks.agent("one", &task, &directory),
-        Some((7, "Claude Code · Research".into()))
-    );
-    {
-        let linked = tasks.conversation("one", 8, &directory, true).unwrap();
-        assert!(!linked.can_mark());
-        assert!(linked.can_open(&directory));
-        directory.chat.sending = true;
-        assert!(!linked.can_open(&directory));
-        directory.chat.sending = false;
-    }
-    let mut expired = PairedTasks::from_report(host("one", "scope"), now - EXPIRY, task.clone());
-    assert!(expired.conversation("one", 8, &directory, false).is_none());
-    let mut replacement = PairedTasks::from_report(host("one", "new"), now, task.clone());
-    assert!(
-        replacement
-            .conversation("one", 8, &directory, false)
-            .is_none()
-    );
+    let current = Some((7, "Claude Code · Research".to_owned()));
+    assert_eq!(agent(&tasks, &task, &directory), current);
+    // Its computer shares this task without a way to change it.
+    let can = tasks.can("one", 8, &directory).unwrap();
+    assert!(can.reads && !can.mark && !can.rename && !can.saves);
+    assert_eq!(can.agents, [("7".to_owned(), "Ticket 7".to_owned())]);
+    assert!(directory.can_open("one", "7"));
+    directory.chat.sending = true;
+    assert!(!directory.can_open("one", "7"));
+    directory.chat.sending = false;
+    let expired = PairedTasks::from_report(host("one", "scope"), now - EXPIRY, task.clone());
+    assert_eq!(expired.can("one", 8, &directory), None);
+    let replacement = PairedTasks::from_report(host("one", "new"), now, task.clone());
+    assert_eq!(agent(&replacement, &task, &directory), None);
+    let can = replacement.can("one", 8, &directory).unwrap();
+    assert!(can.agents.is_empty());
     let mut ambiguous = task.clone();
     ambiguous.agents.push("12".into());
-    let mut multi = PairedTasks::from_report(host("one", "scope"), now, ambiguous);
-    assert!(multi.conversation("one", 8, &directory, false).is_none());
+    let multi = PairedTasks::from_report(host("one", "scope"), now, ambiguous.clone());
+    assert_eq!(agent(&multi, &ambiguous, &directory), None);
     // Older replies cannot supersede the current grant.
     update(&mut directory, now - EXPIRY, vec![]);
-    assert!(tasks.conversation("one", 8, &directory, false).is_some());
+    assert_eq!(agent(&tasks, &task, &directory), current);
     a.waiting = true;
     update(&mut directory, now, vec![a.clone()]);
     assert_eq!(
@@ -116,7 +118,7 @@ fn shared_review_needs_one_current_readable_agent_on_the_same_pairing() {
     task.done = false;
     a.can_read = false;
     update(&mut directory, now, vec![a.clone()]);
-    assert!(tasks.conversation("one", 8, &directory, false).is_none());
+    assert_eq!(agent(&tasks, &task, &directory), None);
     assert_eq!(
         tasks.activity("one", &task, &directory).status,
         TaskStatus::Open
@@ -124,7 +126,7 @@ fn shared_review_needs_one_current_readable_agent_on_the_same_pairing() {
     a.can_read = true;
     a.agent = "terminal".into();
     update(&mut directory, now, vec![a]);
-    assert!(tasks.conversation("one", 8, &directory, false).is_none());
+    assert_eq!(agent(&tasks, &task, &directory), None);
 }
 
 #[test]
@@ -427,6 +429,7 @@ fn new_sessions_and_dev_reload_require_current_reports_on_the_same_host() {
             sessions: vec![],
             history: None,
             can_setup: false,
+            geni_sessions: false,
             can_usage: Some(false),
             services: None,
             group_access: None,
@@ -490,17 +493,16 @@ fn session_permissions_and_counts_follow_the_latest_report() {
         at,
         vec![other],
     );
-    for (search, expected) in [
-        ("", [2, 1, 1, 1]),
-        ("CLAUDE", [1, 1, 0, 1]),
-        ("Server Two", [1, 0, 1, 0]),
-        ("waiting", [1, 1, 0, 1]),
-        ("missing", [0; 4]),
-    ] {
-        let mut counts = [0; 4];
-        paired.counts(&mut counts, search, 500);
-        assert_eq!(counts, expected, "{search}");
-    }
+    let list = paired.listed(false);
+    let listed: Vec<_> = list
+        .iter()
+        .map(|one| (one.host.name.as_str(), one.reach, one.rows.len()))
+        .collect();
+    let online = Reach::Online;
+    assert_eq!(
+        listed,
+        [("Server one", online, 1), ("Server two", online, 1)]
+    );
     paired.device = Some("one".into());
     paired.selected = Some(("first".into(), "Old title".into()));
     paired.chat.view.can_send = true;
@@ -565,20 +567,57 @@ fn paired_layouts_clear_on_permission_and_pairing_changes() {
 }
 
 #[test]
-fn plain_terminal_reports_never_count_as_agents() {
+fn a_computer_that_went_away_keeps_its_last_sessions_until_it_answers() {
     let mut paired = PairedSessions::default();
-    paired.replace_hosts(vec![host("pc", "first")]);
-    let mut plain = row("shell");
-    plain.agent = "terminal".into();
-    plain.can_read = false;
-    report(
-        paired.catalog.entries.get_mut("pc").unwrap(),
-        Instant::now(),
-        vec![plain, row("real")],
-    );
-    let mut counts = [0; 4];
-    paired.counts(&mut counts, "", 500);
-    assert_eq!(counts[0], 1);
+    paired.replace_hosts(vec![host("one", "first"), host("two", "second")]);
+    let listed = |paired: &mut PairedSessions| {
+        let list = paired.listed(false);
+        let list = list.into_iter().map(|one| {
+            let rows = one.rows.iter().map(|row| row.key.clone()).collect();
+            (one.reach, rows, one.starts)
+        });
+        list.collect::<Vec<(Reach, Vec<String>, bool)>>()
+    };
+    let none = (Reach::Connecting, vec![], false);
+    assert_eq!(listed(&mut paired), [none.clone(), none.clone()]);
+    let now = Instant::now();
+    let one = paired.catalog.entries.get_mut("one").unwrap();
+    report(one, now - EXPIRY, vec![row("7"), row("8")]);
+    // The last answer is too old. Its sessions stay, and nothing starts there.
+    let sessions = vec!["7".to_owned(), "8".to_owned()];
+    let one = &listed(&mut paired)[0];
+    assert_ne!(one.0, Reach::Online);
+    assert!(one.1 == sessions && !one.2);
+    let one = paired.catalog.entries.get_mut("one").unwrap();
+    report(one, now, vec![row("8")]);
+    let back = (Reach::Online, vec!["8".to_owned()], true);
+    assert_eq!(listed(&mut paired), [back, none]);
+    // Another pairing of the same computer starts from nothing.
+    paired.replace_hosts(vec![host("one", "replacement")]);
+    assert_eq!(listed(&mut paired).len(), 1);
+    assert!(listed(&mut paired)[0].1.is_empty());
+}
+
+#[test]
+fn a_session_of_a_computer_that_is_away_opens_as_soon_as_it_is_back() {
+    let mut paired = PairedSessions::default();
+    paired.replace_hosts(vec![host("one", "first"), host("two", "second")]);
+    let now = Instant::now();
+    let one = paired.catalog.entries.get_mut("one").unwrap();
+    report(one, now - EXPIRY, vec![row("7")]);
+    paired.wait_for("one", "gone");
+    assert!(!paired.in_use(), "nobody listed this session");
+    paired.wait_for("one", "7");
+    let front = Some(("one".to_owned(), "7".to_owned()));
+    assert_eq!(paired.front(), front);
+    assert!(paired.selected.is_none() && paired.in_use());
+    // Its computer answers without it.
+    let one = paired.catalog.entries.get_mut("one").unwrap();
+    report(one, now, vec![row("8")]);
+    assert!(paired.catalog.entries["one"].current(now).is_some());
+    // Opening this computer's own sessions ends the wait.
+    paired.show_local();
+    assert_eq!(paired.front(), None);
 }
 
 #[path = "tests/departure.rs"]

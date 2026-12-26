@@ -1,12 +1,13 @@
 //! The thread that holds the connection of a terminal. The page tells it what
 //! someone does, and finds in a mailbox what the host says.
 use super::{
-    Connection, KeptScreens, Message, Stream,
+    Connection, Help, KeptScreens, Message, Stream,
     commands::{Bell, Delivery},
     connect_device, new_renderer,
     pace::Pace,
     panes::{Lines, Mailbox, Rendered},
     remote_operation,
+    shells::Tell,
 };
 use anyhow::{Result, anyhow};
 use eframe::egui;
@@ -149,6 +150,10 @@ struct Reading {
     /// How many of the typed bytes the program had time to show.
     taken: Option<u64>,
     keys: Writes,
+    /// What the page wants to know about the shell. The host answers one
+    /// question at a time, and the first one may be with it.
+    questions: VecDeque<(Help, Tell)>,
+    asked: bool,
     added: Option<String>,
     closed: Option<String>,
     edited: bool,
@@ -290,6 +295,8 @@ impl Worker {
             pace: Pace::new(Instant::now()),
             taken: None,
             keys: Writes::default(),
+            questions: VecDeque::new(),
+            asked: false,
             added: None,
             closed: None,
             edited: false,
@@ -325,6 +332,7 @@ impl Worker {
             if let Some(update) = reading.stream.take_history() {
                 self.publish_lines(&reading, update.ok())?;
             }
+            self.ask_shell(&mut reading)?;
             let command = self.command(&mut reading);
             if self.paused() {
                 reading.stream.close();
@@ -440,6 +448,7 @@ impl Worker {
             frame_taken: batch.frame_taken,
             taken: reading.taken,
             instant: reading.stream.is_live(),
+            helps: reading.stream.shell_helps(),
             history: reading.history,
             yolo: reading.stream.yolo(),
             offer: reading.stream.panes().cloned(),
@@ -470,6 +479,26 @@ impl Worker {
         Ok(())
     }
 
+    /// Hands the page what the host said about the shell, and asks the next
+    /// question.
+    fn ask_shell(&self, reading: &mut Reading) -> Result<()> {
+        if let Some(said) = reading.stream.take_shell() {
+            reading.asked = false;
+            if let Some((_, tell)) = reading.questions.pop_front() {
+                // Nobody may wait for it any more.
+                let _ = tell.send(said);
+                self.shared.wake();
+            }
+        }
+        if !reading.asked
+            && let Some((help, _)) = reading.questions.front()
+        {
+            reading.stream.ask_shell(*help)?;
+            reading.asked = true;
+        }
+        Ok(())
+    }
+
     /// Reads the selected terminal from its beginning.
     fn select(&self, reading: &mut Reading) -> Result<Vec<TerminalUpdate>> {
         self.shared.mailbox().lines = None;
@@ -482,6 +511,8 @@ impl Worker {
         reading.pace = Pace::new(Instant::now());
         reading.taken = None;
         reading.keys = Writes::default();
+        reading.questions.clear();
+        reading.asked = false;
         Ok(updates)
     }
 
@@ -545,7 +576,11 @@ impl Worker {
                 reading.pace.typed(Instant::now());
                 Ok(updates)
             }
-            Message::Yolo(enabled, reviewed) => match reading.stream.set_yolo(enabled, reviewed) {
+            Message::Yolo {
+                enabled,
+                reviewed,
+                seen,
+            } => match reading.stream.set_yolo(enabled, reviewed, seen.as_deref()) {
                 Ok(updates) => {
                     *self.shared.notice() = None;
                     reading.pace.read(Instant::now());
@@ -570,6 +605,16 @@ impl Worker {
                 reading.history = actual;
                 reading.pace.read(Instant::now());
                 Ok(vec![update])
+            }
+            Message::Shell { pane, help, tell } => {
+                // Without an answer the page says so.
+                if pane == self.pane && reading.stream.shell_helps() {
+                    reading.questions.push_back((help, tell));
+                } else {
+                    drop(tell);
+                    self.shared.wake();
+                }
+                Ok(Vec::new())
             }
             Message::Query(operation, reply) => {
                 let (result, updates) = reading

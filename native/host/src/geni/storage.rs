@@ -27,6 +27,14 @@ pub(super) enum Kind {
     Goal,
     Checks,
     Connections,
+    /// Agent sessions that lead others.
+    Teams,
+    /// What one of them asked and sent.
+    Talk,
+    /// Which sessions work together.
+    Rights,
+    /// What they wrote to each other.
+    Letters,
 }
 
 /// What a kind is called in its file, in a sentence and in earlier versions, and how large it may get.
@@ -49,6 +57,38 @@ impl Kind {
                     limit: 128 * KB,
                 };
             }
+            Self::Teams => {
+                return Shape {
+                    file: "sessions",
+                    words: "the Geni sessions",
+                    plain: None,
+                    limit: 32 * 1024 * KB,
+                };
+            }
+            Self::Talk => {
+                return Shape {
+                    file: "talk",
+                    words: "the messages of this Geni session",
+                    plain: None,
+                    limit: 4096 * KB,
+                };
+            }
+            Self::Rights => {
+                return Shape {
+                    file: "partners",
+                    words: "the rights between sessions",
+                    plain: None,
+                    limit: 1024 * KB,
+                };
+            }
+            Self::Letters => {
+                return Shape {
+                    file: "letters",
+                    words: "the messages between sessions",
+                    plain: None,
+                    limit: 8192 * KB,
+                };
+            }
             Self::Name => ("name", "the assistant name", "geni-assistants/", 2 * KB),
             Self::Model => (
                 "model",
@@ -59,7 +99,12 @@ impl Kind {
             Self::Memory => ("memory", "the assistant memory", "geni-memory/", 128 * KB),
             Self::Skills => ("skills", "the skill library", "geni-skills", 1024 * KB),
             Self::Goal => ("goal", "the saved goal", "geni-goal-", 256 * KB),
-            Self::Checks => ("checks", "the saved To-do checks", "geni-checks-", 64 * KB),
+            Self::Checks => (
+                "checks",
+                "the saved automatic tasks",
+                "geni-checks-",
+                64 * KB,
+            ),
         };
         Shape {
             file,
@@ -85,7 +130,7 @@ type Key = Result<Sealer, Instant>;
 static KEYS: LazyLock<Mutex<BTreeMap<PathBuf, Key>>> = LazyLock::new(Mutex::default);
 const AGAIN: Duration = Duration::from_secs(20);
 
-fn sealer(root: &Path, create: bool) -> Result<Sealer> {
+pub(super) fn sealer(root: &Path, create: bool) -> Result<Sealer> {
     let mut keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
     match keys.get(root) {
         Some(Ok(key)) => return Ok(key.clone()),

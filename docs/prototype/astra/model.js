@@ -1,6 +1,10 @@
-import {assistants} from './host-geni.js'
+import {sampleMeetingAI} from './live.js'
+import {assistants,hostAccess} from './host-geni.js'
 import {preferences} from './preferences.js'
-import {sampleAgents,readFeed} from './mcp.js'
+import {sampleAgents,readFeed,conflict} from './mcp.js'
+import {changeMembership,membership,reachesHost} from './access.js'
+import {newPlan,serviceReady} from './plans.js'
+import {validTaskQuote,taskTextLimit} from './task-chat.js'
 export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both']]
 // Sessions keep their keyboard shortcut and deep links, but live in the device tree.
 export function primaryPages(narrow){
@@ -11,9 +15,23 @@ export const accounts={
  personal:{id:'personal',name:'Personal',owner:'Alex Morgan',address:'alex.m@example.net',provider:'Google',color:'peach'}
 }
 export const hosts={
- pc:{name:'Studio PC',short:'Studio PC',icon:'monitor',os:'Windows 11',path:'D:\\Projects\\',shell:'PowerShell'},
- vps:{name:'TSOL',short:'TSOL',icon:'server',os:'Ubuntu · VPS',path:'~/projects/',shell:'zsh'},
- phone:{name:'Pixel 9',short:'Pixel 9',icon:'phone',os:'Android',path:''}
+ pc:{name:'My computer',icon:'monitor',os:'Managing computer',path:'D:\\Projects\\',shell:'PowerShell'},
+ vps:{name:'Remote PC',icon:'monitor',os:'Linked computer',path:'~/projects/',shell:'zsh'},
+ phone:{name:'My phone',icon:'phone',os:'Phone',path:''}
+}
+// Display names are editable. Only the stable IDs are used to route work.
+export const computers=s=>Object.keys(s.devices).filter(id=>s.devices[id].shell)
+export const deviceList=s=>[...computers(s),...(s.membership.paired||s.membership.pending?['phone']:[])]
+export function deviceNameProblem(s,id,name){
+ const value=name.trim()
+ if(!value||value.length>36)return 'Enter a device name up to 36 characters.'
+ if(deviceList(s).some(key=>key!==id&&s.devices[key].name.toLowerCase()===value.toLowerCase()))return 'Choose a different name so you can tell these devices apart.'
+ return ''
+}
+export function renameDevice(s,device,id,name){
+ if(device!=='desk'||!s.devices[id]||deviceNameProblem(s,id,name))return false
+ s.devices[id].name=name.trim()
+ return true
 }
 export const people={
  maya:{name:'Maya Chen',email:'maya@northstar.example',tone:'#97e1ce',initial:'MC'},
@@ -54,15 +72,16 @@ export const defaultEvents=[
 ]
 // These are CLI profiles installed on the sample computers. Starting a CLI never
 // grants it access to Inbox or Calendar. Those assignments live in mcp.js.
+
 const profileList=[
  ['pc','work','Codex','work-codex'],
- ['pc','work','Claude Code','studio-claude'],
- ['pc','work','Antigravity','studio-antigravity'],
+ ['pc','work','Claude Code','local-claude'],
+ ['pc','work','Antigravity','local-antigravity'],
  ['pc','personal','Claude Code','personal-claude'],
  ['pc','personal','Codex','personal-codex'],
  ['vps','work','Claude Code','work-claude'],
  ['vps','work','Codex','work-codex-remote'],
- ['vps','work','Antigravity','tsol-antigravity'],
+ ['vps','work','Antigravity','remote-antigravity'],
  ['vps','personal','Codex','personal-codex-remote']
 ].map(([host,account,tool,id])=>({host,account,tool,id}))
 export function profilesFor(host,account,s){
@@ -70,14 +89,15 @@ export function profilesFor(host,account,s){
  return (s?.profiles||profileList).filter(p=>p.host===host&&!p.hidden&&(!account||p.account===account))
   .sort((a,b)=>Number(b.id===first)-Number(a.id===first))
 }
-export const canWrite=(s,host,device)=>!!(s.live[host]&&hosts[host]?.shell&&(
- device==='desk'||device==='phone'&&s.live.phone&&s.grants[host]?.tasks&&s.grants[host].terminal
+export const canWrite=(s,host,device)=>!!(s.live[host]&&s.devices[host]?.shell&&reachesHost(s,device,host)&&(
+ device==='desk'||s.live.phone&&s.grants[host]?.tasks&&s.grants[host].terminal
 ))
 export const newPane=(id,type,cwd,profile)=>({id,type,log:[],history:[],cwd,profile})
 export const agentPane=x=>x?.tabs.find(t=>isAI(t.type))
 export function newSession(id,title,host,tool,account,project,taskId,profile,s){
  const agent=profilesFor(host,account,s).find(p=>p.tool===tool&&(!profile||p.id===profile))
- if(!agent&&(taskId||profile||!hosts[host]?.shell||tool!==hosts[host].shell))return null
+ const machine=(s?.devices||hosts)[host]
+ if(!machine?.shell||!agent&&(taskId||profile||tool!==machine.shell))return null
  return {id,title,host,tool,account,project,taskId,tabs:[newPane('root',tool,project,agent?.id)],split:false}
 }
 export function tabName(x,t){
@@ -91,6 +111,35 @@ export function taskGroup(s,t){
  if(!t?.agent)return null
  return s.sessions.find(x=>x.id===t.agent&&x.taskId===t.id&&x.host===t.host&&x.account===t.account&&isAI(x.tabs[0]?.type))||null
 }
+function controlGroup(s,device,x){
+ return !!x&&canWrite(s,x.host,device)&&(!x.geni||hostAccess(s,device,x.host)!=='denied')
+}
+export function canControlTask(s,device,t){
+ if(!t)return false
+ if(t.agent)return controlGroup(s,device,taskGroup(s,t))
+ if(t.host==='phone')return device==='phone'&&s.live.phone
+ return canWrite(s,t.host,device)
+}
+// The initiating viewer and the original session are both checked on the
+// current state. A second answer cannot displace an already running turn.
+export function startTaskTurn(s,device,id,expectedGroup,text,job,quote){
+ const t=s.tasks.find(t=>t.id===id)
+ if(!job||typeof text!=='string'||!text.trim()||text.length>taskTextLimit||!expectedGroup||expectedGroup!==t?.agent||
+    t.status==='working'||t.commandReview?.state==='pending'||id==='api'&&s.release.stopped||!canControlTask(s,device,t)||
+    quote!=null&&!validTaskQuote(t,quote))return false
+ const root=agentPane(taskGroup(s,t))
+ const key=device+':task:'+id
+ const stored=s.taskQuotes?.[key]
+ const matching=quote===null?!stored:quote&&stored&&stored.source===quote.source&&validTaskQuote(t,stored)
+ if(s.drafts[key]===text&&matching){
+  delete s.drafts[key]
+  if(stored)delete s.taskQuotes[key]
+ }
+ const excerpt=quote?{quote:structuredClone(quote)}:{}
+ root.log=[...root.log.slice(-99),{cmd:text,lines:[],job,...excerpt}]
+ updateTask(s,id,{log:[...(t.log||[]),{by:'me',text,...structuredClone(excerpt)}],status:'working',choices:null,progress:'Checking the details…',job})
+ return true
+}
 export function compatible(t,x){
  return !!(t&&x&&!t.agent&&!x.taskId&&t.host===x.host&&t.account===x.account&&!['working','done'].includes(t.status))
 }
@@ -99,7 +148,7 @@ export function linkTask(s,device,{taskId,groupId,createTask,createGroup,profile
  const savedGroup=s.sessions.find(x=>x.id===groupId)
  if((createTask&&savedTask)||(createGroup&&savedGroup))return false
  const t=savedTask||(createTask&&{...createTask}),x=savedGroup||structuredClone(createGroup)
- if(!compatible(t,x)||!taskId||!groupId||t.id!==taskId||x.id!==groupId||!canWrite(s,x.host,device))return false
+ if(!compatible(t,x)||!taskId||!groupId||t.id!==taskId||x.id!==groupId||!controlGroup(s,device,x))return false
  const agent=agentPane(x)
  const chosen=s.profiles.find(p=>p.host===x.host&&p.account===x.account&&p.id===(agent?.profile||profile)&&(!p.hidden||agent&&!createGroup))
  if(!chosen||agent&&(agent!==x.tabs[0]||agent.type!==chosen.tool||profile&&profile!==agent.profile))return false
@@ -118,13 +167,46 @@ export function linkTask(s,device,{taskId,groupId,createTask,createGroup,profile
 export function unlinkTask(s,device,groupId,taskId){
  const t=s.tasks.find(t=>t.id===taskId)
  const x=taskGroup(s,t)
- if(!x||x.id!==groupId||t.status==='working'||!canWrite(s,x.host,device))return false
+ if(!x||x.id!==groupId||t.status==='working'||t.commandReview?.state==='pending'||t.id==='api'&&s.release.stopped||!controlGroup(s,device,x))return false
  delete t.agent
  delete x.taskId
+ if(t.id==='api')s.release.version++
  if(s.release.watch?.session===groupId)s.release.watch=null
  return true
 }
+export function addComputer(s,device,name){
+ if(device!=='desk'||!s.live.pc||!serviceReady(s)||deviceNameProblem(s,null,name))return null
+ const id='computer-'+uid()
+ if(s.devices[id])return null
+ s.devices[id]={...hosts.vps,name:name.trim()}
+ s.live[id]=true
+ s.grants[id]=Object.fromEntries(Object.entries(s.grants.pc).filter(([,v])=>typeof v==='boolean').map(([key])=>[key,false]))
+ // A simulated computer starts with independent sample CLI profiles and
+ // no shared permissions, inbox connections, project history or tasks.
+ const profiles=profileList.filter(p=>p.host==='vps').map(p=>({...p,host:id,id:id+'-'+p.account+'-'+p.tool.toLowerCase().replaceAll(' ','-'),label:accounts[p.account].name}))
+ s.profiles.push(...profiles)
+ s.assistants[id]={...assistants().pc,profile:profiles[0].id,phoneAccess:false}
+ return id
+}
+
+function singleComputer(s){
+ changeMembership(s,'desk','remove',s.membership.version)
+ for(const source of [s.devices,s.live,s.assistants,s.grants])delete source.vps
+ s.agents=s.agents.filter(a=>a.host==='pc')
+ s.profiles=s.profiles.filter(p=>p.host==='pc')
+ s.profiles.push({host:'pc',account:'work',tool:'Codex',id:'local-staging',label:'Staging'})
+ s.sessions=s.sessions.filter(x=>x.id!=='release')
+ s.tasks=s.tasks.filter(t=>t.id!=='notes')
+ s.tasks.find(t=>t.id==='api').host='pc'
+ s.sessions[s.sessions.findIndex(x=>x.id==='api')]=newSession('api','Release checks','pc','Codex','work','api-server','api','local-staging',s)
+ s.release.host='pc'
+ for(const r of s.routines)r.host='pc'
+ return s
+}
+
 export function seed(mode='daily'){
+ const local=mode==='local'||mode==='first'
+ if(mode==='first')mode='setup'
  const sessions=[
   newSession('store','Storefront', 'pc','Codex','work','storefront','export'),
   newSession('web','Welcome screen', 'pc','Claude Code','work','web','review'),
@@ -132,16 +214,26 @@ export function seed(mode='daily'){
   newSession('api','Release checks','vps','Codex','work','api-server','api'),
   newSession('shell','Local shell','pc','PowerShell','personal','experiments')
  ]
+ if(mode!=='setup'){
+  const lead=newSession('friday','Friday release','pc','Claude Code','work','storefront',undefined,'local-claude')
+  lead.geni={converted:false,purpose:'Check the CSV export and staging results before Maya’s 3 PM call.',members:['store','api'],readOnly:[],turns:[],revision:1,paused:false}
+  sessions.push(lead)
+ }
  const state={
   ...sampleAgents(mode,mail,defaultEvents),prefs:preferences(),assistants:assistants(),profiles:profileList,
   live:{pc:true,vps:mode!=='offline',phone:true},
-  grants:{pc:{tasks:true,terminal:true},vps:{tasks:true,terminal:true}},
-  tasks:defaultTasks,sessions,
+  devices:hosts,preferredJobHost:local?'pc':'vps',membership:membership(),plan:newPlan('pro'),studioReady:true,
+  grants:Object.fromEntries(['pc','vps'].map(host=>[host,{tasks:true,terminal:true,inbox:true,inboxChat:true,calendar:true,brief:true,checks:false,schedule:true,setupChecks:false,usage:true,history:true,yolo:false}])),
+  tasks:defaultTasks,sessions,goals:[],threads:[],meetingHistory:[],
+  liveAI:mode==='setup'?null:sampleMeetingAI(),
   routines:[{id:'weekly',account:'work',host:'vps',title:'Summarize release changes',at:'16:30',when:'Fridays',active:true}],
-  suggestions:[{id:'welcome',title:'Follow up with Sofia on the new copy',detail:'From Sofia’s email',account:'work',source:'copy'},{id:'numbers',title:'Review mobile checkout numbers',detail:'From the metrics check-in',account:'work',source:'metrics'}],
-  release:{passed:47,total:48,watch:null},replies:{},drafts:{},recaps:{},briefs:{},sources:{},localNotes:{},sent:[],snoozed:{},handled:{},seen:{},applied:{},slots:{},call:null
+  suggestions:[{id:'welcome',title:'Follow up with Sofia on the new copy',detail:'From Sofia’s email',account:'work',source:'copy'},{id:'numbers',title:'Review mobile checkout numbers',detail:'Before the metrics check-in',account:'work',source:'metrics',meeting:'metrics',prep:true}],
+  release:{host:'vps',passed:47,total:48,watch:null,version:1,failed:mode==='failed',revision:'3bf18a2',checkedAt:'9:14 AM',meetings:[]},
+  replies:{},drafts:{},recaps:{},briefs:{},sources:{},localNotes:{},sent:[],snoozed:{},handled:{},seen:{},applied:{},slots:{},call:null
  }
- return structuredClone(state)
+ const sample=structuredClone(state)
+ if(sample.release.failed)updateTask(sample,'api',{status:'waiting',progress:null,answer:'The New York CSV export failed on staging. Review the failure before promising Friday.'})
+ return local?singleComputer(sample):sample
 }
 export const offsetDate=day=>new Date(Date.UTC(2026,8,15+Number(day)))
 export const niceDate=(day,full=false)=>offsetDate(day).toLocaleDateString('en-US',{timeZone:'UTC',weekday:full?'long':'short',month:full?'long':'short',day:'numeric'})
@@ -149,20 +241,49 @@ export const relative=d=>d===0?'Today':d===1?'Tomorrow':niceDate(d)
 export const time=t=>((Math.floor(t/60)+11)%12+1)+':'+String(t%60).padStart(2,'0')+(t<720?' AM':' PM')
 export const range=(t,d)=>time(t).replace(t<720&&t+d>=720?'':' '+(t<720?'AM':'PM'),'')+' – '+time(t+d)
 export const uid=()=>Math.random().toString(36).slice(2,11)
-export const states={todo:'To do',working:'Working',waiting:'Needs input',ready:'Ready for review',done:'Done',idle:'Idle'}
+export const states={todo:'To do',working:'Working',waiting:'Needs input',ready:'Ready for review',done:'Done',idle:'Idle',paused:'Paused',offline:'Offline'}
 export const isAI=name=>['Claude Code','Codex','Antigravity','Custom CLI'].includes(name)
-export const visible=(s,device,h)=> device!=='phone'||s.grants[h]?.tasks
+export const visible=(s,device,h)=>h==='phone'?device==='phone':!!s.devices[h]?.shell&&reachesHost(s,device,h)&&(device==='desk'||!!s.grants[h]?.tasks)
+export function setPhoneGrant(s,device,host,key,value){
+ const grants=s.grants[host]
+ // The owner can revoke sharing after Pro ends or during an outage.
+ if(device!=='desk'||!s.membership?.paired||!s.prefs.shared.signedIn||value&&!serviceReady(s))return false
+ if(!grants||!['tasks','terminal','checks','schedule','yolo','inbox','inboxChat','calendar','brief','geni','history','setupChecks','usage'].includes(key)||typeof value!=='boolean')return false
+ if(value&&(key==='terminal'&&!grants.tasks||['checks','schedule','yolo'].includes(key)&&!grants.terminal||key==='setupChecks'&&!grants.inbox&&!grants.calendar||key==='inboxChat'&&!grants.inbox||key==='brief'&&!grants.calendar||key==='history'&&!s.assistants[host].phoneAccess))return false
+ if((key==='geni'?s.assistants[host].phoneAccess:grants[key])===value)return true
+ if((key==='history'&&grants.history!==value)||(key==='geni'&&!value))delete s.assistants[host].transient
+ if(key==='geni')s.assistants[host].phoneAccess=value
+ else grants[key]=value
+ if(!s.assistants[host].phoneAccess)grants.history=false
+ if(!grants.tasks)grants.terminal=false
+ if(!grants.terminal){grants.checks=false;grants.schedule=false;grants.yolo=false}
+ if(!grants.calendar)grants.brief=false
+ if(!grants.inbox)grants.inboxChat=false
+ if(['calendar','inbox'].includes(key)&&!value)grants.setupChecks=false
+ if(['calendar','inbox','setupChecks'].includes(key))grants.setupVersion=(grants.setupVersion||0)+1
+ if(key==='calendar')grants.calendarVersion=(grants.calendarVersion||0)+1
+ if(key==='inbox'||key==='inboxChat')grants.inboxVersion=(grants.inboxVersion||0)+1
+ if(['terminal','tasks'].includes(key))grants.projectVersion=(grants.projectVersion||0)+1
+ if(key==='geni')grants.geniVersion=(grants.geniVersion||0)+1
+ if(key==='history')grants.historyVersion=(grants.historyVersion||0)+1
+ if(key==='yolo')grants.yoloVersion=(grants.yoloVersion||0)+1
+ if(!value){
+  const source=['inbox','inboxChat'].includes(key)&&s.bindings.work.mail?.host===host
+  const project=['tasks','terminal'].includes(key)
+  const watch=s.release.watch
+  if(watch?.device==='phone'&&(source||key==='geni'&&watch.owner===host||project&&host===s.release.host))s.release.watch=null
+  for(const g of s.goals)if(g.device==='phone'&&['implement','review'].includes(g.phase)&&(
+   key==='geni'&&g.owner===host||project&&g.host===host||g.release&&(source||project&&host===s.release.host)
+  ))g.paused=true
+ }
+ if(['tasks','terminal','checks','geni'].includes(key))grants.checksVersion=(grants.checksVersion||0)+1
+ if(['tasks','terminal','schedule','geni'].includes(key))grants.scheduleVersion=(grants.scheduleVersion||0)+1
+ return true
+}
 export const availableMail=s=>s.mail??readFeed(s,'mail')
 export const isNew=(s,m)=>m.unread&&!s.seen[m.id]&&!s.handled[m.id]&&!s.snoozed[m.id]
 export function appointments(s){return [...(s.events??readFeed(s,'cal'))].sort((a,b)=>a.day-b.day||a.at-b.at)}
-export function conflict(s,d,time,duration,except,guests=[]){
- if(d<0||d===0&&time<555)return 'In the past'
- const event=appointments(s).find(e=>e.id!==except&&e.day===d&&time<e.at+e.duration&&time+duration>e.at)
- if(event)return event.account==='personal'?'Busy · Personal':'Busy · Work'
- if(d===1&&guests.includes('leo')&&time<840&&time+duration>780)return 'Leo is busy'
- if(d===1&&guests.includes('maya')&&time<900&&time+duration>870)return 'Maya is busy'
- return ''
-}
+export {conflict}
 export function times(s,d,duration=30,except,guests=['maya','leo']){
  return Array.from({length:19},(_,i)=>510+i*30).filter(t=>t+duration<=1080).map(t=>({at:t,reason:conflict(s,d,t,duration,except,guests)}))
 }
@@ -179,7 +300,7 @@ export function updateTask(s,id,update) {
 // The user can review the last command and its output in the master prompt before submitting.
 export function prepareOutput(s,id,paneId,device){
  const x=s.sessions.find(row=>row.id===id)
- if(!x||!agentPane(x)||!canWrite(s,x.host,device))return false
+ if(!x||!agentPane(x)||!controlGroup(s,device,x))return false
  const shell=x.tabs.find(t=>t.id===paneId&&!isAI(t.type))
  const last=shell?.log.at(-1)
  if(!last)return false

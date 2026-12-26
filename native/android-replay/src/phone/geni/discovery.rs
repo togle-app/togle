@@ -22,13 +22,7 @@ impl Panel {
     fn record_host(&mut self, host: String, reply: Reply) -> Option<String> {
         // The user might have closed Geni, used Back, or chosen an already
         // checked peer while a slower status request was still running.
-        if !self.open
-            || !self.hosts.iter().any(|(id, _)| *id == host)
-            || !self.picking
-                && self
-                    .chosen
-                    .as_ref()
-                    .is_some_and(|chosen| self.hosts.iter().any(|(id, _)| id == chosen))
+        if !self.open || !self.hosts.iter().any(|(id, _)| *id == host) || self.selected().is_some()
         {
             return None;
         }
@@ -41,11 +35,7 @@ impl Panel {
             return None;
         }
         self.last_check = Some(std::time::Instant::now());
-        if self.chosen.is_some()
-            || self.picking
-            || self.switching.is_some()
-            || !self.draft.is_empty()
-        {
+        if self.chosen.is_some() || self.switching.is_some() || !self.draft.is_empty() {
             return None;
         }
         let mut allowed = self.status.iter().filter(|(_, access)| access.allowed());
@@ -100,12 +90,6 @@ mod tests {
             Some("vps")
         );
         p.reset_discovery();
-        p.picking = true;
-        assert!(p.record_host("pc".into(), Reply::Denied).is_none());
-        assert!(p.record_host("vps".into(), Reply::NoConnection).is_none());
-        assert!(p.next().is_none());
-        p.reset_discovery();
-        p.picking = false;
         assert!(p.record_host("pc".into(), Reply::NoConnection).is_none());
         assert!(p.record_host("vps".into(), Reply::NoConnection).is_none());
     }
@@ -113,13 +97,11 @@ mod tests {
     fn only_an_explicit_choice_can_discard_a_hidden_draft() {
         let mut p = panel();
         p.chosen = Some("pc".into());
-        p.picking = true;
         p.draft.text = "private".into();
         p.draft.connection_changed();
         assert!(!p.needs_discard("pc"));
         assert!(p.needs_discard("vps"));
         p.switching = Some("vps".into());
-        assert!(p.next().is_none());
         p.reset_discovery();
         assert!(p.switching.is_none() && p.draft.needs_review());
         assert_eq!(p.chosen.as_deref(), Some("pc"));

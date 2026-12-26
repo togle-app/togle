@@ -1,14 +1,14 @@
 //! What the box shows. A press that needs the host or a dialog goes back to
 //! the caller as an `Ask`.
-use super::{Choice, QuickTask, eligible, remote::FolderAsk, same_choice};
-use eframe::egui::{self, Key, Modifiers, Ui};
+use super::{Choice, QuickTask, eligible, naming::Naming, remote::FolderAsk, same_choice};
+use eframe::egui::{Key, Modifiers, Ui, vec2};
 use std::path::{Path, PathBuf};
 use togle_native_terminal::{
     agent_setup::install_status,
     ui::{
-        Answer, Answers, Density, FileAction, FileTag, MenuItem, SessionNames, SessionStatus,
-        agent_caption, menu_divider,
-        page::{ButtonStyle, Field},
+        BannerButton, FileAction, FileTag, MenuItem, SessionNames, SessionStatus, agent_caption,
+        file_tags, menu_divider, offers,
+        page::SmallStyle,
         provider_for,
         task_box::{Pick, PickMark, Reach, TaskField, context, switch, tag, trouble},
         title_without_provider,
@@ -16,7 +16,6 @@ use togle_native_terminal::{
 };
 use togle_session::{LocalSetup, Provider, Session, SharedSession};
 
-const DENSITY: Density = Density::Desktop;
 /// Folders in the list, newest first.
 const RECENT: usize = 6;
 
@@ -150,21 +149,25 @@ impl QuickTask {
     ) -> Option<Ask> {
         let busy = self.busy();
         let mut ask = None;
-        self.device_row(ui, reach);
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             let choices = [(true, "Existing task"), (false, "New task")];
-            if let Some(existing) = switch(ui, choices, self.existing, [!busy; 2]) {
+            if let Some(existing) = switch(ui, choices, self.existing, !busy) {
                 self.turn_to(existing);
             }
-            ui.add_space(2.);
-            if self.existing {
-                self.recipient_pick(ui, reach, around);
-            } else {
-                ask = self.agent_pick(ui, reach, around);
-                ask = ask.take().or(self.folder_pick(ui, reach, around));
-            }
+            self.device_pick(ui, reach);
         });
-        if !self.existing {
+        if self.existing {
+            self.recipient_pick(ui, reach, around);
+        } else {
+            ui.horizontal_top(|ui| {
+                let mut wide = ui.available_width();
+                if self.remote.as_ref().is_none_or(super::Remote::has_folder) {
+                    wide = ((wide - ui.spacing().item_spacing.x) / 2.).floor();
+                }
+                let agent = |ui: &mut Ui| self.agent_pick(ui, reach, around);
+                ask = ui.allocate_ui(vec2(wide, 0.), agent).inner;
+                ask = ask.take().or(self.folder_pick(ui, reach, around));
+            });
             self.group_row(ui, reach);
             ask = ask.take().or(self.account_form(ui));
             let remote = self.remote.as_mut();
@@ -199,7 +202,7 @@ impl QuickTask {
         ask.or(self.notes(ui))
     }
 
-    fn device_row(&mut self, ui: &mut Ui, reach: &mut Reach) {
+    fn device_pick(&mut self, ui: &mut Ui, reach: &mut Reach) {
         if self.hosts.is_empty() && self.remote.is_none() {
             return;
         }
@@ -321,7 +324,8 @@ impl QuickTask {
                 if !profiles.is_empty() {
                     menu_divider(ui);
                 }
-                picked = picked.or(more_agents(ui, around.setup));
+                let ready = self.setting.is_none();
+                picked = picked.or(more_agents(ui, around.setup, ready));
             }
             picked
         });
@@ -345,7 +349,7 @@ impl QuickTask {
             name: "Folder",
             text: &folder_name(&folder, &folders),
             hint: &path,
-            mark: PickMark::None,
+            mark: PickMark::Folder,
             arrow: true,
             paths: true,
         };
@@ -386,20 +390,20 @@ impl QuickTask {
     }
 
     fn account_form(&mut self, ui: &mut Ui) -> Option<Ask> {
+        let waits = self.setting.is_some();
         let (provider, name) = self.account.as_mut()?;
-        let label = format!("{} account name", provider.label());
-        let field = Field::line(&label, "Personal or Company", 50).show(ui, DENSITY, name);
-        let named = !name.trim().is_empty();
-        let save = Answers::new("Save", ButtonStyle::Primary).enabled(named);
-        let answer = save.show(ui, DENSITY);
-        let key = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
-        let enter = field.lost_focus() && key(Key::Enter);
-        if answer == Some(Answer::Cancel) || key(Key::Escape) {
-            self.account = None;
-        } else if named && (enter || answer == Some(Answer::Confirm)) {
-            let (provider, name) = self.account.take()?;
-            return Some(Ask::SaveAccount(provider, name.trim().to_owned()));
+        let naming = Naming {
+            title: &format!("{} account name", provider.label()),
+            hint: "Personal or Company",
+            limit: 50,
+            save: "Save",
+            ready: !waits,
+            starts: false,
+        };
+        if naming.show(ui, name)? {
+            return Some(Ask::SaveAccount(*provider, name.trim().to_owned()));
         }
+        self.account = None;
         None
     }
 
@@ -407,21 +411,14 @@ impl QuickTask {
         if self.draft.files.is_empty() {
             return;
         }
-        let mut removed = None;
-        ui.horizontal_wrapped(|ui| {
-            for (index, file) in self.draft.files.list.iter().enumerate() {
-                let name = file.name();
-                let chip = FileTag {
-                    name: &name,
-                    draft: true,
-                    copy: false,
-                };
-                if chip.show(ui) == Some(FileAction::Remove) {
-                    removed = Some(index);
-                }
-            }
-        });
-        if let Some(index) = removed {
+        let files = self.draft.files.list.iter();
+        let names: Vec<_> = files.map(|file| file.name()).collect();
+        let files = names.iter().map(|name| FileTag { name, copy: false });
+        let pressed = file_tags(ui, true, files);
+        // The host still reads the files of words that are on their way.
+        if let Some((index, FileAction::Remove)) = pressed
+            && !self.busy()
+        {
             self.draft.files.list.remove(index);
         }
     }
@@ -472,16 +469,22 @@ impl QuickTask {
                 trouble(ui, error);
             }
         }
+        if let Some(setting) = &self.setting {
+            context(ui, setting.says);
+        }
         if let Some(notice) = &self.notice {
             context(ui, notice);
         }
         if let Some(error) = &self.error {
             trouble(ui, error);
             if self.clears {
-                let clear = egui::Button::new("Clear").small();
-                if ui.add(clear).clicked() {
-                    ask = Some(Ask::Clear);
-                }
+                let clear = BannerButton {
+                    label: "Clear",
+                    style: SmallStyle::Quiet,
+                    enabled: true,
+                    action: Ask::Clear,
+                };
+                ask = offers(ui, "clear", vec![clear]);
             }
         }
         ask
@@ -499,7 +502,7 @@ enum Picked {
 }
 
 /// More accounts, and agents that are not on this computer yet.
-fn more_agents(ui: &mut Ui, setup: &LocalSetup) -> Option<Picked> {
+fn more_agents(ui: &mut Ui, setup: &LocalSetup, ready: bool) -> Option<Picked> {
     let mut picked = None;
     for agent in &setup.agents {
         let (provider, name) = (agent.provider, agent.provider.label());
@@ -511,7 +514,7 @@ fn more_agents(ui: &mut Ui, setup: &LocalSetup) -> Option<Picked> {
             }
         } else if agent.installing {
             MenuItem::new(&format!("Installing {name}…")).show(ui, false);
-        } else if agent.can_install && MenuItem::new(&format!("Install {name}")).show(ui, true) {
+        } else if agent.can_install && MenuItem::new(&format!("Install {name}")).show(ui, ready) {
             picked = Some(Picked::Install(provider));
         }
     }

@@ -12,6 +12,7 @@ fn task() -> Task {
         updated_at: None,
         sessions: Vec::new(),
         links_version: None,
+        account: Default::default(),
     }
 }
 

@@ -1,12 +1,19 @@
 //! A schedule draft never follows a device switch. The computer rechecks
 //! this exact project, profile and grant before accepting the request.
-use super::super::form::{self, ButtonStyle, Look, label};
+use super::super::form::{self as fields, AGENT, Time, When};
 use super::{Event, Report, Request, Status, picker};
-use crate::ui::{Answer, Density, page::Field, schedule};
-use egui::{Context, Id, Ui};
+use crate::{
+    pages::{
+        route::warning,
+        tree::form::{Fields, answers},
+    },
+    ui::schedule,
+    view::{self, Dialog, Look, block, btn, para, small, strong, text, titled},
+};
+use egui::{Context, Id};
 use togle_session::{
     Repeat,
-    checks::{RESERVE, Worker},
+    checks::Worker,
     schedules::{Create, INSTRUCTION_BYTES, Manage, Managed, Management, Setup, TITLE_BYTES},
 };
 
@@ -20,9 +27,21 @@ pub(super) struct Creator {
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Page {
     Form,
-    Agent,
     Review,
     Discard,
+}
+
+/// What someone pressed in the dialog.
+#[derive(Clone)]
+enum Press {
+    When(When),
+    /// Shows what the agent gets.
+    Review,
+    Send,
+    /// Closes the draft without a schedule.
+    Discard,
+    /// The way back, and what the cross and the Escape key mean.
+    Back,
 }
 
 #[derive(Clone)]
@@ -37,11 +56,14 @@ struct Draft {
     failure: Option<String>,
 }
 
-fn worker_caption(worker: &Worker) -> String {
+const NOBODY: &str = "Connect a subscription on the computer to schedule work.";
+
+fn worker_caption(worker: &Worker, reserve: u16) -> String {
     match worker.remaining {
         Some(percent) if worker.automatic => format!("{percent}% left"),
-        Some(percent) if percent <= RESERVE => format!("{percent}% left · Below reserve"),
+        Some(percent) if percent <= reserve => format!("{percent}% left · Below reserve"),
         Some(percent) => format!("{percent}% left · Unavailable"),
+        None if worker.usage_private() => "Usage private".into(),
         None => "No confirmed subscription allowance".into(),
     }
 }
@@ -157,189 +179,217 @@ impl Draft {
         false
     }
 
-    fn fields(&mut self, ui: &mut Ui, look: Look) {
-        if look.0 == Density::Desktop {
-            let title = Field::line("Task title", "Visible in shared Tasks", TITLE_BYTES);
-            title.show(ui, look.0, &mut self.task.title);
-            ui.add_space(8.);
-            let hint = "Describe the work and the result you need";
-            let work = Field::text("Task instructions", hint, INSTRUCTION_BYTES, 4);
-            work.show(ui, look.0, &mut self.task.instructions);
-            ui.add_space(9.);
-            return;
-        }
-        let name = label(ui, "Task title");
-        ui.add_space(4.);
-        ui.add_sized(
-            [ui.available_width(), 42.],
-            egui::TextEdit::singleline(&mut self.task.title)
-                .vertical_align(egui::Align::Center)
-                .margin(egui::Margin::symmetric(9, 5))
-                .id_salt("title")
-                .char_limit(TITLE_BYTES)
-                .hint_text("Visible in shared Tasks"),
-        )
-        .labelled_by(name.id);
-        ui.add_space(8.);
-        let name = label(ui, "Task instructions");
-        ui.add_space(4.);
-        ui.add(
-            egui::TextEdit::multiline(&mut self.task.instructions)
-                .margin(egui::Margin::symmetric(9, 7))
-                .id_salt("instructions")
-                .char_limit(INSTRUCTION_BYTES)
-                .desired_width(f32::INFINITY)
-                .desired_rows(3)
-                .hint_text("Describe the work and the result you need"),
-        )
-        .labelled_by(name.id);
-        ui.add_space(9.);
+    /// The agents of the computer, and which of them does the work.
+    fn offered(&self, offer: &Setup) -> (Vec<fields::Worker>, Option<usize>) {
+        let agents = offer.workers.iter().map(|worker| fields::Worker {
+            name: worker.name.clone(),
+            note: worker_caption(worker, offer.reserve),
+            free: worker.automatic && !offer.reading,
+        });
+        let mut keys = offer.workers.iter().map(|worker| &worker.key);
+        let at = keys.position(|key| *key == self.task.worker);
+        (agents.collect(), at)
     }
 
-    fn choose(&mut self, ui: &mut Ui, look: Look, offer: &Setup) {
-        look.heading(ui, "Choose an agent");
-        for worker in &offer.workers {
-            let selected = worker.key == self.task.worker;
-            let enabled = worker.automatic && !offer.reading;
-            let detail = worker_caption(worker);
-            let words = (worker.name.as_str(), detail.as_str());
-            if look.choice(ui, &worker.key, words, Some(selected), enabled) {
-                self.task.worker.clone_from(&worker.key);
-                self.page = Page::Form;
-            }
-            if look.0 == Density::Touch {
-                look.note(ui, &detail);
-                ui.add_space(4.);
-            }
+    /// What someone has to know about the agent, or about having none.
+    fn allowance(&self, offer: &Setup) -> Option<String> {
+        let choice = self.choice(offer);
+        if offer.reading || (offer.can_refresh && choice.is_none()) {
+            return Some("Checking allowance…".into());
         }
         if offer.workers.is_empty() {
-            look.note(
-                ui,
-                "Connect a subscription on the computer to schedule work.",
-            );
+            return Some(NOBODY.into());
         }
-        ui.add_space(6.);
-        if look.cancel(ui) {
-            self.page = Page::Form;
+        if !offer.workers.iter().any(|worker| worker.automatic) {
+            return Some("Use an idle subscription profile with available allowance. Profiles assigned to service checks stay reserved, even when paused.".into());
+        }
+        choice.map(|worker| {
+            let left = worker_caption(worker, offer.reserve);
+            format!("{left} · Keep {}% in reserve", offer.reserve)
+        })
+    }
+
+    fn heading(&self) -> &'static str {
+        match self.original {
+            Some(_) => "Edit schedule",
+            None => "Schedule a task",
         }
     }
 
-    fn form(&mut self, ui: &mut Ui, look: Look, host: &str, offer: &Setup) -> Option<Answer> {
-        self.name(ui, look);
-        look.note(ui, format!("Run on {host} · {}", offer.folder));
-        ui.add_space(10.);
-        self.fields(ui, look);
-        look.label(ui, "Agent");
-        ui.add_space(4.);
-        self.fill_initial_worker(offer);
-        let choice = self.choice(offer);
-        let agent = choice.map_or("Choose an agent", |w| &w.name);
-        if self.original.is_some() {
-            look.text(ui, agent);
-            let text = "This job keeps its agent, reports and pause setting.";
-            look.note(ui, text);
-        } else if look.button(ui, agent, ButtonStyle::Secondary, true) {
-            self.page = Page::Agent;
-        }
-        ui.add_space(3.);
-        if offer.reading || (offer.can_refresh && choice.is_none()) {
-            look.note(ui, "Checking allowance…");
-        } else if offer.workers.is_empty() {
-            look.note(
-                ui,
-                "Connect a subscription on the computer to schedule work.",
-            );
-        } else if !offer.workers.iter().any(|w| w.automatic) {
-            look.note(ui, "Use an idle subscription profile with available allowance. Profiles assigned to service checks stay reserved, even when paused.");
-        } else if let Some(worker) = choice {
-            let left = worker_caption(worker);
-            look.note(ui, format!("{left} · Keep {RESERVE}% in reserve"));
-        }
-        ui.add_space(10.);
-        let task = &mut self.task;
-        schedule::time_fields(
-            ui,
-            look.0,
-            &mut task.first_day,
-            &mut task.time,
-            &task.timezone,
-            &mut task.repeat,
-        );
-        ui.add_space(6.);
-        let awake =
-            format!("{host} needs to be awake with Togle running. Missed calls are skipped.");
-        look.note(ui, awake);
-        if task.repeat == Repeat::Weekdays {
-            look.note(ui, "Weekend dates move to Monday.");
-        }
-        if let Some(error) = &self.failure {
-            look.notice(ui, error);
-        }
-        let ready = self.request(offer);
-        if let Err(problem) = ready
-            && !self.task.title.is_empty()
-            && !self.task.instructions.is_empty()
-        {
-            look.notice(ui, problem);
-        }
-        look.answers(
-            ui,
-            "Review what the agent receives",
-            ready.is_ok(),
-            "Cancel",
-        )
-    }
-
-    fn name(&self, ui: &mut Ui, look: Look) {
-        let title = if self.original.is_some() {
-            "Edit schedule"
-        } else {
-            "Schedule a job"
+    fn form<'a>(
+        &'a mut self,
+        form: Fields,
+        geni: Option<&str>,
+        host: &str,
+        offer: &Setup,
+    ) -> Dialog<'a, Press> {
+        let p = form.p;
+        let title = self.heading();
+        let request = self.request(offer);
+        let ready = request.is_ok();
+        let (workers, at) = self.offered(offer);
+        let agent = match self.original {
+            Some(_) => {
+                let name = self
+                    .choice(offer)
+                    .map_or("Choose an agent", |one| &one.name);
+                let keeps = "This job keeps its agent, reports and pause setting.";
+                titled(p, "Agent", text(name), Some(keeps))
+            }
+            None => fields::agents(form, &workers, at, None),
         };
-        look.heading(ui, title);
+        let agent = block().kid(agent);
+        let agent = agent.maybe(self.allowance(offer).map(|words| small(p, words).mt(5.)));
+        let begun = !self.task.title.is_empty() && !self.task.instructions.is_empty();
+        let problem = request.err().filter(|_| begun);
+        let problems = self.failure.as_deref().into_iter().chain(problem);
+        let problems: Vec<_> = problems.map(|words| warning(p, words).m(0.)).collect();
+        let weekdays = self.task.repeat == Repeat::Weekdays;
+        let awake =
+            format!("{host} needs to be awake with Togle running. Missed runs are skipped.");
+        let task = &mut self.task;
+        let time = Time {
+            day: &mut task.first_day,
+            time: &mut task.time,
+            zone: &task.timezone,
+            repeat: &mut task.repeat,
+        };
+        let rows = form
+            .rows()
+            .kid(
+                block()
+                    .maybe(geni.map(|name| small(p, format!("Geni runs on {name}"))))
+                    .kid(small(p, format!("Run on {host} · {}", offer.folder))),
+            )
+            .kids(words(form, &mut task.title, &mut task.instructions))
+            .kid(agent)
+            .kid(fields::times(form, time, Press::When))
+            .kid(
+                block()
+                    .kid(small(p, awake))
+                    .kid_if(weekdays, || small(p, "Weekend dates move to Monday.")),
+            )
+            .kids(problems);
+        Dialog {
+            title: title.into(),
+            width: 478.,
+            body: rows,
+            footer: answers(
+                p,
+                &Press::Back,
+                "Review what the agent receives",
+                ready,
+                Press::Review,
+            ),
+            close: Press::Back,
+        }
+    }
+
+    /// The draft while its computer or the permission is away.
+    fn stranded<'a>(&'a mut self, form: Fields) -> Dialog<'a, Press> {
+        let p = form.p;
+        let why = if self.original.is_some() {
+            "This schedule or its permission changed. Reopen it before saving."
+        } else {
+            "The original computer or permission is unavailable. This draft stays on this device."
+        };
+        let title = self.heading();
+        let problems = [Some(why), self.failure.as_deref()].into_iter().flatten();
+        let problems: Vec<_> = problems.map(|words| warning(p, words).m(0.)).collect();
+        let task = &mut self.task;
+        Dialog {
+            title: title.into(),
+            width: 478.,
+            body: form
+                .rows()
+                .kids(words(form, &mut task.title, &mut task.instructions))
+                .kids(problems),
+            footer: vec![btn(p, Look::Plain, "Cancel").on(Press::Back)],
+            close: Press::Back,
+        }
     }
 
     fn review(
-        &mut self,
-        ui: &mut Ui,
-        look: Look,
+        &self,
+        form: Fields,
+        geni: Option<&str>,
         host: &str,
         offer: &Setup,
-    ) -> Option<Option<Event>> {
-        look.heading(ui, "Review schedule");
-        look.label(ui, self.task.title.trim());
-        look.note(ui, format!("Schedule on {host} · {}", offer.folder));
-        ui.add_space(9.);
-        if let Some(worker) = self.choice(offer) {
-            look.label(ui, &worker.name);
-            look.note(ui, worker_caption(worker));
-        }
+    ) -> Dialog<'static, Press> {
+        let p = form.p;
         let task = &self.task;
-        if let Some(date) = schedule::wall_time(&task.first_day, &task.time, &task.timezone)
-            .and_then(|at| schedule::first_run(at, task.repeat))
-        {
-            look.text(ui, schedule::timing(task.repeat, &task.time));
-            let day = date.format("%a, %b %-d, %Y");
-            look.note(ui, format!("{day} · {}", task.timezone));
-        }
-        ui.add_space(10.);
-        look.label(ui, "Task instructions");
-        look.text(ui, task.instructions.trim());
-        ui.add_space(10.);
-        look.note(ui, "Runs in a separate CLI session. Removing this device’s scheduling permission pauses future runs.");
+        let first = schedule::wall_time(&task.first_day, &task.time, &task.timezone)
+            .and_then(|at| schedule::first_run(at, task.repeat));
         let ready = self.request(offer);
-        if let Err(problem) = ready {
-            look.notice(ui, problem);
-        }
+        let problem = ready.as_ref().err();
+        let place = form
+            .review()
+            .maybe(geni.map(|name| form.quiet(format!("Geni runs on {name}"))))
+            .kid(form.quiet(format!("Schedule on {host} · {}", offer.folder)))
+            .kid(strong(p, task.title.trim()))
+            .kid(para(task.instructions.trim()));
+        let when = first.map(|first| {
+            let day = first.format("%a, %b %-d, %Y");
+            block().kids([
+                strong(p, schedule::timing(task.repeat, &task.time)),
+                small(p, format!("{day} · {}", task.timezone)).mt(3.),
+            ])
+        });
+        let who = self.choice(offer).map(|worker| {
+            block().kids([
+                strong(p, &worker.name),
+                small(p, worker_caption(worker, offer.reserve)).mt(3.),
+            ])
+        });
         let main = if self.original.is_some() {
             "Save changes"
         } else {
             "Schedule job"
         };
-        let answer = look.answers(ui, main, ready.is_ok(), "Back to edit")?;
-        let Some(request) = ready.ok().filter(|_| answer == Answer::Confirm) else {
-            return Some(None);
+        Dialog {
+            title: "Review schedule".into(),
+            width: 478.,
+            body: form
+                .rows()
+                .kid(place)
+                .maybe(when)
+                .maybe(who)
+                .kid(small(p, "Runs in a separate CLI session. Removing this device’s scheduling permission pauses future runs."))
+                .maybe(problem.map(|words| warning(p, *words).m(0.))),
+            footer: vec![
+                btn(p, Look::Plain, "Back to edit").on(Press::Back),
+                btn(p, Look::Primary, main)
+                    .disabled(ready.is_err())
+                    .on(Press::Send),
+            ],
+            close: Press::Back,
+        }
+    }
+
+    fn discard(&self, form: Fields) -> Dialog<'static, Press> {
+        let (title, words) = if self.original.is_some() {
+            ("Discard changes?", "The saved schedule stays as it is.")
+        } else {
+            (
+                "Discard schedule?",
+                "The title and instructions in this draft will be lost.",
+            )
         };
+        Dialog {
+            title: title.into(),
+            width: 412.,
+            body: block().kid(para(words)),
+            footer: vec![
+                btn(form.p, Look::Plain, "Keep editing").on(Press::Back),
+                btn(form.p, Look::Danger, "Discard draft").on(Press::Discard),
+            ],
+            close: Press::Back,
+        }
+    }
+
+    /// The request that the review shows, once.
+    fn send(&mut self, offer: &Setup) -> Option<Event> {
+        let request = self.request(offer).ok()?;
         self.sent = true;
         self.failure = None;
         let edit = match &self.original {
@@ -349,17 +399,17 @@ impl Draft {
             })),
             None => Request::Create(Box::new(request)),
         };
-        Some(Some(Event::Change(self.host.clone(), edit)))
+        Some(Event::Change(self.host.clone(), edit))
     }
 
-    fn show(&mut self, ui: &mut Ui, reports: &[Report<'_>], feeds: &Status<'_>) -> Reply {
-        let look = Look(feeds.density());
-        if self.sent {
-            if feeds.saving {
-                look.heading(ui, "Confirming…");
-                look.note(ui, "Waiting for the computer.");
-                return Reply::Keep;
-            }
+    fn show(
+        &mut self,
+        ctx: &Context,
+        geni: Option<&str>,
+        reports: &[Report<'_>],
+        feeds: &Status<'_>,
+    ) -> Reply {
+        if self.sent && !feeds.saving {
             // A refresh, timeout or relaunch never implies a write succeeded.
             // The person needs to inspect the list and review before retrying.
             self.sent = false;
@@ -368,73 +418,99 @@ impl Draft {
             }));
             self.page = Page::Form;
         }
-        if self.page == Page::Discard {
-            let (title, text) = if self.original.is_some() {
-                ("Discard changes?", "The saved schedule stays as it is.")
-            } else {
-                (
-                    "Discard schedule?",
-                    "The title and instructions in this draft will be lost.",
-                )
-            };
-            look.heading(ui, title);
-            look.text(ui, text);
-            return match look.answers(ui, "Discard draft", true, "Keep editing") {
-                Some(Answer::Confirm) => Reply::Close,
-                Some(_) => {
-                    self.page = Page::Form;
-                    Reply::Keep
-                }
-                None => Reply::Keep,
-            };
-        }
-        let cancelled = if let Some((host, offer)) = self.current(reports) {
-            match self.page {
-                Page::Agent => {
-                    self.choose(ui, look, offer);
-                    return Reply::Keep;
-                }
-                Page::Review => {
-                    return match self.review(ui, look, host, offer) {
-                        Some(Some(request)) => Reply::Submit(request),
-                        Some(None) => {
-                            self.page = Page::Form;
-                            Reply::Keep
-                        }
-                        None => Reply::Keep,
-                    };
-                }
-                Page::Form => match self.form(ui, look, host, offer) {
-                    Some(Answer::Confirm) => {
-                        self.page = Page::Review;
-                        false
-                    }
-                    answer => answer.is_some(),
-                },
-                Page::Discard => unreachable!(),
-            }
-        } else {
+        let current = self.current(reports);
+        if current.is_none() && self.page == Page::Review && !self.sent {
             self.page = Page::Form;
-            self.name(ui, look);
-            self.fields(ui, look);
-            look.notice(
-                ui,
-                if self.original.is_some() {
-                    "This schedule or its permission changed. Reopen it before saving."
-                } else {
-                    "The original computer or permission is unavailable. This draft stays on this device."
-                },
-            );
-            if let Some(problem) = &self.failure {
-                look.notice(ui, problem);
-            }
-            look.cancel(ui)
+        }
+        if let Some((_, offer)) = current {
+            self.fill_initial_worker(offer);
+        }
+        let form = Fields::new(ctx);
+        let id = self.id();
+        let opens = self.page == Page::Form && !self.sent;
+        let agents = current.filter(|_| opens && self.original.is_none());
+        let agents = agents.map(|(_, offer)| (offer, self.offered(offer)));
+        let dialog = match (self.page, current) {
+            _ if self.sent => Dialog {
+                title: "Confirming…".into(),
+                width: 412.,
+                body: block().kid(para("Waiting for the computer.")),
+                footer: Vec::new(),
+                close: Press::Back,
+            },
+            (Page::Discard, _) => self.discard(form),
+            (Page::Review, Some((host, offer))) => self.review(form, geni, host, offer),
+            (Page::Form, Some((host, offer))) => self.form(form, geni, host, offer),
+            (_, None) => self.stranded(form),
         };
-        if cancelled && self.cancel() {
-            return Reply::Close;
+        let seen = view::dialog(ctx, id, form.narrow, dialog);
+        // On a phone the keyboard would cover most of the form.
+        if opens && !form.narrow {
+            view::starts_in(ctx, id, fields::title());
+        }
+        if let Some((offer, (workers, at))) = agents
+            && let Some(taken) = fields::pick(seen.answer(AGENT), &workers, at)
+            && let Some(worker) = offer.workers.get(taken)
+        {
+            self.task.worker.clone_from(&worker.key);
+            ctx.request_repaint();
+        }
+        for press in seen.actions {
+            ctx.request_repaint();
+            match press {
+                Press::When(when) => {
+                    let task = &mut self.task;
+                    let time = Time {
+                        day: &mut task.first_day,
+                        time: &mut task.time,
+                        zone: &task.timezone,
+                        repeat: &mut task.repeat,
+                    };
+                    time.set(when);
+                }
+                Press::Review => self.page = Page::Review,
+                Press::Send => {
+                    let event = current.and_then(|(_, offer)| self.send(offer));
+                    return event.map_or(Reply::Keep, Reply::Submit);
+                }
+                Press::Discard => return Reply::Close,
+                Press::Back if self.cancel() => return Reply::Close,
+                Press::Back => {}
+            }
         }
         Reply::Keep
     }
+
+    /// One dialog for each step of each draft.
+    fn id(&self) -> Id {
+        let job = self.original.as_ref().map(|(job, _)| &job.target);
+        Id::new((
+            "create-schedule",
+            job.map(|target| (target.id, target.version)),
+            &self.host,
+            &self.task.grant,
+            self.page,
+            self.sent,
+        ))
+    }
+}
+
+/// What the task is called and what the agent gets.
+fn words<'a>(
+    form: Fields,
+    title: &'a mut String,
+    instructions: &'a mut String,
+) -> [view::El<'a, Press>; 2] {
+    let hint = "What should the agent do?";
+    [
+        form.line(
+            fields::title(),
+            "Task name",
+            title,
+            "Visible in shared Tasks",
+        ),
+        form.lines(fields::work(), "Instructions", instructions, hint),
+    ]
 }
 
 enum Reply {
@@ -505,18 +581,6 @@ impl Creator {
         false
     }
 
-    /// The way to a new schedule in the list of a phone.
-    pub(super) fn button(&mut self, ui: &mut Ui, reports: &[Report<'_>], saving: bool) {
-        let available = reports.iter().any(|r| r.schedule_setup.is_some());
-        if !available && !self.active() {
-            return;
-        }
-        let ready = !saving && !self.active() && available;
-        if form::button(ui, "Schedule a task", ButtonStyle::Link, ready) {
-            self.propose(None, String::new());
-        }
-    }
-
     pub(super) fn show(
         &mut self,
         ctx: &Context,
@@ -560,37 +624,10 @@ impl Creator {
             return None;
         }
         let draft = self.draft.as_mut()?;
-        let id = Id::new((
-            "create-schedule",
-            draft
-                .original
-                .as_ref()
-                .map(|(job, _)| (job.target.id, job.target.version)),
-            &draft.host,
-            &draft.task.grant,
-            draft.page,
-        ));
-        let before = draft.page;
-        let look = Look(feeds.density());
-        let dialog = look.sheet(ctx, id, |ui| {
-            if let Some(origin) = &self.geni_host
-                && matches!(draft.page, Page::Form | Page::Review)
-            {
-                look.note(ui, format!("Geni runs on {}", origin.name));
-                ui.add_space(4.);
-            }
-            draft.show(ui, reports, feeds)
-        });
-        if dialog.should_close() && draft.page == before && draft.cancel() {
-            self.draft = None;
-            return None;
-        }
-        if draft.page != before {
-            ctx.request_repaint();
-        }
-        match dialog.inner {
+        let geni = self.geni_host.as_ref().map(|origin| origin.name.as_str());
+        match draft.show(ctx, geni, reports, feeds) {
             Reply::Close => self.draft = None,
-            Reply::Submit(nav) => return Some(nav),
+            Reply::Submit(event) => return Some(event),
             Reply::Keep => {}
         }
         None
@@ -606,19 +643,19 @@ mod tests {
         let mut panel = super::super::Schedules::default();
         let setup = offer();
         let host =
-            |panel: &super::super::Schedules| panel.reviewing("vps", "TSOL", true, &setup.grant);
+            |panel: &super::super::Schedules| panel.reviewing("vps", "VEGA", true, &setup.grant);
         assert!(!host(&panel));
         panel.propose_from_geni(
             "desktop",
             "Computer",
-            "Review builds daily at 9 on TSOL".into(),
+            "Review builds daily at 9 on VEGA".into(),
         );
         assert!(host(&panel));
         assert!(!panel.reviewing("desktop", "Computer", false, &setup.grant));
         panel.creator.draft = Some(Draft::new("vps", &setup, &[0]));
         assert!(host(&panel));
-        assert!(!panel.reviewing("vps", "TSOL", true, &"d".repeat(32)));
-        assert!(!panel.reviewing("other", "TSOL", true, &setup.grant));
+        assert!(!panel.reviewing("vps", "VEGA", true, &"d".repeat(32)));
+        assert!(!panel.reviewing("other", "VEGA", true, &setup.grant));
         panel.creator.draft.as_mut().unwrap().sent = true;
         assert!(!host(&panel));
     }
@@ -755,5 +792,96 @@ mod tests {
         setup.workers[1].automatic = true;
         waiting.fill_initial_worker(&setup);
         assert_eq!(waiting.task.worker, setup.workers[1].key);
+    }
+
+    use crate::ui::{Density, probe::Probe};
+
+    fn status(saving: bool) -> Status<'static> {
+        Status {
+            saving,
+            checking: false,
+            error: None,
+            local: None,
+        }
+    }
+
+    #[test]
+    fn a_schedule_goes_out_once_from_its_review() {
+        for density in [Density::Touch, Density::Desktop] {
+            let mut setup = offer();
+            setup.workers.push(Worker {
+                key: "d".repeat(64),
+                name: "QA".into(),
+                automatic: false,
+                remaining: Some(4),
+            });
+            setup.workers.push(Worker {
+                key: "e".repeat(64),
+                name: "Release".into(),
+                automatic: true,
+                remaining: Some(53),
+            });
+            let mut creator = Creator {
+                draft: Some(Draft::new("desktop", &setup, &[0, 1, 2])),
+                ..Creator::default()
+            };
+            let mut sent = Vec::new();
+            let mut draw = |ui: &mut egui::Ui| {
+                let reports = [report(&setup)];
+                sent.extend(creator.show(ui.ctx(), &reports, &status(false)));
+            };
+            let mut probe = Probe::new(density);
+            let next = "Review what the agent receives";
+            probe.show(&mut draw);
+            assert!(probe.says("Run on Computer · Project") && !probe.offers(next));
+            probe.write("Task name", "Check the builds", &mut draw);
+            probe.write("Instructions", "Report what failed", &mut draw);
+            assert!(probe.says("Choose an agent.") && !probe.offers(next));
+            probe.press("Agent: Choose an agent", &mut draw);
+            assert!(!probe.offers("QA · 4% left · Below reserve"));
+            probe.press("Release", &mut draw);
+            assert!(probe.says("53% left · Keep 10% in reserve"));
+            probe.press("Daily", &mut draw);
+            probe.press(next, &mut draw);
+            assert!(probe.says("Report what failed") && probe.says("Daily at 4:00 PM"));
+            probe.press("Back to edit", &mut draw);
+            assert_eq!(probe.value("Task name"), Some("Check the builds"));
+            probe.press("Cancel", &mut draw);
+            probe.press("Keep editing", &mut draw);
+            probe.press(next, &mut draw);
+            probe.press("Schedule job", &mut draw);
+            // Without an answer nobody knows whether it is there.
+            assert!(probe.says("Could not confirm. Check Scheduled before trying again."));
+            assert_eq!(sent.len(), 1);
+            let Event::Change(host, Request::Create(request)) = &sent[0] else {
+                panic!("expected a new schedule");
+            };
+            assert_eq!(host, "desktop");
+            assert_eq!(request.title, "Check the builds");
+            assert_eq!(request.worker, setup.workers[2].key);
+            assert_eq!(request.repeat, Repeat::Daily);
+        }
+    }
+
+    #[test]
+    fn a_draft_whose_computer_left_can_only_go_or_wait() {
+        let setup = offer();
+        let mut creator = Creator {
+            draft: Some(Draft::new("desktop", &setup, &[0])),
+            ..Creator::default()
+        };
+        let mut draw = |ui: &mut egui::Ui| {
+            assert!(creator.show(ui.ctx(), &[], &status(false)).is_none());
+        };
+        let mut probe = Probe::new(Density::Touch);
+        probe.show(&mut draw);
+        assert!(probe.says("This draft stays on this device."));
+        assert!(!probe.offers("Review what the agent receives"));
+        probe.write("Instructions", "Report what failed", &mut draw);
+        probe.press("Cancel", &mut draw);
+        assert!(probe.says("Discard schedule?"));
+        probe.press("Discard draft", &mut draw);
+        assert!(!probe.says("Discard schedule?"));
+        assert!(creator.draft.is_none());
     }
 }

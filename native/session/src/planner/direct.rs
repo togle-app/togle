@@ -30,6 +30,7 @@ impl DirectEvent {
             start: Some(self.start),
             minutes: self.minutes,
             guests: self.guests.clone(),
+            ..Draft::default()
         }
     }
 }

@@ -2,8 +2,11 @@
 //! turn a fresh choice into a service job, under its existing profile.
 use super::Host;
 use crate::{
+    cli::reading::has_server,
     geni::account::digest,
-    workspace::{self, PhoneJob},
+    github::{self, Tool},
+    local,
+    workspace::{self, PhoneJob, Renewal},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -12,6 +15,8 @@ use std::{
 };
 use togle_session::{
     AgentProfile, Provider, Reply, ScheduledJob, Service,
+    github::GithubCli,
+    reading,
     service_agents::{Candidate, Change, LIMIT, REVIEW_SECONDS, Report, Request, Response, State},
 };
 
@@ -33,6 +38,13 @@ struct Assignment {
     profile: AgentProfile,
     owner: Option<PhoneJob>,
     existing: Option<(u64, u64)>,
+    /// The phone that set it up lost its right, so this computer takes the
+    /// checks over with the next one that someone starts here.
+    takes: bool,
+    /// The repository that the check reads through GitHub CLI.
+    repository: Option<String>,
+    /// The check has another source until now.
+    changes: bool,
 }
 struct Options {
     report: Report,
@@ -66,6 +78,7 @@ impl Host {
             (workspace::now(), self.service_workers(folder)?)
         };
         let jobs = self.workspace.scheduled_jobs(workspace::now());
+        let (cli, repositories) = self.github_choices(folder, service, confirmed_at.is_none());
         let mut choices = vec![];
         let mut offers = BTreeMap::new();
         for choice in roster
@@ -93,14 +106,27 @@ impl Host {
                             .canonicalize()
                             .is_ok_and(|p| p == folder))
             });
+            // Without a schedule there is nothing to resume or to end.
+            let ended = |job: &ScheduledJob| jobs.has_ended(job.id) && !job.enable_on_success;
+            let mut takes = false;
             let state = if let Some(job) = job {
                 let delegated = self
                     .workspace
                     .phone_job(job.id, job.version)?
                     .map(|(o, _)| o);
                 let active = job.latest.as_ref().is_some_and(|r| r.state.active());
+                takes = grant.is_none()
+                    && delegated.is_some()
+                    && !active
+                    && !job.enabled
+                    && !job.enable_on_success
+                    && !self.phone_job_current(job.id, job.version);
                 if !standard_job(job, &jobs.timezone) {
                     State::ManagedElsewhere
+                } else if takes && !jobs.has_ended(job.id) {
+                    // Nobody checked the connection since the right was
+                    // taken back, so there is nothing to resume.
+                    State::Reauthorize
                 } else if owner.is_some() && owner != delegated {
                     // A recertified device can ask to check its own paused
                     // connection again. It cannot take over another owner's.
@@ -128,13 +154,45 @@ impl Host {
                         .as_ref()
                         .is_some_and(|r| r.state == togle_session::JobState::Finished)
                 {
-                    State::Paused
+                    if ended(job) {
+                        State::Available
+                    } else {
+                        State::Paused
+                    }
                 } else {
                     State::NeedsAccess
                 }
             } else {
                 State::Available
             };
+            // Someone chose the source of this check. Another one is only an
+            // offer, and only while nothing depends on the first.
+            let source = job.and_then(|job| self.workspace.github_repository(job.id));
+            let source = source.map(str::to_owned);
+            let free = match job {
+                None => local::home(Provider::Codex, &choice.profile.id)
+                    .is_ok_and(|home| !has_server(&home, "github")),
+                Some(job) => {
+                    matches!(state, State::NeedsAccess | State::Available)
+                        && !job.enabled
+                        && !job.enable_on_success
+                }
+            };
+            let mut others: Vec<Option<String>> = Vec::new();
+            if free {
+                others.extend(repositories.iter().cloned().map(Some));
+                if source.is_some() {
+                    others.push(None);
+                }
+                others.retain(|other| *other != source);
+            }
+            let own = matches!(
+                state,
+                State::Checking | State::Scheduled | State::Paused | State::NeedsAccess
+            );
+            let checks = job
+                .filter(|job| own && !ended(job) && self.workspace.connected_service(job.id))
+                .map(|job| job.id);
             let existing = job.map(|job| (job.id, job.version));
             let offer = digest((
                 "service-review-v1",
@@ -147,23 +205,68 @@ impl Host {
                 existing,
                 state,
             ))?;
+            let ready = worker.automatic && !choice.service_busy && !roster.reading;
             offers.insert(
                 offer.clone(),
                 Assignment {
-                    profile: choice.profile,
-                    owner,
+                    profile: choice.profile.clone(),
+                    owner: owner.clone(),
                     existing,
+                    takes,
+                    repository: source.clone(),
+                    changes: false,
                 },
             );
+            // A choice keeps its key once the check has this source.
+            let key_of = |source: &Option<String>| match source {
+                None => Ok(worker.key.clone()),
+                Some(_) => digest(("service-source-v1", &worker.key, source)),
+            };
+            let name_of = |source: &Option<String>| match source {
+                None => worker.name.clone(),
+                Some(repository) => Candidate::through_github(&worker.name, repository),
+            };
+            others.retain(|other| name_of(other).len() <= 246);
+            let reviewed = offer.clone();
             choices.push(Candidate {
-                key: worker.key,
+                key: key_of(&source)?,
                 offer,
-                name: worker.name,
+                name: name_of(&source),
                 remaining: worker.remaining,
-                ready: worker.automatic && !choice.service_busy && !roster.reading,
+                ready,
                 state,
+                checks,
+                job: job.map(|job| job.id),
+                github: source,
             });
+            for repository in others {
+                let key = key_of(&repository)?;
+                let offer = digest(("service-source-v1", &reviewed, &key))?;
+                offers.insert(
+                    offer.clone(),
+                    Assignment {
+                        profile: choice.profile.clone(),
+                        owner: owner.clone(),
+                        existing,
+                        takes,
+                        repository: repository.clone(),
+                        changes: existing.is_some(),
+                    },
+                );
+                choices.push(Candidate {
+                    key,
+                    offer,
+                    name: name_of(&repository),
+                    remaining: worker.remaining,
+                    ready,
+                    state: State::Available,
+                    checks: None,
+                    job: None,
+                    github: repository,
+                });
+            }
         }
+        choices.truncate(LIMIT);
         let names: Vec<_> = choices.iter().map(|choice| choice.name.clone()).collect();
         for row in &mut choices {
             if names.iter().filter(|s| **s == row.name).count() > 1 {
@@ -176,6 +279,14 @@ impl Host {
             timezone: jobs.timezone,
             choices,
             reading: roster.reading,
+            tools: Some(
+                reading::tools(service)
+                    .iter()
+                    .map(|tool| (*tool).to_owned())
+                    .collect(),
+            ),
+            cli,
+            reserve: self.control.reserve(),
             folder: crate::credentials::redacted(
                 folder
                     .file_name()
@@ -186,6 +297,32 @@ impl Host {
         };
         ensure!(report.valid(), "Could not prepare a service review.");
         Ok(Options { report, offers })
+    }
+
+    /// What this computer can offer with GitHub CLI, and for which
+    /// repositories of the project. A confirmation asks nothing again.
+    fn github_choices(
+        &mut self,
+        folder: &Path,
+        service: Service,
+        look: bool,
+    ) -> (Option<GithubCli>, Vec<String>) {
+        if service != Service::Github {
+            return (None, Vec::new());
+        }
+        let state = match self.github.tool(look) {
+            None => GithubCli::Looking,
+            Some(Tool::Missing) => GithubCli::Missing,
+            Some(Tool::SignedOut) => GithubCli::SignedOut,
+            Some(Tool::Ready) => {
+                let found = github::repositories(folder);
+                if !found.is_empty() {
+                    return (Some(GithubCli::Ready), found);
+                }
+                GithubCli::NoRepository
+            }
+        };
+        (Some(state), Vec::new())
     }
 
     fn review_agent(
@@ -226,12 +363,28 @@ impl Host {
                 let (id, version) = selected.existing.context("Connection changed")?;
                 self.enable_schedule(id, version, change == Change::Resume, now)?;
             }
+            Change::Remove => {
+                let (id, version) = selected.existing.context("Connection changed")?;
+                self.workspace.end_checks(id, version)?;
+            }
             Change::Schedule | Change::CheckOnce => {
                 let recurring = change == Change::Schedule;
-                let (id, version) = if let Some((id, version)) = selected.existing {
-                    let renew = (choice.state == State::Reauthorize)
-                        .then_some(selected.owner)
-                        .flatten();
+                let (id, version) = if let Some((id, mut version)) = selected.existing {
+                    if selected.changes {
+                        version = self.workspace.change_source(
+                            id,
+                            version,
+                            selected.repository.clone(),
+                        )?;
+                    }
+                    let renew = if selected.takes {
+                        Some(Renewal::Computer)
+                    } else {
+                        (choice.state == State::Reauthorize)
+                            .then_some(selected.owner)
+                            .flatten()
+                            .map(Renewal::Device)
+                    };
                     let version = if recurring || renew.is_some() {
                         self.workspace
                             .review_service_retry(id, version, recurring, renew)?
@@ -247,6 +400,7 @@ impl Host {
                         recurring,
                         now,
                         selected.owner,
+                        selected.repository,
                     )?;
                     (job.id, job.version)
                 };
@@ -310,9 +464,13 @@ impl Host {
                 request,
             )
         };
-        Ok(
-            json!({"kind":"native-service-agent-report","n":id,"response":apply().unwrap_or(Response::Unavailable)}),
-        )
+        let response = match apply().unwrap_or(Response::Unavailable) {
+            Response::Options(report) if !self.shares_usage(folder, peer) => {
+                Response::Options(report.without_usage())
+            }
+            response => response,
+        };
+        Ok(json!({"kind":"native-service-agent-report","n":id,"response":response}))
     }
 
     #[cfg(feature = "reach-setup")]
@@ -366,3 +524,12 @@ impl Host {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod source;
+#[cfg(test)]
+mod tests;
+
+#[cfg(all(test, feature = "reach-setup"))]
+#[path = "service_agents/withdrawn.rs"]
+mod withdrawn;

@@ -1,9 +1,6 @@
 //! Render reviews returned by the computer after the model responds.
 //! Only an unexpired host receipt can supply confirmation controls.
-use super::{
-    ButtonStyle, Conversation, Density, Duration, Instant, Ui, Words,
-    page::{actions, button},
-};
+use super::{Conversation, Duration, Instant};
 use togle_session::{
     geni_workspace::{Answer, Control, Target},
     schedules::chat::{Confirm, Reply},
@@ -16,12 +13,30 @@ pub(super) struct Pending {
     options: Vec<String>,
 }
 
+/// A schedule that waits for an answer, for a page that draws it itself.
+pub struct ScheduleReview<'a> {
+    /// Says yes, with the words of the button. None while there is a choice.
+    pub confirm: Option<&'static str>,
+    /// The workers to choose from. Their number is the answer.
+    pub options: &'a [String],
+    /// It took too long, so the host accepts no answer.
+    pub expired: bool,
+}
+
 impl Pending {
     fn expired(&self) -> bool {
         self.since.elapsed() >= Duration::from_secs(900)
     }
 }
 impl Conversation {
+    pub fn schedule_review(&self) -> Option<ScheduleReview<'_>> {
+        self.schedule.as_ref().map(|pending| ScheduleReview {
+            confirm: pending.action.map(Confirm::label),
+            options: &pending.options,
+            expired: pending.expired(),
+        })
+    }
+
     pub fn schedule_ticket(&self) -> Option<&str> {
         self.schedule
             .as_ref()
@@ -92,40 +107,6 @@ impl Conversation {
         self.schedule = pending;
         open
     }
-    pub fn schedule_buttons(
-        &self,
-        ui: &mut Ui,
-        density: Density,
-        host: &str,
-        enabled: bool,
-    ) -> Option<String> {
-        let pending = self.schedule.as_ref()?;
-        if pending.expired() {
-            let expired = "This schedule review expired. Request a new review.";
-            Words::Note.show(ui, density, expired);
-            return None;
-        }
-        let press =
-            |ui: &mut Ui, label: &str, style| button(ui, density, label, style, enabled).clicked();
-        ui.push_id(("schedule-reply", &pending.ticket), |ui| {
-            Words::Title.show(ui, density, format!("Schedule on {host}"));
-            for (index, worker) in pending.options.iter().enumerate() {
-                let number = (index + 1).to_string();
-                if press(ui, &format!("{number}. {worker}"), ButtonStyle::Secondary) {
-                    return Some(number);
-                }
-            }
-            actions(ui, density, |ui| {
-                if let Some(confirm) = pending.action
-                    && press(ui, confirm.label(), ButtonStyle::Primary)
-                {
-                    return Some(confirm.label().to_owned());
-                }
-                press(ui, "Cancel", ButtonStyle::Link).then(|| "Cancel".to_owned())
-            })
-        })
-        .inner
-    }
 }
 
 #[cfg(test)]
@@ -159,7 +140,12 @@ mod tests {
             None,
         );
         assert_eq!(chat.schedule_ticket(), Some("one"));
-        chat.answered("other".into(), "yes".into(), None);
+        let plain = Answer {
+            text: "yes".into(),
+            control: Control::Answer,
+            schedule: None,
+        };
+        chat.workspace_answer("other".into(), plain, None);
         assert!(chat.schedule_ticket().is_none());
     }
 }

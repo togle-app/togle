@@ -1,7 +1,8 @@
 //! The pages of Geni: what needs a decision, what happened, one session with
 //! its last words, and the reviews that a button of a page prepares.
 use super::{
-    Host, Need, Question, Row, agents::Work, review::Draft, schedules, sessions, tasks, told,
+    Host, Need, Question, Row, agents::Work, decisions, review::Draft, schedules, sessions, tasks,
+    told,
 };
 use crate::geni::goals::Sessions;
 use anyhow::Result;
@@ -16,6 +17,18 @@ use togle_session::{
 #[cfg(feature = "reach-setup")]
 const RECENT: Duration = Duration::from_secs(10);
 const ENTRIES: usize = 40;
+/// Names no entry, so the older history starts with its newest one.
+const NEWEST: &str = "newest";
+
+/// A phone sees the entries of sessions that it may see.
+fn shared(question: &Question, entries: &mut Vec<Entry>) {
+    if question.viewer.phone().is_some() {
+        entries.retain(|entry| {
+            let known = |target| question.position(target).is_some();
+            entry.session.as_ref().is_some_and(known)
+        });
+    }
+}
 /// Something that happened less than two minutes ago is news.
 const NEWS: u64 = 120_000;
 
@@ -62,6 +75,7 @@ impl Host {
         }
         let insights = self.insights(question)?;
         let activity = self.entries(question)?;
+        let earlier = self.has_earlier_entries(activity.len());
         let connection = self.geni.connection()?;
         let audience = question
             .viewer
@@ -99,6 +113,7 @@ impl Host {
             next_run,
             insights,
             activity,
+            earlier,
             missing: question.missing.clone(),
             last_answer,
             today,
@@ -121,15 +136,51 @@ impl Host {
             .book()
             .map(|book| book.entries.clone())
             .unwrap_or_default();
-        if question.viewer.phone().is_some() {
-            entries.retain(|entry| {
-                let known = |target| question.position(target).is_some();
-                entry.session.as_ref().is_some_and(known)
-            });
-        }
+        shared(question, &mut entries);
         entries.sort_by_key(|entry| Reverse(entry.at));
         entries.truncate(ENTRIES);
         Ok(entries)
+    }
+
+    fn has_earlier_entries(&mut self, shown: usize) -> bool {
+        let Ok(book) = self.book() else {
+            return false;
+        };
+        if book.entries.len() > shown {
+            return true;
+        }
+        self.has_older_activity()
+    }
+
+    /// What happened before the entries of an overview: first the ones that
+    /// the book still has, then the ones that left it.
+    pub(super) fn earlier_entries(
+        &mut self,
+        question: &mut Question,
+        before: String,
+    ) -> Result<Response> {
+        if question.rows.is_empty() {
+            question.rows = self.work_rows(&question.viewer, question.rights)?;
+        }
+        let mut entries = self.book()?.entries.clone();
+        let owner = self.geni.work_owner()?;
+        let mut next = Some(before).filter(|before| !before.is_empty());
+        if next.is_none() {
+            shared(question, &mut entries);
+            entries.sort_by_key(|entry| Reverse(entry.at));
+            entries.drain(..entries.len().min(ENTRIES));
+            let more = self.geni.has_earlier_activity(&owner);
+            next = more.then(|| NEWEST.to_owned());
+        } else {
+            entries.clear();
+        }
+        while entries.is_empty()
+            && let Some(before) = next
+        {
+            (entries, next) = self.geni.earlier_activity(&owner, &before, ENTRIES)?;
+            shared(question, &mut entries);
+        }
+        Ok(Response::Activity { entries, next })
     }
 
     pub(super) fn work_session(
@@ -223,9 +274,9 @@ impl Host {
                 allow,
             } => {
                 let row = row(&target)?;
-                sessions::decide(&row, &open(&row, &request)?, allow)
+                decisions::decide(&row, &open(&row, &request)?, allow)
             }
-            Wish::Yolo { target, enabled } => sessions::yolo(&row(&target)?, enabled),
+            Wish::Yolo { target, enabled } => decisions::yolo(&row(&target)?, enabled),
             Wish::Together { insight } => {
                 let alerts = self.insights(question)?;
                 let same = |alert: &&Insight| alert.id == insight;
@@ -353,7 +404,7 @@ mod tests {
             id: "task/1".into(),
             kind: InsightKind::Blocked,
             priority: 2,
-            title: "Codex · TSOL needs approval".into(),
+            title: "Codex · VEGA needs approval".into(),
             detail: String::new(),
             action: "Review request".into(),
             sources: Vec::new(),
@@ -364,7 +415,7 @@ mod tests {
         });
         assert_eq!(
             say(&overview, 3, None),
-            "Waiting for your decision / Codex · TSOL needs approval"
+            "Waiting for your decision / Codex · VEGA needs approval"
         );
         let (headline, caption) = words(&overview, 3, None, false);
         assert_eq!(headline, "AI connection offline");

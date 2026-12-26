@@ -1,4 +1,7 @@
-import {conversation,geniAccess,postToGeni} from './host-geni.js'
+import {conversation,geniAccess,postToGeni,selectAssistant} from './host-geni.js'
+import {canMessage,deliverMessages,deliveryProblem,eligible,leaders,linkedAgents,manageTeam,previewMessages,readTeam,saveTeam,sessionById,sessionView,taskTarget,updateSessionView,visibleTurns} from './coordination.js'
+import {threadRef,validThread,findThread,postThread,prepareBrief} from './mcp.js'
+import {setMeetingAI} from './live.js'
 import {sections,findSections} from './preferences.js'
 import {startMeeting,elapsed,pauseMeeting,finishMeeting} from './live.js'
 import test from 'node:test'
@@ -8,6 +11,9 @@ import {accountAgents,agentView,bind,briefReady,candidates,canAct,execute,inspec
 import {attention,dependencies,releaseState,watchRelease,finishRelease,mailGroup} from './attention.js'
 import {calendarPreference,defaults,folderKey,fullPath,loadPins,openProject,projectTree,savePreference,sidebar,sidebarPreference,sidebarWidth} from './projects.js'
 import {routeText} from './intents.js'
+import {advanceGoal,canLinkRecap,controlGoal,goalProblem,goalProfiles,goalTask,goalVisible,isReleaseRequest,linkRecap,releasePrompt,startGoal,stepAvailable} from './goals.js'
+import {outdatedDraft,refreshReply,replyGate,setReplyDraft} from './release-drafts.js'
+import {taskStatus} from './goal-access.js'
 
 test('first setup starts without email or calendar and leaves the shells usable',()=>{
  const s=seed('setup')
@@ -265,7 +271,7 @@ test('device impact tracks the chosen MCP hosts, visible sessions and scheduled 
  assert.equal(info().sessions.length,0)
  assert.equal(info().routines.length,0)
  assert.equal(info().feeds.length,2)
- assert.equal(routeText('What pauses if TSOL goes offline?').intent,'impact')
+ assert.equal(routeText('What pauses if Remote PC goes offline?').intent,'impact')
  assert.equal(routeText('Can we ship on Friday?').intent,'release')
 })
 
@@ -408,7 +414,7 @@ test('the existing agent alone becomes the master of a compatible task',()=>{
   assert.equal(agentPane(x),x.tabs[0])
   assert.ok(x.tabs[0].profile)
  }
- const x=openProject(s,defaults[0],{title:'Review',profile:'studio-claude'},'desk','new')
+ const x=openProject(s,defaults[0],{title:'Review',profile:'local-claude'},'desk','new')
  const cli=agentPane(x)
  const request={groupId:x.id,taskId:'checkout'}
  for(const taskId of ['review','plan','archive','notes'])assert.equal(linkTask(s,'desk',{...request,taskId}),false)
@@ -500,16 +506,16 @@ test('settings search resolves each control to one section',()=>{
 
 test('a default profile is scoped to its account and computer and only affects new launches',()=>{
  const s=seed()
- s.prefs.shared.preferred['pc:work']='studio-claude'
- assert.equal(profilesFor('pc','work',s)[0].id,'studio-claude')
+ s.prefs.shared.preferred['pc:work']='local-claude'
+ assert.equal(profilesFor('pc','work',s)[0].id,'local-claude')
  assert.equal(profilesFor('pc','personal',s)[0].id,'personal-claude')
  assert.equal(profilesFor('vps','work',s)[0].id,'work-claude')
- const group=openProject(s,defaults[0],{title:'Design',profile:'studio-claude'},'desk','design')
- s.profiles.find(p=>p.id==='studio-claude').hidden=true
+ const group=openProject(s,defaults[0],{title:'Design',profile:'local-claude'},'desk','design')
+ s.profiles.find(p=>p.id==='local-claude').hidden=true
  assert.equal(profilesFor('pc','work',s)[0].id,'work-codex')
- assert.equal(openProject(s,defaults[0],{title:'Another',profile:'studio-claude'},'desk'),null)
+ assert.equal(openProject(s,defaults[0],{title:'Another',profile:'local-claude'},'desk'),null)
  assert.ok(linkTask(s,'desk',{taskId:'checkout',groupId:group.id}))
- assert.equal(agentPane(group).profile,'studio-claude')
+ assert.equal(agentPane(group).profile,'local-claude')
  assert.equal(agentPane(taskGroup(s,s.tasks.find(t=>t.id==='export'))).profile,'work-codex')
 })
 
@@ -575,4 +581,556 @@ test('desktop alone can start, pause and finish live support. Only one recap and
  assert.equal(s.suggestions.filter(t=>t.meeting===e.id).length,1)
  assert.deepEqual(conversation(s,'phone'),[])
  assert.equal(startMeeting(s,e,'desk',32000),false)
+})
+
+function proposedGoal(s,release=true){
+ const check=releaseState(s,'desk')
+ return {id:'preview',title:release?releasePrompt:'Improve checkout search',release,owner:'pc',
+  host:'pc',account:'work',project:'storefront',writer:'local-claude',reviewer:'work-codex',
+  session:check.session.id,version:check.version,route:inspect(s,'work','mail').version}
+}
+
+test('Geni routes explicit handoffs without attaching unrelated work to Maya',()=>{
+ const request='Have Claude Code fix the CSV export, have Codex review it, then draft Maya an update.'
+ assert.equal(routeText(request).intent,'goal')
+ assert.equal(routeText('Plan the Friday release').intent,'goal')
+ assert.equal(routeText('Is Codex working on the review?').intent,'work')
+ assert.equal(routeText('/goal improve store search').intent,'goal')
+ assert.equal(isReleaseRequest(request),true)
+ assert.equal(isReleaseRequest('Build a CSV export for the admin panel'),false)
+ assert.equal(isReleaseRequest('Fix the blank welcome page by Friday'),false)
+ assert.equal(isReleaseRequest('Add Maya to the schedule'),false)
+ const options=profilesFor('pc','work',seed())
+ assert.deepEqual(goalProfiles(options,request),{writer:'local-claude',reviewer:'work-codex'})
+ assert.deepEqual(goalProfiles(options,'Let Codex build search then Antigravity review it'),{writer:'work-codex',reviewer:'local-antigravity'})
+ assert.deepEqual(goalProfiles(options,'Fix the login and have Claude review'),{writer:'work-codex',reviewer:'local-claude'})
+})
+
+test('repair runs one implementation, one review and one staging check before human approval',()=>{
+ const s=seed('failed'),p=proposedGoal(s)
+ const requests=()=>attention(s,'desk').map(r=>r.key).filter(k=>['task-api','mail-ship'].includes(k))
+ assert.deepEqual(requests(),['mail-ship'])
+ assert.equal(watchRelease(s,'desk'),false)
+ assert.ok(startGoal(s,p,'desk'))
+ const g=s.goals[0]
+ assert.equal(startGoal(s,{...p,id:'another'},'phone'),false)
+ assert.deepEqual(requests(),[])
+ const first=goalTask(s,g)
+ assert.equal(agentPane(taskGroup(s,first)).profile,p.writer)
+ assert.equal(advanceGoal(s,g.id,'review'),false)
+ assert.ok(advanceGoal(s,g.id,'implement'))
+ assert.equal(advanceGoal(s,g.id,'implement'),false)
+ assert.equal(first.status,'done')
+ assert.match(agentPane(taskGroup(s,first)).log[0].lines.at(-1),/18 local export tests passed/)
+ assert.equal(agentPane(taskGroup(s,goalTask(s,g))).profile,p.reviewer)
+ assert.equal(s.release.watch,null)
+ assert.ok(advanceGoal(s,g.id,'review'))
+ assert.equal(s.tasks.filter(t=>t.goalId===g.id).length,2)
+ assert.equal(releaseState(s,'phone').watching,true)
+ assert.notEqual(s.release.version,p.version)
+ assert.notEqual(s.release.revision,'3bf18a2')
+ assert.ok(finishRelease(s))
+ assert.deepEqual(requests(),['mail-ship'])
+ assert.equal(advanceGoal(s,g.id,'review'),false)
+ assert.match(releaseState(s,'desk').reply,/All 48/)
+ assert.deepEqual(s.sent,[])
+ assert.deepEqual(s.agentRuns,[])
+})
+
+test('unlinked goals work without email and end with just one review on either device',()=>{
+ const s=seed('setup'),p=proposedGoal(s,false)
+ assert.ok(startGoal(s,p,'phone'))
+ const g=s.goals[0]
+ assert.ok(advanceGoal(s,p.id,'implement'))
+ assert.equal(controlGoal(s,p.id,'phone','finish'),false)
+ assert.ok(advanceGoal(s,p.id,'review'))
+ const result=goalTask(s,g,'review')
+ assert.equal(g.phase,'ready')
+ for(const screen of ['phone','desk'])assert.equal(attention(s,screen).filter(r=>r.task?.goalId===g.id).length,1)
+ assert.ok(controlGoal(s,p.id,'desk','finish'))
+ assert.equal(result.status,'done')
+ assert.equal(g.phase,'done')
+ assert.equal(controlGoal(s,p.id,'phone','finish'),false)
+ assert.equal(s.release.watch,null)
+})
+
+test('each agent receives only its own approved instructions even if the editor changes later',()=>{
+ const s=seed(),p=proposedGoal(s,false)
+ p.instructions={implement:'Prepare a change.',review:'  '}
+ assert.equal(startGoal(s,p,'desk'),false)
+ p.instructions.review='Inspect the local change.'
+ assert.ok(startGoal(s,p,'desk'))
+ p.instructions.review='A later edit'
+ const g=s.goals[0]
+ assert.equal(goalTask(s,g).prompt,'Prepare a change.')
+ assert.ok(advanceGoal(s,p.id,'implement'))
+ assert.equal(goalTask(s,g).prompt,'Inspect the local change.')
+ assert.equal(agentPane(taskGroup(s,goalTask(s,g))).log[0].cmd,'Inspect the local change.')
+})
+
+test('invalid plans never create a task, session or outbound action',()=>{
+ const s=seed('failed'),p=proposedGoal(s),before=structuredClone(s)
+ for(const edit of [{reviewer:p.writer},{title:' '},{project:'other'},{account:'personal'},{route:'old'},{version:-1},{writer:'absent'},{host:'vps'},{owner:'vps'}]){
+  assert.ok(goalProblem(s,{...p,...edit},'phone'))
+  assert.equal(startGoal(s,{...p,...edit},'phone'),false)
+ }
+ assert.deepEqual(s,before)
+ s.prefs.shared.worker='Read only'
+ assert.equal(startGoal(s,p,'desk'),false)
+})
+
+test('a paused or stopped goal ignores pending handoffs and leaves unrelated terminal output intact',()=>{
+ const s=seed(),p=proposedGoal(s,false)
+ assert.ok(startGoal(s,p,'desk'))
+ const g=s.goals[0],task=goalTask(s,g)
+ const pane=agentPane(taskGroup(s,task))
+ pane.log=[{cmd:'status',lines:['other output']}]
+ assert.ok(controlGoal(s,p.id,'phone','pause'))
+ assert.equal(taskStatus(s,task),'paused')
+ assert.equal(advanceGoal(s,p.id,'implement'),false)
+ assert.ok(controlGoal(s,p.id,'desk','resume'))
+ assert.equal(taskStatus(s,task),'working')
+ s.live.pc=false
+ assert.equal(taskStatus(s,task),'offline')
+ s.live.pc=true
+ assert.ok(advanceGoal(s,p.id,'implement'))
+ assert.deepEqual(pane.log[0].lines,['other output'])
+ assert.ok(controlGoal(s,p.id,'phone','stop'))
+ assert.equal(advanceGoal(s,p.id,'review'),false)
+ assert.equal(controlGoal(s,p.id,'desk','resume'),false)
+ assert.equal(goalTask(s,g,'review').status,'todo')
+ assert.equal(s.release.watch,null)
+})
+
+test('handoffs stop when the phone loses access, a session changes or a tool is reassigned',()=>{
+ const s=seed('failed'),p=proposedGoal(s)
+ assert.ok(startGoal(s,p,'phone'))
+ const g=s.goals[0]
+ s.grants.pc.tasks=false
+ assert.equal(goalVisible(s,g,'phone'),false)
+ assert.equal(stepAvailable(s,g),false)
+ s.grants.pc.tasks=true
+ s.live.vps=false
+ assert.equal(advanceGoal(s,p.id,'implement'),false)
+ s.live.vps=true
+ assert.ok(advanceGoal(s,p.id,'implement'))
+ for(const change of [
+  d=>{d.grants.vps.terminal=false},
+  d=>{d.assistants.pc.phoneAccess=false},
+  d=>{d.prefs.shared.worker='Read only'},
+  d=>{d.profiles.find(p=>p.id===g.reviewer).hidden=true},
+  d=>{taskGroup(d,goalTask(d,g,'implement')).project='other'},
+  d=>{bind(d,'work',{mail:'reader'})},
+  d=>{updateTask(d,'api',{job:'manual'})}
+ ]){
+  const changed=structuredClone(s)
+  change(changed)
+  assert.equal(advanceGoal(changed,p.id,'review'),false)
+  assert.equal(releaseState(changed,'desk').coordinating,false)
+  assert.equal(changed.release.failed,true)
+  assert.equal(changed.release.watch,null)
+ }
+})
+
+test('manual staging checks need terminal access and can finish independently of Geni',()=>{
+ const s=seed()
+ s.grants.vps.terminal=false
+ assert.equal(finishRelease(s,'phone'),false)
+ assert.ok(finishRelease(s,'desk'))
+ assert.equal(releaseState(s,'phone').complete,true)
+ assert.equal(finishRelease(seed('failed'),'desk'),false)
+})
+
+test('a background check needs a live watch on the approved Geni computer',()=>{
+ const s=seed()
+ assert.equal(finishRelease(s),false)
+ assert.ok(watchRelease(s,'phone'))
+ s.assistants.pc.phoneAccess=false
+ assert.equal(finishRelease(s),false)
+ s.assistants.pc.phoneAccess=true
+ s.prefs.phone.geniHost='vps'
+ assert.equal(finishRelease(s),false)
+ s.prefs.phone.geniHost='pc'
+ assert.ok(finishRelease(s))
+})
+
+test('a reopened draft retains its evidence and refresh preserves the salutation and postscript',()=>{
+ const s=seed(),old=releaseState(s,'desk')
+ setReplyDraft(s,'ship',old.reply,old.version)
+ const edited=old.reply.replace('Hi Maya','Hello Maya')+'\n\nSee you at 3!'
+ setReplyDraft(s,'ship',edited)
+ assert.ok(watchRelease(s,'desk'))
+ s.live.vps=false
+ assert.ok(replyGate(s,releaseState(s,'desk'),edited,old.version,false).blocked)
+ s.live.vps=true
+ assert.ok(finishRelease(s))
+ const latest=releaseState(s,'phone')
+ assert.ok(replyGate(s,latest,edited,old.version,true).blocked)
+ assert.ok(replyGate(s,latest,edited,latest.version,false).blocked)
+ assert.equal(replyGate(s,latest,edited,latest.version,true).blocked,false)
+ const preview=refreshReply(s,latest,edited)
+ assert.ok(preview.exact)
+ assert.equal(preview.text,latest.reply.replace('Hi Maya','Hello Maya')+'\n\nSee you at 3!')
+ assert.equal(s.drafts.ship,edited)
+ assert.ok(outdatedDraft(s,latest,edited))
+ assert.equal(refreshReply(s,latest,'Completely rewritten').exact,false)
+ setReplyDraft(s,'ship',preview.text,latest.version)
+ assert.equal(outdatedDraft(s,latest,s.drafts.ship),false)
+ setReplyDraft(s,'ship','')
+ assert.equal(s.release.draftVersion,undefined)
+ assert.equal(s.release.draftBase,undefined)
+})
+
+test('a meeting follow-up links once to the current release task and shares no private notes',()=>{
+ const s=seed(),e=appointments(s).find(e=>e.id==='standup')
+ const count=s.tasks.length
+ assert.ok(startMeeting(s,e,'desk',0))
+ s.localNotes['desk-'+e.id]='Private'
+ assert.ok(finishMeeting(s,'desk',26000))
+ s.grants.vps.terminal=false
+ assert.equal(canLinkRecap(s,'phone',e.id),false)
+ assert.ok(linkRecap(s,'desk',e.id))
+ assert.equal(linkRecap(s,'desk',e.id),false)
+ assert.deepEqual(s.release.meetings,[e.id])
+ assert.equal(s.applied['recap-'+e.id],'api')
+ assert.equal(s.tasks.length,count)
+ assert.doesNotMatch(JSON.stringify(s.release),/Private/)
+})
+
+const teamPlan=(s,id,options={})=>{
+ const current=sessionById(s,id)
+ return {id,title:current?.title||'Review release',purpose:'Compare the results.',
+  host:current?.host||'pc',project:current?.project||'storefront',account:current?.account||'work',
+  profile:agentPane(current)?.profile||'work-codex',existing:!!current,revision:current?.geni?.revision||0,members:['store','api'],...options}
+}
+
+test('Geni views keep their tabs and recipients without changing the workspace or the other device',()=>{
+ const desk={page:'inbox',mailId:'ship',scope:'work',mailQuery:'Friday',agentQuery:'review',agentId:'store',paneId:'ordinary',detail:false}
+ const phone=structuredClone(desk)
+ const update=(id,patch)=>Object.assign(desk,updateSessionView(desk,id,patch))
+ update('friday',{terminalOnly:true,coTargets:{friday:'api'}})
+ update('friday',view=>({paneId:'shell',lastPane:{[view.agentId]:'shell'}}))
+ assert.equal(sessionView(desk,'second').terminalOnly,undefined)
+ update('second',{terminalOnly:false,paneId:'root',coTargets:{second:'web'}})
+ assert.equal(sessionView(desk,'friday').terminalOnly,true)
+ assert.equal(sessionView(desk,'friday').paneId,'shell')
+ assert.deepEqual(sessionView(desk,'friday').coTargets,{friday:'api'})
+ assert.equal(sessionView(phone,'friday').paneId,undefined)
+ assert.equal(sessionView(phone,'friday').coTargets,undefined)
+ const {sessionViews,...workspace}=desk
+ assert.deepEqual(workspace,phone)
+})
+
+test('task navigation follows the visible Geni sessions coordinating each agent',()=>{
+ const s=seed()
+ const target=(id,device='desk')=>taskTarget(s,device,s.tasks.find(t=>t.id===id))
+ assert.equal(target('checkout').action,'add')
+ assert.equal(target('notes').action,'agent')
+ assert.equal(target('review').action,'agent')
+ assert.equal(target('export').action,'geni')
+ assert.equal(target('export').session.id,'store')
+ assert.deepEqual(target('api').teams.map(x=>x.id),['friday'])
+ assert.ok(saveTeam(s,'desk',teamPlan(s,'other',{members:['store']})))
+ assert.deepEqual(target('export').teams.map(x=>x.id).sort(),['friday','other'])
+ s.assistants.pc.phoneAccess=false
+ assert.deepEqual(target('export','phone').teams,[])
+ assert.equal(target('export','phone').action,'agent')
+ assert.equal(target('api','phone').action,'agent')
+ s.grants.vps.tasks=false
+ assert.equal(target('api','phone').action,'hidden')
+})
+
+test('a Geni session has its own task link independent of the tasks of its linked agents',()=>{
+ const s=seed(),lead=sessionById(s,'friday')
+ const task=s.tasks.find(t=>t.id==='checkout')
+ const memberTasks=()=>linkedAgents(s,'desk',lead).map(x=>x.taskId)
+ assert.deepEqual(memberTasks(),['export','api'])
+ assert.ok(linkTask(s,'desk',{groupId:lead.id,taskId:task.id,profile:agentPane(lead).profile}))
+ assert.equal(taskGroup(s,task),lead)
+ assert.deepEqual(taskTarget(s,'phone',task).teams,[lead])
+ assert.equal(taskTarget(s,'desk',task).action,'geni')
+ s.assistants.pc.phoneAccess=false
+ assert.equal(taskTarget(s,'phone',task).action,'hidden')
+ assert.ok(unlinkTask(s,'desk',lead.id,task.id))
+ assert.equal(taskTarget(s,'desk',task).action,'add')
+ assert.equal(lead.taskId,undefined)
+ assert.deepEqual(memberTasks(),['export','api'])
+})
+
+test('task navigation keeps a converted agent’s task through both role changes',()=>{
+ const s=seed(),task=s.tasks.find(t=>t.id==='export')
+ assert.ok(saveTeam(s,'desk',teamPlan(s,'store',{members:['web']})))
+ assert.deepEqual(taskTarget(s,'desk',task).teams.map(x=>x.id),['store'])
+ assert.ok(manageTeam(s,'desk','store','convert'))
+ assert.equal(taskTarget(s,'desk',task).action,'agent')
+ assert.equal(taskTarget(s,'desk',task).session.id,'store')
+})
+
+test('a task started from Today opens the owning plan until it is stopped',()=>{
+ const s=seed('setup'),p=proposedGoal(s,false)
+ assert.ok(startGoal(s,p,'desk'))
+ const goal=s.goals[0],task=goalTask(s,goal)
+ assert.equal(taskTarget(s,'desk',task).goal,goal)
+ assert.equal(taskTarget(s,'desk',task).action,'plan')
+ assert.ok(controlGoal(s,p.id,'desk','pause'))
+ assert.equal(taskTarget(s,'phone',task).action,'plan')
+ assert.ok(controlGoal(s,p.id,'desk','stop'))
+ assert.equal(taskTarget(s,'desk',task).action,'agent')
+})
+
+test('a new Geni session has its own CLI, purpose and conversation on the chosen computer',()=>{
+ const s=seed()
+ const plan=teamPlan(s,'second',{host:'vps',project:'api-server',profile:'work-claude'})
+ assert.ok(saveTeam(s,'phone',plan))
+ const x=sessionById(s,'second')
+ assert.equal(agentPane(x).profile,'work-claude')
+ assert.equal(x.geni.purpose,plan.purpose)
+ assert.ok(readTeam(s,'desk',x.id,'Check Remote PC','api'))
+ assert.deepEqual(visibleTurns(s,'phone',x)[0].items.map(i=>i.id),['api'])
+ assert.equal(sessionById(s,'friday').geni.turns.length,0)
+ assert.equal(conversation(s,'desk').length,0)
+ assert.equal(saveTeam(s,'phone',plan),false)
+})
+
+test('converting an agent preserves the session, panes, task and history through both role changes',()=>{
+ const s=seed()
+ const store=sessionById(s,'store')
+ store.tabs.push(newPane('qa','PowerShell','storefront'))
+ agentPane(store).log.push({cmd:'pnpm test',lines:['18 passed']})
+ const original=structuredClone(store)
+ const plan=teamPlan(s,'store',{title:'Export owner',members:['web']})
+ assert.ok(saveTeam(s,'desk',plan))
+ assert.equal(store.geni.name,'Export owner')
+ assert.deepEqual(sessionById(s,'friday').geni.members,['api'])
+ assert.equal(taskGroup(s,s.tasks.find(t=>t.id===store.taskId)),store)
+ assert.ok(readTeam(s,'phone',store.id,'Status?'))
+ assert.ok(manageTeam(s,'phone','store','convert'))
+ const {pastGeni,...rest}=store
+ assert.deepEqual(rest,original)
+ assert.equal(pastGeni.turns.length,1)
+ assert.ok(saveTeam(s,'desk',plan))
+ assert.equal(store.geni.turns.length,1)
+ assert.equal(visibleTurns(s,'desk',store).length,1)
+})
+
+test('linked sessions are explicit and restricted to regular agent sessions in the same account',()=>{
+ const s=seed()
+ s.sessions.push(newSession('private','Private agent','pc','Codex','personal','experiments'))
+ const main=sessionById(s,'friday')
+ for(const members of [['private'],['friday'],['shell'],['store','store'],['unknown']]){
+  assert.equal(saveTeam(s,'desk',teamPlan(s,'friday',{members})),false)
+ }
+ assert.equal(saveTeam(s,'desk',teamPlan(s,'other',{members:['friday']})),false)
+ assert.equal(saveTeam(s,'desk',teamPlan(s,'second',{profile:'personal-codex'})),false)
+ assert.equal(saveTeam(s,'desk',teamPlan(s,'shell')),false)
+ assert.deepEqual(eligible(s,'desk',main).map(x=>x.id).sort(),['api','release','store','web'])
+ assert.deepEqual(main.geni.members,['store','api'])
+ assert.equal(leaders(s,'desk').length,1)
+})
+
+test('the phone sees only authorized sessions and cannot erase hidden memberships by saving its visible ones',()=>{
+ const s=seed()
+ const main=sessionById(s,'friday')
+ assert.ok(readTeam(s,'desk',main.id,'Check every computer'))
+ assert.ok(readTeam(s,'desk',main.id,'Local result only','store'))
+ s.grants.vps.tasks=false
+ assert.deepEqual(linkedAgents(s,'phone',main).map(x=>x.id),['store'])
+ assert.deepEqual(visibleTurns(s,'phone',main).map(t=>t.text),['Local result only'])
+ assert.equal(readTeam(s,'phone',main.id,'Hidden','api'),false)
+ assert.ok(saveTeam(s,'phone',teamPlan(s,main.id,{members:['web']})))
+ assert.deepEqual(main.geni.members,['web','api'])
+ s.assistants.pc.phoneAccess=false
+ assert.deepEqual(leaders(s,'phone'),[])
+ assert.deepEqual(visibleTurns(s,'phone',main),[])
+ assert.equal(saveTeam(s,'phone',teamPlan(s,main.id,{members:['web']})),false)
+ assert.equal(previewMessages(s,'phone',main.id,['web']),null)
+})
+
+test('each linked agent receives only its reviewed message, once, and keeps the running job',()=>{
+ const s=seed()
+ const tasks=structuredClone(s.tasks)
+ const before=previewMessages(s,'desk','friday',['store','api'])
+ assert.notEqual(before.items[0].text,before.items[1].text)
+ before.items[0].text='Local comparison'
+ before.items[1].text='Check Remote PC exports'
+ assert.equal(deliveryProblem(s,'desk',before),'')
+ assert.ok(deliverMessages(s,'desk',before))
+ assert.equal(deliverMessages(s,'desk',before),false)
+ assert.deepEqual(s.tasks,tasks)
+ const local=agentPane(sessionById(s,'store')).log
+ const remote=agentPane(sessionById(s,'api')).log
+ assert.equal(local.length,1)
+ assert.equal(remote.length,1)
+ assert.match(local[0].cmd,/Local comparison/)
+ assert.doesNotMatch(local[0].cmd,/Check Remote PC/)
+ assert.match(remote[0].cmd,/Check Remote PC/)
+ assert.doesNotMatch(remote[0].cmd,/Local comparison/)
+ assert.equal(visibleTurns(s,'phone',sessionById(s,'friday'))[0].items.length,2)
+ assert.equal(s.sent.length,0)
+})
+
+test('a handoff reviews one result and delivers only the edited text to the chosen session',()=>{
+ const s=seed()
+ const build=()=>previewMessages(s,'desk','friday',['api'],'','h1','store')
+ assert.equal(previewMessages(s,'desk','friday',['api'],'','h0','api'),null)
+ assert.equal(previewMessages(s,'desk','friday',['api'],'','h0','web'),null)
+ const before=build()
+ assert.match(before.items[0].text,/My computer.*18 tests passed/)
+ s.tasks.find(t=>t.id==='export').result=['A new result']
+ assert.match(deliveryProblem(s,'desk',before),/result changed/)
+ assert.equal(deliverMessages(s,'desk',before),false)
+ const updated=build()
+ updated.items[0].text='Only the approved text'
+ assert.ok(deliverMessages(s,'desk',updated))
+ const row=agentPane(sessionById(s,'api')).log.at(-1)
+ assert.match(row.cmd,/Only the approved text/)
+ assert.doesNotMatch(row.cmd,/A new result/)
+ assert.equal(agentPane(sessionById(s,'store')).log.length,0)
+ const lead=sessionById(s,'friday')
+ assert.equal(visibleTurns(s,'desk',lead)[0].from,'store')
+ assert.ok(saveTeam(s,'desk',teamPlan(s,'friday',{members:['api']})))
+ assert.equal(visibleTurns(s,'desk',lead).length,0)
+})
+
+test('source access is checked again for a cross-device handoff',()=>{
+ const s=seed()
+ const plan=previewMessages(s,'phone','friday',['store'],'','h2','api')
+ s.grants.vps.tasks=false
+ assert.equal(deliverMessages(s,'phone',plan),false)
+ assert.equal(agentPane(sessionById(s,'store')).log.length,0)
+})
+
+test('a read-only link can report progress but cannot receive an assignment even in a batch',()=>{
+ const s=seed()
+ assert.ok(saveTeam(s,'desk',teamPlan(s,'friday',{readOnly:['api']})))
+ const lead=sessionById(s,'friday')
+ assert.equal(canMessage(s,'desk',lead,sessionById(s,'api')),false)
+ assert.equal(canMessage(s,'desk',lead,sessionById(s,'store')),true)
+ assert.ok(readTeam(s,'phone','friday','Compare results'))
+ assert.equal(lead.geni.turns[0].items.length,2)
+ const plan=previewMessages(s,'desk','friday',['store','api'])
+ assert.match(deliveryProblem(s,'desk',plan),/reading only/)
+ assert.equal(deliverMessages(s,'desk',plan),false)
+ assert.equal(agentPane(sessionById(s,'store')).log.length,0)
+ assert.ok(deliverMessages(s,'desk',previewMessages(s,'desk','friday',['store'])))
+ assert.ok(manageTeam(s,'phone','friday','pause'))
+ assert.equal(readTeam(s,'desk','friday','Check'),false)
+ assert.ok(manageTeam(s,'desk','friday','resume'))
+})
+
+test('a stale review never partially delivers when devices, results or permissions change',()=>{
+ for(const mutate of [
+  s=>{s.live.vps=false},
+  s=>{s.grants.vps.terminal=false},
+  s=>{s.grants.vps.tasks=false},
+  s=>{s.prefs.shared.signedIn=false},
+  s=>{s.assistants.pc.phoneAccess=false},
+  s=>{s.prefs.shared.worker='Read only'},
+  s=>{s.profiles.find(p=>p.id==='work-codex-remote').hidden=true},
+  s=>{sessionById(s,'api').project='elsewhere'},
+  s=>{s.tasks.find(t=>t.id==='api').progress='A different result'},
+  s=>{manageTeam(s,'desk','friday','pause');manageTeam(s,'desk','friday','resume')},
+  s=>{saveTeam(s,'desk',teamPlan(s,'friday',{members:['store']}))},
+  s=>{manageTeam(s,'desk','friday','convert')}
+ ]){
+  const s=seed()
+  const plan=previewMessages(s,'phone','friday',['store','api'])
+  assert.equal(deliveryProblem(s,'phone',plan),'')
+  assert.equal(deliverMessages(s,'desk',plan),false)
+  mutate(s)
+  assert.equal(deliverMessages(s,'phone',plan),false,String(mutate))
+  assert.deepEqual(agentPane(sessionById(s,'store')).log,[])
+  assert.deepEqual(agentPane(sessionById(s,'api')).log,[])
+ }
+})
+
+test('normal chat follows a CLI profile with separate histories and works without a live account',()=>{
+ const s=seed()
+ assert.ok(setMeetingAI(s,'desk',false))
+ assert.ok(postToGeni(s,'desk','pc',{id:'one',text:'Work question'}))
+ assert.equal(selectAssistant(s,'pc','work-claude'),false)
+ assert.ok(selectAssistant(s,'pc','personal-codex'))
+ assert.deepEqual(conversation(s,'desk'),[])
+ assert.ok(postToGeni(s,'desk','pc',{id:'two',text:'Private question'}))
+ assert.ok(selectAssistant(s,'pc','work-codex'))
+ assert.deepEqual(conversation(s,'desk').map(t=>t.text),['Work question'])
+ s.profiles.find(p=>p.id==='work-codex').hidden=true
+ assert.equal(geniAccess(s,'desk'),'missing')
+ assert.deepEqual(conversation(s,'desk'),[])
+})
+
+test('reading and manual drafts are quiet, asking or preparing creates a single independent conversation',()=>{
+ const s=seed()
+ const count=s.sessions.length
+ const mail=threadRef(s,'inbox','launch')
+ const standup=threadRef(s,'meetings','standup')
+ assert.ok(mail&&standup)
+ assert.equal(threadRef(s,'agents','launch'),null)
+ assert.equal(s.threads.length,0)
+ setReplyDraft(s,'launch','I can join.')
+ setReplyDraft(s,'launch','I can join at three.')
+ assert.equal(s.threads.length,0)
+ assert.ok(postThread(s,'phone',mail,{id:'q1',mailId:'launch',account:'work',text:'Ask about the launch'}))
+ assert.equal(s.threads.length,1)
+ assert.equal(findThread(s,mail).events.length,0)
+ assert.ok(prepareBrief(s,'desk','standup'))
+ assert.ok(prepareBrief(s,'phone','standup'))
+ assert.equal(s.threads.length,2)
+ assert.equal(s.briefs.standup,standup.key)
+ assert.ok(postThread(s,'desk',standup,{id:'q2',eventId:'standup',account:'work',text:'What is on the agenda?'}))
+ assert.deepEqual(findThread(s,mail).turns.map(t=>t.id),['q1'])
+ assert.deepEqual(findThread(s,standup).turns.map(t=>t.id),['q2'])
+ assert.equal(s.sessions.length,count)
+ assert.deepEqual(conversation(s,'desk'),[])
+ assert.ok(execute(s,{account:'work',kind:'mail',action:'send',version:inspect(s,'work','mail').version,mailId:'launch',item:{id:'msg',account:'work',text:'Reviewed'}}))
+ assert.equal(findThread(s,mail).events.at(-1).action,'sent')
+ assert.equal(findThread(s,standup).events.at(-1).action,'prepared')
+})
+
+test('source identity, device, CLI and account changes cannot inherit an earlier conversation',()=>{
+ const s=seed()
+ const ref=threadRef(s,'inbox','ship')
+ const entry={id:'one',mailId:'ship',text:'Draft a reply',account:'work'}
+ for(const overrides of [{account:'personal'},{mailId:'launch'},{agentId:'store'},{eventId:'standup'}]){
+  assert.equal(postThread(s,'desk',ref,{...entry,...overrides}),false)
+ }
+ assert.equal(s.threads.length,0)
+ assert.ok(postThread(s,'desk',ref,entry))
+ assert.equal(postThread(s,'desk',ref,entry),false)
+ findThread(s,ref).pinned=true
+ s.assistants.pc.phoneAccess=false
+ assert.equal(validThread(s,'phone',ref),false)
+ assert.equal(validThread(s,'desk',ref),true)
+ assert.equal(validThread(s,'phone',{...ref,host:'vps'}),false)
+ assert.ok(bind(s,'work',{mail:'planner'}))
+ assert.equal(validThread(s,'desk',ref),false)
+ const second=threadRef(s,'inbox','ship')
+ assert.notEqual(ref.key,second.key)
+ assert.equal(findThread(s,second),undefined)
+ assert.equal(postThread(s,'desk',ref,{...entry,id:'two'}),false)
+ assert.ok(postThread(s,'desk',second,{...entry,id:'two'}))
+ assert.equal(findThread(s,second).pinned,false)
+ s.live.vps=false
+ assert.equal(validThread(s,'desk',second),false)
+})
+
+test('only live support requires a meeting AI account and its private session survives calendar disconnection',()=>{
+ const s=seed()
+ const meeting=appointments(s).find(x=>x.id==='standup')
+ assert.ok(setMeetingAI(s,'desk',false))
+ assert.equal(setMeetingAI(s,'phone',true),false)
+ assert.equal(startMeeting(s,meeting,'desk',0),false)
+ assert.ok(prepareBrief(s,'desk',meeting.id))
+ assert.ok(setMeetingAI(s,'desk',true))
+ assert.ok(startMeeting(s,meeting,'desk',100))
+ assert.equal(setMeetingAI(s,'desk',false),false)
+ s.call.questions.push({text:'Only desktop',reply:'Personal details'})
+ s.localNotes['desk-standup']='A private note'
+ unbind(s,'work','cal')
+ assert.ok(finishMeeting(s,'desk',23000))
+ assert.equal(s.meetingHistory.length,1)
+ assert.equal(s.meetingHistory[0].questions[0].text,'Only desktop')
+ assert.equal(s.meetingHistory[0].provider.name,'OpenAI')
+ assert.doesNotMatch(JSON.stringify([s.recaps,s.suggestions,s.threads]),/Only desktop|Personal details|A private note/)
+ assert.ok(setMeetingAI(s,'desk',false))
 })

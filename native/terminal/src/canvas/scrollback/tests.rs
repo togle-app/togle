@@ -10,6 +10,20 @@ use std::collections::BTreeMap;
 const TICK: f64 = 1. / 60.;
 const COLUMNS: usize = 100;
 
+impl Scrollback {
+    fn live(&mut self, frame: Frame, place: Option<ScreenPlace>) {
+        self.receive_marked(frame, place, TerminalMarks::default(), None);
+    }
+
+    fn add(&mut self, frame: Frame, place: ScreenPlace) {
+        self.add_marked(frame, place, TerminalMarks::default());
+    }
+
+    fn finds_words(&self) -> bool {
+        self.search.is_some()
+    }
+}
+
 /// A terminal whose program prints numbered lines. Some of them are wider
 /// than the phone.
 struct Host {
@@ -347,7 +361,10 @@ impl Phone {
         let mut viewed = Viewed::default();
         let _ = self.ctx.run(input, |ctx| {
             let page = CentralPanel::default().frame(egui::Frame::NONE);
-            page.show(ctx, |ui| viewed = screen.show(ui, height, viewer));
+            page.show(ctx, |ui| {
+                screen.search_line(ui);
+                viewed = screen.show(ui, height, viewer);
+            });
         });
         if let Some(back) = viewed.load {
             assert!(self.asked.is_none(), "one answer after another");
@@ -374,6 +391,33 @@ impl Phone {
             });
         });
         cell
+    }
+
+    /// Someone looks for these words and waits for the host.
+    fn search(&mut self, host: &Host, words: &str) {
+        self.screen.look_for_words();
+        self.frame(Vec::new());
+        self.frame(vec![Event::Text(words.into())]);
+        self.wait(host, 3.);
+    }
+
+    fn enter(&mut self, host: &Host) {
+        let key = |pressed| Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![key(true), key(false)]);
+        self.wait(host, 3.);
+    }
+
+    /// Whether a row in view begins with these words.
+    fn shows(&mut self, words: &str) -> bool {
+        let tall = self.height;
+        let mut rows = self.rows().into_iter();
+        rows.any(|(row, top)| row.starts_with(words) && (0. ..tall).contains(&top))
     }
 
     /// What happened since the last time.
@@ -1356,6 +1400,28 @@ fn typing_shows_the_end_again() {
     assert_eq!(phone.numbers().last(), Some(&499));
 }
 
+/// A card about the prompt stands below its line.
+#[test]
+fn the_line_with_the_cursor_has_a_place_only_at_the_end() {
+    let host = Host::new(400);
+    let mut phone = Phone::new();
+    assert_eq!(phone.screen.cursor_end(), None, "nothing shows yet");
+    phone.live(&host);
+    phone.wait(&host, 3.);
+    let row = phone.screen.page.row_height();
+    let last = phone.finds("399").unwrap();
+    let end = phone.screen.cursor_end().unwrap();
+    assert!((end - last - row).abs() < 0.5, "{end}, {last}");
+    phone.swipe(&host, 300.);
+    phone.wait(&host, 3.);
+    assert!(phone.screen.is_away());
+    assert_eq!(phone.screen.cursor_end(), None, "someone reads further up");
+    phone.screen.typed();
+    phone.wait(&host, 0.5);
+    let again = phone.screen.cursor_end().unwrap();
+    assert!((again - end).abs() < 0.5, "{again}, {end}");
+}
+
 #[test]
 fn a_frozen_part_stays_while_the_terminal_goes_on() {
     let mut host = Host::new(500);
@@ -1508,4 +1574,59 @@ fn a_terminal_that_may_not_be_shown_is_forgotten_for_good() {
     }
     assert!(!shown(key("b", None)) && !shown(key("task 3", None)));
     assert!(shown(key("task 19", None)));
+}
+
+/// The letters under a marker pen in the rows in view.
+fn marked(phone: &Phone) -> String {
+    let frame = phone.screen.marked();
+    let cells = frame.iter().flat_map(|frame| frame.rows.iter().flatten());
+    let marked = cells.filter(|cell| cell.foreground == Rgb(0, 0, 0));
+    let words: String = marked.map(|cell| cell.text.as_str()).collect();
+    words.replace(' ', "")
+}
+
+#[test]
+fn a_search_goes_up_from_the_end_and_loads_the_lines_of_the_host() {
+    let host = Host::new(400);
+    let mut phone = Phone::with(&host);
+    phone.search(&host, "17");
+    assert!(phone.shows("317") && marked(&phone).contains("17"));
+    for number in ["217", "179", "178"] {
+        phone.enter(&host);
+        assert!(phone.shows(number), "{number}: {:?}", phone.rows());
+    }
+    // Every line that has the words is there, and nobody types into the
+    // program meanwhile.
+    assert_eq!(phone.seen().keys, None);
+}
+
+#[test]
+fn a_search_without_a_result_leads_back_to_where_it_began() {
+    let host = Host::new(300);
+    let mut phone = Phone::with(&host);
+    phone.search(&host, "xyz");
+    let rows = phone.rows();
+    assert!(!phone.screen.is_away() && phone.shows("299"), "{rows:?}");
+    assert!(marked(&phone).is_empty());
+    // It read everything that the host still has.
+    assert!(
+        phone.came.contains_key(&0),
+        "{:?}",
+        phone.came.keys().next()
+    );
+    phone.screen.look_for_words();
+    assert!(!phone.screen.finds_words());
+}
+
+#[test]
+fn a_place_that_wraps_on_the_phone_is_marked_in_both_rows() {
+    let host = Host::new(36);
+    let mut phone = Phone::with(&host);
+    phone.search(&host, "words that do not fit the width of a phone");
+    assert!(phone.shows("35 and"));
+    let words = marked(&phone);
+    assert!(
+        words.starts_with("wordsthatdonotfitthewidthofaphone"),
+        "{words}"
+    );
 }

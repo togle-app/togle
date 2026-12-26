@@ -8,8 +8,13 @@ use super::{
 use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 use serde_json::{Value, json};
 use togle_native_reach::TerminalPlace;
-use togle_native_terminal::{Cell, Frame, Rgb, canvas::ScreenPlace};
+use togle_native_terminal::{Cell, Frame, Rgb, canvas::ScreenPlace, pages::terminal::STRIP};
 use togle_session::{PaneOffer, Provider, SharedTerminalPane, TerminalLink, TerminalMarks, Wheel};
+
+#[path = "tests/asks.rs"]
+mod asks;
+#[path = "tests/shells.rs"]
+mod shells;
 
 const COLUMNS: usize = 40;
 const ROWS: usize = 50;
@@ -100,6 +105,22 @@ fn place(back: u32, wheel: Wheel) -> Option<ScreenPlace> {
     })
 }
 
+/// What the app knows of the terminal, without a task or Geni beside it.
+fn around(focus: Option<bool>) -> Around<'static> {
+    Around {
+        host: SessionHost {
+            name: "Studio PC",
+            server: false,
+            names: None,
+        },
+        below: Below::Agents,
+        geni: None,
+        focus,
+        task: None,
+        ready: true,
+    }
+}
+
 struct Page {
     ctx: egui::Context,
     time: f64,
@@ -159,6 +180,7 @@ impl Page {
             frame_taken: None,
             taken: None,
             instant: false,
+            helps: false,
             history,
             yolo: None,
             offer: Some(offer),
@@ -177,6 +199,7 @@ impl Page {
             frame_taken: Some(taken),
             taken: Some(taken),
             instant: true,
+            helps: false,
             history: 0,
             yolo: None,
             offer: Some(offer(&["a", "b"])),
@@ -201,6 +224,7 @@ impl Page {
             frame_taken: None,
             taken: None,
             instant: true,
+            helps: false,
             history: 0,
             yolo: None,
             offer: self.page.offer.clone(),
@@ -342,6 +366,184 @@ mod hardware {
         }
     }
 
+    /// One frame of the whole page, with the header over it.
+    struct Whole {
+        nodes: Vec<egui::accesskit::Node>,
+        action: Option<ViewAction>,
+        /// The keyboard of the phone is open.
+        types: bool,
+    }
+
+    impl Whole {
+        fn draw(page: &mut Page, width: f32, focused: bool, events: Vec<Event>) -> Self {
+            let android = winit::platform::android::activity::AndroidApp::default();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, HEIGHT))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let around = around(Some(focused));
+            let mut action = None;
+            let output = page.ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        action = page.page.show(ui, Clipboard(&android), &around);
+                    });
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            Self {
+                nodes: update.nodes.into_iter().map(|(_, node)| node).collect(),
+                action,
+                types: output.platform_output.ime.is_some(),
+            }
+        }
+
+        /// Where the things with this name are.
+        fn places(&self, name: &str) -> impl Iterator<Item = Rect> {
+            let named = move |node: &&egui::accesskit::Node| {
+                node.label() == Some(name) || node.value() == Some(name)
+            };
+            let places = self.nodes.iter().filter(named);
+            places.filter_map(|node| node.bounds()).map(|at| {
+                let from = pos2(at.x0 as f32, at.y0 as f32);
+                Rect::from_min_max(from, pos2(at.x1 as f32, at.y1 as f32))
+            })
+        }
+
+        fn place(&self, name: &str) -> Option<Rect> {
+            self.places(name).next()
+        }
+
+        /// A finger presses the first thing with this name.
+        fn press(page: &mut Page, name: &str) -> Self {
+            Self::draw(page, 390., false, Vec::new());
+            let whole = Self::draw(page, 390., false, Vec::new());
+            let at = whole.place(name).unwrap_or_else(|| panic!("no {name}"));
+            let button = |pressed| Event::PointerButton {
+                pos: at.center(),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let down = vec![Event::PointerMoved(at.center()), button(true)];
+            Self::draw(page, 390., false, down);
+            let up = vec![button(false), Event::PointerGone];
+            let action = Self::draw(page, 390., false, up).action;
+            Self {
+                action,
+                ..Self::draw(page, 390., false, Vec::new())
+            }
+        }
+    }
+
+    /// As in the design: the terminals stand over the screen, and YOLO below
+    /// it with what a finger needs. Nothing stands between the header and them.
+    #[test]
+    fn the_terminals_stand_over_the_screen_and_the_tools_below_it() {
+        for width in [320., 360., 390., 412.] {
+            let mut page = Page::connected(&KeptScreens::default());
+            for focused in [false, true] {
+                Whole::draw(&mut page, width, focused, Vec::new());
+                let whole = Whole::draw(&mut page, width, focused, Vec::new());
+                let place = |name: &str| {
+                    let place = whole.place(name);
+                    place.unwrap_or_else(|| panic!("{name} at {width}"))
+                };
+                let header = place("Back to list").bottom();
+                // The header has the name of the agent as well.
+                let below = |name: &str| {
+                    let mut places = whole.places(name);
+                    let tab = places.find(|place| place.top() >= header - 1.);
+                    tab.unwrap_or_else(|| panic!("{name} at {width}"))
+                };
+                for name in ["Claude Code", "New shell tab", "Find in terminal"] {
+                    let tab = below(name);
+                    assert!(tab.bottom() <= header + 20. + STRIP, "{name}: {tab:?}");
+                    assert!(tab.right() <= width, "{width}: {name} {tab:?}");
+                }
+                let row = [
+                    "Connected",
+                    "YOLO off",
+                    "Chat",
+                    "Select",
+                    "Paste",
+                    "Open keyboard",
+                ];
+                let row = row.map(place);
+                for tool in &row {
+                    assert!(tool.top() >= HEIGHT - FOOT - 5., "{width}: {tool:?}");
+                    assert!(tool.right() <= width, "{width}: {tool:?}");
+                }
+                for (before, after) in row.iter().zip(&row[1..]) {
+                    assert!(before.right() <= after.left() + 0.5, "{width}: {row:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_take_the_place_of_the_line_and_bring_paste_along() {
+        let mut page = Page::connected(&KeptScreens::default());
+        let whole = Whole::press(&mut page, "Open keyboard");
+        assert!(whole.types && page.page.keys.active);
+        for gone in ["Open keyboard", "YOLO off", "Select"] {
+            assert!(whole.place(gone).is_none(), "{gone}");
+        }
+        assert!(whole.place("Claude Code").is_some());
+        for there in ["Escape", "Paste", "Stop typing"] {
+            let place = whole.place(there).unwrap_or_else(|| panic!("no {there}"));
+            assert!(place.top() >= HEIGHT - FOOT - 1., "{there}: {place:?}");
+        }
+        let whole = Whole::press(&mut page, "Stop typing");
+        assert!(!whole.types && whole.place("YOLO off").is_some());
+        assert!(page.commands().is_empty());
+    }
+
+    #[test]
+    fn select_offers_copy_and_cancel_until_it_ends() {
+        let mut page = Page::connected(&KeptScreens::default());
+        let whole = Whole::press(&mut page, "Select");
+        assert!(page.page.marking.is_some());
+        assert!(whole.place("Copy").is_some() && whole.place("YOLO off").is_none());
+        let whole = Whole::press(&mut page, "Cancel");
+        assert!(page.page.marking.is_none() && whole.place("YOLO off").is_some());
+    }
+
+    #[test]
+    fn chat_opens_from_the_line_below_the_terminal() {
+        let mut page = Page::connected(&KeptScreens::default());
+        let whole = Whole::press(&mut page, "Chat");
+        assert!(matches!(whole.action, Some(ViewAction::Chat)));
+    }
+
+    #[test]
+    fn a_shell_closes_from_its_own_tab_while_another_one_shows() {
+        let mut page = Page::connected(&KeptScreens::default());
+        Whole::press(&mut page, "Close Shell");
+        assert!(matches!(page.commands().as_slice(),
+            [Message::Edit { pane: None, close: Some(id), .. }] if id == &pane("a")));
+        // Its computer has not answered, so nothing else changes meanwhile.
+        assert!(page.page.editing);
+        Whole::press(&mut page, "Shell");
+        Whole::press(&mut page, "New shell tab");
+        assert!(page.commands().is_empty() && page.page.selected == 0);
+    }
+
+    #[test]
+    fn a_shell_has_no_yolo_and_an_open_question_closes_with_it() {
+        let mut page = Page::connected(&KeptScreens::default());
+        let whole = Whole::press(&mut page, "YOLO off");
+        assert!(page.page.yolo_control.is_open() && whole.place("YOLO mode").is_some());
+        page.page.requested_pane = Some(Some(pane("a")));
+        Whole::draw(&mut page, 390., false, Vec::new());
+        assert!(!page.page.yolo_control.is_open());
+        page.live(2_000, None);
+        let whole = Whole::draw(&mut page, 390., false, Vec::new());
+        assert!(whole.place("YOLO off").is_none() && whole.place("Connected").is_some());
+    }
+
     fn letter() -> Vec<Event> {
         vec![press(Key::A, Modifiers::NONE), Event::Text("a".into())]
     }
@@ -359,7 +561,8 @@ mod hardware {
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
                     let p = &mut page.page;
-                    let tap = p.terminal(ui, HEIGHT - KEYS, p.writable());
+                    p.tabs(ui);
+                    let tap = p.terminal(ui, HEIGHT - STRIP - FOOT, p.writable());
                     p.wants_keys |= tap;
                     p.keyboard(ui, false, || panic!("unexpected paste"));
                     p.flush_input(ui, false);
@@ -369,7 +572,7 @@ mod hardware {
     }
 
     #[test]
-    fn first_physical_keys_reach_the_agent_once_with_the_tabs_still_visible() {
+    fn first_physical_keys_reach_the_agent_once_without_the_screen_keyboard() {
         let mut page = Page::connected(&KeptScreens::default());
         assert!(!input(&mut page, letter()));
         assert!(!page.page.keys.active);
@@ -408,6 +611,46 @@ mod hardware {
         assert!(input(&mut page, vec![Event::Text("語".into())]));
         assert!(matches!(page.commands().as_slice(),
             [Message::Keys { pane: None, bytes }] if bytes == "語"));
+    }
+
+    /// The focus button takes away what stands around the terminal, and the
+    /// same button brings it back. Someone who types goes on typing.
+    #[test]
+    fn the_focus_button_leaves_the_keyboard_open() {
+        let mut page = Page::connected(&KeptScreens::default());
+        page.page.keys.active = true;
+        let mut focused = false;
+        // Returns where the button is, whether the keyboard is open and
+        // whether someone pressed the button.
+        let show = |page: &mut Page, focused: bool, events: Vec<Event>| {
+            let whole = Whole::draw(page, 390., focused, events);
+            let name = ["Focus terminal", "Leave focus mode"][usize::from(focused)];
+            let at = whole.place(name).unwrap().center();
+            let pressed = matches!(whole.action, Some(ViewAction::Leave(Press::Focus)));
+            (at, whole.types, pressed)
+        };
+        for turn in 0..2 {
+            show(&mut page, focused, Vec::new());
+            let (at, open, _) = show(&mut page, focused, letter());
+            assert!(open && page.commands().len() == 1, "before press {turn}");
+            for down in [true, false] {
+                let press = Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed: down,
+                    modifiers: Modifiers::NONE,
+                };
+                let events = vec![Event::PointerMoved(at), press];
+                let (_, open, pressed) = show(&mut page, focused, events);
+                assert_eq!((open, pressed), (true, !down), "press {turn}");
+            }
+            focused = !focused;
+            let (_, open, _) = show(&mut page, focused, vec![Event::PointerGone]);
+            assert!(open && page.commands().is_empty(), "after press {turn}");
+            show(&mut page, focused, letter());
+            assert!(matches!(page.commands().as_slice(),
+                [Message::Keys { pane: None, bytes }] if bytes == "a"));
+        }
     }
 
     #[test]
@@ -472,13 +715,14 @@ mod hardware {
         for pressed in [true, false] {
             let mut events = letter();
             events.push(Event::PointerButton {
-                pos: pos2(145., HEIGHT - 20.),
+                pos: pos2(130., STRIP / 2.),
                 button: PointerButton::Primary,
                 pressed,
                 modifiers: Modifiers::NONE,
             });
             input(&mut page, events);
         }
+        assert_eq!(page.page.requested_pane, Some(Some(pane("a"))));
         assert!(
             !page
                 .commands()
@@ -663,6 +907,7 @@ fn chat_follows_a_hidden_agent_without_consuming_its_new_screen() {
         frame_taken: None,
         taken: None,
         instant: true,
+        helps: false,
         history: 0,
         yolo: None,
         offer: Some(offer(&["a", "b"])),
@@ -730,6 +975,7 @@ fn a_status_only_update_keeps_the_screen_and_pending_local_edit() {
         frame_taken: None,
         taken: Some(1),
         instant: true,
+        helps: false,
         history: 0,
         yolo: None,
         offer: Some(offer(&["a", "b"])),
@@ -764,6 +1010,7 @@ fn a_quick_receipt_never_overwrites_an_unpainted_screen_or_crosses_tabs() {
         frame_taken: None,
         taken: Some(1),
         instant: true,
+        helps: false,
         history: 0,
         yolo: None,
         offer: None,
@@ -816,6 +1063,7 @@ fn a_burst_stays_in_the_mobile_prompt_as_the_host_draws_one_letter_at_a_time() {
             frame_taken,
             taken: Some(taken),
             instant: true,
+            helps: false,
             history: 0,
             yolo: None,
             offer: Some(offer(&["a", "b"])),
@@ -1210,6 +1458,7 @@ fn a_host_that_shares_only_the_screen_gets_nothing() {
         frame_taken: None,
         taken: None,
         instant: false,
+        helps: false,
         history: 0,
         yolo: None,
         offer: None,

@@ -2,7 +2,7 @@
 //! one account and stays encrypted on this computer, like the conversations.
 use super::Tokens;
 use crate::{
-    geni::{Geni, account},
+    geni::{Geni, account, older::Older},
     vault::{Record, Vault},
 };
 use anyhow::{Context, Result};
@@ -14,9 +14,13 @@ use togle_session::{
 };
 use zeroize::Zeroizing;
 
+/// So many of the latest entries are in the book. The others are in the older
+/// history.
 const ENTRIES: usize = 100;
-const SEEN: usize = 64;
-const DISMISSED: usize = 200;
+const SEEN: usize = 256;
+const DISMISSED: usize = 500;
+/// The vault takes up to 256 KiB.
+const LARGEST: usize = 240 * 1024;
 const TEXT: usize = 240;
 
 /// What a session said when someone last read about it.
@@ -82,7 +86,30 @@ fn remember(list: &mut Vec<String>, name: &str) -> bool {
 impl Book {
     pub fn add(&mut self, entry: Entry) {
         self.entries.insert(0, entry);
+    }
+
+    /// What has no room beside the latest entries, the oldest first.
+    pub fn over(&self) -> Vec<Entry> {
+        self.entries.iter().skip(ENTRIES).rev().cloned().collect()
+    }
+
+    pub fn shorten(&mut self) {
         self.entries.truncate(ENTRIES);
+    }
+
+    /// The text of a book that fits. What someone read longest ago goes first.
+    fn written(&self) -> Result<Zeroizing<String>> {
+        let mut text = Zeroizing::new(serde_json::to_string(self)?);
+        let mut book = None;
+        while text.len() > LARGEST {
+            let book = book.get_or_insert_with(|| self.clone());
+            if book.seen.is_empty() {
+                break;
+            }
+            book.seen.drain(..book.seen.len().min(16));
+            text = Zeroizing::new(serde_json::to_string(book)?);
+        }
+        Ok(text)
     }
 
     /// Replaces what was known about a session. The oldest one goes first.
@@ -160,9 +187,51 @@ impl Geni {
         if self.pretend.is_some() {
             return Ok(());
         }
-        let text = Zeroizing::new(serde_json::to_string(book)?);
+        let text = book.written()?;
         Vault::new(&self.root)?.save(record(owner), &text)
     }
+
+    /// Entries that leave the book, the oldest first.
+    pub(crate) fn keep_activity(&self, owner: &str, entries: &[Entry]) -> Result<()> {
+        #[cfg(test)]
+        if self.pretend.is_some() {
+            return Ok(());
+        }
+        let rows: Vec<_> = entries
+            .iter()
+            .map(|entry| Ok((name(entry)?, entry)))
+            .collect::<Result<_>>()?;
+        Older::new(&self.root).keep(&shelf(owner), rows)
+    }
+
+    /// Entries that left the book, the newest first, and where the next ones
+    /// go on.
+    pub(crate) fn earlier_activity(
+        &self,
+        owner: &str,
+        before: &str,
+        most: usize,
+    ) -> Result<(Vec<Entry>, Option<String>)> {
+        let older = Older::new(&self.root);
+        let (entries, more) = older.page(&shelf(owner), Some(before), most, 256 * 1024)?;
+        let next = entries.last().filter(|_| more).map(name).transpose()?;
+        Ok((entries, next))
+    }
+
+    pub(crate) fn has_earlier_activity(&self, owner: &str) -> bool {
+        Older::new(&self.root).has(&shelf(owner))
+    }
+}
+
+fn shelf(owner: &str) -> String {
+    format!("activity/{:x}", Sha256::digest(owner.as_bytes()))
+}
+
+/// Tells two entries of the same moment apart.
+fn name(entry: &Entry) -> Result<String> {
+    let text = Zeroizing::new(serde_json::to_vec(entry)?);
+    let words = format!("{:x}", Sha256::digest(&*text));
+    Ok(format!("{}/{}", entry.at, &words[..16]))
 }
 
 fn record(owner: &str) -> Record {
@@ -182,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_history_keeps_its_newest_part_and_fits_the_record() {
+    fn the_book_keeps_the_newest_part_and_fits_the_record() {
         let mut book = Book::default();
         for index in 0..300 {
             book.add(Entry {
@@ -196,13 +265,57 @@ mod tests {
             book.dismiss(&format!("task/{}", "a".repeat(64)));
             book.dismiss(&format!("task/{index}/{}", "a".repeat(64)));
         }
+        for index in 0..DISMISSED {
+            book.dismiss(&format!("alert/{index}/{}", "a".repeat(64)));
+        }
+        let over = book.over();
+        assert_eq!((over.len(), over[0].at, over[199].at), (200, 0, 199));
+        book.shorten();
         assert_eq!(book.entries.len(), ENTRIES);
         assert_eq!(book.entries[0].at, 299);
         assert_eq!(book.seen(&target(299)).unwrap().text.chars().count(), TEXT);
         assert!(book.seen(&target(10)).is_none());
         assert_eq!(book.dismissed.len(), DISMISSED);
-        // The vault takes up to 256 KiB.
-        assert!(serde_json::to_string(&book).unwrap().len() < 200 * 1024);
+        assert!(book.written().unwrap().len() <= LARGEST);
+        for index in 0..300 {
+            book.see(&target(index), index, GoalState::Idle, &"漢".repeat(900));
+        }
+        let text = book.written().unwrap();
+        assert!(text.len() <= LARGEST);
+        let saved: Book = serde_json::from_str(&text).unwrap();
+        assert!(saved.seen(&target(299)).is_some() && saved.seen.len() < SEEN);
+        assert_eq!(saved.entries, book.entries);
+    }
+
+    #[test]
+    fn entries_that_left_the_book_come_back_in_parts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let geni = Geni::new(root.path().into());
+        let entry = |at| Entry {
+            at,
+            label: "Sent a message".into(),
+            detail: format!("Message {at}"),
+            session: None,
+            show: None,
+        };
+        // Two of the same moment.
+        let entries: Vec<_> = (0..150).map(|at| entry(at / 2 + at % 2)).collect();
+        assert!(!geni.has_earlier_activity("one"));
+        geni.keep_activity("one", &entries[..100])?;
+        geni.keep_activity("one", &entries[100..])?;
+        assert!(geni.has_earlier_activity("one") && !geni.has_earlier_activity("another"));
+        let (mut before, mut all) = (String::new(), Vec::new());
+        loop {
+            let (part, next) = geni.earlier_activity("one", &before, 40)?;
+            all.extend(part);
+            match next {
+                Some(next) => before = next,
+                None => break,
+            }
+        }
+        assert_eq!(all.first(), entries.last());
+        assert!(all.len() >= 75 && all.iter().any(|row| row.at == 0));
+        Ok(())
     }
 
     #[test]

@@ -1,15 +1,153 @@
-//! Account sign-in, pairing and the managing computer's device settings.
-use super::{invitation, settings_roster};
-use eframe::egui;
-use std::time::{Duration, Instant};
+//! The Togle account of this computer, pairing, and what the devices of the
+//! group may do here. The settings show it on two of their pages.
+use super::invitation;
+use crate::launcher::refresh::{Pending, Query};
+use eframe::egui::Context;
+use sent::Sent;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 use togle_native_host::Client;
-use togle_native_terminal::ui::typing::secret;
-use togle_session::{Action, DeviceInvitation, DeviceSetup, ManageDevices, Reply, SecretText};
+use togle_native_terminal::{
+    pages::settings::{
+        Block, Button, End, Field, Line, Mark, Row, forget,
+        rights::{Peer, Right},
+    },
+    ui::Symbol,
+    view::{Look, face_of},
+};
+use togle_session::{
+    Action, DeviceInvitation, DeviceManager, DeviceSetup, ManageDevices, Reply, SecretText,
+    device_name_problem,
+};
+
+mod page;
+mod sent;
+
+const EMAIL: &str = "Email";
+const CODE: &str = "Code from email";
+const NAME: &str = "Name for this computer";
+const DEVICE_NAME: &str = "Device name";
+const INVITATION: &str = "Invitation";
+const RECOVERY: &str = "Saved recovery key";
+const ONE_PHONE: &str = "You already have a paired phone. Remove it before pairing another.";
+
+/// What a press asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Press {
+    SendCode,
+    SignIn,
+    SignOut,
+    Join,
+    /// Joins the group of the computer that took over the old one.
+    Replace,
+    Recover,
+    /// Opens the form that adds a device.
+    Add,
+    /// The device to add is a phone, or a computer.
+    Kind(bool),
+    /// Opens the form that renames a device. `None` is this computer.
+    Rename(Option<String>),
+    /// Does what the open form says.
+    Submit,
+    CloseForm,
+    CopyInvitation,
+    CancelInvitation,
+    /// The device that asks to join is not the expected one.
+    Reject,
+    Approve(String),
+    Remove(String),
+    CopyRecoveryKey,
+    /// Empties the unfinished fields.
+    Clear,
+    Allow(String, Right, bool),
+    /// Shows a question or an answer, or puts it away.
+    Ask(Option<Ask>),
+    /// Shows this computer, a paired one or a phone.
+    Choose(Option<String>),
+    /// Shows what this device may do on this computer.
+    Guest(String),
+    Go(Wish),
+}
+
+/// What only the window can do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wish {
+    /// Tells what the access through Togle needs.
+    Remote,
+    /// Shows the sessions of this computer, or of a paired one.
+    Sessions(Option<String>),
+    /// Reviews what a server shares.
+    Server,
+    /// Manages the pinned folders of this computer, or of a paired one.
+    Folders(Option<String>),
+}
+
+/// A box below the line that asked for it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    SignOut,
+    Clear,
+    Recovery,
+    Remove(String),
+    /// What a device could do with this right.
+    Right(String, Right),
+    /// The name of the removed device, and whether it was a phone.
+    Removed(String, bool),
+    Cancelled,
+    /// The name of the new device, and whether it is a phone.
+    Paired(String, bool),
+}
+
+/// The form that adds or renames a device, in place of the page.
+#[derive(Clone)]
+struct Form {
+    /// The device that gets a new name. `None` adds one, and `Some(None)` is
+    /// this computer.
+    rename: Option<Option<String>>,
+    phone: bool,
+    name: String,
+}
+
+impl Form {
+    fn add() -> Self {
+        Self {
+            rename: None,
+            phone: false,
+            name: String::new(),
+        }
+    }
+}
+
+/// The device that someone adds.
+struct Adding {
+    phone: bool,
+    /// What it is going to be called.
+    name: String,
+    /// The invitation waits until this computer has its group.
+    invite: bool,
+    /// The invitation was there.
+    invited: bool,
+    /// The device that answered and joined, which gets the name now.
+    joined: Option<String>,
+}
+
+/// A device that was approved and joins now.
+struct Joins {
+    device: String,
+    name: String,
+    phone: bool,
+}
 
 #[derive(Default)]
 pub struct Devices {
     status: Option<DeviceSetup>,
     checked: Option<Instant>,
+    read: Pending,
+    sent: Option<Sent>,
+    /// What someone pressed while the host works on something.
+    waiting: VecDeque<Press>,
     email: String,
     code: String,
     invitation: String,
@@ -17,11 +155,29 @@ pub struct Devices {
     name: String,
     code_sent: bool,
     name_edited: bool,
-    confirm_clear: bool,
     error: Option<String>,
-    roster: settings_roster::Roster,
     recovery: String,
     recovery_copied: bool,
+    ask: Option<Ask>,
+    /// The device that shows. Nothing is this computer.
+    chosen: Option<String>,
+    /// The device whose rights show.
+    guest: Option<String>,
+    joins: Option<Joins>,
+    form: Option<Form>,
+    /// Another page asked for the form that adds a device.
+    adds_first: bool,
+    adding: Option<Adding>,
+    /// The host can give devices other names.
+    renames: bool,
+    /// The relay connects no devices for this account.
+    paused: bool,
+    /// The account includes no device that could be added.
+    closed: bool,
+    /// Another computer manages the group of this one now.
+    moved: bool,
+    /// When a first group could not be made.
+    failed: Option<Instant>,
 }
 
 impl Devices {
@@ -39,6 +195,10 @@ impl Devices {
             || (self.name_edited && !self.name.is_empty())
             || !self.invitation.is_empty()
             || !self.recovery.is_empty()
+            || self
+                .form
+                .as_ref()
+                .is_some_and(|form| form.rename.is_none() && !form.name.is_empty())
     }
 
     // Clearing an unfinished form is deliberately separate from changing
@@ -49,362 +209,599 @@ impl Devices {
         }
         self.email.clear();
         self.name.clear();
+        self.form = None;
         self.name_edited = false;
         self.code_sent = false;
-        self.confirm_clear = false;
         for field in [&mut self.code, &mut self.invitation, &mut self.recovery] {
             drop(SecretText(std::mem::take(field)));
-        }
-    }
-
-    fn show_clear(&mut self, ui: &mut egui::Ui) {
-        if self.pending_operation() || !self.has_local_fields() {
-            self.confirm_clear = false;
-        } else if self.confirm_clear {
-            ui.label("Clear the unfinished fields on this computer? Your account and paired devices stay connected.");
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Keep editing").clicked() {
-                    self.confirm_clear = false;
-                }
-                if ui.button("Clear fields").clicked() {
-                    self.clear_fields();
-                }
-            });
-        } else if ui.button("Clear setup form").clicked() {
-            self.confirm_clear = true;
         }
     }
 
     // A pending device request can outlive the Settings page. The cache
     // must not veto a later Dev reload once the host has completed it.
     fn pending_operation(&self) -> bool {
-        self.status.as_ref().is_some_and(|state| state.busy)
+        self.busy()
     }
 
-    pub(crate) fn refresh_pending(&mut self, client: &mut Client) {
+    pub(crate) fn refresh_pending(&mut self, ctx: &Context, client: &mut Client) {
+        self.settle(ctx, client);
         if self.pending_operation() {
-            self.refresh_status(client);
+            self.refresh_status(ctx, client);
         }
     }
 
-    fn refresh_status(&mut self, client: &mut Client) {
-        if self
-            .checked
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
-        {
-            self.checked = Some(Instant::now());
-            self.call(client, Action::DeviceSetup);
+    fn refresh_status(&mut self, ctx: &Context, client: &mut Client) {
+        let (last, every) = (&mut self.checked, Duration::from_secs(1));
+        let read = self.read.renew(ctx, client, last, every, Query::Devices);
+        match read {
+            None => {}
+            Some(Ok(Reply::DeviceSetup(state))) => self.receive(state),
+            Some(Ok(Reply::Error(error))) => self.error = Some(error),
+            Some(_) => self.error = Some("Could not check device setup".into()),
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, client: &mut Client, reveal: bool) {
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
-        self.refresh_status(client);
-        let mut action = None;
-        ui.scope(|ui| {
-            ui.heading("Devices");
-            let clear_first = self.status.as_ref().is_none_or(|state| !state.available || state.email.is_none() && (!self.recovery.is_empty() || !self.invitation.is_empty() || self.name_edited));
-            if clear_first { self.show_clear(ui); }
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+    /// Reads the state while one of the two pages shows.
+    pub fn refresh(&mut self, ctx: &Context, client: &mut Client) {
+        ctx.request_repaint_after(Duration::from_secs(1));
+        self.renames = client.supports_device_names();
+        self.settle(ctx, client);
+        self.refresh_status(ctx, client);
+        if self.sent.is_none() {
+            let actions = self.follow();
+            self.send(client, None, None, actions.into());
+            self.settle(ctx, client);
+        }
+    }
+
+    /// The email of the account that this computer uses, once the host told
+    /// whether there is one.
+    pub fn account(&self) -> Option<Option<&str>> {
+        let status = self.status.as_ref().filter(|status| status.available)?;
+        Some(status.email.as_deref())
+    }
+
+    /// Shows this device, or this computer.
+    pub fn choose(&mut self, device: Option<String>) {
+        self.chosen = device;
+        self.ask = None;
+        self.form = None;
+        self.adds_first = false;
+    }
+
+    /// Opens the form that adds a device, if this computer can add one.
+    pub fn start_adding(&mut self) {
+        self.choose(None);
+        self.adds_first = true;
+    }
+
+    /// Keeps whether the relay turned the account away, and whether a device
+    /// may join.
+    pub fn allow(&mut self, paused: bool, adds: bool) {
+        (self.paused, self.closed) = (paused, !adds);
+    }
+
+    /// Keeps whether the relay said that another computer took over the group.
+    /// This one joins it like any other device then.
+    pub fn follow_group(&mut self, moved: bool) {
+        self.moved = moved;
+    }
+
+    /// Whether another device needs something of the account first.
+    pub fn needs_access(&self) -> bool {
+        self.blocked() || self.closed
+    }
+
+    /// Whether Togle connects no devices now, because this computer is signed
+    /// out or the account has no remote access.
+    pub fn blocked(&self) -> bool {
+        self.signed_out() || self.paused
+    }
+
+    /// Whether the relay refused the account when it wanted its first group.
+    pub fn refused(&mut self) -> bool {
+        let soon = Duration::from_secs(10);
+        self.failed = self.failed.take().filter(|at| at.elapsed() < soon);
+        self.paused && self.failed.take().is_some()
+    }
+
+    /// Whether the button that adds a device does something. Without remote
+    /// access it tells what that needs.
+    fn offers_adding(&self) -> bool {
+        let Some(status) = &self.status else {
+            return false;
+        };
+        let managing = match &status.manager {
+            Some(manager) => (manager.online || self.blocked()) && manager.invite.is_none(),
+            None => !(status.paired || status.membership_saved),
+        };
+        managing && !self.busy()
+    }
+
+    fn can_add(&self) -> bool {
+        self.offers_adding() && !self.needs_access()
+    }
+
+    /// The part of this computer in its group, once it is known.
+    pub fn part(&self) -> Option<&'static str> {
+        let status = self.status.as_ref().filter(|status| status.available)?;
+        Some(page::part(status))
+    }
+
+    fn signed_out(&self) -> bool {
+        let status = self.status.as_ref().filter(|status| status.available);
+        status.is_some_and(|status| status.email.is_none())
+    }
+
+    /// The phone that waits for a yes on this computer.
+    pub fn pending_phone(&self) -> Option<(&str, &str)> {
+        let manager = self.status.as_ref()?.manager.as_ref()?;
+        match manager.invite.as_ref()? {
+            DeviceInvitation::Review {
+                device, name, role, ..
+            } if role.eq_ignore_ascii_case("phone") => Some((device, name)),
+            _ => None,
+        }
+    }
+
+    /// Whether this computer and its host can rename a device now. `None` is
+    /// this computer.
+    fn can_rename(&self, device: Option<&str>) -> bool {
+        let Some(status) = &self.status else {
+            return false;
+        };
+        let member = status.paired || status.membership_saved;
+        // The managing computer signs a name without the relay.
+        let managing = status.email.is_some() && status.manager.is_some();
+        self.renames && (managing || !member && device.is_none())
+    }
+
+    /// Why the open form can't be saved.
+    fn form_problem(&self) -> Option<&'static str> {
+        let (form, status) = (self.form.as_ref()?, self.status.as_ref()?);
+        if form.rename.is_none() && form.phone && !status.phones.is_empty() {
+            return Some(ONE_PHONE);
+        }
+        // The names of the other devices. The one that is renamed is no other.
+        let renamed = form.rename.as_ref().map(Option::as_deref);
+        let own = status.name.as_deref().filter(|_| renamed != Some(None));
+        let peers = Peer::all(status)
+            .filter(|peer| renamed != Some(Some(peer.id())))
+            .map(|peer| peer.name());
+        device_name_problem(&form.name, own.into_iter().chain(peers))
+    }
+
+    /// What still has to happen for the device that someone adds.
+    fn follow(&mut self) -> Vec<Action> {
+        let (Some(status), Some(adding)) = (&self.status, &mut self.adding) else {
+            return Vec::new();
+        };
+        if let Some(device) = adding.joined.take() {
+            let name = std::mem::take(&mut adding.name);
+            self.adding = None;
+            let mut peers = Peer::all(status);
+            let other = peers.any(|peer| peer.id() == device && peer.name() != name);
+            if !(self.renames && other) {
+                return Vec::new();
             }
-            let Some(status) = &self.status else {
-                return;
-            };
-            if !status.available {
-                ui.label("The account service and relay are unavailable in this Dev host.");
-                return;
+            let device = Some(device);
+            return vec![Action::ManageDevices {
+                request: ManageDevices::Rename { device, name },
+            }];
+        }
+        if adding.invite && !status.busy {
+            if !(status.paired || status.membership_saved) {
+                // The group could not be made. The notice says why.
+                self.adding = None;
+                self.failed = Some(Instant::now());
+            } else if status
+                .manager
+                .as_ref()
+                .is_some_and(|manager| manager.online && manager.invite.is_none())
+            {
+                adding.invite = false;
+                return vec![Action::ManageDevices {
+                    request: ManageDevices::Invite,
+                }];
             }
-            if let Some(notice) = &status.notice {
-                ui.label(notice);
+        }
+        Vec::new()
+    }
+
+    /// Does what someone pressed. Returns what the window has to do.
+    pub fn take(&mut self, press: Press, ctx: &Context, client: &mut Client) -> Option<Wish> {
+        let wish = match &press {
+            Press::Go(wish) => Some(wish.clone()),
+            _ => None,
+        };
+        if !self.waits(&press) {
+            self.press(press, ctx, client);
+            self.settle(ctx, client);
+        }
+        ctx.request_repaint();
+        wish
+    }
+
+    fn press(&mut self, press: Press, ctx: &Context, client: &mut Client) {
+        let actions = self.plan(press.clone(), ctx);
+        if !actions.is_empty() {
+            let says = self.ask.take();
+            self.send(client, Some(press), says, actions.into());
+        }
+    }
+
+    /// What the host has to do after a press.
+    pub(crate) fn plan(&mut self, press: Press, ctx: &Context) -> Vec<Action> {
+        self.error = None;
+        let asked = self.ask.take();
+        let action = match press {
+            Press::Go(_) => return Vec::new(),
+            Press::Ask(ask) => {
+                self.recovery_copied = false;
+                self.ask = ask;
+                return Vec::new();
             }
-            if status.busy {
-                ui.spinner();
-                ui.label("Working on device setup…");
-                return;
+            Press::Choose(device) => {
+                self.choose(device);
+                return Vec::new();
             }
-            if let Some(email) = &status.email {
-                ui.label(email);
-            } else {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.email).hint_text("Togle account email"),
-                );
-                if ui
-                    .add_enabled(
-                        !self.email.trim().is_empty(),
-                        egui::Button::new("Send sign-in code"),
-                    )
-                    .clicked()
-                {
-                    self.code_sent = true;
-                    action = Some(Action::SendDeviceCode {
-                        email: self.email.trim().into(),
-                    });
-                }
-                if self.code_sent {
-                    secret(
-                        ui,
-                        egui::TextEdit::singleline(&mut self.code).hint_text("Code from email"),
-                    );
-                    if ui
-                        .add_enabled(!self.code.trim().is_empty(), egui::Button::new("Sign in"))
-                        .clicked()
-                    {
-                        action = Some(Action::VerifyDeviceCode {
-                            email: self.email.trim().into(),
-                            code: SecretText(std::mem::take(&mut self.code)),
-                        });
-                    }
-                }
-                if !clear_first { self.show_clear(ui); }
-                return;
+            Press::Guest(device) => {
+                self.choose(None);
+                self.guest = Some(device);
+                return Vec::new();
             }
-            if !status.paired && !status.membership_saved {
-                self.name_edited |= ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Name for this computer").char_limit(60)).changed();
-                if ui
-                    .add_enabled(
-                        !self.name.trim().is_empty(),
-                        egui::Button::new("Create device group"),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::CreateDeviceGroup {
-                        name: self.name.clone(),
-                    });
-                }
-                secret(
-                    ui,
-                    egui::TextEdit::singleline(&mut self.invitation)
-                        .hint_text("Invitation from your managing computer"),
-                );
-                if ui
-                    .add_enabled(
-                        !self.name.trim().is_empty() && !self.invitation.trim().is_empty(),
-                        egui::Button::new("Join device group"),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::JoinDeviceGroup {
-                        invitation: SecretText(std::mem::take(&mut self.invitation)),
-                        name: self.name.clone(),
-                        replace: false,
-                    });
-                }
-                egui::CollapsingHeader::new("Recover a device group").open((reveal && !self.recovery.is_empty()).then_some(true)).show(ui, |ui| {
-                    ui.label("This replaces the managing computer. Pair your other devices again from here.");
-                    secret(ui, egui::TextEdit::singleline(&mut self.recovery)
-                        .hint_text("Saved recovery key").char_limit(128));
-                    if ui.add_enabled(!self.name.trim().is_empty() && !self.recovery.trim().is_empty(),
-                        egui::Button::new("Replace managing computer")).clicked()
-                    {
-                        action = Some(Action::RecoverDeviceGroup {
-                            name: self.name.clone(),
-                            recovery: SecretText(std::mem::take(&mut self.recovery)),
-                        });
-                    }
-                });
-                self.show_clear(ui);
-            } else {
-                egui::CollapsingHeader::new("Pair with a replacement computer").open((reveal && (!self.invitation.is_empty() || self.name_edited)).then_some(true)).show(ui, |ui| {
-                    self.name_edited |= ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Name for this computer").char_limit(60)).changed();
-                    secret(ui, egui::TextEdit::singleline(&mut self.invitation)
-                        .hint_text("Invitation from the replacement computer").char_limit(1200));
-                    if ui.add_enabled(!self.name.trim().is_empty() && !self.invitation.trim().is_empty(),
-                        egui::Button::new("Pair with replacement")).clicked()
-                    {
-                        action = Some(Action::JoinDeviceGroup {
-                            invitation: SecretText(std::mem::take(&mut self.invitation)),
-                            name: self.name.clone(),
-                            replace: true,
-                        });
-                    }
-                });
-                self.show_clear(ui);
-                let Some(status) = &self.status else { return };
-                if let Some(manager) = &status.manager {
-                    let request = match &manager.invite {
-                        Some(DeviceInvitation::Share { code, .. }) => {
-                            self.qr.show(ui, &code.0);
-                            if ui.button("Copy invitation").clicked() {
-                                ui.ctx().copy_text(code.0.clone());
-                            }
-                            ui.button("Cancel invitation")
-                                .clicked()
-                                .then_some(ManageDevices::Cancel)
-                        }
-                        Some(DeviceInvitation::Review {
-                            device, name, role, ..
-                        }) => {
-                            ui.strong(name);
-                            ui.weak(role);
-                            let mut request = None;
-                            ui.horizontal(|ui| {
-                                if ui.button("Add device").clicked() {
-                                    request = Some(ManageDevices::Approve {
-                                        device: device.clone(),
-                                    });
-                                }
-                                if ui.button("Decline").clicked() {
-                                    request = Some(ManageDevices::Cancel);
-                                }
-                            });
-                            request
-                        }
-                        Some(DeviceInvitation::Enrolling { name, .. }) => {
-                            ui.label(format!("Waiting for {name} to finish pairing…"));
-                            ui.button("Close invitation")
-                                .clicked()
-                                .then_some(ManageDevices::Cancel)
-                        }
-                        None => ui
-                            .add_enabled(manager.online, egui::Button::new("Invite a device"))
-                            .on_disabled_hover_text("Connecting the managing computer")
-                            .clicked()
-                            .then_some(ManageDevices::Invite),
-                    };
-                    if let Some(request) = request {
-                        action = Some(Action::ManageDevices { request });
-                    }
-                    if manager.online && manager.invite.is_none() {
-                        if ui.button("Copy recovery key").clicked() {
-                            action = Some(Action::DeviceRecoveryKey);
-                        }
-                        if self.recovery_copied {
-                            ui.label("Recovery key copied. Save it somewhere private.");
-                        }
-                    }
-                }
-                if let Some(request) = self.roster.show(ui, status) {
-                    action = Some(request);
-                }
+            Press::Clear => {
+                self.clear_fields();
+                self.forget_secrets(ctx);
+                return Vec::new();
             }
-        });
-        if let Some(action) = action {
-            if matches!(action, Action::DeviceRecoveryKey) {
-                self.error = match client.call(action) {
-                    Ok(Reply::DeviceRecoveryKey(key)) => {
-                        ui.ctx().copy_text(key.0.clone());
-                        self.recovery_copied = true;
-                        None
-                    }
-                    Ok(Reply::Error(error)) => Some(error),
-                    _ => Some("Could not copy the recovery key".into()),
+            Press::Add => {
+                self.form = Some(Form::add());
+                forget(ctx, DEVICE_NAME);
+                return Vec::new();
+            }
+            Press::Kind(phone) => {
+                if let Some(form) = &mut self.form {
+                    form.phone = phone;
+                    form.name.clear();
+                    forget(ctx, DEVICE_NAME);
+                }
+                return Vec::new();
+            }
+            Press::Rename(device) => {
+                let name = match &device {
+                    None => self.status.as_ref().and_then(|status| status.name.clone()),
+                    Some(device) => self.name_of(device),
                 };
-            } else {
-                self.call(client, action);
+                self.form = Some(Form {
+                    rename: Some(device),
+                    phone: false,
+                    name: name.unwrap_or_default(),
+                });
+                forget(ctx, DEVICE_NAME);
+                return Vec::new();
             }
-            ui.ctx().request_repaint();
+            Press::CloseForm => {
+                self.form = None;
+                return Vec::new();
+            }
+            Press::Submit => {
+                let blocked = self.form_problem().is_some();
+                let Some((form, status)) = self.form.clone().zip(self.status.as_ref()) else {
+                    return Vec::new();
+                };
+                if blocked {
+                    return Vec::new();
+                }
+                let name = form.name.trim().to_owned();
+                match form.rename {
+                    Some(device) => Action::ManageDevices {
+                        request: ManageDevices::Rename { device, name },
+                    },
+                    None => {
+                        let member = status.paired || status.membership_saved;
+                        self.adding = Some(Adding {
+                            phone: form.phone,
+                            name,
+                            invite: !member,
+                            invited: false,
+                            joined: None,
+                        });
+                        if member {
+                            Action::ManageDevices {
+                                request: ManageDevices::Invite,
+                            }
+                        } else {
+                            let own = status.name.clone();
+                            Action::CreateDeviceGroup {
+                                name: own.unwrap_or_else(|| "This computer".into()),
+                            }
+                        }
+                    }
+                }
+            }
+            Press::CopyInvitation => {
+                let status = self.status.as_ref();
+                let manager = status.and_then(|status| status.manager.as_ref());
+                if let Some(DeviceManager {
+                    invite: Some(DeviceInvitation::Share { code, .. }),
+                    ..
+                }) = manager
+                {
+                    ctx.copy_text(code.0.clone());
+                }
+                return Vec::new();
+            }
+            Press::Allow(device, right, on) => {
+                let Some(status) = &self.status else {
+                    return Vec::new();
+                };
+                let peer = Peer::all(status).find(|peer| peer.id() == device);
+                return peer.map_or_else(Vec::new, |peer| peer.change(right, on));
+            }
+            Press::CopyRecoveryKey => {
+                self.ask = Some(Ask::Recovery);
+                Action::DeviceRecoveryKey
+            }
+            Press::SendCode => {
+                self.code_sent = true;
+                Action::SendDeviceCode {
+                    email: self.email.trim().into(),
+                }
+            }
+            Press::SignIn => Action::VerifyDeviceCode {
+                email: self.email.trim().into(),
+                code: SecretText(std::mem::take(&mut self.code)),
+            },
+            Press::SignOut => Action::SignOutDevices,
+            press @ (Press::Join | Press::Replace) => Action::JoinDeviceGroup {
+                invitation: SecretText(std::mem::take(&mut self.invitation)),
+                name: self.name.clone(),
+                replace: press == Press::Replace,
+            },
+            Press::Recover => Action::RecoverDeviceGroup {
+                name: self.name.clone(),
+                recovery: SecretText(std::mem::take(&mut self.recovery)),
+            },
+            press @ (Press::CancelInvitation | Press::Reject) => {
+                self.ask = (press == Press::Reject).then_some(Ask::Cancelled);
+                self.adding = None;
+                Action::ManageDevices {
+                    request: ManageDevices::Cancel,
+                }
+            }
+            Press::Approve(device) => {
+                self.joins = self.review().map(|(device, name, role)| Joins {
+                    device: device.to_owned(),
+                    name: name.to_owned(),
+                    phone: role.eq_ignore_ascii_case("phone"),
+                });
+                Action::ManageDevices {
+                    request: ManageDevices::Approve { device },
+                }
+            }
+            Press::Remove(device) => {
+                // Only the button below the question removes something.
+                let name = self.name_of(&device);
+                let Some(name) = name.filter(|_| asked == Some(Ask::Remove(device.clone()))) else {
+                    return Vec::new();
+                };
+                let status = self.status.as_ref();
+                let phone = status
+                    .is_some_and(|status| status.phones.iter().any(|phone| phone.device == device));
+                self.ask = Some(Ask::Removed(name, phone));
+                self.chosen = None;
+                Action::ManageDevices {
+                    request: ManageDevices::Remove { device },
+                }
+            }
+        };
+        self.forget_secrets(ctx);
+        vec![action]
+    }
+
+    /// The fields that held a secret keep nothing of it.
+    fn forget_secrets(&self, ctx: &Context) {
+        let fields = [
+            (CODE, &self.code),
+            (INVITATION, &self.invitation),
+            (RECOVERY, &self.recovery),
+        ];
+        for (title, _) in fields.into_iter().filter(|(_, text)| text.is_empty()) {
+            forget(ctx, title);
         }
     }
 
-    fn call(&mut self, client: &mut Client, action: Action) {
-        let refresh = matches!(action, Action::DeviceSetup);
-        let submitted_name = matches!(
-            action,
-            Action::CreateDeviceGroup { .. }
-                | Action::JoinDeviceGroup { .. }
-                | Action::RecoverDeviceGroup { .. }
-        );
-        match client.call(action) {
-            Ok(Reply::DeviceSetup(state)) => {
-                if !matches!(
-                    state
-                        .manager
-                        .as_ref()
-                        .and_then(|manager| manager.invite.as_ref()),
-                    Some(DeviceInvitation::Share { .. })
-                ) {
-                    self.qr = invitation::InvitationQr::default();
-                }
-                if submitted_name {
-                    self.name_edited = false;
-                }
-                self.status = Some(state);
-                if !refresh {
-                    self.error = None;
-                }
-            }
-            Ok(Reply::Error(error)) => self.error = Some(error),
-            _ => self.error = Some("Could not check device setup".into()),
+    fn name_of(&self, device: &str) -> Option<String> {
+        let mut peers = Peer::all(self.status.as_ref()?);
+        let peer = peers.find(|peer| peer.id() == device)?;
+        Some(peer.name().to_owned())
+    }
+
+    /// The device that asks to join: its key, its name and its role.
+    fn review(&self) -> Option<(&str, &str, &str)> {
+        let manager = self.status.as_ref()?.manager.as_ref()?;
+        match manager.invite.as_ref()? {
+            DeviceInvitation::Review {
+                device, name, role, ..
+            } => Some((device, name, role)),
+            _ => None,
         }
     }
+
+    /// The last press changed nothing, so nothing says that a device is gone.
+    fn failed_with(&mut self, error: String) {
+        self.error = Some(error);
+        if matches!(self.ask, Some(Ask::Removed(..))) {
+            self.ask = None;
+        }
+    }
+
+    pub(crate) fn receive(&mut self, state: DeviceSetup) {
+        let invite = state.manager.as_ref().map(|manager| &manager.invite);
+        if !matches!(invite, Some(Some(DeviceInvitation::Share { .. }))) {
+            self.qr = invitation::InvitationQr::default();
+        }
+        let mut joined = None;
+        // The approved device is there, or its invitation ran out.
+        if matches!(invite, Some(None))
+            && !state.busy
+            && let Some(joins) = self.joins.take()
+            && Peer::all(&state).any(|peer| peer.id() == joins.device)
+        {
+            // The page shows a new computer. After a phone it stays on this
+            // one, where someone says what the phone may do.
+            joined = (!joins.phone).then(|| joins.device.clone());
+            let mut name = joins.name;
+            match &mut self.adding {
+                // It gets the name that someone gave it, when it is the kind
+                // of device that they wanted to add.
+                Some(adding) if adding.phone == joins.phone => {
+                    name.clone_from(&adding.name);
+                    adding.joined = Some(joins.device);
+                }
+                _ => self.adding = None,
+            }
+            self.ask = Some(Ask::Paired(name, joins.phone));
+        }
+        // An invitation that went away without a device ends the wish.
+        if let Some(adding) = &mut self.adding {
+            match invite {
+                Some(Some(_)) => adding.invited = true,
+                Some(None) if adding.invited && adding.joined.is_none() && !state.busy => {
+                    self.adding = None;
+                }
+                _ => {}
+            }
+        }
+        // The page turns to a device that answers an invitation.
+        let before = self.status.as_ref().and_then(joiner_of);
+        let joiner = joiner_of(&state);
+        if let Some(joiner) = joiner
+            && before != Some(joiner)
+        {
+            self.chosen = Some(joiner.to_owned());
+        }
+        let known = |id: &String| {
+            joiner == Some(id.as_str()) || Peer::all(&state).any(|peer| peer.id() == id)
+        };
+        // Once the request is answered the page is back at this computer.
+        let answered = before.filter(|_| joiner.is_none());
+        self.chosen = self
+            .chosen
+            .take()
+            .filter(|chosen| Some(chosen.as_str()) != answered)
+            .filter(known);
+        self.chosen = joined.or(self.chosen.take());
+        self.guest = self.guest.take().filter(known);
+        let gone = match &self.ask {
+            Some(Ask::Remove(device) | Ask::Right(device, _)) => !known(device),
+            _ => false,
+        };
+        if gone {
+            self.ask = None;
+        }
+        self.status = Some(state);
+    }
+
+    /// The person who is signed in, or the way to sign in. `leaves` says
+    /// that the host can sign out, and `pro` that the account has Pro.
+    pub fn person<'a, K: Clone + 'a>(
+        &'a mut self,
+        leaves: bool,
+        pro: bool,
+        wrap: impl Fn(Press) -> K + Copy,
+    ) -> Block<'a, K> {
+        let problem = self.error.clone().map(Line::Problem);
+        let busy = self.busy();
+        let block = Block::default();
+        let Some(status) = &self.status else {
+            return match problem {
+                Some(problem) => block.line(problem),
+                None => block.line(Line::Small("Reading the account…".into())),
+            };
+        };
+        let account = Row::new("Togle account").mark(Mark::Symbol(Symbol::Person));
+        if !status.available {
+            let words = "This build of Togle can’t sign in or connect devices.";
+            return block.line(account.note(words));
+        }
+        if let Some(email) = &status.email {
+            let face = Mark::Face(initials(email), face_of(email));
+            let row = Row::new(email.clone()).mark(face).note("Togle account");
+            let row = if !leaves || busy {
+                row
+            } else if self.ask == Some(Ask::SignOut) {
+                row.end(End::Group(vec![
+                    End::Button(Button::new(Look::Plain, "Cancel", wrap(Press::Ask(None)))),
+                    End::Button(Button::new(
+                        Look::Soft,
+                        "Sign out of device group",
+                        wrap(Press::SignOut),
+                    )),
+                ]))
+            } else {
+                let ask = wrap(Press::Ask(Some(Ask::SignOut)));
+                row.button(Button::new(Look::Text, "Sign out", ask))
+            };
+            let block = block.line(row).lines(problem);
+            return if leaves {
+                // Without a plan or a group nothing here needs the account.
+                let words = if status.membership_saved || pro {
+                    "Signing out stops remote access. Local work stays here."
+                } else {
+                    "Your sessions, schedules and history work without signing in."
+                };
+                block.line(Line::Small(words.into()))
+            } else {
+                block
+            };
+        }
+        let note = if status.membership_saved {
+            "Signed out. Remote access is paused until you sign in."
+        } else {
+            "Your sessions, schedules and history work without signing in."
+        };
+        let mut block = block.line(account.note(note)).lines(problem);
+        if busy {
+            return block.line(Line::Small("Working on device setup…".into()));
+        }
+        if let Some(notice) = &status.notice {
+            block = block.line(Line::Small(notice.clone()));
+        }
+        let ready = !self.email.trim().is_empty();
+        let send = Button::new(Look::Soft, "Send sign-in code", wrap(Press::SendCode));
+        let email = Field::new(EMAIL, &mut self.email).hint("you@company.com");
+        let email = email.enter((ready && !self.code_sent).then(|| wrap(Press::SendCode)));
+        let mut lines = vec![Line::Field(email)];
+        let mut buttons = vec![send.when(ready)];
+        if self.code_sent {
+            let filled = ready && !self.code.trim().is_empty();
+            let code = Field::new(CODE, &mut self.code).secret().start();
+            lines.push(Line::Field(code.enter(filled.then(|| wrap(Press::SignIn)))));
+            let sign_in = Button::new(Look::Primary, "Sign in", wrap(Press::SignIn));
+            buttons.insert(0, sign_in.when(filled));
+        }
+        lines.push(Line::Buttons(buttons));
+        block.line(Line::Review(lines))
+    }
+}
+
+/// The device that answers an invitation and waits for a yes.
+fn joiner_of(status: &DeviceSetup) -> Option<&str> {
+    match status.manager.as_ref()?.invite.as_ref()? {
+        DeviceInvitation::Review { device, .. } => Some(device),
+        _ => None,
+    }
+}
+
+/// "AM" for "alex.morgan@northstar.example".
+fn initials(email: &str) -> String {
+    let name = email.split('@').next().unwrap_or_default();
+    let parts = name.split(['.', '-', '_', '+']);
+    let letters = parts.filter_map(|part| part.chars().next());
+    letters.take(2).flat_map(char::to_uppercase).collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finishing_a_background_device_request_unblocks_reload_without_clearing_drafts() {
-        let mut devices = Devices::default();
-        assert!(!devices.pending_operation());
-        devices.status = Some(DeviceSetup {
-            busy: true,
-            ..Default::default()
-        });
-        assert!(devices.pending_operation() && devices.has_unfinished_input());
-        devices.status = Some(DeviceSetup {
-            paired: true,
-            ..Default::default()
-        });
-        assert!(!devices.pending_operation() && !devices.has_unfinished_input());
-        devices.invitation = "unfinished".into();
-        assert!(!devices.pending_operation() && devices.has_unfinished_input());
-    }
-
-    #[test]
-    fn an_empty_code_prompt_is_not_an_edit_but_replacement_names_are() {
-        let mut devices = Devices {
-            code_sent: true,
-            ..Default::default()
-        };
-        assert!(!devices.has_unfinished_input());
-        devices.code = "pending".into();
-        assert!(devices.has_unfinished_input());
-        devices.clear_fields();
-        devices.status = Some(DeviceSetup {
-            paired: true,
-            ..Default::default()
-        });
-        devices.name = "Old computer".into();
-        assert!(!devices.has_unfinished_input());
-        devices.name_edited = true;
-        assert!(devices.has_unfinished_input());
-        devices.name.clear();
-        assert!(!devices.has_unfinished_input());
-    }
-
-    #[test]
-    fn clearing_only_resets_local_fields_and_waits_for_setup_to_finish() {
-        let mut devices = Devices {
-            code_sent: true,
-            confirm_clear: true,
-            code: "pending".into(),
-            email: "form".into(),
-            recovery: "entered".into(),
-            invitation: "entered".into(),
-            status: Some(DeviceSetup {
-                busy: true,
-                paired: true,
-                membership_saved: true,
-                email: Some("signed-in".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        devices.clear_fields();
-        assert!(devices.has_local_fields());
-        devices.status.as_mut().unwrap().busy = false;
-        devices.clear_fields();
-        assert!(
-            devices.code.is_empty()
-                && devices.email.is_empty()
-                && devices.invitation.is_empty()
-                && devices.recovery.is_empty()
-        );
-        assert!(!devices.code_sent && !devices.confirm_clear && !devices.has_unfinished_input());
-        let status = devices.status.unwrap();
-        assert!(status.paired && status.membership_saved);
-        assert_eq!(status.email.as_deref(), Some("signed-in"));
-    }
-}
+mod tests;

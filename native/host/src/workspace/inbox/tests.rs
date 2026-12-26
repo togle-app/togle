@@ -4,7 +4,7 @@ use togle_session::{AgentProfile, InboxUpdateRef, JobState, Provider};
 
 const TIME: i64 = 1_797_811_200;
 
-fn fixture() -> Result<(tempfile::TempDir, Workspace, u64)> {
+pub(crate) fn fixture() -> Result<(tempfile::TempDir, Workspace, u64)> {
     let root = tempfile::tempdir()?;
     let mut workspace = Workspace::open(root.path())?;
     let job = workspace.connect_service(
@@ -21,7 +21,7 @@ fn fixture() -> Result<(tempfile::TempDir, Workspace, u64)> {
     Ok((root, workspace, job.id))
 }
 
-fn publish(ws: &mut Workspace, job: u64, rows: &[(&str, &str)]) -> Result<()> {
+pub(crate) fn publish(ws: &mut Workspace, job: u64, rows: &[(&str, &str)]) -> Result<()> {
     let version = ws
         .records
         .jobs
@@ -35,14 +35,11 @@ fn publish(ws: &mut Workspace, job: u64, rows: &[(&str, &str)]) -> Result<()> {
         .iter()
         .map(|(id, next)| InboxItem {
             title: "Status".into(),
-            sender: None,
-            due: None,
-            urgent: false,
             next: (*next).into(),
             draft: Some(format!("Private initial draft for {next}")),
             thread: (!id.is_empty()).then(|| (*id).into()),
-            handled: false,
-            state_version: 0,
+            link: (!id.is_empty()).then(|| format!("https://mail.google.com/mail/{id}")),
+            ..InboxItem::default()
         })
         .collect();
     ws.publish_service_check(
@@ -57,7 +54,7 @@ fn publish(ws: &mut Workspace, job: u64, rows: &[(&str, &str)]) -> Result<()> {
     )
 }
 
-fn target(ws: &Workspace, job: u64, index: Option<usize>) -> InboxTarget {
+pub(crate) fn target(ws: &Workspace, job: u64, index: Option<usize>) -> InboxTarget {
     let report = &ws.records.reports[&job];
     let ServiceRows::Inbox { items } = &report.rows else {
         panic!()
@@ -118,13 +115,55 @@ fn report_reordering_keeps_only_the_verified_threads_and_never_guesses() -> Resu
 }
 
 #[test]
+fn an_agent_whose_checks_end_stays_connected_with_its_report_and_chat() -> Result<()> {
+    let (root, mut ws, job) = fixture()?;
+    publish(&mut ws, job, &[("a", "First"), ("b", "Second")])?;
+    let topic = target(&ws, job, Some(0));
+    let turns = ws.inbox_discussion(topic)?.turns;
+    let version = topic.version;
+    let saved = |ws: &Workspace| {
+        let report = ws.scheduled_jobs(TIME);
+        let row = report.jobs.iter().find(|row| row.id == job).unwrap();
+        (report.has_ended(job), row.enabled, row.version)
+    };
+
+    // A review of another version, or a check in progress, ends nothing.
+    assert!(ws.end_checks(job, version + 1).is_err());
+    let (_, mut run) = ws.claim(job, version, TIME, false, None)?;
+    assert!(ws.end_checks(job, version + 1).is_err());
+    run.state = JobState::Finished;
+    ws.update_run(run)?;
+    let on = ws.enable_job(job, version + 1, true, TIME)?;
+    assert_eq!(saved(&ws), (false, true, on.version));
+    ws.end_checks(job, on.version)?;
+
+    let mut ws = Workspace::open(root.path())?;
+    let (ended, enabled, now) = saved(&ws);
+    assert!(ended && !enabled && now > on.version);
+    assert!(ws.due(i64::MAX).is_none());
+    assert_eq!(ws.inbox_unread(), 2);
+    assert_eq!(ws.inbox_discussion(target(&ws, job, Some(0)))?.turns, turns);
+
+    // Checks that start again belong on the list again, also when they pause.
+    let on = ws.enable_job(job, now, true, TIME)?;
+    assert!(!saved(&ws).0);
+    ws.enable_job(job, on.version, false, TIME)?;
+    assert!(!saved(&ws).0);
+    // Unassigning the agent leaves nothing behind.
+    ws.end_checks(job, saved(&ws).2)?;
+    ws.remove_job(job, saved(&ws).2)?;
+    assert_eq!(ws.scheduled_jobs(TIME).ended, Some(Vec::new()));
+    Ok(())
+}
+
+#[test]
 fn a_removed_agent_takes_its_updates_and_chat_and_only_its_task_stays() -> Result<()> {
     let (root, mut ws, job) = fixture()?;
     publish(&mut ws, job, &[("a", "First"), ("b", "Second")])?;
     let topic = target(&ws, job, Some(0));
     let view = ws.inbox_discussion(topic)?;
     let task = ws
-        .create_inbox_task(topic, &view.revision)?
+        .create_inbox_task(topic, &view.revision, None)?
         .task
         .expect("the update made a task");
     let version = topic.version;
@@ -234,18 +273,51 @@ fn an_inbox_task_is_idempotent_and_never_includes_private_drafts() -> Result<()>
     publish(&mut ws, job, &[("a", "First")])?;
     let topic = target(&ws, job, Some(0));
     let view = ws.inbox_discussion(topic)?;
-    assert!(ws.create_inbox_task(topic, "invalid").is_err());
-    let linked = ws.create_inbox_task(topic, &view.revision)?;
+    assert!(ws.create_inbox_task(topic, "invalid", None).is_err());
+    let linked = ws.create_inbox_task(topic, &view.revision, None)?;
     let mut ws = Workspace::open(root.path())?;
     assert_eq!(
-        ws.create_inbox_task(topic, &view.revision)?.task,
+        ws.create_inbox_task(topic, &view.revision, Some("Another title"))?
+            .task,
         linked.task
     );
     let tasks = ws.tasks();
     assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].notes, "First");
+    assert_eq!((&*tasks[0].title, &*tasks[0].notes), ("Status", "First"));
     assert_eq!(linked.task, Some(tasks[0].id));
     ws.remove_task(tasks[0].id, tasks[0].version, None)?;
     assert_eq!(ws.inbox_discussion(topic)?.task, None);
+    Ok(())
+}
+
+/// MCP-05. Every agent that takes over a source is a new assignment, also one
+/// that had it before. Other edits of its schedule are not.
+#[test]
+fn a_source_counts_the_agents_that_took_it_over() -> Result<()> {
+    let (root, mut ws, job) = fixture()?;
+    publish(&mut ws, job, &[("one", "Reply")])?;
+    assert_eq!(ws.assignment(job), 0);
+    let mut save = |change: &dyn Fn(&mut togle_session::Schedule)| -> Result<u64> {
+        let all = ws.scheduled_jobs(TIME).jobs;
+        let row = all.into_iter().find(|row| row.id == job).unwrap();
+        let mut schedule = row.schedule;
+        change(&mut schedule);
+        ws.save_job(Some(job), Some(row.version), schedule, TIME)?;
+        Ok(ws.assignment(job))
+    };
+    assert_eq!(save(&|schedule| schedule.title = "Email · Work".into())?, 0);
+    let first = std::cell::RefCell::new(String::new());
+    let other = |schedule: &mut togle_session::Schedule| {
+        first.replace(std::mem::replace(
+            &mut schedule.profile,
+            "claude:work".into(),
+        ));
+    };
+    assert_eq!(save(&other)?, 1);
+    assert_eq!(
+        save(&|schedule| schedule.profile = first.borrow().clone())?,
+        2
+    );
+    assert_eq!(Workspace::open(root.path())?.assignment(job), 2);
     Ok(())
 }

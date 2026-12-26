@@ -25,7 +25,8 @@ const LONGEST_CLEANUP: usize = 6_000;
 
 const NO_START: &str =
     "The microphone did not start. Check microphone access in your system settings.";
-const LOST: &str = "Microphone disconnected. Reconnect it or choose another in Dictation settings.";
+const LOST: &str =
+    "Microphone disconnected. Reconnect it or choose another under Settings → Voice & meetings.";
 const TOO_SLOW: &str = "Dictation could not keep up. Try a shorter phrase.";
 const TOO_LONG: &str = "Typed as heard: it is too long to clean up.";
 const NOT_SIGNED_IN: &str = "Typed as heard. Sign in to your AI plan in Settings to clean it up.";

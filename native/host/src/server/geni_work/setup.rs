@@ -358,7 +358,7 @@ fn create_skill(host: &mut Host, _: &mut Question, args: &Args<'_>) -> Result<Dr
     }
     if host.shortcuts()?.iter().any(|skill| skill.key == key) {
         return Err(told(format!(
-            "/{key} exists already. Edit it in My skills."
+            "/{key} exists already. Edit it in the settings of Ask Geni."
         )));
     }
     let mut review = review::review("Create a skill", "Review skill", &crate::computer::label());

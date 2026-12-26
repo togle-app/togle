@@ -4,19 +4,13 @@ mod editor;
 #[cfg(test)]
 mod fixtures;
 mod picker;
-use crate::{
-    theme,
-    ui::{
-        self, Density, Icon, SheetAction, ToolbarIcon,
-        page::{ButtonStyle, button},
-        schedule,
-    },
-};
+use crate::ui::schedule;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 use togle_session::schedules::remote::{ProjectSchedule, Request};
 use togle_session::{
     Repeat,
-    schedules::{Action, Change, Create, Details, Manage, Managed, Management, ScheduleRef},
+    schedules::{Action, Change, Create, Manage, Managed, Management},
 };
 
 /// A short-lived view of precisely one paired device and its shared project.
@@ -34,16 +28,6 @@ pub struct Status<'a> {
     pub error: Option<&'a str>,
     /// Only the desktop may offer its own editor.
     pub local: Option<Local<'a>>,
-}
-
-impl Status<'_> {
-    fn density(&self) -> Density {
-        if self.local.is_some() {
-            Density::Desktop
-        } else {
-            Density::Touch
-        }
-    }
 }
 
 pub struct Local<'a> {
@@ -80,22 +64,8 @@ pub fn schedule_caption(enabled: bool, next: Option<i64>, state: Option<&str>, n
     state.unwrap_or("Scheduled").to_owned()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Page {
-    Menu,
-    History,
-    ConfirmRemove,
-}
-#[derive(Clone)]
-struct Selection {
-    device: String,
-    target: ScheduleRef,
-    managed: Option<Managed>,
-    page: Page,
-}
 #[derive(Clone, Default)]
 pub struct Schedules {
-    selection: Option<Selection>,
     creator: editor::Creator,
 }
 
@@ -105,10 +75,27 @@ pub struct Entry<'a> {
     pub name: &'a str,
     pub server: bool,
     pub job: &'a ProjectSchedule,
+    /// What the pages know it by.
+    pub id: u64,
     /// It had its only run.
     pub recent: bool,
     caption: String,
     managed: Option<Managed>,
+}
+
+/// The number of a schedule on the pages. Its computer sends one only together
+/// with the right to see more, so any other gets one from its name.
+fn number(rows: &[ProjectSchedule], at: usize) -> u64 {
+    let job = &rows[at];
+    if let Some(details) = &job.details {
+        return details.target.id;
+    }
+    let before = rows[..at].iter();
+    let twins = before.filter(|one| one.details.is_none() && one.title == job.title);
+    let mut hasher = DefaultHasher::new();
+    (&job.title, twins.count()).hash(&mut hasher);
+    // No computer counts this far.
+    hasher.finish() | 1 << 63
 }
 
 impl<'a> Entry<'a> {
@@ -136,7 +123,8 @@ impl<'a> Entry<'a> {
         Some(Event::Change(self.device.into(), request))
     }
 
-    fn new(report: &Report<'a>, job: &'a ProjectSchedule, now: i64) -> Self {
+    fn new(report: &Report<'a>, at: usize, now: i64) -> Self {
+        let job = &report.scheduled[at];
         let mut recent = false;
         let mut caption = schedule_caption(job.enabled, job.next, job.state.as_deref(), now);
         if let Some(details) = &job.details {
@@ -168,204 +156,10 @@ impl<'a> Entry<'a> {
             server: report.server,
             managed,
             job,
+            id: number(report.scheduled, at),
             caption,
             recent,
         }
-    }
-
-    fn selected(&self, focus: &Selection) -> bool {
-        self.device == focus.device
-            && self.managed == focus.managed
-            && self
-                .job
-                .details
-                .as_ref()
-                .is_some_and(|d| d.target == focus.target)
-    }
-
-    fn row(&self, ui: &mut egui::Ui, saving: bool, distinguish: bool) -> Option<Selection> {
-        let title = &self.job.title;
-        let accessible = if distinguish {
-            format!("{title} on {}", self.name)
-        } else {
-            title.to_owned()
-        };
-        let Some(details) = &self.job.details else {
-            ui.weak(self.name);
-            ui.label(egui::RichText::new(title).font(theme::semibold(15.)));
-            ui.weak(&self.caption);
-            ui.add_space(12.);
-            return None;
-        };
-        let can_act = self.managed.is_some()
-            || !details
-                .availability(self.job.enabled, self.job.next)
-                .consumed;
-        let mut page = None;
-        let key = (
-            self.device,
-            details.target.id,
-            details.target.version,
-            &details.target.grant,
-        );
-        ui.push_id(key, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                let width = (ui.available_width() - if can_act { 44. } else { 0. }).max(1.);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, 65.),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        let row = SheetAction {
-                            title,
-                            icon: if self.recent {
-                                Icon::History
-                            } else if self.job.enabled {
-                                Icon::Clock
-                            } else {
-                                Icon::Pause
-                            },
-                            label: &format!("History for {accessible}"),
-                            detail: Some(&format!("{} · {}", self.name, self.caption)),
-                            danger: false,
-                        };
-                        if row.show(ui, !saving).clicked() {
-                            page = Some(Page::History);
-                        }
-                    },
-                );
-                if can_act
-                    && ui
-                        .add_enabled_ui(!saving, |ui| {
-                            ToolbarIcon::More.show(
-                                ui,
-                                Density::Touch,
-                                false,
-                                &format!("Options for {accessible}"),
-                            )
-                        })
-                        .inner
-                        .clicked()
-                {
-                    page = Some(Page::Menu);
-                }
-            });
-        });
-        page.map(|page| Selection {
-            device: self.device.into(),
-            target: details.target.clone(),
-            managed: self.managed.clone(),
-            page,
-        })
-    }
-
-    fn sheet(
-        &self,
-        ui: &mut egui::Ui,
-        details: &Details,
-        page: Page,
-        saving: bool,
-    ) -> Option<Choice> {
-        ui.label(egui::RichText::new(&self.job.title).font(theme::display(20.)));
-        ui.weak(format!("{} · {}", self.name, self.caption));
-        if let Some(at) = self.job.next.filter(|_| self.job.enabled) {
-            ui.weak(format!(
-                "Next run {} · {}",
-                schedule::date_label(at, &details.timezone),
-                details.timezone
-            ));
-        } else {
-            ui.weak(&details.timezone);
-        }
-        ui.add_space(12.);
-        let close = match page {
-            Page::Menu => {
-                let available = details.availability(self.job.enabled, self.job.next);
-                let can = |action| !saving && available.allows(action);
-                if SheetAction::new(Icon::Play, "Run now")
-                    .show(ui, can(Action::Run))
-                    .clicked()
-                {
-                    return Some(Choice::Apply(Action::Run));
-                }
-                if SheetAction::new(Icon::History, "View history")
-                    .show(ui, true)
-                    .clicked()
-                {
-                    return Some(Choice::History);
-                }
-                if self.managed.is_some()
-                    && !available.consumed
-                    && SheetAction::new(Icon::Clock, "Edit schedule")
-                        .show(ui, !saving && !available.busy)
-                        .clicked()
-                {
-                    return Some(Choice::Inspect);
-                }
-                let (icon, label, action) = if self.job.enabled {
-                    (Icon::Pause, "Pause", Action::Pause)
-                } else {
-                    (Icon::Play, "Resume", Action::Resume)
-                };
-                if (SheetAction {
-                    danger: self.job.enabled,
-                    ..SheetAction::new(icon, label)
-                })
-                .show(ui, can(action))
-                .clicked()
-                {
-                    return Some(Choice::Apply(action));
-                }
-                if self.managed.is_some()
-                    && (SheetAction {
-                        danger: true,
-                        ..SheetAction::new(Icon::Close, "Remove schedule")
-                    })
-                    .show(ui, !saving && !available.busy)
-                    .clicked()
-                {
-                    return Some(Choice::ConfirmRemove);
-                }
-                "Cancel"
-            }
-            Page::ConfirmRemove => {
-                ui.label(egui::RichText::new("Remove this schedule?").font(theme::semibold(17.)));
-                ui.add_space(6.);
-                ui.label("Future runs will stop. Earlier reports stay on the computer.");
-                ui.add_space(8.);
-                if self.managed.is_some()
-                    && (SheetAction {
-                        danger: true,
-                        ..SheetAction::new(Icon::Close, "Confirm removal")
-                    })
-                    .show(ui, !saving)
-                    .clicked()
-                {
-                    return Some(Choice::Remove);
-                }
-                "Cancel"
-            }
-            Page::History => {
-                ui.label(egui::RichText::new("Run history").font(theme::semibold(16.)));
-                if details.history.is_empty() {
-                    ui.add_space(12.);
-                    ui.weak("No runs yet");
-                }
-                for run in &details.history {
-                    ui.add_space(12.);
-                    ui.label(
-                        egui::RichText::new(schedule::state_label(run.state))
-                            .font(theme::semibold(15.)),
-                    );
-                    ui.weak(schedule::date_label(run.at, &details.timezone));
-                }
-                "Close history"
-            }
-        };
-        ui.add_space(12.);
-        button(ui, Density::Touch, close, ButtonStyle::Link, true)
-            .clicked()
-            .then_some(Choice::Close)
     }
 }
 
@@ -377,8 +171,8 @@ pub fn entries<'a>(reports: &[Report<'a>], query: &str, enabled: Option<bool>) -
     let mut entries = reports
         .iter()
         .flat_map(|report| {
-            let jobs = report.scheduled.iter();
-            jobs.map(move |job| Entry::new(report, job, now))
+            let jobs = 0..report.scheduled.len();
+            jobs.map(move |at| Entry::new(report, at, now))
         })
         .filter(|entry| {
             enabled.is_none_or(|on| !entry.recent && on == entry.job.enabled)
@@ -397,18 +191,8 @@ pub fn entries<'a>(reports: &[Report<'a>], query: &str, enabled: Option<bool>) -
     entries
 }
 
-enum Choice {
-    Apply(Action),
-    Inspect,
-    ConfirmRemove,
-    Remove,
-    History,
-    Close,
-}
-
 impl Schedules {
     pub fn propose(&mut self, host: Option<String>, instructions: String) {
-        self.close_menu();
         self.creator.propose(host, instructions);
     }
 
@@ -421,16 +205,16 @@ impl Schedules {
     }
     /// Both clients restrict allowance reads to the open picker or its chosen host.
     pub fn reviewing(&self, device: &str, name: &str, server: bool, grant: &str) -> bool {
-        self.selection.is_none() && self.creator.reviewing(device, name, server, grant)
+        self.creator.reviewing(device, name, server, grant)
     }
     pub fn active(&self) -> bool {
-        self.creator.active() || self.selection.is_some()
+        self.creator.active()
     }
     pub fn editing(&self) -> bool {
         self.creator.editing()
     }
     pub fn edit(&mut self, host: String, job: Managed, task: Create) -> bool {
-        if self.selection.is_some() || self.creator.active() {
+        if self.creator.active() {
             return false;
         }
         self.creator.edit(host, job, task);
@@ -439,10 +223,6 @@ impl Schedules {
     pub fn saved(&mut self, host: &str) -> bool {
         self.creator.saved(host)
     }
-    pub fn close_menu(&mut self) {
-        self.selection = None;
-    }
-
     /// The steps to a new schedule or to a changed one, over the page.
     pub fn steps(
         &mut self,
@@ -450,109 +230,6 @@ impl Schedules {
         reports: &[Report<'_>],
         feeds: &Status<'_>,
     ) -> Option<Event> {
-        if self.selection.is_some() {
-            return None;
-        }
         self.creator.show(ctx, reports, feeds)
-    }
-
-    /// The list of a phone, with a sheet for each schedule.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        reports: &[Report<'_>],
-        query: &str,
-        enabled: Option<bool>,
-        feeds: &Status<'_>,
-    ) -> Option<Event> {
-        let saving = feeds.saving;
-        if self.selection.is_none() {
-            self.creator.button(ui, reports, saving);
-        }
-        if let Some(action) = self.steps(ui.ctx(), reports, feeds) {
-            return Some(action);
-        }
-        let entries = entries(reports, query, enabled);
-        if entries.is_empty() {
-            ui.weak(if query.is_empty() && enabled.is_none() {
-                "No shared schedules on the selected devices."
-            } else {
-                "No matching schedules."
-            });
-        }
-        let mut titles = std::collections::BTreeMap::new();
-        for entry in &entries {
-            *titles.entry(&entry.job.title).or_insert(0usize) += 1;
-        }
-        let mut recent = false;
-        for entry in &entries {
-            if entry.recent && !recent {
-                recent = true;
-                ui.add_space(8.);
-                ui.label(egui::RichText::new("Recent runs").font(theme::semibold(16.)));
-            }
-            if let Some(selection) = entry.row(
-                ui,
-                saving || self.creator.active(),
-                titles[&entry.job.title] > 1,
-            ) {
-                self.selection = Some(selection);
-            }
-        }
-        let mut focus = self.selection.take()?;
-        let entry = entries.iter().find(|entry| entry.selected(&focus))?;
-        let details = entry.job.details.as_ref()?;
-        let dialog = ui::touch_sheet(
-            ui.ctx(),
-            ui.id().with((
-                "schedule",
-                &focus.device,
-                focus.target.id,
-                focus.target.version,
-                &focus.target.grant,
-                focus.page,
-            )),
-            |ui| entry.sheet(ui, details, focus.page, saving),
-        );
-        if dialog.should_close() {
-            return None;
-        }
-        match dialog.inner {
-            Some(Choice::Close) => return None,
-            Some(Choice::Apply(action)) => {
-                return Some(Event::Change(
-                    focus.device,
-                    Request::Change(Change {
-                        target: focus.target,
-                        action,
-                    }),
-                ));
-            }
-            Some(Choice::ConfirmRemove) => {
-                focus.page = Page::ConfirmRemove;
-                ui.ctx().request_repaint();
-            }
-            Some(action @ (Choice::Inspect | Choice::Remove)) => {
-                let action = if matches!(action, Choice::Inspect) {
-                    Management::Inspect
-                } else {
-                    Management::Remove
-                };
-                return Some(Event::Change(
-                    focus.device,
-                    Request::Manage(Box::new(Manage {
-                        job: focus.managed?,
-                        action,
-                    })),
-                ));
-            }
-            Some(Choice::History) => {
-                focus.page = Page::History;
-                ui.ctx().request_repaint();
-            }
-            None => {}
-        }
-        self.selection = Some(focus);
-        None
     }
 }

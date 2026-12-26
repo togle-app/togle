@@ -43,7 +43,7 @@ pub fn redacted(text: &str, limit: usize) -> String {
     cleaned
 }
 
-pub const PRIVATE_PROMPT: &str = "Keep sign-in codes, device invitations and credentials out of Geni. Use Settings or the host CLI for setup.";
+pub const PRIVATE_PROMPT: &str = "Keep sign-in codes, device invitations and credentials out of Geni. Use Settings or a terminal for setup.";
 
 #[cfg(test)]
 mod tests {

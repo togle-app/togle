@@ -1,10 +1,10 @@
 //! Fetch one local message attachment. Decode outside the terminal and host
 //! locks, and keep the result within the ordinary local IPC frame budget.
 use super::Host;
+use super::table::Mutex;
 use crate::{cli::found, codex};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::sync::Mutex;
 use togle_session::Reply;
 
 pub(super) fn load(

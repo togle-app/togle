@@ -1,63 +1,117 @@
-import {startMeeting} from './live'
+import {startMeeting,setMeetingAI,meetingStartProblem,meetingInput,meetingRelease} from './live'
+import {serviceReady} from './plans'
+import {CheckStatus} from './check-status.jsx'
+import {NoticeList} from './geni-notices.jsx'
+import {SessionPermission} from './session-permission.jsx'
+import {AssistantReview} from './assistant-review.jsx'
+import {releaseState} from './attention'
+import {refreshReply,replyGate,setReplyDraft} from './release-drafts'
 import React,{useState} from 'react'
-import {useDesk,Modal,Btn,Field,Badge,I} from './ui'
-import {hosts,pages,people,accounts,appointments,visible,time,uid,niceDate} from './model'
+import {useDesk,Modal,Btn,Field,Badge,I,Toggle} from './ui'
+import {pages,people,accounts,appointments,visible,time,uid,niceDate} from './model'
 import {Sources} from './sources'
 import {Invite} from './meetings'
 import {Settings} from './settings'
 import {AccountAgent,AgentRoute,RepairAgent,RouteLine} from './agents'
-import {canAct,execute,inspect,kindOf,replyAction,roles} from './mcp'
-import {LinkTask,NewSession,UnlinkTask} from './groups'
+import {canAct,execute,inspect,kindOf,replyAction,roles,writeReview} from './mcp'
+import {LinkTask,UnlinkTask} from './groups'
 import {ProjectPicker} from './project-ui'
 import {NewWork} from './new-work'
+import {GoalPlanner,GoalDetails} from './goals.jsx'
+import {SessionEditor,MessageReview,CommandReview} from './coordinator'
+import {coordinatorTitle,sessionVisible} from './coordination.js'
 
 function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=''}){
- const {s,change,close,notify,show}=useDesk()
- const m=s.mail.find(m=>m.id===mailId)
+ const {s,device,change,close,notify,show,go}=useDesk()
+ const m=s.mail.find(m=>m.id===mailId&&m.account===account&&!m.summaryOnly)
  const [id,setId]=useState(account)
  const [to,setTo]=useState(m?people[m.who].email:dest)
  const [subject,setSubject]=useState(m?'Re: '+m.subject:header)
  const [text,setText]=useState(body)
  const [review,setReview]=useState(name==='send')
  const r=inspect(s,id,'mail')
- const [pin,setPin]=useState(r.version)
+ const current=writeReview(s,device,id,'mail',mailId)
+ const [pin,setPin]=useState({version:r.version,review:current})
+ const [rejected,reject]=useState(false)
  const [replyCount]=useState(s.replies[mailId]?.length)
- const [releaseAtReview]=useState(s.release.passed)
- const [sourceText]=useState(s.drafts[mailId])
- const canSend=canAct(s,id,'mail','send',review?pin:r.version)
- const stale=mailId&&(!m||s.replies[mailId]?.length!==replyCount||s.drafts[mailId]!==sourceText||mailId==='ship'&&releaseAtReview!==s.release.passed)
- const valid=!stale&&!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&canSend
+ const [releaseAtReview,setReleaseAtReview]=useState(s.release.version)
+ const [decision,setDecision]=useState(null)
+ const check=mailId==='ship'&&releaseState(s,device)
+ const gate=mailId==='ship'&&replyGate(s,check,text,releaseAtReview,decision?.text===text)
+ const [sourceText,setSourceText]=useState(s.drafts[mailId])
+ if(!current||mailId&&!m)return <Modal title="Email unavailable" close={close} footer={<Btn kind="soft" onClick={close}>Close</Btn>}>
+  <p role="alert">This email is no longer available here. Check the original computer and Inbox access before starting a new review.</p>
+ </Modal>
+ const changed=review&&current!==pin.review
+ const canSend=!changed&&!rejected&&canAct(s,id,'mail','send',review?pin.version:r.version)
+ const stale=mailId&&(!m||s.replies[mailId]?.length!==replyCount||s.drafts[mailId]!==sourceText)
+ const valid=!stale&&!gate?.changed&&(!review||!gate?.blocked)&&!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&canSend
+ function edit(value){
+  if(stale||gate?.changed)return
+  setText(value)
+  if(mailId==='ship'){
+   setSourceText(value)
+   change(d=>setReplyDraft(d,mailId,value,decision?.latest?check?.version:undefined,check?.reply.split('\n\n')[1]))
+  }
+  setDecision(null)
+ }
  function next(){
   if(!valid)return
-  if(!review){setPin(r.version);setReview(true);return}
+  if(!review){setPin({version:r.version,review:current});setReview(true);return}
   const item={id:uid(),account:id,subject,to,text}
-  change(d=>{execute(d,{account:id,kind:'mail',action:'send',version:pin,item,mailId})})
-  close();notify('Sent via '+r.name+' · Preview',()=>show('sent'),'View')
+  const sent=change(d=>execute(d,{device,account:id,kind:'mail',action:'send',...pin,item,mailId}))
+  if(!sent){reject(true);return}
+  close();notify('Sent via '+r.tool.name+' · Preview',()=>show('sent'),'View')
  }
  return <Modal title={review?'Review email':m?'Edit reply':'New email'} close={close} footer={<>
  <Btn onClick={()=>review?setReview(false):close()}>{review?'Back to edit':'Cancel'}</Btn><Btn kind="primary" disabled={!valid} onClick={next}>{review?'Send email':'Review email'}<I n={review?'send':'arrowRight'} s={14}/></Btn></>}>
  <div className="rows">
  {review?<><div className="reviewbox"><small>Sending from {accounts[id].name}</small><b>{accounts[id].address}</b></div>
  <RouteLine account={id} kind="mail" write={canSend}/><div><small>To {to}</small><h3>{subject}</h3></div><div className="multiline">{text}</div><p className="note"><I n="shield"/>This confirms one message. No real email will be sent.</p></>:<>
- <Field title="From"><select value={id} disabled={!!m} onChange={e=>setId(e.target.value)}>{Object.keys(accounts).filter(k=>s.access[k].mail).map(k=><option key={k} value={k}>{accounts[k].address}</option>)}</select></Field>
+ <Field title="From"><select value={id} disabled={!!m} onChange={e=>setId(e.target.value)}>{Object.keys(accounts).filter(k=>writeReview(s,device,k,'mail')).map(k=><option key={k} value={k}>{accounts[k].address}</option>)}</select></Field>
  <Field title="To"><input data-start type="email" value={to} readOnly={!!m} placeholder="maya@northstar.example" onChange={e=>setTo(e.target.value)}/></Field>
  <Field title="Subject"><input value={subject} onChange={e=>setSubject(e.target.value)} readOnly={!!m}/></Field>
- <Field title="Message"><textarea rows={6} value={text} onChange={e=>setText(e.target.value)} placeholder="Write a message…"/></Field></>}
- {stale&&<p className="warning">This conversation or its test results changed. Reopen the reply to review the latest version.</p>}
- {!canSend&&<p className="warning"> {s.prefs.shared.worker==='Read only'?'Worker access is read only in Geni settings.':!r.ready?'Your email agent is unavailable.':review&&r.version!==pin?'The agent changed. Go back and review again.':'This agent has read-only mail access. Choose a sending agent in Settings.'}</p>}
+ <Field title="Message"><textarea rows={6} value={text} disabled={stale||gate?.changed} onChange={e=>edit(e.target.value)} placeholder="Write a message…"/></Field></>}
+ {check?.deployment&&review&&<p className="note"><I n="branch" s={15}/>GitHub deployments · {check.deployment.revision} · {check.deployment.title}</p>}
+ {check&&review&&<button className="review-evidence" aria-label="Open staging terminal" onClick={()=>go('agents',check.session.id,{terminalOnly:true})}>
+  <I n={check.online?'terminal':'offline'} s={15}/><span>{check.online?'Staging':'Last known · '+check.checkedAt} · {s.devices[check.task.host].name} · {check.revision} · {s.release.passed}/{s.release.total} checks</span><I n="arrowNE" s={14}/>
+ </button>}
+ {stale?<p role="alert" className="warning">This conversation changed. Reopen the reply to review the latest version.</p>:
+ gate?.changed?<div role="alert" className="warning rows">The release evidence changed during review. Check the latest result before sending.
+  <Btn autoFocus kind="soft" onClick={()=>{setReleaseAtReview(s.release.version);setDecision(null)}}>Review updated result</Btn></div>:
+ gate?.offline?<p role="alert" className="warning">The release result can’t be verified right now. Your draft is saved. Check the release task before sending it.</p>:
+ decision&&check&&review?<div className="row wrap review-choice" role="status">
+  <span className="grow">{decision.latest?'Using the latest result':'Keeping your wording'}</span>
+  <Btn autoFocus kind="text" onClick={()=>{setText(decision.original);setDecision(null)}}>{decision.latest?'Restore wording':'Compare again'}</Btn>
+ </div>:
+ gate?.outdated&&review?<div className="warning rows" role="alert">
+  <p>The result changed after this draft was written. Check the wording before sending.</p>
+  <div className="row wrap">
+   <Btn autoFocus kind="soft" onClick={()=>{const next=refreshReply(s,check,text);setDecision({text:next.text,original:text,latest:true});setText(next.text)}}>{refreshReply(s,check,text).exact?'Use latest result':'Preview new reply'}</Btn>
+   <Btn kind="outline" onClick={()=>setDecision({text,original:text})}>Keep my wording</Btn>
+  </div>
+ </div>:null}
+ {!canSend&&!stale&&<p className="warning" role="alert">{rejected?'Nothing was sent. Reopen this message to review it again.':changed?'The agent or phone access changed. Go back and review again.':s.prefs.shared.worker==='Read only'?'Worker access is read only in Geni settings.':'This agent has read-only mail access. Choose a sending agent in Settings.'}</p>}
  </div></Modal>
 }
 function ChannelReview({mailId,account,kind,channel,text}){
- const {s,change,close,notify}=useDesk()
- const m=s.inbox.find(m=>m.id===mailId&&m.kind===kind&&m.account===account&&m.channel===channel)
+ const {s,device,change,close,notify}=useDesk()
+ const m=s.inbox.find(m=>m.id===mailId&&m.kind===kind&&m.account===account&&m.channel===channel&&!m.summaryOnly)
+ const current=writeReview(s,device,account,kind,mailId)
+ const [review]=useState(current)
+ const [rejected,reject]=useState(false)
  const [version]=useState(inspect(s,account,kind).version)
  const [count]=useState(s.replies[mailId]?.length)
+ if(!m||!current)return <Modal title="Conversation unavailable" close={close} footer={<Btn kind="soft" onClick={close}>Close</Btn>}>
+  <p role="alert">The source is no longer available here. Restore access and review the conversation again before posting.</p>
+ </Modal>
  const action=replyAction[kind]
- const ready=m&&s.drafts[mailId]===text&&s.replies[mailId]?.length===count&&canAct(s,account,kind,action,version)
+ const ready=!rejected&&review===current&&s.drafts[mailId]===text&&s.replies[mailId]?.length===count&&canAct(s,account,kind,action,version)
  function confirm(){
   if(!ready)return
   const item={id:uid(),account,text,channel}
-  change(d=>execute(d,{account,kind,action,version,item,mailId}))
+  const posted=change(d=>execute(d,{device,account,kind,action,version,item,mailId,review}))
+  if(!posted){reject(true);return}
   close();notify('Posted to '+channel+' · Preview')
  }
  return <Modal title={kind==='jira'?'Review Jira comment':'Review Slack reply'} close={close} footer={<>
@@ -70,10 +124,13 @@ function ChannelReview({mailId,account,kind,channel,text}){
  </div></Modal>
 }
 function Palette(){
- const {s,device,go,ask,show,close}=useDesk()
+ const {s,device,go,ask,show,close,browseGeni}=useDesk()
  const [q,set]=useState(''),[idx,highlight]=useState(0)
  const items=[
   ['geniSpark','Ask Geni','Alt G',()=>ask()],
+  ['branch','Plan a goal','Geni',()=>show('planGoal')],
+  ['geniSpark','New Geni session','Coordinate agents',()=>show('teamEditor')],
+  ['history','Geni sessions','Ask Geni → Sessions',()=>browseGeni()],
   ['plus','New task','Tasks',()=>show('newTask')],
   ['terminal','New terminal','Shell',()=>show('newSession',{plain:true})],
   ['bot','Start agent','Sessions',()=>show('newSession')],
@@ -84,8 +141,8 @@ function Palette(){
   ['mail','Sent messages','Inbox',()=>show('sent')],
   ['keyboard','Keyboard shortcuts','Guide',()=>show('commands')],
   ...pages.map(([id,label,icon],i)=>[icon,'Open '+label,'Alt '+(i+1),()=>go(id)]),
-  ...s.sessions.filter(e=>visible(s,device,e.host)).map(x=>['terminal',x.title+' · '+x.tool,hosts[x.host].name,()=>go('agents',x.id)]),
-  ...s.tasks.filter(e=>visible(s,device,e.host)).map(t=>['tasks',t.title,hosts[t.host].name,()=>go('tasks',t.id)]),
+  ...s.sessions.filter(e=>sessionVisible(s,device,e)).map(x=>[x.geni?'geniSpark':'terminal',coordinatorTitle(x)+(x.geni?' · Geni':'')+' · '+x.tool,s.devices[x.host].name,()=>go('agents',x.id,{named:false})]),
+  ...s.tasks.filter(e=>visible(s,device,e.host)).map(t=>['tasks',t.title,s.devices[t.host].name,()=>go('tasks',t.id)]),
   ...s.inbox.map(m=>[kindOf(m),m.subject,(m.channel||'Email')+' · '+people[m.who].name,()=>go('inbox',m.id)]),
   ...appointments(s).map(e=>['calendar2',e.title,niceDate(e.day),()=>go('meetings',e.id)])
  ].filter(([icon,name,detail])=>(name+' '+detail).toLowerCase().includes(q.toLowerCase()))
@@ -103,7 +160,16 @@ function Palette(){
 export function Dialogs(){
  const {s,dialog:d,change,close,show,notify,device,go,openLive}=useDesk()
  const {name}=d
- if(name==='newSession')return <NewSession {...d}/>
+ if(name==='teamEditor')return <SessionEditor {...d}/>
+ if(name==='commandReview')return <CommandReview {...d}/>
+ if(name==='teamMessage')return <MessageReview {...d}/>
+ if(name==='planGoal')return <GoalPlanner {...d}/>
+ if(name==='checkStatus')return <CheckStatus {...d}/>
+ if(name==='notices')return <NoticeList {...d}/>
+ if(name==='sessionPermission')return <SessionPermission {...d}/>
+ if(name==='assistantReview')return <AssistantReview {...d}/>
+ if(name==='goalDetails')return <GoalDetails {...d}/>
+ if(name==='newSession')return <SessionEditor {...d} initialMode={d.plain?'terminal':'agent'} inWorkspace/>
  if(name==='linkTask')return <LinkTask {...d}/>
  if(name==='unlinkTask')return <UnlinkTask {...d}/>
  if(name==='folders')return <ProjectPicker {...d}/>
@@ -122,12 +188,32 @@ export function Dialogs(){
  if(name==='snooze')return <Modal title="Snooze in Togle" close={close}><p>Move this conversation to Later on both devices. You can bring it back anytime.</p>
  {['Later today · 3 PM','Tomorrow · 9 AM','Next Monday · 9 AM'].map(label=><button key={label} className="g-result" onClick={()=>{change(next=>{next.snoozed[d.mailId]=label;delete next.handled[d.mailId]});notify('Snoozed until '+label,()=>change(next=>{delete next.snoozed[d.mailId];next.handled[d.mailId]=s.handled[d.mailId]}));close()}}><I n="clock"/><span className="grow">{label}</span><I n="right"/></button>)}</Modal>
  if(name==='notes'&&device==='phone')return null
- if(name==='notes'&&(!s.assistants.pc.enabled||!s.live.pc))return <Modal title="Live meeting" close={close}><p>Geni on Studio PC is unavailable.</p><Btn kind="soft" onClick={()=>show('settings',{tab:s.live.pc?'geni':'devices',host:'pc'})}>Check access</Btn></Modal>
- if(name==='notes')return <Modal title="Start live support?" close={close} footer={<><Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!!s.call} onClick={()=>{
+ const local=d.mode==='notes'
+ if(name==='notes'&&!local&&!serviceReady(s))return <Modal title="Live answers unavailable" close={close}><p>You can still take notes, follow the transcript and get a recap.</p>
+ <Btn kind="primary" onClick={()=>show('notes',{event:d.event,mode:'notes'})}>Start notes</Btn></Modal>
+ if(name==='notes'&&(!local&&!s.assistants.pc.enabled||!s.live.pc))return <Modal title="Meeting unavailable" close={close}><p>{s.live.pc?'Enable Geni for live support.':'Reconnect your computer to start the meeting.'}</p><Btn kind="soft" onClick={()=>show('settings',{tab:s.live.pc?'geni':'devices',host:'pc'})}>Check access</Btn></Modal>
+ if(name==='notes'&&!local&&!s.liveAI)return <Modal title="Connect live AI" close={close} footer={<><Btn onClick={close}>Cancel</Btn>
+  <Btn icon="plug" kind="primary" onClick={()=>change(next=>setMeetingAI(next,device,true))}>Connect sample account</Btn></>}>
+  <h3>{d.event.title}</h3><p>Live transcription and private answers use a connected OpenAI account. Your meeting prep stays in its own Geni conversation.</p>
+  <p className="note"><I n="lock"/>This preview uses a sample account. No credentials or audio are collected.</p></Modal>
+ const release=name==='notes'&&!local&&meetingRelease(s,d.event)
+ const problem=name==='notes'&&meetingStartProblem(s,d.event,device,d.mode,d.release)
+ if(name==='notes')return <Modal title={local?'Start meeting notes?':'Start live support?'} close={close} footer={<><Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!!problem} onClick={()=>{
+  if(problem)return
   const now=Date.now()
-  change(next=>startMeeting(next,d.event,device,now));openLive()
+  if(change(next=>startMeeting(next,d.event,device,now,d.mode,d.release)))openLive()
  }}>Start sample meeting</Btn></>}>
- <h3>{d.event.title}</h3><p>Live questions and private notes stay on this device. The recap and suggested follow-up appear on paired devices after you finish.</p>
+ {problem&&<p className="warning" role="alert">{problem}</p>}
+ <h3>{d.event.title}</h3>
+ {local?<p>Follow the transcript and take private notes on this computer. Live AI stays off.</p>:<>
+  <p className="inline"><I n="mic" s={16}/>{s.liveAI.name} · {s.liveAI.label} · Live support only</p>
+  <p>Live questions and private notes stay on this device.</p>
+  {release&&<div className="block"><div className="row"><b className="grow">Use Friday release checks</b>
+   <Toggle label="Use Friday release checks" on={d.release===release.key} onChange={on=>show('notes',{event:d.event,mode:'live',release:on?release.key:''})}/></div>
+   <small>Include the latest permitted result in private answers about the release. It stays out of the shared recap.</small></div>}
+ </>}
+ <p>{d.event.adhoc?'The recap and suggested follow-up stay on this computer.':'After you finish, you can review the recap and suggested follow-up. Paired devices with access to this event can see both.'}</p>
+ <p>Input · {meetingInput(s)}{meetingInput(s)==='Togle Microphone'&&' · Studio Replay stays off'}</p>
  <p className="note"><I n="lock"/>Get everyone’s consent before transcribing a real call. This preview uses sample speech and keeps your microphone off.</p></Modal>
  return null
 }

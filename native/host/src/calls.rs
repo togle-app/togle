@@ -23,10 +23,9 @@ pub(crate) use desk::Desk;
 mod tests;
 
 const LARGEST: usize = 48 * 1024 * 1024;
-const LARGEST_INDEX: usize = 8 * 1024 * 1024;
-/// Searching opens each call, so it looks at the latest ones and stops after enough of them match.
-const SEARCHED: usize = 120;
-const FOUND: usize = 30;
+const LARGEST_INDEX: usize = 64 * 1024 * 1024;
+/// Searching opens each call, the newest first, and stops after enough of them match.
+const FOUND: usize = 60;
 /// A running call is written this often, so that a crash loses little of it.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 const OPENED: usize = 4;
@@ -680,7 +679,7 @@ impl Finder {
             let text = text.to_lowercase();
             words.iter().all(|word| text.contains(word))
         };
-        for row in self.rows.iter().take(SEARCHED) {
+        for row in &self.rows {
             let live = self.live.as_ref().filter(|call| call.id == row.id).cloned();
             let Some(call) = live.or_else(|| {
                 let path = self.folder.join(format!("{}.sealed", row.id));

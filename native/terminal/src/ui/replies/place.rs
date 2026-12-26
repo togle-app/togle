@@ -1,4 +1,5 @@
 //! Where someone reads in a conversation that changes above them.
+#[cfg(feature = "window")]
 use egui::{Id, Ui, scroll_area::ScrollAreaOutput};
 
 /// The turns from before the first one that shows.
@@ -13,6 +14,7 @@ pub enum Earlier {
 }
 
 /// What stood in the view in the last frame.
+#[cfg(feature = "window")]
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct Place {
     /// The part that was read, how many came before it, and how far from the
@@ -29,10 +31,10 @@ pub(in crate::ui) struct Place {
     pub held: bool,
 }
 
+#[cfg(feature = "window")]
 impl Place {
     /// Rows above this point were remeasured offscreen. Their new dimensions
     /// will be used on the next frame, together with this new offset.
-    #[cfg(feature = "window")]
     pub(super) fn adjust_above(&mut self, ui: &Ui, output: &ScrollAreaOutput<()>, by: f32) {
         if by.abs() < 0.5 {
             return;
@@ -62,19 +64,6 @@ impl Place {
             at_end: output.content_size.y - height - offset < 1.,
             held: false,
         })
-    }
-
-    /// Parts can come and go above the ones that someone reads. The words in
-    /// the view then stay where they are. With `shows` the view stays as far
-    /// from the start as it was, so that what came is in view.
-    pub fn follow(
-        self,
-        ui: &Ui,
-        output: &ScrollAreaOutput<()>,
-        parts: &[(Id, f32)],
-        shows: bool,
-    ) -> Option<Self> {
-        self.follow_layout(ui, output, parts, shows, false)
     }
 
     pub(super) fn follow_layout(

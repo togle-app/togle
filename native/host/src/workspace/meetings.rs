@@ -2,11 +2,16 @@ use super::Workspace;
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use togle_session::planner::sources::{MOST_AGENTS, MOST_REPORTS};
+use togle_session::planner::{
+    EXCERPT,
+    sources::{MOST_AGENTS, MOST_REPORTS},
+};
 use togle_session::{
     GeniChatMessage, JobRun, Meeting, MeetingCalendar, MeetingSource, MeetingSourceId, Repeat,
     Schedule, ScheduledJob, ServiceRows,
 };
+
+pub const BRIEF_COMES: &str = "A new brief is being prepared. Review it when it is ready.";
 
 /// What one Inbox agent found last.
 pub struct InboxSource {
@@ -24,6 +29,9 @@ pub struct InboxSource {
     pub text: String,
 }
 
+/// The questions about one meeting go out in one message, so they stay well
+/// below its limit.
+const MAX_CHAT: usize = 1024 * 1024;
 /// Geni takes up to 13 messages of 8,000 bytes. Two are left for a transcript and the live words, one is the question.
 const PART: usize = 7_500;
 const PARTS: usize = 3;
@@ -39,6 +47,7 @@ impl Workspace {
                 meeting.holds = Some(meeting.holds());
                 meeting.geni_history.clear();
                 meeting.preparation = None;
+                meeting.shared_text = None;
                 meeting.recap = None;
                 meeting
             })
@@ -58,25 +67,48 @@ impl Workspace {
                 .pending_follow_ups(id)
                 .map(|row| row.text.clone())
                 .collect();
+            recap.added = self.added_follow_ups(id);
         }
         Ok(meeting)
     }
 
+    /// What paired devices read of a brief, without what looks like a secret.
     #[cfg(feature = "reach-setup")]
-    pub fn shared_preparation(&self, calendar_job: u64, event: &str) -> Option<&str> {
-        self.records
-            .meetings
-            .iter()
-            .find(|meeting| {
-                meeting.share_preparation
-                    && meeting.calendar.as_ref().is_some_and(|calendar| {
-                        calendar.job == calendar_job && calendar.event == event
-                    })
-            })
-            .and_then(|meeting| meeting.preparation.as_deref())
+    pub fn shared_preparation(&self, calendar_job: u64, event: &str) -> Option<String> {
+        let mut meetings = self.records.meetings.iter();
+        let meeting = meetings.find(|meeting| {
+            meeting.share_preparation
+                && meeting
+                    .calendar
+                    .as_ref()
+                    .is_some_and(|calendar| calendar.job == calendar_job && calendar.event == event)
+        })?;
+        match &meeting.shared_text {
+            Some(text) => Some(crate::credentials::redacted(text, 4 * EXCERPT)),
+            // An older window shares without a review, so only the start leaves this computer.
+            None => {
+                let text = meeting.preparation.as_deref()?;
+                Some(crate::credentials::redacted(text, 1_500))
+            }
+        }
     }
 
-    pub fn share_preparation(&mut self, id: u64, version: u64, share: bool) -> Result<Meeting> {
+    /// Lets paired devices read the brief, or takes it back. They get exactly `text` when someone reviewed one.
+    pub fn share_preparation(
+        &mut self,
+        id: u64,
+        version: u64,
+        share: bool,
+        text: Option<String>,
+    ) -> Result<Meeting> {
+        let text = text.map(|text| text.trim().to_owned());
+        if share && let Some(text) = &text {
+            ensure!(!text.is_empty(), "Write what paired devices should read.");
+            ensure!(
+                text.chars().count() <= EXCERPT && text.len() <= 7_500,
+                "Shorten the text to {EXCERPT} characters."
+            );
+        }
         let mut records = self.records.clone();
         let meeting = records
             .meetings
@@ -92,8 +124,15 @@ impl Workspace {
                 meeting.preparation.is_some() && meeting.calendar.is_some(),
                 "Prepare a calendar meeting before sharing it with devices"
             );
+            let mut jobs = records.jobs.iter();
+            let writing = jobs.any(|job| {
+                Some(job.id) == meeting.preparation_job
+                    && job.latest.as_ref().is_some_and(|run| run.state.active())
+            });
+            ensure!(!writing, BRIEF_COMES);
         }
         meeting.share_preparation = share;
+        meeting.shared_text = text.filter(|_| share);
         meeting.version += 1;
         let result = meeting.clone();
         self.replace(records)?;
@@ -206,11 +245,13 @@ impl Workspace {
                 Some(meeting.version) == version,
                 "The meeting changed in another window"
             );
+            // Its calendar service has to confirm a change first.
+            ensure!(meeting.direct.is_none(), "Change this event in Calendar.");
             meeting.title = title;
             meeting.starts_at = starts_at;
             meeting.minutes = minutes.or(meeting.minutes);
             meeting.calendar = calendar;
-            meeting.share_preparation = false;
+            meeting.stop_sharing();
             meeting.share_chat = false;
             meeting.device_preparation = false;
             records.preparation_reviews.remove(&id);
@@ -269,7 +310,7 @@ impl Workspace {
         let (names, evidence) = sources.into_iter().unzip();
         meeting.sources = names;
         records.preparation_reviews.remove(&id);
-        meeting.share_preparation = false;
+        meeting.stop_sharing();
         meeting.device_preparation = false;
         meeting.preparation_current = false;
         meeting.version += 1;
@@ -493,6 +534,19 @@ impl Workspace {
             })
     }
 
+    /// A new brief is on its way, so paired devices no longer read the old
+    /// one. Someone shares the new one after another review.
+    pub fn withdraw_preparation(&mut self, id: u64) -> Result<()> {
+        let mut records = self.records.clone();
+        let mut meetings = records.meetings.iter_mut();
+        let Some(meeting) = meetings.find(|one| one.id == id && one.share_preparation) else {
+            return Ok(());
+        };
+        meeting.stop_sharing();
+        meeting.version += 1;
+        self.replace(records)
+    }
+
     pub fn publish_preparation(&mut self, id: u64, run: JobRun, answer: &str) -> Result<()> {
         let mut records = self.records.clone();
         let meeting = records
@@ -522,7 +576,7 @@ impl Workspace {
             "The preparing agent did not return an answer"
         );
         meeting.preparation = Some(answer[..answer.floor_char_boundary(8_000)].to_owned());
-        meeting.share_preparation = false;
+        meeting.stop_sharing();
         meeting.version += 1;
         *current = run;
         self.replace(records)
@@ -587,17 +641,18 @@ impl Workspace {
         ensure!(!text.is_empty(), "Geni did not write a brief. Try again.");
         meeting.preparation = Some(text[..text.floor_char_boundary(8_000)].to_owned());
         meeting.preparation_current = meeting.version == version;
-        meeting.share_preparation = false;
+        meeting.stop_sharing();
         meeting.version += 1;
         self.replace(records)
     }
 
+    /// `earlier` is the connection whose earlier private questions go along. None leaves them all out.
     pub fn meeting_question(
         &self,
         id: u64,
         text: String,
         include_sources: bool,
-        connection: &str,
+        earlier: Option<&str>,
         closing: Vec<String>,
     ) -> Result<Vec<GeniChatMessage>> {
         let meeting = self
@@ -612,7 +667,7 @@ impl Workspace {
                 .into_iter()
                 .map(|text| GeniChatMessage { user: true, text }),
         );
-        if meeting.geni_context.as_deref() == Some(connection) {
+        if earlier.is_some() && meeting.geni_context.as_deref() == earlier {
             // Questions and answers stay together, and the request stays within the limit of messages.
             let room = EARLIER.min(10_usize.saturating_sub((messages.len() - 1) * 2));
             let start = meeting
@@ -638,8 +693,13 @@ impl Workspace {
             .iter_mut()
             .find(|meeting| meeting.id == id)
             .context("Unknown meeting")?;
-        if meeting.geni_history.len() >= 16 {
-            meeting.geni_history.drain(..2);
+        let mut size = question.len() + answer.len();
+        size += (meeting.geni_history.iter())
+            .map(|message| message.text.len())
+            .sum::<usize>();
+        while size > MAX_CHAT && meeting.geni_history.len() >= 2 {
+            let old = meeting.geni_history.drain(..2);
+            size -= old.map(|message| message.text.len()).sum::<usize>();
             meeting.geni_context_start = meeting.geni_context_start.saturating_sub(2);
             meeting.geni_after = meeting.geni_after.map(|from| from.saturating_sub(2));
         }

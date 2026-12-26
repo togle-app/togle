@@ -78,6 +78,19 @@ pub struct QueueState {
     /// What waits in the agent's own queue. It takes these in as it works.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<Taken>,
+    /// Names the newest turn. A Stop that names an older one does nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+}
+
+/// What a paired device sends to end the turn that a person saw. An earlier
+/// host names no turn and ends the one that runs.
+pub fn stop_turn(task: &str, turn: Option<&str>) -> serde_json::Value {
+    let mut act = serde_json::json!({"what": "stop", "task": task});
+    if let Some(turn) = turn {
+        act["turn"] = serde_json::json!(turn);
+    }
+    act
 }
 
 /// A message that the agent already has, and has not read yet.

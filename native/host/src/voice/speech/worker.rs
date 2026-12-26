@@ -15,6 +15,8 @@ use std::time::Duration;
 pub const ACTION: &str = "speech-worker";
 /// Libraries may print on their own. Only lines that start with this count.
 const MARK: char = '\u{1}';
+/// Makes the worker give way to everything else on this computer.
+const QUIET: &str = "quiet";
 /// Two minutes and a bit of 16 kHz sound.
 const MAX_SAMPLES: u32 = 16_000 * 130;
 /// Loading a model from a slow disk.
@@ -122,12 +124,27 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         model: next()?.into(),
         gpu: next()? == "gpu",
     };
+    let quiet = args.next().is_some_and(|word| word == QUIET);
     let cores = std::thread::available_parallelism().map_or(4, usize::from);
-    let threads = cores.saturating_sub(2).clamp(2, 8);
+    let threads = if quiet {
+        give_way();
+        (cores / 4).clamp(1, 4)
+    } else {
+        cores.saturating_sub(2).clamp(2, 8)
+    };
     let out = &mut io::stdout().lock();
     match library::open(kind.to_str().unwrap_or_default(), &recipe, threads) {
         Ok(mut model) => serve(model.as_mut(), &mut io::stdin().lock(), out),
         Err(error) => say(out, &Answer::Failed(format!("{error:#}"))),
+    }
+}
+
+/// On Windows the host starts the process with a low priority instead.
+fn give_way() {
+    #[cfg(unix)]
+    // SAFETY: It takes and returns a number.
+    unsafe {
+        libc::nice(10);
     }
 }
 
@@ -145,7 +162,12 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(program: &std::path::Path, kind: &str, recipe: &Recipe) -> Result<Self> {
+    pub fn start(
+        program: &std::path::Path,
+        kind: &str,
+        recipe: &Recipe,
+        quiet: bool,
+    ) -> Result<Self> {
         let folder = recipe.library.parent().context("The engine is missing")?;
         let mut command = Command::new(program);
         command
@@ -156,6 +178,7 @@ impl Worker {
             .arg(recipe.backends.as_deref().unwrap_or("".as_ref()))
             .arg(&recipe.model)
             .arg(if recipe.gpu { "gpu" } else { "cpu" })
+            .args(quiet.then_some(QUIET))
             .current_dir(folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -177,7 +200,8 @@ impl Worker {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            // CREATE_NO_WINDOW, and BELOW_NORMAL_PRIORITY_CLASS
+            command.creation_flags(0x0800_0000 | if quiet { 0x4000 } else { 0 });
         }
         let mut child = command
             .spawn()

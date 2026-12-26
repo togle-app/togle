@@ -12,6 +12,7 @@ use std::{
     io::Read,
     time::{Duration, Instant},
 };
+use togle_native_reach::LiveTerminal;
 use togle_session::{
     INPUT_BYTES, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Reply,
     SharedTerminalPane, TerminalMarks, Wheel,
@@ -28,8 +29,15 @@ pub(super) struct Operation {
 
 #[derive(Clone)]
 pub(super) enum Pending {
-    Open { binding: PeerBinding, task: String },
-    Update { handle: u64, history: Option<u32> },
+    Open {
+        binding: PeerBinding,
+        task: String,
+    },
+    Update {
+        handle: u64,
+        /// The rows that a page may be back, and the lines printed by then.
+        history: Option<(u32, Option<u64>)>,
+    },
     Close,
 }
 
@@ -47,6 +55,8 @@ pub(super) struct Response {
     pub input_refused: bool,
     pub added_pane: Option<String>,
     pub files: bool,
+    /// This is a shell, and the host answers questions about it.
+    pub shell_help: bool,
     /// The host sends each new screen by itself.
     pub live: bool,
     /// The number of the last keys that the host took.
@@ -94,6 +104,7 @@ impl Response {
             input_refused: self.input_refused,
             added_pane: self.added_pane,
             files: self.files,
+            shell_help: self.shell_help,
             live: self.live,
             taken: self.taken,
         })
@@ -130,7 +141,7 @@ impl Reads {
             "Invalid terminal session"
         );
         let mut request = json!({"op": "open", "task": task, "screenCompression": true,
-            "live": live});
+            "live": live, "attempts": live});
         if let Some(pane) = pane {
             ensure!(valid_pane(&pane), "Invalid split");
             request["shell"] = json!(pane);
@@ -226,6 +237,14 @@ impl Reads {
             let ticket = self.enqueue(client, remote, query, Some(binding))?;
             return Ok(Reply::DeviceReadTicket(ticket));
         }
+        if let PairedTerminalRequest::Shell { ask } = request {
+            // The answer takes longer than a key, and the keys go on.
+            let query = Query::Shell(super::shell::Question::new(&lease.remote, ask)?);
+            let binding = lease.binding.clone();
+            let remote = binding.remote.clone();
+            let ticket = self.enqueue(client, remote, query, Some(binding))?;
+            return Ok(Reply::DeviceReadTicket(ticket));
+        }
         ensure!(!lease.busy, "Wait for the previous terminal request");
         if let Some(seen) = self.follows.seen(&lease.remote) {
             lease.revision = seen;
@@ -240,10 +259,14 @@ impl Reads {
                 }
                 note
             }
-            PairedTerminalRequest::History { rows } => {
+            PairedTerminalRequest::History { rows, printed } => {
                 ensure!(rows <= 50_000, "Invalid terminal history position");
-                history = Some(rows);
-                json!({"op": "history", "lease": lease.remote, "rows": rows})
+                history = Some((rows, printed));
+                let mut note = json!({"op": "history", "lease": lease.remote, "rows": rows});
+                if let Some(printed) = printed {
+                    note["printed"] = json!(printed);
+                }
+                note
             }
             PairedTerminalRequest::ChangePane { token, close } => {
                 ensure!(
@@ -262,6 +285,7 @@ impl Reads {
                 json!({"op": "sync", "lease": lease.remote, "from": lease.revision, "sequence": sequence, "input": text})
             }
             PairedTerminalRequest::Files { .. }
+            | PairedTerminalRequest::Shell { .. }
             | PairedTerminalRequest::Follow { .. }
             | PairedTerminalRequest::Close => {
                 unreachable!("handled before polling")
@@ -378,12 +402,13 @@ impl Reads {
                         response.lease == lease.remote,
                         "The paired terminal changed"
                     );
-                    if let Some(rows) = history {
+                    if let Some((rows, printed)) = history {
                         ensure!(
-                            response
-                                .screen
-                                .as_ref()
-                                .is_some_and(|screen| screen.history <= rows),
+                            response.screen.as_ref().is_some_and(|screen| {
+                                let printed = printed.unwrap_or(screen.scrolled);
+                                let more = screen.scrolled.saturating_sub(printed);
+                                u64::from(screen.history) <= u64::from(rows).saturating_add(more)
+                            }),
                             "Terminal history is unavailable"
                         );
                     } else {
@@ -413,17 +438,21 @@ impl Operation {
         json!({"kind": "terminal-request", "id": self.id, "at": at, "request": self.request})
     }
 
-    /// The terminal and its first screen, if this answer opens one that
+    /// The terminal at its first screen, if this answer opens one that
     /// sends its screens by itself.
-    pub fn follows(&self, note: &Value) -> Option<(PeerBinding, String, u64)> {
+    pub fn follows(&self, note: &Value, now: Instant) -> Option<(PeerBinding, LiveTerminal)> {
         let Pending::Open { binding, .. } = &self.pending else {
             return None;
         };
         let frame = &note["frame"];
         let ours = note["kind"] == "terminal-response" && note["id"] == self.id;
         let lease = frame["lease"].as_str().filter(|lease| valid_id(lease))?;
-        (ours && note["error"].is_null() && frame["live"] == true)
-            .then(|| Some((binding.clone(), lease.to_owned(), frame["next"].as_u64()?)))?
+        if !ours || !note["error"].is_null() || frame["live"] != true {
+            return None;
+        }
+        let seen = frame["next"].as_u64()?;
+        let live = LiveTerminal::new(lease.to_owned(), seen, frame["attempts"] == true, now);
+        Some((binding.clone(), live))
     }
 
     pub fn receive(&self, note: &Value) -> Option<Result<Response>> {
@@ -542,6 +571,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
         screen,
         panes,
         files: frame["files"] == true,
+        shell_help: frame["shellHelp"] == true,
         live: frame["live"] == true,
         sequence: frame["sequence"].as_u64(),
         taken,
@@ -598,7 +628,9 @@ mod tests {
         assert_eq!(shown.agent_status, Some(AgentStatus::Ready));
         assert_eq!(shown.handle, 99);
         assert!(shown.screen.is_none());
-        assert!(shown.panes.is_none() && !shown.files);
+        assert!(shown.panes.is_none() && !shown.files && !shown.shell_help);
+        packet["shellHelp"] = json!(true);
+        assert!(response(&packet).unwrap().shell_help);
     }
 
     #[test]

@@ -4,17 +4,22 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowManager;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.google.androidgamesdk.GameActivity;
 import com.google.androidgamesdk.gametextinput.State;
 import java.io.ByteArrayOutputStream;
@@ -30,6 +35,7 @@ public final class TogleActivity extends GameActivity {
     private static native void pickedChatImage(long ticket, String name, byte[] bytes, boolean failed);
     private static native void scannerClosed(long ticket, int result);
     private static native boolean backPressed();
+    private static native void networkChanged(boolean online);
     private static final int SCAN_INVITATION = 415;
     private long scannerTicket;
     private static final int PICK_CHAT_IMAGE = 414;
@@ -38,6 +44,8 @@ public final class TogleActivity extends GameActivity {
     private volatile int navigationInsetBottom;
     private volatile boolean keyboardOpen;
     private volatile boolean terminalKeys;
+    private int look;
+    private ConnectivityManager.NetworkCallback network;
 
     // Android reports Back as a key, or through this callback once an app
     // targets Android 16. It never does both for one press.
@@ -48,6 +56,52 @@ public final class TogleActivity extends GameActivity {
             @Override
             public void handleOnBackPressed() {
                 goBack();
+            }
+        });
+        watchNetwork();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (network != null) {
+            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+            network = null;
+        }
+        super.onDestroy();
+    }
+
+    // Without this permission the app works as if there always was a network.
+    private void watchNetwork() {
+        ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network it) {
+                networkChanged(true);
+            }
+
+            @Override
+            public void onLost(Network it) {
+                networkChanged(false);
+            }
+        };
+        try {
+            manager.registerDefaultNetworkCallback(callback);
+            network = callback;
+            networkChanged(manager.getActiveNetwork() != null);
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("TogleNative", "The state of the network is unavailable");
+        }
+    }
+
+    public void openNetwork() {
+        runOnUiThread(() -> {
+            String settings = Build.VERSION.SDK_INT >= 29
+                    ? Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+                    : Settings.ACTION_WIRELESS_SETTINGS;
+            try {
+                startActivity(new Intent(settings));
+            } catch (RuntimeException unavailable) {
+                android.util.Log.w("TogleNative", "The network settings are unavailable");
             }
         });
     }
@@ -185,8 +239,26 @@ public final class TogleActivity extends GameActivity {
         applyAppearance(configuration);
     }
 
-    private static void applyAppearance(Configuration configuration) {
-        updateAppearance(isDark(configuration), !android.animation.ValueAnimator.areAnimatorsEnabled());
+    // The look that someone chose in the settings: 0 follows the phone, 1 is
+    // light and 2 is dark. "hidden" keeps Togle out of screenshots.
+    public void applyChoice(int look, boolean hidden) {
+        runOnUiThread(() -> {
+            this.look = look;
+            if (hidden) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+            applyAppearance(getResources().getConfiguration());
+        });
+    }
+
+    private void applyAppearance(Configuration configuration) {
+        boolean dark = look == 0 ? isDark(configuration) : look == 2;
+        updateAppearance(dark, !android.animation.ValueAnimator.areAnimatorsEnabled());
+        // The page goes on behind the clock, so that needs the other color.
+        new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView())
+                .setAppearanceLightStatusBars(!dark);
     }
 
     private static boolean isDark(Configuration configuration) {

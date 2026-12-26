@@ -62,7 +62,7 @@ impl Window {
     /// Someone is typing here, or typed words are still on their way.
     pub(crate) fn typing(&self) -> bool {
         let mut panes = std::iter::once(&self.primary).chain(&self.shells);
-        panes.any(Pane::typing)
+        self.help.writes() || panes.any(Pane::typing)
     }
 
     /// With `opens`, the agent opens here if nothing runs it. The keys go into

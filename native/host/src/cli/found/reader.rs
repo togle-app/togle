@@ -1,6 +1,6 @@
 //! Conversations that somebody has open in Togle. Reading happens in a thread:
 //! a slow disk or a very long record never holds up a terminal.
-use super::{Archive, Row, Stamp, history, row};
+use super::{Archive, Row, Stamp, row};
 use crate::cli::prompt::Prompt;
 use anyhow::{Context, Result, bail};
 use std::{
@@ -162,7 +162,7 @@ pub(super) fn archive(root: &Path, id: u64) -> Result<Archive> {
 
 /// Wait until the conversation is read. Call this without the host's lock.
 pub(crate) fn settle(root: &Path, id: u64, patience: Duration) {
-    if !super::is(id) || history::path(root, id).exists() {
+    if !super::outside(root, id) {
         return;
     }
     let limit = Instant::now() + patience;

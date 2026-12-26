@@ -4,7 +4,7 @@ use super::{AttentionId, Geni, Notice, SessionNames};
 use togle_session::geni_work::{Place, Show};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) enum Alert {
+pub(in crate::geni) enum Alert {
     Agent(AttentionId),
     Work(String),
 }
@@ -46,8 +46,8 @@ impl Geni {
         agents.chain(work).collect()
     }
 
-    /// Work queues its own receipts. Local requests become read only when
-    /// the host confirms the attention receipt.
+    /// Work queues its own receipts. The caller tells the host about the
+    /// local requests that this returns.
     pub(super) fn read_alerts(&mut self, seen: Vec<Alert>) -> Vec<AttentionId> {
         let mut work = Vec::new();
         let mut agents = Vec::new();
@@ -92,6 +92,47 @@ mod tests {
             }),
         });
         panel
+    }
+
+    #[test]
+    fn what_someone_saw_shows_at_once_and_goes_out_once() {
+        use crate::made_up_host::Held;
+        use togle_session::Reply;
+        let host = Held::start(|_| Some(Reply::Error("Not now.".into())));
+        let (mut client, _window) = host.client();
+        let id = AttentionId {
+            session: 3,
+            request: 1,
+        };
+        let waits = || Attention {
+            id,
+            label: "Session 3".into(),
+            provider: None,
+            question: true,
+            unread: true,
+        };
+        let mut panel = Geni {
+            attention: vec![waits()],
+            ..Geni::default()
+        };
+        for _ in 0..3 {
+            panel.mark_read(&mut client, vec![Alert::Agent(id)]);
+        }
+        assert!(!panel.attention[0].unread);
+        // A list from before the host noted it.
+        panel.attention = vec![waits()];
+        panel.show_seen();
+        assert!(!panel.attention[0].unread);
+        host.hold(false);
+        Held::until(|| {
+            panel.seen_answer(&client);
+            panel.seen_sent.is_empty().then_some(())
+        });
+        // The host did not note it, so it is new again. Only a press sends it
+        // once more.
+        assert!(panel.attention[0].unread);
+        assert_eq!(panel.seen_lost, [id]);
+        assert_eq!(host.asked(), ["ReadAttention"]);
     }
 
     fn capacity(id: &str) -> Insight {

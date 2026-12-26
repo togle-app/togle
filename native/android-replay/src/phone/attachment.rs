@@ -1,5 +1,6 @@
 use super::{
     ChatDraft,
+    chat_draft::{Scope, same_group},
     vault::{Record, Vault},
 };
 use anyhow::{Context, Result, ensure};
@@ -33,12 +34,12 @@ type PickResult = Result<Option<(String, Zeroizing<Vec<u8>>)>>;
 pub(super) struct Picker {
     pub host: String,
     pub task: String,
-    pub scope: [String; 3],
+    pub scope: Scope,
     platform: PlatformPicker,
 }
 
 impl Picker {
-    pub fn new(host: String, task: String, scope: [String; 3], platform: PlatformPicker) -> Self {
+    pub fn new(host: String, task: String, scope: Scope, platform: PlatformPicker) -> Self {
         Self {
             host,
             task,
@@ -204,18 +205,25 @@ impl Drop for Attachment {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Drafts {
-    scope: [String; 3],
+    scope: Scope,
     images: Vec<Attachment>,
 }
 
 impl Drafts {
-    pub fn restore(root: &Path, scope: &[String; 3]) -> Result<Self> {
+    pub fn restore(root: &Path, scope: &Scope) -> Result<Self> {
         let stored = Vault::new(root.into())
             .read(Record::PictureDrafts)?
             .map(|data| serde_json::from_str::<Self>(&data))
             .transpose()?;
-        if let Some(saved) = stored.filter(|saved| &saved.scope == scope) {
+        if let Some(mut saved) = stored.filter(|saved| same_group(&saved.scope, scope)) {
             saved.check_limits()?;
+            if &saved.scope != scope {
+                // Its computer says nothing to a new key about what the old
+                // one sent, so that stays unconfirmed.
+                let sent = saved.images.iter_mut().filter_map(|it| it.pending.as_mut());
+                sent.for_each(|pending| pending.acknowledged = false);
+                saved.scope.clone_from(scope);
+            }
             return Ok(saved);
         }
         Ok(Self {

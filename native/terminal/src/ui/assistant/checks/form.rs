@@ -1,12 +1,20 @@
 //! The interval, the to-dos that go to an agent, and that agent.
-use super::Selection;
-use crate::ui::{
-    Density,
-    activity::moment,
-    page::{Card, Item, Select, SmallStyle, Tip, Words, actions, segments, small_button},
+use super::{Folder, Press, Selection, small};
+use crate::{
+    pages::settings::{Block, Button, Choice, End, Line, Part, Pick, Row, Seg},
+    ui::{Density, activity::moment},
+    view::Look,
 };
-use egui::Ui;
 use togle_session::checks::{CheckView, Frequency, MAX_ITEMS};
+
+/// The computer and what it said last.
+pub(super) struct Around<'a> {
+    pub density: Density,
+    pub host: &'a str,
+    pub view: &'a CheckView,
+    /// The folder where the agent works, on a computer that can change it.
+    pub folder: Folder<'a>,
+}
 
 impl Selection {
     /// What the main action does with the current choice.
@@ -22,175 +30,130 @@ impl Selection {
         }
     }
 
-    /// Returns whether someone chose another folder.
-    pub(super) fn show(
-        &mut self,
-        ui: &mut Ui,
-        density: Density,
-        host: &str,
-        view: &CheckView,
-        folder: Option<super::FolderEditor<'_>>,
-    ) -> bool {
-        self.interval(ui, density, host, view);
-        self.queue(ui, density, view);
-        self.tasks(ui, density, view);
-        let mut moved = false;
+    pub(super) fn parts(&self, around: &Around<'_>) -> Vec<Part<'static, Press>> {
+        let view = around.view;
+        let mut parts = self.interval(around);
+        parts.extend(queue(view));
+        if !view.items.is_empty() {
+            let list = Line::List(
+                view.items
+                    .iter()
+                    .map(|row| {
+                        let on = self.items.contains(&row.at);
+                        let room = on || self.items.len() < MAX_ITEMS;
+                        let choice = Choice::new(&row.text, Press::Toggle(row.at.clone()));
+                        choice.on(on).when(room)
+                    })
+                    .collect(),
+            );
+            parts.push(Block::new("Give work to an agent").line(list).into());
+        }
         if !self.items.is_empty() {
-            self.agent(ui, density, host, view);
-            moved = folder.is_some_and(|choose| choose(ui));
+            parts.push(self.agent(around));
             let start = if self.items.len() == 1 {
                 "Start now."
             } else {
                 "Start the first now. Each check starts at most one more after the previous result."
             };
-            let review = format!("{start} Review results before marking items done.");
-            match density {
-                Density::Desktop => Words::Body.show(ui, density, review),
-                Density::Touch => Words::Note.show(ui, density, review),
-            };
+            parts.push(small(format!(
+                "{start} Review results before marking items done."
+            )));
             // The agent reads this line before the task.
-            if let Some(sender) = &view.sender {
-                Words::Small.show(ui, density, sender);
-            }
+            parts.extend(view.sender.as_ref().map(small));
         }
         if let Err(problem) = self.save(view)
             && !view.starting
         {
-            Tip::Warning.show(ui, density, problem);
+            parts.push(Part::Line(Line::Warning(problem.into())));
         }
-        moved
+        parts
     }
 
-    fn interval(&mut self, ui: &mut Ui, density: Density, host: &str, view: &CheckView) {
+    fn interval(&self, around: &Around<'_>) -> Vec<Part<'static, Press>> {
+        let (host, view) = (around.host, around.view);
         let kept = self.frequency.is_none_or(|draft| draft == view.frequency);
         let next = view
             .next
             .filter(|_| kept)
             .and_then(|at| moment(u64::try_from(at).ok()?.checked_mul(1000)?))
             .map_or_else(String::new, |at| format!(" · Next {at}"));
-        let about = format!("{host} · {} open{next}", view.open);
-        match density {
-            Density::Desktop => Words::Note.show(ui, density, about),
-            Density::Touch => Words::Small.show(ui, density, about),
+        let frequency = self.frequency.unwrap_or(view.frequency);
+        let options = Frequency::ALL.iter().map(|every| {
+            let words = every.label().to_owned();
+            (words, None, Press::Every(*every))
+        });
+        let about = match around.density {
+            Density::Desktop => {
+                "Checks run locally while Togle is open. Only the items you select go to an agent."
+                    .to_owned()
+            }
+            Density::Touch => format!(
+                "Checks use Tasks on {host} while Togle is open. Only selected items go to an agent. Your phone list stays separate."
+            ),
         };
-        let choices = Frequency::ALL.map(|value| (value, value.label()));
-        let mut frequency = self.frequency.unwrap_or(view.frequency);
-        if segments(ui, density, &choices, &mut frequency) {
-            self.frequency = Some(frequency);
-        }
-        match density {
-            Density::Desktop => Words::Body.show(ui, density, "Checks run locally while Togle is open. Only the items you select go to an agent."),
-            Density::Touch => Words::Note.show(ui, density, format!("Checks use To-do on {host} while Togle is open. Only selected items go to an agent. Your phone list stays separate.")),
-        };
+        let mut parts = vec![
+            small(format!("{host} · {} open{next}", view.open)),
+            Part::Seg(Seg {
+                label: "Automatic tasks".into(),
+                chosen: Frequency::ALL
+                    .iter()
+                    .position(|every| *every == frequency)
+                    .unwrap_or_default(),
+                options: options.collect(),
+            }),
+            small(about),
+        ];
         if !view.note.is_empty() {
-            Words::Small.show(ui, density, format!("Last check · {}", view.note));
+            parts.push(small(format!("Last check · {}", view.note)));
         }
+        parts
     }
 
-    fn queue(&self, ui: &mut Ui, density: Density, view: &CheckView) {
-        if view.queued.is_empty() {
-            return;
-        }
-        let rows = view.queued.iter().map(|id| {
-            let row = view.items.iter().find(|row| row.at.task == *id);
-            row.map_or("Changed to-do", |row| row.text.as_str())
+    fn agent(&self, around: &Around<'_>) -> Part<'static, Press> {
+        let (host, view) = (around.host, around.view);
+        let workers = view.workers.iter();
+        let options = workers.map(|worker| {
+            let choose = Press::Agent(worker.key.clone());
+            (worker.name.clone(), choose)
         });
-        let title = format!("{} queued. Saving replaces this queue.", view.queued.len());
-        if density == Density::Desktop {
-            let lines: Vec<_> = std::iter::once(title.as_str()).chain(rows).collect();
-            Tip::Note.show(ui, density, lines.join("\n"));
-            return;
-        }
-        Card::Plain.show(ui, density, |ui| {
-            Words::Title.show(ui, density, &title);
-            for row in rows {
-                Words::Body.show(ui, density, row);
-            }
-        });
-    }
-
-    fn tasks(&mut self, ui: &mut Ui, density: Density, view: &CheckView) {
-        if view.items.is_empty() {
-            return;
-        }
-        let mut list = |ui: &mut Ui| {
-            Words::Title.show(ui, density, "Give work to an agent");
-            for row in &view.items {
-                let on = self.items.contains(&row.at);
-                let item = Item::new(&row.text, "")
-                    .check(on)
-                    .divided(density == Density::Touch);
-                let room = on || self.items.len() < MAX_ITEMS;
-                let row_id = row.at.task;
-                let press = ui.push_id(row_id, |ui| item.show(ui, density, room));
-                if press.inner.clicked() {
-                    self.toggle(&row.at);
-                }
-            }
-        };
-        match density {
-            Density::Desktop => {
-                ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.;
-                    list(ui);
-                });
-            }
-            Density::Touch => Card::Plain.show(ui, density, list),
-        }
-    }
-
-    fn agent(&mut self, ui: &mut Ui, density: Density, host: &str, view: &CheckView) {
-        match density {
-            Density::Desktop => {
-                let choices: Vec<_> = view
-                    .workers
-                    .iter()
-                    .enumerate()
-                    .map(|(index, worker)| (Some(index), worker.name.as_str()))
-                    .chain(view.workers.is_empty().then_some((None, "Choose agent")))
-                    .collect();
-                let mut chosen = view
-                    .workers
-                    .iter()
-                    .position(|worker| Some(&worker.key) == self.worker.as_ref());
-                let select = Select {
-                    label: "Run on",
-                    choices: &choices,
-                };
-                if select.show(ui, density, &mut chosen) {
-                    self.worker = chosen.map(|index| view.workers[index].key.clone());
-                }
-            }
-            Density::Touch => {
-                Words::Title.show(ui, density, "Run on");
-                if view.workers.is_empty() {
-                    let wait = format!(
-                        "Choose a project folder on {host} or wait for an agent with available usage."
-                    );
-                    Words::Note.show(ui, density, wait);
-                }
-                actions(ui, density, |ui| {
-                    for worker in &view.workers {
-                        let style = if self.worker.as_ref() == Some(&worker.key) {
-                            SmallStyle::Main
-                        } else {
-                            SmallStyle::Plain
-                        };
-                        let chip = small_button(ui, density, &worker.name, style, true);
-                        if chip.clicked() {
-                            self.worker = Some(worker.key.clone());
-                        }
-                    }
-                });
-            }
-        }
+        let chosen = view
+            .workers
+            .iter()
+            .position(|worker| Some(&worker.key) == self.worker.as_ref());
+        let pick = Pick::new("Run on", chosen, options.collect()).hint("Choose agent");
+        let mut row = Row::new("Run on").end(End::Pick(pick));
         if let Some(worker) = self.worker(view) {
-            let left = worker.remaining.map_or_else(
-                || "Unknown allowance".to_owned(),
-                |left| format!("{left}% left"),
-            );
+            let left = match worker.remaining {
+                Some(left) => format!("{left}% left"),
+                None if worker.usage_private() => "Usage private".to_owned(),
+                None => "Unknown allowance".to_owned(),
+            };
             let folder = view.folder.as_deref().unwrap_or(host);
-            Words::Small.show(ui, density, format!("{folder} · {left}"));
+            row = row.note(format!("{folder} · {left}"));
+        } else if view.workers.is_empty() && around.density == Density::Touch {
+            row = row.note(format!(
+                "Choose a project folder on {host} or wait for an agent with available usage."
+            ));
         }
+        let mut block = Block::default().line(row);
+        if let Some(folder) = around.folder {
+            let choose = Button::new(Look::Outline, "Choose folder…", Press::Folder);
+            let row = Row::new("Project folder").note(folder.to_string_lossy());
+            block = block.line(row.button(choose));
+        }
+        block.into()
     }
+}
+
+/// What still waits for its turn. A row can be gone from the list by now.
+fn queue(view: &CheckView) -> Option<Part<'static, Press>> {
+    if view.queued.is_empty() {
+        return None;
+    }
+    let rows = view.queued.iter().map(|id| {
+        let row = view.items.iter().find(|row| row.at.task == *id);
+        Line::Text(row.map_or_else(|| "Changed to-do".into(), |row| row.text.clone()))
+    });
+    let title = format!("{} queued. Saving replaces this queue.", view.queued.len());
+    Some(Block::new(title).lines(rows).into())
 }

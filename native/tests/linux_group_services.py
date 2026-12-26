@@ -1,7 +1,7 @@
 """Deterministic peer reports for the real Linux Rust window. No network."""
 import time
 from datetime import datetime, timezone
-from linux_ui import visible, until
+from linux_ui import activate, editor, named, starting, until, visible
 from linux_group_schedules import Schedules
 
 
@@ -32,12 +32,12 @@ class Services:
                          checked_at=self.checked, partial=False)]
         if page == "inbox" and self.inbox:
             source = "Email · Team"
-            item = dict(title="Schedule update", source=source, access=self.access(),
+            item = dict(title=self.name+" schedule update", source=source, access=self.access(),
                         next="Review dates", urgent=self.device == "a", handled=self.handled,
                         checked_at=self.checked)
             return dict(page=page, data=dict(checks=checks("email",source), items=[item], agents=[dict(source=source, access=self.access(False))]))
         if page == "meetings" and self.meetings:
-            event = dict(title="Planning", source="Calendar · Team", calendar=1, key="planning",
+            event = dict(title=self.name+" planning", source="Calendar · Team", calendar=1, key="planning",
                          start=self.start, when="Today", minutes=30,
                          preparation=self.name+" brief", prepare=dict(meeting=1, version=3,
                          grant=self.epoch, working=False, ready_for_review=False))
@@ -69,53 +69,75 @@ class Services:
         return dict(operation=operation, data=answer)
 
 
+def place(name):
+    """The page of this name in the sidebar, which can also say what waits there."""
+    return activate(until(lambda: visible(name) or starting(name + ", "), name + " in the sidebar")[0])
+
+
+def row(*words):
+    """The rows whose name has all these words."""
+    return named(lambda name: all(part in name for part in words))
+
+
 def check_services(relay, press):
     lab, office = [p.services for p in relay.pairs.values()]
-    until(lambda: visible("Inbox, 2 open updates"), "the group update count")
-    press("Inbox, 2 open updates")
-    lab_mail = "Email · Team · Lab: Schedule update, open"
-    office_mail = "Email · Team · Office: Schedule update, open"
-    until(lambda: visible(lab_mail) and visible(office_mail), "both accounts in the same Inbox")
-    press("Check status · 1 issue")
-    until(lambda: visible("Background checks") and visible("Last check failed") and visible("Scheduled")
-          and visible("Recurring checks off") and visible("Manage Email with Geni"), "the last report and the check state")
-    press("Close")
+    place("Inbox")
+    lab_mail = lambda: row("Lab schedule update", "Review dates")
+    office_mail = lambda: row("Office schedule update", "Review dates")
+    until(lambda: lab_mail() and office_mail(), "both accounts in the same Inbox")
+    until(lambda: visible("Inbox, 1 to answer"), "only the urgent update waits for an answer")
+    press("Check status")
+    failed = lambda service: [node for node in starting(f"Team · Office {service} check status. ")
+                              if node.name.endswith(". Last check failed")]
+    until(lambda: starting("Team · Lab Email check status. ") and failed("Email"), "the last check of both computers")
+    activate(failed("Email")[0])
+    until(lambda: visible("Manage this check on the device that set it up."), "no control over the check of Office")
+    press("Close dialog")
     assert not office.calls and not lab.calls
-    press(office_mail)
-    until(lambda: visible("Office private draft") and not visible("Lab private draft"), "Office, not Lab")
+    reply = "Reply to this email"
+    draft = lambda: editor(reply) and editor(reply).queryText().getText(0, -1)
+    activate(office_mail()[0])
+    until(lambda: visible("Office schedule update") and visible("Draft with Geni"), "the message of Office")
     assert not visible("Make task")
+    press("Draft with Geni")
+    until(lambda: draft() == "Office private draft", "the draft from Office, not Lab")
     press("Mark handled")
-    until(lambda: office.calls == ["handled"] and visible(lab_mail) and not visible(office_mail),
+    until(lambda: office.calls == ["handled"] and lab_mail() and not office_mail(),
           "the change on just the Office host", 18)
     assert not lab.calls and not lab.handled
-    press(lab_mail)
-    until(lambda: visible("Lab private draft"), "the other Inbox thread with the same numeric ID")
+    activate(lab_mail()[0])
+    until(lambda: visible("Lab schedule update") and visible("Draft with Geni"), "the other message with the same numeric ID")
+    press("Draft with Geni")
+    until(lambda: draft() == "Lab private draft", "the draft from Lab")
     with relay.lock:
         lab.inbox = False
-    until(lambda: not visible(lab_mail) and not visible("Lab private draft")
-          and visible("Email · Team · Office: Schedule update, handled"), "retire one private conversation", 18)
-    until(lambda: visible("Inbox") and not visible("Inbox, 2 open updates"), "the badge lost both updates")
+    until(lambda: not lab_mail() and not editor(reply) and visible("This message left the Inbox"),
+          "retire one private conversation", 18)
+    until(lambda: not starting("Inbox, "), "nothing waits for an answer")
+    press("Handled")
+    until(lambda: office_mail() and not lab_mail(), "the handled update of Office", 18)
+    press("Priority")
     print("Desktop group Inbox showed both sources, marked only Office and retired Lab on revocation.", flush=True)
-    press("Meetings")
-    meeting = lambda name, hour: f"Planning, Team · {name} · Brief ready {hour}:00 " + ("PM" if hour == 1 else "AM")
-    earlier, later = meeting("Office",11), meeting("Lab",1)
-    until(lambda: visible(earlier) and visible(later), "the common agenda")
-    def top(label):
-        return visible(label)[0].queryComponent().getExtents(0).y
-    assert top(earlier) < top(later)
-    press("Check status · 1 issue")
-    until(lambda: visible("Last check failed") and visible("Manage Calendar with Geni"), "calendar check state")
-    press("Close")
-    press(later)
-    until(lambda: visible("Lab brief") and visible("Preparation runs on Lab."), "Lab shared detail")
-    assert not visible("Start recording") and not visible("Office brief")
-    press("Update preparation")
+    place("Calendar")
+    # An event names its time after its title, in the agenda and in the week.
+    earlier, later = (lambda: starting("Office planning · ")), (lambda: starting("Lab planning · "))
+    until(lambda: earlier() and later(), "the common agenda")
+    def top(nodes):
+        return nodes[0].queryComponent().getExtents(0).y
+    assert top(earlier()) < top(later())
+    press("Check status")
+    until(lambda: starting("Team · Lab Calendar check status. ") and failed("Calendar"), "calendar check state")
+    press("Close dialog")
+    activate(later()[0])
+    until(lambda: visible("Lab brief") and visible("Shared by Lab"), "Lab shared detail")
+    assert not visible("Start live support") and not visible("Office brief")
+    press("Request new brief")
     until(lambda: lab.calls == ["prepare"], "one scoped preparation request")
     with relay.lock:
         lab.meetings = False
-    until(lambda: not visible(later) and not visible("Lab brief") and visible(earlier), "retire one calendar", 18)
-    press(earlier)
+    until(lambda: not later() and not visible("Lab brief") and earlier(), "retire one calendar", 18)
+    activate(earlier()[0])
     until(lambda: visible("Office brief"), "same meeting number on the second computer")
     assert office.calls == ["handled"] and lab.calls == ["prepare"]
     assert not relay.errors, relay.errors
-    print("Desktop group Meetings sorted by time, requested preparation on Lab only and kept Office visible after revocation.", flush=True)
+    print("Desktop group Calendar sorted by time, requested preparation on Lab only and kept Office visible after revocation.", flush=True)

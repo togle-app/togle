@@ -4,6 +4,8 @@
 use super::Workspace;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "reach-setup")]
+use std::collections::BTreeSet;
 #[cfg(any(test, all(feature = "geni-api", feature = "reach-setup")))]
 use togle_session::Schedule;
 use togle_session::ScheduledJob;
@@ -15,6 +17,15 @@ pub(crate) struct PhoneJob {
     pub device: String,
     pub binding: String,
     pub profile: String,
+}
+
+/// Who has the checks of a connection after someone verified it again.
+#[cfg(feature = "geni-api")]
+pub(crate) enum Renewal {
+    /// The phone that set them up, with its new right.
+    Device(PhoneJob),
+    /// The computer that runs them.
+    Computer,
 }
 
 impl Workspace {
@@ -52,6 +63,21 @@ impl Workspace {
         self.pause_from_device(device, togle_session::WorkspaceView::Tasks)
     }
 
+    /// The devices whose schedules still run here.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn devices_with_schedules(&self) -> BTreeSet<String> {
+        let jobs = self.records.jobs.iter();
+        let runs = jobs.filter(|job| job.enabled || job.enable_on_success);
+        let owners = runs.filter_map(|job| self.records.phone_jobs.get(&job.id));
+        owners.map(|owner| owner.device.clone()).collect()
+    }
+
+    /// Pauses everything that a device which left the group has scheduled.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn pause_all_from_device(&mut self, device: &str) -> Result<()> {
+        self.pause_jobs_of(device, |_| true)
+    }
+
     #[cfg(feature = "reach-setup")]
     pub(crate) fn pause_from_device(
         &mut self,
@@ -71,6 +97,15 @@ impl Workspace {
             }
             _ => false,
         };
+        self.pause_jobs_of(device, affects)
+    }
+
+    #[cfg(feature = "reach-setup")]
+    fn pause_jobs_of(
+        &mut self,
+        device: &str,
+        affects: impl Fn(&ScheduledJob) -> bool,
+    ) -> Result<()> {
         let mut records = self.records.clone();
         let mut changed = false;
         for job in &mut records.jobs {
@@ -130,6 +165,48 @@ impl Workspace {
 mod tests {
     use super::*;
     use togle_session::Repeat;
+
+    /// SRC-06. Taking back the setup of background checks pauses the ones that
+    /// the phone set up, and only those of that kind.
+    #[cfg(feature = "reach-setup")]
+    #[test]
+    fn taking_back_the_setup_of_checks_pauses_them() -> Result<()> {
+        use togle_session::{AgentProfile, Provider, Service, WorkspaceView};
+        let root = tempfile::tempdir()?;
+        let now = 1_800_000_000;
+        let mut workspace = Workspace::open(root.path())?;
+        let profile = AgentProfile {
+            provider: Provider::Codex,
+            id: "work".into(),
+            name: "Work".into(),
+        };
+        let owner = PhoneJob {
+            device: "phone".into(),
+            binding: "a".repeat(64),
+            profile: profile.schedule_key(),
+        };
+        let folder = root.path().to_owned();
+        workspace.connect_for(
+            profile,
+            Service::Email,
+            folder,
+            true,
+            now,
+            Some(owner),
+            None,
+        )?;
+        let before = workspace.scheduled_jobs(now).jobs.remove(0);
+        workspace.pause_from_device("phone", WorkspaceView::CalendarAgents)?;
+        assert_eq!(
+            workspace.scheduled_jobs(now).jobs[0].version,
+            before.version
+        );
+        workspace.pause_from_device("phone", WorkspaceView::InboxAgents)?;
+        let paused = workspace.scheduled_jobs(now).jobs.remove(0);
+        assert!(!paused.enabled && !paused.enable_on_success);
+        assert_eq!(paused.version, before.version + 1);
+        Ok(())
+    }
 
     #[test]
     fn removing_a_grant_pauses_only_its_jobs_and_old_hosts_cannot_launch_them() -> Result<()> {

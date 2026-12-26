@@ -1,13 +1,14 @@
-//! Only a local master can be dragged. Carry identity and the observed
-//! group revision through the gesture so a refresh cannot retarget a drop.
-use super::model::Directory;
-use eframe::egui::{self, DragAndDrop, Id, PointerButton, Response, Ui};
+//! Only an agent of this computer can be dragged into another group. The
+//! gesture keeps the agent and the groups that someone saw at its start, so
+//! nothing that changes meanwhile leads it somewhere else.
+use super::plan::Group;
+use eframe::egui::{Context, DragAndDrop};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use togle_native_terminal::theme::palette;
 use togle_session::{AgentGroups, GroupChange, Session};
 
-const OPEN_DELAY: Duration = Duration::from_millis(500);
+/// A closed group opens under what someone holds over it.
+const OPENS: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Source {
@@ -107,92 +108,85 @@ pub(super) fn compatible(
 pub(super) struct Drag {
     source: Option<Source>,
     observed: Option<Arc<AgentGroups>>,
-    over: Option<(Id, Instant)>,
-    on_subject: bool,
+    /// The row of the group below, and since when.
+    over: Option<(String, Instant)>,
 }
 
 impl Drag {
-    pub fn begin_frame(&mut self, ctx: &egui::Context) -> Option<Arc<AgentGroups>> {
-        self.on_subject = false;
+    /// The groups that someone saw when they took hold of an agent. They stay
+    /// under the pointer while the host goes on sorting others.
+    pub fn begin_frame(&mut self, ctx: &Context) -> Option<Arc<AgentGroups>> {
         if !DragAndDrop::has_payload_of_type::<Source>(ctx) {
             *self = Self::default();
         }
         self.observed.clone()
     }
 
-    pub fn row(&mut self, button: &Response, session: &Session, groups: &AgentGroups) {
-        let button = button.interact(egui::Sense::drag());
-        if button.drag_started_by(PointerButton::Primary) {
-            let source = Source {
-                id: session.id,
-                pid: session.pid,
-                version: groups.version,
-            };
-            self.observed = Some(Arc::new(groups.clone()));
-            self.source = Some(source);
-            self.over = None;
-            button.dnd_set_drag_payload(source);
-        }
-        if button.dragged_by(PointerButton::Primary) {
-            button.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
+    pub fn take(&mut self, ctx: &Context, session: &Session, groups: &AgentGroups) {
+        let source = Source {
+            id: session.id,
+            pid: session.pid,
+            version: groups.version,
+        };
+        self.observed = Some(Arc::new(groups.clone()));
+        self.source = Some(source);
+        self.over = None;
+        DragAndDrop::set_payload(ctx, source);
     }
 
-    pub fn preview(&self, id: Id) -> bool {
-        self.over
-            .is_some_and(|(target, since)| id == target && since.elapsed() >= OPEN_DELAY)
+    /// The agent that someone holds.
+    pub fn held(&self) -> Option<u64> {
+        self.source.map(|source| source.id)
     }
 
-    pub fn target(
+    /// The groups as they were when someone took hold of it.
+    pub fn observed(&self) -> Option<Arc<AgentGroups>> {
+        self.observed.clone()
+    }
+
+    /// The row of the group that would take it.
+    pub fn aimed(&self) -> Option<&str> {
+        self.over.as_ref().map(|(key, _)| key.as_str())
+    }
+
+    /// The same, after it stayed there long enough to open.
+    pub fn entered(&self) -> Option<&str> {
+        let over = self.over.as_ref();
+        over.filter(|(_, since)| since.elapsed() >= OPENS)
+            .map(|(key, _)| key.as_str())
+    }
+
+    /// Someone holds the agent over the row of this group. Returns what
+    /// happens when they let go of it there.
+    pub fn over(
         &mut self,
-        ui: &Ui,
-        card: &Response,
-        group: &str,
-        subject: Option<(&str, bool)>,
-        directory: &Directory<'_>,
+        ctx: &Context,
+        below: Option<(&str, &Group)>,
+        rows: &[Session],
         groups: &AgentGroups,
     ) -> Option<GroupChange> {
-        // The inner heading takes precedence over its project card, even
-        // for a no-op drop back into the same heading.
-        if subject.is_none() && self.on_subject {
-            return None;
-        }
-        let Some(source) = card.dnd_hover_payload::<Source>() else {
-            if self.over.is_some_and(|(id, _)| id == ui.id()) {
-                self.over = None;
-            }
+        let change = below.and_then(|(_, group)| {
+            let source = self.source?;
+            let row = rows.iter().find(|row| row.id == source.id)?;
+            let subject = group.subject.as_deref().map(|name| (name, group.earlier));
+            let here = group.device.is_none();
+            here.then(|| source.place(groups, row, &group.key, subject))?
+        });
+        let Some(((key, _), change)) = below.zip(change) else {
+            self.over = None;
             return None;
         };
-        if self.source != Some(*source) || group == "scheduled" || source.version != groups.version
-        {
-            return None;
+        if self.aimed() != Some(key) {
+            self.over = Some((key.to_owned(), Instant::now()));
+            ctx.request_repaint_after(OPENS);
         }
-        let row = directory
-            .cards
-            .iter()
-            .flat_map(|entry| entry.recent.iter().chain(&entry.earlier))
-            .find(|row| row.id == source.id)?;
-        self.on_subject = subject.is_some();
-        let change = source.place(groups, row, group, subject)?;
-        let p = palette(ui.visuals());
-        ui.painter().rect_stroke(
-            card.rect,
-            12,
-            egui::Stroke::new(2.0_f32, p.accent),
-            egui::StrokeKind::Inside,
-        );
-        let id = ui.id();
-        if self.over.is_none_or(|(current, _)| current != id) {
-            self.over = Some((id, Instant::now()));
-            ui.ctx().request_repaint_after(OPEN_DELAY);
-        }
-        if !ui.input(|input| input.pointer.primary_released())
-            || card.dnd_release_payload::<Source>().is_none()
-        {
-            return None;
-        }
-        *self = Self::default();
         Some(change)
+    }
+
+    /// Someone let go of it.
+    pub fn end(&mut self, ctx: &Context) {
+        DragAndDrop::clear_payload(ctx);
+        *self = Self::default();
     }
 }
 

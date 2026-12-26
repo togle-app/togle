@@ -1,30 +1,39 @@
 //! Schedules and background agents, on this computer and on paired ones.
+mod brief;
 mod form;
 pub(crate) mod menu;
 mod page;
 mod paired;
+mod plans;
 pub(crate) mod removal;
 mod report;
 pub(crate) use report::RunSession;
 
-use crate::tasks::{Tag, TaskTab};
-use chrono::{DateTime, NaiveDate};
-use chrono_tz::Tz;
+use crate::launcher::refresh::{Course, Pending, Query};
+use crate::tasks::{Folds, Front, TaskDevice};
+use chrono::NaiveDate;
 use eframe::egui;
 use menu::{Can, Choice};
-use std::time::{Duration, Instant};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 use togle_native_host::Client;
-use togle_native_terminal::theme::palette;
-use togle_native_terminal::ui::schedule::{
-    self, date_label, local_stamp, repeat_label, state_label,
-};
-use togle_native_terminal::ui::{
-    self as components, Icon, MenuItem, TaskStatus,
-    task_list::{
-        ListFolds, ListRow, ListSearch, RowAction, Sign, list_button, list_note, list_rows,
+use togle_native_terminal::{
+    pages::{
+        computers::routine,
+        jobs::{Plan, PlanKey},
+        tasks::Further,
     },
+    ui::{
+        self as components, Symbol,
+        schedule::{self, date_label, local_stamp, state_label},
+    },
+    view::State,
 };
-use togle_session::{Action, AgentProfile, JobState, Repeat, Reply, ScheduledJob, ScheduledJobs};
+use togle_session::{
+    Action, AgentProfile, JobState, Reply, ScheduledJob, ScheduledJobs, Service, TaskAccount,
+};
 
 const BUSY: &str = "Finish the open schedule before starting another one.";
 
@@ -54,6 +63,17 @@ impl Workers<'_> {
         profiles.map(|profile| account_name(profile)).collect()
     }
 
+    /// For the list of agents in a form.
+    fn offered(&self) -> Vec<schedule::form::Worker> {
+        let names = self.accounts().into_iter();
+        let agents = names.map(|name| schedule::form::Worker {
+            name,
+            note: String::new(),
+            free: true,
+        });
+        agents.collect()
+    }
+
     /// Its place in the list.
     fn place(&self, key: &str) -> Option<usize> {
         let mut profiles = self.profiles.iter();
@@ -79,6 +99,62 @@ enum Target {
     Here(u64),
     /// The pairing of a device, and the number that the schedule has there.
     Paired(String, u64),
+}
+
+pub(crate) const WAIT: &str = "Wait for the last change of a schedule, then try again.";
+const FAILED: &str = "Could not update the scheduled task.";
+const UNSENT: &str = "Togle did not answer, so nothing changed. Try again.";
+const UNCONFIRMED: &str = "Togle did not confirm the change. Check the list before you try again.";
+
+/// What the host still does for a schedule of this computer. Every schedule
+/// has one change at a time.
+struct Sent {
+    course: Course<io::Result<Reply>>,
+    target: Target,
+    ends: Ends,
+    says: &'static str,
+}
+
+/// What follows once the host did it.
+enum Ends {
+    /// The list shows it.
+    Change,
+    /// The form that it came from closes.
+    Form,
+    /// Someone asked for it in words. They hear about it where they asked.
+    Words(Asker, String),
+    Removal,
+}
+
+/// Where someone asked for a schedule in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// The box over the list.
+    List,
+    NewTask,
+    Geni,
+    /// The box that changes a schedule.
+    Edit,
+}
+
+/// A schedule that someone asks for in words.
+pub(crate) struct Wish {
+    pub asker: Asker,
+    pub words: String,
+    /// Notes that belong to the instructions.
+    pub details: String,
+    pub account: TaskAccount,
+    /// The computer that gets it when the words name none.
+    pub on: Option<TaskDevice>,
+}
+
+/// What became of the words. Without a key they are on their way to a paired
+/// computer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Made {
+    asker: Asker,
+    pub words: String,
+    pub result: Result<Option<PlanKey>, String>,
 }
 
 /// How a schedule or a run stands.
@@ -113,24 +189,20 @@ impl Standing {
         }
     }
 
-    fn icon(self) -> Icon {
+    fn shown(self) -> (State, &'static str) {
         match self {
-            Self::Failed => Icon::Alert,
-            Self::Ended(JobState::Finished) => Icon::Check,
-            Self::Ended(_) => Icon::History,
-            Self::Runs(_) | Self::Paused | Self::Saving => Icon::Clock,
+            Self::Runs(state) => (State::Working, state_label(state)),
+            Self::Failed => (State::Waiting, state_label(JobState::Failed)),
+            Self::Paused => (State::Idle, "Paused"),
+            Self::Saving => (State::Working, "Saving…"),
+            Self::Ended(state @ JobState::Finished) => (State::Done, state_label(state)),
+            Self::Ended(state) => (State::Idle, state_label(state)),
         }
     }
 
-    fn shown(self, ui: &egui::Ui) -> (&'static str, egui::Color32) {
-        let colors = palette(ui.visuals());
-        match self {
-            Self::Runs(state) => (state_label(state), TaskStatus::Working.color(ui)),
-            Self::Failed => (state_label(JobState::Failed), colors.danger),
-            Self::Paused => ("Paused", colors.muted),
-            Self::Saving => ("Saving…", colors.muted),
-            Self::Ended(state) => (state_label(state), colors.muted),
-        }
+    /// Someone has to know it before they open the schedule.
+    fn stands_out(self) -> bool {
+        matches!(self, Self::Runs(_) | Self::Failed | Self::Saving)
     }
 }
 
@@ -148,17 +220,9 @@ impl Group {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Schedules => "Schedules",
+            Self::Schedules => "Routines",
             Self::Agents => "Background agents",
             Self::Recent => "Recent runs",
-        }
-    }
-
-    fn holds(self) -> &'static str {
-        match self {
-            Self::Schedules => "schedules",
-            Self::Agents => "agents",
-            Self::Recent => "runs",
         }
     }
 }
@@ -171,9 +235,10 @@ struct Row<'a> {
     /// A paired device can share only how something stands. Nothing opens
     /// then.
     target: Option<Target>,
-    sign: Sign,
+    symbol: Symbol,
     title: &'a str,
     state: Option<Standing>,
+    /// When it runs, or how it ended.
     detail: String,
     /// The paired device that has it.
     device: Option<&'a str>,
@@ -184,11 +249,13 @@ struct Row<'a> {
 pub struct JobPanel {
     report: Option<ScheduledJobs>,
     refreshed: Option<Instant>,
+    reads: Pending,
     /// Why the last read failed.
     unread: Option<String>,
-    search: ListSearch,
+    front: Front,
     enabled: Option<bool>,
-    folds: ListFolds,
+    folds: Folds,
+    further: Further,
     selected: Option<Target>,
     /// A narrow window shows the page of the selected one.
     open: bool,
@@ -201,8 +268,22 @@ pub struct JobPanel {
     removing: Option<removal::Question>,
     /// What someone asked for in this frame.
     asked: Option<Action>,
+    sent: Vec<Sent>,
+    /// It goes out as soon as the list is there.
+    wish: Option<Wish>,
+    /// What the places that asked in words have to hear.
+    made: Vec<Made>,
+    /// The host took this one from the form.
+    saved: Option<u64>,
+    /// The host removed this one.
+    gone: Option<u64>,
     group: paired::Group,
+    /// The background agents of paired computers, from the Inbox and the
+    /// calendar.
+    pub(crate) away: Vec<Plan>,
     error: Option<String>,
+    /// What the schedules need beside their report.
+    cache: plans::Cache,
 }
 
 impl JobPanel {
@@ -231,10 +312,6 @@ impl JobPanel {
             Target::Here(_) => true,
             Target::Paired(scope, id) => self.group.entry(scope, *id).is_some(),
         })
-    }
-
-    pub(crate) fn unread(&self) -> Option<&str> {
-        self.unread.as_deref()
     }
 
     /// Whether a narrow window shows the page instead of the list.
@@ -278,10 +355,10 @@ impl JobPanel {
 
     /// No filter hides what comes next.
     fn show_all(&mut self) {
-        self.search.close();
+        self.front.find.close();
         self.enabled = None;
         self.group.filter = None;
-        self.folds = ListFolds::default();
+        self.folds = Folds::default();
     }
 
     fn job(&self, id: u64) -> Option<&ScheduledJob> {
@@ -295,7 +372,12 @@ impl JobPanel {
     }
 
     pub fn has_unfinished_input(&self) -> bool {
-        self.group.editing() || self.changed()
+        self.group.editing() || self.changed() || self.waiting()
+    }
+
+    /// The host still has to say what became of something.
+    pub(crate) fn waiting(&self) -> bool {
+        !self.sent.is_empty() || self.wish.is_some() || self.cache.waits()
     }
 
     fn select(&mut self, target: Target) {
@@ -315,13 +397,14 @@ impl JobPanel {
 
     /// Reads the schedules. The last ones stay until there are new ones.
     pub(crate) fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
+        self.answered(client);
         let interval = Duration::from_secs(1);
         ctx.request_repaint_after(interval);
-        if self.refreshed.is_some_and(|last| last.elapsed() < interval) {
+        let last = &mut self.refreshed;
+        let Some(reply) = self.reads.renew(ctx, client, last, interval, Query::Jobs) else {
             return;
-        }
-        self.refreshed = Some(Instant::now());
-        self.unread = match client.call(Action::ScheduledJobs) {
+        };
+        self.unread = match reply {
             Ok(Reply::ScheduledJobs(report)) => {
                 self.take(report);
                 None
@@ -329,6 +412,15 @@ impl JobPanel {
             Ok(Reply::Error(error)) => Some(error),
             _ => Some("Could not read scheduled tasks.".into()),
         };
+        self.grant(client);
+    }
+
+    /// As while the first answer of the host is still on its way.
+    #[cfg(test)]
+    pub(crate) fn forget(&mut self) {
+        self.report = None;
+        self.reads.cancel();
+        self.refreshed = Some(std::time::Instant::now());
     }
 
     fn take(&mut self, report: ScheduledJobs) {
@@ -344,44 +436,8 @@ impl JobPanel {
                 self.result = None;
             }
         }
+        self.keep_opened(&report);
         self.report = Some(report);
-    }
-
-    /// Returns the tab that someone wants.
-    pub(crate) fn list(&mut self, ui: &mut egui::Ui, workers: Workers<'_>) -> Option<TaskTab> {
-        let status = self.enabled.map(|enabled| {
-            let name = if enabled { "Active" } else { "Paused" };
-            (name.to_owned(), "status")
-        });
-        let tags: Vec<Tag> = self.group.filter_tag().into_iter().chain(status).collect();
-        let ready = self.unread.is_none() && self.group.can_start(!workers.profiles.is_empty());
-        let header = TaskTab::Scheduled.header("schedules", &tags);
-        let head = header.show(ui, &mut self.search, |ui| {
-            list_button(ui, "Schedule a task", ready).clicked()
-        });
-        components::menu(&head.filter, |ui| {
-            for (enabled, label) in [
-                (None, "All statuses"),
-                (Some(true), "Active"),
-                (Some(false), "Paused"),
-            ] {
-                let item = MenuItem::new(label).checked(self.enabled == enabled);
-                if item.show(ui, true) {
-                    self.enabled = enabled;
-                }
-            }
-            self.group.filter_menu(ui);
-        });
-        match head.cleared.map(|index| tags[index].1) {
-            Some("device") => self.group.filter = None,
-            Some(_) => self.enabled = None,
-            None => {}
-        }
-        if head.entry == Some(true) {
-            self.start();
-        }
-        list_rows(ui, "scheduled", |ui| self.entries(ui, workers));
-        head.tab
     }
 
     /// Opens the form that someone began, or a new one.
@@ -399,14 +455,14 @@ impl JobPanel {
     }
 
     fn filter_id(&self) -> Option<egui::Id> {
-        let query = self.search.text().trim();
+        let query = self.front.find.text().trim();
         let device = &self.group.filter;
         let filtered = self.enabled.is_some() || device.is_some() || !query.is_empty();
         filtered.then(|| egui::Id::new((self.enabled, device, query)))
     }
 
     fn rows(&self, workers: Workers<'_>) -> Vec<Row<'_>> {
-        let query = self.search.text().trim().to_lowercase();
+        let query = self.front.find.text().trim().to_lowercase();
         let mut rows = Vec::new();
         for report in self.report.iter().filter(|_| self.group.local()) {
             for job in &report.jobs {
@@ -416,7 +472,8 @@ impl JobPanel {
                         .enabled
                         .is_none_or(|enabled| !recent && job.enabled == enabled);
                 if wanted && (query.is_empty() || searched(job, workers).contains(&query)) {
-                    rows.push(Row::here(report, job, self.unread.is_none()));
+                    let waits = self.waits(job.id).is_some();
+                    rows.push(Row::here(report, job, self.unread.is_none(), waits));
                 }
             }
             for (&id, title) in &report.past_jobs {
@@ -432,7 +489,7 @@ impl JobPanel {
                         group: Group::Recent,
                         order: last.at.saturating_neg(),
                         target: Some(Target::Here(id)),
-                        sign: Icon::History.into(),
+                        symbol: Symbol::History,
                         title,
                         state: Some(state),
                         detail,
@@ -450,61 +507,6 @@ impl JobPanel {
         );
         rows.sort_by_key(|row| row.order);
         rows
-    }
-
-    fn entries(&mut self, ui: &mut egui::Ui, workers: Workers<'_>) {
-        let filter = self.filter_id();
-        let mut folds = std::mem::take(&mut self.folds);
-        let mut reveal = std::mem::take(&mut self.reveal);
-        let rows = self.rows(workers);
-        // As on All, every row says where it is once there are two places.
-        let devices = self.group.filter.is_none() && rows.iter().any(|row| row.device.is_some());
-        let (mut opened, mut wanted) = (None, None);
-        for group in Group::ALL {
-            let count = rows.iter().filter(|row| row.group == group).count();
-            if count == 0 || !folds.group(ui, group.name(), (count, group.holds()), filter) {
-                continue;
-            }
-            for row in rows.iter().filter(|row| row.group == group) {
-                let selected = row.target.is_some() && row.target == self.selected;
-                let shown = row.show(ui, selected, devices);
-                if selected && std::mem::take(&mut reveal) {
-                    shown.row.scroll_to_me(Some(egui::Align::Center));
-                }
-                let menu = shown.button.as_ref();
-                let choice =
-                    menu.and_then(|button| components::menu(button, |ui| row.can.menu(ui)));
-                if let Some(choice) = choice.flatten() {
-                    wanted = row.target.clone().map(|target| (target, choice));
-                } else if shown.row.clicked() {
-                    opened = row.target.clone();
-                }
-            }
-            ui.add_space(8.);
-        }
-        for name in self.group.unavailable() {
-            list_note(ui, &format!("{name} · Schedules unavailable"));
-        }
-        if rows.is_empty() && self.report.is_some() {
-            list_note(
-                ui,
-                if filter.is_some() {
-                    "No matching schedules."
-                } else if workers.profiles.is_empty() && !self.group.has_hosts() {
-                    "Add an agent profile to schedule a task."
-                } else {
-                    "No schedules yet. Ask Geni to schedule a task."
-                },
-            );
-        }
-        drop(rows);
-        self.folds = folds;
-        if let Some(target) = opened {
-            self.select(target);
-        }
-        if let Some((target, choice)) = wanted {
-            self.choose(target, choice);
-        }
     }
 
     fn choose(&mut self, target: Target, choice: Choice) {
@@ -551,7 +553,9 @@ impl JobPanel {
         client: &mut Client,
         workers: Workers<'_>,
     ) -> Option<String> {
+        self.learn(client, workers);
         self.steps(ctx, workers);
+        self.fill(ctx, workers);
         self.group.confirm(ctx);
         self.group.submit(client);
         if let (Some(question), Some(report)) = (self.removing, &self.report) {
@@ -564,13 +568,17 @@ impl JobPanel {
                 }
                 removal::Asked::Remove(action) => {
                     self.removing = None;
-                    self.error = self.remove(client, question.job(), *action);
+                    match self.rests(&Target::Here(question.job())) {
+                        true => self.error = Some(WAIT.into()),
+                        false => self.send_removal(client, question.job(), *action, false),
+                    }
                     ctx.request_repaint();
                 }
             }
         }
+        self.answered(client);
         if let Some(action) = self.asked.take() {
-            self.error = self.send(client, action);
+            self.send_next(client, action);
             ctx.request_repaint();
         }
         self.error.take().or_else(|| self.group.take_error())
@@ -597,39 +605,217 @@ impl JobPanel {
         }
     }
 
-    fn send(&mut self, client: &mut Client, action: Action) -> Option<String> {
-        self.refreshed = None;
-        let save = matches!(action, Action::SaveScheduledJob { .. });
-        match client.call(action) {
-            Ok(Reply::ScheduledJob(job)) => {
-                if save {
-                    self.editor = None;
-                    self.selected = Some(Target::Here(job.id));
+    /// The form for a schedule of this computer. It stays over the page until
+    /// someone saves or drops it.
+    fn fill(&mut self, ctx: &egui::Context, workers: Workers<'_>) {
+        let changed = self.changed();
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let target = editor.target();
+        let mut sent = self.sent.iter();
+        let adopts = editor.job.is_some_and(|(id, _)| {
+            let mut reports = self.report.iter();
+            reports.any(|report| report.phone_jobs.contains(&id))
+        });
+        let stands = form::Stands {
+            saves: sent.any(|sent| matches!(sent.ends, Ends::Form) && sent.target == target),
+            adopts,
+            changed,
+        };
+        match editor.show(ctx, workers, stands) {
+            Some(form::Edited::Save) => self.asked = Some(editor.save()),
+            Some(form::Edited::Cancel) => {
+                if editor.job.is_none() {
+                    self.selected = None;
+                    self.open = false;
                 }
-                if let Some(report) = &mut self.report {
-                    let place = report.jobs.iter().position(|row| row.id == job.id);
-                    match place {
-                        Some(place) => report.jobs[place] = job,
-                        None => report.jobs.push(job),
-                    }
-                }
-                None
+                self.editor = None;
             }
-            Ok(Reply::JobRun(_) | Reply::Ok) => None,
-            Ok(Reply::Error(error)) => Some(error),
-            _ => Some("Could not update the scheduled task.".into()),
+            None => {}
         }
     }
 
-    fn remove(&mut self, client: &mut Client, id: u64, action: Action) -> Option<String> {
-        self.refreshed = None;
-        match client.call(action) {
-            Ok(Reply::Ok) => {
-                self.removed(id);
-                None
+    /// The schedule that the form saved, once.
+    pub(crate) fn take_saved(&mut self) -> Option<PlanKey> {
+        self.saved.take().map(PlanKey::Here)
+    }
+
+    /// The schedule that the host removed, once.
+    pub(crate) fn take_removed(&mut self) -> Option<PlanKey> {
+        self.gone.take().map(PlanKey::Here)
+    }
+
+    /// What became of the words from there, once.
+    pub(crate) fn take_made(&mut self, asker: Asker) -> Option<Made> {
+        let place = self.made.iter().position(|made| made.asker == asker)?;
+        Some(self.made.remove(place))
+    }
+
+    fn tell(&mut self, asker: Asker, words: String, result: Result<Option<PlanKey>, String>) {
+        self.made.push(Made {
+            asker,
+            words,
+            result,
+        });
+    }
+
+    /// Sends a change of a schedule here. The host can need long to start a
+    /// run, so the page goes on, and only this schedule rests.
+    fn send(&mut self, client: &mut Client, action: Action) {
+        let (target, ends, says) = match &action {
+            Action::RunScheduledJob { id, .. } => {
+                (Target::Here(*id), Ends::Change, "Starting the run…")
             }
-            Ok(Reply::Error(error)) => Some(error),
-            _ => Some("Could not confirm the removal. Check the list before you try again.".into()),
+            Action::SaveScheduledJob { id, .. } => {
+                let target = id.map_or(Target::New, Target::Here);
+                (target, Ends::Form, "Saving the schedule…")
+            }
+            Action::SetScheduleEnabled { id, .. } => {
+                (Target::Here(*id), Ends::Change, "Saving the change…")
+            }
+            // Nothing else is asked for here.
+            _ => return,
+        };
+        self.start_course(client, target, ends, says, |host| host.call(action));
+    }
+
+    /// Ends a schedule. `forgets` takes its history with it.
+    fn send_removal(&mut self, client: &mut Client, id: u64, action: Action, forgets: bool) {
+        let (target, says) = (Target::Here(id), "Removing the schedule…");
+        self.start_course(client, target, Ends::Removal, says, move |host| {
+            let reply = host.call(action)?;
+            if forgets && matches!(reply, Reply::Ok) {
+                // The schedule is gone, whatever becomes of its history.
+                let _ = host.call(Action::ForgetSchedule { id });
+            }
+            Ok(reply)
+        });
+    }
+
+    fn start_course(
+        &mut self,
+        client: &mut Client,
+        target: Target,
+        ends: Ends,
+        says: &'static str,
+        steps: impl FnOnce(&mut Client) -> io::Result<Reply> + Send + 'static,
+    ) {
+        self.sent.push(Sent {
+            course: Course::start(client, steps),
+            target,
+            ends,
+            says,
+        });
+        self.answered(client);
+    }
+
+    /// Whether the last change of this schedule is still out.
+    fn rests(&self, target: &Target) -> bool {
+        self.sent.iter().any(|sent| sent.target == *target)
+    }
+
+    /// Sends a change unless the last one of its schedule is still out. It
+    /// never waits to go out later, when nobody expects it any more.
+    fn send_next(&mut self, client: &mut Client, action: Action) {
+        let target = match &action {
+            Action::SaveScheduledJob { id: None, .. } => Target::New,
+            Action::RunScheduledJob { id, .. }
+            | Action::SaveScheduledJob { id: Some(id), .. }
+            | Action::SetScheduleEnabled { id, .. } => Target::Here(*id),
+            _ => return,
+        };
+        match self.rests(&target) {
+            true => self.error = Some(WAIT.into()),
+            false => self.send(client, action),
+        }
+    }
+
+    /// Sends a change and says at once when a quick host refuses it.
+    fn try_send(
+        &mut self,
+        client: &mut Client,
+        send: impl FnOnce(&mut Self, &mut Client),
+    ) -> Result<(), String> {
+        // The page has not shown this one yet.
+        let before = self.error.take();
+        send(self, client);
+        let error = std::mem::replace(&mut self.error, before);
+        error.map_or(Ok(()), Err)
+    }
+
+    /// What the host still does for this schedule.
+    fn waits(&self, id: u64) -> Option<&'static str> {
+        let mut sent = self.sent.iter();
+        let sent = sent.find(|sent| sent.target == Target::Here(id));
+        sent.map(|sent| sent.says)
+    }
+
+    fn answered(&mut self, client: &Client) {
+        let mut place = 0;
+        while let Some(sent) = self.sent.get(place) {
+            match sent.course.take(client) {
+                Some(end) => {
+                    let sent = self.sent.remove(place);
+                    self.ended(sent, end);
+                }
+                None => place += 1,
+            }
+        }
+        self.runs_answered(client);
+    }
+
+    fn ended(&mut self, sent: Sent, end: io::Result<io::Result<Reply>>) {
+        self.refreshed = None;
+        let problem = match end {
+            Ok(Ok(Reply::ScheduledJob(job))) => {
+                let id = job.id;
+                match sent.ends {
+                    Ends::Form => {
+                        // Someone can have another form or page open by now.
+                        let form = self.editor.as_ref().map(form::Editor::target);
+                        if form.as_ref() == Some(&sent.target) {
+                            self.editor = None;
+                            self.saved = Some(id);
+                        }
+                        if self.selected.as_ref() == Some(&sent.target) {
+                            self.selected = Some(Target::Here(id));
+                        }
+                    }
+                    Ends::Words(asker, words) => {
+                        self.tell(asker, words, Ok(Some(PlanKey::Here(id))));
+                    }
+                    Ends::Change | Ends::Removal => {}
+                }
+                self.take_job(job);
+                return;
+            }
+            Ok(Ok(Reply::JobRun(_) | Reply::Ok)) => {
+                if let (Ends::Removal, Target::Here(id)) = (&sent.ends, &sent.target) {
+                    self.removed(*id);
+                    self.gone = Some(*id);
+                }
+                return;
+            }
+            Ok(Ok(Reply::Error(error))) => error,
+            Ok(Ok(_)) => FAILED.into(),
+            Ok(Err(_)) => UNCONFIRMED.into(),
+            Err(_) => UNSENT.into(),
+        };
+        match sent.ends {
+            Ends::Words(asker, words) => self.tell(asker, words, Err(problem)),
+            _ => self.error = Some(problem),
+        }
+    }
+
+    /// Shows a schedule as the host has it now.
+    fn take_job(&mut self, job: ScheduledJob) {
+        if let Some(report) = &mut self.report {
+            let place = report.jobs.iter().position(|row| row.id == job.id);
+            match place {
+                Some(place) => report.jobs[place] = job,
+                None => report.jobs.push(job),
+            }
         }
     }
 
@@ -655,17 +841,21 @@ impl JobPanel {
 }
 
 impl<'a> Row<'a> {
-    fn here(report: &ScheduledJobs, job: &'a ScheduledJob, online: bool) -> Self {
+    fn here(report: &ScheduledJobs, job: &'a ScheduledJob, online: bool, waits: bool) -> Self {
         let recent = completed(job);
         let latest = job.latest.as_ref();
-        let state = standing(job);
+        let state = match waits {
+            true => Some(Standing::Saving),
+            false => standing(job),
+        };
         let ran = latest.map_or(0, |run| run.at);
+        let schedule = &job.schedule;
         let detail = if recent {
             date_label(ran, &report.timezone)
-        } else if matches!(state, Some(Standing::Runs(_) | Standing::Paused)) {
-            timing(job)
+        } else if state == Some(Standing::Paused) {
+            "Paused".into()
         } else {
-            format!("{} · {}", timing(job), next_run(job, report, true))
+            routine(schedule.repeat, &schedule.time)
         };
         Self {
             group: match job.schedule.service {
@@ -681,12 +871,12 @@ impl<'a> Row<'a> {
                 job.next_at.unwrap_or(i64::MAX)
             },
             target: Some(Target::Here(job.id)),
-            sign: sign(job),
+            symbol: symbol(job),
             title: &job.schedule.title,
             state,
             detail,
             device: None,
-            can: Can::of(report, job, online),
+            can: Can::of(report, job, online && !waits),
         }
     }
 
@@ -711,44 +901,13 @@ impl<'a> Row<'a> {
                 Group::Recent => last.map_or(0, |run| run.at.saturating_neg()),
             },
             target: id.map(|id| Target::Paired(entry.device.to_owned(), id)),
-            sign: shown.sign(),
+            symbol: shown.symbol(),
             title: &entry.job.title,
             state: shown.standing(),
             detail: shown.detail(),
             device: Some(entry.name),
             can: shown.can,
         }
-    }
-
-    fn show(
-        &self,
-        ui: &mut egui::Ui,
-        selected: bool,
-        devices: bool,
-    ) -> components::task_list::ShownRow {
-        let detail = match (devices, self.device) {
-            (false, _) => self.detail.clone(),
-            (true, Some(name)) if self.detail.is_empty() => name.to_owned(),
-            (true, Some(name)) => format!("{name}  ·  {}", self.detail),
-            (true, None) => format!("{}  ·  This computer", self.detail),
-        };
-        let row = ListRow {
-            sign: self.sign,
-            title: self.title,
-            state: self.state.map(|state| state.shown(ui)),
-            detail: &detail,
-            selected,
-            action: match &self.target {
-                None => RowAction::Text,
-                Some(_) if self.can.any() => RowAction::Options,
-                Some(_) => RowAction::Open,
-            },
-        };
-        let id = match &self.target {
-            Some(target) => egui::Id::new(format!("{target:?}")),
-            None => egui::Id::new((self.device, self.title)),
-        };
-        ui.push_id(id, |ui| row.show(ui)).inner
     }
 }
 
@@ -762,12 +921,15 @@ fn standing(job: &ScheduledJob) -> Option<Standing> {
     Standing::schedule(goes, completed(job), latest)
 }
 
-fn sign(job: &ScheduledJob) -> Sign {
+fn symbol(job: &ScheduledJob) -> Symbol {
     match job.schedule.service {
-        Some(service) => Sign::Service(service),
-        None if completed(job) => Icon::History.into(),
-        None if job.enabled => Icon::Clock.into(),
-        None => Icon::Pause.into(),
+        Some(Service::Email) => Symbol::Mail,
+        Some(Service::Slack) => Symbol::Slack,
+        Some(Service::Jira) => Symbol::Jira,
+        Some(Service::Github) => Symbol::Branch,
+        Some(Service::Calendar) => Symbol::Calendar2,
+        None if completed(job) => Symbol::History,
+        None => Symbol::Clock,
     }
 }
 
@@ -778,28 +940,19 @@ fn searched(job: &ScheduledJob, workers: Workers<'_>) -> String {
         "{} {} {} {} {} this computer",
         schedule.title,
         schedule.instructions,
-        timing(job),
+        routine(schedule.repeat, &schedule.time),
         workers.account(&schedule.profile),
         schedule.folder.display()
     )
     .to_lowercase()
 }
 
-fn timing(job: &ScheduledJob) -> String {
-    let schedule = &job.schedule;
-    if schedule.repeat == Repeat::Every30Minutes {
-        // The minute that it began at says little.
-        return repeat_label(schedule.repeat).to_owned();
-    }
-    schedule::timing(schedule.repeat, &schedule.time)
-}
-
-fn next_run(job: &ScheduledJob, report: &ScheduledJobs, compact: bool) -> String {
+fn next_run(job: &ScheduledJob, report: &ScheduledJobs) -> String {
     if !job.enabled {
-        let words = match (job.enable_on_success, compact) {
-            (false, _) => "Paused",
-            (true, true) => "after the first check",
-            (true, false) => "Starts after the first check",
+        let words = if job.enable_on_success {
+            "Starts after the first check"
+        } else {
+            "Paused"
         };
         return words.into();
     }
@@ -807,21 +960,8 @@ fn next_run(job: &ScheduledJob, report: &ScheduledJobs, compact: bool) -> String
         return "No next run".into();
     };
     let today = NaiveDate::parse_from_str(&report.today, "%Y-%m-%d").ok();
-    if compact {
-        return soon(at, job.schedule.repeat, today);
-    }
     let day = day_name(at.date_naive(), today);
     format!("Next run {day} at {}", at.format("%-I:%M %p"))
-}
-
-/// The next run in a word or two, after how often it runs.
-fn soon(at: DateTime<Tz>, repeat: Repeat, today: Option<NaiveDate>) -> String {
-    let day = day_name(at.date_naive(), today);
-    if repeat == Repeat::Every30Minutes && day == "today" {
-        // The day would be the same all day long.
-        return at.format("%-I:%M %p").to_string();
-    }
-    day
 }
 
 fn day_name(day: NaiveDate, today: Option<NaiveDate>) -> String {

@@ -21,6 +21,10 @@ pub struct Prompt {
     /// for a host that offers them: an older one refuses unknown fields.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub work: bool,
+    /// The question belongs to the conversation about this item. Only for a
+    /// host that keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<crate::geni_threads::Asked>,
 }
 
 /// A typed screen request, decided by the desktop and bound to that

@@ -106,11 +106,11 @@ mod tests {
 
         let ask = SignInRequest {
             opened: true,
-            problem: Some("The host did not answer."),
+            problem: Some("Togle did not answer."),
             ..ask
         };
         let shown = stage.show(|ui| ask.show(ui));
-        assert!(shown.says("then confirm here") && shown.has("The host did not answer."));
+        assert!(shown.says("then confirm here") && shown.has("Togle did not answer."));
         let all = [("Done", true), ("Open again", true), ("Skip", true)];
         let mut buttons = shown.buttons();
         buttons.sort_unstable();

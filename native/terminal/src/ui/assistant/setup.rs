@@ -1,9 +1,6 @@
 //! Shared review for a strictly scoped background check. The phone and
 //! desktop drive exactly the same state machine with different transports.
-use crate::ui::{
-    Density,
-    page::{self, ButtonStyle},
-};
+use crate::ui::Density;
 use egui::Ui;
 use std::{
     collections::BTreeMap,
@@ -11,6 +8,7 @@ use std::{
 };
 use togle_session::{
     Service,
+    github::GithubCli,
     group_reports::Page,
     service_agents::{Candidate, Change, Report, Request, Response, State},
 };
@@ -19,15 +17,6 @@ use togle_session::{
 mod tests;
 mod view;
 
-/// The same entry point on an empty group page always opens an editable
-/// question. The caller shows the Geni host before the person can send it.
-pub fn suggest(ui: &mut Ui, density: Density, page: Page) -> bool {
-    let label = match page {
-        Page::Inbox => "Set up email with Geni",
-        Page::Meetings => "Set up calendar with Geni",
-    };
-    page::button(ui, density, label, ButtonStyle::Primary, true).clicked()
-}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion(String);
 impl From<Page> for Suggestion {
@@ -62,6 +51,23 @@ impl Suggestion {
             return None;
         }
         Some(Self(text))
+    }
+}
+
+impl Suggestion {
+    /// The checks of one account on one computer. Geni opens exactly these,
+    /// so the words name nothing else.
+    pub fn review(service: Service, account: &str, host: &str) -> Option<Self> {
+        use togle_session::credentials::{contains_secret, redacted};
+        let text = format!("Review {account} {} checks on {host}", service.label());
+        let read = super::commands::Source::said(&text)?;
+        let same = read.service == service
+            && read.account == account
+            && read.computer.as_deref() == Some(host);
+        let kept = [account, host].iter().all(|name| {
+            !name.is_empty() && redacted(name, 120) == **name && !contains_secret(name)
+        });
+        (same && kept).then_some(Self(text))
     }
 }
 
@@ -107,10 +113,11 @@ const TTL: Duration = Duration::from_secs(24);
 impl Source {
     fn due(&self, now: Instant) -> bool {
         self.at.is_none_or(|at| {
-            let urgent = self
-                .report
-                .as_ref()
-                .is_some_and(|r| r.reading || r.choices.iter().any(|c| c.state == State::Checking));
+            let urgent = self.report.as_ref().is_some_and(|r| {
+                r.reading
+                    || r.cli == Some(GithubCli::Looking)
+                    || r.choices.iter().any(|c| c.state == State::Checking)
+            });
             let refresh = if urgent {
                 Duration::from_millis(1200)
             } else {
@@ -124,6 +131,12 @@ impl Source {
             .filter(|at| now.saturating_duration_since(*at) < TTL)?;
         self.report.as_ref()
     }
+}
+
+/// Whether a new check can read through the GitHub CLI of this computer.
+fn offers_cli(report: &Report) -> bool {
+    let mut choices = report.choices.iter();
+    choices.any(|one| one.github.is_some() && one.state == State::Available)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +301,8 @@ impl Panel {
             return None;
         }
         let mut choices = Vec::new();
+        // Which source a new check of GitHub reads is a choice of the person.
+        let mut sources = false;
         for host in &self.hosts {
             if !self.requested_host(host, geni) {
                 continue;
@@ -295,9 +310,10 @@ impl Panel {
             let Some(report) = self.sources.get(&host.id).and_then(|s| s.current(now)) else {
                 continue;
             };
-            if report.reading {
+            if report.reading || report.cli == Some(GithubCli::Looking) {
                 return None;
             }
+            sources |= offers_cli(report);
             for worker in &report.choices {
                 if worker.state == State::Available && !worker.ready {
                     continue;
@@ -319,6 +335,9 @@ impl Panel {
         }
         choices.sort_by_key(|(rank, _)| *rank);
         let first = choices.first()?;
+        if sources && first.0 > 0 {
+            return None;
+        }
         if choices.get(1).is_some_and(|c| c.0 == first.0) {
             return None;
         }
@@ -402,7 +421,9 @@ impl Panel {
         let (_, _, worker) = self.option(self.selection.as_ref()?, now)?;
         match (worker.state, self.completed?) {
             (State::Scheduled, Change::Schedule) => Some("First check complete."),
-            (State::Scheduled | State::Paused, Change::CheckOnce) => Some("Check complete."),
+            (State::Scheduled | State::Paused | State::Available, Change::CheckOnce) => {
+                Some("Check complete.")
+            }
             _ => None,
         }
     }
@@ -466,7 +487,9 @@ impl Panel {
                 source.failure = Some("Reconnecting to the VPS…");
             }
             _ => {
-                source.failure = Some("Couldn’t reach a compatible host");
+                source.failure = Some(
+                    "Couldn’t reach that computer. Check that Togle runs there and is up to date.",
+                );
                 if writing {
                     self.status = Some(format!(
                         "Couldn’t confirm the change on {}. Check its current status before trying again.",

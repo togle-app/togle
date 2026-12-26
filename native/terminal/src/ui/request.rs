@@ -2,29 +2,27 @@
 //! command, files that would change, or a question. All of it shows before
 //! someone decides.
 use super::{
-    Icon,
-    lines::{Passage, format},
+    asked::{self, CODE, ROUND, answer, code, named, place_line, quiet},
+    banner::place,
     markdown::{self, Prose},
-    message::framed,
-    page::{Compact, Face, Words},
-    paragraph,
+    paragraph, sight,
     steps::disclosure,
 };
-use crate::theme::{Palette, palette, semibold};
-use egui::{
-    Align, Color32, FontId, Frame, Label, Margin, Rect, Response, RichText, ScrollArea, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, epaint::RectShape, pos2,
-    text::LayoutJob, vec2,
+use crate::{
+    pages::route::warning,
+    theme::Palette,
+    view::{self, *},
 };
+use egui::{Align, FontId, Id, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType};
+use taffy::prelude::AlignItems;
+use togle_session::{Question, whole};
 
-/// Who asks. It decides how the card looks.
+/// Who asks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Asker<'a> {
-    /// An agent on this computer, through Togle.
+    /// An agent on this computer.
     #[default]
     Here,
-    /// The same, and its own screen shows the request too.
-    Screen,
     /// An agent on another computer.
     Device { name: &'a str, server: bool },
 }
@@ -55,13 +53,51 @@ pub struct RequestCard<'a> {
     pub title: &'a str,
     /// What a pointer that rests on the title reads.
     pub hint: &'a str,
+    /// Where it happens. A card without one belongs to the folder of its
+    /// session.
     pub folder: &'a str,
+    /// What sets it apart from an ordinary command, in plain words.
+    pub note: Option<&'a str>,
     /// Why the agent wants it, in its own words.
     pub reason: &'a str,
     /// Why it can do harm.
     pub danger: Option<&'a str>,
+    /// It holds signs that nobody sees. The card says so and names each one.
+    pub hides: bool,
     /// Someone came for this request. It scrolls into view.
     pub reveal: bool,
+}
+
+/// What someone could read on the card that is being drawn. The answers that
+/// allow something wait for all of it.
+#[derive(Clone, Copy, Default)]
+struct Text {
+    read: bool,
+    plan: bool,
+    /// The card has the focus, so the keys scroll what is still to read.
+    keys: bool,
+}
+
+impl Text {
+    fn id() -> Id {
+        Id::new("request-text")
+    }
+
+    fn of(ui: &Ui) -> Self {
+        let known = ui.data(|data| data.get_temp(Self::id()));
+        known.unwrap_or_default()
+    }
+
+    fn set(self, ui: &Ui) {
+        ui.data_mut(|data| data.insert_temp(Self::id(), self));
+    }
+
+    /// Takes in another part of the card.
+    fn part(ui: &Ui, read: bool) {
+        let text = Self::of(ui);
+        let read = text.read && read;
+        Self { read, ..text }.set(ui);
+    }
 }
 
 impl RequestCard<'_> {
@@ -69,141 +105,132 @@ impl RequestCard<'_> {
         matches!(self.asker, Asker::Device { .. })
     }
 
-    /// Draws the card with `contents` below its title.
+    /// Draws the card with `contents` below its title. Its place in `ui` has
+    /// to belong to this request, because the card keeps there what someone
+    /// read of it.
     pub fn show<R>(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
-        let colors = palette(ui.visuals());
-        // The borders of the design are a part of these.
-        let (left, right, top, gap) = match self.asker {
-            Asker::Here => (11, 11, 10, 7.),
-            Asker::Screen => (13, 11, 10, 6.),
-            Asker::Device { .. } => (17, 15, 13, 8.),
-        };
-        let margin = Margin {
-            left,
-            right,
-            top,
-            bottom: top,
-        };
-        let back = ui.painter().add(Shape::Noop);
-        let shown = Frame::new().inner_margin(margin).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = gap;
+        let focus = ui.id().with("request-focus");
+        let keys = ui.data(|data| data.get_temp(focus)).unwrap_or_default();
+        let (read, plan) = (true, false);
+        Text { read, plan, keys }.set(ui);
+        let shown = asked::review(ui, |ui, p| {
             ui.spacing_mut().interact_size.y = 18.;
-            self.top(ui, colors);
+            place(ui, "top", self.top(p));
+            if !self.reason.is_empty() {
+                let reason = whole::shown_words(self.reason);
+                scrolled(ui, "reason", &reason, 256., |ui| words(ui, p, &reason));
+            }
             contents(ui)
         });
-        let place = shown.response.rect;
+        let area = shown.response.rect;
         let id = shown.response.id.with("request");
-        let card = ui.interact(place, id, Sense::focusable_noninteractive());
+        let card = ui.interact(area, id, Sense::focusable_noninteractive());
         card.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, self.name));
         if self.reveal {
             card.scroll_to_me(Some(Align::Center));
             card.request_focus();
         }
-        let mut shapes = if self.asker == Asker::Here {
-            let line = Stroke::new(1_f32, colors.wait);
-            let card = RectShape::new(place, 10, colors.wait_soft, line, StrokeKind::Inside);
-            vec![card.into()]
-        } else {
-            framed(place, 10, colors.wait, colors.line, colors.surface).to_vec()
-        };
-        if card.has_focus() {
-            let line = Stroke::new(2_f32, colors.accent);
-            shapes.push(Shape::rect_stroke(place, 10, line, StrokeKind::Outside));
+        Text::default().set(ui);
+        // Asked before, because both need the same lock.
+        let focused = card.has_focus();
+        ui.data_mut(|data| data.insert_temp(focus, focused));
+        if focused {
+            let line = Stroke::new(2_f32, view::colors(ui).accent);
+            ui.painter()
+                .rect_stroke(area, ROUND, line, StrokeKind::Outside);
         }
-        ui.painter().set(back, Shape::Vec(shapes));
         shown.inner
     }
 
-    fn top(&self, ui: &mut Ui, colors: &Palette) {
-        if let Asker::Device { name, server } = self.asker {
-            place_line(ui, colors, name, server);
-        }
-        let size = if self.away() { 15. } else { 13. };
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8., 2.);
-            let title = RichText::new(self.title).font(semibold(size));
-            let title = ui.add(Label::new(title.color(colors.ink)).wrap());
-            if !self.hint.is_empty() {
-                title.on_hover_text(self.hint);
-            }
-            if let Some(danger) = self.danger {
-                danger_tag(ui).on_hover_text(danger);
-            }
-            if self.asker == Asker::Screen && !self.folder.is_empty() {
-                let folder = RichText::new(self.folder).size(12.).color(colors.muted);
-                ui.add(Label::new(folder).wrap());
-            }
-        });
-        if self.away() && !self.folder.is_empty() {
-            Words::Small.show(ui, super::Density::Desktop, self.folder);
-        }
-        if !self.reason.is_empty() {
-            scrolled(ui, "reason", 256., |ui| words(ui, colors, self.reason));
-        }
+    /// Everything over what the agent wants: where, what kind and what to
+    /// watch for.
+    fn top<'b>(&self, p: &'static Palette) -> El<'b, ()> {
+        let title = strong(p, self.title).px(14.).min_w(0.);
+        let title = title.when(!self.hint.is_empty(), |el| el.tip(self.hint));
+        let danger = self.danger.map(|danger| danger_mark(p).tip(danger));
+        let on = match self.asker {
+            Asker::Here => None,
+            Asker::Device { name, server } => Some(place_line(p, name, server)),
+        };
+        col()
+            .align(AlignItems::STRETCH)
+            .gap(8.)
+            .maybe(on)
+            .kid(row().wrap().gaps(2., 8.).kid(title).maybe(danger))
+            .kid_if(self.hides, || warning(p, whole::HIDES).m(0.))
+            .kid_if(!self.folder.is_empty(), || {
+                named(p, "Project folder", whole::shown(self.folder))
+            })
+            .maybe(self.note.map(|note| {
+                let note = whole::shown_words(note);
+                para(note).px(13.).ink(p.ink)
+            }))
     }
 
-    /// The whole command, or what a tool gets.
+    /// The whole command.
     pub fn command(&self, ui: &mut Ui, text: &str) {
-        let colors = palette(ui.visuals());
-        let (size, line, margin, radius) = match self.asker {
-            Asker::Here => (12., 18., Margin::ZERO, 0),
-            Asker::Screen => (12., 18., Margin::symmetric(8, 6), 6),
-            Asker::Device { .. } => (13., 19.5, Margin::symmetric(10, 9), 7),
-        };
-        let fill = match self.asker {
-            Asker::Here => Color32::TRANSPARENT,
-            Asker::Screen | Asker::Device { .. } => colors.raised,
-        };
+        below(ui, "Full command", |ui| self.code(ui, text));
+    }
+
+    /// Returns whether someone could read all of it.
+    fn code(&self, ui: &mut Ui, text: &str) -> bool {
+        let p = view::colors(ui);
         let ink = if self.danger.is_some() && !self.away() {
-            colors.danger
+            p.danger
         } else {
-            colors.ink
+            p.ink
         };
-        let block = Frame::new().fill(fill).corner_radius(radius);
-        block.inner_margin(margin).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            scrolled(ui, "command", 220. - margin.sum().y, |ui| {
-                paragraph(ui, text, FontId::monospace(size), ink, line);
-            });
-        });
+        scrolled(ui, "command", text, 200., |ui| {
+            paragraph(ui, whole::shown(text), FontId::monospace(12.), ink, CODE);
+        })
     }
 
-    /// What the tool of a connected app gets. Someone can fold it.
+    /// What the tool of a connected app gets. Someone can fold it. Folding
+    /// doesn't count as reading.
     pub fn arguments(&self, ui: &mut Ui, text: &str) {
+        let key = ui.id().with(("arguments", text));
         let font = FontId::proportional(13.);
+        let mut shown = None;
         disclosure(ui, 18., font, "Arguments", true, |ui| {
-            self.command(ui, text);
+            shown = Some(self.code(ui, text));
         });
+        match shown {
+            Some(read) => ui.data_mut(|data| data.insert_temp(key, read)),
+            None => {
+                let read = ui.data(|data| data.get_temp(key)).unwrap_or_default();
+                Text::part(ui, read);
+                if !read {
+                    let more = small(view::colors(ui), sight::MORE);
+                    place::<()>(ui, "more", more);
+                }
+            }
+        }
     }
 
+    /// The files that would change, one in each line.
     pub fn files(&self, ui: &mut Ui, files: &[String]) {
-        let ink = palette(ui.visuals()).ink;
-        let margin = Margin {
-            left: 18,
-            ..Margin::ZERO
-        };
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            for file in files {
-                let row = Frame::new().inner_margin(margin).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    paragraph(ui, file.as_str(), FontId::monospace(12.), ink, 18.);
-                });
-                let dot = row.response.rect.min + vec2(9.5, 9.);
-                ui.painter().circle_filled(dot, 2.1, ink);
-            }
-        });
+        let p = view::colors(ui);
+        let files = files.iter().map(|file| code(p, whole::shown(file)));
+        let files = block().kids(files);
+        below(ui, "Files", |ui| place::<()>(ui, "files", files));
     }
 
     /// What the agent asks. A plan keeps its headings and lists.
     pub fn question(&self, ui: &mut Ui, text: &str, plan: bool) {
-        let colors = palette(ui.visuals());
-        scrolled(ui, "question", 256., |ui| {
+        let p = view::colors(ui);
+        let text = whole::shown_words(text);
+        if plan {
+            Text {
+                plan,
+                ..Text::of(ui)
+            }
+            .set(ui);
+        }
+        scrolled(ui, "question", &text, 256., |ui| {
             if plan {
-                markdown::show(ui, Prose::Chat, text);
+                markdown::show(ui, Prose::Chat, &text);
             } else {
-                words(ui, colors, text);
+                words(ui, p, &text);
             }
         });
     }
@@ -217,16 +244,17 @@ impl RequestCard<'_> {
         sending: Option<usize>,
         enabled: bool,
     ) -> Option<usize> {
+        let plan = Text::of(ui).plan;
         self.choices(ui, labels, enabled && sending.is_none(), |index, label| {
-            // On this computer, the first answer is the light one.
-            let style = if index == 0 && !self.away() {
-                Compact::Main
+            // A yes to a plan starts the work, so it stands out.
+            let look = if Question::approves(plan, label) {
+                Look::Primary
             } else {
-                Compact::Plain
+                Look::Outline
             };
             let waits = self.away() && sending == Some(index);
             let label = if waits { "Answering…" } else { label };
-            (label.to_owned(), style, None)
+            (label.to_owned(), look, None)
         })
     }
 
@@ -239,7 +267,7 @@ impl RequestCard<'_> {
         enabled: bool,
     ) -> Option<usize> {
         self.choices(ui, labels, enabled, |_, label| {
-            (label.to_owned(), Compact::Plain, Some(label == chosen))
+            (label.to_owned(), Look::Outline, Some(label == chosen))
         })
     }
 
@@ -248,41 +276,41 @@ impl RequestCard<'_> {
         ui: &mut Ui,
         labels: &[String],
         enabled: bool,
-        look: impl Fn(usize, &str) -> (String, Compact, Option<bool>),
+        look: impl Fn(usize, &str) -> (String, Look, Option<bool>),
     ) -> Option<usize> {
-        let accent = palette(ui.visuals()).accent;
-        let room = ui.available_width();
-        let mut pressed = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(6.);
-            for (index, label) in labels.iter().enumerate() {
-                let (words, style, chosen) = look(index, label);
-                let face = self.face(ui, &words, style, room);
-                let (id, place) = ui.allocate_space(face.size);
-                let button = face.place(ui, id, place, enabled);
-                if let Some(chosen) = chosen {
-                    button.widget_info(|| {
-                        WidgetInfo::selected(WidgetType::Button, enabled, chosen, &words)
-                    });
-                    if chosen {
-                        let line = Stroke::new(2_f32, accent);
-                        ui.painter().rect_stroke(place, 8, line, StrokeKind::Inside);
-                    }
-                }
-                if button.clicked() {
-                    pressed = Some(index);
-                }
+        if labels.is_empty() {
+            return None;
+        }
+        let p = view::colors(ui);
+        let text = Text::of(ui);
+        let buttons = labels.iter().enumerate().map(|(index, label)| {
+            let (words, look, chosen) = look(index, label);
+            let enabled = enabled && (text.read || !Question::approves(text.plan, label));
+            let mut button = answer(p, look, whole::shown_words(&words)).id(index);
+            if let Some(chosen) = chosen {
+                button = button.selected(chosen);
             }
+            button
+                .when(chosen == Some(true), |el| {
+                    el.border(1., p.accent)
+                        .fill(p.tint2)
+                        .ink(p.accent)
+                        .hover(|_| {})
+                })
+                .disabled(!enabled)
+                .on(index)
         });
-        pressed
+        place(ui, "answers", row().wrap().gap(8.).kids(buttons))
     }
 
     /// Sends the answers that someone chose or wrote.
     pub fn send(&self, ui: &mut Ui, sending: bool, ready: bool) -> bool {
+        let p = view::colors(ui);
         let label = if sending { "Sending…" } else { "Reply" };
-        let room = ui.available_width();
-        let face = self.face(ui, label, Compact::Main, room);
-        face.show(ui, ready && !sending).clicked()
+        let button = btn(p, Look::Primary, label)
+            .disabled(!ready || sending)
+            .on(());
+        place(ui, "send", row().kid(button)).is_some()
     }
 
     /// The answers to a command or a change. `sending` is on its way.
@@ -294,49 +322,40 @@ impl RequestCard<'_> {
         enabled: bool,
     ) -> Option<Decision> {
         let enabled = enabled && sending.is_none();
-        let room = ui.available_width();
+        // A no needs no reading.
+        let allows = enabled && Text::of(ui).read;
+        let p = view::colors(ui);
         // Someone who can't see that screen reads why.
         if let Some(danger) = self.danger.filter(|_| self.away()) {
-            let ink = palette(ui.visuals()).danger;
-            paragraph(ui, danger, FontId::proportional(12.), ink, 16.8);
+            place::<()>(ui, "danger", warning(p, danger).m(0.));
         }
-        let mut decided = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(6.);
-            let buttons = [
-                (Decision::Approve, offered.approve, Compact::Main),
-                (Decision::Deny, offered.deny, Compact::Plain),
-            ];
-            for (decision, offered, style) in buttons {
-                if !offered {
-                    continue;
-                }
-                let label = decision.label(sending == Some(decision));
-                let face = self.face(ui, label, style, room);
-                let (id, place) = ui.allocate_space(face.size);
-                if face.place(ui, id, place, enabled).clicked() {
-                    decided = Some(decision);
-                }
-            }
-        });
-        // Nothing that can do harm is ever allowed for always.
-        if let Some(words) = offered.always.filter(|_| self.danger.is_none()) {
-            let waits = sending == Some(Decision::Always);
-            let label = if waits { "Allowing…" } else { words };
-            if quiet(ui, label, enabled) {
-                decided = Some(Decision::Always);
-            }
-        }
-        decided
-    }
-
-    fn face(&self, ui: &Ui, words: &str, style: Compact, room: f32) -> Face {
-        if !self.away() {
-            return Face::fitting(ui, words, style, room);
-        }
-        let mut face = Face::fitting(ui, words, style, room - 4.);
-        face.size = vec2(face.size.x + 4., face.size.y.max(30.));
-        face
+        let button = |decision: Decision, look, words: &str, enabled: bool| {
+            answer(p, look, words)
+                .id(decision as u8)
+                .disabled(!enabled)
+                .on(decision)
+        };
+        let yes = Decision::Approve;
+        let no = Decision::Deny;
+        // Nothing that can do harm or hides a sign is ever allowed for always.
+        let always = |words: &&str| self.danger.is_none() && !self.hides && whole::clear(words);
+        let buttons = row()
+            .wrap()
+            .gap(8.)
+            .kid_if(offered.approve, || {
+                let label = yes.label(sending == Some(yes));
+                button(yes, Look::Primary, label, allows)
+            })
+            .kid_if(offered.deny, || {
+                let label = no.label(sending == Some(no));
+                button(no, Look::Outline, label, enabled)
+            })
+            .maybe(offered.always.filter(always).map(|words| {
+                let waits = sending == Some(Decision::Always);
+                let label = if waits { "Allowing…" } else { words };
+                button(Decision::Always, Look::Quiet, label, allows)
+            }));
+        place(ui, "decide", buttons)
     }
 }
 
@@ -352,86 +371,54 @@ impl Decision {
     }
 }
 
-/// Marks something that can do harm.
-pub fn danger_tag(ui: &mut Ui) -> Response {
-    let colors = palette(ui.visuals());
-    let text = Passage::new(
-        ui,
-        "Dangerous",
-        semibold(11.),
-        colors.danger,
-        15.4,
-        f32::INFINITY,
-    );
-    let size = vec2(text.width() + 16., text.height() + 4.);
-    let (place, tag) = ui.allocate_exact_size(size, Sense::hover());
-    let round = (size.y / 2.) as u8;
-    ui.painter().rect_filled(place, round, colors.danger_soft);
-    text.show(ui, place.min + vec2(8., 2.), tag.id.with("words"));
-    tag
-}
-
-/// Says which computer the agent works on.
-fn place_line(ui: &mut Ui, colors: &Palette, name: &str, server: bool) {
-    let width = ui.available_width();
-    let small = FontId::proportional(12.);
-    let mut job = LayoutJob::default();
-    job.append("On ", 0., format(small.clone(), colors.muted, 16.8));
-    job.append(name, 0., format(semibold(12.), colors.ink, 16.8));
-    job.wrap.max_width = (width - 17.).max(1.);
-    let text = Passage::styled(ui, job, small, colors.muted);
-    let (row, line) = ui.allocate_exact_size(vec2(width, text.height()), Sense::hover());
-    let mark = pos2(row.left() + 6.5, row.top() + 8.4);
-    let mark = Rect::from_center_size(mark, Vec2::splat(13.));
-    Icon::host(server).paint(ui, mark, colors.muted);
-    text.show(ui, row.min + vec2(17., 0.), line.id.with("words"));
-}
-
-fn words(ui: &mut Ui, colors: &Palette, text: &str) {
-    paragraph(ui, text, FontId::proportional(13.), colors.ink, 18.2);
-}
-
-/// Something long scrolls inside its card.
-fn scrolled(ui: &mut Ui, name: &str, height: f32, contents: impl FnOnce(&mut Ui)) {
-    ScrollArea::vertical()
-        .id_salt(name)
-        .max_height(height)
-        .auto_shrink([false, true])
-        .show(ui, contents);
-}
-
-/// Words without a frame. A pointer that rests on them underlines them.
-fn quiet(ui: &mut Ui, text: &str, enabled: bool) -> bool {
-    let shown = ui.add_enabled_ui(enabled, |ui| {
-        let colors = palette(ui.visuals());
-        let width = ui.available_width();
-        let font = FontId::proportional(12.);
-        let passage = |ui: &Ui, ink: Color32, underline: Stroke| {
-            let mut format = format(font.clone(), ink, 16.8);
-            format.underline = underline;
-            let mut job = LayoutJob::single_section(text.to_owned(), format);
-            job.wrap.max_width = width;
-            Passage::styled(ui, job, font.clone(), ink)
-        };
-        let words = passage(ui, colors.muted, Stroke::NONE);
-        let size = vec2(words.width(), words.height());
-        let (place, button) = ui.allocate_exact_size(size, Sense::click());
-        button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), text));
-        if ui.is_enabled() && (button.hovered() || button.has_focus()) {
-            let line = Stroke::new(1_f32, colors.ink);
-            passage(ui, colors.ink, line).paint(ui, place.min);
-        } else {
-            words.paint(ui, place.min);
-        }
-        button.clicked()
+/// Shows something close below the words that say what it is.
+fn below<R>(ui: &mut Ui, words: &str, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let shown = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.;
+        let line = quiet(view::colors(ui), words);
+        place::<()>(ui, "kind", line);
+        contents(ui)
     });
     shown.inner
+}
+
+/// Marks something that can do harm.
+fn danger_mark<'a, A>(p: &Palette) -> El<'a, A> {
+    text("Dangerous")
+        .font(11., 610)
+        .line(1.4)
+        .pad((2., 8.))
+        .radius(99.)
+        .fill(p.bad_bg)
+        .ink(p.bad)
+}
+
+fn words(ui: &mut Ui, p: &Palette, text: &str) {
+    paragraph(ui, text, FontId::proportional(13.), p.ink, 20.);
+}
+
+/// Something long scrolls inside its card, and the card waits until someone
+/// saw its end. Returns whether that is so.
+fn scrolled(
+    ui: &mut Ui,
+    name: &str,
+    text: &str,
+    height: f32,
+    contents: impl FnOnce(&mut Ui),
+) -> bool {
+    let card = Text::of(ui);
+    // One part after the other gets the keys.
+    let keys = card.keys && card.read;
+    let read = sight::boxed(ui, name, text, height, keys, contents);
+    Text::part(ui, read);
+    read
 }
 
 #[cfg(all(test, feature = "terminal-accessibility"))]
 mod tests {
     use super::*;
     use crate::ui::stage::Stage;
+    use egui::{Key, accesskit::Action};
 
     const COMMAND: &str = "git push origin main --force-with-lease=refs/heads/main:4f2c9a1 && rm -rf build/output/old-release";
     const DEVICE: Asker<'_> = Asker::Device {
@@ -446,10 +433,75 @@ mod tests {
             title: "Wants to run",
             hint: "",
             folder: "/projects/export",
+            note: None,
             reason: "",
             danger,
+            hides: false,
             reveal: false,
         }
+    }
+
+    #[test]
+    fn a_hidden_sign_shows_its_name_and_the_answers_stay() {
+        let offered = Offered {
+            approve: true,
+            deny: true,
+            always: Some("Always allow rm:* in this project"),
+        };
+        let files = ["src/a\u{200b}.rs".to_owned()];
+        let part = |asker, edit: bool| {
+            let files = &files;
+            move |ui: &mut Ui| {
+                let card = RequestCard {
+                    folder: "/projects/ex\u{3164}port",
+                    reason: "It is safe.\u{e0041}",
+                    hides: true,
+                    ..card(asker, None)
+                };
+                card.show(ui, |ui| {
+                    if edit {
+                        card.files(ui, files);
+                    } else {
+                        card.command(ui, "rm a\u{202e}txt.exe");
+                    }
+                    card.decide(ui, offered, None, true)
+                })
+            }
+        };
+        for asker in [Asker::Here, DEVICE] {
+            let stage = Stage::new(520.);
+            let shown = stage.show(part(asker, false));
+            for words in [
+                whole::HIDES,
+                "rm a[U+202E right-to-left override]txt.exe",
+                "/projects/ex[U+3164 blank letter]port",
+                "It is safe.[U+E0041 tag A]",
+            ] {
+                assert!(shown.has(words), "{words}");
+            }
+            let warned = shown.at(whole::HIDES);
+            assert!(warned.bottom() <= shown.at("It is safe.[U+E0041 tag A]").top());
+            assert_eq!(shown.buttons(), [("Approve once", true), ("Deny", true)]);
+            for (label, decision) in [
+                ("Approve once", Decision::Approve),
+                ("Deny", Decision::Deny),
+            ] {
+                assert_eq!(stage.press(label, part(asker, false)), Some(decision));
+            }
+            let changes = stage.show(part(asker, true));
+            assert!(changes.has("src/a[U+200B zero width space].rs"));
+        }
+        let labels = ["Approve the plan\u{200b}".to_owned(), "Wait 💡".to_owned()];
+        let shown = Stage::new(520.).show(|ui: &mut Ui| {
+            let card = card(Asker::Here, None);
+            card.show(ui, |ui| {
+                card.question(ui, "Start?\u{2066}", false);
+                card.answers(ui, &labels, None, true)
+            })
+        });
+        assert!(shown.has("Start?[U+2066 left-to-right isolate]"));
+        assert!(shown.has("Approve the plan[U+200B zero width space]"));
+        assert!(shown.has("Wait 💡") && !shown.has(whole::HIDES));
     }
 
     #[test]
@@ -469,18 +521,18 @@ mod tests {
             }
         };
         let always = offered.always.unwrap();
-        for asker in [Asker::Here, Asker::Screen, DEVICE] {
+        for asker in [Asker::Here, DEVICE] {
             for width in [300., 640.] {
                 let stage = Stage::new(width);
                 let shown = stage.show(part(asker, None, None));
                 assert!(shown.has("The agent wants to run a command"));
                 assert!(shown.has(COMMAND) && !shown.has("Dangerous"));
-                // Another computer and the agent's own screen name the folder.
-                assert_eq!(shown.has("/projects/export"), asker != Asker::Here);
+                // A folder that a card gets shows on it, wherever it asks.
+                assert!(shown.has("/projects/export"));
                 assert_eq!(shown.has("On Studio Server"), asker == DEVICE);
                 let yes = shown.at("Approve once");
                 assert!(yes.top() >= shown.at(COMMAND).bottom());
-                assert!(yes.height() >= if asker == DEVICE { 30. } else { 25. });
+                assert!(yes.height() >= 30.);
                 let buttons = [("Approve once", true), ("Deny", true), (always, true)];
                 assert_eq!(shown.buttons(), buttons);
                 for (label, decision) in [
@@ -514,13 +566,216 @@ mod tests {
     fn a_long_command_scrolls_in_its_card() {
         let long = "cargo test --workspace\n".repeat(60);
         let stage = Stage::new(520.);
-        for asker in [Asker::Here, Asker::Screen, DEVICE] {
+        for asker in [Asker::Here, DEVICE] {
             let shown = stage.show(|ui| {
                 let card = card(asker, None);
                 card.show(ui, |ui| card.command(ui, &long));
             });
             let all = shown.at("The agent wants to run a command");
-            assert!((220. ..330.).contains(&all.height()), "{all:?}");
+            assert!((240. ..400.).contains(&all.height()), "{all:?}");
+        }
+    }
+
+    const YES: &str = "Approve once";
+    const NO: &str = "Deny";
+    const ALWAYS: &str = "Always allow cargo test:*";
+
+    /// A card for one request with a command that someone may allow.
+    fn asks(asker: Asker<'static>, text: &str) -> impl Fn(&mut Ui) -> Option<Decision> {
+        move |ui| {
+            let card = card(asker, None);
+            let offered = Offered {
+                approve: true,
+                deny: true,
+                always: Some(ALWAYS),
+            };
+            card.show(ui, |ui| {
+                card.command(ui, text);
+                card.decide(ui, offered, None, true)
+            })
+        }
+    }
+
+    fn waits(shown: &[(&str, bool)]) -> bool {
+        assert!(shown.contains(&(NO, true)), "{shown:?}");
+        let yes = shown.contains(&(YES, true));
+        assert_eq!(shown.contains(&(ALWAYS, true)), yes, "{shown:?}");
+        !yes
+    }
+
+    #[test]
+    fn a_long_command_waits_until_someone_saw_its_end() {
+        let long = "cargo test --workspace\n".repeat(60);
+        for asker in [Asker::Here, DEVICE] {
+            let part = asks(asker, &long);
+            let stage = Stage::new(520.);
+            let shown = stage.show(&part);
+            assert!(shown.has(sight::MORE) && waits(&shown.buttons()));
+            assert_eq!(stage.press(YES, &part), None);
+            // A no needs no reading.
+            assert_eq!(stage.press(NO, &part), Some(Decision::Deny));
+            // The text takes the focus, and the keys go through it.
+            stage.ask(sight::MORE, Action::Focus, &part);
+            let shown = stage.key(Key::PageDown, &part);
+            assert!(shown.has(sight::MORE) && waits(&shown.buttons()));
+            let shown = stage.key(Key::End, &part);
+            assert!(!shown.has(sight::MORE) && !waits(&shown.buttons()));
+            assert_eq!(stage.press(YES, &part), Some(Decision::Approve));
+            assert_eq!(stage.press(ALWAYS, &part), Some(Decision::Always));
+            // It stays read when someone goes back to its start.
+            assert!(!waits(&stage.key(Key::Home, &part).buttons()));
+        }
+    }
+
+    #[test]
+    fn a_screen_reader_can_go_through_a_long_command() {
+        let long = "cargo test --workspace\n".repeat(60);
+        for action in [Action::ScrollDown, Action::Click] {
+            let part = asks(Asker::Here, &long);
+            let stage = Stage::new(520.);
+            let mut pages = 0;
+            while stage.show(&part).has(sight::MORE) {
+                assert!(waits(&stage.show(&part).buttons()));
+                assert!(pages < 12, "It never comes to an end.");
+                stage.ask(sight::MORE, action, &part);
+                pages += 1;
+            }
+            assert!(pages > 2, "{pages}");
+            assert!(!waits(&stage.show(&part).buttons()));
+        }
+    }
+
+    #[test]
+    fn another_window_or_other_words_never_count_as_reading() {
+        let line = format!("{}\n", "echo a-rather-long-word ".repeat(5));
+        let long = line.repeat(40);
+        let part = asks(Asker::Here, &long);
+        let mut stage = Stage::new(320.);
+        stage.ask(sight::MORE, Action::Focus, &part);
+        for _ in 0..6 {
+            assert!(waits(&stage.key(Key::PageDown, &part).buttons()));
+        }
+        // Now the text is much shorter, and egui would stop at its end.
+        for width in [900., 340., 700.] {
+            stage.resize(width);
+            for _ in 0..4 {
+                assert!(waits(&stage.show(&part).buttons()), "{width}");
+            }
+        }
+        assert!(!waits(&stage.key(Key::End, &part).buttons()));
+        // The same request asks for something else now.
+        let other = format!("{long}rm -rf /");
+        let shown = stage.show(asks(Asker::Here, &other));
+        assert!(shown.has(sight::MORE) && waits(&shown.buttons()));
+        // Something short is in view at once.
+        assert!(!waits(&stage.show(asks(Asker::Here, "ls")).buttons()));
+    }
+
+    #[test]
+    fn a_card_waits_for_a_long_reason_too_and_its_focus_brings_the_keys() {
+        let long = "It is safe. ".repeat(400);
+        let command = "cargo test --workspace\n".repeat(60);
+        let part = |ui: &mut Ui| {
+            let card = RequestCard {
+                reason: &long,
+                reveal: true,
+                ..card(Asker::Here, None)
+            };
+            let offered = Offered {
+                approve: true,
+                deny: true,
+                always: Some(ALWAYS),
+            };
+            card.show(ui, |ui| {
+                card.command(ui, &command);
+                card.decide(ui, offered, None, true)
+            })
+        };
+        let stage = Stage::new(520.);
+        assert!(waits(&stage.show(part).buttons()));
+        // First the reason, then the command.
+        assert!(waits(&stage.key(Key::End, part).buttons()));
+        assert!(!waits(&stage.key(Key::End, part).buttons()));
+    }
+
+    #[test]
+    fn a_long_plan_can_be_changed_at_once_but_approved_only_after_reading() {
+        let plan = format!("# Steps\n\n{}", "1. Look at the **names**\n".repeat(80));
+        let labels = [Question::APPROVE.to_owned(), Question::REVISE.to_owned()];
+        // A paired computer doesn't say that it is a plan.
+        for (asker, known) in [(Asker::Here, true), (DEVICE, false)] {
+            let part = |ui: &mut Ui| {
+                let card = card(asker, None);
+                card.show(ui, |ui| {
+                    card.question(ui, &plan, known);
+                    card.answers(ui, &labels, None, true)
+                })
+            };
+            let stage = Stage::new(520.);
+            let waits = [(Question::APPROVE, false), (Question::REVISE, true)];
+            assert_eq!(stage.show(part).buttons(), waits);
+            assert_eq!(stage.press(Question::REVISE, part), Some(1));
+            stage.ask(sight::MORE, Action::Focus, part);
+            let ready = [(Question::APPROVE, true), (Question::REVISE, true)];
+            assert_eq!(stage.key(Key::End, part).buttons(), ready);
+            assert_eq!(stage.press(Question::APPROVE, part), Some(0));
+        }
+        // An ordinary question takes every answer. Nothing runs by that alone.
+        let labels = ["Keep it".to_owned(), "Rename it".to_owned()];
+        let shown = Stage::new(520.).show(|ui| {
+            let card = card(Asker::Here, None);
+            card.show(ui, |ui| {
+                card.question(ui, &"Which name? ".repeat(400), false);
+                card.answers(ui, &labels, None, true)
+            })
+        });
+        assert!(shown.has(sight::MORE));
+        assert_eq!(shown.buttons(), [("Keep it", true), ("Rename it", true)]);
+    }
+
+    #[test]
+    fn folding_what_a_tool_gets_does_not_count_as_reading() {
+        let long = "{\"text\":\"Hello\"}\n".repeat(60);
+        let part = |ui: &mut Ui| {
+            let card = card(DEVICE, None);
+            let offered = Offered {
+                approve: true,
+                deny: true,
+                always: Some(ALWAYS),
+            };
+            card.show(ui, |ui| {
+                card.arguments(ui, &long);
+                card.decide(ui, offered, None, true)
+            })
+        };
+        let stage = Stage::new(520.);
+        assert!(waits(&stage.show(part).buttons()));
+        stage.press("Arguments", part);
+        let folded = stage.show(part);
+        assert!(!folded.has(&long) && folded.has(sight::MORE));
+        assert!(waits(&folded.buttons()));
+        stage.press("Arguments", part);
+        stage.ask(sight::MORE, Action::Focus, part);
+        assert!(!waits(&stage.key(Key::End, part).buttons()));
+        stage.press("Arguments", part);
+        let folded = stage.show(part);
+        assert!(!folded.has(&long) && !folded.has(sight::MORE));
+        assert!(!waits(&folded.buttons()));
+    }
+
+    #[test]
+    fn a_card_says_what_sets_a_command_apart() {
+        for asker in [Asker::Here, DEVICE] {
+            let shown = Stage::new(520.).show(|ui| {
+                let card = RequestCard {
+                    note: Some("Runs outside Claude’s sandbox."),
+                    ..card(asker, None)
+                };
+                card.show(ui, |ui| card.command(ui, COMMAND));
+            });
+            let note = shown.at("Runs outside Claude’s sandbox.");
+            assert!(note.bottom() <= shown.at(COMMAND).top());
+            assert!(!shown.has("Dangerous"));
         }
     }
 
@@ -606,7 +861,7 @@ mod tests {
         });
         assert!(shown.has("Steps") && !shown.says("**names**"));
         let all = shown.at("The agent wants to run a command");
-        assert!(all.height() < 330., "{all:?}");
+        assert!(all.height() < 400., "{all:?}");
     }
 
     #[test]

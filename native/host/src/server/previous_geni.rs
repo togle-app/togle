@@ -1,7 +1,7 @@
 //! A local desktop transfer, never a paired-device operation.
+use super::table::Mutex;
 use super::{Host, gate_closed};
 use anyhow::{Result, ensure};
-use std::sync::Mutex;
 use togle_session::{Reply, geni_history::Previous};
 
 fn check(host: &Host) -> Result<()> {

@@ -2,7 +2,7 @@
 //! screen reader does.
 use super::Density;
 use egui::{
-    CentralPanel, Context, Event, Frame, Pos2, RawInput, Rect, Ui,
+    CentralPanel, Context, Event, Frame, Key, Modifiers, Pos2, RawInput, Rect, Ui,
     accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled},
     vec2,
 };
@@ -60,7 +60,8 @@ impl Probe {
         self.nodes
             .iter()
             .filter(|(_, node)| node.role() != Role::TextRun)
-            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .flat_map(|(_, node)| [node.label().or_else(|| node.value()), node.description()])
+            .flatten()
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
             .collect()
@@ -83,16 +84,14 @@ impl Probe {
             .is_some_and(|(_, node)| !node.is_disabled())
     }
 
+    /// What stands in the field with this name.
+    pub fn value(&self, label: &str) -> Option<&str> {
+        self.control(label)?.1.value()
+    }
+
     pub fn is_on(&self, label: &str) -> bool {
         self.control(label)
             .is_some_and(|(_, node)| node.toggled() == Some(Toggled::True))
-    }
-
-    /// What a control says after its name.
-    pub fn about(&self, label: &str) -> &str {
-        self.control(label)
-            .and_then(|(_, node)| node.description())
-            .unwrap_or_default()
     }
 
     fn request(&mut self, label: &str, action: Action, add: &mut impl FnMut(&mut Ui)) {
@@ -109,6 +108,25 @@ impl Probe {
 
     pub fn press(&mut self, label: &str, mut add: impl FnMut(&mut Ui)) {
         self.request(label, Action::Click, &mut add);
+        self.show(add);
+    }
+
+    /// Gives the keys to a control.
+    pub fn focus(&mut self, label: &str, mut add: impl FnMut(&mut Ui)) {
+        self.request(label, Action::Focus, &mut add);
+        self.show(add);
+    }
+
+    /// Presses a key that belongs to whatever has the focus.
+    pub fn key(&mut self, key: Key, mut add: impl FnMut(&mut Ui)) {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![event(true), event(false)], &mut add);
         self.show(add);
     }
 

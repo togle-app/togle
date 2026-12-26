@@ -13,7 +13,8 @@ pub(super) fn apply(
     now: i64,
 ) -> Result<()> {
     let repeat = when.repeat.unwrap_or(schedule.repeat);
-    let preserve = (existing && repeat == Repeat::Once && schedule.repeat == Repeat::Once)
+    let keeps = |repeat| matches!(repeat, Repeat::Once | Repeat::Weekly);
+    let preserve = (existing && keeps(repeat) && repeat == schedule.repeat)
         .then_some(schedule.first_day.as_str());
     schedule.first_day =
         first_day(when, &schedule.timezone, repeat, preserve, now).map_err(anyhow::Error::msg)?;

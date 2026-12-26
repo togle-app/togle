@@ -1,12 +1,7 @@
 //! The voice bar: a small pill above every app that shows when Togle listens,
 //! what happens to the words, and the words themselves when no field took
 //! them.
-use super::{
-    Density, Icon,
-    keys::key_words,
-    page::{SmallStyle, small_button},
-    shadow::Shadow,
-};
+use super::{BannerButton, Icon, keys::key_words, offers, page::SmallStyle, shadow::Shadow};
 use crate::theme::{Palette, palette};
 use egui::{
     Align, Color32, CursorIcon, FontId, Id, Label, Layout, Pos2, Rect, Response, RichText,
@@ -696,7 +691,7 @@ fn recovery(ui: &mut Ui, view: &BarView, colors: &Palette) -> Option<BarAction> 
                 ui.add(Label::new(words).selectable(false).wrap());
             });
     }
-    let actions = 29.;
+    let actions = 36.;
     let failed = if view.copy_failed { 22. } else { 0. };
     let left = inner.bottom() - ui.cursor().top() - actions - failed - 8.;
     if (!view.text.is_empty() || view.picture.is_some()) && left > 28. {
@@ -738,32 +733,31 @@ fn recovery(ui: &mut Ui, view: &BarView, colors: &Palette) -> Option<BarAction> 
                 });
         }
     }
-    ui.allocate_ui_with_layout(
-        vec2(inner.width(), actions),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            let waiting = !view.text.is_empty() || view.picture.is_some();
-            let label = match (view.on_clipboard(), view.held(), view.text.is_empty()) {
-                _ if !waiting => "Try again",
-                _ if view.copying => "Copying…",
-                (true, ..) => "Copy again",
-                (_, true, false) => "Copy both",
-                (_, true, true) => "Copy screenshot",
-                _ => "Copy text",
-            };
-            let density = Density::Desktop;
-            if small_button(ui, density, label, SmallStyle::Main, !view.copying).clicked() {
-                action = Some(if waiting {
-                    BarAction::Copy
-                } else {
-                    BarAction::Toggle
-                });
-            }
-            if small_button(ui, density, "Dismiss", SmallStyle::Plain, true).clicked() {
-                action = Some(BarAction::Dismiss);
-            }
+    let waiting = !view.text.is_empty() || view.picture.is_some();
+    let first = BannerButton {
+        label: match (view.on_clipboard(), view.held(), view.text.is_empty()) {
+            _ if !waiting => "Try again",
+            _ if view.copying => "Copying…",
+            (true, ..) => "Copy again",
+            (_, true, false) => "Copy both",
+            (_, true, true) => "Copy screenshot",
+            _ => "Copy text",
         },
-    );
+        style: SmallStyle::Main,
+        enabled: !view.copying,
+        action: if waiting {
+            BarAction::Copy
+        } else {
+            BarAction::Toggle
+        },
+    };
+    let dismiss = BannerButton {
+        label: "Dismiss",
+        style: SmallStyle::Plain,
+        enabled: true,
+        action: BarAction::Dismiss,
+    };
+    action = offers(&mut ui, "actions", vec![first, dismiss]).or(action);
     if view.copy_failed {
         let words = RichText::new("Could not copy. Your result is still here.")
             .size(10.)

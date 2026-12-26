@@ -194,7 +194,7 @@ fn state(words: &str) -> Option<GoalState> {
 }
 
 /// The agents that a question names, or all of them. Names of the same kind
-/// add up: "Codex and Claude on TSOL" means both of them on that computer.
+/// add up: "Codex and Claude on VEGA" means both of them on that computer.
 pub(super) fn scope(text: &str, rows: &[Row]) -> Vec<usize> {
     let all = || (0..rows.len()).collect::<Vec<_>>();
     let start = first(text);
@@ -302,21 +302,21 @@ mod tests {
     fn names_of_one_kind_add_up_and_kinds_narrow_each_other() {
         let mut rows = [
             row(1, "Sort the list", "DESK", GoalState::Working),
-            row(2, "Fix the filter", "TSOL", GoalState::Idle),
-            row(3, "Write notes", "TSOL", GoalState::Waiting),
+            row(2, "Fix the filter", "VEGA", GoalState::Idle),
+            row(3, "Write notes", "VEGA", GoalState::Waiting),
         ];
         rows[1].session.agent = Provider::Claude;
         let named = |text: &str| scope(text, &rows);
         assert_eq!(named("Summarize updates from Codex"), [0, 2]);
         assert_eq!(
-            named("Compare updates from Codex and Claude on TSOL"),
+            named("Compare updates from Codex and Claude on VEGA"),
             [1, 2]
         );
         assert_eq!(named("Get updates from waiting agents"), [2]);
         assert_eq!(named("Summarize updates for fix the filter"), [1]);
         assert_eq!(named("What should I do next?"), [0, 1, 2]);
         assert_eq!(named("Get progress of everything"), [0, 1, 2]);
-        assert!(matches(&rows[1], "claude tsol filter"));
+        assert!(matches(&rows[1], "claude vega filter"));
         assert!(!matches(&rows[1], "codex filter"));
         assert!(matches(&rows[2], ""));
     }

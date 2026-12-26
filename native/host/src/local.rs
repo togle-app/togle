@@ -7,12 +7,13 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use togle_session::{AgentProfile, InstalledAgent, LocalSetup, Provider};
+use togle_session::{AgentProfile, InstalledAgent, LocalSetup, Provider, TaskAccount};
 
 pub(crate) mod accounts;
 pub(crate) mod directory;
 mod environment;
 mod labels;
+pub(crate) mod offers;
 pub(crate) mod programs;
 pub(crate) use accounts::same as same_folder;
 pub(crate) use environment::for_program as environment;
@@ -57,7 +58,10 @@ pub(crate) fn project_id(path: &Path) -> Result<ProjectId> {
 
 pub fn claim_data() -> io::Result<File> {
     let directory = dev_home().map_err(io::Error::other)?;
-    claim_data_at(&directory)
+    let lock = claim_data_at(&directory)?;
+    let staged = crate::server::staged();
+    crate::earlier_data::keep(&directory, staged).map_err(io::Error::other)?;
+    Ok(lock)
 }
 
 pub(crate) fn claim_data_at(directory: &Path) -> io::Result<File> {
@@ -219,7 +223,13 @@ pub fn setup() -> Result<LocalSetup> {
         });
         profiles.extend(read_profiles(provider)?);
     }
-    Ok(LocalSetup { agents, profiles })
+    let mut setup = LocalSetup {
+        agents,
+        profiles,
+        ..LocalSetup::default()
+    };
+    offers::Offers::new(&dev_home()?).arrange(&mut setup);
+    Ok(setup)
 }
 
 pub fn profile(provider: Provider, id: &str) -> Result<AgentProfile> {
@@ -272,6 +282,17 @@ pub fn scheduled_profile(key: &str) -> Result<AgentProfile> {
         _ => anyhow::bail!("Choose a supported agent profile"),
     };
     profile(provider, id)
+}
+
+/// The account of the tasks that the agent with this schedule key works on.
+pub(crate) fn profile_account(key: &str) -> TaskAccount {
+    let listed = Provider::ALL
+        .into_iter()
+        .flat_map(|provider| read_profiles(provider).unwrap_or_default());
+    let mut named = listed.filter(|profile| profile.schedule_key() == key);
+    named.next().map_or_else(TaskAccount::default, |profile| {
+        TaskAccount::named(&profile.name)
+    })
 }
 
 pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentProfile> {

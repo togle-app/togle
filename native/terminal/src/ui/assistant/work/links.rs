@@ -15,14 +15,6 @@ impl Work {
         }
         let page = match link {
             Show::Open {
-                place: Place::Decisions,
-                ..
-            } => Page::Decisions,
-            Show::Open {
-                place: Place::Activity,
-                ..
-            } => Page::Activity,
-            Show::Open {
                 place: Place::Sessions,
                 ..
             } => Page::Sessions {

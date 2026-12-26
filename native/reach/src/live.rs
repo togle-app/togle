@@ -21,6 +21,9 @@ const CONFIRMS: Duration = Duration::from_millis(400);
 const ANSWERS: Duration = Duration::from_secs(10);
 /// The most words that wait here for their way to the host.
 const WORDS: usize = 64 * 1024;
+/// Why keys end the view when the host does not count its refusals.
+pub(crate) const OLD_HOST: &str = "Someone typed in this terminal on its computer, so your keys \
+    were not sent. Update Togle there, or open the terminal again.";
 
 pub struct LiveTerminal {
     lease: String,
@@ -33,6 +36,12 @@ pub struct LiveTerminal {
     typed: String,
     /// The number of the last keys that went out.
     sequence: u64,
+    /// How often keys were turned away. A relay can hold back what went out
+    /// before, and the numbers of those keys come again. The host tells them
+    /// apart by this. None for a host that does not know it.
+    attempt: Option<u64>,
+    /// Such a host turned keys away, so no more of them can go out.
+    over: bool,
     /// The bytes that went out and were not turned away.
     sent: u64,
     /// The bytes that were turned away, and how many the host took before.
@@ -66,8 +75,9 @@ pub struct LiveRequest {
 }
 
 impl LiveTerminal {
-    /// `seen` is the screen that came with the answer to "open".
-    pub fn new(lease: String, seen: u64, now: Instant) -> Self {
+    /// `seen` is the screen that came with the answer to "open", and
+    /// `attempts` says whether the host counts its refusals.
+    pub fn new(lease: String, seen: u64, attempts: bool, now: Instant) -> Self {
         Self {
             lease,
             seen,
@@ -75,6 +85,8 @@ impl LiveTerminal {
             spoke: now,
             typed: String::new(),
             sequence: 0,
+            attempt: attempts.then_some(0),
+            over: false,
             sent: 0,
             refused: VecDeque::new(),
             skipped: 0,
@@ -95,7 +107,7 @@ impl LiveTerminal {
 
     /// Whether there was room for the words.
     pub fn type_keys(&mut self, words: &str) -> bool {
-        let fits = self.typed.len() + words.len() <= WORDS;
+        let fits = !self.over && self.typed.len() + words.len() <= WORDS;
         if fits {
             self.typed.push_str(words);
         }
@@ -143,6 +155,9 @@ impl LiveTerminal {
             request["op"] = json!("sync");
             request["input"] = json!(words);
             request["sequence"] = json!(self.sequence);
+            if let Some(attempt) = self.attempt {
+                request["attempt"] = json!(attempt);
+            }
             Some(Keys {
                 number: self.sequence,
                 before,
@@ -185,12 +200,18 @@ impl LiveTerminal {
         next.saturating_duration_since(now)
     }
 
-    /// Fails once the host answers no more.
+    /// Whether keys can still go out after the host turned some away.
+    pub fn goes_on(&self) -> bool {
+        !self.over
+    }
+
+    /// Fails once the host answers no more, or cannot take keys any more.
     pub fn check(&self, now: Instant) -> Result<()> {
+        ensure!(self.goes_on(), OLD_HOST);
         let late = |sent: &Waiting| now.saturating_duration_since(sent.at) >= ANSWERS;
         ensure!(
             !self.waiting.front().is_some_and(late),
-            "The paired host did not reply"
+            "The other computer did not reply"
         );
         Ok(())
     }
@@ -255,6 +276,10 @@ impl LiveTerminal {
         self.waiting
             .retain(|sent| sent.keys.as_ref().is_none_or(|keys| keys.number < first));
         self.sequence = first - 1;
+        match &mut self.attempt {
+            Some(attempt) => *attempt += 1,
+            None => self.over = true,
+        }
         self.sent = before;
         self.discarded(dropped);
         self.typed.clear();
@@ -278,7 +303,7 @@ mod tests {
     #[test]
     fn keys_go_out_at_once_and_do_not_wait_for_each_other() {
         let start = Instant::now();
-        let mut live = LiveTerminal::new("a".into(), 5, start);
+        let mut live = LiveTerminal::new("a".into(), 5, true, start);
         assert!(all(&mut live, start).is_empty() && !live.typing());
         for (at, key) in ["l", "s", "\r"].into_iter().enumerate() {
             assert!(live.type_keys(key));
@@ -302,7 +327,7 @@ mod tests {
     #[test]
     fn partial_receipts_release_only_a_contiguous_prefix_and_count_unsent_bytes() {
         let start = Instant::now();
-        let mut live = LiveTerminal::new("a".into(), 0, start);
+        let mut live = LiveTerminal::new("a".into(), 0, true, start);
         let mut ids = Vec::new();
         for key in ["a", "é", "xyz"] {
             assert!(live.type_keys(key));
@@ -327,7 +352,7 @@ mod tests {
     #[test]
     fn long_words_go_in_pieces_and_keep_key_sequences_whole() {
         let start = Instant::now();
-        let mut live = LiveTerminal::new("a".into(), 0, start);
+        let mut live = LiveTerminal::new("a".into(), 0, true, start);
         let words = format!("{}\x1b[A{}", "x".repeat(INPUT_BYTES - 1), "y".repeat(9));
         assert!(live.type_keys(&words));
         assert!(!live.type_keys(&"z".repeat(WORDS)));
@@ -341,7 +366,7 @@ mod tests {
     #[test]
     fn coalescing_a_paste_and_a_click_keeps_the_click_in_one_request() {
         let now = Instant::now();
-        let mut live = LiveTerminal::new("a".into(), 0, now);
+        let mut live = LiveTerminal::new("a".into(), 0, true, now);
         let click = togle_session::Wheel::Mouse.click((237, 151)).unwrap();
         let prefix = "p".repeat(INPUT_BYTES - click.len() + 1);
         assert!(live.type_keys(&prefix) && live.type_keys(&click));
@@ -354,7 +379,7 @@ mod tests {
     #[test]
     fn the_host_hears_of_screens_in_groups_and_now_and_then_without() {
         let start = Instant::now();
-        let mut live = LiveTerminal::new("a".into(), 0, start);
+        let mut live = LiveTerminal::new("a".into(), 0, true, start);
         live.came(Some(1), None, start);
         assert_eq!(live.wait(start), CONFIRMS);
         assert!(all(&mut live, start).is_empty());
@@ -385,7 +410,7 @@ mod tests {
     #[test]
     fn a_new_size_is_told_once_and_goes_along_with_keys() {
         let start = Instant::now();
-        let mut live = LiveTerminal::new("a".into(), 0, start);
+        let mut live = LiveTerminal::new("a".into(), 0, true, start);
         live.resize(Some((90, 30)));
         let sent = all(&mut live, start);
         assert_eq!(sent.len(), 1);
@@ -399,7 +424,7 @@ mod tests {
     #[test]
     fn discarded_local_bytes_wait_for_the_accepted_prefix_and_stay_on_this_lease() {
         let start = Instant::now();
-        let mut live = LiveTerminal::new("first".into(), 0, start);
+        let mut live = LiveTerminal::new("first".into(), 0, true, start);
         assert!(live.type_keys("ok"));
         let _prefix = live.due(start).unwrap().unwrap();
         assert!(live.type_keys("bad"));
@@ -419,14 +444,14 @@ mod tests {
         assert_eq!(sent[0].request["input"], "x");
         assert_eq!(sent[0].request["sequence"], 2);
         assert_eq!(live.read(3), 15);
-        let mut other = LiveTerminal::new("second".into(), 0, start);
+        let mut other = LiveTerminal::new("second".into(), 0, true, start);
         assert_eq!(other.read(1), 1);
     }
 
     #[test]
     fn keys_that_the_host_turned_away_are_gone_and_later_ones_count_on() {
         let start = Instant::now();
-        let mut live = LiveTerminal::new("a".into(), 0, start);
+        let mut live = LiveTerminal::new("a".into(), 0, true, start);
         let mut ids = Vec::new();
         for key in ["a", "b", "c"] {
             live.type_keys(key);
@@ -448,5 +473,38 @@ mod tests {
         assert_eq!(sent[0].request["sequence"], 2);
         assert_eq!(sent[0].request["input"], "e");
         assert_eq!((live.read(1), live.read(2)), (4, 5));
+    }
+
+    #[test]
+    fn keys_after_a_refusal_say_that_they_are_another_attempt() {
+        let start = Instant::now();
+        let mut live = LiveTerminal::new("a".into(), 0, true, start);
+        for attempt in 0..3 {
+            live.type_keys("a");
+            live.type_keys("b");
+            let sent = all(&mut live, start);
+            assert_eq!(sent[0].request["attempt"], attempt);
+            assert_eq!(sent[0].request["sequence"], 1);
+            assert!(live.turned_away(&sent[0].id));
+            // A second refusal of the same keys starts nothing new.
+            assert!(!live.turned_away(&sent[0].id));
+        }
+        live.check(start).unwrap();
+        assert!(live.goes_on());
+    }
+
+    #[test]
+    fn a_host_that_does_not_count_refusals_gets_no_keys_after_one() {
+        let start = Instant::now();
+        let mut live = LiveTerminal::new("a".into(), 0, false, start);
+        live.type_keys("a");
+        let sent = all(&mut live, start);
+        assert!(sent[0].request.get("attempt").is_none());
+        live.check(start).unwrap();
+        assert!(live.turned_away(&sent[0].id));
+        assert!(!live.goes_on() && !live.type_keys("b"));
+        assert!(all(&mut live, start).is_empty());
+        let error = live.check(start).unwrap_err().to_string();
+        assert!(error.contains("Update Togle there"), "{error}");
     }
 }

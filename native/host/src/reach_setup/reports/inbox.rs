@@ -10,21 +10,42 @@ const MAX_SOURCES: usize = 40;
 const MAX_UPDATES: usize = 40;
 const PER_SOURCE: usize = 20;
 
+struct Source<'a> {
+    job: &'a ScheduledJob,
+    snapshot: &'a togle_session::ServiceReport,
+    assignment: u64,
+}
+
 struct Update<'a> {
     source: usize,
     reference: InboxUpdateRef,
     item: &'a InboxItem,
+    /// The reply that nobody sent. Only a device that may open the letter
+    /// sees how it starts.
+    reply: Option<String>,
+    /// It has a task here already.
+    added: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Inbox<'a> {
-    sources: Vec<(&'a ScheduledJob, &'a togle_session::ServiceReport)>,
+    sources: Vec<Source<'a>>,
     updates: Vec<Update<'a>>,
+    now: i64,
+}
+
+/// Words of a letter for one line on another device.
+fn line(text: &str, limit: usize) -> String {
+    let text = super::redacted(text, limit);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl<'a> Inbox<'a> {
     pub(super) fn shared(workspace: &'a Workspace, folder: &Path) -> Self {
-        let mut inbox = Self::default();
+        let mut inbox = Self {
+            now: crate::workspace::now(),
+            ..Self::default()
+        };
         for (job, snapshot) in workspace.service_snapshots() {
             let ServiceRows::Inbox { items } = &snapshot.rows else {
                 continue;
@@ -35,11 +56,19 @@ impl<'a> Inbox<'a> {
                 continue;
             }
             let source = inbox.sources.len();
-            inbox.sources.push((job, snapshot));
+            inbox.sources.push(Source {
+                job,
+                snapshot,
+                assignment: workspace.assignment(job.id),
+            });
+            let mut notes = workspace.letter_notes(snapshot).into_iter();
             for (index, item) in items.iter().take(PER_SOURCE).enumerate() {
+                let (reply, task) = notes.next().unwrap_or_default();
                 inbox.updates.push(Update {
                     source,
                     item,
+                    reply,
+                    added: task.is_some(),
                     reference: InboxUpdateRef {
                         job: job.id,
                         checked_at: snapshot.updated_at,
@@ -50,9 +79,10 @@ impl<'a> Inbox<'a> {
                 });
             }
         }
+        let now = inbox.now;
         inbox.updates.sort_by_key(|row| {
             (
-                row.item.handled,
+                !row.item.is_open(now),
                 !row.item.urgent,
                 std::cmp::Reverse(row.reference.checked_at),
             )
@@ -62,16 +92,24 @@ impl<'a> Inbox<'a> {
     }
 
     pub(super) fn open(&self) -> usize {
-        self.updates.iter().filter(|row| !row.item.handled).count()
+        let open = |row: &&Update<'_>| row.item.is_open(self.now);
+        self.updates.iter().filter(open).count()
     }
 
-    pub(super) fn report(&self, mut report: Value, edit_epoch: Option<&str>) -> Value {
+    pub(super) fn report(
+        &self,
+        workspace: &Workspace,
+        mut report: Value,
+        edit_epoch: Option<&str>,
+        meetings: bool,
+    ) -> Value {
         let mut checks = Vec::new();
         let mut agents = Vec::new();
         let sources: Vec<_> = self
             .sources
             .iter()
-            .map(|&(job, snapshot)| {
+            .map(|one| {
+                let job = one.job;
                 let source = super::service_source(job);
                 // Don't reveal the name of a private profile when a read-only
                 // device has no item or agent on which to see that name.
@@ -83,12 +121,9 @@ impl<'a> Inbox<'a> {
                     job.schedule.service.map_or("Inbox", |s| s.label()).into()
                 };
                 if checks.len() < MAX_SOURCES
-                    && let Some(status) = togle_session::group_reports::CheckStatus::from_job(
-                        job,
-                        label,
-                        Some(snapshot),
-                    )
+                    && let Some(mut status) = workspace.check_status(job, label, one.snapshot)
                 {
+                    status.assignment = one.assignment;
                     checks.push(status);
                 }
                 let target = InboxTarget {
@@ -111,8 +146,36 @@ impl<'a> Inbox<'a> {
             let mut row = json!({
                 "title": super::redacted(&item.title, 200), "source": source, "checked_at":update.reference.checked_at,
                 "next": super::redacted(&item.next, 360), "urgent": item.urgent, "handled": item.handled,
+                "seen": item.seen, "snoozed": item.snoozed, "received": item.received,
             });
+            for (name, text) in [
+                ("sender", &item.sender),
+                ("channel", &item.channel),
+                ("due", &item.due),
+            ] {
+                if let Some(text) = text {
+                    row[name] = json!(line(text, 240));
+                }
+            }
+            if let Some(thread) = &item.thread {
+                row["id"] = json!(thread);
+            }
+            if update.added {
+                row["added"] = json!(true);
+            }
+            if let Some(meeting) = &item.meeting {
+                if meetings {
+                    row["meeting"] = json!(meeting);
+                } else if edit_epoch.is_some() {
+                    // The letter asks for a meeting. What it asks for needs
+                    // the permission for the calendar.
+                    row["meeting"] = json!({"id": meeting.id});
+                }
+            }
             if let Some(grant) = edit_epoch {
+                if let Some(reply) = &update.reply {
+                    row["reply"] = json!(line(reply, 240));
+                }
                 let target = InboxTarget {
                     update: Some(update.reference),
                     ..*target
@@ -128,6 +191,7 @@ impl<'a> Inbox<'a> {
             report["agents"] = json!(agents);
         }
         report["items"] = Value::Array(rows);
+        report["notes"] = json!(true);
         report
     }
 }

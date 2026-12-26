@@ -188,7 +188,7 @@ fn messages_wait_for_an_answer_and_go_in_together() {
     cli.say("Second").unwrap();
     assert_eq!(cli.queued(), ["First", "Second"]);
     // The prompt can show for a moment between two steps.
-    cli.journal.advance();
+    cli.journal.pass_on();
     assert!(cli.sent().is_empty());
     cli.later(2);
     cli.until(|script| script.sent == ["First\n\nSecond"]);
@@ -221,6 +221,44 @@ fn stop_presses_the_key_once_and_keeps_what_waits() {
     assert!(!cli.journal.chat().queue.paused);
 }
 
+#[cfg(feature = "reach-setup")]
+#[test]
+fn a_late_stop_from_another_device_leaves_the_next_turn_alone() {
+    let cli = Cli::new(Mode::Working);
+    let turn = || cli.journal.chat().queue.turn.unwrap();
+    let first = turn();
+    cli.act(|script| script.mode = Mode::Idle);
+    cli.act(|script| script.mode = Mode::Working);
+    let second = turn();
+    assert_ne!(first, second);
+    let late = |turn: Option<&str>, asked| {
+        let refused = cli.journal.stop_turn(turn, asked).unwrap_err();
+        assert_eq!(refused.to_string(), super::super::turns::OVER);
+    };
+    late(Some(&first), u64::MAX);
+    // An earlier version names no turn. It pressed before this one began.
+    late(None, second.parse::<u64>().unwrap() - 1);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(cli.see(|script| script.stops), 0);
+
+    cli.journal.stop_turn(Some(&second), 0).unwrap();
+    cli.until(|script| script.stops == 1 && script.mode == Mode::Idle);
+    // Another press came after the first one ended the turn.
+    cli.journal.stop_turn(Some(&second), 0).unwrap();
+    cli.later(3);
+    assert!(cli.journal.stop_turn(Some(&second), 0).is_err());
+    assert_eq!(cli.see(|script| script.stops), 1);
+}
+
+#[cfg(feature = "reach-setup")]
+#[test]
+fn a_device_with_an_earlier_version_still_stops_the_turn_it_sees() {
+    let cli = Cli::new(Mode::Working);
+    let now = super::super::transcript::now();
+    cli.journal.stop_turn(None, now).unwrap();
+    cli.until(|script| script.stops == 1);
+}
+
 #[test]
 fn an_interrupting_message_goes_in_first_and_alone() {
     let cli = Cli::new(Mode::Working);
@@ -230,7 +268,7 @@ fn an_interrupting_message_goes_in_first_and_alone() {
         .send_or_wait("Do this instead".into(), None, None, true)
         .unwrap();
     cli.until(|script| script.stops == 1 && script.mode == Mode::Idle);
-    journal.advance();
+    journal.pass_on();
     cli.until(|script| script.sent == ["Do this instead"]);
     assert_eq!(cli.queued(), ["ok"]);
     cli.act(|script| script.mode = Mode::Idle);
@@ -368,4 +406,178 @@ fn an_ended_program_takes_nothing() {
     assert!(cli.say("Too late").is_err());
     let chat = cli.journal.chat();
     assert!(chat.disconnected && !chat.can_interrupt && !chat.queue.accepts);
+}
+
+fn from_device(device: &str, request: &str) -> PairedReply {
+    PairedReply {
+        device: device.into(),
+        membership: 1,
+        request: request.into(),
+    }
+}
+
+fn withheld(cli: &Cli) -> Vec<String> {
+    let rows = cli.journal.chat().queued.into_iter();
+    rows.filter(|row| row.withheld)
+        .map(|row| row.text)
+        .collect()
+}
+
+#[cfg(any(feature = "geni-api", feature = "reach-setup"))]
+#[test]
+fn what_a_device_without_access_wrote_stays_here() {
+    let cli = Cli::new(Mode::Working);
+    cli.act(|script| script.mode = Mode::Asking);
+    let journal = &cli.journal;
+    let origin = from_device("phone", "a");
+    assert!(
+        journal
+            .reply("Delete the old export".into(), None, origin.clone(), None)
+            .unwrap()
+    );
+    let tablet = from_device("tablet", "b");
+    journal
+        .reply("Run the tests".into(), None, tablet, None)
+        .unwrap();
+    cli.say("Then the docs").unwrap();
+    // Its access ends while the agent asks something.
+    cli.program.act(|script| script.lost = vec!["phone".into()]);
+    cli.act(|script| script.mode = Mode::Idle);
+    cli.later(2);
+    // Everyone else is heard, as before.
+    cli.until(|script| script.sent == ["Run the tests\n\nThen the docs"]);
+    assert_eq!(withheld(&cli), ["Delete the old export"]);
+    assert_eq!(journal.waits(&origin), None);
+    assert!(!journal.chat().queue.paused && journal.chat().queue.accepts);
+
+    // Its access comes back. The old words still need a person.
+    cli.program.act(|script| script.lost.clear());
+    cli.later(5);
+    assert!(cli.control(TurnControl::Send).is_err());
+    cli.control(TurnControl::RemoveAll).unwrap();
+    assert_eq!(cli.sent().len(), 1);
+    assert_eq!(withheld(&cli), ["Delete the old export"]);
+    // New ones go in at once.
+    let again = from_device("phone", "c");
+    assert!(
+        !journal
+            .reply("Name the file".into(), None, again, None)
+            .unwrap()
+    );
+    cli.until(|script| script.sent.len() == 2);
+
+    // A person can make the words their own, or remove them.
+    let message = journal.chat().queued[0].id;
+    let draft = cli.control(TurnControl::Edit { message }).unwrap().unwrap();
+    assert_eq!(draft.text, "Delete the old export");
+    assert!(cli.queued().is_empty());
+}
+
+#[cfg(any(feature = "geni-api", feature = "reach-setup"))]
+#[test]
+fn a_restart_does_not_give_a_device_its_access_back() {
+    let cli = Cli::new(Mode::Asking);
+    let origin = from_device("phone", "a");
+    cli.journal
+        .reply("Delete the old export".into(), None, origin, None)
+        .unwrap();
+    cli.say("Then the docs").unwrap();
+    let cli = cli.restarted();
+    cli.program.act(|script| script.lost = vec!["phone".into()]);
+    cli.later(2);
+    assert!(cli.sent().is_empty() && cli.journal.chat().queue.paused);
+    // A person sends what waits. That is no yes for the removed device.
+    cli.control(TurnControl::Send).unwrap();
+    cli.until(|script| script.sent == ["Then the docs"]);
+    let cli = cli.restarted();
+    cli.later(5);
+    assert!(cli.sent().is_empty() && !cli.journal.chat().queue.paused);
+    assert_eq!(withheld(&cli), ["Delete the old export"]);
+}
+
+#[test]
+fn every_device_behind_a_message_needs_its_right() {
+    let cli = Cli::new(Mode::Asking);
+    let devices = ["laptop", "phone"].map(|device| FromDevice {
+        device: device.into(),
+        membership: 1,
+    });
+    let say = |text: &str| {
+        cli.journal
+            .send_for(devices.to_vec(), text.into(), false)
+            .unwrap();
+    };
+    say("Prepare a change.");
+    cli.program.act(|script| script.lost = vec!["phone".into()]);
+    cli.act(|script| script.mode = Mode::Idle);
+    cli.later(2);
+    assert!(cli.sent().is_empty());
+    assert_eq!(withheld(&cli), ["Prepare a change."]);
+    // Someone with access goes on with it. Then it goes in like any other.
+    cli.journal.hand_on("Prepare a change.", &[]).unwrap();
+    cli.later(2);
+    cli.until(|script| script.sent == ["Prepare a change."]);
+}
+
+#[test]
+fn nothing_goes_in_while_nobody_can_tell_who_has_access() {
+    let cli = Cli::new(Mode::Asking);
+    let device = FromDevice {
+        device: "phone".into(),
+        membership: 1,
+    };
+    cli.journal
+        .send_for(vec![device], "Run the tests".into(), false)
+        .unwrap();
+    cli.program.act(|script| script.unsure = true);
+    cli.act(|script| script.mode = Mode::Idle);
+    cli.later(5);
+    assert!(cli.sent().is_empty() && withheld(&cli).is_empty());
+    assert_eq!(cli.queued(), ["Run the tests"]);
+    let note = cli.journal.chat().queue.note.unwrap();
+    assert!(note.starts_with("Togle can’t check now"), "{note}");
+    assert!(cli.control(TurnControl::Send).is_err());
+    // The device had its access all the time.
+    cli.program.act(|script| script.unsure = false);
+    cli.later(2);
+    cli.until(|script| script.sent == ["Run the tests"]);
+    assert_eq!(cli.journal.chat().queue.note, None);
+}
+
+#[cfg(feature = "reach-setup")]
+#[test]
+fn access_that_ends_while_words_are_on_their_way_in_keeps_them_here() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    // How often the phone still has access. Never, if someone removes it
+    // before the thread begins. Once, if that happens while the host saves.
+    for yes in [0, 1] {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let cli = Cli::for_devices(
+            Mode::Asking,
+            Box::new(move |rows| {
+                let lost = count.fetch_add(1, Ordering::Relaxed) >= yes;
+                let phone = |row: &&&QueuedMessage| lost && row.asked_by().next().is_some();
+                Ok(rows.iter().filter(phone).map(|row| row.id).collect())
+            }),
+        );
+        let origin = from_device("phone", "a");
+        cli.journal
+            .reply("Delete the old export".into(), None, origin, None)
+            .unwrap();
+        cli.act(|script| script.mode = Mode::Idle);
+        let due = cli.journal.due_after(2).expect("the words are due");
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        due.release();
+        assert_eq!(asked.load(Ordering::Relaxed), yes + 1);
+        cli.later(2);
+        assert!(cli.see(|script| script.typed.is_empty() && script.sent.is_empty()));
+        assert_eq!(withheld(&cli), ["Delete the old export"]);
+        // The owner writes to the same agent as before.
+        cli.say("Then the docs").unwrap();
+        cli.until(|script| script.sent == ["Then the docs"]);
+    }
 }

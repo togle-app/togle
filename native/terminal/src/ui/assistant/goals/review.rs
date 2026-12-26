@@ -1,12 +1,14 @@
 //! A plan is a review of particular master sessions. If it expires, keep only
 //! the user's changed text in memory, with no ticket or routing information.
 use super::{
-    Density, GoalTarget, GoalView, Goals, Plan, Proposal, Request, Screen, sessions::runs_on,
+    GoalTarget, GoalView, Goals, Plan, Proposal, Request, Screen,
+    sessions::runs_on,
+    view::{Press, put, question, small, warning},
 };
-use crate::ui::{
-    SessionNames,
-    page::{ButtonStyle, Card, Confirm, Field, SmallStyle, Tip, Words, button, small_button},
-    title_without_provider,
+use crate::{
+    pages::settings::{Button, Field, Line, Part},
+    ui::{SessionNames, title_without_provider},
+    view::Look,
 };
 use egui::Ui;
 use togle_session::goals::GoalSession;
@@ -63,64 +65,49 @@ impl Goals {
             })
     }
 
-    pub(super) fn show_recovered(&mut self, ui: &mut Ui, density: Density) {
+    pub(super) fn show_recovered(&self, ui: &mut Ui) -> Option<Press> {
+        let mut parts = Vec::new();
         if self.view.is_some() {
-            let kept = "The plan changed. Copy any edits you need before discarding them. These messages cannot be sent.";
-            Tip::Warning.show(ui, density, kept);
-            for (index, text) in self.recovered.iter().enumerate() {
-                let copy = ui.push_id(index, |ui| {
-                    Card::Plain.show(ui, density, |ui| {
-                        Words::Body.show(ui, density, text.as_str());
-                        small_button(ui, density, "Copy edit", SmallStyle::Plain, true).clicked()
-                    })
-                });
-                if copy.inner {
-                    ui.ctx().copy_text(text.clone());
-                }
-            }
+            parts.push(warning(
+                "The plan changed. Copy any edits you need before discarding them. These messages cannot be sent.",
+            ));
+            parts.extend(self.recovered.iter().map(|text| {
+                let copy = Press::Copy(text.clone());
+                let copy = Button::new(Look::Outline, "Copy edit", copy);
+                let lines = vec![Line::Text(text.clone()), Line::Buttons(vec![copy])];
+                Part::Line(Line::Review(lines))
+            }));
         } else {
-            let hidden = "Refresh the goal to review your edits on this device.";
-            Words::Note.show(ui, density, hidden);
+            parts.push(small(
+                "Refresh the goal to review your edits on this device.",
+            ));
         }
-        if !self.confirm_discard {
-            let discard = button(ui, density, "Discard edits", ButtonStyle::Danger, true);
-            self.confirm_discard = discard.clicked();
-            return;
-        }
-        let ask = Confirm {
-            title: "Discard these edits?",
-            text: "They exist only on this device.",
-            yes: "Confirm discard",
-            no: "Keep edits",
-        };
-        match ask.show(ui, density, true) {
-            Some(true) => {
-                self.recovered.clear();
-                self.close();
-            }
-            Some(false) => self.confirm_discard = false,
-            None => {}
-        }
+        parts.push(if self.confirm_discard {
+            question(
+                ("Discard these edits?", "They exist only on this device."),
+                ("Keep edits", Press::Ask(false)),
+                ("Confirm discard", Press::Discard),
+                true,
+            )
+        } else {
+            Button::new(Look::Danger, "Discard edits", Press::Ask(true)).into()
+        });
+        put(ui, "edits", parts)
     }
 }
 
 impl Plan {
-    pub(super) fn show(
-        &mut self,
-        ui: &mut Ui,
-        density: Density,
-        view: &GoalView,
-        host: &str,
-    ) -> Option<Request> {
+    pub(super) fn show(&mut self, ui: &mut Ui, view: &GoalView, host: &str) -> Option<Press> {
         let Some(summary) = &self.summary else {
-            Words::Note.show(ui, density, "Planning next steps…");
-            return None;
+            return put(ui, "summary", vec![small("Planning next steps…")]);
         };
-        Words::Body.show(ui, density, summary.as_str());
+        let mut about = vec![Part::Line(Line::Text(summary.clone()))];
         if !self.suggestions.is_empty() {
-            let review = "Review each message before sending it to the open agent CLI.";
-            Words::Note.show(ui, density, review);
+            about.push(small(
+                "Review each message before you send it to the agent.",
+            ));
         }
+        put(ui, "summary", about);
         let names = SessionNames::new(
             view.sessions
                 .iter()
@@ -130,64 +117,84 @@ impl Plan {
             let title = names.display(&row.target.key(), &row.title);
             title_without_provider(title, Some(row.agent)).to_owned()
         };
-        let mut send = None;
+        let mut pressed = None;
         for item in &mut self.suggestions {
             let Some(row) = view.session(&item.draft.target) else {
                 continue;
             };
-            let id = (&self.ticket, row.target.key());
-            let pressed = ui.push_id(id, |ui| {
-                Card::Plain.show(ui, density, |ui| {
-                    item.show(ui, density, row, &title(row), view.sender.as_deref(), host)
-                })
-            });
-            if pressed.inner {
-                send = Some(Request::Send {
-                    at: view.at.clone(),
-                    ticket: self.ticket.clone(),
-                    target: item.draft.target.clone(),
-                    text: item.draft.text.trim().into(),
-                });
-            }
+            let key = (&self.ticket, row.target.key());
+            let lines = item.lines(&self.ticket, row, &title(row), view.sender.as_deref(), host);
+            let one = put(ui, key, vec![Part::Line(Line::Review(lines))]);
+            pressed = pressed.or(one);
         }
-        for row in self.sent.iter().filter_map(|target| view.session(target)) {
-            Words::Note.show(ui, density, format!("Sent to {}", title(row)));
+        let sent = self.sent.iter().filter_map(|target| view.session(target));
+        let sent = sent.map(|row| small(format!("Sent to {}", title(row))));
+        put(ui, "sent", sent.collect());
+        pressed
+    }
+
+    /// The message for this session, as it stands on the screen.
+    pub(super) fn message(&self, view: &GoalView, target: &GoalTarget) -> Option<Request> {
+        let mut items = self.suggestions.iter();
+        let item = items.find(|item| item.draft.target == *target)?;
+        let ready = item.fits() && view.session(target)?.can_send;
+        ready.then(|| Request::Send {
+            at: view.at.clone(),
+            ticket: self.ticket.clone(),
+            target: target.clone(),
+            text: item.draft.text.trim().into(),
+        })
+    }
+
+    pub(super) fn reset(&mut self, target: &GoalTarget) {
+        let mut items = self.suggestions.iter_mut();
+        if let Some(item) = items.find(|item| item.draft.target == *target) {
+            item.draft.text.clone_from(&item.original);
         }
-        send
     }
 }
 
 impl Proposal {
-    /// Returns whether someone sends this message.
-    fn show(
+    fn fits(&self) -> bool {
+        let text = &self.draft.text;
+        !text.trim().is_empty() && togle_session::quote::fits_reply(text)
+    }
+
+    /// The message to one session, with what someone can do with it.
+    fn lines(
         &mut self,
-        ui: &mut Ui,
-        density: Density,
+        ticket: &str,
         row: &GoalSession,
         title: &str,
         sender: Option<&str>,
         host: &str,
-    ) -> bool {
-        Words::Title.show(ui, density, title);
-        Words::Small.show(ui, density, runs_on(row, title, host));
-        if let Some(sender) = sender {
-            Words::Small.show(ui, density, sender);
+    ) -> Vec<Line<'_, Press>> {
+        let target = &row.target;
+        let mut buttons = Vec::new();
+        if self.draft.text != self.original {
+            let reset = Press::Reset(target.clone());
+            buttons.push(Button::new(Look::Text, "Reset message", reset));
         }
-        let text = &mut self.draft.text;
-        let editor = Field::text("Message to agent", "Describe the next step", 4000, 4);
-        editor.show(ui, density, text);
-        if *text != self.original {
-            let reset = small_button(ui, density, "Reset message", SmallStyle::Quiet, true);
-            if reset.clicked() {
-                text.clone_from(&self.original);
-            }
-        }
+        let send = Press::Message(target.clone());
+        let send = Button::new(Look::Primary, "Send to agent", send);
+        buttons.push(send.when(self.fits() && row.can_send));
+
+        let mut lines = vec![
+            Line::Strong(title.into()),
+            Line::Small(runs_on(row, title, host)),
+        ];
+        lines.extend(sender.map(|sender| Line::Small(sender.into())));
+        let editor = Field::new("Message to agent", &mut self.draft.text)
+            .key((ticket, target.key()))
+            .hint("Describe the next step")
+            .lines()
+            .limit(4000);
+        lines.push(editor.into());
         if !row.can_send {
             let wait = "Wait for the agent to be ready and check your Terminal access.";
-            Words::Note.show(ui, density, wait);
+            lines.push(Line::Small(wait.into()));
         }
-        let valid = !text.trim().is_empty() && togle_session::quote::fits_reply(text);
-        let ready = valid && row.can_send;
-        button(ui, density, "Send to agent", ButtonStyle::Primary, ready).clicked()
+        lines.push(Line::Buttons(buttons));
+        lines
     }
 }

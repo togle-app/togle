@@ -77,7 +77,9 @@ impl Owner {
         let previous = if let Some(request) = request {
             let previous = matches!(
                 &request,
-                ManageDevices::Approve { .. } | ManageDevices::Remove { .. }
+                ManageDevices::Approve { .. }
+                    | ManageDevices::Remove { .. }
+                    | ManageDevices::Rename { .. }
             )
             .then(|| joined.roster.clone());
             let result = match request {
@@ -89,6 +91,14 @@ impl Owner {
                 ManageDevices::Remove { device } => {
                     self.remove(relay, identity, joined, vault, scope, &device)
                 }
+                ManageDevices::Rename { device, name } => rename(
+                    identity,
+                    joined,
+                    vault,
+                    (scope, at),
+                    device.as_deref(),
+                    &name,
+                ),
             };
             let mut state = self.state.lock().unwrap();
             state.applying = false;
@@ -190,6 +200,7 @@ impl Owner {
         let mut next =
             JoinedDevice::restore(&joined.store_payload(identity, scope, at)?, scope, at)?.1;
         let existing = next.roster.trusted(device, at).is_some();
+        one_phone(&next.roster, &candidate, at)?;
         let pass = next.roster.add_approved(identity, candidate.clone(), at)?;
         let welcome = pending.exchange.welcome(
             &next.roster,
@@ -240,17 +251,15 @@ impl Owner {
                 .map_err(|_| anyhow!("The new device could not be checked."))?;
             let mut next =
                 JoinedDevice::restore(&joined.store_payload(identity, scope, at)?, scope, at)?.1;
-            let device = candidate.keys.device.clone();
-            let existing = next.roster.trusted(&device, at).is_some();
+            one_phone(&next.roster, &candidate, at)?;
             let welcome = next.admit_invited(identity, inviter, candidate.clone(), at)?;
             let snapshot = next.store_payload(identity, scope, at)?;
             relay
                 .enroll_invited(&candidate, room, inviter)
                 .context("Pair this device through a current invitation.")?;
             if let Err(error) = vault.save(Record::Membership, &snapshot) {
-                if !existing {
-                    let _ = relay.forget(&device);
-                }
+                // It was no member before, so the relay can forget it again.
+                let _ = relay.forget(&candidate.keys.device);
                 return Err(error);
             }
             *joined = next;
@@ -301,17 +310,163 @@ impl Owner {
     }
 }
 
+/// Removes a device while no relay connects this computer, so that its access
+/// ends here at once. The relay hears of it with the next connection.
+pub fn remove_offline(vault: &Vault, scope: &str, device: &str, at: u64) -> Result<()> {
+    let (identity, mut joined) = reopened(vault, scope, at)?;
+    joined.roster.remove(&identity, device, at)?;
+    vault.save(
+        Record::Membership,
+        &joined.store_payload(&identity, scope, at)?,
+    )
+}
+
+/// Gives a device its new name while no relay connects this computer. The
+/// others hear of it with the next connection.
+pub fn rename_offline(
+    vault: &Vault,
+    scope: &str,
+    device: Option<&str>,
+    name: &str,
+    at: u64,
+) -> Result<()> {
+    let (identity, mut joined) = reopened(vault, scope, at)?;
+    rename(&identity, &mut joined, vault, (scope, at), device, name)
+}
+
+/// The group as this computer keeps it.
+fn reopened(vault: &Vault, scope: &str, at: u64) -> Result<(Identity, JoinedDevice)> {
+    let data = vault
+        .read(Record::Membership)?
+        .context("Pair this computer first")?;
+    JoinedDevice::restore(&data, scope, at)
+        .or_else(|_| JoinedDevice::restore_manager(&data, scope, at))
+}
+
+/// A group has one phone. A phone that is in it already can pair again.
+fn one_phone(roster: &Roster, candidate: &Candidate, at: u64) -> Result<()> {
+    let other = |pass: &togle_native_reach::Pass| {
+        pass.role == DeviceKind::Phone && pass.keys.device != candidate.keys.device
+    };
+    ensure!(
+        candidate.kind != DeviceKind::Phone || !roster.devices(at).any(other),
+        "You already have a paired phone. Remove it before pairing another."
+    );
+    Ok(())
+}
+
+/// Saves the new name of a device. Without a device it is this computer.
+fn rename(
+    identity: &Identity,
+    joined: &mut JoinedDevice,
+    vault: &Vault,
+    (scope, at): (&str, u64),
+    device: Option<&str>,
+    name: &str,
+) -> Result<()> {
+    let own = identity.public_keys().device;
+    let device = device.unwrap_or(&own);
+    let current = joined.store_payload(identity, scope, at)?;
+    let mut next = JoinedDevice::restore(&current, scope, at)?.1;
+    next.roster.rename(identity, device, name, at)?;
+    vault.save(
+        Record::Membership,
+        &next.store_payload(identity, scope, at)?,
+    )?;
+    *joined = next;
+    // Geni and the other windows on this computer use its new name too.
+    if device == own {
+        crate::computer::rename(name.trim())?;
+    }
+    Ok(())
+}
+
 impl Drop for Owner {
     fn drop(&mut self) {
         let mut state = self.state.lock().unwrap();
         state.status.online = false;
         state.status.invite = None;
-        state.request = None;
+        let request = state.request.take();
         state.applying = false;
-        if self.pending.is_some() {
+        if matches!(request, Some(ManageDevices::Remove { .. })) {
+            state.notice = Some("The connection closed first. Remove the device again.".into());
+        } else if self.pending.is_some() {
             state.notice = Some(
                 "The connection closed. Open a new invitation when the computer reconnects.".into(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use togle_native_reach::GroupDraft;
+
+    const NOW: u64 = 1_797_811_200_000;
+
+    #[test]
+    fn a_group_takes_one_phone() -> Result<()> {
+        let draft = GroupDraft::new("dev-scope", "fixture-account", "Desk")?;
+        let (manager, mut book) = draft.preview(NOW)?;
+        let device = |kind, name: &str| -> Result<Candidate> {
+            Ok(Candidate {
+                keys: Identity::generate()?.public_keys(),
+                kind,
+                name: name.into(),
+                presence: None,
+            })
+        };
+        let first = device(DeviceKind::Phone, "Phone")?;
+        one_phone(&book.roster, &first, NOW)?;
+        book.roster.add_approved(&manager, first.clone(), NOW)?;
+        // The same phone can pair again.
+        one_phone(&book.roster, &first, NOW)?;
+        let second = device(DeviceKind::Phone, "Tablet")?;
+        assert!(one_phone(&book.roster, &second, NOW).is_err());
+        one_phone(&book.roster, &device(DeviceKind::Computer, "Laptop")?, NOW)?;
+        Ok(())
+    }
+
+    /// PLN cancel: after the end of Pro the relay connects nobody, and the
+    /// managing computer can still take a device out of its group.
+    #[test]
+    fn a_device_leaves_the_group_without_a_connection() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let vault = Vault::new(root.path())?;
+        let draft = GroupDraft::new("dev-scope", "fixture-account", "Desk")?;
+        let (manager, mut book) = draft.preview(NOW)?;
+        let phone = Identity::generate()?.public_keys();
+        let candidate = Candidate {
+            keys: phone.clone(),
+            kind: DeviceKind::Phone,
+            name: "Phone".into(),
+            presence: None,
+        };
+        book.roster.add_approved(&manager, candidate, NOW)?;
+        let saved = book.store_payload(&manager, "dev-scope", NOW)?;
+        const DAY: u64 = 86_400_000;
+        // It can also get another name there.
+        vault.save(Record::Membership, &saved)?;
+        let at = NOW + DAY;
+        rename_offline(&vault, "dev-scope", Some(&phone.device), "Pixel", at)?;
+        assert!(rename_offline(&vault, "dev-scope", Some("nobody"), "Pixel", at).is_err());
+        let named = vault.read(Record::Membership)?.unwrap();
+        let (_, joined) = JoinedDevice::restore(&named, "dev-scope", at)?;
+        let pass = joined.roster.trusted(&phone.device, at).unwrap();
+        assert_eq!(pass.name, "Pixel");
+        // The second time the membership ran out meanwhile.
+        for at in [NOW + DAY, NOW + 30 * DAY] {
+            vault.save(Record::Membership, &saved)?;
+            remove_offline(&vault, "dev-scope", &phone.device, at)?;
+            let left = vault.read(Record::Membership)?.unwrap();
+            let (_, joined) = JoinedDevice::restore(&left, "dev-scope", at)?;
+            assert!(joined.roster.trusted(&phone.device, at).is_none());
+            assert!(joined.roster.was_removed(&phone.device));
+            let own = &manager.public_keys().device;
+            assert!(joined.roster.trusted(own, at).is_some());
+            assert!(remove_offline(&vault, "dev-scope", own, at).is_err());
+        }
+        vault.remove_test_key()
     }
 }

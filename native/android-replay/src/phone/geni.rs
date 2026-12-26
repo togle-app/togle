@@ -1,18 +1,20 @@
 use super::vault::{Record, Vault};
-use eframe::egui::{self, Frame, Margin, ScrollArea, Ui, UiBuilder};
+use eframe::egui::{self, Id, Ui, UiBuilder};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 use togle_native_terminal::ui::{
     Density,
-    assistant::{
-        self, AssistantSettings, Checks, Conversation, Goals, Models, OpenPages, PromptDraft,
-        Skills,
-    },
+    assistant::{self, Checks, Conversation, Named, OpenPages, PromptDraft, Skills},
 };
 use togle_session::{DeviceGeniRequest as Request, DeviceGeniResult as Reply, DeviceGeniScope};
 
+pub(super) use about::Access;
 pub(super) use togle_native_terminal::ui::assistant::Page;
+#[path = "geni/about.rs"]
+mod about;
+#[path = "geni/commands.rs"]
+mod commands;
 #[path = "geni/discovery.rs"]
 mod discovery;
 #[path = "geni/host.rs"]
@@ -22,15 +24,25 @@ use host::Availability;
 mod navigation;
 #[path = "geni/notices.rs"]
 mod notices;
+#[path = "geni/page.rs"]
+mod page;
+pub(super) use page::{Around, Connection};
+#[path = "geni/server.rs"]
+mod server;
+pub(super) use server::{Press as ServerPress, Server};
 
 #[path = "geni/conversation.rs"]
 mod conversation;
 #[cfg(test)]
 #[path = "geni/screen_tests.rs"]
 mod screen_tests;
+#[path = "geni/todos.rs"]
+mod todos;
 #[path = "geni/work.rs"]
 mod work;
 
+// One at a time, and only until the phone sends it.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Command {
     Discover(String),
     Navigate(String, Page),
@@ -41,21 +53,60 @@ pub(super) enum Command {
         togle_native_terminal::ui::assistant::SessionLocation,
     ),
     Request(String, Request),
+    /// Words with a time, which this phone saves on their computer itself.
+    Schedule(String),
+    ViewSchedule,
+    /// A task of the computer that answers.
+    OpenTask(u64),
+    /// Shows Decisions, or Activity.
+    Overview {
+        activity: bool,
+    },
+    /// Back to the page below.
+    Close,
+    /// The settings of this phone, or its computers there.
+    Settings {
+        devices: bool,
+    },
+    /// The Geni sessions and the conversations with the agents.
+    Sessions,
+    /// Tells in the chat which tools reach the inbox and the calendar.
+    Tools,
+    /// The form of a new task.
+    NewTask {
+        request: assistant::Request,
+        /// The whole sentence. It comes back when the form can't open.
+        words: String,
+    },
+    /// The tasks that agents suggest.
+    Suggested,
+    /// The checks of GitHub, or why there are none.
+    Github,
+    /// The review of a new goal, with these words to start from.
+    PlanGoal(String),
+    /// A session that an answer lists.
+    Session {
+        device: String,
+        key: String,
+        /// It is a Geni session, which has a page of its own.
+        geni: bool,
+    },
+}
+
+/// A sentence with a time, until a computer has its schedule.
+pub(super) enum Scheduling {
+    /// Every computer is read once more, since this time.
+    Reading { words: String, since: Instant },
+    Saving {
+        words: String,
+        receipt: assistant::Receipt,
+    },
 }
 
 const TOUCH: Density = Density::Touch;
 
 /// The design centers the page on a wide screen.
 const WIDEST: f32 = 700.;
-
-/// Keeps the space at both sides of the page.
-fn margins<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
-    let [side, _] = assistant::sides(ui, TOUCH);
-    Frame::NONE
-        .inner_margin(Margin::symmetric(side as i8, 0))
-        .show(ui, contents)
-        .inner
-}
 
 #[derive(Serialize, Deserialize)]
 struct Preference {
@@ -76,14 +127,22 @@ pub(super) struct Panel {
     pub open: bool,
     flight: Flight,
     pending_send: Option<conversation::PendingSend>,
+    /// Words that a press sends in place of the draft.
+    asked: Option<String>,
     /// The answer that the person stopped, until the connection is free.
     stopping: Option<String>,
     pending_page: Option<navigation::PendingPage>,
     pub(super) setup: togle_native_terminal::ui::assistant::setup::Panel,
     suggestion: Option<togle_native_terminal::ui::assistant::setup::Suggestion>,
     pending_review: Option<togle_session::AttentionId>,
-    picking: bool,
+    /// A page asked for something. Geni's own screen holds the words, until
+    /// Ask Geni closes.
+    from_page: bool,
+    /// The computer that someone wants instead. The draft in the box waits
+    /// for an answer first.
     switching: Option<String>,
+    /// The computer that answers from the next frame on.
+    wanted: Option<String>,
     pairing: Option<[String; 3]>,
     chosen: Option<String>,
     hosts: Vec<(String, String)>,
@@ -92,6 +151,8 @@ pub(super) struct Panel {
     verified: bool,
     ticket: Option<String>,
     previous: Option<String>,
+    /// The computer shares its saved history with this phone.
+    shared_history: bool,
     live_scope: Option<DeviceGeniScope>,
     messages: Conversation,
     work: assistant::work::Work,
@@ -101,25 +162,64 @@ pub(super) struct Panel {
     watch_next: bool,
     completed: Option<String>,
     submitted: Option<String>,
+    /// Someone wrote that question. Nobody misses the words of a press.
+    by_hand: bool,
+    /// How many letters came before those in the box since it was drawn.
+    inserted: usize,
     model: Option<String>,
     draft: PromptDraft,
-    shortcuts: bool,
     skills: Skills,
-    models: Models,
-    assistant: AssistantSettings,
+    assistant: Named,
+    server: Server,
     checks: Checks,
     check_grant: Option<String>,
     schedule_grant: Option<String>,
     choose_schedule_host: bool,
-    goals: Goals,
     pages: OpenPages,
     skill_scope: Option<DeviceGeniScope>,
+    /// The chosen computer has Geni sessions.
+    pub(super) team: bool,
     error: Option<String>,
+    pub(super) scheduling: Option<Scheduling>,
+    pub(super) todos: todos::Todos,
+    /// The number beside Decisions, and whether one of them is new.
+    decisions: (usize, bool),
+    /// Someone is asked whether to clear the turns that were there then.
+    clearing: Option<Option<String>>,
+    /// A goal that someone wants to review next.
+    planning: Option<String>,
+    /// Someone asked for the settings of Geni.
+    settings: bool,
+    /// Someone asked for Decisions, or for Activity.
+    overview: Option<bool>,
+    dialog: Option<commands::Dialog>,
+    /// The earlier answers that show.
+    unfolded: HashSet<Id>,
+    /// The turn that the page scrolled to last.
+    revealed: Option<(usize, Id)>,
+    /// The agent of a schedule that waits for a yes, by its place.
+    worker: usize,
+    /// The last turn, and when it came.
+    spoke: Option<(Option<(usize, Id)>, Instant)>,
+    /// The tools that the computers share with this phone.
+    connections: Vec<Connection>,
 }
 
 impl Panel {
-    pub(super) fn goal_input(&self) -> bool {
-        self.goals.dirty() || (self.open && self.goals.waiting_for_plan())
+    /// Says what became of a sentence with a time. A refused one stays in the
+    /// composer.
+    pub(super) fn scheduled(&mut self, words: String, outcome: Result<assistant::Receipt, String>) {
+        let label = match &outcome {
+            Ok(receipt) => format!("Schedule “{}”", receipt.title),
+            Err(_) => "Schedule a task".into(),
+        };
+        // The words stay in the composer until the schedule is saved.
+        if outcome.is_ok() && self.draft.text.trim() == words {
+            self.draft.text.clear();
+        }
+        let outcome = outcome.map(Box::new);
+        self.messages
+            .known(label, assistant::Known::Scheduled(outcome));
     }
 
     pub(super) fn has_input(&self) -> bool {
@@ -129,11 +229,8 @@ impl Panel {
             || self.setup.writing()
             || self.pending_page.is_some()
             || self.pending_review.is_some()
-            || self.assistant.dirty()
-            || self.models.writing()
+            || self.server.edited()
             || self.checks.dirty()
-            || self.skills.dirty()
-            || self.goal_input()
             || self.work.reload_reason().is_some()
             || self.flight == Flight::User
     }
@@ -179,31 +276,131 @@ impl Panel {
     }
 
     pub(super) fn close(&mut self) {
+        self.from_page = false;
         self.suggestion = None;
         self.setup.close();
         self.draft.conceal();
-        self.goals.interrupt();
         self.work.interrupt();
         self.messages.settle(&self.work.take_settled());
         self.work.close();
         self.skills.interrupt();
-        self.models.interrupt();
+        self.server.interrupt();
+        self.settings = false;
         self.checks.suspend();
-        self.assistant.suspend();
         self.messages.suspend();
         self.pending_page = None;
         self.pending_send = None;
         self.pending_review = None;
+        self.asked = None;
         self.open = false;
         self.switching = None;
+        self.clearing = None;
+        self.dialog = None;
     }
 
+    /// "Geni", or the name that someone gave it.
+    pub(super) fn name(&self) -> &str {
+        self.assistant.name()
+    }
+
+    /// The computer that someone chose for Ask Geni.
+    pub(super) fn computer(&self) -> Option<&str> {
+        let chosen = self.chosen.as_ref();
+        let known = chosen.filter(|id| self.hosts.iter().any(|one| one.0 == **id));
+        known.map(String::as_str)
+    }
+
+    /// The name of the computer that someone chose, or of the only one, while
+    /// it refuses this phone or does not answer.
+    pub(super) fn away(&self, agents: &super::agents::Agents) -> Option<&str> {
+        let one = match (self.computer(), self.hosts.as_slice()) {
+            (Some(id), hosts) => hosts.iter().find(|one| one.0 == id)?,
+            (None, [one]) => one,
+            _ => return None,
+        };
+        let refused = matches!(self.status.get(&one.0), Some(Availability::Denied));
+        (refused || agents.is_silent(&one.0)).then_some(one.1.as_str())
+    }
+
+    /// Something called for Geni's own screen: a setup, a connection to
+    /// suggest or an action to review.
+    pub(super) fn called_for_something(&self) -> bool {
+        self.setup.shown()
+            || self.suggestion.is_some()
+            || self.pending_review.is_some()
+            || self.from_page
+    }
+
+    /// A page asks for a connection. Geni's own screen stays while its words
+    /// wait in the box.
     pub(super) fn suggest_service(
         &mut self,
         suggestion: togle_native_terminal::ui::assistant::setup::Suggestion,
     ) {
+        self.from_page |= self.open;
         if self.open && self.ticket.is_none() && self.draft.is_empty() && !self.has_input() {
             self.suggestion = Some(suggestion);
+        }
+    }
+
+    /// Someone asked this on another page. It waits in the composer until the
+    /// computer that answers says what this phone may ask. Returns whether the
+    /// composer took the words. Otherwise this page says why.
+    pub(super) fn ask(&mut self, words: String) -> bool {
+        self.from_page |= self.open;
+        let busy =
+            self.ticket.is_some() || self.pending_send.is_some() || self.flight == Flight::User;
+        let why = match () {
+            () if !self.open => return false,
+            () if busy => "Geni still answers. Ask again when it is done.",
+            () if !self.draft.is_empty() => {
+                "Ask Geni has a draft. Send or clear it before you ask again."
+            }
+            () if self.has_input() => {
+                "You have an edit in Ask Geni. Finish or cancel it before you ask again."
+            }
+            () => {
+                self.error = None;
+                self.draft.text = words;
+                return true;
+            }
+        };
+        self.refuse(why.to_owned());
+        false
+    }
+
+    /// Puts words that no page could use back into an empty composer.
+    pub(super) fn keep_words(&mut self, words: &str) {
+        if self.draft.is_empty() {
+            self.draft.text = words.to_owned();
+        }
+    }
+
+    pub(super) fn set_decisions(&mut self, waiting: usize, new: bool) {
+        self.decisions = (waiting, new);
+    }
+
+    /// What Geni's computer found, with that computer.
+    pub(super) fn findings(
+        &self,
+    ) -> (
+        Option<&str>,
+        Vec<&togle_session::geni_work::Insight>,
+        Option<&togle_session::geni_work::Overview>,
+    ) {
+        let insights = self.work.notices(|_| false);
+        (self.live_host(), insights, self.work.overview())
+    }
+
+    /// What Geni's computer found that can wait.
+    pub(super) fn suggestions(&self) -> Vec<&togle_session::geni_work::Insight> {
+        self.work.suggestions().collect()
+    }
+
+    /// These findings were on the screen.
+    pub(super) fn saw_findings(&mut self, ids: Vec<String>) {
+        if !ids.is_empty() {
+            self.work.read(ids);
         }
     }
 
@@ -221,7 +418,17 @@ impl Panel {
         self.pending_page = None;
         self.pending_send = None;
         self.pending_review = None;
+        self.asked = None;
+        self.clearing = None;
+        self.planning = None;
+        self.settings = false;
+        self.overview = None;
+        self.dialog = None;
+        self.unfolded.clear();
+        self.worker = 0;
         self.messages.clear();
+        self.scheduling = None;
+        self.todos = Default::default();
         self.work = Default::default();
         self.progress = None;
         self.tracking_work = false;
@@ -235,11 +442,9 @@ impl Panel {
         self.suggestion = None;
         self.restore_question();
         self.draft.conceal();
-        self.goals.interrupt();
         self.skills.interrupt();
-        self.models.interrupt();
+        self.server.interrupt();
         self.checks.suspend();
-        self.assistant.suspend();
         self.reset_discovery();
         self.live_scope = None;
         self.clear_conversation();
@@ -255,7 +460,6 @@ impl Panel {
         }
         if let Some(host) = self.chosen.as_ref()
             && self.hosts.iter().any(|(id, _)| id == host)
-            && !self.picking
         {
             if let Some(page) = self.wanted_page() {
                 return Some(Command::Navigate(host.clone(), page.clone()));
@@ -296,13 +500,11 @@ impl Panel {
         if self.chosen.as_ref() != Some(&host) {
             self.draft = PromptDraft::default();
             self.error = None;
-            self.shortcuts = false;
             self.skills = Skills::default();
-            self.models = Models::default();
-            self.assistant = AssistantSettings::default();
+            self.server.disconnect(true);
+            self.assistant = Named::default();
             self.checks.interrupt();
             self.check_grant = None;
-            self.goals = Goals::default();
             self.skill_scope = None;
             self.clear_conversation();
             self.ticket = None;
@@ -317,11 +519,10 @@ impl Panel {
             .and_then(|record| vault.save(Record::GeniDesktop, &record))
             .is_err()
         {
-            self.error = Some("Could not save your Geni host".into());
+            self.error = Some("Could not save the computer for Geni".into());
         }
         self.chosen = Some(host);
         self.switching = None;
-        self.picking = false;
         self.last_check = None;
         self.verified = false;
     }
@@ -330,20 +531,18 @@ impl Panel {
         if self.chosen.as_ref() != Some(&host) {
             return;
         }
-        // A background response can arrive just after Choose desktop.
-        // The picker still needs its own discovery request in that case.
         // A page refresh must never postpone rechecking the grant.
         if !matches!(&request, Request::Work { request, .. } if !matches!(request, togle_session::geni_work::Request::Watch { .. }))
         {
-            self.last_check = (!self.picking).then(Instant::now);
+            self.last_check = Some(Instant::now());
         }
         match reply {
             Reply::Ready {
                 ref scope,
                 ref model,
-                goals,
+                goals: _,
                 models,
-                memory,
+                memory: _,
                 history,
                 ref checks,
                 ref scheduling,
@@ -352,26 +551,30 @@ impl Panel {
                 skills,
                 manage: _,
                 work,
+                team,
             } => {
+                self.team = team;
+                if self.live_scope.as_ref() != Some(scope) {
+                    // It belongs to the old connection, like the draft.
+                    self.restore_question();
+                }
                 if self.skill_scope.as_ref() != Some(scope) {
                     self.draft.connection_changed();
-                    self.shortcuts = false;
                     self.error = None;
                     self.skills = Skills::default();
-                    self.models = Models::default();
-                    self.assistant = AssistantSettings::default();
+                    self.server.disconnect(false);
+                    self.assistant = Named::default();
                     self.checks.interrupt();
                     self.check_grant = None;
-                    self.goals = Goals::default();
                     self.skill_scope = Some(scope.clone());
                 }
                 self.choose_schedule_host = choose_schedule_host;
                 self.skills.configure(skills);
-                self.models.configure(models);
+                self.server.models.configure(models);
+                if let Some(saved) = assistant {
+                    self.server.name.follow(saved);
+                }
                 self.assistant.refresh(assistant.clone());
-                self.assistant
-                    .memory
-                    .configure(memory && assistant.is_some());
                 if self.schedule_grant.as_ref() != scheduling.as_ref() {
                     self.messages.cancel_schedule();
                     self.schedule_grant.clone_from(scheduling);
@@ -380,15 +583,14 @@ impl Panel {
                     self.checks.interrupt();
                     self.check_grant.clone_from(checks);
                 }
-                self.goals.configure(goals);
                 if self.live_scope.as_ref() != Some(scope) {
-                    self.restore_question();
                     self.clear_conversation();
                     self.ticket = None;
                 }
                 if history {
                     self.previous = None;
                 }
+                self.shared_history = history;
                 self.messages.configure(history);
                 self.work.configure(work);
                 if !work {
@@ -412,12 +614,10 @@ impl Panel {
                 if self.skill_scope.is_some() {
                     self.draft.connection_changed();
                 }
-                self.shortcuts = false;
                 self.error = None;
-                self.goals = Goals::default();
                 self.skills = Skills::default();
-                self.models = Models::default();
-                self.assistant = AssistantSettings::default();
+                self.server.disconnect(false);
+                self.assistant = Named::default();
                 self.checks.interrupt();
                 self.check_grant = None;
                 self.skill_scope = None;
@@ -504,28 +704,31 @@ impl Panel {
                 {
                     self.previous = None;
                     self.messages.clear();
-                    self.error=Some("This conversation expired on the host. Review your draft before starting a new chat.".into());
+                    self.error=Some("This conversation expired on the computer. Review your draft before starting a new chat.".into());
                 }
             }
-            Reply::Activity { .. } => {}
+            // The page of a Geni session asks for these itself.
+            Reply::Activity { .. } | Reply::Team { .. } => {}
             Reply::Canceled => {
                 self.progress = None;
-                if let Some(prompt) = self.submitted.take()
-                    && self.draft.is_empty()
-                {
-                    self.draft.text = prompt;
-                }
+                self.restore_question();
                 self.ticket = None;
             }
             Reply::Skills { data } => {
-                if let Request::Skills { scope, .. } = request
+                if let Request::Skills { scope, command } = request
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.skill_scope.as_ref() == Some(&scope)
                 {
+                    self.server.received(&command, data.clone());
                     self.skills.receive(data);
                 }
             }
             Reply::Checks { data } => {
+                if let Request::Checks { command, .. } = &request
+                    && self.todo_reply(command, Ok(data.automatic.clone()))
+                {
+                    return;
+                }
                 if let Request::Checks { scope, grant, .. } = request
                     && self.open
                     && self.verified
@@ -542,9 +745,9 @@ impl Panel {
                     && self.verified
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.skill_scope.as_ref() == Some(&scope)
-                    && self.assistant.shown()
                 {
-                    self.assistant.saved(assistant);
+                    self.assistant.refresh(Some(assistant.clone()));
+                    self.server.renamed(assistant);
                 }
             }
             Reply::Models { data } => {
@@ -553,10 +756,9 @@ impl Panel {
                     && self.verified
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.skill_scope.as_ref() == Some(&scope)
-                    && self.models.shown()
                 {
                     self.model = Some(data.current().to_owned());
-                    self.models.receive(data);
+                    self.server.models.receive(data);
                 }
             }
             Reply::Goal { data } => {
@@ -566,11 +768,7 @@ impl Panel {
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.skill_scope.as_ref() == Some(&scope)
                 {
-                    if self.work.locating(&command) {
-                        self.work.located(&command, Ok(data));
-                    } else {
-                        self.goals.receive(data);
-                    }
+                    self.work.located(&command, Ok(data));
                 }
             }
             Reply::Error { message } => {
@@ -582,7 +780,7 @@ impl Panel {
                     && message == togle_session::geni_history::CHANGED
                     && self.live_scope.as_ref() == Some(scope)
                 {
-                    self.submitted = None;
+                    self.restore_question();
                     self.ticket = None;
                     self.progress = None;
                     self.messages.refresh();
@@ -599,10 +797,15 @@ impl Panel {
                     self.messages.refresh();
                 }
                 if let Request::RenameAssistant { scope, .. } = &request {
-                    if self.live_scope.as_ref() == Some(scope) && self.assistant.shown() {
-                        self.assistant.failed(message);
+                    if self.live_scope.as_ref() == Some(scope) {
+                        self.server.failed(message);
                         self.last_check = None;
                     }
+                    return;
+                }
+                if let Request::Checks { command, .. } = &request
+                    && self.todo_reply(command, Err(message.clone()))
+                {
                     return;
                 }
                 if let Request::Checks { scope, grant, .. } = &request {
@@ -614,38 +817,24 @@ impl Panel {
                     }
                     return;
                 }
-                if let Request::Memory { scope, .. } = &request {
-                    if self.live_scope.as_ref() == Some(scope) && self.assistant.memory.shown() {
-                        self.assistant.memory.failed(message);
-                        self.last_check = None;
-                    }
-                    return;
-                }
                 if let Request::Models { scope, .. } = &request {
-                    if self.live_scope.as_ref() == Some(scope) && self.models.shown() {
-                        self.models.failed(message);
+                    if self.live_scope.as_ref() == Some(scope) {
+                        self.server.models.failed(message);
                     }
                     return;
                 }
                 if let Request::Goal { scope, command } = &request {
                     if self.live_scope.as_ref() == Some(scope) {
-                        if self.work.locating(command) {
-                            self.work.located(command, Err(message));
-                        } else {
-                            self.goals.failed(message);
-                        }
+                        self.work.located(command, Err(message));
                     }
                     return;
                 }
                 if let Request::Skills { .. } = request {
+                    self.server.failed(message.clone());
                     self.skills.failed(message);
                     return;
                 }
-                if let Some(prompt) = self.submitted.take()
-                    && self.draft.is_empty()
-                {
-                    self.draft.text = prompt;
-                }
+                self.restore_question();
                 if matches!(request, Request::Status) {
                     self.draft.conceal();
                     self.live_scope = None;
@@ -663,23 +852,16 @@ impl Panel {
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.skill_scope.as_ref() == Some(&scope)
                 {
-                    self.messages.receive(
-                        data,
-                        matches!(command, togle_session::geni_history::Command::Clear { .. }),
-                    );
+                    use togle_session::geni_history::Command;
+                    match command {
+                        Command::Earlier { .. } => self.messages.receive_earlier(data),
+                        Command::Clear { .. } => self.messages.receive(data, true),
+                        Command::Open { .. } => self.messages.receive(data, false),
+                    }
                 }
             }
-            Reply::Memory { data } => {
-                if let Request::Memory { scope, .. } = request
-                    && self.open
-                    && self.verified
-                    && self.live_scope.as_ref() == Some(&scope)
-                    && self.skill_scope.as_ref() == Some(&scope)
-                    && self.assistant.memory.shown()
-                {
-                    self.assistant.receive_memory(data, &mut self.skills);
-                }
-            }
+            // Only the computer itself changes the saved preferences.
+            Reply::Memory { .. } => {}
             Reply::Work { data } => {
                 if let Request::Work { scope, request } = &request {
                     self.work_reply(&host, scope, request, Ok(data));
@@ -697,22 +879,28 @@ impl Panel {
         }
     }
 
+    /// A question without an answer returns to the box. It stands before what
+    /// someone writes there already.
     fn restore_question(&mut self) {
-        if let Some(prompt) = self.submitted.take()
-            && self.draft.is_empty()
-        {
-            self.draft.text = prompt;
+        let Some(question) = self.submitted.take() else {
+            return;
+        };
+        if self.draft.is_empty() {
+            self.draft.text = question;
+        } else if self.by_hand && !self.draft.text.contains(question.trim()) {
+            let first = format!("{}\n\n", question.trim_end());
+            self.inserted += first.chars().count();
+            self.draft.text.insert_str(0, &first);
         }
     }
+
     pub fn failed(&mut self) {
         self.restore_question();
         self.draft.conceal();
         self.finished();
-        self.goals.interrupt();
         self.skills.interrupt();
-        self.models.interrupt();
+        self.server.interrupt();
         self.checks.suspend();
-        self.assistant.suspend();
         self.last_check = Some(Instant::now());
         self.live_scope = None;
         self.verified = false;
@@ -724,84 +912,40 @@ impl Panel {
         self.error = Some("Could not reach Geni on the selected computer or VPS.".into());
     }
 
+    /// Says above the box why something can't be done.
+    pub(super) fn refuse(&mut self, why: String) {
+        self.error = Some(why);
+    }
+
+    /// The tools that the computers share with this phone, as an answer.
+    pub(super) fn show_connections(&mut self, connections: Vec<Connection>) {
+        self.connections = connections;
+        let question = "Which tools are connected to Inbox and Calendar?";
+        self.messages
+            .known(question.to_owned(), assistant::Known::Tools);
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
         vault: &Vault,
         agents: &super::agents::Agents,
         working: bool,
+        around: Around,
     ) -> Option<Command> {
         let page = ui.available_rect_before_wrap();
         let width = page.width().min(WIDEST);
         let left = page.center().x - width / 2.;
         let column = egui::Rect::from_x_y_ranges(left..=left + width, page.top()..=page.bottom());
-        ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
-            self.contents(ui, vault, agents, working)
-        })
-        .inner
-    }
-
-    fn contents(
-        &mut self,
-        ui: &mut Ui,
-        vault: &Vault,
-        agents: &super::agents::Agents,
-        working: bool,
-    ) -> Option<Command> {
-        let free = !working || self.flight == Flight::Refresh || agents.reading();
-        let selected = self.selected();
-        let still = free && self.ticket.is_none() && !self.covered();
-        ui.spacing_mut().item_spacing.y = 0.;
-        if margins(ui, |ui| self.heading(ui, agents, selected.as_ref(), still)) {
-            self.choose_host();
+        let command = ui
+            .scope_builder(UiBuilder::new().max_rect(column), |ui| {
+                self.contents(ui, agents, working, around)
+            })
+            .inner;
+        if let Some(host) = self.wanted.take() {
+            self.select(vault, host);
             ui.ctx().request_repaint();
-            return None;
         }
-        if let Some(text) = &self.error
-            && assistant::flash(ui, TOUCH, ui.id().with("geni-notice"), text, true)
-        {
-            self.error = None;
-        }
-        if let Some(text) = &self.completed
-            && assistant::flash(ui, TOUCH, ui.id().with("geni-completed"), text, false)
-        {
-            self.completed = None;
-        }
-        let Some(host) = selected.filter(|_| !self.picking) else {
-            return ScrollArea::vertical()
-                .id_salt("geni-desktops")
-                .show(ui, |ui| {
-                    margins(ui, |ui| self.chooser(ui, vault, agents, working))
-                })
-                .inner;
-        };
-        let Some(scope) = self.live_scope.clone().filter(|_| self.verified) else {
-            return margins(ui, |ui| self.unavailable(ui, agents, &host, working));
-        };
-        let (desktop, _) = &host;
-        if self.setup.shown() {
-            let hosts = self
-                .hosts
-                .iter()
-                .map(|(id, name)| assistant::setup::Host {
-                    id: id.clone(),
-                    name: name.clone(),
-                    server: agents.is_server(id),
-                    scope: scope.grant.clone(),
-                })
-                .collect();
-            self.setup.roster(hosts);
-            ui.reset_style();
-            let query = self.setup.show(ui, TOUCH, desktop, true, !working);
-            return query.map(Command::Setup);
-        }
-        if let Some(suggestion) = self.suggestion.take()
-            && !self.has_input()
-            && assistant::setup::prefill(&mut self.draft, suggestion)
-        {
-            self.shortcuts = false;
-            self.skills.edited(&self.draft.text);
-        }
-        self.connected(ui, agents, desktop, scope, working)
+        command
     }
 }

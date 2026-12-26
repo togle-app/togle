@@ -223,6 +223,15 @@ pub struct Models {
     pub problem: Option<String>,
 }
 
+/// The account shown while asking to send microphone audio for captions.
+/// A saved edit invalidates the review even if the name and ID stayed the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptionReview {
+    pub connection: String,
+    pub at: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     /// Changes with every saved edit. An editor that read an older one can't overwrite it.
@@ -355,6 +364,24 @@ impl Command {
             | Self::Remove { at, .. } => Some(at),
         }
     }
+
+    /// Someone made this edit while their last one was on its way. It belongs
+    /// to the list that came of that.
+    pub fn follow(&mut self, before: &str, after: &str) {
+        match self {
+            Self::List | Self::Add { .. } | Self::Models { .. } | Self::Dismiss => {}
+            Self::Replace { at, .. }
+            | Self::Rename { at, .. }
+            | Self::Use { at, .. }
+            | Self::Model { at, .. }
+            | Self::Route { at, .. }
+            | Self::Remove { at, .. } => {
+                if at == before {
+                    after.clone_into(at);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,6 +395,34 @@ pub struct Choice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meeting_capture_accepts_older_requests_and_keeps_the_review() {
+        use crate::Action;
+        use serde_json::json;
+        for live in [true, false] {
+            let old = json!({"action":"start_meeting_capture", "id":7, "live":live});
+            let request: Action = serde_json::from_value(old.clone()).unwrap();
+            assert!(matches!(
+                request,
+                Action::StartMeetingCapture { review: None, .. }
+            ));
+            assert_eq!(serde_json::to_value(request).unwrap(), old);
+        }
+        let review = CaptionReview {
+            connection: "one".into(),
+            at: "v1".into(),
+        };
+        let action = Action::StartMeetingCapture {
+            id: 7,
+            live: true,
+            review: Some(review.clone()),
+        };
+        let round: Action = serde_json::from_value(serde_json::to_value(action).unwrap()).unwrap();
+        assert!(
+            matches!(round, Action::StartMeetingCapture { review: Some(now), .. } if now == review)
+        );
+    }
 
     #[test]
     fn a_server_on_this_computer_is_told_apart_by_its_name() {

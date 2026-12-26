@@ -669,6 +669,20 @@ function Set-TogleNativeHost {
             $status = & $Client $Endpoint status 2>$null
             if ($LASTEXITCODE -eq 0) { ($status | ConvertFrom-Json).data }
         }
+        function Show-CopyNotice {
+            $words = 'Togle copies your data before this update. This can take a minute.'
+            Write-Host $words
+            # A shortcut starts this script without a window to read it in.
+            try {
+                Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+                $notice = [Windows.Forms.NotifyIcon]::new()
+                $notice.Icon = [Drawing.SystemIcons]::Information
+                $notice.Text = 'Togle'
+                $notice.Visible = $true
+                $notice.ShowBalloonTip(10000, 'Togle', $words, 'Info')
+                $notice
+            } catch { Write-Host 'Windows could not show this as a notification.' }
+        }
         function Start-NativeHost($Files, [bool] $Staged) {
             $saved = @{
                 TOGLE_GHOSTTY_VT = $env:TOGLE_GHOSTTY_VT
@@ -690,10 +704,22 @@ function Set-TogleNativeHost {
                     PassThru = $true
                 }
                 $process = Start-Process @options
-                $limit = [DateTime]::UtcNow.AddSeconds(10)
+                # The first start of a version copies the data before it
+                # answers. That takes as long as the disk needs.
+                $partial = Join-Path $workspace 'data-before-update.partial'
+                $began = [DateTime]::UtcNow
+                $limit = $began.AddMinutes(2)
                 do {
                     Start-Sleep -Milliseconds 120
                     if ($process.HasExited) { break }
+                    if (Test-Path -LiteralPath $partial -PathType Container) {
+                        $limit = [DateTime]::UtcNow.AddMinutes(2)
+                        if (!$said -and [DateTime]::UtcNow -ge $began.AddSeconds(2)) {
+                            $said = $true
+                            $notice = Show-CopyNotice
+                        }
+                        continue
+                    }
                     $status = Get-NativeStatus $Files.Program
                     if ($status.revision -eq $Files.Revision -and [bool]$status.staged -eq $Staged) {
                         $owner = Get-TogleNativeEndpointOwner $Endpoint $workspace
@@ -704,8 +730,12 @@ function Set-TogleNativeHost {
                     $process.Kill()
                     $process.WaitForExit(3000) | Out-Null
                 }
-                throw "Native Dev host failed its health check. See $errorLog"
+                $reason = Get-Content -LiteralPath $errorLog -Encoding UTF8 -ErrorAction SilentlyContinue |
+                    Where-Object { $_ -clike 'Error: *' } | Select-Object -Last 1
+                if ($reason) { $reason = ' ' + $reason.Substring(7) }
+                throw "Native Dev host failed its health check.$reason See $errorLog"
             } finally {
+                if ($notice) { $notice.Dispose() }
                 foreach ($entry in $saved.GetEnumerator()) {
                     [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
                 }
@@ -880,6 +910,13 @@ function Set-TogleNativeHost {
         }
         if ($recoveredLaunch) { return $recoveredLaunch }
         Write-Host "Native Dev host revision $($candidate.Substring(0, 12)) is active."
+        # Its first answer without the gate comes after it took the data. Then
+        # the copy of the earlier data has its place and the log names it.
+        Get-NativeStatus $files.Program | Out-Null
+        $errorLog = Join-Path (Split-Path -Parent $files.Program) 'host.stderr'
+        Get-Content -LiteralPath $errorLog -Encoding UTF8 -ErrorAction SilentlyContinue |
+            Where-Object { $_ -clike 'Togle copied your data*' } |
+            ForEach-Object { Write-Host $_ }
         if ($recoverDesktop) { return (Get-DesktopLaunch $desktop.current $candidate) }
         if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
     } catch {

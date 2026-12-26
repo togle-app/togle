@@ -11,8 +11,8 @@ use crate::{
             peer::{self, Access, Fresh, Query, Report},
         },
     },
-    reach_setup::{Peer, shared_schedule},
-    server::schedule_offer::repeated,
+    reach_setup::{Peer, shared_schedule, shared_schedules},
+    server::{geni_sessions::PartnerVisitor, schedule_offer::repeated},
     workspace::PhoneJob,
 };
 use anyhow::{Context, Result, ensure};
@@ -22,7 +22,6 @@ use togle_session::{
     AgentProfile, DeviceGeniRequest, DeviceGeniResult, PairedReply, Schedule, WorkspaceView,
     geni_work::Detail,
     goals::{CHANGED, GoalTarget, SessionUpdate},
-    schedules::JOB_LIMIT,
 };
 
 const YOLO: &str = "Change YOLO on the computer that runs the agent.";
@@ -49,14 +48,57 @@ impl Host {
                 groups: self.groups.read()?,
                 active_jobs: crate::server::active_sessions(&self.jobs),
             };
-            return sessions.share_goals(&mut self.reach_setup, folder, peer, fresh, resting);
+            let delivers = matches!(fresh.request.query, Query::Deliver { .. });
+            if delivers && self.control.read_only().is_some() {
+                return Ok(Report::Denied);
+            }
+            let mut report =
+                sessions.share_goals(&mut self.reach_setup, folder, peer, fresh, resting)?;
+            if let Report::Updates { rows, .. } = &mut report {
+                self.mark_rows(rows)?;
+            }
+            return Ok(report);
         }
         let access = Access::current(&mut self.reach_setup, peer, folder, &fresh.request)?;
         let may_start =
             peer::can_start(&mut self.reach_setup, peer, folder, &fresh.request).unwrap_or(false);
         let from_phone = fresh.request.phone.is_some();
+        // Agents that a person here lets only read get nothing from another
+        // computer either.
+        if let Query::Act { .. } | Query::Start { .. } = &fresh.request.query
+            && let Some(why) = self.control.read_only()
+        {
+            return Ok(refused(why));
+        }
         let Fresh { id, at, request } = fresh;
         match request.query {
+            Query::Team { request: team } => {
+                if team.writes() {
+                    self.once(peer, id, at)?;
+                }
+                let phone = request.phone.as_ref();
+                let response = self.goal_team(folder, peer, phone, access.terminal, *team);
+                Ok(Report::Team {
+                    response: Box::new(response),
+                })
+            }
+            Query::Partners { ask } => {
+                // A phone has no sessions of its own.
+                ensure!(!from_phone, CHANGED);
+                if ask.writes() {
+                    self.once(peer, id, at)?;
+                }
+                let visitor = PartnerVisitor {
+                    device: peer.pass.keys.device.clone(),
+                    joined: peer.pass.membership(),
+                    name: peer.pass.name.clone(),
+                    folder: folder.to_owned(),
+                    terminal: access.terminal,
+                };
+                Ok(Report::Partners {
+                    says: Box::new(self.serve_partner(&visitor, *ask)),
+                })
+            }
             Query::Read { target, before } => {
                 let mut detail =
                     self.shared_detail(folder, &target, access.terminal, before.as_deref())?;
@@ -105,8 +147,10 @@ impl Host {
                     membership: peer.pass.membership(),
                     request: id.into(),
                 };
+                let mut devices = vec![peer.sender()];
+                devices.extend(request.phone.as_ref().map(peer::Viewer::sender));
                 Ok(
-                    match self.carry_out(target.session, &act, &name, Some(origin)) {
+                    match self.carry_out(target.session, &act, &name, Some(origin), devices) {
                         Ok(()) => Report::Acted { target },
                         Err(error) => refused(&error.to_string()),
                     },
@@ -114,7 +158,7 @@ impl Host {
             }
             Query::Workers => {
                 ensure!(may_start, CHANGED);
-                self.shared_workers(folder, peer)
+                self.shared_workers(folder, peer, request.phone.as_ref())
             }
             Query::Start { worker, text } => {
                 ensure!(may_start, CHANGED);
@@ -144,6 +188,25 @@ impl Host {
             }
             _ => anyhow::bail!(CHANGED),
         }
+    }
+
+    /// Tells what only this computer knows about its agents: which of them lead
+    /// others, and that none takes a message while they only read.
+    fn mark_rows(&mut self, rows: &mut [SessionUpdate]) -> Result<()> {
+        let leads = self.leading.leads()?;
+        let read_only = self.control.read_only().is_some();
+        for row in rows {
+            if leads.contains(&row.session.target.session) {
+                row.marks.get_or_insert_default().leads = true;
+            }
+            if read_only {
+                row.session.can_send = false;
+                if let Some(marks) = &mut row.marks {
+                    marks.takes = false;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A change is accepted once, however often its request arrives.
@@ -181,7 +244,24 @@ impl Host {
         self.read_resting(&Row::new(update, crate::computer::label()), before)
     }
 
-    fn shared_workers(&mut self, folder: &Path, peer: &Peer<'_>) -> Result<Report> {
+    fn shared_workers(
+        &mut self,
+        folder: &Path,
+        peer: &Peer<'_>,
+        phone: Option<&peer::Viewer>,
+    ) -> Result<Report> {
+        let usage = match phone {
+            Some(phone) => match peer.book.trusted(&phone.device, peer.now) {
+                Some(pass) => self.reach_setup.access.project(
+                    peer.book,
+                    pass,
+                    folder,
+                    WorkspaceView::AgentUsage,
+                )?,
+                None => false,
+            },
+            None => true,
+        };
         let jobs =
             self.reach_setup
                 .access
@@ -195,19 +275,23 @@ impl Host {
                     && AgentProfile::valid_shared_name(&choice.profile.name)
                     && choice.worker.name.len() <= 246
             })
-            .map(|choice| choice.worker)
+            .map(|choice| {
+                let mut worker = choice.worker;
+                worker.remaining = worker.remaining.filter(|_| usage);
+                worker
+            })
             .take(WORKERS)
             .collect();
         crate::server::checks::label_workers(&mut workers);
         let scheduled = self.workspace.scheduled_jobs((peer.now / 1000) as i64);
-        let shared = scheduled
-            .jobs
-            .iter()
-            .filter(|job| jobs && shared_schedule(job, folder));
+        let shared = match jobs {
+            true => shared_schedules(&scheduled.jobs, folder),
+            false => Vec::new(),
+        };
         Ok(Report::Workers {
             folder: agents::name_of(&place),
             workers,
-            jobs: shared.take(JOB_LIMIT).map(peer::Job::new).collect(),
+            jobs: shared.into_iter().map(peer::Job::new).collect(),
         })
     }
 
@@ -223,7 +307,7 @@ impl Host {
     ) -> Result<Report> {
         let Some(offer) = self.schedule_offer(folder, peer)? else {
             return Ok(refused(
-                "This computer does not allow new schedules. Check its access in Devices.",
+                "This computer does not allow new schedules. Turn on Schedule new tasks for this device under Settings → Devices & access.",
             ));
         };
         let Some(profile) = offer.profiles.get(worker) else {
@@ -249,15 +333,12 @@ impl Host {
         };
         let now = (peer.now / 1000) as i64;
         let report = self.workspace.scheduled_jobs(now);
-        let existing = report
+        let mut existing = report
             .jobs
             .iter()
             .filter(|job| shared_schedule(job, folder));
-        if existing.clone().any(|job| repeated(job, &schedule)) {
+        if existing.any(|job| repeated(job, &schedule)) {
             return Ok(refused("This job is already scheduled there."));
-        }
-        if existing.count() >= JOB_LIMIT {
-            return Ok(refused("This project has no room for another schedule."));
         }
         let (id, at) = request;
         self.once(peer, id, at)?;

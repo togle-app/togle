@@ -45,6 +45,7 @@ impl LiveTerminal {
         self.typed.taken = taken;
         self.typed.ahead.came(&frame, taken, now);
         self.typed.received = true;
+        self.shells.drawn += 1;
         let ahead = self.typed.ahead.line(&frame, now);
         self.typed.until = self.typed.ahead.changes_in(now).map(|left| now + left);
         self.typed.shows = ahead.is_some();

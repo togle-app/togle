@@ -1,15 +1,19 @@
 //! Lend the pane's connection to one worker. The original connection owns
 //! the keyboard lease. A second client must never replay ambiguous input.
 use super::{Action, Client, Duration, Instant, Reply, egui, writes::Writes};
-use anyhow::{Result, bail};
+use crate::parting::Open;
+use anyhow::{Result, anyhow, bail};
 use std::{
     io,
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     thread,
 };
 
 type Job = Box<dyn FnOnce() + Send>;
 pub(super) enum Done {
+    /// What the host said to an order, and the input that is left after it.
+    Ordered(Result<Option<PathBuf>>, Option<u64>),
     Denied(anyhow::Error),
     Input(Result<(u64, Option<String>)>),
     Read(u64, io::Result<Box<Reply>>),
@@ -60,14 +64,15 @@ impl<T: Send + 'static> Worker<T> {
         Ok(())
     }
 
-    fn poll(&mut self) -> io::Result<Option<T>> {
+    /// Waits as long as `left` for what the worker has done.
+    fn poll(&mut self, left: Duration) -> io::Result<Option<T>> {
         let Some(read) = self.answer.as_ref() else {
             return Ok(None);
         };
-        let result = match read.try_recv() {
+        let result = match read.recv_timeout(left) {
             Ok(done) => Ok(Some(done)),
-            Err(TryRecvError::Empty) => return Ok(None),
-            Err(TryRecvError::Disconnected) => Err(io::Error::other("Terminal worker stopped")),
+            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("Terminal worker stopped")),
         };
         self.answer = None;
         result
@@ -99,6 +104,12 @@ impl Connection {
     pub(crate) fn supports_hand_back(&self) -> bool {
         self.client.as_ref().is_some_and(Client::supports_hand_back)
     }
+    /// The host tells what a shell printed. False while a worker has the
+    /// connection.
+    pub(crate) fn supports_shell_output(&self) -> bool {
+        let client = self.client.as_ref();
+        client.is_some_and(Client::supports_shell_output)
+    }
     pub(super) fn reading(&self) -> bool {
         self.busy() && self.sending == 0
     }
@@ -125,8 +136,8 @@ impl Connection {
         Ok(())
     }
 
-    pub(super) fn poll(&mut self) -> io::Result<Option<Done>> {
-        let Some((client, done)) = self.work.poll()? else {
+    pub(super) fn poll(&mut self, left: Duration) -> io::Result<Option<Done>> {
+        let Some((client, done)) = self.work.poll(left)? else {
             if !self.busy() && self.client.is_none() {
                 return Err(io::Error::other(
                     "The terminal connection stopped. Reconnect to continue.",
@@ -143,6 +154,107 @@ impl Connection {
         self.work.answer = None;
         self.sending = 0;
     }
+}
+
+/// What someone asks of the program in a pane. Only the connection that types
+/// there may do it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// The agent with this process finishes by itself.
+    Finish(u32),
+    Stop,
+    /// Someone goes on with the agent in a terminal of their own.
+    HandBack(u32),
+    /// The words of the task go into the terminal.
+    Type,
+}
+
+impl Order {
+    pub(crate) fn says(self) -> &'static str {
+        match self {
+            Self::Finish(_) => "Asking the agent to finish…",
+            Self::Stop => "Stopping…",
+            Self::HandBack(_) => "Handing over the terminal…",
+            Self::Type => "Typing your words in…",
+        }
+    }
+
+    /// Why it can't go out before the last keys are through.
+    pub(super) fn waits_for_keys(self) -> &'static str {
+        match self {
+            Self::Finish(_) => "Wait for the paste to finish before ending the agent.",
+            Self::HandBack(_) => "Wait for the paste to finish before handing back the terminal.",
+            Self::Stop | Self::Type => "The terminal is busy. Try again in a moment.",
+        }
+    }
+
+    pub(super) fn unconfirmed(self) -> &'static str {
+        match self {
+            Self::Finish(_) | Self::Stop => {
+                "Togle did not confirm the end. Check the terminal before trying again."
+            }
+            Self::HandBack(_) => {
+                "Togle did not confirm the handover. Check the terminal before trying again."
+            }
+            Self::Type => {
+                "Togle did not confirm the words. Check the terminal before typing them again."
+            }
+        }
+    }
+}
+
+/// Carries out an order once. To end a program, a pane without the input takes
+/// it for as long as that needs.
+pub(super) fn carry_out(
+    client: &mut Client,
+    session: u64,
+    pid: Option<u32>,
+    mut input: Option<u64>,
+    order: Order,
+) -> Done {
+    let _open = Open::new();
+    let borrows = input.is_none() && matches!(order, Order::Finish(_) | Order::Stop);
+    if borrows {
+        match crate::pane_input::acquire(client, session, pid) {
+            Ok(next) => input = Some(next),
+            Err(error) => return Done::Ordered(Err(error), None),
+        }
+    }
+    let action = match order {
+        Order::Finish(pid) => Action::FinishAgent {
+            session,
+            pid,
+            sequence: input.unwrap_or_default(),
+        },
+        Order::Stop => Action::Stop { session },
+        Order::HandBack(pid) => Action::HandBackAgent { session, pid },
+        Order::Type => Action::TypeAgentTask { session },
+    };
+    let reply = client.call(action);
+    // The input goes with the connection that had it.
+    let lost = reply.is_err();
+    let result = match (order, reply) {
+        (Order::Finish(_), Ok(Reply::Queued)) => {
+            input = input.map(|next| next + 1);
+            Ok(None)
+        }
+        (Order::Stop | Order::Type, Ok(Reply::Ok)) => Ok(None),
+        (Order::HandBack(_), Ok(Reply::AttachProgram(program))) => {
+            input = None;
+            Ok(Some(program))
+        }
+        (_, Ok(Reply::Error(error))) => Err(anyhow!("{error}")),
+        _ => Err(anyhow!("{}", order.unconfirmed())),
+    };
+    let gone = order == Order::Stop && result.is_ok();
+    if borrows && !gone && !lost {
+        let _ = client.call(Action::Release { session });
+        input = None;
+    }
+    if lost {
+        input = None;
+    }
+    Done::Ordered(result, input)
 }
 
 pub(super) fn write(
@@ -215,9 +327,9 @@ mod tests {
         };
         assert!(connection.reading());
         drop(tx);
-        assert!(connection.poll().is_err());
+        assert!(connection.poll(Duration::ZERO).is_err());
         assert!(!connection.busy());
-        assert!(connection.poll().is_err());
+        assert!(connection.poll(Duration::ZERO).is_err());
     }
 
     #[test]
@@ -241,7 +353,7 @@ mod tests {
         })
         .unwrap();
         started.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(work.poll().unwrap().is_none());
+        assert!(work.poll(Duration::ZERO).unwrap().is_none());
         unlock.send(()).unwrap();
         assert_eq!(
             work.answer

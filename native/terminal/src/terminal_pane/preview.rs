@@ -1,9 +1,9 @@
 //! Some Codex redraws arrive a whole burst of keystrokes late, even on the
 //! same machine. Preview only confirmed, ordinary typing in its input box.
-use super::{Frame, Live, Look, Screen, after, screen::Touched};
+use super::{Frame, Live, Look, Screen, screen::Touched};
 use eframe::egui::{Event, Id, Key, Modifiers, Ui};
 use std::time::Instant;
-use togle_native_terminal::{ahead::Ahead, keyboard::Held};
+use togle_native_terminal::{ahead::Ahead, canvas::after, keyboard::Held};
 use togle_session::{Provider, Session};
 
 #[derive(Default)]
@@ -726,6 +726,7 @@ mod tests {
             follows: true,
             writable: true,
             back: 0,
+            shown: 0,
             above: Some(0),
             focus,
             quiet: false,

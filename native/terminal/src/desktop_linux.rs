@@ -6,6 +6,10 @@ use ashpd::desktop::{
 use async_channel::{Receiver, Sender};
 use eframe::egui;
 use futures_lite::{StreamExt, future};
+use togle_native_terminal::{
+    pages::settings::{Button, Row},
+    view::Look,
+};
 
 const ALERT: &str = "togle-geni-attention";
 const REVIEW: &str = "review";
@@ -87,40 +91,54 @@ impl DesktopAlerts {
         (review, quick)
     }
 
-    pub fn quick_task_settings(&mut self, ui: &mut egui::Ui) {
-        if self.shortcut.is_some() {
-            let label = if self.shortcut_ready {
-                "Disable system quick-task shortcut"
-            } else {
-                "Cancel shortcut setup"
-            };
-            if ui.button(label).clicked() {
-                self.shortcut = None;
-                self.shortcut_ready = false;
-            }
-        } else if ui.button("Enable system quick-task shortcut").clicked() {
-            self.shortcut_generation += 1;
-            let id = self.shortcut_generation;
-            let (stop, stopped) = async_channel::bounded(1);
-            let ctx = ui.ctx().clone();
-            let report = self.actions.clone();
-            let worker = std::thread::Builder::new()
-                .name("togle-linux-shortcuts".into())
-                .spawn(move || {
-                    pollster::block_on(async {
-                        let result = keyboard_shortcut(&report, &ctx, id, &stopped).await;
-                        if result.is_err() && !stopped.is_closed() {
-                            emit(&report, &ctx, Action::ShortcutUnavailable(id));
-                        }
-                    });
-                });
-            self.shortcut_error = worker.is_err();
-            if worker.is_ok() {
-                self.shortcut = Some(stop);
-            }
+    /// The line in the settings about the key that opens the quick task from
+    /// every app. A press on `true` asks the desktop for it, and one on `false`
+    /// gives it back.
+    pub fn quick_task_row<'a>(&self) -> Row<'a, bool> {
+        let (words, label, asks) = match (self.shortcut.is_some(), self.shortcut_ready) {
+            (false, _) => ("Enable", "Enable system quick-task shortcut", true),
+            (true, false) => ("Cancel", "Cancel shortcut setup", false),
+            (true, true) => ("Disable", "Disable system quick-task shortcut", false),
+        };
+        let row = Row::new("System quick-task shortcut");
+        let row = if self.shortcut_error {
+            row.trouble("The desktop shortcut is unavailable. Ctrl+Shift+F10 works inside Togle.")
+        } else if self.shortcut.is_some() && !self.shortcut_ready {
+            row.note("Waiting for the desktop…")
+        } else {
+            row.note("Opens the task box from any app.")
+        };
+        row.button(Button::new(Look::Outline, words, asks).label(label))
+    }
+
+    /// Asks the desktop for the key of the quick task, or gives it back.
+    pub fn set_quick_task_key(&mut self, ctx: &egui::Context, on: bool) {
+        if !on {
+            self.shortcut = None;
+            self.shortcut_ready = false;
+            return;
         }
-        if self.shortcut_error {
-            ui.weak("The desktop shortcut is unavailable. Ctrl+Shift+F10 works inside Togle.");
+        if self.shortcut.is_some() {
+            return;
+        }
+        self.shortcut_generation += 1;
+        let id = self.shortcut_generation;
+        let (stop, stopped) = async_channel::bounded(1);
+        let ctx = ctx.clone();
+        let report = self.actions.clone();
+        let worker = std::thread::Builder::new()
+            .name("togle-linux-shortcuts".into())
+            .spawn(move || {
+                pollster::block_on(async {
+                    let result = keyboard_shortcut(&report, &ctx, id, &stopped).await;
+                    if result.is_err() && !stopped.is_closed() {
+                        emit(&report, &ctx, Action::ShortcutUnavailable(id));
+                    }
+                });
+            });
+        self.shortcut_error = worker.is_err();
+        if worker.is_ok() {
+            self.shortcut = Some(stop);
         }
     }
 }
@@ -210,7 +228,7 @@ async fn keyboard_shortcut(
     let run = async {
         let mut activated = shortcuts.receive_activated().await?;
         let key =
-            NewShortcut::new(QUICK, "Open Quick Task in Togle").preferred_trigger("CTRL+SHIFT+F10");
+            NewShortcut::new(QUICK, "Open Quick task in Togle").preferred_trigger("CTRL+SHIFT+F10");
         let bound = shortcuts
             .bind_shortcuts(&session, &[key], None, Default::default())
             .await?;

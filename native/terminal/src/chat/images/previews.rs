@@ -1,6 +1,6 @@
 //! Local transcript pictures. Resolve a single visible attachment at a time.
 //! No file paths or raw transcript data are needed by the window.
-use super::{FileAction, FileTag, ImageAttachment, Pressed, save};
+use super::{FileAction, FileTag, ImageAttachment, Pressed, file_tags, save};
 use eframe::egui::{
     self, Align, ColorImage, Context, Id, Layout, Rect, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, vec2,
@@ -164,9 +164,9 @@ impl Pictures {
                     let file = FileTag {
                         name: &image.name,
                         copy: image.copied,
-                        draft: false,
                     };
-                    if file.show(&mut child) == Some(FileAction::Save) {
+                    let pressed_here = file_tags(&mut child, false, [file]);
+                    if let Some((_, FileAction::Save)) = pressed_here {
                         save(image, self.session, pressed);
                     }
                 }

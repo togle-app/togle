@@ -1,8 +1,14 @@
 //! Render a verified target from the desktop host after an AI reply.
 //! The model's words cannot choose a destination or grant access.
-use super::{Client, Destination, Geni, Pending, assistant};
-use assistant::OpenPage;
-use togle_session::geni_workspace::{Answer, Target, commands::Page};
+use super::{
+    Client, Destination, Geni, Pending, assistant,
+    dialogs::{Kind, Skill},
+};
+use assistant::{Known, OpenPage};
+use togle_session::geni_workspace::{
+    Answer, Target,
+    commands::{Page, PreferenceRequest, preference},
+};
 
 impl Geni {
     pub(super) fn workspace_result(
@@ -36,53 +42,46 @@ impl Geni {
         }
         match target {
             Target::Updates(filter) => {
-                if self.goals.available() {
-                    self.goals.updates(&filter);
-                    self.goal_request(client);
-                } else {
-                    self.prompt_error =
-                        Some("Update the desktop host to browse agent updates.".into())
-                }
+                self.open = true;
+                self.answer_here("Show agent updates".into(), Known::Updates(filter));
             }
-            Target::Goal(title) => {
-                if self.goals.available() {
-                    self.goals.open(&title);
-                    self.goal_request(client);
-                } else {
-                    self.prompt_error = Some("Update the desktop host to use goals.".into())
-                }
-            }
+            Target::Goal(title) => return Some(Destination::PlanGoal(title)),
             Target::Checks(interval) => {
                 if client.supports_geni_checks() {
                     self.checks.open(interval)
                 } else {
-                    self.prompt_error = Some("Update the desktop host to use To-do checks.".into())
+                    self.prompt_error =
+                        Some("Update Togle on this computer to use automatic tasks.".into())
                 }
             }
-            Target::Settings | Target::Preferences => {
-                if let Err(reason) = self.assistant.open_requested(&target, request) {
-                    self.prompt_error = Some(reason.into());
-                    if self.draft.is_empty() {
-                        self.draft.text = request.to_owned();
-                    }
-                } else {
-                    self.memory_request(client)
-                }
+            Target::Settings => return Some(Destination::Assistant),
+            Target::Preferences if self.remembers() => {
+                let Some(PreferenceRequest::Teach(text)) = preference(request) else {
+                    return Some(Destination::Remembered);
+                };
+                self.review_preference(client, text.to_owned());
+            }
+            Target::Preferences => {
+                self.prompt_error = Some(
+                    "Geni keeps no preferences on this computer. Choose another one to review them."
+                        .into(),
+                );
+                self.keep_words(request);
+            }
+            Target::Models if self.chooses_model() => {
+                self.show_models();
+                return Some(Destination::AiConnection);
             }
             Target::Models => {
-                if self.models.open() {
-                    self.model_request(client)
-                } else {
-                    self.prompt_error =
-                        Some("Chat models are unavailable on this connection.".into())
-                }
+                self.prompt_error = Some("Chat models are unavailable on this connection.".into());
             }
-            Target::Skills | Target::CreateSkill => {
-                if self.skills.open_requested(target == Target::CreateSkill) {
-                    self.skill_request(client)
-                } else {
-                    self.prompt_error = Some("Skills are unavailable on this connection.".into())
-                }
+            Target::Skills | Target::CreateSkill if !self.skills.available() => {
+                self.prompt_error = Some("Skills are unavailable on this connection.".into());
+            }
+            Target::Skills => return Some(Destination::Skills),
+            Target::CreateSkill => {
+                self.skills.refresh();
+                self.open_dialog(Kind::Skill(Skill::new(String::new())));
             }
             Target::Profiles => return Some(Destination::Profiles),
             Target::Service(service) => {

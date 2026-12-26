@@ -7,7 +7,6 @@ fn unfinished_input_preserves_the_reply_conflict_and_typed_answers() {
         draft: LocalDraft {
             text: "Unconfirmed reply".into(),
             quote: Quote::from_visible_text("Original reply"),
-            version: 12,
             conflict: true,
         },
         ..ChatPanel::default()
@@ -17,7 +16,6 @@ fn unfinished_input_preserves_the_reply_conflict_and_typed_answers() {
     reopened.restore_unfinished_input(current.take_unfinished_input().unwrap());
     assert!(reopened.draft.conflict);
     assert_eq!(reopened.draft.text, "Unconfirmed reply");
-    assert_eq!(reopened.draft.version, 12);
     assert_eq!(reopened.draft.quote.unwrap().as_str(), "Original reply");
     assert_eq!(
         reopened.requests.written(32, "result"),
@@ -93,4 +91,61 @@ fn yolo_can_be_switched_only_where_togle_hears_the_agent() {
     view.disconnected = false;
     master.ended = true;
     assert_eq!(control(&master, &view), Err(shared::STOPPED_PERMISSIONS));
+}
+
+/// YOL-01, YOL-04: the dialog names every command that YOLO approves at once,
+/// or says that a person still decides. The host hears which ones it named.
+#[test]
+fn the_yolo_review_shows_every_command_that_waits() {
+    let mut master = session();
+    master.folder = "/work".into();
+    let mut view = working(Vec::new());
+    assert_eq!(waiting(&master, &view), Waiting::default());
+    let asks = |id, runs: &str, folder: &str, details: togle_session::RequestDetails| ChatRequest {
+        id,
+        prompt: Prompt::Command {
+            command: runs.into(),
+            folder: folder.into(),
+            approve: true,
+            deny: true,
+            details,
+        },
+    };
+    let plain = togle_session::RequestDetails::default;
+    let apart = togle_session::RequestDetails {
+        note: Some("Runs in the background.".into()),
+        reason: Some("The old build is in the way".into()),
+        mark: Some("ab".into()),
+        ..plain()
+    };
+    view.pending = vec![
+        asks(4, "git diff --stat", "/work/", plain()),
+        asks(6, "rm -rf build", "/work/old", apart),
+    ];
+    let waits = waiting(&master, &view);
+    let page = yolo_page(&master, &waits);
+    let shown: Vec<_> = page.pending.iter().map(|one| &*one.command).collect();
+    assert_eq!(shown, ["git diff --stat", "rm -rf build"]);
+    assert!(page.pending[0].about.is_empty());
+    let about = [
+        "/work/old",
+        "Runs in the background.",
+        "The old build is in the way",
+    ];
+    assert_eq!(page.pending[1].about, about);
+    assert!(page.decides.is_none() && !page.ends);
+    let seen: Vec<_> = waits.seen.iter().map(|one| one.request).collect();
+    assert_eq!(seen, [4, 6]);
+    assert_eq!(waits.seen[1].mark.as_deref(), Some("ab"));
+
+    // Nothing says yes to this one but a person.
+    let here = togle_session::RequestDetails {
+        here_only: true,
+        ..plain()
+    };
+    view.pending.push(asks(8, "NewTool\n{}", "/work", here));
+    let waits = waiting(&master, &view);
+    let page = yolo_page(&master, &waits);
+    assert_eq!((page.pending.len(), waits.seen.len()), (2, 2));
+    assert_eq!(page.decides.as_deref(), Some(HERE));
 }

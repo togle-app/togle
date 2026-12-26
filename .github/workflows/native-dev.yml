@@ -50,6 +50,13 @@ jobs:
       - run: cargo test --locked -p togle-native-host release::tests::verifies_a_compatible_signed_update_and_rejects_changes -- --ignored --exact
       - if: runner.os == 'Windows'
         run: node --test ../test/install-scripts.test.mjs
+      - if: runner.os == 'Linux'
+        name: Install headers for desktop voice
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libpulse-dev
+      - name: Check Studio control and meeting capture without a microphone
+        run: cargo test --locked -p togle-native-host --features voice --lib -- voice::studio::tests voice::capture::tests
       - if: runner.os == 'Windows'
         run: cargo test --locked -p togle-native-host --features voice voice::tests
       - if: runner.os == 'Linux'

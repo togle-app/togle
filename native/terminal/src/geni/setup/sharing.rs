@@ -1,10 +1,11 @@
 //! Manage the shared project from the local managing desktop. The running
 //! VPS supplies a short-lived review. Every change needs a separate click.
 mod assistant;
-use super::{DESKTOP, confirmed};
+use super::draw::{self, confirmed, note, press, warning};
 use eframe::egui::Ui;
-use togle_native_terminal::ui::page::{
-    self, ButtonStyle, Card, Item, SmallStyle, Tip, Words, button, small_button,
+use togle_native_terminal::{
+    pages::settings::{Button, Choice, Line, Row},
+    view::Look,
 };
 use togle_session::{
     DeviceSetup, PairedHost,
@@ -50,12 +51,15 @@ impl Link {
     }
     /// The server and the device that a review is about.
     fn show(&self, ui: &mut Ui) {
-        Card::Plain.show(ui, DESKTOP, |ui| {
-            Words::Title.show(ui, DESKTOP, format!("VPS · {}", self.name));
-            Words::Body.show(ui, DESKTOP, who(&self.recipient));
-            let device = format!("Device ID · {}", self.recipient.device);
-            Words::Small.show(ui, DESKTOP, device);
-        });
+        let recipient = &self.recipient;
+        draw::card(
+            ui,
+            [
+                Line::Strong(format!("VPS · {}", self.name)),
+                Line::Text(who(recipient)),
+                Line::Small(format!("Device ID · {}", recipient.device)),
+            ],
+        );
     }
 }
 
@@ -102,13 +106,6 @@ fn who(recipient: &Recipient) -> String {
     };
     format!("{role} · {}", recipient.name)
 }
-fn note(ui: &mut Ui, text: &str) {
-    Words::Note.show(ui, DESKTOP, text);
-}
-fn press(ui: &mut Ui, text: &str, style: ButtonStyle, enabled: bool) -> bool {
-    button(ui, DESKTOP, text, style, enabled).clicked()
-}
-
 impl Sharing {
     pub(super) fn active(&self) -> bool {
         self.link.is_some()
@@ -162,7 +159,7 @@ impl Sharing {
         status: &DeviceSetup,
         approved: Option<&str>,
     ) -> Option<Operation> {
-        page::section(ui, DESKTOP, "Share a VPS project", None);
+        draw::section(ui, "Share a VPS project");
         note(
             ui,
             "Choose a device to read or change its access. The SSH destination above must be this VPS.",
@@ -174,8 +171,8 @@ impl Sharing {
             .iter()
             .filter(|h| h.server && approved.is_none_or(|id| id == h.device))
         {
-            Words::Title.show(ui, DESKTOP, format!("VPS · {}", host.name));
-            Words::Small.show(ui, DESKTOP, format!("Device ID · {}", host.device));
+            draw::strong(ui, format!("VPS · {}", host.name));
+            note(ui, format!("Device ID · {}", host.device));
             let links: Vec<_> = status
                 .server_recipients
                 .iter()
@@ -185,31 +182,23 @@ impl Sharing {
                 continue;
             }
             found = true;
-            ui.push_id(&host.device, |ui| {
-                Card::Rows.show(ui, DESKTOP, |ui| {
-                    for (index, link) in links.into_iter().enumerate() {
-                        let recipient = &link.recipient;
-                        let twice = status
-                            .server_recipients
-                            .iter()
-                            .filter(|r| r.name == recipient.name && r.phone == recipient.phone)
-                            .count()
-                            > 1;
-                        let device = if twice { &recipient.device } else { "" };
-                        let name = who(recipient);
-                        let row = Item::new(&name, device).divided(index > 0);
-                        if row.show(ui, DESKTOP, true).clicked() {
-                            picked = Some(link);
-                        }
-                    }
-                });
+            let rows = links.into_iter().map(|link| {
+                let recipient = &link.recipient;
+                let twice = status
+                    .server_recipients
+                    .iter()
+                    .filter(|r| r.name == recipient.name && r.phone == recipient.phone)
+                    .count()
+                    > 1;
+                let device = if twice { recipient.device.as_str() } else { "" };
+                Choice::new(who(recipient), link.clone()).note(device)
             });
+            picked = draw::choices(ui, &host.device, rows.collect()).or(picked);
         }
         if !found {
-            Tip::Note.show(
+            draw::body(
                 ui,
-                DESKTOP,
-                "Check that this server is in the group and that both Dev hosts are up to date.",
+                "Check that this server is in the group and that Togle is up to date on both computers.",
             );
         }
         let link = picked?;
@@ -226,14 +215,12 @@ impl Sharing {
         if !link.current(status) {
             *self = Self::default();
             let gone = "The pairing changed. Choose the server and device again.";
-            Tip::Warning.show(ui, DESKTOP, gone);
+            warning(ui, gone);
             return None;
         }
         link.show(ui);
         if let Some(assistant) = &mut self.assistant {
-            if !assistant.edited()
-                && press(ui, "Back to project permissions", ButtonStyle::Link, true)
-            {
+            if !assistant.edited() && press(ui, Look::Text, "Back to project permissions", true) {
                 self.assistant = None;
                 return Some(link.request(None));
             }
@@ -247,13 +234,13 @@ impl Sharing {
         } else {
             "Choose another device"
         };
-        if press(ui, other, ButtonStyle::Link, true) {
+        if press(ui, Look::Text, other, true) {
             *self = Self::default();
             return None;
         }
         if link.recipient.phone
             && !self.edited()
-            && press(ui, "Ask Geni on this VPS", ButtonStyle::Secondary, true)
+            && press(ui, Look::Outline, "Ask Geni on this VPS", true)
         {
             self.assistant = Some(assistant::Assistant::default());
             self.saved = false;
@@ -268,12 +255,14 @@ impl Sharing {
     /// right under it.
     fn rights(&mut self, ui: &mut Ui, link: &Link) -> Option<Operation> {
         let Some(review) = self.review.clone() else {
-            Tip::Warning.show(ui, DESKTOP, "Couldn’t read the access. Check the server, its shared project and the pairing. Read the current settings before you try a change again.");
-            return press(ui, "Check access again", ButtonStyle::Secondary, true)
+            warning(
+                ui,
+                "Couldn’t read the access. Check the server, its shared project and the pairing. Read the current settings before you try a change again.",
+            );
+            return press(ui, Look::Outline, "Check access again", true)
                 .then(|| link.request(None));
         };
-        let project = format!("Shared project · {}", review.project);
-        Words::Title.show(ui, DESKTOP, project);
+        draw::strong(ui, format!("Shared project · {}", review.project));
         if self.saved {
             confirmed(ui, "VPS confirmed these permissions");
         }
@@ -284,56 +273,47 @@ impl Sharing {
         let shown = Right::ALL
             .into_iter()
             .filter(|right| right.supported(review.automation) || review.allow.contains(right));
-        let mut changed = None;
-        Card::Rows.show(ui, DESKTOP, |ui| {
-            for (index, right) in shown.enumerate() {
-                let on = self.choices.contains(&right);
-                let row = Item::new(label(right), "").check(on).divided(index > 0);
-                let allowed = right.prerequisites_met(&self.choices);
-                if row.show(ui, DESKTOP, allowed).clicked() {
-                    changed = Some((right, !on));
-                }
-            }
+        let rows = shown.map(|right| {
+            let on = self.choices.contains(&right);
+            let allowed = right.prerequisites_met(&self.choices);
+            let row = Row::new(label(right)).switch(on, allowed.then_some((right, !on)));
+            Line::Row(row)
         });
+        let rows: Vec<_> = rows.collect();
+        let changed = draw::controls(ui, "rights", rows);
         if let Some((right, on)) = changed {
             toggle(&mut self.choices, right, on);
             self.saved = false;
         }
         let edited = self.edited();
-        if press(
-            ui,
-            "Review permission changes",
-            ButtonStyle::Primary,
-            edited,
-        ) {
+        if press(ui, Look::Primary, "Review permission changes", edited) {
             self.confirming = true;
         }
-        (!edited
-            && small_button(ui, DESKTOP, "Refresh permissions", SmallStyle::Quiet, true).clicked())
-        .then(|| link.request(None))
+        (!edited && press(ui, Look::Text, "Refresh permissions", true)).then(|| link.request(None))
     }
 
     /// The changes in words, before the server takes them.
     fn confirm(&mut self, ui: &mut Ui, link: &Link) -> Option<Operation> {
         let review = self.review.clone()?;
-        Words::Title.show(ui, DESKTOP, "Review permission changes");
+        draw::strong(ui, "Review permission changes");
         let added: Rights = self.choices.difference(&review.allow).copied().collect();
         let removed: Rights = review.allow.difference(&self.choices).copied().collect();
-        Card::Plain.show(ui, DESKTOP, |ui| {
-            for right in &added {
-                Words::Body.show(ui, DESKTOP, format!("Allow · {}", label(*right)));
-            }
-            for right in &removed {
-                Words::Body.show(ui, DESKTOP, format!("Remove · {}", label(*right)));
-            }
-        });
+        let named = |what: &'static str| {
+            move |right: &Right| Line::Text(format!("{what} · {}", label(*right)))
+        };
+        let changes = added.iter().map(named("Allow"));
+        let changes = changes.chain(removed.iter().map(named("Remove")));
+        draw::card(ui, changes);
         if !removed.is_empty() {
-            Tip::Warning.show(ui, DESKTOP, "Removing access also removes the controls that depend on it, including private Inbox discussions or task edits. Jobs that this device created pause.");
+            warning(
+                ui,
+                "Removing access also removes the controls that depend on it, including private Inbox discussions or task edits. Jobs that this device created pause.",
+            );
         }
         if added.contains(&Right::ScheduleCreation) {
             note(
                 ui,
-                "This device sees the agents of the project and their remaining allowance. It can edit or remove schedules it creates.",
+                "This device sees the agents of the project. It can edit or remove schedules it creates.",
             );
         }
         let works = [
@@ -349,15 +329,20 @@ impl Sharing {
             );
         }
         let apply = format!("Apply on {}", link.name);
-        if press(ui, &apply, ButtonStyle::Primary, true) {
-            self.saving = true;
-            return Some(link.request(Some(Change {
-                review: review.review,
-                allow: self.choices.clone(),
-            })));
-        }
-        if press(ui, "Back to permissions", ButtonStyle::Secondary, true) {
-            self.confirming = false;
+        let ways = vec![
+            Button::new(Look::Plain, "Back to permissions", false),
+            Button::new(Look::Primary, apply, true),
+        ];
+        match draw::finish(ui, ways) {
+            Some(true) => {
+                self.saving = true;
+                return Some(link.request(Some(Change {
+                    review: review.review,
+                    allow: self.choices.clone(),
+                })));
+            }
+            Some(false) => self.confirming = false,
+            None => {}
         }
         None
     }

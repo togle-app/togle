@@ -1,8 +1,8 @@
 //! One-time upgrade of an old interactive Codex record. Do the sign-in
 //! lookup and history read off the host mutex so the other PTYs stay usable.
+use super::table::Mutex;
 use super::{Host, Provider, Reply, gate_closed};
 use anyhow::{Context, Result, ensure};
-use std::sync::Mutex;
 
 pub(super) fn resume(host: &Mutex<Host>, id: u64) -> Result<Reply> {
     let root = crate::codex::dev_home()?;
@@ -64,11 +64,11 @@ pub(super) fn resume(host: &Mutex<Host>, id: u64) -> Result<Reply> {
         !host.sessions.contains_key(&id) && !host.cli.contains_key(&id),
         "The selected session changed"
     );
-    host.make_room()?;
+    host.forget_ended();
     let (process, journal) = prepared.start(&root, |home, profile, thread| {
         host.ensure_thread_free(home, profile, thread)
     })?;
-    host.cli.insert(id, journal);
+    host.keep_journal(id, journal);
     host.insert(process)
 }
 
@@ -128,7 +128,7 @@ impl Host {
                 "The saved session changed"
             );
             if !self.sessions.contains_key(&id) {
-                self.make_room()?;
+                self.forget_ended();
             }
             let (process, journal) = reviewed.start(
                 &crate::codex::dev_home()?,
@@ -136,7 +136,7 @@ impl Host {
                 flags,
                 |home, profile, thread| self.ensure_thread_free(home, profile, thread),
             )?;
-            self.cli.insert(id, journal);
+            self.keep_journal(id, journal);
             self.insert(process)?;
             Ok(())
         })();
@@ -156,14 +156,14 @@ impl Host {
         let pass = from.book.trusted(from.device, now);
         let peer = crate::reach_setup::Peer {
             book: from.book,
-            pass: pass.context("Device membership expired")?,
+            pass: pass.context("This device’s access has ended")?,
             now,
             connection: from.connection,
         };
         let access = &mut self.reach_setup.access;
         ensure!(
             access.allowed(peer.book, peer.pass)? && access.terminal(peer.book, peer.pass)?,
-            "Terminal access changed on the host."
+            "Terminal access changed on that computer."
         );
         let id = note["act"]["task"].as_str().and_then(|id| id.parse().ok());
         let id = id.context("Select a session")?;

@@ -1,6 +1,7 @@
 import React,{useState} from 'react'
-import {accounts,hosts,canWrite} from './model'
+import {accounts,canWrite} from './model'
 import {folderKey,fullPath} from './projects'
+import {sessionVisible} from './coordination.js'
 import {useDesk,Btn,Modal,I} from './ui'
 
 export function Starters({project}){
@@ -9,7 +10,7 @@ export function Starters({project}){
  const allowed=canWrite(s,host,device)
  return <div className="starters" role="group" aria-label={'Start in '+folder}>
  {[['terminal','New terminal'],['bot','New agent']].map(([icon,name])=>{
-  const label=name+' in '+folder+' on '+hosts[host].name
+  const label=name+' in '+folder+' on '+s.devices[host].name
   return <button key={icon} title={allowed?label:'Offline or terminal input is off'} aria-label={label} disabled={!allowed} onClick={()=>show('newSession',{project,plain:icon==='terminal'})}><I n={icon} s={16}/></button>
  })}
  </div>
@@ -19,7 +20,8 @@ export function ProjectPicker({host,folder}){
  const [text,setText]=useState('')
  const [account,setAccount]=useState('work')
  const mine=pins.filter(p=>p.host===host)
- const recent=[...new Set(s.sessions.filter(x=>x.host===host).map(x=>x.project))]
+ const visible=s.sessions.filter(x=>x.host===host&&sessionVisible(s,device,x))
+ const recent=[...new Set(visible.map(x=>x.project))]
  const known=value=>mine.some(p=>folderKey(p)===folderKey({host,folder:value}))
  const available=recent.filter(value=>!known(value))
  const allowed=canWrite(s,host,device)
@@ -32,7 +34,7 @@ export function ProjectPicker({host,folder}){
   setPins(old=>old.filter(other=>folderKey(other)!==folderKey(p)))
   notify('Folder unpinned. Open sessions keep running.')
  }
- return <Modal title={'Folders on '+hosts[host].name} close={close} className="project-picker" footer={<Btn kind="primary" onClick={close}>Done</Btn>}>
+ return <Modal title={'Folders on '+s.devices[host].name} close={close} className="project-picker" footer={<Btn kind="primary" onClick={close}>Done</Btn>}>
  <div className="rows">
  <p>Pin a folder for quick access to a new terminal or agent.</p>
  {!allowed&&<p className="warning">Reconnect this device or allow terminal control to launch a session.</p>}
@@ -42,11 +44,11 @@ export function ProjectPicker({host,folder}){
  <span className="grow"/><Starters project={p}/></div>
  </div>)}
  {available.length>0&&<div><h3>Recent folders</h3>{available.map(name=>{
- const source=s.sessions.find(x=>x.host===host&&x.project===name)
+ const source=visible.find(x=>x.project===name)
  return <button className="g-result" key={name} disabled={!allowed} onClick={()=>pin(name,source.account)} aria-label={'Pin '+name}><I n="pin"/><span className="grow ellipsis">{fullPath(host,name)}</span><small>Pin</small></button>
  })}</div>}
  <div><h3>Pin another folder</h3>
- <div className="row pin-input"><input aria-label="Folder path" value={text} disabled={!allowed} placeholder={hosts[host].path+'my-project'} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')pin(text,account)}}/>
+ <div className="row pin-input"><input aria-label="Folder path" value={text} disabled={!allowed} placeholder={s.devices[host].path+'my-project'} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')pin(text,account)}}/>
  <select aria-label="Folder account" value={account} onChange={e=>setAccount(e.target.value)}>{Object.values(accounts).map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>
  <Btn kind="soft" disabled={!allowed||!text.trim()||known(text.trim())} onClick={()=>pin(text,account)}>Pin</Btn></div>
  <small>{text.trim()&&known(text.trim())?'Already pinned on this computer.':'Demo paths only. Folder shortcuts are saved in this browser.'}</small></div>

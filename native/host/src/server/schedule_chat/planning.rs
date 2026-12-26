@@ -48,7 +48,9 @@ fn requested(text: &str, workers: &mut Vec<Worker>) -> Result<String> {
     };
     let names = workers.iter().map(|worker| worker.name.as_str());
     let Some(work) = agent::assign(text, place, names) else {
-        anyhow::bail!("I couldn’t find that agent on {host}. Check its name in Agents.");
+        anyhow::bail!(
+            "I couldn’t find that agent on {host}. Check its name under Settings → Agent profiles."
+        );
     };
     *workers = work
         .agents
@@ -83,6 +85,7 @@ impl Review {
         let cadence = match row.repeat {
             Repeat::Daily => "daily",
             Repeat::Weekdays => "every weekday",
+            Repeat::Weekly => "every week",
             _ => "once",
         };
         let paused = if self.paused {
@@ -220,19 +223,6 @@ impl Host {
                 "This task is already scheduled on {}.",
                 here()
             );
-            #[cfg(feature = "reach-setup")]
-            if matches!(scope.actor, Actor::Phone(_)) && review.target.is_none() {
-                ensure!(
-                    report
-                        .jobs
-                        .iter()
-                        .filter(|job| crate::reach_setup::shared_schedule(job, &scope.folder))
-                        .count()
-                        < togle_session::schedules::JOB_LIMIT,
-                    "There is no room for another shared schedule on {}.",
-                    here()
-                );
-            }
         }
         Ok(Step::Review(Box::new(review)))
     }

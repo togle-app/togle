@@ -17,7 +17,8 @@ pub fn display_input(text: &str) -> &str {
     }
 }
 impl Conversation {
-    pub fn prompt(&self, raw: &str, catalog: &Skills) -> Result<Prompt, String> {
+    /// A question in plain words. A name after a slash means nothing in it.
+    pub fn question(&self, raw: &str) -> Result<Prompt, String> {
         let input = raw.trim();
         if input.is_empty() || input.len() > 8000 {
             return Err("Enter a question up to 8 KB.".into());
@@ -26,31 +27,42 @@ impl Conversation {
         if togle_session::credentials::contains_secret(text) {
             return Err(togle_session::credentials::PRIVATE_PROMPT.to_owned());
         }
-        let skill = match skills::skill_parts(text) {
-            Some((key, _)) if !key.is_empty() && !skills::built_in(key) => {
-                catalog.invocation(text)?
-            }
-            _ => None,
-        };
         Ok(Prompt {
             work: false,
             text: text.into(),
             choose_schedule_host: false,
-            skill,
+            skill: None,
             history: self.revision().map_err(String::from)?,
             review: self.schedule_ticket().map(str::to_owned),
+            thread: None,
         })
+    }
+
+    pub fn prompt(&self, raw: &str, catalog: &Skills) -> Result<Prompt, String> {
+        let mut prompt = self.question(raw)?;
+        prompt.skill = match skills::skill_parts(&prompt.text) {
+            Some((key, _)) if !key.is_empty() && !skills::built_in(key) => {
+                catalog.invocation(&prompt.text)?
+            }
+            _ => None,
+        };
+        Ok(prompt)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use togle_session::geni_workspace::{Answer, Control};
     #[test]
     fn prompts_never_include_cached_history_model_output_or_private_drafts() {
         let mut chat = Conversation::default();
-        chat.answered(
+        chat.workspace_answer(
             "Old question".into(),
-            "private answer".into(),
+            Answer {
+                text: "private answer".into(),
+                control: Control::Answer,
+                schedule: None,
+            },
             Some("Old model".into()),
         );
         let skills = Skills::default();

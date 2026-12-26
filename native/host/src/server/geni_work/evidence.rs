@@ -199,7 +199,7 @@ impl Host {
         put("goal", json!(question.goal));
         if question.staffed {
             put("workers", json!(agents::roster(question)));
-            put("reservePercent", json!(togle_session::checks::RESERVE));
+            put("reservePercent", json!(self.control.reserve()));
         }
         if question.rights.allow(Need::Tasks) {
             let open: Vec<_> = tasks::sorted(self.tasks_for(question))
@@ -221,7 +221,8 @@ impl Host {
             let found = self.inbox_items(question);
             inbox::remember(question, &found);
             let urgent = found.iter().enumerate();
-            let urgent = urgent.filter(|(_, row)| !row.item.handled && row.item.urgent);
+            let now = crate::workspace::now();
+            let urgent = urgent.filter(|(_, row)| row.item.is_open(now) && row.item.urgent);
             let list: Vec<_> = urgent
                 .take(5)
                 .map(|(index, row)| inbox::line(index, row))
@@ -425,7 +426,7 @@ mod tests {
         question.rights = Rights::ALL;
         question.rows = vec![
             row(1, "Menu export", "DESK", GoalState::Idle),
-            row(2, "Fix login", "TSOL", GoalState::Working),
+            row(2, "Fix login", "VEGA", GoalState::Working),
         ];
         question
     }
@@ -463,6 +464,7 @@ mod tests {
         let line = |user, text: &str| Line {
             user,
             text: text.into(),
+            sender: None,
         };
         detail.messages.push(line(true, "Add a test"));
         let words = latest(row, Some(&detail), 200);

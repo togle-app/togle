@@ -100,19 +100,7 @@ impl Workspace {
                         },
                     );
                 }
-                // Persist the links first. Recovery drops links to an absent
-                // task, so a failed copy can never publish an unlinked task.
-                if !added_links.is_empty() || self.links_need_save {
-                    self.persist_links(&links)?;
-                }
-                if let Err(error) = self.persist(&next) {
-                    self.links_need_save = true;
-                    self.persist_pending_links()?;
-                    return Err(error);
-                }
-                self.links = links;
-                self.links_need_save = false;
-                self.records = next;
+                self.replace_with(next, links)?;
             }
         }
         Ok(Reply::PreviousTasks {

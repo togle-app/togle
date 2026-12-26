@@ -1,73 +1,61 @@
 //! The compact notice in place of a reply editor. Phone and desktop share
 //! the same saved-conversation action. Only the host can offer it.
 use super::{
-    Density, Icon,
-    lines::{Passage, format},
-    page::{ButtonStyle, Compact, Face, Words, with_buttons},
+    Density, Symbol,
+    banner::{BannerButton, place, warning},
+    page::SmallStyle,
 };
-use crate::theme::{palette, semibold};
-use egui::{FontId, Frame, Label, Margin, RichText, Sense, Stroke, Ui, text::LayoutJob, vec2};
+use crate::view::{self, block, icon, row, small, strong, text};
+use egui::{Color32, Ui};
+use taffy::prelude::AlignItems;
 use togle_session::TerminalNeed;
 
+#[derive(Clone, Copy, Debug)]
 pub struct ReplyNotice<'a> {
-    pub icon: Icon,
+    pub symbol: Symbol,
     pub title: &'a str,
     pub detail: &'a str,
+    /// Why the last try did not work.
+    pub problem: Option<&'a str>,
 }
 
 impl ReplyNotice<'_> {
-    pub fn show<R>(&self, ui: &mut Ui, density: Density, contents: impl FnOnce(&mut Ui) -> R) -> R {
-        let colors = palette(ui.visuals());
-        let touch = density == Density::Touch;
-        let inset = if touch { 15 } else { 10 };
-        let gap = if touch { 14. } else { 10. };
-        let side = if touch { 19. } else { 17. };
-        // The strip at the foot of the phone's page has this room already.
-        let margin = if touch { 0 } else { 5 };
-        Frame::new()
-            .fill(colors.bg)
-            .stroke(Stroke::new(1_f32, colors.line))
-            .corner_radius(10)
-            .inner_margin(Margin::symmetric(inset, 7))
-            .outer_margin(Margin::symmetric(0, margin))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.set_min_height(40.);
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.horizontal(|ui| {
-                    let (icon, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-                    let column = ui.vertical(|ui| {
-                        ui.set_width(ui.available_width().max(1.));
-                        ui.spacing_mut().item_spacing.y = 1.;
-                        ui.add(
-                            Label::new(
-                                RichText::new(self.title)
-                                    .font(semibold(13.))
-                                    .color(colors.ink),
-                            )
-                            .wrap(),
-                        );
-                        if !self.detail.is_empty() {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(self.detail).size(12.).color(colors.muted),
-                                )
-                                .wrap(),
-                            );
-                        }
-                        contents(ui)
-                    });
-                    let center = egui::pos2(icon.center().x, column.response.rect.center().y);
-                    self.icon.paint(
-                        ui,
-                        egui::Rect::from_center_size(center, icon.size()),
-                        colors.muted,
-                    );
-                    column.inner
-                })
-                .inner
+    /// Returns the action of the button that was pressed.
+    pub fn show<T>(self, ui: &mut Ui, buttons: Vec<BannerButton<'_, T>>) -> Option<T> {
+        let p = view::colors(ui);
+        let presses = buttons.into_iter().map(|button| button.draw(p));
+        let presses: Vec<_> = presses.collect();
+        let words = block()
+            .grow()
+            .kid(strong(p, self.title).px(13.5).line(1.4))
+            .kid_if(!self.detail.is_empty(), || {
+                small(p, self.detail).line(1.5).mt(3.)
             })
-            .inner
+            .maybe(
+                self.problem
+                    .map(|problem| small(p, problem).line(1.5).ink(p.danger).mt(5.)),
+            )
+            .kid_if(!presses.is_empty(), || {
+                row().wrap().gap(8.).mt(9.).kids(presses)
+            });
+        let card = row()
+            .align(AlignItems::START)
+            .gap(12.)
+            .pad((12., 14.))
+            .radius(12.)
+            .border(1., p.line)
+            .fill(p.raised)
+            .kids([icon(self.symbol, 18.).ink(p.muted).mt(1.), words]);
+        place(ui, "reply-notice", card)
+    }
+}
+
+/// The mark of the computer that a conversation is on.
+pub fn host_symbol(server: bool) -> Symbol {
+    if server {
+        Symbol::Server
+    } else {
+        Symbol::Monitor
     }
 }
 
@@ -100,12 +88,11 @@ pub enum Reopen {
 /// did not.
 pub fn continue_session(
     ui: &mut Ui,
-    density: Density,
     host: Option<ChatHost<'_>>,
     reopen: Reopen,
     problem: Option<&str>,
 ) -> bool {
-    let icon = Icon::host(host.as_ref().is_some_and(|host| host.server));
+    let symbol = host_symbol(host.as_ref().is_some_and(|host| host.server));
     let background = host.as_ref().and_then(|host| host.background);
     let title = match background {
         None => "Saved conversation",
@@ -114,11 +101,11 @@ pub fn continue_session(
     };
     let (detail, label) = match host {
         Some(host) if background.is_some() => (
-            std::format!("Open this session on {} to reply here.", host.name),
+            format!("Open this session on {} to reply here.", host.name),
             "Open session",
         ),
         Some(host) if !(host.server && host.codex) => (
-            std::format!("Continue this session on {} to reply here.", host.name),
+            format!("Continue this session on {} to reply here.", host.name),
             "Continue session",
         ),
         _ => (
@@ -126,30 +113,31 @@ pub fn continue_session(
             "Continue",
         ),
     };
-    ReplyNotice {
-        icon,
+    let label = match reopen {
+        Reopen::Running => "Opening…",
+        Reopen::Offered | Reopen::Waits => label,
+    };
+    let button = BannerButton {
+        label,
+        style: SmallStyle::Plain,
+        enabled: reopen == Reopen::Offered,
+        action: (),
+    };
+    let notice = ReplyNotice {
+        symbol,
         title,
         detail: &detail,
-    }
-    .show(ui, density, |ui| {
-        let label = match reopen {
-            Reopen::Running => "Opening…",
-            Reopen::Offered | Reopen::Waits => label,
-        };
-        if let Some(problem) = problem {
-            ui.add_space(4.);
-            Words::Problem.show(ui, density, problem);
-        }
-        ui.add_space(if density == Density::Touch { 7. } else { 4. });
-        let face = Face::action(ui, density, label, ButtonStyle::Secondary);
-        face.show(ui, reopen == Reopen::Offered).clicked()
-    })
+        problem,
+    };
+    notice.show(ui, vec![button]).is_some()
 }
 
 /// What a person does about a question that waits in the agent's terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asks {
     Open,
+    /// Says no to a command that shows only in the terminal.
+    Refuse,
     /// Shows or hides the reply box, for words that wait.
     Queue,
     Stop,
@@ -162,7 +150,11 @@ pub fn terminal_need(agent: &str, need: TerminalNeed, yolo: bool) -> String {
     } else {
         ""
     };
-    std::format!("{agent} needs {} in Terminal.{limit}", need.words())
+    format!("{agent} needs {} in Terminal.{limit}", need.words())
+}
+
+fn refusal(sending: bool) -> &'static str {
+    if sending { "Refusing…" } else { "Refuse" }
 }
 
 /// Stands in place of the reply box while the agent asks something that only
@@ -176,6 +168,8 @@ pub struct TerminalQuestion<'a> {
     pub problem: &'a str,
     /// The button that shows the terminal, when this device can.
     pub opens: Option<&'a str>,
+    /// Whether a no is on its way, when this device can give one.
+    pub refuse: Option<bool>,
     /// Whether the reply box is open, when a reply can wait.
     pub queue: Option<bool>,
     /// Whether the turn is stopping, when one runs that can end.
@@ -184,78 +178,63 @@ pub struct TerminalQuestion<'a> {
 
 impl TerminalQuestion<'_> {
     pub fn show(self, ui: &mut Ui, density: Density) -> Option<Asks> {
-        match density {
-            Density::Desktop => self.banner(ui),
-            Density::Touch => self.bar(ui),
-        }
+        let p = view::colors(ui);
+        let touch = density == Density::Touch;
+        let more = |words: &str, ink: Color32| small(p, words).px(12.5).line(1.5).ink(ink).mt(2.);
+        let words = block()
+            .kid(text(self.text))
+            .kid_if(touch && !self.detail.is_empty(), || {
+                more(self.detail, p.muted)
+            })
+            .kid_if(touch && !self.problem.is_empty(), || {
+                more(self.problem, p.danger)
+            });
+        warning(ui, "terminal-question", words, self.buttons(touch))
     }
 
-    fn bar(self, ui: &mut Ui) -> Option<Asks> {
-        let colors = palette(ui.visuals());
-        let mut faces = Vec::new();
-        let action = |label, style| Face::action(ui, Density::Touch, label, style);
+    fn buttons(&self, touch: bool) -> Vec<BannerButton<'_, Asks>> {
+        let button = |label, action, enabled| BannerButton {
+            label,
+            style: match action {
+                Asks::Open => SmallStyle::Main,
+                Asks::Stop if touch => SmallStyle::Danger,
+                Asks::Refuse | Asks::Queue | Asks::Stop => SmallStyle::Plain,
+            },
+            enabled,
+            action,
+        };
+        let mut buttons = Vec::new();
         if let Some(label) = self.opens {
-            faces.push((action(label, ButtonStyle::Primary), Asks::Open, true));
+            buttons.push(button(label, Asks::Open, true));
+        }
+        if let Some(refusing) = self.refuse {
+            buttons.push(button(refusal(refusing), Asks::Refuse, !refusing));
+        }
+        // The phone has no box to hide.
+        if let Some(open) = self.queue.filter(|_| !touch) {
+            let label = if open {
+                "Hide queue box"
+            } else {
+                "Queue for later"
+            };
+            buttons.push(button(label, Asks::Queue, true));
         }
         if let Some(stopping) = self.stop {
-            let label = if stopping { "Stopping…" } else { "Stop task" };
-            faces.push((action(label, ButtonStyle::Danger), Asks::Stop, !stopping));
+            let label = match (stopping, touch) {
+                (true, _) => "Stopping…",
+                (false, true) => "Stop working",
+                (false, false) => "Stop",
+            };
+            buttons.push(button(label, Asks::Stop, !stopping));
         }
-        let words = |ui: &Ui, width| {
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = width;
-            job.append(self.text, 0., format(semibold(14.), colors.ink, 20.));
-            for (text, color) in [(self.detail, colors.muted), (self.problem, colors.danger)] {
-                if !text.is_empty() {
-                    let format = format(FontId::proportional(13.), color, 20.);
-                    job.append(&std::format!("\n{text}"), 0., format);
-                }
-            }
-            Passage::styled(ui, job, semibold(14.), colors.ink)
-        };
-        with_buttons(ui, 220., vec2(8., 8.), words, faces)
-    }
-
-    fn banner(self, ui: &mut Ui) -> Option<Asks> {
-        let colors = palette(ui.visuals());
-        let frame = Frame::new()
-            .fill(colors.wait_soft)
-            .stroke(Stroke::new(1_f32, colors.wait))
-            .corner_radius(10)
-            .inner_margin(Margin::symmetric(10, 8));
-        let shown = frame.show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let mut faces = Vec::new();
-            if let Some(label) = self.opens {
-                let open = Face::compact(ui, label, Compact::Main);
-                faces.push((open, Asks::Open, true));
-            }
-            if let Some(open) = self.queue {
-                let label = if open {
-                    "Hide queue box"
-                } else {
-                    "Queue for later"
-                };
-                faces.push((Face::compact(ui, label, Compact::Plain), Asks::Queue, true));
-            }
-            if let Some(stopping) = self.stop {
-                let label = if stopping { "Stopping…" } else { "Stop" };
-                let face = Face::compact(ui, label, Compact::Plain);
-                faces.push((face, Asks::Stop, !stopping));
-            }
-            let font = FontId::proportional(12.);
-            let words =
-                |ui: &Ui, width| Passage::new(ui, self.text, font.clone(), colors.ink, 17.4, width);
-            with_buttons(ui, 270., vec2(6., 8.), words, faces)
-        });
-        shown.inner
+        buttons
     }
 }
 
 #[cfg(all(test, feature = "terminal-accessibility"))]
 mod tests {
     use super::*;
-    use crate::ui::stage::{BOTH, Stage};
+    use crate::ui::stage::Stage;
 
     #[test]
     fn the_need_of_an_agent_is_named_in_the_same_words_everywhere() {
@@ -266,7 +245,7 @@ mod tests {
             (TerminalNeed::Input, "Codex needs your input in Terminal."),
         ] {
             assert_eq!(terminal_need("Codex", need, false), words);
-            let limited = std::format!("{words} YOLO can’t answer this prompt.");
+            let limited = format!("{words} YOLO can’t answer this prompt.");
             assert_eq!(terminal_need("Codex", need, true), limited);
         }
     }
@@ -278,6 +257,7 @@ mod tests {
             detail: "Its messages wait.",
             problem: "The computer did not answer.",
             opens: Some("Open agent"),
+            refuse: None,
             queue,
             stop,
         };
@@ -320,9 +300,12 @@ mod tests {
         let shown = stage.show(foot(Some(false)));
         // The phone says all of it, and it has no box to hide.
         assert!(shown.says("Its messages wait.") && shown.says("did not answer."));
-        assert_eq!(shown.buttons(), [("Open agent", true), ("Stop task", true)]);
         assert_eq!(
-            stage.press("Stop task", foot(Some(false))),
+            shown.buttons(),
+            [("Open agent", true), ("Stop working", true)]
+        );
+        assert_eq!(
+            stage.press("Stop working", foot(Some(false))),
             Some(Asks::Stop)
         );
         let stopping = stage.show(foot(Some(true)));
@@ -333,8 +316,37 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_shows_only_there_can_be_refused_from_here() {
+        for density in [Density::Desktop, Density::Touch] {
+            let stage = Stage::new(360.);
+            let part = |refusing| {
+                move |ui: &mut Ui| {
+                    let banner = TerminalQuestion {
+                        text: "Claude Code needs approval in Terminal.",
+                        opens: Some("Open session"),
+                        refuse: Some(refusing),
+                        ..TerminalQuestion::default()
+                    };
+                    banner.show(ui, density)
+                }
+            };
+            let shown = stage.show(part(false));
+            assert_eq!(shown.buttons(), [("Open session", true), ("Refuse", true)]);
+            assert_eq!(stage.press("Refuse", part(false)), Some(Asks::Refuse));
+            assert_eq!(stage.press("Open session", part(false)), Some(Asks::Open));
+            // One no is on its way.
+            let sending = stage.show(part(true));
+            assert_eq!(
+                sending.buttons(),
+                [("Open session", true), ("Refusing…", false)]
+            );
+            assert_eq!(stage.press("Refusing…", part(true)), None);
+        }
+    }
+
+    #[test]
     fn a_saved_conversation_opens_again_once() {
-        let saved = |density, host: Option<(bool, bool)>, reopen, problem| {
+        let saved = |host: Option<(bool, bool)>, reopen, problem| {
             move |ui: &mut Ui| {
                 let host = host.map(|(server, codex)| ChatHost {
                     name: "Studio Laptop",
@@ -342,13 +354,13 @@ mod tests {
                     codex,
                     background: None,
                 });
-                continue_session(ui, density, host, reopen, problem)
+                continue_session(ui, host, reopen, problem)
             }
         };
         const REMOTE: &str = "Continue this session on Studio Laptop to reply here.";
         const HERE: &str = "Reopen this conversation in Chat and Terminal.";
-        for density in BOTH {
-            let stage = Stage::new(340.);
+        for width in [340., 760.] {
+            let stage = Stage::new(width);
             for (host, words, button) in [
                 (Some((false, true)), REMOTE, "Continue session"),
                 (Some((true, false)), REMOTE, "Continue session"),
@@ -356,15 +368,15 @@ mod tests {
                 (Some((true, true)), HERE, "Continue"),
                 (None, HERE, "Continue"),
             ] {
-                let offered = saved(density, host, Reopen::Offered, None);
+                let offered = saved(host, Reopen::Offered, None);
                 let shown = stage.show(offered);
                 assert!(shown.has("Saved conversation") && shown.has(words));
                 assert_eq!(shown.buttons(), [(button, true)]);
                 assert!(!shown.answer && stage.press(button, offered));
-                let waits = saved(density, host, Reopen::Waits, None);
+                let waits = saved(host, Reopen::Waits, None);
                 assert_eq!(stage.show(waits).buttons(), [(button, false)]);
                 assert!(!stage.press(button, waits));
-                let running = saved(density, host, Reopen::Running, Some("It did not open."));
+                let running = saved(host, Reopen::Running, Some("It did not open."));
                 let shown = stage.show(running);
                 assert_eq!(shown.buttons(), [("Opening…", false)]);
                 assert!(shown.has("It did not open."));
@@ -385,7 +397,7 @@ mod tests {
                     codex: false,
                     background: Some(background),
                 };
-                continue_session(ui, Density::Touch, Some(host), Reopen::Offered, None)
+                continue_session(ui, Some(host), Reopen::Offered, None)
             };
             let stage = Stage::new(340.);
             let shown = stage.show(card);

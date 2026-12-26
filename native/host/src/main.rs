@@ -245,7 +245,7 @@ fn main() -> Result<()> {
         })?,
         Some("device-rejoin") => client.call(Action::JoinDeviceGroup {
             name: argument(args.next(), "device name")?,
-            invitation: read_secret("Invitation from your replacement computer")?,
+            invitation: read_secret("Invitation from the managing computer or its replacement")?,
             replace: true,
         })?,
         Some(
@@ -490,7 +490,7 @@ fn print_reply(reply: Reply, out: &mut impl Write) -> Result<()> {
             {
                 manager.invite = None;
                 setup.notice =
-                    Some("Open Devices in Settings to copy the active invitation.".into());
+                    Some("Open Devices & access in Settings to copy the active invitation.".into());
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&setup)?)?;
         }

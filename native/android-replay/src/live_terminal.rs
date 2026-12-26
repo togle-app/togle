@@ -1,7 +1,11 @@
 //! The page of a terminal on another computer. It shows the last screen of the
 //! terminal at once, for reading, until the live one arrives.
+#[path = "live_terminal/asks.rs"]
+mod asks;
 #[path = "live_terminal/commands.rs"]
 mod commands;
+#[path = "live_terminal/foot.rs"]
+mod foot;
 #[path = "live_terminal/header.rs"]
 mod header;
 #[path = "live_terminal/keyboard.rs"]
@@ -11,6 +15,13 @@ mod pace;
 #[path = "live_terminal/panes.rs"]
 mod panes;
 #[cfg(test)]
+#[path = "live_terminal/played.rs"]
+pub(super) mod played;
+#[path = "live_terminal/shells.rs"]
+mod shells;
+#[path = "live_terminal/strip.rs"]
+mod strip;
+#[cfg(test)]
 #[path = "live_terminal/tests.rs"]
 mod tests;
 #[path = "live_terminal/typed.rs"]
@@ -18,10 +29,11 @@ mod typed;
 #[path = "live_terminal/worker.rs"]
 mod worker;
 use super::{
-    Answer, Connection, Operation, agents::SessionHost, clipboard::Clipboard, connect_device,
-    remote_operation, task_list::SessionAction,
+    Answer, Connection, Operation, ProjectPage, agents::SessionHost, clipboard::Clipboard,
+    connect_device, remote_operation, session_bar::OverGeni, task_list::SessionAction,
 };
 use anyhow::Result;
+pub(super) use asks::permission;
 use eframe::egui;
 use std::{
     path::PathBuf,
@@ -33,9 +45,15 @@ use togle_native_reach::{DevicePane, DeviceTask, TerminalYolo};
 use togle_native_terminal::{
     Terminal,
     canvas::{Frozen, KeptScreens, OpenScreen, Selection, TerminalKey, Turn, Viewer},
+    pages::{
+        session::{Press, waiting},
+        terminal::FOOT,
+    },
     terminal_look::TerminalLook,
-    ui::{Density, page::Words, provider_for},
+    ui::{Density, provider_for},
+    view,
 };
+use togle_session::shell::{Help, Output};
 
 enum Message {
     Select(Option<String>),
@@ -55,7 +73,18 @@ enum Message {
     },
     /// An older host shows earlier or later lines.
     History(i32),
-    Yolo(bool, TerminalYolo),
+    /// Something about a shell that only its host knows.
+    Shell {
+        pane: Option<String>,
+        help: Help,
+        tell: shells::Tell,
+    },
+    Yolo {
+        enabled: bool,
+        reviewed: TerminalYolo,
+        /// The waiting requests that the person saw before they said yes.
+        seen: Option<Vec<togle_session::SeenRequest>>,
+    },
     Query(Box<Operation>, SyncSender<Answer>),
 }
 
@@ -65,9 +94,6 @@ const MAX_PENDING_INPUT: usize = 32 * 1024;
 /// The room beside the letters and above them.
 const SIDE: f32 = 8.;
 const TOP: f32 = 4.;
-/// The room for the tabs, and for the keys in their place.
-const KEYS: f32 = 50.;
-const ABOVE_KEYS: f32 = 4.;
 
 /// The thread of a terminal. Once its page was put away, it hands on the
 /// connection. A new one takes much longer.
@@ -78,14 +104,22 @@ pub enum ViewAction {
     Back,
     Task(SessionAction),
     Chat,
+    /// The agent of this session gets the last output of the terminal with
+    /// this name as a draft.
+    Ask {
+        output: Output,
+        name: String,
+    },
     Reconnect,
+    /// Another button of its header, which leads away from the terminal.
+    Leave(Press),
 }
 
-/// The page that Back leads to.
+/// What Back leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Below {
+pub(super) enum Below {
     Agents,
-    Tasks,
+    Page(ProjectPage),
     Conversation,
 }
 
@@ -93,6 +127,9 @@ pub enum Below {
 pub(super) struct Around<'a> {
     pub host: SessionHost<'a>,
     pub below: Below,
+    pub geni: Option<OverGeni>,
+    /// It can have the whole screen, and whether it does.
+    pub focus: Option<bool>,
     pub task: Option<SessionAction>,
     /// The task can open now, and does not wait for another request.
     pub ready: bool,
@@ -122,6 +159,8 @@ pub struct LiveTerminal {
     offer: Option<togle_session::PaneOffer>,
     /// An update for the same session in the phone's other views.
     status_update: Option<togle_session::AgentStatus>,
+    /// When the phone last read what the waiting agent asks.
+    requests_read: Option<Instant>,
     editing: bool,
     screens: KeptScreens,
     screen: OpenScreen,
@@ -137,12 +176,18 @@ pub struct LiveTerminal {
     keys: keyboard::Keyboard,
     /// Someone tapped the last screen, and wants to type once it is live.
     wants_keys: bool,
+    /// Someone pressed Paste.
+    wants_paste: bool,
     /// Someone chose other colors or another size.
     restyled: bool,
     typed: typed::Typed,
+    shells: shells::Shells,
     error: Option<String>,
     yolo: Option<TerminalYolo>,
     yolo_control: togle_native_terminal::ui::YoloControl<TerminalYolo>,
+    /// A test shows the screens. The made-up computer answers all else.
+    #[cfg(test)]
+    played: bool,
 }
 
 /// The tab of this pane. The first one belongs to the agent itself.
@@ -185,6 +230,7 @@ impl LiveTerminal {
             shared,
             offer: None,
             status_update: None,
+            requests_read: None,
             editing: false,
             screens,
             screen,
@@ -195,11 +241,15 @@ impl LiveTerminal {
             history: 0,
             keys: keyboard::Keyboard::default(),
             wants_keys: false,
+            wants_paste: false,
             restyled: false,
             typed: typed::Typed::default(),
+            shells: shells::Shells::default(),
             error: None,
             yolo: None,
             yolo_control: Default::default(),
+            #[cfg(test)]
+            played: false,
         }
     }
 
@@ -276,9 +326,11 @@ impl LiveTerminal {
         self.keep_view(false);
         self.keys = Default::default();
         self.wants_keys = false;
+        self.wants_paste = false;
         self.details = false;
         self.yolo_control.dismiss();
         self.marking = None;
+        self.shells.rest();
         self.screen.to_latest();
     }
 
@@ -345,6 +397,10 @@ impl LiveTerminal {
         operation: Operation,
         reply: SyncSender<Answer>,
     ) -> Option<Operation> {
+        #[cfg(test)]
+        if self.played {
+            return Some(operation);
+        }
         match self
             .worker
             .try_send(Message::Query(Box::new(operation), reply))
@@ -381,6 +437,7 @@ impl LiveTerminal {
         self.live = false;
         self.editing = false;
         self.wants_keys = false;
+        self.shells = Default::default();
         self.drop_typed();
         self.error = Some(problem);
     }
@@ -416,40 +473,66 @@ impl LiveTerminal {
         // The worker asks for a frame when it has news. The stream ends when
         // the page was not drawn for a while.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
-        // The terminal begins right below the bar.
+        // The terminal begins right below what stands over it.
         ui.spacing_mut().item_spacing.y = 0.;
-        let controls = self.header(ui, around);
-        if controls.action.is_some() && !self.editing {
-            self.flush_input(ui, true);
-            if self.typed.keys.is_empty() {
-                self.stop_typing(ui);
-                return controls.action;
-            }
+        let mut action = self.header(ui, around);
+        // The focus mode changes only what stands around the terminal, so
+        // someone who types in it goes on typing.
+        let focus = action.take_if(|action| matches!(action, ViewAction::Leave(Press::Focus)));
+        if let Some(action) = action
+            && let Some(action) = self.leaves(ui, action)
+        {
+            return Some(action);
         }
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(SIDE as i8, 0))
-            .show(ui, |ui| self.page(ui, clipboard, &controls))
-            .inner
+        self.page(ui, clipboard, around).or(focus)
     }
 
-    /// What stands below the bar: the screen of the program and its keys.
+    /// Leads away from the terminal, once everything that someone typed went
+    /// out.
+    fn leaves(&mut self, ui: &mut egui::Ui, action: ViewAction) -> Option<ViewAction> {
+        if self.editing {
+            return None;
+        }
+        self.flush_input(ui, true);
+        if !self.typed.keys.is_empty() {
+            return None;
+        }
+        self.stop_typing(ui);
+        Some(action)
+    }
+
+    /// What stands below the header: the terminals, the screen of the one that
+    /// is open, and one line or the keys.
     fn page(
         &mut self,
         ui: &mut egui::Ui,
         clipboard: Clipboard,
-        controls: &header::Controls,
+        around: &Around<'_>,
     ) -> Option<ViewAction> {
         let mut action = None;
         if self.stopped_master() {
             let words = "Agent stopped. You can still use the other terminals.";
-            header::note(ui, Words::Note, words);
+            header::note(ui, words, None);
         }
         if let Some(error) = &self.error {
-            if header::problem(ui, error) {
+            if header::note(ui, error, Some("Reconnect Terminal")) {
                 action = Some(ViewAction::Reconnect);
             }
-        } else if let Some(notice) = self.shared.notice().as_deref() {
-            header::note(ui, Words::Problem, notice);
+        } else {
+            if let Some(notice) = self.shared.notice().as_deref() {
+                header::note(ui, notice, None);
+            }
+            if let Some(waits) = self.waits_for() {
+                // The conversation has the review and the answers.
+                let line = waiting(view::colors(ui), waits, ());
+                if !view::show_flow(ui, line).actions.is_empty() {
+                    action = self.leaves(ui, ViewAction::Chat);
+                }
+            }
+        }
+        self.tabs(ui);
+        if self.marking.is_none() {
+            self.screen.search_line(ui);
         }
         if self.requested_pane.is_some() {
             self.flush_input(ui, true);
@@ -461,44 +544,28 @@ impl LiveTerminal {
         if !writable {
             self.stop_typing(ui);
         }
-        self.mark(ui, &clipboard, controls);
         self.check_typed(ui.ctx());
-        let keys = if self.native_controls() { KEYS } else { 0. };
-        let height = (ui.available_height() - keys).max(40.);
-        let tapped = self.terminal(ui, height, writable);
-        self.wants_keys |= tapped && self.error.is_none();
+        let asks = if self.asks() { shells::ASK } else { 0. };
+        let height = (ui.available_height() - FOOT - asks).max(40.);
+        let margin = egui::Margin::symmetric(SIDE as i8, 0);
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            let screen = egui::vec2(ui.available_width(), height);
+            let screen = egui::Rect::from_min_size(ui.cursor().min, screen);
+            let tapped = self.terminal(ui, height, writable);
+            self.wants_keys |= tapped && self.error.is_none();
+            self.port_help(ui, screen, around.host.name);
+            if asks > 0. {
+                self.ask_agent(ui);
+            }
+        });
         // Only a live screen says whether it takes keys.
         self.wants_keys &= writable || !self.live;
-        self.keyboard(ui, controls.paste, || clipboard.paste());
+        let paste = std::mem::take(&mut self.wants_paste);
+        if !self.keyboard(ui, paste, || clipboard.paste()) {
+            action = self.foot(ui, &clipboard, around).or(action);
+        }
         self.flush_input(ui, self.requested_pane.is_some());
-        action
-    }
-
-    /// Select stops the rows in view, and Copy takes the marked words.
-    fn mark(&mut self, ui: &egui::Ui, clipboard: &Clipboard, controls: &header::Controls) {
-        if controls.select {
-            self.wants_keys = false;
-            let rows = self.screen.freeze(ui);
-            self.marking = rows.map(|rows| Marking {
-                rows,
-                cells: Selection::default(),
-            });
-            let input = self.input_id();
-            ui.memory_mut(|memory| memory.surrender_focus(input));
-        }
-        if controls.copy
-            && let Some(marking) = self.marking.take()
-        {
-            let text = marking.rows.text(&marking.cells);
-            if text.is_empty() {
-                self.marking = Some(marking);
-            } else if clipboard.copy(&text).is_ok() {
-                self.copied_at = Some(Instant::now());
-            } else {
-                self.marking = Some(marking);
-                self.shared.say("Could not copy to the clipboard.");
-            }
-        }
+        action.or_else(|| self.output())
     }
 
     /// The screen of the program and the lines above it. Returns whether
@@ -619,6 +686,7 @@ impl LiveTerminal {
         // The next terminal counts its keys from zero.
         self.drop_typed();
         self.typed = typed::Typed::default();
+        self.shells = Default::default();
         self.screen.turn(TerminalKey {
             host: self.host.clone(),
             task: self.task.key.clone(),
@@ -629,6 +697,7 @@ impl LiveTerminal {
         self.marking = None;
         self.keys = Default::default();
         self.wants_keys = false;
+        self.wants_paste = false;
     }
 
     fn send(&mut self, message: Message) {

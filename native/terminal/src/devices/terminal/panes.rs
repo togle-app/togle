@@ -3,8 +3,18 @@
 //! the latest review token on the master lease.
 use super::{Pane, Terminals};
 use crate::enter::Wish;
-use crate::terminal_layout::{self as layout, Axis, Command, Controls, PaneId, Tree};
-use eframe::egui::{Key, Modifiers, Ui};
+use crate::terminal_layout::{self as layout, Axis, Command, Controls, PaneId, Title, Tree};
+use crate::terminal_pane::{bar, pad};
+use eframe::egui::{self, Align, Key, Modifiers, Rect, Ui, UiBuilder};
+use togle_native_terminal::{
+    pages::{
+        session::{alert, waiting},
+        team::command::Yolo,
+    },
+    theme::palette,
+    ui::{AgentMark, CLI_PERMISSIONS, Density, Symbol, YoloControl, YoloMode},
+    view::{self, Look, btn},
+};
 use togle_session::PairedTerminalRequest;
 
 #[derive(Default)]
@@ -102,8 +112,11 @@ impl Terminals {
         if self.panes.is_empty() {
             return;
         }
-        let viewport = ui.available_rect_before_wrap();
+        let mut viewport = layout::place(ui);
+        viewport.min.y = self.fault_line(ui, viewport);
+        viewport.min.y = self.waits_line(ui, viewport);
         if self.layout.zoom.is_some()
+            && !self.help.writes()
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.layout.zoom = None;
@@ -133,6 +146,10 @@ impl Terminals {
         let mut keys_taken = false;
         let mut focused = None;
         let mut action = None;
+        let mut wish = None;
+        let around = self.around();
+        let alone = geometry.len() == 1;
+        let mark = AgentMark::reported(&self.program);
         for (id, bounds) in geometry {
             let active = self.layout.current == id;
             let zoom = if self.layout.zoom == Some(id) {
@@ -152,13 +169,22 @@ impl Terminals {
             let Some((key, pane)) = self.panes.iter_mut().find(|(_, p)| p.view_id() == id) else {
                 continue;
             };
-            let mut pane_ui = layout::pane_ui(ui, ("paired-terminal", key), bounds, Some(active));
-            let title = provider
-                .filter(|_| id == PaneId::Primary && !pane.read_only)
-                .map(togle_session::Provider::label)
-                .unwrap_or(&pane.title);
-            let header = layout::pane_header(&mut pane_ui, title, zoom, controls, None);
+            let mut pane_ui = layout::pane_ui(ui, ("paired-terminal", key), bounds);
+            let title = Title {
+                text: provider
+                    .filter(|_| id == PaneId::Primary && !pane.read_only)
+                    .map(togle_session::Provider::label)
+                    .unwrap_or(&pane.title),
+                mark: mark.filter(|_| id == PaneId::Primary),
+                active,
+            };
+            let header = layout::pane_header(&mut pane_ui, title, zoom, controls);
+            let bar = bar(pane_ui.available_rect_before_wrap());
+            pane.screen.pad = pad(alone);
             let (clicked, command) = (header.focus, header.command);
+            if header.find {
+                pane.look_for_words();
+            }
             if let Some(command) = command {
                 action = Some((id, command));
             }
@@ -171,6 +197,18 @@ impl Terminals {
             if pane.show(&mut pane_ui, quiet, &mut keys_taken) {
                 focused = Some(id);
             }
+            if let Some(bar) = bar {
+                let attach = (!pane.read_only).then(|| pane.attaches());
+                let foot = layout::foot(ui, ("paired-foot", id), bar, &pane.connection(), attach);
+                if foot.attaches {
+                    pane.screen.wants_files = true;
+                    ui.ctx().request_repaint();
+                }
+                if id == PaneId::Primary && provider.is_some() && foot.rest.width() > 80. {
+                    permission(ui, foot.rest);
+                }
+            }
+            wish = wish.or(self.help.show(ui, id, pane, &around));
         }
         if press.is_none()
             && let Some(focused) = focused
@@ -182,6 +220,9 @@ impl Terminals {
         if let Some((id, command)) = action {
             self.change(id, command);
             ui.ctx().request_repaint();
+        }
+        if let Some(wish) = wish {
+            self.follow_wish(ui.ctx(), wish);
         }
         let warning = super::interrupted_input();
         if ui
@@ -200,12 +241,66 @@ impl Terminals {
     }
 }
 
+impl Terminals {
+    /// Why the agent has no terminal now, above all of them. Returns where
+    /// the terminals begin.
+    fn fault_line(&mut self, ui: &mut Ui, viewport: Rect) -> f32 {
+        let Some(master) = self.panes.get_mut(&None) else {
+            return viewport.top();
+        };
+        let Some(fault) = &master.fault else {
+            return viewport.top();
+        };
+        let p = palette(ui.visuals());
+        let builder = UiBuilder::new().id_salt("paired-fault");
+        let mut line = ui.new_child(builder.max_rect(viewport));
+        let again = btn(p, Look::Text, "Reconnect Terminal").ink(p.warn).on(());
+        let seen = view::show_flow(&mut line, alert(p, Symbol::Offline, fault, again));
+        if !seen.actions.is_empty() {
+            master.fault = None;
+            master.next_poll = None;
+            ui.ctx().request_repaint();
+        }
+        seen.rect.bottom().min(viewport.bottom())
+    }
+
+    /// What the agent waits for, as long as it has a terminal.
+    fn waits_line(&mut self, ui: &mut Ui, viewport: Rect) -> f32 {
+        let master = self.panes.get(&None);
+        let there = master.is_some_and(|master| master.fault.is_none());
+        let Some(waits) = self.waits.filter(|_| there) else {
+            return viewport.top();
+        };
+        let p = palette(ui.visuals());
+        let builder = UiBuilder::new().id_salt("paired-waits");
+        let mut line = ui.new_child(builder.max_rect(viewport));
+        let seen = view::show_flow(&mut line, waiting(p, waits, ()));
+        self.answers |= !seen.actions.is_empty();
+        seen.rect.bottom().min(viewport.bottom())
+    }
+}
+
+/// The CLI of a paired agent keeps its own permissions.
+fn permission(ui: &mut Ui, rest: Rect) {
+    let layout = egui::Layout::left_to_right(Align::Center);
+    let builder = UiBuilder::new().id(ui.id().with("paired-permission"));
+    let mut line = ui.new_child(builder.max_rect(rest).layout(layout));
+    let mode = YoloMode::unavailable(CLI_PERMISSIONS);
+    YoloControl::<()>::default().show(&mut line, Density::Desktop, mode, Yolo::default);
+}
+
 impl Pane {
-    fn view_id(&self) -> PaneId {
+    pub(super) fn view_id(&self) -> PaneId {
         self.number.map(PaneId::Shell).unwrap_or_default()
     }
 
-    fn takes_keys(&self) -> bool {
+    /// Opens the search, or closes it and gives the keyboard back.
+    fn look_for_words(&mut self) {
+        self.screen.look_for_words(self.position());
+        self.focus |= !self.screen.finds_words();
+    }
+
+    pub(super) fn takes_keys(&self) -> bool {
         self.handle.is_some()
             && self.screen.frame.is_some()
             && self.fault.is_none()

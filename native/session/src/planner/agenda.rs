@@ -113,6 +113,7 @@ impl Clock {
                 .or(Some(start)),
             minutes: USUAL_MINUTES,
             guests: Vec::new(),
+            ..Draft::default()
         }
     }
 }

@@ -9,6 +9,9 @@ use togle_session::{
     goals::{CHANGED, GoalResult, GoalState, GoalTarget, SessionUpdate, UPDATE_LIMIT},
 };
 
+/// Bytes of whole commands in one report.
+const COMMANDS: usize = 40 * 1024;
+
 impl Sessions<'_> {
     pub(crate) fn visible(&self, audience: &Audience, journal: &Journal) -> bool {
         let id = journal.session.id;
@@ -64,6 +67,8 @@ impl Sessions<'_> {
             context: None,
         };
         journal.excerpt(before, &mut detail);
+        let mut room = COMMANDS;
+        detail.marks.fit(&mut room);
         Ok(detail)
     }
 
@@ -180,6 +185,11 @@ pub(super) fn bound(rows: &mut Vec<SessionUpdate>) -> bool {
         )
     }
     rows.sort_unstable_by(|a, b| order(a).cmp(&order(b)));
+    // One long command never pushes other sessions out.
+    let mut room = COMMANDS;
+    for marks in rows.iter_mut().filter_map(|row| row.marks.as_mut()) {
+        marks.fit(&mut room);
+    }
     let mut bytes = 0;
     for (index, row) in rows.iter_mut().enumerate() {
         if index >= UPDATE_LIMIT {
@@ -242,6 +252,38 @@ mod tests {
                 .iter()
                 .all(|item| item.detail.is_none())
         );
+    }
+
+    #[test]
+    fn long_commands_leave_room_for_every_session() {
+        use togle_session::geni_work::{Marks, Open, Whole};
+        let command = Open {
+            id: "2".into(),
+            refuse: true,
+            whole: Some(Box::new(Whole {
+                text: "x".repeat(8_000),
+                folder: Some("/work".into()),
+                ..Whole::default()
+            })),
+            seal: Some("a".repeat(64)),
+            ..Open::default()
+        };
+        let mut rows: Vec<_> = (1..=20)
+            .map(|id| {
+                let mut item = row(id, None, GoalState::Waiting, id);
+                item.marks = Some(Box::new(Marks {
+                    open: vec![command.clone(); Marks::OPEN],
+                    ..Marks::default()
+                }));
+                item
+            })
+            .collect();
+        assert!(!bound(&mut rows));
+        let open = |row: &SessionUpdate| row.marks.as_ref().unwrap().open.clone();
+        // The latest one shows its commands. The others can still be refused.
+        assert!(open(&rows[0]).iter().all(Open::allows));
+        let last = open(&rows[19]);
+        assert!(last.iter().all(|open| !open.allows() && open.refuse));
     }
 
     #[test]

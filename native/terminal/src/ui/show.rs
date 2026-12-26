@@ -179,20 +179,6 @@ pub struct ShowSurface {
 }
 
 impl ShowSurface {
-    /// A picture that something was drawn on before.
-    pub fn of(part: Option<Rect>, marks: Vec<Mark>) -> Self {
-        Self {
-            tool: if part.is_some() {
-                Tool::Arrow
-            } else {
-                Tool::Crop
-            },
-            area: part,
-            marks,
-            ..Self::default()
-        }
-    }
-
     /// The part that was chosen, in points from the corner of the picture.
     /// None is all of it.
     pub fn part(&self) -> Option<Rect> {
@@ -409,8 +395,8 @@ impl ShowSurface {
 
     fn controls(&mut self, ui: &mut Ui, place: Rect, keys: &str) -> Option<ShowAction> {
         let colors = palette(ui.visuals());
-        let (fill, ink) = theme::primary(ui.visuals(), true, false);
-        let bright = theme::primary(ui.visuals(), true, true).0;
+        let (fill, ink) = theme::primary(ui.visuals(), false);
+        let bright = theme::primary(ui.visuals(), true).0;
         let mut buttons: Vec<(Button, &str, &str)> = Vec::new();
         for tool in Tool::ALL {
             buttons.push((Button::Tool(tool), tool.label(), ""));
@@ -588,23 +574,6 @@ fn caret(ui: &Ui, painter: &Painter, at: Pos2) {
     let rest = 0.5 - time.fract() % 0.5;
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_secs_f64(rest.max(0.01)));
-}
-
-/// Darkens what lies around the chosen part, where nothing else does it.
-pub fn shade(painter: &Painter, place: Rect, part: Rect) {
-    let dark = Color32::from_black_alpha((SHADE * 255.) as u8);
-    // One band above, one below and one at each side. The corners of the
-    // part stay light: the dashed line covers them.
-    for band in [
-        Rect::from_min_max(place.min, pos2(place.right(), part.top())),
-        Rect::from_min_max(pos2(place.left(), part.bottom()), place.max),
-        Rect::from_min_max(pos2(place.left(), part.top()), part.left_bottom()),
-        Rect::from_min_max(part.right_top(), pos2(place.right(), part.bottom())),
-    ] {
-        if band.is_positive() {
-            painter.rect_filled(band, 0, dark);
-        }
-    }
 }
 
 #[cfg(test)]

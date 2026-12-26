@@ -93,6 +93,8 @@ pub struct VoiceSettings {
     pub language: String,
     /// The device's own ID. Empty follows the system's choice.
     pub microphone: String,
+    /// Start Studio for meeting recordings and live captions on this host.
+    pub studio_for_meetings: bool,
     /// Remove filler words and add punctuation with the connected AI model.
     pub clean_up: bool,
     pub press: Press,
@@ -110,6 +112,7 @@ impl Default for VoiceSettings {
             place: SpeechPlace::Computer,
             language: "auto".into(),
             microphone: String::new(),
+            studio_for_meetings: false,
             clean_up: true,
             press: if cfg!(windows) {
                 Press::Hold
@@ -187,6 +190,17 @@ pub struct VoiceState {
     pub online: Option<String>,
     /// The connection that cleans up the text, when there is one.
     pub editor: Option<String>,
+    /// How this computer gets its own speech recognition. None is a host from
+    /// before it could.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SpeechSetup>,
+}
+
+/// How far a download of speech recognition is, and why the last one failed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechSetup {
+    pub download: Option<crate::InstallProgress>,
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +282,8 @@ pub enum VoiceCommand {
     Save(VoiceSettings),
     Edit(VocabularyEdit),
     Microphones,
+    /// Get the speech recognition of this computer, or stop getting it.
+    Install(bool),
     /// Load the recognizers before the first word.
     Warm,
     /// The window numbers its dictations, so a late answer never belongs to a
@@ -317,6 +333,7 @@ mod tests {
             serde_json::from_str(r#"{"language":"pt-BR","clean_up":false}"#).unwrap();
         assert_eq!(settings.place, SpeechPlace::Computer);
         assert!(!settings.clean_up);
+        assert!(!settings.studio_for_meetings);
         assert!(settings.show_bar);
         assert_eq!(settings.language_code(), "pt");
         let unknown = VoiceSettings {

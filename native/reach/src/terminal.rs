@@ -1,5 +1,6 @@
 use crate::{
     DeviceReader, LiveRequest, LiveTerminal,
+    live::OLD_HOST,
     reader::{now, random_id, reported_status},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +15,10 @@ use std::{
     io::Read,
     time::{Duration, Instant},
 };
-use togle_session::TerminalMarks;
+use togle_session::{
+    SeenRequest, TerminalMarks,
+    shell::{Help, Helped, UNCLEAR},
+};
 
 const MAX_OUTPUT: usize = 384 * 1024;
 /// Keys leave the relay this room for other messages.
@@ -28,6 +32,8 @@ const BURST: Duration = KEY_SLOT.saturating_mul(3);
 /// a key.
 const ECHO: Duration = Duration::from_millis(80);
 const REOPEN: &str = "Reopen the terminal";
+/// The host gets this long to answer beside the keys and screens.
+const ANSWERS: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub struct ClosedPane;
@@ -46,7 +52,7 @@ pub struct TerminalInUse;
 
 impl std::fmt::Display for TerminalInUse {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("This terminal is in use on the host. Your keys were not sent.")
+        formatter.write_str("This terminal is in use on its computer. Your keys were not sent.")
     }
 }
 
@@ -131,6 +137,12 @@ struct Frame {
     /// The host sends each new screen by itself.
     #[serde(default)]
     live: bool,
+    /// It is a shell, and the host answers questions about it.
+    #[serde(rename = "shellHelp", default)]
+    shell_help: bool,
+    /// It counts how often it turned keys away.
+    #[serde(default)]
+    attempts: bool,
     sequence: Option<u64>,
     taken: Option<u64>,
 }
@@ -249,6 +261,7 @@ pub struct TerminalStream {
     sequence: u64,
     yolo: Option<TerminalYolo>,
     visible: bool,
+    shell_help: bool,
     live: Option<Live>,
 }
 
@@ -257,6 +270,7 @@ struct Live {
     terminal: LiveTerminal,
     keys_until: Instant,
     history: History,
+    question: Question,
     /// The newest full screen and newest receipt-only report, in arrival order.
     kept: Vec<Frame>,
     /// Updates that were there before the host turned keys away.
@@ -278,6 +292,26 @@ enum History {
         deadline: Instant,
     },
     Ready(Option<Box<Frame>>),
+}
+
+/// One question about the shell of this lease, beside its keys and screens.
+/// Its answer never counts as a screen or as a receipt.
+#[derive(Default)]
+enum Question {
+    #[default]
+    Idle,
+    Queued(Help),
+    Waiting {
+        id: String,
+        help: Help,
+        deadline: Instant,
+    },
+    Ready(Result<Helped, String>),
+}
+
+/// A refusal that ends the view of the terminal, whatever was asked.
+fn ends_view(error: &anyhow::Error) -> bool {
+    error.is::<NoTerminalAccess>() || error.is::<ClosedPane>()
 }
 
 /// While Chat borrows the connection, apply the same lease, input sequence
@@ -307,9 +341,10 @@ impl Live {
     fn new(open: &Frame) -> Self {
         let now = Instant::now();
         Self {
-            terminal: LiveTerminal::new(open.lease.clone(), open.next, now),
+            terminal: LiveTerminal::new(open.lease.clone(), open.next, open.attempts, now),
             keys_until: now,
             history: History::Idle,
+            question: Question::Idle,
             kept: Vec::new(),
             ready: Vec::new(),
             refused: false,
@@ -321,7 +356,9 @@ impl Live {
             self.keys_until
                 .saturating_duration_since(now)
                 .saturating_sub(BURST)
-        } else if matches!(self.history, History::Queued(_)) {
+        } else if matches!(self.history, History::Queued(_))
+            || matches!(self.question, Question::Queued(_))
+        {
             Duration::ZERO
         } else {
             self.terminal.wait(now)
@@ -339,6 +376,17 @@ impl Live {
             }
             return Ok(Some(next));
         }
+        let deadline = now + ANSWERS;
+        if let Question::Queued(help) = self.question {
+            let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
+            self.question = Question::Waiting {
+                id: id.clone(),
+                help,
+                deadline,
+            };
+            let request = json!({"op": "shell", "lease": self.terminal.lease(), "ask": help});
+            return Ok(Some(LiveRequest { id, request }));
+        }
         let History::Queued(rows) = self.history else {
             return Ok(None);
         };
@@ -346,11 +394,41 @@ impl Live {
         self.history = History::Waiting {
             id: id.clone(),
             rows,
-            deadline: now + Duration::from_secs(10),
+            deadline,
         };
         let request = json!({"op": "history", "lease": self.terminal.lease(),
             "rows": rows, "keepYolo": visible});
         Ok(Some(LiveRequest { id, request }))
+    }
+
+    /// Until when the host can answer what it was asked.
+    fn deadline(&self) -> Option<Instant> {
+        let page = match self.history {
+            History::Waiting { deadline, .. } => Some(deadline),
+            _ => None,
+        };
+        let shell = match self.question {
+            Question::Waiting { deadline, .. } => Some(deadline),
+            _ => None,
+        };
+        page.into_iter().chain(shell).min()
+    }
+
+    /// Someone can take an answer, or learn that none came in time.
+    fn answered(&mut self, now: Instant) -> bool {
+        if matches!(self.history, History::Waiting { deadline, .. } if deadline <= now) {
+            self.history = History::Ready(None);
+        }
+        if matches!(self.question, Question::Waiting { deadline, .. } if deadline <= now) {
+            self.question = Question::Ready(Err(UNCLEAR.to_owned()));
+        }
+        matches!(self.history, History::Ready(_)) || matches!(self.question, Question::Ready(_))
+    }
+
+    /// Nobody waits for what was asked any more.
+    fn forget(&mut self) {
+        self.history = History::Idle;
+        self.question = Question::Idle;
     }
 
     /// What this note says about the terminal, if it is about this one.
@@ -364,6 +442,25 @@ impl Live {
             }
             Some("terminal-response") => {
                 let id = note["id"].as_str().unwrap_or_default();
+                if let Question::Waiting {
+                    id: asked, help, ..
+                } = &self.question
+                    && asked == id
+                {
+                    let help = *help;
+                    self.question = Question::Ready(match refusal {
+                        Some(error) if ends_view(&error) => {
+                            self.forget();
+                            return Err(error);
+                        }
+                        Some(error) => Err(error.to_string()),
+                        None => serde_json::from_value::<Helped>(note["shell"].clone())
+                            .ok()
+                            .and_then(|said| said.to(help))
+                            .ok_or_else(|| UNCLEAR.to_owned()),
+                    });
+                    return Ok(None);
+                }
                 if let History::Waiting {
                     id: asked, rows, ..
                 } = &self.history
@@ -372,8 +469,8 @@ impl Live {
                     // Only losing access or the pane ends the live view.
                     // A missing page can be requested again after a pause.
                     if let Some(error) = refusal {
-                        if error.is::<NoTerminalAccess>() || error.is::<ClosedPane>() {
-                            self.history = History::Idle;
+                        if ends_view(&error) {
+                            self.forget();
                             return Err(error);
                         }
                         self.history = History::Ready(None);
@@ -401,9 +498,12 @@ impl Live {
             return Ok(None);
         }
         if let Some(error) = refusal {
-            if !error.is::<TerminalInUse>() {
-                self.history = History::Idle;
+            let in_use = error.is::<TerminalInUse>();
+            let goes_on = in_use && self.terminal.goes_on();
+            if !goes_on {
+                self.forget();
             }
+            ensure!(goes_on || !in_use, OLD_HOST);
             return Err(error);
         }
         let frame: Frame =
@@ -463,6 +563,7 @@ impl TerminalStream {
             sequence: 0,
             yolo: None,
             visible: false,
+            shell_help: false,
             input_notice: None,
             live: None,
         };
@@ -491,6 +592,7 @@ impl TerminalStream {
         self.input_notice = None;
         self.sequence = 0;
         self.yolo = open.yolo;
+        self.shell_help = open.shell_help;
         self.live = open.live.then(|| Live::new(&open));
         let mut updates = Vec::new();
         self.apply(open, &mut updates)?;
@@ -617,15 +719,10 @@ impl TerminalStream {
             let live = self.live.as_mut().context(REOPEN)?;
             live.terminal.check(now)?;
             let due = live.wait(now).max(self.reader.room_in(SPARE + 1));
-            let until = match live.history {
-                History::Ready(_) => break,
-                History::Waiting { deadline, .. } if deadline <= now => {
-                    live.history = History::Ready(None);
-                    break;
-                }
-                History::Waiting { deadline, .. } => end.min(deadline),
-                _ => end,
-            };
+            if live.answered(now) {
+                break;
+            }
+            let until = live.deadline().map_or(end, |deadline| end.min(deadline));
             let left = until.saturating_duration_since(now);
             // With a zero limit the drain below is sufficient. Avoid a
             // second nonblocking socket poll on every key repeat.
@@ -771,10 +868,13 @@ impl TerminalStream {
         Ok((updates, added))
     }
 
+    /// `seen` names the waiting requests that the person saw. The computer
+    /// approves only these at once. An older one doesn't know the field.
     pub fn set_yolo(
         &mut self,
         enabled: bool,
         reviewed: TerminalYolo,
+        seen: Option<&[SeenRequest]>,
     ) -> Result<Vec<TerminalUpdate>> {
         ensure!(
             self.visible && self.yolo == Some(reviewed),
@@ -784,8 +884,12 @@ impl TerminalStream {
             reviewed.controlled || !reviewed.enabled(),
             "YOLO is controlled by a different window"
         );
-        self.request(json!({"op":"yolo", "lease":self.lease, "from":self.next,
-            "enabled":enabled, "version":reviewed.state.version}))
+        let mut request = json!({"op":"yolo", "lease":self.lease, "from":self.next,
+            "enabled":enabled, "version":reviewed.state.version});
+        if let Some(seen) = seen {
+            request["seen"] = json!(seen);
+        }
+        self.request(request)
     }
 
     /// Let Chat use the same connection without dropping a screen, status
@@ -839,6 +943,36 @@ impl TerminalStream {
             page.context("Terminal history is unavailable")
                 .and_then(|frame| frame.history_update()),
         )
+    }
+
+    /// Whether the host answers questions about this shell. An agent answers
+    /// in its own words, and an older host does not know the question.
+    pub fn shell_helps(&self) -> bool {
+        self.shell_help && self.live.is_some()
+    }
+
+    /// Asks one thing about this shell alongside keys and live output. Follow
+    /// the stream as usual and collect the answer with take_shell. While the
+    /// host has not answered, another question changes nothing.
+    pub fn ask_shell(&mut self, help: Help) -> Result<()> {
+        let live = self.live.as_mut().context(REOPEN)?;
+        if matches!(live.question, Question::Idle) {
+            live.question = Question::Queued(help);
+            self.say()?;
+        }
+        Ok(())
+    }
+
+    /// A question that went wrong leaves the live screen intact.
+    pub fn take_shell(&mut self) -> Option<Result<Helped, String>> {
+        let live = self.live.as_mut()?;
+        match std::mem::take(&mut live.question) {
+            Question::Ready(said) => Some(said),
+            open => {
+                live.question = open;
+                None
+            }
+        }
     }
 
     pub fn cancel_history(&mut self) {
@@ -993,7 +1127,7 @@ fn open_frame(
 ) -> Result<Frame> {
     ensure!((1..=200).contains(&task.len()), "Invalid terminal session");
     let mut request = json!({"op": "open", "task": task, "size": {"cols": cols, "rows": rows},
-        "screenCompression": true, "live": true});
+        "screenCompression": true, "live": true, "attempts": true});
     if let Some(pane) = pane {
         ensure!(
             pane.strip_prefix("pane/").is_some_and(valid_id),
@@ -1195,17 +1329,23 @@ mod tests {
 
     /// Opens the terminal of a computer that then goes on as `host` says.
     fn open(host: impl FnOnce(&mut Computer) + Send + 'static) -> TerminalStream {
+        open_on(json!({"attempts": true}), host)
+    }
+
+    /// The same with what this computer says about itself.
+    fn open_on(about: Value, host: impl FnOnce(&mut Computer) + Send + 'static) -> TerminalStream {
         let (reader, mut computer) = paired();
         std::thread::spawn(move || {
             let asked = computer.hears();
             assert_eq!(asked["request"]["op"], "open");
             assert_eq!(asked["request"]["live"], true);
+            assert_eq!(asked["request"]["attempts"], true);
             // The last screen of an earlier terminal is on its way.
             computer.says(json!({"kind": "terminal-output", "lease": "gone", "error": "Gone"}));
             answers(
                 &mut computer,
                 &asked,
-                json!({"frame": shows(1, "$ ", json!({}))}),
+                json!({"frame": shows(1, "$ ", about)}),
             );
             host(&mut computer);
             // The phone lets go first.
@@ -1507,6 +1647,142 @@ mod tests {
         assert!(stream.live.as_ref().unwrap().kept.is_empty());
     }
 
+    fn output(line: &str) -> Value {
+        json!({"shell": {"output": {"command": "ls", "lines": [line]}}})
+    }
+
+    fn lines(said: Option<Result<Helped, String>>) -> Vec<String> {
+        match said {
+            Some(Ok(Helped::Output(output))) => output.lines,
+            other => panic!("not an output: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn keys_and_screens_go_on_while_the_host_reads_a_shell() {
+        let mut stream = open(|computer| {
+            let asked = computer.hears();
+            assert_eq!(
+                asked["request"],
+                json!({"op": "shell", "lease": LEASE, "ask": "output"})
+            );
+            assert_eq!(computer.hears()["request"]["input"], "x");
+            sends(
+                computer,
+                shows(2, "$ x", json!({"sequence": 1, "taken": 1})),
+            );
+            assert_eq!(computer.hears()["request"]["input"], "y");
+            // Signs that nobody sees go no further than this phone.
+            answers(computer, &asked, output("one\u{1b}[31m\u{200b}two"));
+        });
+        stream.ask_shell(Help::Output).unwrap();
+        // One question at a time.
+        stream.ask_shell(Help::Port).unwrap();
+        stream.type_keys("x").unwrap();
+        assert_eq!(follow(&mut stream).unwrap(), [("$ x".to_owned(), Some(1))]);
+        assert!(stream.take_shell().is_none());
+        stream.type_keys("y").unwrap();
+        assert!(follow(&mut stream).unwrap().is_empty());
+        assert_eq!(lines(stream.take_shell()), ["onetwo"]);
+        assert!(stream.take_shell().is_none());
+        // An answer about a shell says nothing about the keys.
+        assert_eq!(stream.pending_bytes(), 1);
+    }
+
+    #[test]
+    fn a_page_and_a_question_about_the_shell_never_mix() {
+        let mut stream = open(|computer| {
+            let page = computer.hears();
+            assert_eq!(page["request"]["op"], "history");
+            let asked = computer.hears();
+            assert_eq!(asked["request"]["ask"], json!("port"));
+            let older = shows(2, "older", json!({"historyRows": 3}));
+            answers(computer, &page, json!({"frame": older}));
+            answers(computer, &asked, json!({"shell": {"port": null}}));
+        });
+        stream.request_history(3).unwrap();
+        stream.ask_shell(Help::Port).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        let (mut page, mut said) = (None, None);
+        while (page.is_none() || said.is_none()) && Instant::now() < end {
+            assert!(follow(&mut stream).unwrap().is_empty());
+            page = page.or_else(|| stream.take_history());
+            said = said.or_else(|| stream.take_shell());
+        }
+        assert_eq!(page.unwrap().unwrap().bytes, b"older");
+        assert_eq!(said, Some(Ok(Helped::Port(None))));
+    }
+
+    #[test]
+    fn an_answer_to_something_else_and_a_refusal_leave_the_terminal_open() {
+        let mut stream = open(|computer| {
+            let port = computer.hears();
+            answers(computer, &port, output("not a port"));
+            let asked = computer.hears();
+            let words = "An agent runs in this terminal.";
+            answers(computer, &asked, json!({"error": words, "code": "other"}));
+            // This one stays without an answer.
+            let lost = computer.hears();
+            let next = computer.hears();
+            answers(computer, &lost, output("late"));
+            answers(computer, &next, output("new"));
+        });
+        let mut ask = |help| {
+            stream.ask_shell(help).unwrap();
+            assert!(follow(&mut stream).unwrap().is_empty());
+            stream.take_shell()
+        };
+        assert_eq!(ask(Help::Port), Some(Err(UNCLEAR.to_owned())));
+        let refused = "An agent runs in this terminal.".to_owned();
+        assert_eq!(ask(Help::Output), Some(Err(refused)));
+        stream.ask_shell(Help::Output).unwrap();
+        let Question::Waiting { deadline, .. } = &mut stream.live.as_mut().unwrap().question else {
+            panic!("the question was not posted");
+        };
+        *deadline = Instant::now();
+        assert!(stream.follow(Duration::ZERO).unwrap().is_empty());
+        assert_eq!(stream.take_shell(), Some(Err(UNCLEAR.to_owned())));
+        stream.ask_shell(Help::Output).unwrap();
+        assert!(follow(&mut stream).unwrap().is_empty());
+        assert_eq!(lines(stream.take_shell()), ["new"]);
+    }
+
+    #[test]
+    fn a_question_after_the_right_ended_withdraws_the_terminal() {
+        let mut stream = open(|computer| {
+            let asked = computer.hears();
+            assert_eq!(computer.hears()["kind"], "want");
+            sends(computer, shows(2, "discard", json!({})));
+            answers(
+                computer,
+                &asked,
+                json!({"code": "no-access", "error": "Terminal access is unavailable."}),
+            );
+        });
+        stream.ask_shell(Help::Output).unwrap();
+        // Chat uses the connection at that moment.
+        let result = stream.with_connection(DeviceReader::tasks);
+        assert!(
+            result
+                .err()
+                .is_some_and(|error| error.is::<NoTerminalAccess>())
+        );
+        assert!(stream.take_shell().is_none());
+        assert!(stream.live.as_ref().unwrap().kept.is_empty());
+    }
+
+    #[test]
+    fn only_a_host_that_says_so_answers_about_a_shell() {
+        let mut stream = open(|_| {});
+        assert!(!stream.shell_helps(), "an older host or an agent");
+        let frame = |more| serde_json::from_value(shows(1, "$ ", more)).unwrap();
+        stream.install(frame(json!({"shellHelp": true}))).unwrap();
+        assert!(stream.shell_helps());
+        // The next terminal of the same connection is one of an agent.
+        stream.install(frame(json!({}))).unwrap();
+        assert!(!stream.shell_helps());
+    }
+
     #[test]
     fn key_repeats_stay_in_order_and_leave_room_for_control_messages() {
         let mut live = Live::new(&frame(json!({})));
@@ -1592,6 +1868,9 @@ mod tests {
             let next = computer.hears();
             assert_eq!(next["request"]["input"], "x");
             assert_eq!(next["request"]["sequence"], 1);
+            // The same number again, so it says that this is a new attempt.
+            assert_eq!(keys["request"]["attempt"], 0);
+            assert_eq!(next["request"]["attempt"], 1);
             sends(computer, shows(2, "$ x", json!({"sequence":1, "taken":1})));
         });
         stream.type_keys("abc").unwrap();
@@ -1600,6 +1879,21 @@ mod tests {
         assert_eq!(stream.pending_bytes(), 0);
         stream.type_keys("x").unwrap();
         assert_eq!(follow(&mut stream).unwrap(), [("$ x".to_owned(), Some(9))]);
+    }
+
+    #[test]
+    fn a_refusal_of_an_earlier_host_ends_the_view_and_says_why() {
+        let mut stream = open_on(json!({}), |computer| {
+            let keys = computer.hears();
+            assert!(keys["request"].get("attempt").is_none());
+            answers(computer, &keys, json!({"error":"In use", "code":"in-use"}));
+        });
+        stream.type_keys("abc").unwrap();
+        let error = follow(&mut stream).unwrap_err();
+        assert!(!error.is::<TerminalInUse>());
+        assert_eq!(error.to_string(), OLD_HOST);
+        // Nothing that is typed now could take a number twice.
+        assert!(stream.type_keys("x").is_err());
     }
 
     #[test]

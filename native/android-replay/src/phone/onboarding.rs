@@ -1,11 +1,9 @@
+//! The first pages of the phone: signing in, and pairing it with a computer.
 use eframe::egui;
-use togle_native_terminal::theme::{BODY, DISPLAY, SEMIBOLD, palette};
-use togle_native_terminal::ui::{
-    Density,
-    page::{ButtonStyle, button},
-    paragraph,
-    phone_page::app_header,
-    take_back,
+use togle_native_terminal::{
+    pages::welcome::{Choice, Field, Welcome, welcome},
+    ui::{Symbol, take_back},
+    view,
 };
 use zeroize::Zeroizing;
 
@@ -28,27 +26,67 @@ pub(super) enum Action {
     #[cfg(target_os = "android")]
     Scan,
     Paste(ClipboardField),
-    BackToDevices,
-    OpenTasks,
+    /// Back to where someone came from.
+    Home,
+    SignOut,
     RetryAccount,
 }
 
-#[derive(Clone, Copy)]
+/// What someone presses on these pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    Retry,
+    Guide,
+    SendCode,
+    SignIn,
+    OtherAddress,
+    Paste(ClipboardField),
+    #[cfg(target_os = "android")]
+    Scan,
+    TypeInvitation,
+    UseInvitation,
+    Back,
+    Cancel,
+    Home,
+    SignOut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClipboardField {
     Code,
     Invitation,
 }
 
+/// The account service of this build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Service {
+    Missing,
+    /// With `mailbox` the codes go to the one on the computer of a developer.
+    Ready {
+        mailbox: bool,
+    },
+}
+
+/// Where the page for pairing leads back to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Home {
+    Nowhere,
+    Devices,
+    /// The tasks that only this phone has.
+    Tasks,
+}
+
 pub(super) enum Screen {
     SignIn {
-        configured: bool,
+        service: Service,
         development: bool,
-        local_mailbox: bool,
     },
     Pair {
         replacement: bool,
-        back_to_devices: bool,
-        local_tasks: bool,
+        home: Home,
+        /// Why the account can't connect a phone now, below its own title.
+        note: Option<(&'static str, &'static str)>,
+        signing_out: bool,
     },
 }
 
@@ -65,7 +103,6 @@ pub(super) struct Forms {
     focus_invitation: bool,
     resent: bool,
     restore_failed: bool,
-    logo: Option<egui::TextureHandle>,
 }
 
 impl Forms {
@@ -88,7 +125,6 @@ impl Forms {
             focus_invitation: false,
             resent: false,
             restore_failed: false,
-            logo: None,
         }
     }
 
@@ -175,258 +211,329 @@ impl Forms {
         }
     }
 
-    fn draw_brand(
-        &mut self,
-        ui: &mut egui::Ui,
-        brand: &str,
-        account: Option<&str>,
-    ) -> (Fonts, bool) {
-        if self.logo.is_none() {
-            let png = image::load_from_memory_with_format(
-                include_bytes!("../../../assets/togle.png"),
-                image::ImageFormat::Png,
-            )
-            .expect("bundled Togle logo is a PNG")
-            .into_rgba8();
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [png.width() as usize, png.height() as usize],
-                png.as_raw(),
-            );
-            self.logo = Some(ui.ctx().load_texture(
-                "onboarding-togle-logo",
-                image,
-                egui::TextureOptions::LINEAR,
-            ));
-        }
-        let fonts = fonts_loaded(ui);
-        let logo = self.logo.as_ref().expect("onboarding logo loaded").id();
-        let pressed = app_header(ui, logo, brand, account);
-        (fonts, pressed)
-    }
-
-    pub(super) fn workspace_header(
-        &mut self,
-        ui: &mut egui::Ui,
-        brand: &str,
-        account: Option<&str>,
-    ) -> bool {
-        self.draw_brand(ui, brand, account).1
-    }
-
+    /// Shows the page and returns what has to happen next. The keyboard or
+    /// the system covers `bottom` of it.
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
-        brand: &str,
         screen: Screen,
         bottom: f32,
         error: &mut Option<String>,
     ) -> Option<Action> {
-        let (fonts, _) = self.draw_brand(ui, brand, None);
-        let colors = palette(ui.visuals());
-        let width = ui.available_width();
-        let gutter = (width / 23.0).clamp(13.0, 22.0);
-        let card_width = (width - 2.0 * gutter).clamp(210.0, 460.0);
-        let padding = (width / 20.0).clamp(20.0, 36.0);
-        let top = match screen {
-            Screen::SignIn { .. } => {
-                32.0 + (ui.ctx().content_rect().height() * 0.06).clamp(8.0, 70.0)
-            }
-            Screen::Pair { .. } => 26.0,
-        };
-        let mut action = None;
-        egui::ScrollArea::vertical()
-            .id_salt("phone-first-use")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(top);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(card_width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            egui::Frame::new()
-                                .fill(colors.surface)
-                                .stroke(egui::Stroke::new(1.0_f32, colors.line))
-                                .corner_radius(10)
-                                .inner_margin(egui::Margin::same(padding.round() as i8))
-                                .show(ui, |ui| {
-                                    ui.set_width(card_width - 2.0 * padding.round() - 2.0);
-                                    ui.spacing_mut().item_spacing.y = 14.0;
-                                    action = match screen {
-                                        Screen::SignIn {
-                                            configured,
-                                            development,
-                                            local_mailbox,
-                                        } => self.sign_in(
-                                            ui,
-                                            fonts,
-                                            configured,
-                                            development,
-                                            local_mailbox,
-                                            error,
-                                        ),
-                                        Screen::Pair {
-                                            replacement,
-                                            back_to_devices,
-                                            local_tasks,
-                                        } => self.pair(
-                                            ui,
-                                            fonts,
-                                            replacement,
-                                            back_to_devices,
-                                            local_tasks,
-                                            error,
-                                        ),
-                                    };
-                                });
-                        },
-                    );
-                    ui.add_space(26.0 + bottom);
-                });
-            });
-        action
-    }
-
-    fn sign_in(
-        &mut self,
-        ui: &mut egui::Ui,
-        fonts: Fonts,
-        configured: bool,
-        development: bool,
-        local_mailbox: bool,
-        error: &mut Option<String>,
-    ) -> Option<Action> {
-        if self.pending == Some(Request::Restore) {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                secondary(ui, fonts, "Opening your account");
-            });
-            return None;
-        }
-        if self.restore_failed {
-            heading(ui, fonts, "Could not open your account", 24.0);
-            show_error(ui, fonts, error.as_deref());
-            return action(ui, "Try again", true, ButtonStyle::Primary)
-                .then_some(Action::RetryAccount);
-        }
-        if !configured {
-            if development {
-                heading(ui, fonts, "Set up Togle Dev", 30.0);
-                secondary(
-                    ui,
-                    fonts,
-                    "To sign in, configure a local or team Dev account service on your computer, then rebuild this app.",
-                );
-                if action(ui, "Open setup guide", true, ButtonStyle::Primary) {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(DEV_GUIDE));
-                }
-            } else {
-                heading(ui, fonts, "Sign in to your Togle account", 30.0);
-                secondary(
-                    ui,
-                    fonts,
-                    "Togle account sign-in is unavailable in this build.",
-                );
-            }
-            return None;
-        }
-
-        let busy = self.pending.is_some();
-        let sending = self.pending == Some(Request::EmailCode);
-        let code_step = self.sent || sending;
-        let title = match (code_step, local_mailbox, development) {
-            (true, true, _) => "Check your Dev mailbox",
-            (true, false, _) => "Check your email",
-            (false, _, true) => "Sign in to Togle Dev",
-            _ => "Sign in to your Togle account",
-        };
-        heading(ui, fonts, title, 30.0);
-        let instructions = if code_step && sending {
-            format!("Requesting a code for {}…", self.email.trim())
-        } else if code_step && local_mailbox {
-            "Find your code at http://127.0.0.1:55434 on your computer. After signing in, pair this phone.".into()
-        } else if code_step {
-            format!("Enter the sign-in code sent to {}.", self.email.trim())
-        } else if local_mailbox {
-            "Use the same test email on all Dev devices. Your code goes to the Dev mailbox on your computer.".into()
-        } else if development {
-            "Use the same test email on all Dev devices. After signing in, pair this phone.".into()
-        } else {
-            "Use your computer’s Togle account. With Togle Pro, you can pair this phone to see your agents.".into()
-        };
-        secondary(ui, fonts, instructions);
-        if code_step {
-            let code = input(ui, fonts, Field::Code, &mut self.code, !busy);
-            if self.focus_code && !busy {
-                code.request_focus();
-                self.focus_code = false;
-            }
-            if code.changed() {
-                self.code.retain(|character| character.is_ascii_digit());
-                *error = None;
-                self.resent = false;
-            }
-            show_error(ui, fonts, error.as_deref());
-            if self.resent {
-                secondary(ui, fonts, "A new code is on its way.");
-            }
-            let label = if self.pending == Some(Request::VerifyCode) {
-                "Signing in…"
-            } else {
-                "Sign in"
-            };
-            let enabled = !busy && !self.code.is_empty();
-            if submitted(ui, label, enabled, &code) {
-                if self.code.len() < 6 {
-                    *error = Some("Enter the full code from your email.".into());
-                } else {
-                    return Some(Action::VerifyCode(
-                        self.email.trim().into(),
-                        std::mem::take(&mut self.code),
-                    ));
-                }
-            }
-            let mut next = None;
-            ui.horizontal_wrapped(|ui| {
-                if action(ui, "Paste code", !busy, ButtonStyle::Link) {
-                    next = Some(Action::Paste(ClipboardField::Code));
-                }
-                if action(
-                    ui,
-                    if sending {
-                        "Sending code…"
-                    } else {
-                        "Resend code"
-                    },
-                    !busy,
-                    ButtonStyle::Link,
-                ) {
-                    next = self.send_code(error);
-                }
-                let other = action(ui, "Use another address", !busy, ButtonStyle::Link);
-                if other | take_back(ui.ctx()) && !busy {
-                    self.sent = false;
-                    self.focus_code = false;
-                    self.code = Default::default();
-                    self.resent = false;
-                    *error = None;
-                }
-            });
-            return next;
-        }
-
-        let email = input(ui, fonts, Field::Email, &mut self.email, !busy);
-        if email.changed() {
+        let ctx = ui.ctx().clone();
+        let p = view::colors(ui);
+        let mut place = ui.available_rect_before_wrap();
+        place.max.y -= bottom;
+        #[cfg(target_os = "android")]
+        Entry::prepare(&ctx);
+        self.settle_focus(&ctx, &screen);
+        let typed = (self.email.clone(), self.code.clone());
+        let written = (self.name.clone(), self.invitation.clone());
+        let focused = ctx.memory(|memory| memory.focused());
+        let back = self.back(&screen).filter(|_| take_back(&ctx));
+        let page = self.page(&screen, error.as_deref(), focused);
+        let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter))
+            && page
+                .fields
+                .last()
+                .is_some_and(|field| focused == Some(field.id));
+        let main = page.buttons.first().filter(|button| enter && button.ready);
+        let mut press = main.map(|button| button.action);
+        let seen = view::show(ui, place, welcome(p, page, place.size()));
+        if (typed.0.as_str(), written.0.as_str()) != (&self.email, &self.name)
+            || typed.1 != self.code
+            || written.1 != self.invitation
+        {
+            self.code.retain(|letter| letter.is_ascii_digit());
+            self.resent = false;
             *error = None;
         }
-        show_error(ui, fonts, error.as_deref());
-        if submitted(
-            ui,
-            "Email me a code",
-            !busy && !self.email.trim().is_empty(),
-            &email,
-        ) {
-            return self.send_code(error);
+        press = seen.actions.into_iter().next_back().or(press).or(back);
+        self.follow(&ctx, press?, error)
+    }
+
+    /// The next step puts the cursor where someone goes on.
+    fn settle_focus(&mut self, ctx: &egui::Context, screen: &Screen) {
+        let busy = self.pending.is_some();
+        let field = match screen {
+            Screen::SignIn { .. } if self.sent && !busy && std::mem::take(&mut self.focus_code) => {
+                Entry::Code
+            }
+            Screen::Pair { .. }
+                if self.show_invitation && !busy && std::mem::take(&mut self.focus_invitation) =>
+            {
+                Entry::Invitation
+            }
+            _ => return,
+        };
+        ctx.memory_mut(|memory| memory.request_focus(field.id()));
+        ctx.request_repaint();
+    }
+
+    /// What the system's Back does here. Without it the app closes.
+    fn back(&self, screen: &Screen) -> Option<Press> {
+        let busy = self.pending.is_some();
+        match screen {
+            Screen::SignIn { .. } => (self.sent && !busy).then_some(Press::OtherAddress),
+            Screen::Pair { .. } if self.pending == Some(Request::Pair) => {
+                (!self.canceling).then_some(Press::Cancel)
+            }
+            Screen::Pair { .. } if self.show_invitation => Some(Press::Back),
+            Screen::Pair { home, .. } => (*home == Home::Devices).then_some(Press::Home),
+        }
+    }
+
+    fn page(
+        &mut self,
+        screen: &Screen,
+        error: Option<&str>,
+        focused: Option<egui::Id>,
+    ) -> Welcome<'_, Press> {
+        let error = error.map(str::to_owned);
+        let (typing, waits) = (self.show_invitation, self.pending == Some(Request::Pair));
+        let page = match *screen {
+            Screen::SignIn {
+                service: Service::Ready { mailbox },
+                development,
+            } if self.pending != Some(Request::Restore) && !self.restore_failed => {
+                if self.sent || self.pending == Some(Request::EmailCode) {
+                    self.code_page(mailbox, focused)
+                } else {
+                    self.email_page(mailbox, development, focused)
+                }
+            }
+            Screen::SignIn {
+                service,
+                development,
+            } => self.closed_page(service, development),
+            Screen::Pair {
+                replacement,
+                home,
+                note,
+                signing_out,
+            } => {
+                let mut page = self.pair_page(replacement, home, note, focused);
+                // A phone without devices has no settings with this button.
+                if home != Home::Devices && !typing && !waits {
+                    let words = if signing_out {
+                        "Signing out…"
+                    } else {
+                        "Sign out"
+                    };
+                    let leave = Choice::new(words, Press::SignOut).ready(!signing_out);
+                    page.links.push(leave);
+                }
+                page
+            }
+        };
+        Welcome {
+            problem: page.problem.or(error),
+            ..page
+        }
+    }
+
+    /// Nobody can type anything here.
+    fn closed_page(&self, service: Service, development: bool) -> Welcome<'static, Press> {
+        if self.pending == Some(Request::Restore) {
+            return plain(
+                "Opening your account",
+                "This phone checks who is signed in.",
+            );
+        }
+        if self.restore_failed {
+            let words = "The account on this phone did not open.";
+            let mut page = plain("Could not open your account", words);
+            page.buttons = vec![Choice::new("Try again", Press::Retry)];
+            return page;
+        }
+        if service == Service::Missing && development {
+            let words = "To sign in, configure a local or team Dev account service on your computer, then rebuild this app.";
+            let mut page = plain("Set up Togle Dev", words);
+            page.buttons = vec![Choice::new("Open setup guide", Press::Guide)];
+            return page;
+        }
+        plain(
+            "Signed out",
+            "Togle account sign-in is unavailable in this build.",
+        )
+    }
+
+    fn email_page(
+        &mut self,
+        mailbox: bool,
+        development: bool,
+        focused: Option<egui::Id>,
+    ) -> Welcome<'_, Press> {
+        let words = if mailbox {
+            "Use the same test email on all Dev devices. Your code goes to the Dev mailbox on your computer."
+        } else if development {
+            "Use the same test email on all Dev devices. After signing in, pair this phone."
+        } else {
+            "Sign in with your computer’s Togle account to use the shared workspace. Remote access comes with Pro, an active trial or an invitation."
+        };
+        let ready = self.pending.is_none() && !self.email.trim().is_empty();
+        Welcome {
+            fields: vec![Entry::Email.field(&mut self.email, focused)],
+            buttons: vec![Choice::new("Email me a code", Press::SendCode).ready(ready)],
+            ..plain("Signed out", words)
+        }
+    }
+
+    fn code_page(&mut self, mailbox: bool, focused: Option<egui::Id>) -> Welcome<'_, Press> {
+        let sending = self.pending == Some(Request::EmailCode);
+        let busy = self.pending.is_some();
+        let address = self.email.trim();
+        let words = if sending {
+            format!("Requesting a code for {address}…")
+        } else if mailbox {
+            "Find your code at http://127.0.0.1:55434 on your computer. After signing in, pair this phone.".into()
+        } else {
+            format!("Enter the sign-in code sent to {address}.")
+        };
+        let title = if mailbox {
+            "Check your Dev mailbox"
+        } else {
+            "Check your email"
+        };
+        let verifies = self.pending == Some(Request::VerifyCode);
+        let main = if verifies { "Signing in…" } else { "Sign in" };
+        let again = if sending {
+            "Sending code…"
+        } else {
+            "Resend code"
+        };
+        let link = |words, press| Choice::new(words, press).ready(!busy);
+        Welcome {
+            note: self.resent.then(|| "A new code is on its way.".into()),
+            buttons: vec![Choice::new(main, Press::SignIn).ready(!busy && !self.code.is_empty())],
+            links: vec![
+                link("Paste code", Press::Paste(ClipboardField::Code)),
+                link(again, Press::SendCode),
+                link("Use another address", Press::OtherAddress),
+            ],
+            fields: vec![Entry::Code.field(&mut self.code, focused)],
+            ..plain(title, words)
+        }
+    }
+
+    fn pair_page(
+        &mut self,
+        replacement: bool,
+        home: Home,
+        note: Option<(&'static str, &'static str)>,
+        focused: Option<egui::Id>,
+    ) -> Welcome<'_, Press> {
+        if self.pending == Some(Request::Pair) {
+            let name = self.name.trim();
+            let words = format!("Check that “{name}” matches the request on your computer.");
+            let words = if self.canceling {
+                "Canceling…".to_owned()
+            } else {
+                words
+            };
+            let cancel = Choice::new("Cancel", Press::Cancel);
+            return Welcome {
+                links: vec![cancel.ready(!self.canceling)],
+                ..plain("Waiting for approval", words)
+            };
+        }
+        let title = if replacement {
+            "Pair this phone again"
+        } else {
+            "Pair this phone"
+        };
+        let named = !self.name.trim().is_empty();
+        if self.show_invitation {
+            let ready = named && !self.invitation.trim().is_empty();
+            let words =
+                "On your computer, choose Copy invitation below the QR code, then paste it here.";
+            return Welcome {
+                fields: vec![
+                    Entry::Name.field(&mut self.name, focused),
+                    Entry::Invitation.field(&mut self.invitation, focused),
+                ],
+                buttons: vec![Choice::new("Use invitation", Press::UseInvitation).ready(ready)],
+                links: vec![
+                    Choice::new(
+                        "Paste from clipboard",
+                        Press::Paste(ClipboardField::Invitation),
+                    ),
+                    Choice::new("Back", Press::Back),
+                ],
+                ..plain(title, words)
+            };
+        }
+        let words = if replacement {
+            "On the managing computer, open Devices & access in Settings. Remove this phone if it’s still listed, then choose Add device to review it."
+        } else {
+            "On your computer, open Devices → Add device. Choose Phone to pair this screen."
+        };
+        let (title, words) = note.unwrap_or((title, words));
+        let mut page = plain(title, words);
+        #[cfg(target_os = "android")]
+        {
+            page.fields = vec![Entry::Name.field(&mut self.name, focused)];
+            page.buttons = vec![Choice::new("Scan QR code", Press::Scan).ready(named)];
+        }
+        page.buttons
+            .push(Choice::new("Paste invitation", Press::TypeInvitation));
+        page.links = match home {
+            Home::Nowhere => Vec::new(),
+            Home::Devices => vec![Choice::new("Back to devices", Press::Home)],
+            Home::Tasks => vec![Choice::new("Tasks on this phone", Press::Home)],
+        };
+        page
+    }
+
+    fn follow(
+        &mut self,
+        ctx: &egui::Context,
+        press: Press,
+        error: &mut Option<String>,
+    ) -> Option<Action> {
+        ctx.request_repaint();
+        match press {
+            Press::Retry => return Some(Action::RetryAccount),
+            Press::Guide => ctx.open_url(egui::OpenUrl::new_tab(DEV_GUIDE)),
+            Press::SendCode => return self.send_code(error),
+            Press::SignIn if self.code.len() < 6 => {
+                *error = Some("Enter the full code from your email.".into());
+            }
+            Press::SignIn => {
+                let code = std::mem::take(&mut self.code);
+                return Some(Action::VerifyCode(self.email.trim().into(), code));
+            }
+            Press::OtherAddress => {
+                self.sent = false;
+                self.focus_code = false;
+                self.code = Default::default();
+                self.resent = false;
+                *error = None;
+            }
+            Press::Paste(field) => return Some(Action::Paste(field)),
+            #[cfg(target_os = "android")]
+            Press::Scan => {
+                *error = None;
+                return Some(Action::Scan);
+            }
+            Press::TypeInvitation => {
+                self.open_paste();
+                *error = None;
+            }
+            Press::UseInvitation => {
+                let invitation = std::mem::take(&mut self.invitation);
+                return Some(Action::Pair(invitation, self.name.clone()));
+            }
+            Press::Back => {
+                self.paired();
+                *error = None;
+            }
+            Press::Cancel => return Some(Action::CancelPair),
+            Press::Home => {
+                self.paired();
+                return Some(Action::Home);
+            }
+            Press::SignOut => return Some(Action::SignOut),
         }
         None
     }
@@ -439,136 +546,18 @@ impl Forms {
         }
         Some(Action::SendCode(address.to_owned()))
     }
+}
 
-    fn pair(
-        &mut self,
-        ui: &mut egui::Ui,
-        fonts: Fonts,
-        replacement: bool,
-        back_to_devices: bool,
-        local_tasks: bool,
-        error: &mut Option<String>,
-    ) -> Option<Action> {
-        let busy = self.pending == Some(Request::Pair);
-        heading(
-            ui,
-            fonts,
-            if replacement {
-                "Reconnect this phone"
-            } else {
-                "Connect this phone"
-            },
-            20.0,
-        );
-        if busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                secondary(
-                    ui,
-                    fonts,
-                    if self.canceling {
-                        "Canceling…"
-                    } else {
-                        "Connecting…"
-                    },
-                );
-            });
-            if self.canceling {
-                return None;
-            }
-            secondary(
-                ui,
-                fonts,
-                "Approve this phone on your computer when prompted.",
-            );
-            let cancel = action(ui, "Cancel", true, ButtonStyle::Link) | take_back(ui.ctx());
-            return cancel.then_some(Action::CancelPair);
-        }
-
-        if !self.show_invitation {
-            secondary(
-                ui,
-                fonts,
-                if replacement {
-                    "On the replacement computer, open Devices in Settings to approve this phone."
-                } else {
-                    "On your paired computer, open Togle and choose Add device."
-                },
-            );
-            show_error(ui, fonts, error.as_deref());
-            #[cfg(target_os = "android")]
-            {
-                input(ui, fonts, Field::DeviceName, &mut self.name, true);
-                if action(
-                    ui,
-                    "Scan QR code",
-                    !self.name.trim().is_empty(),
-                    ButtonStyle::Primary,
-                ) {
-                    *error = None;
-                    return Some(Action::Scan);
-                }
-            }
-            let style = if cfg!(target_os = "android") {
-                ButtonStyle::Secondary
-            } else {
-                ButtonStyle::Primary
-            };
-            if action(ui, "Paste invitation", true, style) {
-                self.open_paste();
-                *error = None;
-            }
-        } else {
-            secondary(
-                ui,
-                fonts,
-                "On your computer, choose Copy invitation below the QR code, then paste it here.",
-            );
-            let name = input(ui, fonts, Field::DeviceName, &mut self.name, true);
-            let invitation = input(ui, fonts, Field::Invitation, &mut self.invitation, true);
-            if self.focus_invitation {
-                invitation.request_focus();
-                self.focus_invitation = false;
-            }
-            if name.changed() || invitation.changed() {
-                *error = None;
-            }
-            show_error(ui, fonts, error.as_deref());
-            let enabled = !self.name.trim().is_empty() && !self.invitation.trim().is_empty();
-            if submitted(ui, "Use invitation", enabled, &invitation) {
-                return Some(Action::Pair(
-                    std::mem::take(&mut self.invitation),
-                    self.name.clone(),
-                ));
-            }
-            let mut paste = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                paste = action(ui, "Paste from clipboard", true, ButtonStyle::Link);
-                if action(ui, "Back", true, ButtonStyle::Link) | take_back(ui.ctx()) {
-                    self.show_invitation = false;
-                    self.invitation = Default::default();
-                    *error = None;
-                }
-            });
-            if paste {
-                return Some(Action::Paste(ClipboardField::Invitation));
-            }
-        }
-        if back_to_devices {
-            let back = action(ui, "Back to devices", true, ButtonStyle::Link);
-            if back | take_back(ui.ctx()) {
-                self.paired();
-                return Some(Action::BackToDevices);
-            }
-        }
-        if local_tasks
-            && !self.show_invitation
-            && action(ui, "Tasks on this phone", true, ButtonStyle::Link)
-        {
-            return Some(Action::OpenTasks);
-        }
-        None
+fn plain(title: &str, words: impl Into<String>) -> Welcome<'static, Press> {
+    Welcome {
+        mark: Symbol::Both,
+        title: title.into(),
+        words: words.into(),
+        problem: None,
+        fields: Vec::new(),
+        buttons: Vec::new(),
+        links: Vec::new(),
+        note: None,
     }
 }
 
@@ -604,145 +593,52 @@ fn valid_address(email: &str) -> bool {
         })
 }
 
+/// A line that someone fills in.
 #[derive(Clone, Copy)]
-struct Fonts(bool);
-
-impl Fonts {
-    fn id(self, family: &'static str, size: f32) -> egui::FontId {
-        if self.0 {
-            egui::FontId::new(size, egui::FontFamily::Name(family.into()))
-        } else {
-            egui::FontId::proportional(size)
-        }
-    }
-}
-
-pub(super) fn workspace_title(ui: &mut egui::Ui, title: &str) {
-    heading(ui, fonts_loaded(ui), title, 23.0);
-}
-
-fn fonts_loaded(ui: &egui::Ui) -> Fonts {
-    Fonts(ui.fonts(|fonts| {
-        fonts
-            .definitions()
-            .families
-            .contains_key(&egui::FontFamily::Name(DISPLAY.into()))
-    }))
-}
-
-fn heading(ui: &mut egui::Ui, fonts: Fonts, title: &str, size: f32) {
-    let colors = palette(ui.visuals());
-    let heading = ui.label(
-        egui::RichText::new(title)
-            .font(fonts.id(DISPLAY, size))
-            .color(colors.ink),
-    );
-    ui.ctx().accesskit_node_builder(heading.id, |node| {
-        node.set_role(egui::accesskit::Role::Heading);
-        node.set_label(title);
-        node.clear_value();
-    });
-}
-
-fn secondary(ui: &mut egui::Ui, fonts: Fonts, text: impl Into<String>) {
-    let colors = palette(ui.visuals());
-    paragraph(ui, text, fonts.id(BODY, 13.0), colors.muted, 20.0);
-}
-
-fn show_error(ui: &mut egui::Ui, fonts: Fonts, error: Option<&str>) {
-    if let Some(error) = error {
-        let ink = palette(ui.visuals()).danger;
-        let response = paragraph(ui, error, fonts.id(BODY, 13.0), ink, 19.0);
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_role(egui::accesskit::Role::Alert);
-            node.set_label(error);
-            node.clear_value();
-            node.set_live(egui::accesskit::Live::Assertive);
-        });
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Field {
+enum Entry {
     Email,
     Code,
-    DeviceName,
+    Name,
     Invitation,
 }
 
-fn input(
-    ui: &mut egui::Ui,
-    fonts: Fonts,
-    field: Field,
-    value: &mut String,
-    enabled: bool,
-) -> egui::Response {
-    let (label, accessibility_label, hint, max_chars, private) = match field {
-        Field::Email => ("Email", "Email address", "you@example.com", 254, false),
-        Field::Code => ("Code", "Code from the email", "", 10, true),
-        Field::DeviceName => ("Device name", "Device name", "", 60, false),
-        Field::Invitation => ("Pairing invitation", "Pairing invitation", "", 1200, true),
-    };
-    let colors = palette(ui.visuals());
-    let id = ui.make_persistent_id(("phone-account-input", accessibility_label));
-    let focused = ui.memory(|memory| memory.has_focus(id));
-    ui.label(
-        egui::RichText::new(label)
-            .font(fonts.id(SEMIBOLD, 13.0))
-            .color(colors.ink),
-    );
-    ui.spacing_mut().item_spacing.y -= 7.0;
-    let response = egui::Frame::new()
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            if focused { colors.accent } else { colors.line },
-        ))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(12, 0))
-        .show(ui, |ui| {
-            ui.add_enabled_ui(enabled, |ui| {
-                ui.add_sized(
-                    [ui.available_width(), 46.0],
-                    egui::TextEdit::singleline(value)
-                        .id(id)
-                        .hint_text(egui::RichText::new(hint).color(colors.muted))
-                        .font(fonts.id(BODY, 16.0))
-                        .vertical_align(egui::Align::Center)
-                        .text_color(colors.ink)
-                        .frame(false)
-                        .password(private)
-                        .char_limit(max_chars),
-                )
-            })
-            .inner
-        })
-        .inner;
-    ui.spacing_mut().item_spacing.y += 7.0;
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_label(accessibility_label));
-    #[cfg(target_os = "android")]
-    {
-        use crate::android_ime::{OnboardingInput, onboarding_input};
-        let mode = match field {
-            Field::Email => Some(OnboardingInput::Email),
-            Field::Code => Some(OnboardingInput::Code),
-            Field::Invitation => Some(OnboardingInput::Invitation),
-            Field::DeviceName => None,
+impl Entry {
+    fn id(self) -> egui::Id {
+        egui::Id::new(("phone-account-input", self as u8))
+    }
+
+    fn field(self, value: &mut String, focused: Option<egui::Id>) -> Field<'_> {
+        let (title, name, hint, limit, secret) = match self {
+            Self::Email => ("Email", "Email address", "you@example.com", 254, false),
+            Self::Code => ("Code", "Code from the email", "", 10, true),
+            Self::Name => ("Device name", "Device name", "", 60, false),
+            Self::Invitation => ("Pairing invitation", "Pairing invitation", "", 1200, true),
         };
-        if let Some(mode) = mode {
-            onboarding_input(ui.ctx(), response.id, mode);
+        let id = self.id();
+        Field {
+            id,
+            title,
+            name,
+            hint,
+            value,
+            secret,
+            limit,
+            focused: focused == Some(id),
         }
     }
-    response
-}
 
-fn action(ui: &mut egui::Ui, title: &str, enabled: bool, style: ButtonStyle) -> bool {
-    button(ui, Density::Touch, title, style, enabled).clicked()
-}
-
-fn submitted(ui: &mut egui::Ui, title: &str, enabled: bool, editor: &egui::Response) -> bool {
-    action(ui, title, enabled, ButtonStyle::Primary)
-        || (enabled && editor.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+    /// The keyboard that fits it.
+    #[cfg(target_os = "android")]
+    fn prepare(ctx: &egui::Context) {
+        use crate::android_ime::{OnboardingInput, onboarding_input};
+        for (entry, keys) in [
+            (Self::Email, OnboardingInput::Email),
+            (Self::Code, OnboardingInput::Code),
+            (Self::Invitation, OnboardingInput::Invitation),
+        ] {
+            onboarding_input(ctx, entry.id(), keys);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -754,6 +650,7 @@ mod tests {
         forms: Forms,
         error: Option<String>,
         paired_screen: bool,
+        note: Option<(&'static str, &'static str)>,
     }
 
     impl Fixture {
@@ -766,6 +663,7 @@ mod tests {
                 forms: Forms::new("Fixture phone"),
                 error: None,
                 paired_screen,
+                note: None,
             };
             fixture.draw(Vec::new());
             fixture.draw(Vec::new());
@@ -788,19 +686,17 @@ mod tests {
                         let screen = if self.paired_screen {
                             Screen::Pair {
                                 replacement: false,
-                                back_to_devices: false,
-                                local_tasks: false,
+                                home: Home::Nowhere,
+                                note: self.note,
+                                signing_out: false,
                             }
                         } else {
                             Screen::SignIn {
-                                configured: true,
+                                service: Service::Ready { mailbox: false },
                                 development: true,
-                                local_mailbox: false,
                             }
                         };
-                        action = self
-                            .forms
-                            .show(ui, "Togle Dev", screen, 0.0, &mut self.error);
+                        action = self.forms.show(ui, screen, 0.0, &mut self.error);
                     });
                 },
             );
@@ -859,19 +755,11 @@ mod tests {
     #[test]
     fn signs_in_in_two_steps_and_keeps_each_email_request_explicit() {
         let mut phone = Fixture::new(false);
-        assert!(phone.has_text("Togle Dev"));
-        assert!(phone.has_text("Sign in to Togle Dev"));
+        assert!(phone.has_text("Signed out"));
         assert_eq!(
             field(&phone.draw(Vec::new()).0, "Email address").role(),
             egui::accesskit::Role::TextInput
         );
-        let context = &phone.context;
-        assert!(context.fonts(|fonts| {
-            fonts
-                .definitions()
-                .families
-                .contains_key(&egui::FontFamily::Name(DISPLAY.into()))
-        }));
 
         phone.forms.email = "wrong address".into();
         assert!(phone.tap("Email me a code").is_none());
@@ -934,10 +822,34 @@ mod tests {
         assert!(!phone.forms.sent);
     }
 
+    /// The account explains itself in place of the steps, and the person can
+    /// still try: the relay decides.
+    #[test]
+    fn an_account_without_remote_access_says_so_and_keeps_the_buttons() {
+        let mut phone = Fixture::new(true);
+        assert!(phone.has_text("Pair this phone"));
+        phone.note = Some(("Remote access is off", "Check Account & plan."));
+        assert!(phone.has_text("Remote access is off") && phone.has_text("Check Account & plan."));
+        assert!(!phone.has_text("Pair this phone"));
+        assert!(phone.has_text("Paste invitation"));
+    }
+
+    /// Someone who signed in with the wrong account has no other page yet.
+    #[test]
+    fn a_phone_without_devices_can_leave_its_account() {
+        let mut phone = Fixture::new(true);
+        assert!(matches!(phone.tap("Sign out"), Some(Action::SignOut)));
+        assert!(phone.tap("Paste invitation").is_none());
+        assert!(!phone.has_text("Sign out"));
+        phone.forms.started(Request::Pair);
+        assert!(phone.has_text("Waiting for approval"));
+        assert!(!phone.has_text("Sign out"));
+    }
+
     #[test]
     fn opens_pairing_fields_and_waits_for_the_existing_computer_approval() {
         let mut phone = Fixture::new(true);
-        assert!(phone.has_text("Connect this phone"));
+        assert!(phone.has_text("Pair this phone"));
         #[cfg(target_os = "android")]
         assert!(matches!(phone.tap("Scan QR code"), Some(Action::Scan)));
         assert!(phone.tap("Paste invitation").is_none());
@@ -980,7 +892,7 @@ mod tests {
             &mut phone.error,
         );
         assert!(phone.forms.invitation.is_empty());
-        assert!(phone.has_text("Approve this phone on your computer when prompted."));
+        assert!(phone.has_text("Waiting for approval"));
         assert!(!phone.has_text("Use invitation"));
 
         assert!(matches!(phone.tap("Cancel"), Some(Action::CancelPair)));

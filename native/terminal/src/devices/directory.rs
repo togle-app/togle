@@ -1,52 +1,79 @@
-//! Desktop counterparts of the phone's per-device cards. Every activation is
-//! resolved against a fresh report for exactly the device where the row was drawn.
-mod groups;
-use super::{Client, DeviceAgentRequest, PairedSessions, Scope, SharedSession};
-use crate::agent_group::{
-    list::{Counts, Heading, Mark},
-    paired::{Intent, Target},
-    places::{Report, aims},
-};
-use eframe::egui::Ui;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Instant,
-};
-use togle_native_terminal::ui::{
-    Icon, SessionFilter, SessionNames, SessionRow, SessionStatus, is_agent_report,
-};
+//! What the paired computers list. A press opens a session only against a fresh
+//! report of exactly the computer where its row stands.
+use super::{Client, PairedHost, PairedSessions, SharedSession};
+use crate::agent_group::{paired::Target, places::Report};
+use std::time::Instant;
+use togle_native_terminal::ui::{Icon, SessionNames, SessionStatus, is_agent_report};
+use togle_session::SessionPage;
 
-pub(crate) enum Selection {
-    Start(String),
-    Open(String, String),
+/// A session of a paired computer, by its key there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Selection {
+    pub device: String,
+    pub key: String,
 }
 
-fn status(row: &SharedSession) -> SessionStatus {
-    SessionStatus::from_report(&row.state, row.waiting)
+impl Selection {
+    pub fn of(device: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            device: device.into(),
+            key: key.into(),
+        }
+    }
+}
+
+/// A terminal without an agent on another computer.
+pub(crate) struct Standalone {
+    pub computer: String,
+    pub title: String,
+    pub folder: String,
+    pub selection: Selection,
+}
+
+/// How a paired computer answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Online,
+    Connecting,
+    Offline,
+    /// It runs an older Togle, or this computer does.
+    Update,
+}
+
+impl Reach {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Online => "Online",
+            Self::Connecting => "Connecting…",
+            Self::Offline => "Offline",
+            Self::Update => "Update required",
+        }
+    }
+}
+
+/// A paired computer with its sessions. While it does not answer, these are
+/// the ones that it listed last.
+pub(crate) struct Listed<'a> {
+    pub host: &'a PairedHost,
+    pub reach: Reach,
+    /// In the order in which the list shows them.
+    pub rows: Vec<&'a SharedSession>,
+    pub names: SessionNames,
+    /// Its groups, as far as this computer may change them or start in them.
+    pub targets: Vec<Target>,
+    pub history: Option<SessionPage>,
+    /// Sessions can start there from here. Whether a terminal without an agent
+    /// can be one of them, the computer says when someone asks for it.
+    pub starts: bool,
 }
 
 fn standing(row: &SharedSession) -> Report<String> {
     Report {
         key: row.key.clone(),
-        status: status(row),
+        status: SessionStatus::from_report(&row.state, row.waiting),
         answer: None,
         updated: row.updated_at,
     }
-}
-
-fn matches(host: &str, row: &SharedSession, names: &SessionNames, query: &str) -> bool {
-    query.is_empty()
-        || [
-            host,
-            names.display(&row.key, &row.title),
-            &row.agent,
-            row.profile_label.as_deref().unwrap_or_default(),
-            &row.folder,
-            row.group.as_ref().map_or("", |group| group.name.as_str()),
-            status(row).heading(),
-        ]
-        .iter()
-        .any(|s| s.to_lowercase().contains(query))
 }
 
 fn agent_item(row: &SharedSession) -> bool {
@@ -54,42 +81,25 @@ fn agent_item(row: &SharedSession) -> bool {
 }
 
 impl PairedSessions {
-    pub fn standalone_terminals(&self, ui: &mut Ui) -> Option<Selection> {
+    /// The terminals without an agent on the other computers.
+    pub fn standalone_terminals(&self) -> Vec<Standalone> {
         let now = Instant::now();
-        let mut selected = None;
-        let mut heading = false;
+        let mut found = Vec::new();
         for (id, source) in &self.catalog.entries {
-            let Some(snapshot) = source.current(now) else {
-                continue;
-            };
-            for row in snapshot
-                .rows
-                .iter()
-                .filter(|row| !agent_item(row) && row.terminal)
-            {
-                if !heading {
-                    ui.separator();
-                    ui.strong("Standalone terminals on other devices");
-                    heading = true;
-                }
-                ui.push_id((id, &row.key), |ui| {
-                    if ui
-                        .button(format!(
-                            "{} · {} · {}",
-                            source.host.name, row.title, row.folder
-                        ))
-                        .clicked()
-                    {
-                        selected = Some(Selection::Open(id.clone(), row.key.clone()));
-                    }
-                });
-            }
+            let rows = source.current(now).map_or(&[][..], |report| &report.rows);
+            let rows = rows.iter().filter(|row| !agent_item(row) && row.terminal);
+            found.extend(rows.map(|row| Standalone {
+                computer: source.host.name.clone(),
+                title: row.title.clone(),
+                folder: row.folder.clone(),
+                selection: Selection::of(id.as_str(), row.key.as_str()),
+            }));
         }
-        selected
+        found
     }
 
-    /// Only offer hosts accepting new CLI sessions. The permission and report
-    /// freshness are checked again in choose() when the button is pressed.
+    /// Only offer hosts accepting new CLI sessions. The computer checks the
+    /// permission again for each request.
     pub fn session_hosts(&self) -> Vec<(&str, &str, Icon)> {
         let now = Instant::now();
         let mut hosts: Vec<_> = self
@@ -106,254 +116,121 @@ impl PairedSessions {
         hosts
     }
 
-    pub fn counts(&self, counts: &mut [usize; 4], search: &str, wall: u64) {
+    /// The paired computers by name. `held` leaves every session where it
+    /// stands, because someone is about to press one.
+    pub(crate) fn listed(&mut self, held: bool) -> Vec<Listed<'_>> {
         let now = Instant::now();
-        let query = search.trim().to_lowercase();
-        for entry in self.catalog.entries.values() {
-            if let Some(snapshot) = entry.current(now) {
-                let names = SessionNames::paired(&snapshot.rows);
-                for row in &snapshot.rows {
-                    if agent_item(row) && matches(&entry.host.name, row, &names, &query) {
-                        SessionFilter::count(counts, status(row), row.updated_at, wall);
-                    }
-                }
+        for entry in self.catalog.entries.values_mut() {
+            if let Some(report) = entry.current(now) {
+                let agents: Vec<_> = report.rows.iter().map(standing).collect();
+                entry.places.follow(agents, held);
             }
+        }
+        let mut list: Vec<_> = self
+            .catalog
+            .entries
+            .iter()
+            .map(|(id, entry)| {
+                let report = entry.current(now);
+                let all = entry.rows();
+                let mut rows: Vec<_> = all.iter().collect();
+                rows.sort_by_key(|row| entry.places.of(&row.key));
+                let access = report.filter(|report| report.can_setup);
+                let access = access.and_then(|report| report.group_access.as_ref());
+                Listed {
+                    host: &entry.host,
+                    reach: entry.reach(now),
+                    rows,
+                    names: SessionNames::paired(all),
+                    targets: access
+                        .map(|access| Target::collect(id, &entry.host.name, all, access))
+                        .unwrap_or_default(),
+                    history: entry.history(now),
+                    starts: report.is_some_and(|report| report.can_setup),
+                }
+            })
+            .collect();
+        list.sort_by_cached_key(|one| (one.host.name.to_lowercase(), one.host.device.clone()));
+        list
+    }
+
+    /// A project of a paired computer that takes a new agent now.
+    pub(crate) fn project(&self, device: &str, member: u64) -> Option<Target> {
+        let entry = self.catalog.entries.get(device)?;
+        let report = entry.current(Instant::now());
+        let report = report.filter(|report| report.can_setup)?;
+        let access = report.group_access.as_ref()?;
+        let mut groups = report.rows.iter().filter_map(|row| row.group.as_ref());
+        let group = groups.find(|group| group.member == member)?;
+        let target = Target::from_report(device, &entry.host.name, group, access);
+        Some(target).filter(|target| target.start)
+    }
+
+    /// The paired computers by name, each with its key.
+    pub(crate) fn names(&self) -> Vec<(&str, &str)> {
+        let entries = self.catalog.entries.iter();
+        let mut names: Vec<_> = entries
+            .map(|(id, entry)| (id.as_str(), entry.host.name.as_str()))
+            .collect();
+        names.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.to_string()));
+        names
+    }
+
+    /// Another part of the long history of a computer.
+    pub(crate) fn show_history(&mut self, device: &str, page: u16) {
+        if let Some(entry) = self.catalog.entries.get_mut(device) {
+            entry.show_page(Instant::now(), page);
         }
     }
 
-    pub fn directory(
-        &mut self,
-        ui: &mut Ui,
-        mut scope: Scope<'_>,
-        wall: u64,
-        intent: &mut Option<Intent>,
-        preferences: &mut BTreeMap<String, (bool, BTreeSet<String>)>,
-        mut show_usage: impl FnMut(&mut Ui, &str),
-    ) -> Option<Selection> {
-        let now = Instant::now();
-        let query = scope.search.trim().to_lowercase();
-        let filtering = scope.filtering();
-        let held = aims(ui);
-        let mut result = None;
-        let mut entries: Vec<_> = self.catalog.entries.iter_mut().collect();
-        entries.sort_by_cached_key(|(_, source)| source.host.name.to_lowercase());
-        for (id, source) in entries {
-            let active = self.device.as_ref() == Some(id);
-            if !source.folds_restored {
-                if let Some((folded, groups)) = preferences.get(id) {
-                    source.folded = *folded;
-                    source.folded_groups.clone_from(groups);
-                } else {
-                    source.folded = !active;
-                }
-                source.folds_restored = true;
-            }
-            let selected = self
-                .selected
-                .as_ref()
-                .filter(|_| active)
-                .map(|(key, _)| key.as_str());
-            if source.revealed.as_deref() != selected {
-                source.revealed = selected.map(str::to_owned);
-                if let Some(key) = selected {
-                    source.folded = false;
-                    if let Some(group) = source
-                        .current(now)
-                        .and_then(|list| list.rows.iter().find(|row| row.key == key))
-                        .map(|row| crate::agent_group::shared(row).0)
-                    {
-                        source.folded_groups.remove(&group);
-                    }
-                }
-            }
-            let agents = source
-                .current(now)
-                .map(|list| list.rows.iter().map(standing));
-            if let Some(agents) = agents.map(Vec::from_iter) {
-                source.places.follow(agents, held);
-            }
-            let snapshot = source.current(now);
-            let names = snapshot
-                .map(|list| SessionNames::paired(&list.rows))
-                .unwrap_or_default();
-            let mut rows: Vec<_> = snapshot
-                .into_iter()
-                .flat_map(|list| &list.rows)
-                .filter(|row| {
-                    agent_item(row)
-                        && scope.filter.matches(status(row), row.updated_at, wall)
-                        && matches(&source.host.name, row, &names, &query)
-                })
-                .collect();
-            rows.sort_by_key(|row| source.places.of(&row.key));
-            let history = source
-                .history(now)
-                .filter(|_| scope.filter == SessionFilter::All);
-            if filtering && rows.is_empty() && history.is_none() {
-                continue;
-            }
-            let can_setup = snapshot.is_some_and(|s| s.can_setup);
-            let folded = scope.closed(id, source.folded);
-            let mut retry = false;
-            let mut request = None;
-            let mut toggle = false;
-            let mut section_toggle = None;
-            ui.push_id(id, |ui| {
-                ui.add_space(10.);
-                ui.separator();
-                let state = if snapshot.is_some() {
-                    "Online"
-                } else if source.update {
-                    "Update required"
-                } else if source.failed {
-                    "Offline"
-                } else {
-                    "Connecting…"
-                };
-                let add = can_setup.then(|| format!("New session on {}", source.host.name));
-                let (heading, start) = Heading {
-                    mark: Mark::Device(Icon::host(source.host.server)),
-                    title: &source.host.name,
-                    subtitle: state,
-                    label: &format!("Sessions on {}", source.host.name),
-                    folded,
-                    counts: if folded {
-                        rows.iter().map(|row| status(row)).collect()
-                    } else {
-                        Counts::default()
-                    },
-                    add: add.as_deref(),
-                }
-                .show(ui);
-                toggle = heading.clicked();
-                if start {
-                    result = Some(Selection::Start(id.clone()));
-                }
-                if folded {
-                    return;
-                }
-                if snapshot.is_none() {
-                    if source.failed && ui.button("Refresh sessions").clicked() {
-                        retry = true;
-                    }
-                    return;
-                }
-                if !filtering && snapshot.is_some_and(|s| s.can_usage == Some(true)) {
-                    show_usage(ui, id);
-                }
-                if rows.is_empty() && !filtering {
-                    ui.weak("No recent sessions shared.");
-                }
-                let targets = snapshot
-                    .filter(|s| s.can_setup)
-                    .and_then(|s| {
-                        s.group_access
-                            .as_ref()
-                            .map(|access| Target::collect(id, &source.host.name, &s.rows, access))
-                    })
-                    .unwrap_or_default();
-                let list = groups::List {
-                    targets: &targets,
-                    host: &source.host.name,
-                    names: &names,
-                    active: selected,
-                    wall,
-                    folded: &source.folded_groups,
-                };
-                let (opened, group) = list.show(ui, &rows, filtering, intent);
-                section_toggle = group;
-                if let Some(key) = opened {
-                    result = Some(Selection::Open(id.clone(), key));
-                }
-                if let Some(history) = history {
-                    request = togle_native_terminal::ui::roster::history_controls(
-                        ui,
-                        togle_native_terminal::ui::Density::Desktop,
-                        history,
-                    );
-                }
-                if ui.link("Refresh sessions").clicked() {
-                    retry = true;
-                }
-            });
-            if toggle {
-                scope.toggle(id, &mut source.folded);
-            }
-            if let Some(page) = request {
-                source.show_page(now, page);
-                ui.ctx().request_repaint();
-            }
-            let remember = !filtering && (toggle || section_toggle.is_some());
-            if let Some(key) = section_toggle
-                && !source.folded_groups.remove(&key)
-            {
-                source.folded_groups.insert(key);
-            }
-            if remember {
-                preferences.insert(id.clone(), (source.folded, source.folded_groups.clone()));
-            }
-            if retry {
-                source.retry();
-                ui.ctx().request_repaint();
-            }
+    /// Reads its sessions again now.
+    pub(crate) fn ask_again(&mut self, device: &str) {
+        if let Some(entry) = self.catalog.entries.get_mut(device) {
+            entry.retry();
         }
-        result
     }
 
-    pub(super) fn matches_selection(&self, device: &str, key: &str) -> bool {
-        self.device.as_deref() == Some(device)
-            && self.selected.as_ref().is_some_and(|(id, _)| id == key)
+    /// The session in front, by its computer and its key there. One that
+    /// waits for its computer counts.
+    pub(crate) fn front(&self) -> Option<(String, String)> {
+        let away = self.away.as_ref().map(|away| &away.key);
+        let key = self.selected.as_ref().map(|(id, _)| id).or(away)?;
+        Some((self.device.clone()?, key.clone()))
+    }
+
+    pub(crate) fn matches_selection(&self, device: &str, key: &str) -> bool {
+        self.front()
+            .is_some_and(|(front, session)| front == device && session == key)
     }
 
     pub fn choose(&mut self, client: &mut Client, selection: Selection) {
-        let id = match &selection {
-            Selection::Start(id) | Selection::Open(id, _) => id,
-        };
-        let Some(snapshot) = self
-            .catalog
-            .entries
-            .get(id)
-            .and_then(|source| source.current(Instant::now()))
-        else {
+        let Selection { device, key } = selection;
+        let source = self.catalog.entries.get(&device);
+        let Some(snapshot) = source.and_then(|source| source.current(Instant::now())) else {
             return;
         };
-        let task = match selection {
-            Selection::Start(_) if snapshot.can_setup => None,
-            Selection::Open(_, ref key) => {
-                let Some(row) = snapshot
-                    .rows
-                    .iter()
-                    .find(|row| &row.key == key && (row.terminal || row.can_read))
-                else {
-                    return;
-                };
-                // Returning from task review to this same agent must not tear
-                // down its draft, pending request or terminal pane selection.
-                if self.matches_selection(id, key) {
-                    self.show_terminal = row.terminal;
-                    return;
-                }
-                Some((row.key.clone(), row.title.clone(), row.terminal))
-            }
-            _ => return,
+        let mut rows = snapshot.rows.iter();
+        let Some(row) = rows.find(|row| row.key == key && (row.terminal || row.can_read)) else {
+            return;
         };
+        let terminal = row.terminal;
+        // Returning from task review to this same agent must not tear down its
+        // draft, pending request or terminal pane selection.
+        if self.selected.is_some() && self.matches_selection(&device, &key) {
+            self.show_terminal = terminal;
+            return;
+        }
+        let title = row.title.clone();
         let sessions = snapshot.rows.clone();
-        let can_setup = snapshot.can_setup;
         let at = snapshot.at;
         self.reset_view();
         self.sessions = sessions;
-        self.can_setup = can_setup;
         self.listed = Some(at);
-        self.device = Some(id.clone());
-        if let Some((key, title, terminal)) = task {
-            self.select((key, title));
-            self.show_terminal = terminal;
-            if !terminal {
-                self.read(client);
-            }
-        } else {
-            self.new_session = true;
-            self.setup_request(client, DeviceAgentRequest::Inventory);
+        self.device = Some(device);
+        self.select((key, title));
+        self.show_terminal = terminal;
+        if !terminal {
+            self.read(client);
         }
     }
 }

@@ -1,3 +1,4 @@
+use crate::shell::{self, Printed};
 use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,6 +25,9 @@ enum Render {
     Resize(u16, u16),
     Snapshot(Option<u64>, u32, bool, SyncSender<Result<Snapshot>>),
     Inspect(Inspection),
+    /// Someone begins to type at the prompt.
+    Begin,
+    Printed(SyncSender<Result<Printed>>),
 }
 
 #[derive(Clone)]
@@ -75,6 +79,16 @@ impl Renderer {
                                 .map(|p| p.frame.as_ref()),
                         );
                     }
+                    Render::Begin => {
+                        // Without it the next output has a guessed start.
+                        if let Ok(picture) = live.current(&mut terminal, revision) {
+                            let frame = Arc::clone(&picture.frame);
+                            let _ = shell::begin(&mut terminal, &frame);
+                        }
+                    }
+                    Render::Printed(reply) => {
+                        let _ = reply.send(shell::read(&mut terminal));
+                    }
                     Render::Snapshot(seen, history_rows, viewer, reply) => {
                         let _ = reply.send(live.snapshot(
                             &mut terminal,
@@ -111,7 +125,10 @@ impl Renderer {
                         })));
                     }
                     Render::Inspect(inspect) => inspect(Some(&screen.lock().unwrap())),
-                    Render::Data(_) | Render::Resize(_, _) => {}
+                    Render::Printed(reply) => {
+                        let _ = reply.send(Ok(Printed::default()));
+                    }
+                    Render::Data(_) | Render::Resize(_, _) | Render::Begin => {}
                 }
             }
         });
@@ -142,6 +159,22 @@ impl Renderer {
     /// drops it so that the monitor can retry on its next observation.
     pub(crate) fn inspect(&self, inspect: impl FnOnce(Option<&Frame>) + Send + 'static) {
         let _ = self.0.try_send(Render::Inspect(Box::new(inspect)));
+    }
+
+    /// Notes the row of the cursor as the start of a command. It never waits,
+    /// because the key that follows it must not wait either.
+    pub(crate) fn begin(&self) {
+        let _ = self.0.try_send(Render::Begin);
+    }
+
+    /// The last command of a shell and what it printed.
+    pub(crate) fn printed(&self) -> Result<Printed> {
+        let (reply, read) = mpsc::sync_channel(1);
+        self.0
+            .try_send(Render::Printed(reply))
+            .map_err(|_| anyhow!("Ghostty renderer is busy"))?;
+        read.recv_timeout(Duration::from_secs(2))
+            .context("Ghostty renderer did not answer")?
     }
 
     pub fn snapshot(&self, revision: Option<u64>, history_rows: u32) -> Result<Screen> {

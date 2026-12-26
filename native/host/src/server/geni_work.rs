@@ -1,19 +1,20 @@
 //! Questions that read agent work and prepare changes. The model runs on its
 //! own thread. It reaches this host only through a desk, one short step at a
 //! time, and every step checks again who asks and what they may do.
-use super::Host;
+use super::{Host, Mutex};
 use crate::geni::work::{Desk, Job, Live, Opening, STOPPED, Tokens};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 use togle_session::geni_work::{Outcome, Request, Response};
 
 mod agents;
+mod decisions;
 mod evidence;
 mod inbox;
 mod insights;
@@ -110,6 +111,7 @@ impl HostDesk {
         loop {
             ensure!(!self.live.stopped(), STOPPED);
             let late = Instant::now() >= until;
+            let saves = crate::save::Scope::open();
             let step = {
                 let host = self.host.upgrade().context(CLOSING)?;
                 let mut host = host.lock().map_err(|_| anyhow::anyhow!(CLOSING))?;
@@ -118,6 +120,7 @@ impl HostDesk {
                 self.question.late = late;
                 run(&mut host, &mut self.question)?
             };
+            saves.wait()?;
             match step {
                 Step::Done(value) => return Ok(value),
                 Step::Settle(id) => {
@@ -287,6 +290,7 @@ impl Host {
             }
             Request::Read { insights } => self.read_insights(&insights).map(|()| nothing()),
             Request::Overview => self.work_overview(&mut question),
+            Request::Activity { before } => self.earlier_entries(&mut question, before),
             Request::Sessions => self.work_sessions(&mut question),
             Request::Session { target } => self.work_session(&mut question, &target),
             Request::Dismiss { insight } => {
@@ -303,6 +307,7 @@ impl Host {
     /// Once a second. YOLO that Geni turned on ends by itself.
     pub(super) fn tick_work(&mut self) {
         self.end_yolo();
+        self.note_decisions();
         review::expire(&mut self.geni_work);
     }
 }

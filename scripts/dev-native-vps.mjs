@@ -18,7 +18,7 @@ const inputs = [
   // Cargo parses every workspace manifest and its entry points. Keep UI edits
   // from uploading or redeploying the Linux host while working on a view.
   'native/terminal/Cargo.toml', 'native/terminal/src/lib.rs', 'native/terminal/src/main.rs',
-  'native/terminal/src/bin', 'native/terminal/examples/gallery.rs',
+  'native/terminal/src/bin', 'native/terminal/examples/astra.rs',
   'native/android-replay/Cargo.toml', 'native/android-replay/src/lib.rs',
   'native/android-replay/src/ios.rs', 'native/android-replay/src/fixtures',
   'native/android-replay/vendor', 'native/host/agent-packages.json', 'native/release-key.pub'

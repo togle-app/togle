@@ -69,8 +69,9 @@ fn a_subscription_tells_both_limits_without_a_turn_hooks_or_servers() -> Result<
     let root = tempfile::tempdir()?;
     let program = program(root.path());
     let home = account(&root, "home", "claude.ai", &both());
-    let windows = limits(&program, &home)?;
-    let shown: Vec<_> = windows
+    let limits = limits(&program, &home)?;
+    let shown: Vec<_> = limits
+        .windows
         .iter()
         .map(|window| (window.duration_mins, window.used_percent, window.resets_at))
         .collect();
@@ -107,7 +108,8 @@ fn an_account_without_a_subscription_is_never_asked_for_limits() -> Result<()> {
     let program = program(root.path());
     for method in ["none", "api_key", "third_party"] {
         let home = account(&root, method, method, &both());
-        assert!(limits(&program, &home)?.is_empty());
+        let limits = limits(&program, &home)?;
+        assert!(limits.windows.is_empty() && limits.account.is_none());
         assert_eq!(asked(&home), "auth status --json\n");
     }
     // It could not read them now. That is no answer.
@@ -176,7 +178,7 @@ fn the_last_figures_stay_until_the_next_ones_come() -> Result<()> {
     }
 
     // The person signed out.
-    plans.keep("one".into(), Ok(Vec::new()), now);
+    plans.keep("one".into(), Ok(Limits::default()), now);
     assert!(used(&plans, "one", 0).is_empty());
     Ok(())
 }
@@ -195,6 +197,7 @@ fn whoever_looks_at_the_panel_or_a_conversation_gets_the_limits() -> Result<()> 
         partial: false,
         limits: Vec::new(),
         session_costs: Vec::new(),
+        account: None,
     };
     let reading = Reading {
         profiles: vec![

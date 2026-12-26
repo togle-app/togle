@@ -108,9 +108,9 @@ impl ReplyBox<'_> {
                 tallest: 200.,
             },
             (Density::Touch, task) => Look {
-                radius: if task { 24 } else { 10 },
+                radius: if task { 24 } else { 15 },
                 margin: Margin {
-                    left: if self.can_attach { 5 } else { 12 },
+                    left: if self.can_attach { 5 } else { 14 },
                     right: 5,
                     top: 5,
                     bottom: 5,
@@ -119,8 +119,8 @@ impl ReplyBox<'_> {
                 attach: vec2(44., 44.),
                 plus: 20.,
                 round: 44.,
-                arrow: 19.,
-                text: 16.,
+                arrow: 16.,
+                text: 14.,
                 lowest: 44.,
                 tallest: 100.,
             },
@@ -168,10 +168,15 @@ impl ReplyBox<'_> {
         let key = focused
             .then(|| keys::pressed(ui, id, draft.is_empty()))
             .flatten();
-        let edge = if focused { colors.accent } else { colors.line };
-        let shadow = (!touch).then(|| self.shadow(ui));
+        let edge = match touch {
+            true if ui.memory(|memory| memory.has_focus(id)) => colors.accent,
+            true => colors.border,
+            false if focused => colors.accent,
+            false => colors.line,
+        };
+        let shadow = self.shadow(ui, touch);
         let frame = Frame::new()
-            .fill(if touch { colors.bg } else { colors.surface })
+            .fill(if touch { colors.raised } else { colors.surface })
             .stroke(Stroke::new(1_f32, edge))
             .corner_radius(look.radius)
             .inner_margin(look.margin);
@@ -180,9 +185,7 @@ impl ReplyBox<'_> {
             self.row(ui, density, &look, id, draft, key)
         });
         output.inner.rect = output.response.rect;
-        if let Some(shadow) = shadow {
-            shadow(output.response.rect);
-        }
+        shadow(output.response.rect);
         if !fits_reply(draft) {
             let limit = format!(
                 "Shorten your message to {},{:03} characters to send.",
@@ -199,10 +202,17 @@ impl ReplyBox<'_> {
 
     /// Keeps the place under the box for its shadow, which also shows past
     /// the edge of the dock.
-    fn shadow(&self, ui: &Ui) -> impl FnOnce(Rect) + use<> {
+    fn shadow(&self, ui: &Ui, touch: bool) -> impl FnOnce(Rect) + use<> {
         let painter = ui.ctx().layer_painter(ui.layer_id());
         let painter = painter.with_clip_rect(ui.clip_rect().expand(28.));
-        let (radius, shadows) = if self.task {
+        let (radius, shadows) = if touch {
+            let shadow = Shadow {
+                y: 4.,
+                blur: 12.,
+                spread: 0.,
+            };
+            (15., vec![(shadow, Color32::from_black_alpha(9))])
+        } else if self.task {
             let color = |alpha| Color32::from_rgba_unmultiplied(15, 30, 70, alpha);
             let [far, near] = [(5., 24.), (1., 4.)].map(|(y, blur)| Shadow {
                 y,
@@ -396,7 +406,12 @@ impl ReplyBox<'_> {
         let response = press(ui, id, place, enabled, label);
         let over = enabled && (response.hovered() || response.is_pointer_button_down_on());
         let colors = palette(ui.visuals());
-        let (center, radius) = (place.center(), place.width() / 2.);
+        let center = place.center();
+        // A finger gets more room than the circle takes.
+        let radius = match density {
+            Density::Desktop => place.width() / 2.,
+            Density::Touch => 18.,
+        };
         let at = |side: f32| Rect::from_center_size(center, Vec2::splat(side));
         match round {
             Round::Stop { stopping } => {
@@ -427,11 +442,7 @@ impl ReplyBox<'_> {
                 let [fill, edge, ink] = self.send_colors(ui, density, ready, over);
                 ui.painter()
                     .circle(center, radius - 0.5, fill, Stroke::new(1_f32, edge));
-                if density == Density::Touch && !self.task {
-                    Icon::Send.paint(ui, at(look.arrow), ink);
-                } else {
-                    Glyph::Up.paint(ui.painter(), at(look.arrow), ink);
-                }
+                Glyph::Up.paint(ui.painter(), at(look.arrow), ink);
             }
         }
         if response.has_focus() {
@@ -455,7 +466,7 @@ impl ReplyBox<'_> {
                     "Stops what the agent is doing, as Esc does on its screen (Ctrl+C in Hermes)";
                 ("Stop", Some(how.into()), true)
             }
-            (Round::Stop { .. }, Density::Touch) => ("Stop task", None, true),
+            (Round::Stop { .. }, Density::Touch) => ("Stop working", None, true),
             (Round::Send { ready }, Density::Touch) if self.waits => ("Queue message", None, ready),
             (Round::Send { ready }, Density::Touch) => ("Send message", None, ready),
             (Round::Send { ready }, _) if self.waits => {
@@ -469,18 +480,18 @@ impl ReplyBox<'_> {
     fn send_colors(&self, ui: &Ui, density: Density, ready: bool, over: bool) -> [Color32; 3] {
         let colors = palette(ui.visuals());
         match (density, self.task, ready) {
-            (Density::Touch, ..) => {
-                let faint = if ready { 1. } else { 0.5 };
-                let fill = colors.bg.lerp_to_gamma(colors.ink, faint);
-                [fill, fill, colors.bg]
+            (Density::Touch, _, true) => {
+                let (fill, ink) = primary(ui.visuals(), over);
+                [fill, fill, ink]
             }
+            (Density::Touch, _, false) => [colors.strong, colors.strong, colors.faint],
             (_, true, true) => [TASK_SEND, TASK_SEND, Color32::WHITE],
             (_, true, false) => {
                 let fill = soft(colors);
                 [fill, fill, colors.muted]
             }
             (_, false, true) => {
-                let (fill, ink) = primary(ui.visuals(), true, over);
+                let (fill, ink) = primary(ui.visuals(), over);
                 [fill, fill, ink]
             }
             (_, false, false) => {
@@ -491,7 +502,7 @@ impl ReplyBox<'_> {
     }
 }
 
-/// The same in both themes, as in `task-review.css`.
+/// The same in both themes.
 const TASK_SEND: Color32 = Color32::from_rgb(0x43, 0x50, 0xcf);
 
 fn press(ui: &mut Ui, id: Id, place: Rect, enabled: bool, label: &str) -> Response {

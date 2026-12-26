@@ -6,7 +6,7 @@ mod start;
 use super::Host;
 use anyhow::{Context, Result, ensure};
 use std::path::PathBuf;
-use togle_session::{GroupChange, Reply};
+use togle_session::{GroupChange, Reply, TaskAccount};
 
 impl Host {
     pub(super) fn queue_agent_task(
@@ -28,14 +28,14 @@ impl Host {
             #[cfg(not(feature = "reach-setup"))]
             {
                 let _ = path;
-                anyhow::bail!("Build the desktop host with image support");
+                anyhow::bail!("This build of Togle can’t send pictures");
             }
         } else {
             cli.send(text, None, None)?;
         }
         // Once accepted, a storage error must never invite a duplicate send.
         Ok(self
-            .link_new_task(row, title)
+            .link_new_task(row, title, None)
             .map(Reply::Task)
             .unwrap_or(Reply::Queued))
     }
@@ -43,7 +43,7 @@ impl Host {
     /// Gives a new agent and its task the first words of its message as their name.
     #[cfg(feature = "geni-api")]
     pub(super) fn name_new_task(&mut self, row: togle_session::Session, words: &str) {
-        let _ = self.link_new_task(row, task_title(words));
+        let _ = self.link_new_task(row, task_title(words), None);
     }
 
     fn new_task_master(&self, session: u64, pid: u32) -> Result<togle_session::Session> {
@@ -59,7 +59,7 @@ impl Host {
                 && row.agent_item()
                 && row.cli.is_some()
                 && !row.ended,
-            "The selected agent changed. Review it in Agents."
+            "The selected agent changed. Review it in Sessions."
         );
         ensure!(
             self.workspace.task_for_agent(session).is_none(),
@@ -73,27 +73,38 @@ impl Host {
         Ok(row)
     }
 
+    /// Without an account the task takes the one the agent is named for.
     fn link_new_task(
         &mut self,
         row: togle_session::Session,
         title: String,
+        account: Option<TaskAccount>,
     ) -> Result<togle_session::Task> {
         let session = row.id;
-        let task = self.workspace.add_agent_task(session, title.clone())?;
+        let account = account.unwrap_or_else(|| {
+            let agent = row.cli.as_ref();
+            agent.map_or_else(TaskAccount::default, |agent| {
+                TaskAccount::named(&agent.name)
+            })
+        });
+        let task = self
+            .workspace
+            .add_agent_task(session, title.clone(), account)?;
+        self.name_new(row, title);
+        Ok(task)
+    }
+
+    /// Gives a new session its title, unless a person already gave it one. It
+    /// runs also when the title can't be saved.
+    pub(super) fn name_new(&mut self, row: togle_session::Session, name: String) {
+        let session = row.id;
         if let Ok(groups) = self.groups.read()
             && !groups.titles.contains_key(&session)
         {
             let version = groups.version;
-            let _ = self.groups.change(
-                version,
-                GroupChange::Title {
-                    session,
-                    name: title,
-                },
-                &[row],
-            );
+            let title = GroupChange::Title { session, name };
+            let _ = self.groups.change(version, title, &[row]);
         }
-        Ok(task)
     }
 }
 

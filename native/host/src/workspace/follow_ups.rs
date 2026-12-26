@@ -1,14 +1,15 @@
-use super::{Records, Workspace};
+use super::Workspace;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
-use togle_session::{Meeting, MeetingRecap, Task, TaskSuggestion};
+use togle_session::{AddedFollowUp, Meeting, MeetingRecap, Task, TaskSuggestion};
 
-const MAX_PENDING: usize = 300;
-const MAX_REVIEWED: usize = 1_000;
+/// So many suggestions show at once, those of the latest meetings first. The
+/// others follow when someone decided about these.
+const SHOWN: usize = 300;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct FollowUp {
     id: u64,
     pub(super) text: String,
@@ -33,6 +34,20 @@ impl Workspace {
             .filter(|row| row.state == FollowUpState::Suggested)
     }
 
+    /// The follow-ups of a meeting that went to a task.
+    pub(super) fn added_follow_ups(&self, meeting: u64) -> Vec<AddedFollowUp> {
+        let rows = self.records.meeting_follow_ups.get(&meeting);
+        let rows = rows.into_iter().flatten();
+        rows.filter_map(|row| match row.state {
+            FollowUpState::Added(task) => Some(AddedFollowUp {
+                text: row.text.clone(),
+                task,
+            }),
+            _ => None,
+        })
+        .collect()
+    }
+
     pub fn task_suggestions(&self) -> Vec<TaskSuggestion> {
         let mut rows: Vec<_> = self
             .records
@@ -43,14 +58,17 @@ impl Workspace {
         rows.sort_by_key(|(meeting, at)| (Reverse(*at), Reverse(meeting.id)));
         rows.into_iter()
             .flat_map(|(meeting, _)| {
+                let account = self.records.calendar_account(meeting.calendar.as_ref());
                 self.pending_follow_ups(meeting.id)
-                    .map(|row| TaskSuggestion {
+                    .map(move |row| TaskSuggestion {
                         id: row.id,
                         meeting: meeting.id,
                         meeting_title: meeting.title.clone(),
                         text: row.text.clone(),
+                        account: Some(account),
                     })
             })
+            .take(SHOWN)
             .collect()
     }
 
@@ -89,7 +107,7 @@ impl Workspace {
         meeting.recap = Some(MeetingRecap {
             text: text.into(),
             at,
-            follow_ups: Vec::new(),
+            ..MeetingRecap::default()
         });
 
         let previous = records.meeting_follow_ups.entry(id).or_default();
@@ -119,7 +137,6 @@ impl Workspace {
         }
         previous.retain(|row| row.state != FollowUpState::Suggested);
         previous.append(&mut pending);
-        trim_follow_ups(&mut records, true, MAX_PENDING);
         self.replace(records)?;
         self.meeting(id)
     }
@@ -155,6 +172,7 @@ impl Workspace {
             .iter()
             .find(|meeting| meeting.id == meeting_id)
             .context("Unknown meeting")?;
+        let account = self.records.calendar_account(meeting.calendar.as_ref());
         let mut records = self.records.clone();
         let task = if add {
             Some(Self::insert_task(
@@ -168,6 +186,7 @@ impl Workspace {
                     updated_at: None,
                     sessions: Vec::new(),
                     links_version: None,
+                    account,
                 },
             )?)
         } else {
@@ -181,9 +200,27 @@ impl Workspace {
         saved.state = task.as_ref().map_or(FollowUpState::Dismissed, |task| {
             FollowUpState::Added(task.id)
         });
-        trim_follow_ups(&mut records, false, MAX_REVIEWED);
         self.replace(records)?;
         Ok(task)
+    }
+
+    /// A follow-up goes to a task that is there already, which then belongs to the meeting. It goes there once.
+    #[cfg_attr(not(feature = "geni-api"), allow(dead_code))]
+    pub fn link_task_suggestion(&mut self, id: u64, task: u64) -> Result<Meeting> {
+        const CHANGED: &str = "This suggestion changed. Review the current follow-ups.";
+        let mut records = self.records.clone();
+        let mut rows = records.meeting_follow_ups.iter_mut();
+        let (meeting, row) = rows
+            .find_map(|(meeting, rows)| Some((*meeting, rows.iter_mut().find(|row| row.id == id)?)))
+            .context(CHANGED)?;
+        if row.state == FollowUpState::Added(task) {
+            return self.meeting(meeting);
+        }
+        ensure!(row.state == FollowUpState::Suggested, CHANGED);
+        row.state = FollowUpState::Added(task);
+        super::planner::set_task(&mut records, meeting, task, true)?;
+        self.replace(records)?;
+        self.meeting(meeting)
     }
 }
 
@@ -204,26 +241,6 @@ fn reviewed_lines(lines: Vec<String>) -> Result<Vec<String>> {
         }
     }
     Ok(reviewed)
-}
-
-fn trim_follow_ups(records: &mut Records, pending: bool, limit: usize) {
-    let mut ids: Vec<_> = records
-        .meeting_follow_ups
-        .values()
-        .flatten()
-        .filter(|row| (row.state == FollowUpState::Suggested) == pending)
-        .map(|row| row.id)
-        .collect();
-    if ids.len() > limit {
-        let last_removed = ids.len() - limit - 1;
-        let (_, cutoff, _) = ids.select_nth_unstable(last_removed);
-        records.meeting_follow_ups.retain(|_, rows| {
-            rows.retain(|row| {
-                (row.state == FollowUpState::Suggested) != pending || row.id > *cutoff
-            });
-            !rows.is_empty()
-        });
-    }
 }
 
 #[cfg(test)]
@@ -298,6 +315,19 @@ mod tests {
         let pending = workspace.task_suggestions();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].text, "Update the launch notes");
+        assert_eq!(workspace.tasks().len(), 1);
+
+        // It goes to the task that is there, once, and that task then belongs to the meeting.
+        assert!(workspace.link_task_suggestion(pending[0].id, 99).is_err());
+        assert_eq!(workspace.task_suggestions().len(), 1);
+        let linked = workspace.link_task_suggestion(pending[0].id, added.id)?;
+        assert_eq!(linked.tasks, [added.id]);
+        let recap = linked.recap.as_ref().unwrap();
+        assert!(recap.follow_ups.is_empty());
+        let texts: Vec<_> = recap.added.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts, ["Review the checklist", "Update the launch notes"]);
+        let again = workspace.link_task_suggestion(pending[0].id, added.id)?;
+        assert_eq!(again.version, linked.version);
         assert_eq!(workspace.tasks().len(), 1);
         Ok(())
     }

@@ -30,7 +30,7 @@ fn changes(
 ) -> Result<Changes> {
     let mut changes: Changes = names
         .filter(|name| {
-            inside_claude(name) || agent.is_some() && !ordinary && super::is_credential(name)
+            inside_agent(name) || agent.is_some() && !ordinary && super::is_credential(name)
         })
         .map(|name| (name, None))
         .collect();
@@ -51,10 +51,15 @@ fn changes(
     Ok(changes)
 }
 
-/// What Claude Code gives the programs it starts. With these a new Claude
+/// What an agent gives the programs it starts, such as Claude Code. With these a new Claude
 /// Code would not save its conversation.
-fn inside_claude(name: &OsStr) -> bool {
+fn inside_agent(name: &OsStr) -> bool {
     let name = name.to_string_lossy().to_ascii_uppercase();
+    // A host that a session started has the key of that session. It is for
+    // nobody else.
+    if name == crate::cli::tools::KEY {
+        return true;
+    }
     matches!(
         name.as_str(),
         "CLAUDECODE" | "CLAUDE_PID" | "CLAUDE_CODE_ENTRYPOINT" | "CLAUDE_CODE_EXECPATH"

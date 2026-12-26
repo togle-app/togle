@@ -1,15 +1,14 @@
 //! How terminals look on this device: their colors, and the size of their
 //! letters. Every terminal of the app shares one choice.
 use crate::{
-    canvas, theme,
-    ui::{
-        Density, Icon,
-        page::{Face, SmallStyle, segments},
-    },
+    canvas,
+    pages::settings::{Part, show_parts, terminal_text},
+    theme,
+    ui::{Density, Icon},
 };
 use egui::{
-    Align2, Color32, Context, FontId, Id, Key, KeyboardShortcut, Modifiers, Rect, Sense, Stroke,
-    StrokeKind, Ui, Visuals, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, Context, Id, Rect, Sense, Stroke, StrokeKind, Ui, Visuals, WidgetInfo,
+    WidgetType, pos2, vec2,
 };
 use std::ops::RangeInclusive;
 
@@ -226,6 +225,24 @@ impl TerminalLook {
     }
 }
 
+/// A place over the screen of a terminal, in the colors that stand out there.
+pub fn over_screen(parent: &mut Ui, id: impl std::hash::Hash, content: Rect) -> Ui {
+    let look = TerminalLook::of(parent.ctx());
+    let mut child = parent.new_child(egui::UiBuilder::new().id(id).max_rect(content));
+    child.set_clip_rect(content.intersect(parent.clip_rect()));
+    let dark = look.dark(parent.visuals());
+    if dark != parent.visuals().dark_mode {
+        // The title and the notes have to stand out from this background.
+        let theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        child.set_style(parent.ctx().style_of(theme));
+    }
+    child
+}
+
 /// The controls for it, on the desktop and on a phone. True when someone
 /// changed it, so that the device keeps it.
 pub fn controls(ui: &mut Ui, density: Density) -> bool {
@@ -235,9 +252,14 @@ pub fn controls(ui: &mut Ui, density: Density) -> bool {
         ui.set_max_width(ui.available_width().min(WIDEST));
         ui.spacing_mut().item_spacing = vec2(GAP, GAP + 2.);
         schemes(ui, density, &mut look);
-        let shades = Shade::ALL.map(|shade| (shade, shade.name()));
-        segments(ui, density, &shades, &mut look.shade);
-        sizes(ui, density, &mut look);
+        let size = terminal_text::size(ui.ctx(), density, look, |look| look);
+        let below = vec![
+            Part::Seg(terminal_text::shades(look)),
+            Part::Line(size.into()),
+        ];
+        if let Some(pressed) = show_parts(ui, "terminal look", below).into_iter().next() {
+            look = pressed;
+        }
     });
     if look == before {
         return false;
@@ -318,62 +340,6 @@ fn sample(ui: &mut Ui, density: Density, width: f32, scheme: Scheme, look: &Term
     response.clicked()
 }
 
-/// Smaller, larger, and back to the usual size.
-fn sizes(ui: &mut Ui, density: Density, look: &mut TerminalLook) {
-    const LABEL: &str = "Text size";
-    let (font, number) = match density {
-        Density::Desktop => (13., 30.),
-        Density::Touch => (15., 36.),
-    };
-    let colors = theme::palette(ui.visuals());
-    let size = look.size(density);
-    let usual = TerminalLook::default().size(density);
-    let button = |label: &str, name: &str| {
-        Face::small(ui, density, label, SmallStyle::Plain).named(name.to_owned())
-    };
-    let faces = [
-        (button("−", "Smaller text"), size > *SIZES.start()),
-        (button("+", "Larger text"), size < *SIZES.end()),
-        (button("Reset", "Reset text size"), size != usual),
-    ];
-    let keys = [Key::Minus, Key::Plus, Key::Num0];
-    let height = faces[0].0.size.y;
-    let room = vec2(ui.available_width(), height);
-    let (row, response) = ui.allocate_exact_size(room, Sense::hover());
-    response
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{LABEL} {size}")));
-    let words = |ui: &Ui, at, align: Align2, text: String| {
-        let font = FontId::proportional(font);
-        ui.painter().text(at, align, text, font, colors.ink);
-    };
-    words(ui, row.left_center(), Align2::LEFT_CENTER, LABEL.to_owned());
-    // From the end of the row: Reset, larger, the size itself, smaller.
-    let mut right = row.right();
-    let mut pressed = [false; 3];
-    for (index, (face, enabled)) in faces.into_iter().enumerate().rev() {
-        let place = Rect::from_min_size(pos2(right - face.size.x, row.top()), face.size);
-        right = place.left() - GAP;
-        if index == 1 {
-            let middle = pos2(right - number / 2. + GAP / 2., row.center().y);
-            words(ui, middle, Align2::CENTER_CENTER, size.to_string());
-            right -= number;
-        }
-        let mut button = face.place(ui, response.id.with(index), place, enabled);
-        if density == Density::Desktop {
-            let keys = KeyboardShortcut::new(Modifiers::COMMAND, keys[index]);
-            let keys = ui.ctx().format_shortcut(&keys);
-            button = button.on_hover_text(format!("{keys} in a terminal"));
-        }
-        pressed[index] = button.clicked();
-    }
-    match pressed {
-        [true, ..] => *look = look.resized(density, -1),
-        [_, true, _] => *look = look.resized(density, 1),
-        [.., true] => look.size = None,
-        _ => {}
-    }
-}
-
 /// The product's own colors. The cursor has the accent.
 const TOGLE_DARK: Palette = Palette::dark(
     [0x0f1217, 0xe6e8ee, 0x98a5ff, 0x3b4a6b],
@@ -451,6 +417,34 @@ const GRUVBOX_LIGHT: Palette = Palette::light(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::probe::Probe;
+    use std::cell::Cell;
+
+    #[test]
+    fn its_controls_change_one_thing_and_keep_the_rest() {
+        for density in [Density::Desktop, Density::Touch] {
+            let usual = TerminalLook::default().size(density);
+            let changed = Cell::new(TerminalLook::default());
+            let show = |ui: &mut Ui| {
+                if controls(ui, density) {
+                    changed.set(TerminalLook::of(ui.ctx()));
+                }
+            };
+            let mut probe = Probe::new(density);
+            probe.show(show);
+            assert!(!probe.offers("Reset text size"));
+            for name in ["Bigger text", "Dark", "Gruvbox"] {
+                probe.press(name, show);
+            }
+            let look = changed.get();
+            assert_eq!(look.size(density), usual + 1.);
+            assert_eq!((look.shade, look.scheme), (Shade::Dark, Scheme::Gruvbox));
+            probe.press("Reset text size", show);
+            let look = changed.get();
+            assert_eq!((look.size, look.shade), (None, Shade::Dark));
+            assert!(probe.offers("Smaller text") && !probe.offers("Reset text size"));
+        }
+    }
 
     #[test]
     fn a_device_keeps_its_choice() {

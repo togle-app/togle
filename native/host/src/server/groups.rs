@@ -5,10 +5,11 @@ use anyhow::{Context, Result, ensure};
 use std::fs::File;
 use std::io::{BufReader, ErrorKind};
 use std::path::PathBuf;
-use togle_session::{AgentGroup, AgentGroups, GroupChange, Session};
+use togle_session::{AgentGroup, AgentGroups, GroupChange, Session, TITLE_LENGTH};
 
-const MAX_BYTES: u64 = 512 * 1024;
-const MAX_ENTRIES: usize = 2000;
+pub(super) const FILE: &str = "agent-groups.json";
+/// A window reads all of it in one message.
+const MAX_BYTES: usize = 3 * 1024 * 1024;
 
 pub(super) struct Groups {
     path: PathBuf,
@@ -18,7 +19,7 @@ pub(super) struct Groups {
 impl Groups {
     pub(super) fn new(root: &std::path::Path) -> Self {
         Self {
-            path: root.join("agent-groups.json"),
+            path: root.join(FILE),
             current: None,
         }
     }
@@ -28,7 +29,7 @@ impl Groups {
             let groups = match File::open(&self.path) {
                 Ok(file) => {
                     ensure!(
-                        file.metadata()?.len() <= MAX_BYTES,
+                        file.metadata()?.len() <= MAX_BYTES as u64,
                         "Agent groups file is too large"
                     );
                     serde_json::from_reader(BufReader::new(file))
@@ -72,9 +73,8 @@ impl Groups {
         };
         match change {
             GroupChange::Make { name } => {
-                let name = clean(name, 60)?;
+                let name = clean(&name, 60)?;
                 ensure!(!name.is_empty(), "Enter a group name");
-                ensure!(groups.made.len() < 50, "You can make up to 50 groups");
                 groups.made.push(AgentGroup {
                     key: format!("made:{next}"),
                     name,
@@ -92,7 +92,7 @@ impl Groups {
                 groups.subjects.folded.retain(|entry| entry.group != group);
             }
             GroupChange::Rename { group, name } => {
-                let name = clean(name, 60)?;
+                let name = clean(&name, 60)?;
                 ensure!(valid(&group, &groups), "Unknown agent group");
                 if let Some(made) = groups.made.iter_mut().find(|g| g.key == group) {
                     ensure!(!name.is_empty(), "Enter a group name");
@@ -135,7 +135,7 @@ impl Groups {
             }
             GroupChange::Title { session, name } => {
                 check(session)?;
-                let name = clean(name, 120)?;
+                let name = clean(&name, TITLE_LENGTH)?;
                 if name.is_empty() {
                     groups.titles.remove(&session);
                 } else {
@@ -163,29 +163,10 @@ impl Groups {
             self.read()?.version == groups.version,
             "Agent groups changed in another window. Check the list and try again."
         );
-        ensure!(
-            [
-                groups.subjects.sorted.len(),
-                groups.subjects.placed.len(),
-                groups.subjects.folded.len(),
-                groups.placed.len(),
-                groups.titles.len(),
-                groups.archived.len(),
-                groups.names.len()
-            ]
-            .into_iter()
-            .all(|size| size <= MAX_ENTRIES),
-            "Too many saved agent list changes"
-        );
         groups.version = next;
-        let file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
-        serde_json::to_writer(file.as_file(), &groups)?;
-        ensure!(
-            file.as_file().metadata()?.len() <= MAX_BYTES,
-            "Agent groups file is too large"
-        );
-        file.as_file().sync_all()?;
-        file.persist(&self.path)?;
+        let text = serde_json::to_vec(&groups)?;
+        ensure!(text.len() <= MAX_BYTES, "Agent groups file is too large");
+        crate::save::bytes(&self.path, text)?;
         self.current = Some(groups.clone());
         Ok(groups)
     }
@@ -195,13 +176,8 @@ fn eligible(s: &Session) -> bool {
     s.agent_item()
 }
 
-fn clean(name: String, max: usize) -> Result<String> {
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    ensure!(
-        name.chars().count() <= max && !name.chars().any(char::is_control),
-        "Use up to {max} characters"
-    );
-    Ok(name)
+fn clean(name: &str, max: usize) -> Result<String> {
+    togle_session::one_line(name, max).with_context(|| format!("Use up to {max} characters"))
 }
 
 #[cfg(test)]

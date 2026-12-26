@@ -2,20 +2,26 @@
 //! the last screen that this phone has of the terminal. It connects once the
 //! device says that the terminal may open.
 use super::{
-    DeviceTask, Operation, Phone, Project, ProjectPage, ResumeView,
+    DeviceTask, Operation, Phone, ProjectPage, ResumeView,
     agents::CHANGED,
     clipboard,
     live_terminal::{Around, Below, LiveTerminal, ViewAction},
     look,
+    navigation::Tab,
     task_list::SessionLink,
+    team::Go,
 };
 use eframe::egui::{Context, Ui};
-use std::time::Duration;
-use togle_native_terminal::ui::thread::thread_page;
+use std::time::{Duration, Instant};
+use togle_native_terminal::{
+    pages::{computers::Place, session::Press},
+    ui::thread::thread_page,
+};
 
 /// How soon a page looks again for the answer that it waits for.
 const LOOKS: Duration = Duration::from_millis(50);
 const UNAVAILABLE: &str = "The linked agent is unavailable. Refresh Tasks and try again.";
+const CLOSED: &str = "This phone can’t open that agent. On the agent’s computer, give it access under Settings → Devices & access.";
 
 fn is_terminal(view: &ResumeView) -> bool {
     matches!(view, ResumeView::Terminal { .. })
@@ -37,16 +43,15 @@ impl Phone {
     }
 
     fn over_tasks(&self) -> bool {
-        matches!(self.project, Some(Project::Tasks))
+        self.project == Some(ProjectPage::Tasks)
     }
 
     fn below_terminal(&self) -> Below {
-        if self.over_tasks() {
-            Below::Tasks
-        } else if self.contact.is_open() {
-            Below::Conversation
-        } else {
-            Below::Agents
+        match self.project {
+            Some(ProjectPage::Tasks) => Below::Page(ProjectPage::Tasks),
+            _ if self.contact.is_open() => Below::Conversation,
+            Some(page) => Below::Page(page),
+            None => Below::Agents,
         }
     }
 
@@ -181,11 +186,11 @@ impl Phone {
         self.view_request.take_if(|view| is_terminal(view));
         if self.resume_view.as_ref().is_some_and(is_terminal) {
             let open = self.contact.of();
-            self.resume_view = Some(match (self.below_terminal(), open) {
-                (Below::Tasks, _) => ResumeView::Project(ProjectPage::Tasks),
-                (Below::Conversation, Some((_, task))) => ResumeView::Chat(task.to_owned()),
-                _ => ResumeView::Agents,
-            });
+            self.resume_view = match (self.below_terminal(), open) {
+                (Below::Conversation, Some((_, task))) => Some(ResumeView::Chat(task.to_owned())),
+                (Below::Page(_), _) => None,
+                _ => Some(ResumeView::Agents),
+            };
         }
         self.put_terminal_away();
     }
@@ -226,7 +231,7 @@ impl Phone {
             return;
         }
         self.put_terminal_away();
-        // The Agents page shows its own problem.
+        // The other pages show the problem themselves.
         if self.over_tasks()
             && let Some(problem) = self.agents.take_problem()
         {
@@ -237,14 +242,14 @@ impl Phone {
     }
 
     /// Opens the agent of a task. Its terminal stands over the page of
-    /// before, and its conversation is a page of Agents.
+    /// before, and its conversation is a page of Sessions.
     pub(super) fn open_task_agent(&mut self, ctx: &Context, link: SessionLink) -> bool {
         self.task_feeds.error = None;
         if !self.agents.open_task_agent(link.host, link.session) {
             self.task_feeds.error = Some(UNAVAILABLE.into());
             return false;
         }
-        self.new_session = false;
+        self.new_session = None;
         self.geni.close();
         self.leave_chat();
         if self.agents.chosen_terminal().is_none() {
@@ -255,16 +260,61 @@ impl Phone {
         true
     }
 
+    /// Opens a session that an answer of Geni lists. A conversation is a page
+    /// of Sessions.
+    pub(super) fn open_listed(&mut self, ctx: &Context, device: String, key: &str) {
+        if !self.agents.open_session(device, key) {
+            self.geni.refuse(CLOSED.into());
+            return;
+        }
+        self.error = None;
+        self.new_session = None;
+        self.geni.close();
+        self.leave_chat();
+        if self.agents.chosen_terminal().is_none() {
+            self.project = None;
+        }
+        self.open_chosen(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Opens an agent that Today or Devices names. The page stays below it.
+    /// What waits is on the agent's own tab, so the last one doesn't count.
+    pub(super) fn open_agent(&mut self, ctx: &Context, place: Place) {
+        let Place::Paired { device, key } = place else {
+            return;
+        };
+        self.error = None;
+        if !self.agents.open_session(device, &key) {
+            self.error = Some(CLOSED.into());
+            return;
+        }
+        self.new_session = None;
+        self.geni.close();
+        self.leave_chat();
+        self.open_chosen(ctx);
+        ctx.request_repaint();
+    }
+
     pub(super) fn show_terminal(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let below = self.below_terminal();
+        let focused = self.focused();
         let ready = self.pending.is_none() || self.refresh_in_background;
         let Some(terminal) = &mut self.terminal else {
             return;
         };
+        let (device, row) = terminal.session();
+        // The page of a Geni session is there again once the terminal is left.
+        let geni = below == Below::Agents && self.new_session.is_none();
+        let geni = geni.then(|| self.team.over(&device, &row.key)).flatten();
+        // A linked session belongs to the Geni session below it.
+        let own = geni.as_ref().is_none_or(|geni| geni.linked.is_some());
         let around = Around {
             host: self.agents.host(terminal.device()),
             below,
+            geni,
+            focus: own.then_some(focused),
             task: terminal.task_action(&ctx, self.personal_tasks.as_ref()),
             ready,
         };
@@ -279,7 +329,9 @@ impl Phone {
             log::warn!("Could not save the look of the terminals: {error}");
         }
         let status = terminal.take_status();
-        if pressed.is_none() && !terminal.waits() && status.is_none() {
+        let free = pressed.is_none() && self.pending.is_none() && self.resume_view.is_none();
+        let reads = free && terminal.reads_requests(Instant::now());
+        if pressed.is_none() && !terminal.waits() && status.is_none() && !reads {
             return;
         }
         let (host, task) = terminal.session();
@@ -291,7 +343,7 @@ impl Phone {
             Some(ViewAction::Ended) => {
                 self.leave_terminal();
                 self.leave_chat();
-                self.project = None;
+                self.project.take_if(|page| *page == ProjectPage::Tasks);
                 if self.active.as_ref() == Some(&host) {
                     let view = if task.can_read {
                         ResumeView::Chat(task.key)
@@ -304,16 +356,36 @@ impl Phone {
             Some(ViewAction::Task(action)) => self.session_task(&ctx, host, task, action),
             Some(ViewAction::Chat) => {
                 self.leave_terminal();
-                self.project = None;
+                self.project.take_if(|page| *page == ProjectPage::Tasks);
                 self.open_conversation(&host, &task.key);
+                ctx.request_repaint();
+            }
+            Some(ViewAction::Ask { output, name }) => {
+                self.leave_terminal();
+                self.project.take_if(|page| *page == ProjectPage::Tasks);
+                self.ask_about_output(&host, &task.key, output, name);
                 ctx.request_repaint();
             }
             Some(ViewAction::Back) => {
                 self.leave_terminal();
                 ctx.request_repaint();
             }
+            Some(ViewAction::Leave(Press::Geni)) => self.select_tab(&ctx, Tab::Geni),
+            Some(ViewAction::Leave(Press::Focus)) => self.toggle_focus(&ctx),
+            Some(ViewAction::Leave(press)) => {
+                self.leave_terminal();
+                if let Some(Go::Task(task)) = self.team.after_terminal(press) {
+                    self.open_task(&ctx, task);
+                }
+                ctx.request_repaint();
+            }
             Some(ViewAction::Reconnect) => {
                 self.open_terminal(&ctx, host, task, pane);
+            }
+            None if reads => {
+                self.run_quietly(Operation::Chat(host, task.key));
+                // Coming back to the app opens the terminal again.
+                self.view_request = None;
             }
             None if self.awaits_terminal() => {
                 ctx.request_repaint_after(LOOKS);

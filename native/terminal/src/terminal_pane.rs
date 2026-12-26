@@ -2,27 +2,40 @@
 //! recording.
 mod live;
 mod preview;
+#[cfg(test)]
+mod scene;
 mod screen;
 
 use crate::{
     chat::{self, Go, Vacancy},
-    terminal_layout::{self, Command, Controls},
+    terminal_layout::{self, Command, Controls, Title},
 };
 use anyhow::Result;
-use eframe::egui::{self, Rect, Ui};
-pub(crate) use live::{Live, after};
+use eframe::egui::{self, Rect, Ui, vec2};
+pub(crate) use live::{Live, Order};
 use preview::Preview;
-pub(crate) use screen::{Files, Look, Screen, latest};
+pub(crate) use screen::{Files, Look, Screen, bar, latest};
 use std::path::Path;
 use togle_native_terminal::{
     Frame, Terminal, canvas,
-    ui::{Density, Vacant},
+    pages::terminal::Connection,
+    ui::{AgentMark, Density, SessionStatus, Vacant},
 };
 use togle_session::Session;
 pub(crate) use togle_session::terminal_chunk_len as piece;
 
 /// More than anyone types, and more than an agent reads.
 const PASTE: usize = 1024 * 1024;
+
+/// What stays free around the letters of a terminal that is `alone` on its
+/// page, or that has others beside it.
+pub(crate) fn pad(alone: bool) -> egui::Vec2 {
+    if alone {
+        vec2(23., 18.)
+    } else {
+        vec2(15., 13.)
+    }
+}
 
 pub(crate) struct Pane {
     terminal: Terminal,
@@ -42,6 +55,10 @@ pub(crate) struct Pane {
 
 pub(crate) struct PaneView {
     pub(crate) master_title: Option<&'static str>,
+    /// The agent in it. A shell has none.
+    pub(crate) mark: Option<AgentMark>,
+    /// No other terminal shows beside it.
+    pub(crate) alone: bool,
     pub(crate) index: usize,
     pub(crate) active: bool,
     pub(crate) focus: bool,
@@ -58,6 +75,8 @@ pub(crate) struct Shown {
     pub(crate) focused: bool,
     pub(crate) command: Option<Command>,
     pub(crate) go: Option<Go>,
+    /// The place of the line below its screen.
+    pub(crate) bar: Option<Rect>,
 }
 
 fn blank(frame: &Frame) -> bool {
@@ -145,7 +164,7 @@ impl Pane {
         if first {
             self.look_back = places(ctx, |places| places.get(&live.session).copied());
         }
-        let update = live.collect().and_then(|note| {
+        let update = live.collect(ctx).and_then(|note| {
             live.rest(ctx);
             let frame = live.refresh(&mut self.terminal, ctx)?;
             live.dispatch(ctx)?;
@@ -202,6 +221,27 @@ impl Pane {
         self.live.as_ref().is_some_and(|live| live.ended)
     }
 
+    /// How it is, for the line below its screen.
+    pub(crate) fn connection(&self) -> Connection {
+        let live = |state| Connection::Live {
+            state,
+            says: None,
+            reads: false,
+        };
+        match &self.live {
+            _ if self.follow_failed => Connection::Offline,
+            None => live(SessionStatus::Stopped),
+            Some(live_now) if live_now.ended => live(SessionStatus::Stopped),
+            Some(_) if self.screen.frame.is_none() => Connection::Opens,
+            Some(_) => live(SessionStatus::Idle),
+        }
+    }
+
+    /// Someone chooses files for it in the next frame.
+    pub(crate) fn choose_files(&mut self) {
+        self.screen.wants_files = true;
+    }
+
     /// The program is there and takes keys.
     pub(crate) fn runs(&self) -> bool {
         !self.follow_failed && self.live.as_ref().is_some_and(|live| !live.ended)
@@ -219,13 +259,12 @@ impl Pane {
             .live
             .as_ref()
             .map(|live| (live.session, live.agent_pid));
-        let mut child = terminal_layout::pane_ui(
-            parent,
-            ("terminal-pane", session),
-            bounds,
-            view.as_ref().map(|v| v.active),
-        );
+        let mut child = terminal_layout::pane_ui(parent, ("terminal-pane", session), bounds);
         let ui = &mut child;
+        self.screen.pad = view
+            .as_ref()
+            .map(|view| pad(view.alone))
+            .unwrap_or_default();
         let title = self.title(view.as_ref());
         let mut focus = view.as_ref().is_some_and(|view| view.focus);
         // The first picture can arrive after the frame that selected the
@@ -236,15 +275,20 @@ impl Pane {
         let mut shown = Shown::default();
         let mut vacancy = None;
         if let Some(view) = view {
-            let action = terminal_layout::pane_header(
-                ui,
-                view.master_title.unwrap_or(&title),
-                view.zoom,
-                view.controls,
-                None,
-            );
+            let name = Title {
+                text: view.master_title.unwrap_or(&title),
+                mark: view.mark,
+                active: view.active,
+            };
+            let action = terminal_layout::pane_header(ui, name, view.zoom, view.controls);
+            shown.bar = bar(ui.available_rect_before_wrap());
             focus |= action.focus;
             shown.command = action.command;
+            if action.find {
+                let back = self.live.as_ref().map_or(0, |live| live.history_rows);
+                self.screen.look_for_words(back);
+                focus |= !self.screen.finds_words();
+            }
             vacancy = view.vacancy;
         }
         if let Some(vacancy) = vacancy.take_if(|_| self.live.is_none()) {
@@ -255,6 +299,7 @@ impl Pane {
                 buttons: vacancy.buttons,
             };
             shown.go = vacant.show(ui, Density::Desktop);
+            self.screen.free = None;
             return shown;
         }
         let pane = ui.available_rect_before_wrap();
@@ -266,15 +311,42 @@ impl Pane {
     fn title(&self, view: Option<&PaneView>) -> String {
         match view {
             Some(view) if view.master_title.is_some() => "Agent terminal".to_owned(),
-            Some(view) if view.index > 0 => {
-                let numbered = || format!("Terminal {}", view.index + 1);
-                self.shell_title.clone().unwrap_or_else(numbered)
+            _ if self.live.as_ref().and_then(Live::ordered) == Some(Order::Stop) => {
+                "Closing…".to_owned()
             }
-            _ => {
-                let title = self.shell_title.clone();
-                title.unwrap_or_else(|| "Terminal".to_owned())
-            }
+            view => self.name(view.map_or(0, |view| view.index)),
         }
+    }
+
+    /// What the window calls the shell in this place.
+    pub(crate) fn name(&self, index: usize) -> String {
+        let title = self.shell_title.clone();
+        title.unwrap_or_else(|| match index {
+            0 => "Terminal".to_owned(),
+            _ => format!("Terminal {}", index + 1),
+        })
+    }
+
+    /// The newest screen of a program that runs, with the number of its
+    /// output. Nothing while someone looks back.
+    pub(crate) fn newest(&self) -> Option<(u64, &Frame)> {
+        let live = self.live.as_ref().filter(|_| self.runs())?;
+        let frame = self.screen.frame.as_ref()?;
+        (live.history_rows == 0).then_some((live.revision?, frame))
+    }
+
+    pub(crate) fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    pub(crate) fn tell(&mut self, title: &str, text: &str) {
+        self.screen.note(title, text);
+    }
+
+    /// Another connection may type here now. Returns false while words from
+    /// here are still on their way.
+    pub(crate) fn lend(&mut self) -> bool {
+        !self.screen.busy() && self.live.as_mut().is_some_and(Live::lend)
     }
 
     /// The screen, and what someone typed, pasted or dropped on it.
@@ -286,6 +358,7 @@ impl Pane {
             follows: true,
             writable: running,
             back: self.live.as_ref().map_or(0, |live| live.history_rows),
+            shown: self.live.as_ref().map_or(0, Live::shown),
             above: self.live.as_ref().and_then(Live::above),
             focus,
             quiet,

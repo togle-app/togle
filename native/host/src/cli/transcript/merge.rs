@@ -281,6 +281,7 @@ impl Message {
             user: self.user,
             text,
             images: self.attachments,
+            sender: None,
         }
     }
 }

@@ -5,6 +5,7 @@ mod links;
 mod paint;
 mod reflow;
 mod scrollback;
+pub mod search;
 mod selection;
 mod shapes;
 #[cfg(test)]
@@ -19,9 +20,8 @@ pub use scrollback::{
     Frozen, KeptScreens, OpenScreen, ScreenPlace, Scrollback, TerminalKey, Turn, Viewed, Viewer,
 };
 pub use selection::Selection;
+use std::time::Duration;
 use togle_session::{CursorShape, LARGE_TERMINAL_CELLS, TERMINAL_SIDE, TerminalMarks};
-
-pub use crate::ui::draw_chat_header;
 
 /// The size of the letters and the height of their rows.
 #[derive(Clone, Copy)]
@@ -103,6 +103,14 @@ pub fn fit(ui: &egui::Ui, large: bool) -> (u16, u16) {
     (cols, count(room.y, cell.y).clamp(8, most))
 }
 
+/// egui subtracts the predicted frame duration. Keep a short poll or the
+/// last few milliseconds of a lease from becoming a busy redraw loop.
+pub fn after(ctx: &egui::Context, wait: Duration) {
+    let frame =
+        ctx.input(|input| Duration::try_from_secs_f32(input.predicted_dt).unwrap_or_default());
+    ctx.request_repaint_after(wait.saturating_add(frame));
+}
+
 /// How far up a screen goes that is taller than its room, to keep the cursor
 /// in view. A program that hides its cursor keeps its last words in view.
 pub fn overflow(ui: &egui::Ui, frame: &Frame, room: f32) -> f32 {
@@ -113,6 +121,13 @@ pub fn overflow(ui: &egui::Ui, frame: &Frame, room: f32) -> f32 {
         None => frame.rows.iter().rposition(used).unwrap_or_default(),
     };
     ((last + 1) as f32 * row - room).max(0.)
+}
+
+/// The same when a certain row has to be in view as well.
+pub fn reveal(ui: &egui::Ui, up: f32, row: usize, room: f32) -> f32 {
+    let height = Letters::of(ui, Density::Desktop).cell(ui).y;
+    let (top, bottom) = (row as f32 * height, (row + 1) as f32 * height);
+    up.min(top).max(bottom - room)
 }
 
 /// A program's screen in a pane of the desktop.
@@ -169,11 +184,6 @@ impl Hands<'_> {
             Self::Touch(selection) | Self::Desk { selection, .. } => Some(selection),
         }
     }
-}
-
-pub fn draw_terminal(ui: &mut egui::Ui, frame: &Frame, fit_width: bool) -> egui::Response {
-    let room = fit_width.then(|| across(ui));
-    Drawing::touch(frame, room, 0., false).show(ui, Hands::None)
 }
 
 /// The second column of a wide character belongs to the same glyph.
@@ -290,10 +300,6 @@ fn words_at_cursor(ui: &egui::Ui, grid: &Grid<'_>, rect: egui::Rect) {
 /// As wide as the page, and as high as it needs to be.
 fn across(ui: &egui::Ui) -> Vec2 {
     Vec2::new(ui.available_width(), f32::INFINITY)
-}
-
-pub fn draw_touch_selection(ui: &mut egui::Ui, frame: &Frame, selection: &mut Selection) {
-    draw_touch_terminal(ui, frame, Some(selection), 0.0);
 }
 
 pub fn draw_touch_terminal(
@@ -1142,7 +1148,7 @@ mod tests {
                     ui.cursor().min + size,
                     size * egui::vec2(5., 4.),
                 ));
-                draw_terminal(ui, &frame, false);
+                Drawing::touch(&frame, None, 0., false).show(ui, Hands::None);
             });
         });
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
@@ -1169,7 +1175,7 @@ mod tests {
         let hidden = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_invisible();
-                draw_terminal(ui, &frame, false);
+                Drawing::touch(&frame, None, 0., false).show(ui, Hands::None);
             });
         });
         let nodes = hidden.platform_output.accesskit_update.unwrap().nodes;
@@ -1194,8 +1200,12 @@ mod tests {
         ctx.enable_accesskit();
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(draw_terminal(ui, &frame, true).sense.senses_click());
-                draw_touch_selection(ui, &frame, &mut Selection::default());
+                assert!(
+                    draw_touch_terminal(ui, &frame, None, 0.)
+                        .sense
+                        .senses_click()
+                );
+                draw_touch_terminal(ui, &frame, Some(&mut Selection::default()), 0.);
             });
         });
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;

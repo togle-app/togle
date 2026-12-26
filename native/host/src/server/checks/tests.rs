@@ -1,11 +1,18 @@
 //! A real PTY, writer lock, transcript, usage scan, saved queue and project.
 //! Only the next due time is advanced by the test. No provider is contacted.
 use super::*;
-use crate::{local, workspace::Workspace};
+use crate::{
+    local,
+    workspace::{PhoneJob, Workspace},
+};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use std::{env, fs, io::Write, process::Command, thread};
-use togle_session::{Provider, Reply, checks::Batch};
+use togle_session::{
+    JobState, Provider, Repeat, Reply, Schedule,
+    checks::Batch,
+    schedules::{NEEDS_READING, below_reserve},
+};
 
 const FIRST: &str = "12345678-1234-4000-8000-000000000001";
 const SECOND: &str = "12345678-1234-4000-8000-000000000002";
@@ -49,7 +56,7 @@ fn one_confirmed_task_at_a_time() -> Result<()> {
     Ok(())
 }
 
-fn wait(mut done: impl FnMut() -> bool, what: &str) -> Result<()> {
+pub(super) fn wait(mut done: impl FnMut() -> bool, what: &str) -> Result<()> {
     let started = Instant::now();
     while !done() {
         ensure!(
@@ -61,7 +68,7 @@ fn wait(mut done: impl FnMut() -> bool, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn rollout(home: &Path, id: &str, folder: &Path) -> Result<PathBuf> {
+pub(super) fn rollout(home: &Path, id: &str, folder: &Path) -> Result<PathBuf> {
     let now = DateTime::<Utc>::from(std::time::SystemTime::now());
     let dir = home
         .join("sessions")
@@ -80,14 +87,14 @@ fn rollout(home: &Path, id: &str, folder: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn event(path: &Path, payload: serde_json::Value) -> Result<()> {
+pub(super) fn event(path: &Path, payload: serde_json::Value) -> Result<()> {
     let mut file = fs::OpenOptions::new().append(true).open(path)?;
     let row = json!({"type":"event_msg","timestamp":DateTime::<Utc>::from(std::time::SystemTime::now()).to_rfc3339(),"payload":payload});
     writeln!(file, "{row}")?;
     Ok(())
 }
 
-fn allowance(path: &Path, used: u8) -> Result<()> {
+pub(super) fn allowance(path: &Path, used: u8) -> Result<()> {
     event(
         path,
         json!({"type":"token_count","rate_limits":{
@@ -98,7 +105,7 @@ fn allowance(path: &Path, used: u8) -> Result<()> {
     )
 }
 
-fn due(host: &mut Host) -> Result<()> {
+pub(super) fn due(host: &mut Host) -> Result<()> {
     let mut store = host.geni.check_store()?;
     store.plan.next = Some(workspace::now() - 1);
     store.save("Test check due", false)?;
@@ -107,7 +114,11 @@ fn due(host: &mut Host) -> Result<()> {
     Ok(())
 }
 
-fn finish_delivery(host: &mut Host, home: &Path, task: &Task) -> Result<togle_session::Session> {
+pub(super) fn finish_delivery(
+    host: &mut Host,
+    home: &Path,
+    task: &Task,
+) -> Result<togle_session::Session> {
     let linked = host
         .workspace
         .tasks()
@@ -142,7 +153,7 @@ fn finish_delivery(host: &mut Host, home: &Path, task: &Task) -> Result<togle_se
     Ok(session)
 }
 
-fn rescan(host: &mut Host, folder: &Path) -> Result<()> {
+pub(super) fn rescan(host: &mut Host, folder: &Path) -> Result<()> {
     host.meter = Default::default();
     wait(
         || {
@@ -162,7 +173,6 @@ fn check_schedule(
     home: &Path,
     budget: &Path,
 ) -> Result<()> {
-    use togle_session::{JobState, Repeat, Schedule};
     let at = workspace::now();
     let date = DateTime::<Utc>::from_timestamp(at, 0).unwrap();
     let schedule = Schedule {
@@ -213,15 +223,38 @@ fn check_schedule(
         },
         "an unconfirmed subscription to skip the occurrence",
     )?;
-    assert_eq!(result(host, unknown.id).unwrap().state, JobState::Skipped);
+    let skipped = |host: &Host, id| {
+        let run = result(host, id).unwrap();
+        assert_eq!(run.state, JobState::Skipped);
+        run.notice.unwrap()
+    };
+    assert_eq!(skipped(host, unknown.id), NEEDS_READING);
     allowance(budget, 90)?;
     rescan(host, folder)?;
     let low = add(host)?;
     host.tick_jobs();
-    assert_eq!(result(host, low.id).unwrap().state, JobState::Skipped);
+    let wait_for_more = below_reserve(host.control.reserve());
+    assert_eq!(skipped(host, low.id), wait_for_more);
+    let mut daily = schedule.clone();
+    daily.repeat = Repeat::Daily;
+    let daily = host.workspace.save_job(None, None, daily, at - 120)?;
+    host.tick_jobs();
+    assert_eq!(skipped(host, daily.id), wait_for_more);
+    // The next date stays. Once paused, it goes on only with enough left.
+    let version = host.workspace.job_version(daily.id).unwrap();
+    let paused = host.enable_schedule(daily.id, version, false, at)?;
+    assert!(paused.next_at.is_some_and(|next| next > at));
+    let resume = |host: &mut Host| host.enable_schedule(daily.id, paused.version, true, at);
+    assert_eq!(resume(host).unwrap_err().to_string(), wait_for_more);
+    assert_eq!(host.workspace.job_version(daily.id), Some(paused.version));
+    assert!(records()?.is_empty());
+    skipped_runs(host, &schedule, profile, at)?;
     assert!(records()?.is_empty());
     allowance(budget, 44)?;
     rescan(host, folder)?;
+    let resumed = resume(host)?;
+    assert!(resumed.enabled && resumed.next_at == paused.next_at);
+    host.workspace.remove_job(daily.id, resumed.version)?;
     // The next count starts after a minute, or earlier for a review. The last
     // one answers until then, so no tap can expire what it confirms.
     let ready = |roster: &Roster| {
@@ -272,6 +305,10 @@ fn check_schedule(
     )?;
     let run = result(host, confirmed.id).unwrap();
     assert_eq!(run.state, JobState::Finished, "{run:?}");
+    // Nobody signed in to Togle here. A schedule of this computer runs
+    // without an account.
+    let data = env::var_os("TOGLE_NATIVE_DEV_DATA").map(PathBuf::from);
+    assert!(data.is_some_and(|data| !data.join("reach-account.sealed").exists()));
     assert_eq!(run.id, initial.id);
     assert_eq!(run.session, initial.session);
     for _ in 0..3 {
@@ -294,6 +331,55 @@ fn check_schedule(
         .find(|s| Some(s.id) == run.session)
         .unwrap();
     assert!(archived.ended && !archived.agent_item() && !archived.opens_terminal());
+    Ok(())
+}
+
+/// A time that passed while the computer was off is not caught up, and a phone
+/// that lost its access has nothing run. Neither starts late or elsewhere.
+fn skipped_runs(host: &mut Host, due_now: &Schedule, profile: &str, at: i64) -> Result<()> {
+    let earlier = DateTime::<Utc>::from_timestamp(at - 1800, 0).context("No time")?;
+    let mut schedule = due_now.clone();
+    schedule.first_day = earlier.format("%Y-%m-%d").to_string();
+    schedule.time = earlier.format("%H:%M").to_string();
+    let once = host
+        .workspace
+        .save_job(None, None, schedule.clone(), at - 3600)?;
+    schedule.repeat = Repeat::Daily;
+    let daily = host.workspace.save_job(None, None, schedule, at - 3600)?;
+    let mut schedule = due_now.clone();
+    schedule.repeat = Repeat::Daily;
+    let owner = PhoneJob {
+        device: "phone".into(),
+        binding: "a".repeat(64),
+        profile: profile.into(),
+    };
+    let phone = host.workspace.save_phone_job(owner, schedule, at - 120)?;
+    for _ in 0..4 {
+        host.tick_jobs();
+    }
+    let jobs = host.workspace.scheduled_jobs(at).jobs;
+    let job = |id| jobs.iter().find(|job| job.id == id).context("No schedule");
+    let missed = "This computer missed the scheduled time.";
+    let why = [
+        (once.id, missed),
+        (daily.id, missed),
+        (phone.id, "Access changed."),
+    ];
+    for (id, why) in why {
+        let row = job(id)?;
+        let run = row.latest.as_ref().context("No run")?;
+        assert_eq!(
+            (run.state, run.notice.as_deref(), run.session),
+            (JobState::Skipped, Some(why), None)
+        );
+        assert!(row.next_at.is_none_or(|next| next > at));
+    }
+    assert_eq!(job(once.id)?.next_at, None);
+    assert!(
+        job(daily.id)?.enabled,
+        "A missed day does not stop the next"
+    );
+    assert!(!job(phone.id)?.enabled);
     Ok(())
 }
 

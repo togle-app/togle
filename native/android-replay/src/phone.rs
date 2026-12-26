@@ -1,6 +1,7 @@
 #[path = "phone/chat.rs"]
 mod chat;
 mod chat_draft;
+mod checks;
 use chat::Contact;
 use chat_draft::{ChatDraft, Drafts, OutgoingReply};
 #[path = "phone/connection.rs"]
@@ -11,28 +12,32 @@ mod dispatch;
 mod drafts;
 #[path = "phone/first_use.rs"]
 mod first_use;
+mod focus;
 #[path = "phone/look.rs"]
 mod look;
 #[path = "phone/session_bar.rs"]
 mod session_bar;
 #[path = "phone/task_page.rs"]
 mod task_page;
-#[path = "phone/task_review.rs"]
-mod task_review;
+mod team;
 #[path = "phone/terminal_page.rs"]
 mod terminal_page;
 use connection::{connect_device, remote_operation};
+#[path = "phone/accounts.rs"]
+mod accounts;
 #[path = "phone/agents.rs"]
 mod agents;
 #[path = "phone/attachment.rs"]
 mod attachment;
-mod badges;
 mod clipboard;
+mod computers;
 #[cfg(target_os = "android")]
 #[path = "phone/dev_reload.rs"]
 mod dev_reload;
+mod devices;
 #[path = "phone/geni.rs"]
 mod geni;
+mod goals;
 #[path = "phone/inbox.rs"]
 mod inbox;
 #[path = "phone/invite.rs"]
@@ -45,24 +50,34 @@ mod presenter;
 mod projects;
 #[path = "phone/share.rs"]
 mod share;
-use projects::{Project, ProjectPage, read_project};
+use projects::{ProjectPage, read_project};
 #[path = "live_terminal.rs"]
 mod live_terminal;
 #[path = "phone/navigation.rs"]
 mod navigation;
+#[cfg(target_os = "android")]
+mod network;
+#[path = "phone/new_session.rs"]
+mod new_session;
 #[path = "phone/onboarding.rs"]
 mod onboarding;
 #[path = "phone/pairing.rs"]
 mod pairing;
 #[path = "phone/picture.rs"]
 mod picture;
+mod plan;
 #[cfg(target_os = "android")]
 #[path = "phone/scanner.rs"]
 mod scanner;
+#[path = "phone/settings.rs"]
+mod settings;
 #[path = "phone/task_feeds.rs"]
 mod task_feeds;
 #[path = "phone/tasks.rs"]
 mod task_list;
+mod today;
+#[cfg(all(test, target_os = "android"))]
+mod tour;
 #[cfg(target_os = "android")]
 mod vault;
 #[cfg(target_os = "ios")]
@@ -81,16 +96,11 @@ use togle_native_reach::{
     DeviceAction, DeviceChat, DeviceKind, DeviceReader, DeviceTask, DeviceTasks, Invitation,
     ProjectInboxItem, ProjectTasks, Way,
 };
-use togle_native_terminal::agent_setup::{
-    AgentSetup, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup,
+use togle_native_terminal::{
+    theme::Palette,
+    ui::{Edges, set_edges, thread::thread_page},
 };
-use togle_native_terminal::ui::{
-    Answer as Pressed, Answers, Density, Edges, dialog,
-    page::{ButtonStyle, Words},
-    set_edges,
-    thread::thread_page,
-};
-use togle_session::DeviceMeetingResult;
+use togle_session::{DeviceAgentRequest, DeviceAgentResult, DeviceMeetingResult, group_reports};
 use vault::{Record, Vault};
 #[cfg(target_os = "android")]
 use winit::platform::android::activity::AndroidApp;
@@ -147,18 +157,25 @@ enum Operation {
     SignOut,
     Pair(pairing::Request),
     Sessions(String),
-    Project(String, ProjectPage),
+    Project(String, group_reports::Page),
     Inbox(String, togle_session::DeviceInboxRequest),
     TaskFeed(String, bool, Option<String>),
     TaskChange(String, task_feeds::Edit),
     Agent(String, DeviceAgentRequest),
+    /// Reads or changes the goals of a computer.
+    Plans(String, Box<togle_session::plans::Command>),
+    /// The agents of a computer, for the review of a new goal.
+    PlanSetup(String),
     PrepareMeeting(String, togle_session::group_reports::Preparation),
+    ChangeMeeting(String, togle_session::planner::phone::DeviceMeetingChange),
     GeniDiscover(String),
     Geni(String, togle_session::DeviceGeniRequest),
     GeniPage(String, geni::Page),
     ServiceSetup(togle_native_terminal::ui::assistant::setup::Query),
     Chat(String, String),
     EarlierChat(String, String, String),
+    /// The runs of a schedule before the ones in the last report.
+    EarlierRuns(String, togle_session::schedules::RunsQuery),
     Picture(picture::Request),
     SendPicture(attachment::Submission),
     Act(String, String, Option<String>, DeviceAction),
@@ -176,12 +193,16 @@ impl Operation {
             | Self::TaskFeed(host, ..)
             | Self::TaskChange(host, _)
             | Self::Agent(host, _)
+            | Self::Plans(host, _)
+            | Self::PlanSetup(host)
             | Self::PrepareMeeting(host, _)
+            | Self::ChangeMeeting(host, _)
             | Self::GeniDiscover(host)
             | Self::Geni(host, _)
             | Self::GeniPage(host, _)
             | Self::Chat(host, _)
             | Self::EarlierChat(host, _, _)
+            | Self::EarlierRuns(host, _)
             | Self::Act(host, ..)
             | Self::Resume(host, _)
             | Self::Invite(host, _) => Some(host),
@@ -210,8 +231,9 @@ enum Update {
     Sessions(String, DeviceTasks),
     Project(
         String,
+        group_reports::Page,
         DeviceTasks,
-        Option<togle_session::group_reports::Report>,
+        Option<group_reports::Report>,
     ),
     TaskFeed(
         String,
@@ -227,13 +249,22 @@ enum Update {
         Box<ProjectTasks>,
     ),
     TaskStarted(String, togle_session::task_launch::Receipt),
+    /// A computer answered what this phone asked it to add.
+    TaskAdded(
+        String,
+        Box<togle_session::ProjectTaskAdd>,
+        togle_session::ProjectTaskAddResult,
+    ),
     Inbox(
         String,
         togle_session::DeviceInboxRequest,
         togle_session::DeviceInboxResult,
     ),
     Agent(DeviceAgentResult),
+    Plans(String, Box<togle_session::plans::Answer>),
+    PlanSetup(String, Box<DeviceAgentResult>),
     MeetingPreparation(String, DeviceMeetingResult),
+    MeetingChange(String, togle_session::planner::phone::DeviceMeetingChanged),
     GeniDiscovery(String, togle_session::DeviceGeniResult),
     GeniPage(String, geni::Page, DeviceTasks),
     ServiceSetup(
@@ -247,6 +278,7 @@ enum Update {
     ),
     Chat(String, Box<DeviceChat>),
     EarlierChat(String, Box<DeviceChat>),
+    EarlierRuns(String, u64, Option<togle_session::schedules::Runs>),
     ChatUnshared(String, String),
     Picture(picture::Request, Option<picture::Picked>),
     PictureSent(attachment::Attempt, PictureSubmission),
@@ -265,6 +297,7 @@ enum Update {
 enum ResumeView {
     Home,
     Agents,
+    #[cfg(target_os = "android")]
     Project(ProjectPage),
     Chat(String),
     Terminal {
@@ -291,6 +324,9 @@ pub struct Phone {
     #[cfg(target_os = "ios")]
     keyboard: crate::foreground::Keyboard,
     foreground_generation: u32,
+    /// When the running request started. Its answer may rest on rights that
+    /// ended while the app was away.
+    request_generation: u32,
     resume_view: Option<ResumeView>,
     store: PathBuf,
     pending: Option<Receiver<Answer>>,
@@ -309,22 +345,36 @@ pub struct Phone {
     active: Option<String>,
     tasks: Vec<DeviceTask>,
     services: projects::Services,
+    /// The checks of background agents, which Scheduled lists.
+    checks: checks::Checks,
     task_feeds: task_feeds::Feeds,
     agents: agents::Agents,
-    project: Option<Project>,
+    /// The open page. Without one the phone shows the list of sessions. A
+    /// conversation or a terminal can stand over either of them.
+    project: Option<ProjectPage>,
+    today: today::TodayPage,
+    goals: goals::Goals,
+    /// The computer that someone chose on Today comes first on Devices.
+    device_in_front: Option<String>,
     inbox: inbox::Inbox,
     meetings: meetings::Agenda,
-    navigation: Option<navigation::Navigation>,
+    navigation: navigation::Navigation,
+    #[cfg(target_os = "android")]
+    network: network::Network,
     geni: geni::Panel,
     geni_generation: Option<u32>,
+    /// The Geni sessions of the computer that Ask Geni asks.
+    team: team::Team,
+    /// Ask Geni over the Inbox or the Calendar as a whole.
+    accounts: accounts::Accounts,
     view_request: Option<ResumeView>,
     /// The computer and the session that the running request is about.
     chat_request: Option<(String, String)>,
     checking_agent_setup: bool,
-    agent_setup_allowed: bool,
-    new_session: bool,
-    agent_setup: Option<DeviceAgentSetup>,
-    setup_form: AgentSetup,
+    /// The running request sends a calendar change.
+    changing_meeting: bool,
+    /// The sheet that starts an agent, over the list of sessions.
+    new_session: Option<new_session::NewSession>,
     chat: Option<DeviceChat>,
     history: chat::History,
     contact: Contact,
@@ -347,14 +397,23 @@ pub struct Phone {
     /// Messages that someone took off the screen while a computer listed them.
     dismissed: Vec<String>,
     drafts_changed: Option<Instant>,
+    /// The output of a terminal on its way into a draft.
+    terminal_output: chat::Handing,
     /// This phone changed something in the conversation since its last report.
     needs_refresh: bool,
     terminal: Option<LiveTerminal>,
     terminal_visible: bool,
+    focus: Option<focus::Focus>,
     /// The streams that end. The next one waits for them.
     leaving: Vec<live_terminal::Stream>,
     onboarding: onboarding::Forms,
     account_open: bool,
+    /// The page that the settings show.
+    settings: togle_native_terminal::pages::settings::Place,
+    settings_show: settings::Whose,
+    prefs: settings::Prefs,
+    /// What the Togle account includes, while its page is open.
+    plan: plan::Plan,
     invite: Option<invite::Invitation>,
     signing_out: bool,
     replacing_group: bool,
@@ -402,6 +461,12 @@ impl Phone {
         #[cfg(target_os = "android")] android: AndroidApp,
         #[cfg(target_os = "ios")] activity_observer: crate::foreground::Observer,
     ) -> Self {
+        let prefs = settings::Prefs::read(&store);
+        // A new activity starts with the look of the phone.
+        #[cfg(target_os = "android")]
+        if prefs.app != Default::default() {
+            prefs.app.apply(&android);
+        }
         let mut app = Self {
             #[cfg(target_os = "android")]
             android,
@@ -412,6 +477,7 @@ impl Phone {
             #[cfg(target_os = "ios")]
             keyboard: Default::default(),
             foreground_generation: crate::foreground::generation(),
+            request_generation: 0,
             resume_view: None,
             store,
             pending: None,
@@ -428,21 +494,27 @@ impl Phone {
             active: None,
             tasks: Vec::new(),
             services: Default::default(),
+            checks: Default::default(),
             task_feeds: task_feeds::Feeds::default(),
             agents: agents::Agents::default(),
-            project: None,
+            project: Some(ProjectPage::Today),
+            today: Default::default(),
+            goals: Default::default(),
+            device_in_front: None,
             inbox: inbox::Inbox::default(),
             meetings: meetings::Agenda::default(),
-            navigation: None,
+            navigation: Default::default(),
+            #[cfg(target_os = "android")]
+            network: Default::default(),
             geni: geni::Panel::default(),
             geni_generation: None,
+            team: Default::default(),
+            accounts: Default::default(),
             view_request: None,
             chat_request: None,
             checking_agent_setup: false,
-            agent_setup_allowed: false,
-            new_session: false,
-            agent_setup: None,
-            setup_form: AgentSetup::default(),
+            changing_meeting: false,
+            new_session: None,
             chat: None,
             history: Default::default(),
             contact: Default::default(),
@@ -461,12 +533,18 @@ impl Phone {
             outgoing: Vec::new(),
             dismissed: Vec::new(),
             drafts_changed: None,
+            terminal_output: Default::default(),
             needs_refresh: false,
             terminal: None,
             terminal_visible: false,
+            focus: None,
             leaving: Vec::new(),
             onboarding: onboarding::Forms::new(phone_name()),
             account_open: false,
+            settings: Self::first_settings(),
+            settings_show: Default::default(),
+            prefs,
+            plan: Default::default(),
             invite: None,
             signing_out: false,
             replacing_group: false,
@@ -486,35 +564,23 @@ impl Phone {
             let unsent = self.outbox.away();
             self.unsent(unsent);
             self.open_after_chat = None;
-            self.inbox.close();
-            self.meetings = Default::default();
-            self.task_feeds.reset();
+            self.inbox.away();
+            self.meetings.leave();
+            self.task_feeds.ask_again();
             self.agents.ask_again();
-            if let Some(navigation) = self.navigation.as_mut() {
-                navigation.clear_pending();
-            }
+            self.services.returns();
+            self.navigation.clear_pending();
             self.geni.suspend();
             self.picture = None;
             if self.active.is_some() {
                 if self.resume_view.is_none() && !self.geni.open && !self.replacing_group {
-                    self.resume_view = Some(
-                        self.terminal_view()
-                            .or_else(|| {
-                                matches!(self.project, Some(Project::Tasks))
-                                    .then_some(ResumeView::Project(ProjectPage::Tasks))
-                            })
-                            .or_else(|| self.view_request.clone())
-                            .or_else(|| {
-                                let open = self.contact.of();
-                                open.map(|(_, task)| ResumeView::Chat(task.to_owned()))
-                            })
-                            .or_else(|| {
-                                self.project
-                                    .as_ref()
-                                    .map(|project| ResumeView::Project(project.page()))
-                            })
-                            .unwrap_or(ResumeView::Agents),
-                    );
+                    // Every page reads its computers again by itself.
+                    self.resume_view = self.terminal_view().or_else(|| {
+                        let open = self.contact.of();
+                        let open = open.filter(|_| self.project != Some(ProjectPage::Tasks));
+                        let open = open.map(|(_, task)| ResumeView::Chat(task.to_owned()));
+                        self.view_request.clone().or(open)
+                    });
                 }
                 if self.terminal_visible {
                     self.rest_terminal(ctx);
@@ -525,11 +591,6 @@ impl Phone {
                 // Someone reads on where they were, and the page asks for what
                 // changed since then.
                 self.contact.remembered();
-                // A terminal that someone opened from Tasks leads back there.
-                let tasks = matches!(self.project, Some(Project::Tasks));
-                self.project = (tasks && self.terminal_visible).then_some(Project::Tasks);
-                self.services = Default::default();
-                self.agent_setup_allowed = false;
             }
         }
         generation.is_multiple_of(2)
@@ -538,9 +599,28 @@ impl Phone {
     /// A conversation, a terminal or the page of a task that an agent works
     /// on is open.
     fn shows_session(&self, ctx: &egui::Context) -> bool {
-        let tasks = matches!(self.project, Some(Project::Tasks));
+        let tasks = self.project == Some(ProjectPage::Tasks);
         self.terminal_visible
             || !self.geni.open && (self.contact.is_open() && !tasks || self.reviewed(ctx).is_some())
+    }
+
+    /// A private conversation of the Inbox is open, which looks like Ask Geni
+    /// and takes the whole screen too.
+    fn asks_agent(&self, ctx: &egui::Context) -> bool {
+        self.project == Some(ProjectPage::Inbox)
+            && self.inbox.talks()
+            && !self.geni.open
+            && !self.shows_session(ctx)
+            && !self.shows_geni_session()
+    }
+
+    /// Ask Geni, the choice of a Geni session for a task or a private
+    /// conversation of the Inbox takes the whole screen.
+    fn covered(&self, ctx: &egui::Context) -> bool {
+        let chooses = self.project == Some(ProjectPage::Tasks)
+            && !self.terminal_visible
+            && self.team.chooses();
+        self.geni.open || chooses || self.asks_agent(ctx)
     }
 }
 
@@ -564,6 +644,37 @@ impl Phone {
             top,
             bottom,
             typing,
+        }
+    }
+}
+
+impl Phone {
+    /// What the page has at its top, which goes on behind the clock.
+    fn top_color(&self, ctx: &egui::Context, p: &Palette) -> egui::Color32 {
+        let list = match self.project {
+            None => true,
+            Some(ProjectPage::Inbox) => !self.inbox.reading() && self.inbox.selected().is_none(),
+            Some(ProjectPage::Tasks) => !task_list::opened(ctx, self.personal_tasks.as_ref()),
+            Some(_) => false,
+        };
+        if list { p.list } else { p.paper }
+    }
+
+    /// The pages say what went wrong in a note, because no line of theirs has
+    /// a place for it. The sessions have one.
+    fn show_problem(&mut self, ctx: &egui::Context, covered: bool) {
+        if covered || self.geni.open || self.account_open {
+            return;
+        }
+        if self.project.is_none() {
+            self.team.show_notice(ctx);
+            return;
+        }
+        if let Some(problem) = &self.error {
+            let seen = togle_native_terminal::view::toast(ctx, true, problem, None, ());
+            if !seen.actions.is_empty() {
+                self.error = None;
+            }
         }
     }
 }
@@ -609,7 +720,7 @@ impl eframe::App for Phone {
         #[cfg(target_os = "ios")]
         let reduced = objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled();
         togle_native_terminal::theme::set_reduced_motion(ctx, reduced);
-        if let Some(theme) = theme
+        if let Some(theme) = self.prefs.app.theme().or(theme)
             && theme != ctx.theme()
         {
             ctx.set_theme(theme);
@@ -620,8 +731,18 @@ impl eframe::App for Phone {
         }
         self.check_hidden_terminal();
         self.poll(ctx);
+        self.follow_new_session();
+        // It asks seldom, so the reads of every frame don't crowd it out.
+        if active {
+            self.follow_geni_sessions();
+        }
         self.next_request();
         if active {
+            self.follow_schedule(ctx);
+            self.follow_todos(ctx);
+            self.follow_message(ctx);
+            self.follow_goals(ctx);
+            self.follow_profiles();
             self.send_waiting(ctx);
         }
         self.start_invitation();
@@ -639,12 +760,11 @@ impl eframe::App for Phone {
             self.needs_connection(host);
         }
         match resume {
-            // Show local Tasks immediately, even during a VPS rebuild. Each
-            // project will recheck its own current grants in the background.
-            Some(ResumeView::Home | ResumeView::Project(ProjectPage::Tasks)) => {
-                self.open_phone_tasks()
-            }
-            Some(ResumeView::Project(page)) => self.open_services(page, true),
+            // A page shows what this phone knows at once, and reads its
+            // computers meanwhile.
+            Some(ResumeView::Home) => self.open_page(ProjectPage::Today),
+            #[cfg(target_os = "android")]
+            Some(ResumeView::Project(page)) => self.open_page(page),
             // The page shows what this phone kept, and stays usable.
             Some(view) => {
                 if let Some(host) = self.active.clone() {
@@ -654,6 +774,7 @@ impl eframe::App for Phone {
             _ => {}
         }
         self.settle_terminal();
+        self.follow_focus();
         if let Some(terminal) = &self.terminal
             && (self.terminal_visible || self.contact.is_open())
         {
@@ -666,69 +787,66 @@ impl eframe::App for Phone {
         let typing = self.keyboard.is_open();
         let edges = self.edges(ctx, typing);
         set_edges(ctx, edges);
+        #[cfg(target_os = "android")]
+        let offline = self.is_offline(ctx);
+        #[cfg(target_os = "ios")]
+        let offline = false;
         if active
             && !typing
+            && !offline
             && self.account.is_some()
             && self.active.is_some()
             && !self.replacing_group
         {
-            let tasks = matches!(self.project, Some(Project::Tasks));
-            let selected = if self.terminal_visible && !tasks {
-                navigation::Tab::Agents
-            } else if self.geni.open {
-                navigation::Tab::Geni
-            } else {
-                match self.view_request {
-                    Some(ResumeView::Project(page)) => navigation::Tab::Project(page),
-                    _ => self
-                        .project
-                        .as_ref()
-                        .map_or(navigation::Tab::Agents, |project| {
-                            navigation::Tab::Project(project.page())
-                        }),
-                }
+            self.count_requests();
+            // Ask Geni and the pages like it take the whole screen, and so does
+            // a terminal in the focus mode. The button of each leads back.
+            let clicked = match self.covered(ctx) || self.focused() {
+                true => None,
+                false => self.show_strip(ctx, edges.bottom),
             };
-            let available = self.project_access(Instant::now());
             let input = self.tab_input(ctx);
-            let state = navigation::TabState {
-                projects: available,
-                geni: self.geni.available(),
-                counts: badges::Counts::current(self),
-            };
-            let tab = self
-                .navigation
-                .get_or_insert_with(|| navigation::Navigation::new(ctx))
-                .show(ctx, edges.bottom, selected, input, state);
-            if let Some(tab) = tab {
+            if let Some(tab) = self.navigation.resolve(input, clicked) {
                 self.select_tab(ctx, tab);
             }
-        } else if let Some(navigation) = self.navigation.as_mut() {
-            navigation.clear_pending();
+        } else {
+            self.navigation.clear_pending();
         }
-        let mut status = ctx.viewport_rect();
-        status.max.y = ctx.content_rect().top() + edges.top;
-        ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("status-bar"),
-        ))
-        .with_clip_rect(status)
-        .rect_filled(status, 0.0, egui::Color32::from_rgb(39, 40, 62));
         let first_use = !self.terminal_visible
             && (self.account.is_none()
                 || self.replacing_group
-                || self.devices.is_empty() && !matches!(self.project, Some(Project::Tasks)));
+                || self.devices.is_empty() && self.project != Some(ProjectPage::Tasks));
         let colors = togle_native_terminal::theme::palette(&ctx.style().visuals);
         let session = self.shows_session(ctx);
-        let fill = if !first_use && (session || self.geni.open) {
+        let fill = if first_use || offline {
+            colors.paper
+        } else if self.covered(ctx) {
+            colors.list
+        } else if session || self.shows_geni_session() {
             colors.surface
         } else {
-            colors.bg
+            self.top_color(ctx, colors)
         };
+        // The page goes on behind the clock of the phone. The strip there
+        // covers what scrolls up, and a dialog dims both.
+        let mut status = ctx.viewport_rect();
+        status.max.y = ctx.content_rect().top() + edges.top;
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new("status-bar"),
+        ))
+        .with_clip_rect(status)
+        .rect_filled(status, 0., fill);
         // Every page keeps its own space at both sides.
         let panel = egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill));
         panel.show(ctx, |ui| {
             ui.add_space(edges.top);
             if !active {
+                return;
+            }
+            #[cfg(target_os = "android")]
+            if offline {
+                self.show_offline(ui);
                 return;
             }
             if self.terminal_visible && self.terminal.is_some() {
@@ -739,51 +857,31 @@ impl eframe::App for Phone {
                 self.show_onboarding(ui);
                 return;
             }
-            // Keep the account switcher on top-level pages. A session and
-            // Ask Geni each provide their own navigation and identity bar.
-            if !session
-                && !self.geni.open
-                && self
-                    .onboarding
-                    .workspace_header(ui, workspace_name(), self.account.as_deref())
-            {
-                self.account_open = true;
+            if self.account_open {
+                self.show_settings(ui.ctx());
             }
-            if self.account_open
-                && let Some(email) = &self.account
-            {
-                let density = Density::Touch;
-                let id = egui::Id::new("phone-account");
-                let sheet = dialog(ui.ctx(), id, density, |ui| {
-                    Words::Heading.show(ui, density, "Togle account");
-                    Words::Note.show(ui, density, "Email");
-                    Words::Title.show(ui, density, email);
-                    if let Some(error) = &self.error {
-                        Words::Problem.show(ui, density, error);
-                    }
-                    let label = if self.signing_out {
-                        "Signing out…"
-                    } else {
-                        "Sign out"
-                    };
-                    let ready = self.pending.is_none();
-                    let answers = Answers::new(label, ButtonStyle::Secondary).cancel("Close");
-                    answers.enabled(ready).show(ui, density)
-                });
-                if sheet.inner == Some(Pressed::Confirm) {
-                    self.run(Operation::SignOut);
-                }
-                let close = sheet.inner == Some(Pressed::Cancel) || sheet.should_close();
-                if close && !self.signing_out {
-                    self.account_open = false;
-                }
+            if self.geni.open || self.saw_decisions() {
+                self.count_decisions();
+            }
+            // It ends above the phone's own bar.
+            let mut room;
+            let ui = if self.covered(ui.ctx()) {
+                let mut place = ui.available_rect_before_wrap();
+                place.max.y -= edges.bottom;
+                room = ui.new_child(egui::UiBuilder::new().max_rect(place));
+                &mut room
+            } else {
+                ui
+            };
+            if self.show_library(ui) || self.show_accounts(ui) {
+                return;
             }
             if self.geni.open {
                 let vault = Vault::new(self.store.clone());
-                if let Some(command) =
-                    self.geni
-                        .show(ui, &vault, &self.agents, self.pending.is_some())
-                {
+                let around = self.around_geni(ctx);
+                let working = self.pending.is_some();
+                let asked = self.geni.show(ui, &vault, &self.agents, working, around);
+                if let Some(command) = asked {
                     self.run_geni(ctx, command);
                 } else if self.account.is_some()
                     && !self.account_open
@@ -802,19 +900,24 @@ impl eframe::App for Phone {
                         self.refresh_agent_report(device);
                     }
                 }
+                self.show_overview(ctx);
                 ctx.request_repaint_after(Duration::from_millis(250));
                 return;
             }
             if ACCOUNT.is_none() || PUBLIC.is_none() || RELAY.is_none() {
-                ui.label("This build needs the account and relay configuration.");
+                ui.label("This build of Togle can’t sign in or connect devices.");
+                return;
+            }
+            if !session && self.shows_geni_session() {
+                self.show_geni_session(ui);
                 return;
             }
             if session {
                 thread_page(ui, |ui| {
                     if let Some(error) = &self.error {
-                        task_review::page_problem(ui, error);
+                        task_page::page_problem(ui, error);
                     }
-                    if matches!(self.project, Some(Project::Tasks)) {
+                    if self.project == Some(ProjectPage::Tasks) {
                         self.show_phone_tasks(ui, frame);
                     } else {
                         self.show_chat(ui, frame);
@@ -823,34 +926,17 @@ impl eframe::App for Phone {
                 return;
             }
             let interactive = self.pending.is_none() || self.refresh_in_background;
-            let opens = matches!(self.view_request, Some(ResumeView::Project(_)));
-            let starts = self.new_session && self.agent_setup_allowed;
-            if self.project.is_none() && !opens && !starts {
-                ui.add_enabled_ui(interactive, |ui| self.show_agents(ui));
-                return;
+            match self.project {
+                Some(ProjectPage::Today) => self.show_today(ui),
+                Some(ProjectPage::Devices) => self.show_devices(ui),
+                Some(ProjectPage::Inbox | ProjectPage::Meetings) => self.show_project(ui),
+                Some(ProjectPage::Tasks) => {
+                    ui.add_enabled_ui(interactive, |ui| self.show_phone_tasks(ui, frame));
+                }
+                None => {
+                    ui.add_enabled_ui(interactive, |ui| self.show_agents(ui));
+                }
             }
-            egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
-                if let Some(error) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                let has_form = self.new_session && self.agent_setup.is_some();
-                if !interactive && !has_form {
-                    ui.spinner();
-                }
-                ui.add_enabled_ui(interactive, |ui| {
-                    if matches!(self.project, Some(Project::Tasks)) {
-                        self.show_phone_tasks(ui, frame);
-                    } else if self.project.is_some() {
-                        self.show_project(ui);
-                    } else if !opens {
-                        self.show_agents(ui);
-                    }
-                });
-                // Keep profile buttons stationary while the host refreshes.
-                if !interactive && has_form {
-                    ui.spinner();
-                }
-            });
         });
         if let Some(viewer) = &mut self.picture {
             if !active
@@ -886,7 +972,11 @@ impl eframe::App for Phone {
         // previous result. Keep polling even when that frame had no new touch
         // input, e.g. a queued action just released by a background refresh.
         if active {
+            self.show_problem(ctx, session || first_use || offline);
             self.show_invitation(ctx, frame);
+            if !offline {
+                self.read_on(ctx);
+            }
         }
         if self.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));

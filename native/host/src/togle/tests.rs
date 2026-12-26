@@ -179,7 +179,7 @@ fn typed_or_piped_words_start_one_agent() {
 fn a_script_sees_why_a_task_did_not_start() {
     for (reply, text) in [
         (Err(Silent::NotRunning), "Togle is not running"),
-        (Err(Silent::Lost), "Togle did not answer. Look in Agents"),
+        (Err(Silent::Lost), "Togle did not answer. Look in Sessions"),
         (Err(Silent::Old), "This Togle is older than the command."),
         (
             Ok(Reply::Error("That folder is not there.".into())),

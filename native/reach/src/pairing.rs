@@ -366,6 +366,11 @@ impl JoinedDevice {
             self.relay_pass.account_id() == saved.account,
             "The replacement belongs to another Togle account"
         );
+        // The same computer invites this device again, after it removed it or
+        // after the lease ran out. The group keeps its owner.
+        if saved.owner == *self.roster.owner() {
+            return Ok(());
+        }
         let expires = saved
             .roster
             .members
@@ -494,6 +499,34 @@ impl JoinedDevice {
                 relay_pass,
             },
         )?))
+    }
+
+    /// What a device keeps when its membership ended: the computer that
+    /// managed its group, and the key that proves a replacement for it. This
+    /// opens no connection.
+    pub fn ended_payload(&self, scope: &str) -> Result<Zeroizing<String>> {
+        ensure!(
+            !scope.is_empty() && scope.len() <= 256,
+            "This enrollment is not bound to the active Dev channel"
+        );
+        Ok(Zeroizing::new(serde_json::to_string(
+            &MembershipSnapshot {
+                format: 1,
+                scope,
+                signing: &[0; 32],
+                agreement: &[0; 32],
+                owner: self.roster.owner(),
+                kind: self.relay_pass.kind(),
+                roster: self.roster.snapshot(),
+                account: self.relay_pass.account_id(),
+                relay_pass: "",
+            },
+        )?))
+    }
+
+    /// Whether this is what a device keeps after its membership ended.
+    pub fn has_ended(data: &str, scope: &str) -> Result<bool> {
+        Ok(SavedMembership::read(data, scope)?.relay_pass.is_empty())
     }
 
     pub fn restore(data: &str, scope: &str, now: u64) -> Result<(Identity, Self)> {

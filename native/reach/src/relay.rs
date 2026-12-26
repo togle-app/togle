@@ -15,7 +15,7 @@ use tungstenite::{
 use zeroize::Zeroizing;
 
 const MAX_FRAME: usize = 256 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 const ROSTER_PURPOSE: &str = "togle-courier-roster-pass-v1";
 const ADMISSION_PURPOSE: &str = "togle-courier-device-admission-v1";
 const INVITE_PURPOSE: &str = "togle-courier-invitation-proof-v1";
@@ -26,6 +26,8 @@ const SECOND: Duration = Duration::from_secs(1);
 const MESSAGES: usize = 34;
 /// Messages whose arrival the relay has not confirmed yet.
 const POSTED: usize = 256;
+/// Where the members of a group ask for a connection.
+const MEMBERS: &str = "/v1/admission";
 const MEMBERSHIP: &str = "The relay membership changed";
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -68,6 +70,10 @@ impl MemberPass {
     }
     pub fn account_id(&self) -> &str {
         &self.account
+    }
+
+    pub(crate) fn kind(&self) -> DeviceKind {
+        self.claim.kind
     }
 
     pub(crate) fn credentials(&self) -> (&str, &str) {
@@ -147,12 +153,66 @@ pub struct RelayEndpoint {
     local: bool,
 }
 
+/// A reason to show after a refused account request. It cannot establish
+/// membership, replace a saved pairing or authorize a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountRefused {
+    NeedsPro,
+    Paused,
+    PassExpired,
+    GroupChanged,
+    Denied,
+}
+
+impl AccountRefused {
+    /// Only the issuer's fixed codes select an action. Older relays and
+    /// malformed replies get the same neutral explanation as access_denied.
+    fn read(body: impl Read, member: bool) -> Self {
+        #[derive(Deserialize)]
+        struct Reply {
+            code: String,
+        }
+        let reason: Option<Reply> = serde_json::from_reader(body.take(16 * 1024)).ok();
+        match reason.as_ref().map(|r| r.code.as_str()) {
+            Some("pro_required") => Self::NeedsPro,
+            Some("access_paused") => Self::Paused,
+            Some("device_pass_expired") if member => Self::PassExpired,
+            Some("group_recovered") if member => Self::GroupChanged,
+            _ => Self::Denied,
+        }
+    }
+}
+
+impl std::fmt::Display for AccountRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NeedsPro => "Check Account & plan on your computer. Remote access needs Pro, an active trial or an invitation.",
+            Self::Paused => "Remote access is paused. Check Account & plan on your computer.",
+            Self::PassExpired => "This device’s access expired. Check its date and time. If they’re right, remove this device on the managing computer, choose Add device there, then pair it again here.",
+            Self::GroupChanged => "Another computer manages this device group now. Choose Add device there, then pair this device again here.",
+            Self::Denied => "Remote access is unavailable. Check your account and device setup.",
+        })
+    }
+}
+
+impl std::error::Error for AccountRefused {}
+
 pub enum RelayAuthorization<'a> {
     Account(&'a str),
     Server { registration: Option<&'a str> },
 }
 
 impl RelayEndpoint {
+    /// A relay that a test runs.
+    #[cfg(test)]
+    pub(crate) fn on_this_computer(origin: &str) -> Self {
+        Self {
+            origin: origin.into(),
+            host: origin.trim_start_matches("http://").into(),
+            local: true,
+        }
+    }
+
     pub(crate) fn origin(&self) -> &str {
         &self.origin
     }
@@ -247,8 +307,15 @@ impl RelayEndpoint {
         let mut response = crate::tls::agent(TIMEOUT)
             .post(format!("{}{path}", self.origin))
             .header("Authorization", format!("Bearer {access}"))
+            .config()
+            .http_status_as_error(false)
+            .build()
             .send_json(body)
             .map_err(|_| anyhow!("{failure}"))?;
+        if response.status().as_u16() == 403 && path == "/v1/groups" {
+            return Err(AccountRefused::read(response.body_mut().as_reader(), false).into());
+        }
+        ensure!(response.status().is_success(), "{failure}");
         let saved: Confirmation =
             serde_json::from_reader(response.body_mut().as_reader().take(16 * 1024))
                 .context("The relay returned an invalid device group")?;
@@ -307,7 +374,7 @@ impl RelayEndpoint {
                     "Sign in to this device's Togle account"
                 );
                 let body = serde_json::json!({"owner": pass.owner, "pass": pass.pass.as_str()});
-                self.admit("/v1/admission", &body, Some(token))?
+                self.admit(MEMBERS, &body, Some(token))?
             }
             RelayAuthorization::Server { registration } => {
                 ensure!(
@@ -318,7 +385,7 @@ impl RelayEndpoint {
                     signed_parts(registration, 512)?;
                 }
                 let body = admission_request(self, identity, pass, registration, at)?;
-                self.admit("/v1/admission", &body, None)?
+                self.admit(MEMBERS, &body, None)?
             }
         };
         let mut socket = self.open_socket("/v1", &admission.token)?;
@@ -425,8 +492,20 @@ impl RelayEndpoint {
             request
         };
         let mut response = request
+            .config()
+            .http_status_as_error(false)
+            .build()
             .send_json(body)
             .map_err(|_| anyhow!("The relay did not admit this device"))?;
+        if response.status().as_u16() == 403 && path == MEMBERS && bearer.is_some() {
+            // A code or recoveryGrant alone is never proof. Leave the saved
+            // group alone and use the existing verified invitation flow.
+            return Err(AccountRefused::read(response.body_mut().as_reader(), true).into());
+        }
+        ensure!(
+            response.status().is_success(),
+            "The relay did not admit this device"
+        );
         let admission: Admission =
             serde_json::from_reader(response.body_mut().as_reader().take(16 * 1024))
                 .context("The relay returned an invalid admission")?;
@@ -1201,14 +1280,14 @@ fn config() -> WebSocketConfig {
         .max_frame_size(Some(MAX_FRAME))
 }
 
-fn valid_identifier(value: &str, minimum: usize, maximum: usize) -> bool {
+pub(crate) fn valid_identifier(value: &str, minimum: usize, maximum: usize) -> bool {
     (minimum..=maximum).contains(&value.len())
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-fn valid_access(token: &str) -> bool {
+pub(crate) fn valid_access(token: &str) -> bool {
     (1..=8192).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
@@ -1230,8 +1309,81 @@ fn now() -> Result<u64> {
 }
 
 #[cfg(test)]
+mod cloudflare;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn only_recognized_403_codes_on_authenticated_routes_choose_an_action() {
+        use AccountRefused::*;
+        let cases = [
+            (403, r#"{"code":"pro_required"}"#, Some(NeedsPro)),
+            (403, r#"{"code":"access_paused"}"#, Some(Paused)),
+            (403, r#"{"code":"device_pass_expired"}"#, Some(PassExpired)),
+            (
+                403,
+                r#"{"code":"group_recovered","recoveryGrant":"ignore"}"#,
+                Some(GroupChanged),
+            ),
+            (403, r#"{"code":"access_denied"}"#, Some(Denied)),
+            (
+                403,
+                r#"{"code":"other","error":"access_paused"}"#,
+                Some(Denied),
+            ),
+            (403, r#"{"error":"pro_required"}"#, Some(Denied)),
+            (403, "bad reply", Some(Denied)),
+            (503, r#"{"code":"pro_required"}"#, None),
+            (401, r#"{"code":"access_paused"}"#, None),
+        ];
+        let responses = cases
+            .iter()
+            .map(|(status, body, _)| (*status, (*body).into()))
+            .collect();
+        let (origin, served) = crate::stand_in::serve(responses);
+        let relay = RelayEndpoint::on_this_computer(&origin);
+        for (_, body, reason) in cases {
+            let reply = relay.admit(MEMBERS, &serde_json::json!({}), Some("account"));
+            let error = reply.err().expect("A denial is never an admission");
+            assert_eq!(
+                error.downcast_ref::<AccountRefused>().copied(),
+                reason,
+                "{body}"
+            );
+            assert!(!error.to_string().contains("ignore"));
+        }
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn group_setup_and_invitations_do_not_consume_membership_codes() {
+        use AccountRefused::*;
+        let (origin, served) = crate::stand_in::serve(vec![
+            (403, r#"{"code":"access_paused"}"#.into()),
+            (403, r#"{"code":"group_recovered"}"#.into()),
+            (403, r#"{"code":"pro_required"}"#.into()),
+            (403, r#"{"code":"pro_required"}"#.into()),
+        ]);
+        let relay = RelayEndpoint::on_this_computer(&origin);
+        let body = serde_json::json!({});
+        for expected in [Paused, Denied] {
+            let reply = relay.confirm_group("/v1/groups", "owner", "account", &body, "failure");
+            assert_eq!(
+                reply.unwrap_err().downcast_ref::<AccountRefused>(),
+                Some(&expected)
+            );
+        }
+        for (path, bearer) in [
+            ("/v1/invitations/admission", Some("account")),
+            (MEMBERS, None),
+        ] {
+            let error = relay.admit(path, &body, bearer).err().unwrap();
+            assert!(!error.is::<AccountRefused>());
+        }
+        served.join().unwrap();
+    }
 
     #[test]
     fn a_quiet_invitation_can_be_canceled_before_its_deadline() -> Result<()> {

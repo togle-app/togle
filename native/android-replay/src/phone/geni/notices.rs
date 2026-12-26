@@ -1,41 +1,21 @@
-//! Waiting agents are live links to the selected computer. They are never
-//! added to the conversation or forwarded in a model request.
-use super::super::agents::{Agents, program};
-use super::{Availability, Command, DeviceGeniScope, Panel, Request, TOUCH};
-use eframe::egui::Ui;
+//! The agents that wait on the selected computer stand in the list of
+//! decisions. They are never added to the conversation or forwarded in a model
+//! request.
+use super::super::agents::Agents;
+use super::{Command, DeviceGeniScope, Panel, Request};
 use std::time::Instant;
-use togle_native_terminal::ui::assistant::{Notice, notice_list};
 
 impl Panel {
     /// The computer whose waiting agents may show. They stay while it
     /// answers a question.
     pub(in crate::phone) fn live_host(&self) -> Option<&str> {
-        let live = self.open && self.verified && !self.picking && self.live_scope.is_some();
+        let live = self.open && self.verified && self.live_scope.is_some();
         self.chosen.as_deref().filter(|_| live)
     }
 
     /// The computer that can take the next question or change.
     pub(in crate::phone) fn notice_host(&self) -> Option<&str> {
         self.live_host().filter(|_| self.ticket.is_none())
-    }
-
-    pub(in crate::phone) fn unread(&self, agents: &Agents, now: Instant) -> usize {
-        if self.open {
-            return 0;
-        }
-        self.hosts
-            .iter()
-            .filter(|(host, _)| {
-                self.chosen.as_ref().is_none_or(|chosen| chosen == host)
-                    && !matches!(
-                        self.status.get(host),
-                        Some(Availability::Denied | Availability::NoConnection)
-                    )
-            })
-            .filter_map(|(host, _)| agents.report(host, now))
-            .flat_map(|report| report.tasks.iter())
-            .filter(|task| task.notice.is_some_and(|notice| notice.unread))
-            .count()
     }
 
     // A background status or unread check can start between touch-down
@@ -63,52 +43,22 @@ impl Panel {
         valid.then(|| Command::Review(desktop.to_owned(), id))
     }
 
-    /// The agents that wait on this computer. A row opens its agent.
-    pub(super) fn waiting(&self, agents: &Agents) -> Vec<(togle_session::AttentionId, Notice)> {
-        let Some((desktop, report)) = self
-            .live_host()
-            .and_then(|host| Some((host, agents.report(host, Instant::now())?)))
-        else {
-            return Vec::new();
-        };
-        let host = agents.host(desktop);
-        report
-            .tasks
-            .iter()
-            .filter_map(|task| {
-                let notice = task.notice?;
-                let detail = format!("{} · {}", host.title(task), host.name);
-                let row = Notice::waiting(program(task), detail, notice.question);
-                Some((notice.id, row))
-            })
-            .collect()
-    }
-
-    pub(super) fn notices(
+    /// The list of decisions shows every agent that waits, so its computer
+    /// counts them as read.
+    pub(super) fn read_waiting(
         &self,
-        ui: &mut Ui,
         agents: &Agents,
         desktop: &str,
-        working: bool,
         scope: &DeviceGeniScope,
-        waiting: &[(togle_session::AttentionId, Notice)],
+        working: bool,
     ) -> Option<Command> {
-        let id = ui.id().with(("geni-notices", desktop));
-        let free = !working || self.flight == super::Flight::Refresh || agents.reading();
-        let (chosen, seen) = notice_list(ui, TOUCH, id, free, waiting);
-        if let Some(id) = chosen {
-            return Some(Command::Review(desktop.to_owned(), id));
-        }
         if working {
             return None;
         }
-        // Only rows on the screen count as read.
         let report = agents.report(desktop, Instant::now())?;
-        let ids: Vec<_> = report
-            .tasks
-            .iter()
-            .filter_map(|task| task.notice)
-            .filter(|notice| notice.unread && seen.contains(&notice.id))
+        let notices = report.tasks.iter().filter_map(|task| task.notice);
+        let ids: Vec<_> = notices
+            .filter(|notice| notice.unread)
             .map(|notice| notice.id)
             .collect();
         (!ids.is_empty()).then(|| {
@@ -121,10 +71,9 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
-    fn unread_notices_follow_the_chosen_desktop_and_expire_with_its_report() {
+    fn a_tapped_notice_waits_only_while_its_computer_still_lists_it() {
         let mut agents = Agents::default();
         let hosts = vec![
             ("pc".into(), "Laptop".into()),
@@ -143,13 +92,8 @@ mod tests {
         .unwrap();
         agents.receive("pc", &report);
         agents.receive("other", &report);
-        let now = Instant::now();
-        assert_eq!(panel.unread(&agents, now), 2);
         panel.chosen = Some("pc".into());
-        assert_eq!(panel.unread(&agents, now), 1);
-        assert_eq!(panel.unread(&agents, now + Duration::from_secs(25)), 0);
         panel.open();
-        assert_eq!(panel.unread(&agents, now), 0);
         assert_eq!(panel.notice_host(), None);
         panel.verified = true;
         panel.live_scope = Some(DeviceGeniScope {
@@ -179,8 +123,5 @@ mod tests {
         assert_eq!(panel.notice_host(), None);
         panel.suspend();
         assert_eq!(panel.notice_host(), None);
-        panel.open = false;
-        panel.status.insert("pc".into(), Availability::Denied);
-        assert_eq!(panel.unread(&agents, now), 0);
     }
 }

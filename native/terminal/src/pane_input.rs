@@ -1,4 +1,4 @@
-//! An Agents item survives a continuation, but its terminal writer must
+//! A session survives a continuation, but its terminal writer must
 //! belong to the exact process the user saw. Ordinary shells have unique,
 //! non-reusable session IDs and never use the agent attachment action.
 use crate::Live;
@@ -50,7 +50,7 @@ pub(crate) fn acquire(
                         && row.pid == pid && !row.ended && row.agent_item() && row.cli.is_some()));
                 if !current {
                     let _ = client.call(Action::Release { session });
-                    bail!("The agent terminal changed. Reopen it from Agents.");
+                    bail!("The agent terminal changed. Reopen it from Sessions.");
                 }
             }
             Ok(next_input)
@@ -59,6 +59,6 @@ pub(crate) fn acquire(
             bail!("Another window or terminal is typing here. Try again once it stops.")
         }
         Reply::Error(error) => bail!("{error}"),
-        _ => bail!("Could not acquire input"),
+        _ => bail!("Could not start typing in this terminal. Try again."),
     }
 }

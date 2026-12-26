@@ -35,19 +35,30 @@ pub(super) fn leave_out(setup: &mut LocalSetup, providers: &[Provider]) {
     setup
         .agents
         .retain(|agent| !providers.contains(&agent.provider));
-    setup
-        .profiles
-        .retain(|profile| !providers.contains(&profile.provider));
+    for profiles in [&mut setup.profiles, &mut setup.hidden] {
+        profiles.retain(|profile| !providers.contains(&profile.provider));
+    }
 }
 
 pub(super) fn belongs_to(session: &Session, providers: &[Provider]) -> bool {
     !providers.is_empty() && provider(session).is_some_and(|own| providers.contains(&own))
 }
 
+pub(super) fn list() -> Result<Reply> {
+    Ok(Reply::AgentDirectory(directory()?.list()?))
+}
+
+/// The accounts and programs of this computer, without those that the person
+/// took off the lists.
+pub(super) fn setup() -> Result<LocalSetup> {
+    let mut setup = crate::local::setup()?;
+    leave_out(&mut setup, &removed());
+    Ok(setup)
+}
+
 impl Host {
     pub(super) fn agent_programs(&mut self, action: Action) -> Result<Reply> {
         let directory = directory()?;
-        let list = || Ok(Reply::AgentDirectory(directory.list()?));
         match action {
             Action::AgentDirectory => list(),
             Action::SaveAgentProgram { id, name, command } => {
@@ -81,7 +92,7 @@ impl Host {
         anyhow::ensure!(task.len() <= 32_000, "The task is too long for a terminal.");
         let agent = directory.agent(id)?;
         let start = directory::start(&agent.name, &agent.command, task)?;
-        self.make_room()?;
+        self.forget_ended();
         self.next_session += 1;
         let title = directory::one_line(task);
         let mut process = Process::spawn_program(
@@ -133,7 +144,7 @@ impl Host {
             let same = |program: &AgentProgram| program.id == id;
             if state.process.session.program.as_ref().is_some_and(same) && !state.process.ended() {
                 state.process.stop()?;
-                state.owner = None;
+                state.entry.hold().owner = None;
             }
         }
         Ok(())

@@ -1,11 +1,12 @@
 //! Explicit, additive import when the old and new apps have separate sandboxes.
 use super::super::{ACCOUNT, PUBLIC, Phone, RELAY, Record, Vault, clipboard, device_scope, now};
-use super::{
-    ButtonStyle, Density, ExpoTask, PersonalTask, PersonalTasks, SessionLink, Words, button, egui,
-    expo_tasks,
-};
+use super::{ExpoTask, PersonalTask, PersonalTasks, SessionLink, egui, expo_tasks};
 use std::{collections::BTreeSet, time::Instant};
 use togle_native_reach::Account;
+use togle_native_terminal::{
+    pages::{route::warning, tree::form::Fields},
+    view::{self, *},
+};
 use zeroize::Zeroizing;
 
 #[path = "task_transfer_envelope.rs"]
@@ -148,6 +149,7 @@ impl Review {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Copy,
     Paste,
@@ -156,74 +158,77 @@ enum Action {
 }
 
 impl Transfer {
-    fn show(&self, ui: &mut egui::Ui) -> Option<Action> {
-        let d = Density::Touch;
-        Words::Heading.show(ui, d, "Import phone tasks");
-        if let Some(error) = self.error {
-            Words::Problem.show(ui, d, error);
-        }
+    fn dialog(&self, form: Fields) -> Dialog<'static, Action> {
+        let p = form.p;
+        let mut rows = form
+            .rows()
+            .maybe(self.error.map(|error| warning(p, error).m(0.)));
+        let mut footer = vec![btn(p, Look::Plain, "Cancel").on(Action::Cancel)];
+        let mut next = |words: &str, action| {
+            footer.push(btn(p, Look::Primary, words).on(action));
+        };
         if let Some(review) = &self.review {
-            let count = review.count();
-            if count == 0 {
-                Words::Body.show(ui, d, "These tasks are already here.");
-            } else {
-                Words::Body.show(
-                    ui,
-                    d,
-                    "Review your personal tasks. Existing tasks stay unchanged.",
-                );
-                if review.choices.contains(&Choice::WithoutLink) {
-                    Words::Note.show(ui, d, "Unavailable sessions will be left unlinked. To keep those links, cancel and connect the original device first.");
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("incoming-phone-tasks")
-                    .max_height((ui.available_height() - 120.0).max(70.0))
-                    .show(ui, |ui| {
-                        for (task, choice) in review.tasks.iter().zip(&review.choices) {
-                            let status = if task.done { "Done" } else { "Open" };
-                            let detail = match choice {
-                                Choice::Skip => "Already here".to_owned(),
-                                Choice::WithoutLink => format!("{status} · Without session"),
-                                Choice::Add if task.link.is_some() => {
-                                    format!("{status} · Linked session")
-                                }
-                                Choice::Add => status.into(),
-                            };
-                            ui.separator();
-                            Words::Body.show(ui, d, &task.title);
-                            Words::Note.show(ui, d, detail);
-                        }
-                    });
-                let label = if count == 1 {
-                    "Import 1 task".into()
-                } else {
-                    format!("Import {count} tasks")
-                };
-                if button(ui, d, &label, ButtonStyle::Primary, true).clicked() {
-                    return Some(Action::Import);
+            match review.count() {
+                0 => rows = rows.kid(para("These tasks are already here.")),
+                count => {
+                    let unlinked = "Unavailable sessions will be left unlinked. To keep those links, cancel and connect the original device first.";
+                    let loses = review.choices.contains(&Choice::WithoutLink);
+                    rows = rows
+                        .kid(para(
+                            "Review your personal tasks. Existing tasks stay unchanged.",
+                        ))
+                        .kid_if(loses, || small(p, unlinked))
+                        .kid(review.list(form));
+                    let words = match count {
+                        1 => "Import 1 task".to_owned(),
+                        _ => format!("Import {count} tasks"),
+                    };
+                    next(&words, Action::Import);
                 }
             }
         } else if let Some(request) = &self.request {
-            Words::Title.show(ui, d, format!("Check code  {}", request.code));
-            Words::Body.show(ui, d, "In the previous Togle app, open Tasks, then Task options and Transfer to Togle Native. Check that the codes match before copying.");
-            Words::Note.show(
-                ui,
-                d,
-                "Return here within 10 minutes to review the encrypted copy.",
-            );
-            if button(ui, d, "Paste encrypted tasks", ButtonStyle::Primary, true).clicked() {
-                return Some(Action::Paste);
-            }
+            rows = rows.kids([
+                h2(p, format!("Check code  {}", request.code)).px(17.),
+                para("In the previous Togle app, open Tasks, then Task options and Transfer to Togle Native. Check that the codes match before copying."),
+                small(p, "Return here within 10 minutes to review the encrypted copy."),
+            ]);
+            next("Paste encrypted tasks", Action::Paste);
         } else {
-            Words::Body.show(ui, d, "Copy your personal tasks from the previous Togle app on this phone. Sign in to the same account in both apps.");
-            Words::Note.show(ui, d, "Only a one-time request and an encrypted copy go on the clipboard. You can review the tasks before saving.");
-            if button(ui, d, "Copy transfer request", ButtonStyle::Primary, true).clicked() {
-                return Some(Action::Copy);
-            }
+            rows = rows.kids([
+                para("Copy your personal tasks from the previous Togle app on this phone. Sign in to the same account in both apps."),
+                small(p, "Only a one-time request and an encrypted copy go on the clipboard. You can review the tasks before saving."),
+            ]);
+            next("Copy transfer request", Action::Copy);
         }
-        button(ui, d, "Close", ButtonStyle::Link, true)
-            .clicked()
-            .then_some(Action::Cancel)
+        Dialog {
+            title: "Import phone tasks".to_owned(),
+            width: 478.,
+            body: rows,
+            footer,
+            close: Action::Cancel,
+        }
+    }
+}
+
+impl Review {
+    /// Every task of the copy, and what happens to it.
+    fn list(&self, form: Fields) -> El<'static, Action> {
+        let p = form.p;
+        let row = |(task, choice): (&PersonalTask, &Choice)| {
+            let status = if task.done { "Done" } else { "Open" };
+            let detail = match choice {
+                Choice::Skip => "Already here".to_owned(),
+                Choice::WithoutLink => format!("{status} · Without session"),
+                Choice::Add if task.link.is_some() => format!("{status} · Linked session"),
+                Choice::Add => status.to_owned(),
+            };
+            col()
+                .gap(2.)
+                .pad((10., 0.))
+                .border_t(1., p.line)
+                .kids([text(&task.title).ink(p.ink), small(p, detail)])
+        };
+        block().kids(self.tasks.iter().zip(&self.choices).map(row))
     }
 }
 
@@ -238,12 +243,13 @@ fn signed_in(vault: &Vault, personal: &PersonalTasks, time: u64) -> Option<()> {
 }
 
 impl Phone {
-    pub(in crate::phone) fn show_task_transfer(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The import of tasks from the previous app, over the list.
+    pub(in crate::phone) fn show_task_transfer(&mut self, ctx: &egui::Context) {
         let Some(personal) = self.personal_tasks.as_mut() else {
-            return false;
+            return;
         };
         let Some(mut transfer) = personal.transfer.take() else {
-            return false;
+            return;
         };
         let time = now().unwrap_or_default();
         if let Some(request) = &transfer.request {
@@ -251,31 +257,25 @@ impl Phone {
                 transfer.request = None;
                 transfer.error = Some("Request expired. Copy a new one.");
             } else {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(request.until - time));
+                ctx.request_repaint_after(std::time::Duration::from_millis(request.until - time));
             }
         }
-        let action = egui::Frame::new()
-            .inner_margin(egui::Margin::same(12))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("import-phone-tasks")
-                    .show(ui, |ui| transfer.show(ui))
-                    .inner
-            })
-            .inner;
+        let id = egui::Id::new("import-phone-tasks");
+        let form = Fields::new(ctx);
+        let seen = view::dialog(ctx, id, form.narrow, transfer.dialog(form));
+        let action = seen.actions.into_iter().next();
         let Some(action) = action else {
             personal.transfer = Some(transfer);
-            return true;
+            return;
         };
-        ui.ctx().request_repaint();
+        ctx.request_repaint();
         if matches!(action, Action::Cancel) {
-            return true;
+            return;
         }
         let vault = Vault::new(self.store.clone());
         if signed_in(&vault, personal, time).is_none() {
             personal.error = Some("Sign in to the same account again to import tasks.");
-            return true;
+            return;
         }
         #[cfg(target_os = "android")]
         let board = clipboard::Clipboard(&self.android);
@@ -322,15 +322,14 @@ impl Phone {
                     match review.apply(personal, &allowed, |data| {
                         vault.save(Record::PersonalTasks, data).is_ok()
                     }) {
-                        Ok(()) => return true,
+                        Ok(()) => return,
                         Err(message) => transfer.error = Some(message),
                     }
                 }
             }
-            Action::Cancel => return true,
+            Action::Cancel => return,
         }
         personal.transfer = Some(transfer);
-        true
     }
 }
 
@@ -432,8 +431,8 @@ mod tests {
         togle_native_terminal::theme::apply(&ctx);
         let local = tasks("user", None);
         let mut transfer = Transfer::default();
-        let draw = |state: &Transfer, label: &str| {
-            let frame = ctx.run(
+        let frame = |state: &Transfer| {
+            ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -442,16 +441,18 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin::same(12))
-                            .show(ui, |ui| {
-                                assert!(state.show(ui).is_none());
-                            });
-                    });
+                    let form = Fields::new(ctx);
+                    let id = egui::Id::new("import");
+                    let seen = view::dialog(ctx, id, form.narrow, state.dialog(form));
+                    assert!(seen.actions.is_empty());
                 },
-            );
-            for required in [label, "Close"] {
+            )
+        };
+        let draw = |state: &Transfer, label: &str| {
+            // The first frame only measures the dialog.
+            frame(state);
+            let frame = frame(state);
+            for required in [label, "Cancel"] {
                 assert!(
                     frame.shapes.iter().any(|shape| {
                         let egui::Shape::Text(text) = &shape.shape else {

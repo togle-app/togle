@@ -1,10 +1,10 @@
 //! Messages that wait for the agent, and the key that ends its turn.
 //! Togle keeps a message while the CLI asks something or can't take words.
 //! What waits goes in as one message once it can.
-use super::{messages::Changed, prompt::Prompt, *};
+use super::{messages::Changed, prompt::Prompt, turns::OVER, *};
 use crate::chat_history::display;
 use std::time::{Duration, Instant};
-use togle_session::{ImageAttachment, PairedQueue, QueueState, Taken, TurnControl};
+use togle_session::{FromDevice, ImageAttachment, PairedQueue, QueueState, Taken, TurnControl};
 
 /// The most messages that wait for one agent.
 pub(super) const MOST: usize = PairedQueue::MOST;
@@ -18,6 +18,12 @@ const STOPS: Duration = Duration::from_secs(8);
 /// the paths of the pictures.
 const WORDS: usize = 12_000;
 const PICTURES: usize = 4;
+
+/// Names the messages whose device has no access now. An error says that nobody
+/// can tell.
+pub(crate) type Senders = Box<dyn Fn(&[&QueuedMessage]) -> Result<Vec<u64>> + Send + Sync>;
+const RESTS: &str = "Nothing is running in this session.";
+const UNCHECKED: &str = "Togle can’t check now whether the device that wrote this still has access. The message goes in after that check.";
 
 #[derive(Default)]
 pub(super) struct Hold {
@@ -44,10 +50,7 @@ impl Hold {
     /// What a restarted host finds in the queue waits for a person.
     pub(super) fn kept(archive: &Archive) -> Self {
         Self {
-            paused: archive
-                .queue
-                .iter()
-                .any(|row| row.state == Delivery::Queued),
+            paused: archive.queue.iter().any(QueuedMessage::waits),
             ..Self::default()
         }
     }
@@ -57,6 +60,19 @@ impl Hold {
         self.paused = false;
         self.note = None;
         self.interrupts = interrupts;
+    }
+
+    /// A person ended the last turn, so only a person starts the next one.
+    #[cfg_attr(
+        not(any(feature = "geni-api", feature = "reach-setup")),
+        allow(dead_code)
+    )]
+    pub(super) fn wait_for_person(&mut self) {
+        self.paused = true;
+    }
+
+    pub(super) fn paused(&self) -> bool {
+        self.paused
     }
 
     pub(super) fn go_first(&mut self, message: u64) {
@@ -88,10 +104,11 @@ impl Hold {
 
 impl State {
     pub(super) fn waiting(&self) -> impl Iterator<Item = &QueuedMessage> {
-        self.archive
-            .queue
-            .iter()
-            .filter(|row| row.state == Delivery::Queued)
+        self.archive.queue.iter().filter(|row| row.waits())
+    }
+
+    fn asked_by_devices(&self) -> bool {
+        self.waiting().any(|row| row.asked_by().next().is_some())
     }
 
     /// Whether a turn runs that a person can stop. A sign-in or a trust
@@ -132,6 +149,7 @@ impl State {
                     at: row.at,
                 })
                 .collect(),
+            turn: self.turns.name(),
         };
     }
 
@@ -143,12 +161,14 @@ impl State {
             return vec![row];
         }
         let (mut words, mut pictures) = (0, 0);
+        let alone = self.waiting().next().is_some_and(QueuedMessage::by_session);
         self.waiting()
             .enumerate()
             .take_while(|(index, row)| {
                 words += row.text.len() + 2;
                 pictures += row.images.len();
-                *index == 0 || words <= WORDS && pictures <= PICTURES
+                let joins = !alone && !row.by_session();
+                *index == 0 || joins && words <= WORDS && pictures <= PICTURES
             })
             .map(|(_, row)| row)
             .collect()
@@ -168,7 +188,7 @@ impl State {
     }
 
     /// Whether what waits can go in now. After a stop it waits for the prompt.
-    fn takes_batch(&self) -> bool {
+    pub(super) fn takes_batch(&self) -> bool {
         self.listens()
             && (self.status == Prompt::Ready || !self.hold.urgent)
             && match self.batch()[..] {
@@ -183,12 +203,21 @@ impl State {
 
 impl Journal {
     /// The host looks once a second. What waits goes in when the CLI has
-    /// taken words for a moment.
-    pub(crate) fn advance(&self) {
-        let Ok(mut state) = self.state.try_lock() else {
-            return;
-        };
-        self.settle_queue(&mut state);
+    /// taken words for a moment. Its editor needs time for that, so the
+    /// caller sends it without the session table.
+    #[must_use = "someone has to release it"]
+    pub(crate) fn advance(&self) -> Option<super::Outgoing> {
+        if self.port.ended()
+            && let Some(tools) = self.tools.get()
+        {
+            tools.clear();
+        }
+        let due = self.due(&mut *self.state.try_lock().ok()?);
+        due.then(|| self.outgoing().ok()).flatten()
+    }
+
+    fn due(&self, state: &mut State) -> bool {
+        self.settle_queue(state);
         // Someone may have answered it in the terminal.
         let asks = state.requests.asks() || state.requests.yolo().enabled;
         if asks && !self.port.ended() {
@@ -196,13 +225,13 @@ impl Journal {
         }
         if self.port.ended() || state.hold.paused || state.waiting().next().is_none() {
             state.hold.since = None;
-            return;
+            return false;
         }
         // Someone who stops the agent in the terminal also stops the queue.
         // It would start the agent again.
         if self.port.interrupts() != state.hold.interrupts {
             state.hold.paused = true;
-            return;
+            return false;
         }
         state.status(&self.port);
         if !state.takes_batch() {
@@ -212,13 +241,35 @@ impl Journal {
                     "The agent has not stopped yet. Press Stop, then send it."
                 ));
             }
-            return;
+            return false;
         }
         let since = *state.hold.since.get_or_insert_with(Instant::now);
-        if state.hold.urgent || since.elapsed() >= SETTLE {
-            // A failure stays with the queue, where the person sees it.
-            let _ = self.release(&mut state);
-        }
+        state.hold.urgent || since.elapsed() >= SETTLE
+    }
+
+    /// Why something still waits, for the message of a failed test.
+    #[cfg(test)]
+    pub(crate) fn why_it_waits(&self) -> String {
+        let mut state = self.state.lock().unwrap();
+        let (revision, status) = state.status(&self.port);
+        let frame = self.port.frame(revision);
+        let editing = frame.as_ref().map(|(_, editing)| *editing);
+        let lines = frame.map(|(frame, _)| super::prompt::rows(&frame));
+        let mut lines: Vec<String> = lines.unwrap_or_default();
+        lines.retain(|line| !line.trim().is_empty());
+        let last = lines.split_off(lines.len().saturating_sub(4));
+        let last: Vec<_> = last.iter().map(|line| line.trim_end()).collect();
+        format!(
+            "{status:?}, screen {:?}, editing {editing:?}, paused {}, note {:?}, \
+             keys {} and {}, observed {:?} of {revision}, sent {:?}, {last:?}",
+            state.screen,
+            state.hold.paused,
+            state.hold.note,
+            state.hold.interrupts,
+            self.port.interrupts(),
+            state.observed,
+            state.last_sent,
+        )
     }
 
     /// An agent that waits at its prompt has nothing left in its own queue,
@@ -235,7 +286,93 @@ impl Journal {
         }
     }
 
-    fn release(&self, state: &mut State) -> Result<()> {
+    /// What a paired device wrote asks this before it goes in.
+    pub(crate) fn asks_first(&self, senders: Senders) {
+        let _ = self.senders.set(senders);
+    }
+
+    /// Keeps back what a device wrote that has no access any more. An agent
+    /// that takes something in is asked again later.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn check_senders(&self) {
+        if let Ok(mut state) = self.state.try_lock() {
+            // The check before the message goes in is the one that counts.
+            let _ = self.withhold(&mut state);
+        }
+    }
+
+    fn withhold(&self, state: &mut State) -> Result<()> {
+        if !state.asked_by_devices() {
+            return Ok(());
+        }
+        let senders = self.senders.get().context(UNCHECKED)?;
+        let refused = {
+            let rows: Vec<_> = state.waiting().collect();
+            senders(&rows).context(UNCHECKED)?
+        };
+        if !refused.is_empty() {
+            let mut next = state.archive.clone();
+            for row in &mut next.queue {
+                row.withheld |= refused.contains(&row.id);
+            }
+            state.replace(next)?;
+            if state.waiting().next().is_none() {
+                state.hold = Hold {
+                    stopped: state.hold.stopped,
+                    stops: state.hold.stops,
+                    stopping: state.hold.stopping,
+                    ..Hold::default()
+                };
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the devices and sessions behind these messages have their
+    /// access now. While nobody can tell, the messages wait.
+    pub(super) fn have_access(&self, rows: &[QueuedMessage]) -> bool {
+        #[cfg(feature = "geni-api")]
+        {
+            let mut origins = rows.iter().filter_map(|row| row.paired_reply.as_ref());
+            if origins.any(|origin| self.keeps_back(origin)) {
+                return false;
+            }
+        }
+        rows.iter().all(|row| row.asked_by().next().is_none())
+            || self.senders.get().is_some_and(|senders| {
+                let rows: Vec<_> = rows.iter().collect();
+                senders(&rows).is_ok_and(|refused| refused.is_empty())
+            })
+    }
+
+    /// A person or a device with access goes on with these words of a device
+    /// that lost it.
+    pub(crate) fn hand_on(&self, text: &str, devices: &[FromDevice]) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.archive.clone();
+        let mut changed = false;
+        for row in &mut next.queue {
+            let own = row.state == Delivery::Queued && row.paired_reply.is_none();
+            if own && row.text.trim() == text && row.devices != devices {
+                row.devices = devices.to_vec();
+                row.withheld = false;
+                changed = true;
+            }
+        }
+        if changed {
+            state.replace(next)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn release(&self, state: &mut State) -> Result<()> {
+        if let Err(error) = self.withhold(state) {
+            state.hold.note = Some(error.to_string());
+            return Err(error);
+        }
+        if state.waiting().next().is_none() {
+            return Ok(());
+        }
         let rows: Vec<_> = state.batch().iter().map(|row| row.id).collect();
         let from = state.archive.clone();
         let join = !state.hold.urgent;
@@ -266,8 +403,12 @@ impl Journal {
         self.apply(&mut self.state.lock().unwrap(), control)
     }
 
-    fn apply(&self, state: &mut State, control: TurnControl) -> Result<Option<Draft>> {
+    pub(super) fn apply(&self, state: &mut State, control: TurnControl) -> Result<Option<Draft>> {
         state.status(&self.port);
+        self.carry_out(state, control)
+    }
+
+    fn carry_out(&self, state: &mut State, control: TurnControl) -> Result<Option<Draft>> {
         match control {
             TurnControl::Stop => {
                 self.stop(state)?;
@@ -306,7 +447,7 @@ impl Journal {
             }
             TurnControl::RemoveAll => {
                 let mut next = state.archive.clone();
-                next.queue.retain(|row| row.state != Delivery::Queued);
+                next.queue.retain(|row| !row.waits());
                 state.replace(next)?;
             }
             TurnControl::Edit { message } => {
@@ -344,11 +485,14 @@ impl Journal {
         // A working CLI redraws all the time. Look and press until the press
         // follows the very screen that was read.
         let start = Instant::now();
+        let turn = state.turns.name().filter(|_| state.turns.active());
         loop {
             ensure!(!self.port.ended(), "This session ended.");
             let revision = state.status(&self.port).0;
             if state.observed == Some(revision) {
-                ensure!(state.busy(), "Nothing is running in this session.");
+                ensure!(state.busy(), RESTS);
+                // Another turn can begin while this looks.
+                ensure!(turn.is_none() || state.turns.name() == turn, OVER);
                 if self.port.paste_if_current(revision, key.to_vec())? {
                     state.hold.stopped = Some(Instant::now());
                     state.hold.stops += 1;
@@ -378,6 +522,22 @@ impl Journal {
             note: state.hold.note.clone(),
             messages,
         })
+    }
+
+    /// Ends the turn that a person saw on another device, and no later one.
+    /// `asked` is when that device sent the request.
+    pub(crate) fn stop_turn(&self, turn: Option<&str>, asked: u64) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.status(&self.port);
+        if state.turns.active() {
+            state.turns.meant(turn, asked)?;
+            self.carry_out(&mut state, TurnControl::Stop)?;
+        } else {
+            state.requests.end_yolo();
+            // A second press can come after the first one ended the turn.
+            ensure!(state.hold.pressed(APART), RESTS);
+        }
+        Ok(())
     }
 
     /// Sends what waits, or removes the message at `index`. The device names

@@ -16,7 +16,9 @@ import subprocess
 import sys
 import threading
 
-from linux_ui import editor, focus_window, press, type_in, until, visible
+import pyatspi
+
+from linux_ui import activate, editor, focus_window, press, starting, type_in, until, visible
 from linux_group_services import Services, check_services
 from linux_group_schedules import setup_model, check_schedules
 
@@ -174,82 +176,102 @@ class Forward(socketserver.BaseRequestHandler):
                         raise
 
 
+def rows(title):
+    """The rows of a task. The heading of its page has the same words."""
+    return [node for node in visible(title) if node.getRoleName() != "label"]
+
+
+def open_row(title):
+    activate(until(lambda: rows(title), title + " in the list")[0])
+
+
+def limit(choice):
+    """Choose in the menu over the list what it shows."""
+    activate(until(lambda: starting("Filter by device: "), "the choice over the list")[0])
+    press(choice)
+
+
+def reply_box():
+    """The reply field of a session, which names its agent."""
+    return next((node for node in starting("Message ")
+                 if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
+
+
+def written(field):
+    return field.queryText().getText(0, -1)
+
+
 def review(relay):
     lab, office = relay.pairs.values()
     until(focus_window, "the private paired review window")
     press("Tasks")
-    lab_row = "Lab checklist, Ready for review, Lab"
-    office_row = "Office checklist, Ready for review, Office"
-    until(lambda: visible(lab_row) and visible(office_row), "two fresh paired sessions")
-    press("Filter tasks")
-    press("lab-project")
-    until(lambda: visible(lab_row) and not visible(office_row), "the paired folder filter")
-    press("Important, 1 tasks")
-    until(lambda: not visible(lab_row) and not visible(office_row), "folded filtered results")
-    press("Clear project · lab-project")
-    until(lambda: visible(lab_row) and visible(office_row), "clearing a filter restores the original folds")
-    press("Important, 2 tasks")
-    until(lambda: not visible(lab_row) and not visible(office_row), "the normal group folded")
-    press("Filter tasks")
-    press("lab-project")
-    until(lambda: visible(lab_row) and not visible(office_row), "a new filter reveals a folded match")
-    press("Clear project · lab-project")
-    until(lambda: visible("Important, 2 tasks") and not visible(lab_row) and not visible(office_row),
-          "a filter does not overwrite the user's fold")
-    press("Important, 2 tasks")
-    until(lambda: visible(lab_row) and visible(office_row), "the normal group reopened")
-    print("Folding a filtered group and clearing the filter restored the saved arrangement in both directions.", flush=True)
-    press("Filter tasks")
-    press("Working")
-    until(lambda: visible("No matching tasks."), "the paired status filter")
-    press("Clear status · Working")
-    until(lambda: visible(lab_row) and visible(office_row), "the original rows")
-    press(lab_row)
-    until(lambda: visible("Reply from Lab") and editor("Reply to the agent"), "the first paired conversation")
-    assert visible("Claude Code · Lab profile") and visible("Open agent")
+    lab_row, office_row, reply = "Lab checklist", "Office checklist", "Reply to task"
+    both = lambda: rows(lab_row) and rows(office_row)
+    neither = lambda: not rows(lab_row) and not rows(office_row)
+    until(both, "two fresh paired sessions")
+    limit("lab-project")
+    until(lambda: rows(lab_row) and not rows(office_row), "the paired folder filter")
+    press("Open 1")
+    until(neither, "folded filtered results")
+    limit("All projects")
+    until(both, "the end of a filter restores the original folds")
+    press("Open 2")
+    until(neither, "the normal group folded")
+    limit("lab-project")
+    until(lambda: rows(lab_row) and not rows(office_row), "a new filter reveals a folded match")
+    limit("All projects")
+    until(lambda: visible("Open 2") and neither(), "a filter does not overwrite the user's fold")
+    press("Open 2")
+    until(both, "the normal group reopened")
+    print("Folding a filtered group and ending the filter restored the saved arrangement in both directions.", flush=True)
+    limit("Working")
+    until(lambda: visible("No matching tasks"), "the paired status filter")
+    press("Clear filters")
+    until(both, "the original rows")
+    open_row(lab_row)
+    until(lambda: visible("Reply from Lab") and editor(reply), "the first paired conversation")
+    assert visible("Lab profile") and visible("Open agent")
     assert not visible("Reply from Office")
-    type_in("Reply to the agent", "Keep at Lab")
+    type_in(reply, "Keep at Lab")
     until(lambda: lab.draft["text"] == "Keep at Lab", "the Lab draft")
-    press("Next task")
-    until(lambda: visible("Reply from Office") and editor("Reply to the agent"), "the other device")
+    open_row(office_row)
+    until(lambda: visible("Reply from Office") and editor(reply), "the other device")
     assert not visible("Reply from Lab")
-    assert editor("Reply to the agent").queryText().getText(0, -1) == ""
-    type_in("Reply to the agent", "Office only")
+    assert written(editor(reply)) == ""
+    type_in(reply, "Office only")
     until(lambda: office.draft["text"] == "Office only", "the independent draft")
     press("Open agent")
-    until(lambda: visible("Open task") and editor("Reply to the agent"), "the same conversation in Agents")
-    assert editor("Reply to the agent").queryText().getText(0, -1) == "Office only"
+    until(lambda: visible("Open task") and reply_box(), "the same conversation in Sessions")
+    assert written(reply_box()) == "Office only"
     press("Open task")
-    until(lambda: visible("Reply from Office") and editor("Reply to the agent"), "the selected task in Tasks")
-    press("Send")
+    until(lambda: visible("Reply from Office") and editor(reply), "the selected task in Tasks")
+    press("Send task reply")
     until(lambda: office.sent == ["Office only"] and visible("Office only"), "one confirmed reply")
     assert not lab.sent and lab.draft["text"] == "Keep at Lab"
     print("Two computers with the same task and agent numbers kept distinct drafts and the selected recipient received one reply.", flush=True)
 
-    press("Edit task")
+    press("More")
+    press("Rename task")
     type_in("Task name", "Office report")
-    assert visible("Ready for review") and not visible("To do")
-    assert visible("Reply from Office") and editor("Reply to the agent")
     press("Save")
-    until(lambda: office.task["title"] == "Office report" and visible("Office report")
-          and visible("Edit task"), "a confirmed task rename")
+    until(lambda: office.task["title"] == "Office report" and rows("Office report")
+          and visible("Mark as done"), "a confirmed task rename")
     press("Mark as done")
-    until(lambda: office.task["done"] and visible("Reopen task") and visible("Edit task"), "one confirmed resolution")
+    until(lambda: office.task["done"] and visible("Reopen task"), "one confirmed resolution")
     press("Reopen task")
-    until(lambda: not office.task["done"] and visible("Edit task"), "a confirmed reopen")
+    until(lambda: not office.task["done"] and visible("Mark as done"), "a confirmed reopen")
     assert len(office.changes) == 3 and not lab.changes
-    press("Clear device · Office")
-    press("Lab checklist, Ready for review, Lab")
-    until(lambda: visible("Reply from Lab") and editor("Reply to the agent") and
-          editor("Reply to the agent").queryText().getText(0, -1) == "Keep at Lab", "the original draft")
+    open_row(lab_row)
+    until(lambda: visible("Reply from Lab") and editor(reply)
+          and written(editor(reply)) == "Keep at Lab", "the original draft")
     with relay.lock:
         lab.chat = False
-    until(lambda: not visible("Reply from Lab") and not editor("Reply to the agent")
-          and not visible("Open agent") and visible("The linked agent is unavailable."), "withdrawn Chat")
-    assert visible("Lab checklist, To do, Lab")
+    until(lambda: not visible("Reply from Lab") and not editor(reply)
+          and not visible("Open agent"), "withdrawn Chat")
+    assert rows(lab_row)
     with relay.lock:
         lab.granted = False
-    until(lambda: not visible("Lab checklist, To do, Lab") and not visible("Lab checklist"), "withdrawn task")
+    until(lambda: not visible(lab_row), "withdrawn task")
     assert office.sent == ["Office only"] and not lab.sent and lab.draft["text"] == "Keep at Lab"
     assert not relay.errors, relay.errors
     print("Paired review checked three versioned edits and removed the conversation, draft and task from view as access was withdrawn.", flush=True)

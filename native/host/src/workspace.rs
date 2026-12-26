@@ -1,24 +1,40 @@
+use crate::archive::Archive;
+use crate::save;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use togle_session::{JobRun, JobState, Meeting, ScheduledJob, ServiceReport, Task};
+use togle_session::{
+    JobRun, JobState, Meeting, MeetingCalendar, ScheduledJob, ServiceReport, Task, TaskAccount,
+    github::GithubSource,
+};
 
 mod agent_tasks;
+mod broken;
 mod checklist;
 pub(crate) use checklist::Checklist;
 mod follow_ups;
 pub(crate) mod inbox;
+#[cfg(test)]
+mod large;
+mod letter_steps;
+mod letters;
 mod meetings;
+#[cfg(feature = "geni-api")]
+pub(crate) use meetings::BRIEF_COMES;
 mod migration;
 mod phone_jobs;
+mod phone_todos;
 #[cfg_attr(not(feature = "geni-api"), allow(dead_code))]
 mod planner;
+mod recorded;
 mod scheduling;
 pub(crate) use phone_jobs::PhoneJob;
+#[cfg(feature = "geni-api")]
+pub(crate) use phone_jobs::Renewal;
 mod services;
+mod store;
+mod task_list;
 #[cfg(feature = "reach-setup")]
 pub(crate) use phone_jobs::PHONE_PROFILE;
 #[cfg(feature = "geni-api")]
@@ -28,7 +44,8 @@ pub use scheduling::{now, zone};
 pub(crate) use services::{SERVICE_INSTRUCTIONS, service_time};
 
 pub const FORMAT: u16 = 1;
-const MAX_TASKS: usize = 160;
+/// Every list of tasks names the linked sessions.
+const MAX_LINKS: usize = 1_000;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Records {
@@ -48,12 +65,28 @@ struct Records {
     job_history: BTreeMap<u64, Vec<JobRun>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     past_jobs: BTreeMap<u64, String>,
+    /// Runs that someone started by hand.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    manual_runs: BTreeSet<u64>,
+    /// The task that someone made of the report of a run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    run_tasks: BTreeMap<u64, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     phone_jobs: BTreeMap<u64, PhoneJob>,
+    /// Background agents without a schedule. They stay connected.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    ended_checks: BTreeSet<u64>,
+    /// The to-dos that a phone added here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    copied: BTreeMap<u64, phone_todos::Copied>,
     #[serde(default)]
     reports: BTreeMap<u64, ServiceReport>,
     #[serde(default)]
     bindings: BTreeMap<u64, String>,
+    /// The checks that read a repository through GitHub CLI instead of an MCP
+    /// connection.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    github: BTreeMap<u64, GithubSource>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     inbox_marks: BTreeMap<u64, Vec<services::InboxMark>>,
     #[serde(default)]
@@ -73,10 +106,65 @@ struct Records {
     /// Which agent accounts may tell something about the meetings of a calendar.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     calendar_access: BTreeMap<String, planner::Access>,
+    /// Names the file on the disk when later changes stand beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changes: Option<String>,
+    /// Schedules whose earlier runs go too once this is saved.
+    #[serde(skip)]
+    forgotten: Vec<u64>,
 }
 
 fn is_zero(id: &u64) -> bool {
     *id == 0
+}
+
+impl Records {
+    /// The records of a computer that has none. The first new one gets the
+    /// number after this one.
+    fn begin(first: u64) -> Self {
+        Self {
+            format: FORMAT,
+            next_task: first,
+            tasks: Vec::new(),
+            checklist_ids: BTreeMap::new(),
+            next_job: first,
+            next_run: first,
+            jobs: Vec::new(),
+            job_history: BTreeMap::new(),
+            past_jobs: BTreeMap::new(),
+            manual_runs: BTreeSet::new(),
+            run_tasks: BTreeMap::new(),
+            phone_jobs: BTreeMap::new(),
+            ended_checks: BTreeSet::new(),
+            copied: BTreeMap::new(),
+            reports: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            github: BTreeMap::new(),
+            inbox_marks: BTreeMap::new(),
+            inbox: inbox::Journal::default(),
+            next_meeting: first,
+            meetings: Vec::new(),
+            meeting_evidence: BTreeMap::new(),
+            preparation_reviews: BTreeMap::new(),
+            next_follow_up: first,
+            meeting_follow_ups: BTreeMap::new(),
+            calendar_access: BTreeMap::new(),
+            changes: None,
+            forgotten: Vec::new(),
+        }
+    }
+
+    /// The account of the source that this job reads, from its title.
+    fn job_account(&self, job: u64) -> TaskAccount {
+        let found = self.jobs.iter().find(|row| row.id == job);
+        found.map_or_else(TaskAccount::default, |row| {
+            TaskAccount::named(&row.schedule.title)
+        })
+    }
+
+    fn calendar_account(&self, calendar: Option<&MeetingCalendar>) -> TaskAccount {
+        calendar.map_or_else(TaskAccount::default, |one| self.job_account(one.job))
+    }
 }
 
 pub struct Workspace {
@@ -84,6 +172,12 @@ pub struct Workspace {
     records: Records,
     links: BTreeMap<u64, TaskLinks>,
     links_need_save: bool,
+    broken: broken::Broken,
+    store: store::Store,
+    archive: Archive,
+    list: task_list::Log,
+    /// How many earlier runs each schedule has. None until someone asks.
+    earlier_runs: std::sync::Mutex<Option<BTreeMap<u64, u64>>>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -102,47 +196,37 @@ impl Workspace {
         Ok(workspace)
     }
 
+    /// Reads the files and changes none of them.
     pub fn load(root: &Path) -> Result<Self> {
-        let path = root.join("workspace.json");
-        let mut records = match File::open(&path) {
-            Ok(file) => serde_json::from_reader::<_, Records>(file)
-                .context("Could not read the Native Dev workspace")?,
-            Err(error) if error.kind() == ErrorKind::NotFound => Records {
-                format: FORMAT,
-                next_task: 0,
-                tasks: Vec::new(),
-                checklist_ids: BTreeMap::new(),
-                next_job: 0,
-                next_run: 0,
-                jobs: Vec::new(),
-                job_history: BTreeMap::new(),
-                past_jobs: BTreeMap::new(),
-                phone_jobs: BTreeMap::new(),
-                reports: BTreeMap::new(),
-                bindings: BTreeMap::new(),
-                inbox_marks: BTreeMap::new(),
-                inbox: inbox::Journal::default(),
-                next_meeting: 0,
-                meetings: Vec::new(),
-                meeting_evidence: BTreeMap::new(),
-                preparation_reviews: BTreeMap::new(),
-                next_follow_up: 0,
-                meeting_follow_ups: BTreeMap::new(),
-                calendar_access: BTreeMap::new(),
-            },
-            Err(error) => return Err(error.into()),
-        };
+        let workspace = Self::start(root)?;
+        if let Some((file, _)) = workspace.broken.files.first() {
+            let file = root.join(file);
+            anyhow::bail!(
+                "Could not read the Native Dev workspace. {} is damaged.",
+                file.display()
+            );
+        }
+        Ok(workspace)
+    }
+
+    /// The same for a host. It goes on without a damaged file, and `recover`
+    /// gives that file another name.
+    pub fn start(root: &Path) -> Result<Self> {
+        let path = root.join(store::FILE);
+        let store::Found {
+            store,
+            records,
+            broken,
+        } = store::Store::open(root)?;
+        let mut broken = broken::Broken::new(broken, records.is_none());
+        let mut records = records.unwrap_or_else(|| Records::begin(broken.first_number()));
         ensure!(
             records.format == FORMAT,
             "Update Native Dev to open this workspace"
         );
-        let (mut links, imported_links) = match File::open(root.join("task-links.json")) {
-            Ok(file) => (
-                serde_json::from_reader::<_, BTreeMap<u64, TaskLinks>>(file)
-                    .context("Could not read task links")?,
-                false,
-            ),
-            Err(error) if error.kind() == ErrorKind::NotFound => {
+        let (mut links, imported_links) = match broken.links(root)? {
+            Some(links) => (links, false),
+            None => {
                 let links: BTreeMap<_, _> = records
                     .tasks
                     .iter()
@@ -161,16 +245,21 @@ impl Workspace {
                 let imported = !links.is_empty();
                 (links, imported)
             }
-            Err(error) => return Err(error.into()),
         };
         let original_link_count = links.len();
-        links.retain(|id, _| records.tasks.iter().any(|task| task.id == *id));
+        let known: BTreeSet<_> = records.tasks.iter().map(|task| task.id).collect();
+        links.retain(|id, _| known.contains(id));
         for task in &mut records.tasks {
             task.sessions.clear();
             task.links_version = None;
         }
         Ok(Self {
             path,
+            broken,
+            store,
+            archive: Archive::new(root),
+            list: task_list::Log::new(records.tasks.iter().map(|task| task.id))?,
+            earlier_runs: std::sync::Mutex::new(None),
             records,
             links_need_save: imported_links || links.len() != original_link_count,
             links,
@@ -178,7 +267,10 @@ impl Workspace {
     }
 
     pub fn recover(&mut self) -> Result<()> {
+        self.leave_damage()?;
         self.persist_pending_links()?;
+        self.bring_back_recorded()?;
+        self.settle()?;
         let needs_review = |meeting: &Meeting| {
             meeting.device_preparation
                 && !self.records.preparation_reviews.contains_key(&meeting.id)
@@ -231,6 +323,11 @@ impl Workspace {
         Ok(())
     }
 
+    /// Leaves files that an earlier version reads as well.
+    pub fn settle(&mut self) -> Result<()> {
+        self.store.settle(&self.records)
+    }
+
     pub fn tasks(&self) -> Vec<Task> {
         self.records
             .tasks
@@ -238,6 +335,11 @@ impl Workspace {
             .cloned()
             .map(|task| self.with_links(task))
             .collect()
+    }
+
+    pub fn task(&self, id: u64) -> Option<Task> {
+        let task = self.records.tasks.iter().find(|task| task.id == id)?;
+        Some(self.with_links(task.clone()))
     }
 
     fn with_links(&self, mut task: Task) -> Task {
@@ -249,6 +351,7 @@ impl Workspace {
         task
     }
 
+    /// A new task is for work, and a saved one keeps its account.
     pub fn save_task(
         &mut self,
         id: Option<u64>,
@@ -256,6 +359,18 @@ impl Workspace {
         title: String,
         notes: String,
         done: bool,
+    ) -> Result<Task> {
+        self.save_task_for(id, version, title, notes, done, None)
+    }
+
+    pub fn save_task_for(
+        &mut self,
+        id: Option<u64>,
+        version: Option<u64>,
+        title: String,
+        notes: String,
+        done: bool,
+        account: Option<TaskAccount>,
     ) -> Result<Task> {
         let title = title.trim();
         ensure!(
@@ -273,6 +388,7 @@ impl Workspace {
             updated_at: None,
             sessions: Vec::new(),
             links_version: None,
+            account: account.unwrap_or_default(),
         };
         if let Some(id) = id {
             let previous = records
@@ -285,6 +401,7 @@ impl Workspace {
                 "This task changed in another window"
             );
             task.id = id;
+            task.account = account.unwrap_or(previous.account);
             task.updated_at = if previous.done != task.done {
                 Some(now())
             } else {
@@ -304,10 +421,6 @@ impl Workspace {
     }
 
     fn insert_task(records: &mut Records, mut task: Task) -> Result<Task> {
-        ensure!(
-            records.tasks.len() < MAX_TASKS,
-            "This Native Dev workspace has reached its task limit"
-        );
         records.next_task = records
             .next_task
             .checked_add(1)
@@ -376,8 +489,8 @@ impl Workspace {
         }
         if linked {
             ensure!(
-                selected.sessions.len() < 16,
-                "A task can link up to 16 sessions"
+                selected.sessions.len() < MAX_LINKS,
+                "This task has too many linked sessions"
             );
             selected.sessions.push(session);
         } else {
@@ -391,25 +504,47 @@ impl Workspace {
         self.persist_links(&links)?;
         self.links = links;
         self.links_need_save = false;
+        self.list.changed([id]);
         Ok(self.with_links(task))
     }
 
+    /// The tasks of the same request reach the disk after their links.
     fn persist_links(&self, links: &BTreeMap<u64, TaskLinks>) -> Result<()> {
         let root = self
             .path
             .parent()
             .context("Missing Native Dev workspace directory")?;
-        let file = tempfile::NamedTempFile::new_in(root)?;
-        serde_json::to_writer(file.as_file(), links)?;
-        file.as_file().sync_all()?;
-        file.persist(root.join("task-links.json"))?;
-        Ok(())
+        save::first(&root.join(broken::LINKS), serde_json::to_vec(links)?)
     }
 
     fn replace(&mut self, records: Records) -> Result<()> {
         self.persist_pending_links()?;
-        self.persist(&records)?;
-        self.records = records;
+        self.commit(records)
+    }
+
+    /// Saves new tasks and their links. No task ever stands there without
+    /// its links.
+    fn replace_with(&mut self, records: Records, links: BTreeMap<u64, TaskLinks>) -> Result<()> {
+        self.persist_links(&links)?;
+        if let Err(error) = self.commit(records) {
+            // A later save must purge the orphan before that ID can be reused.
+            self.links_need_save = true;
+            self.persist_pending_links()?;
+            return Err(error);
+        }
+        self.links = links;
+        self.links_need_save = false;
+        Ok(())
+    }
+
+    fn commit(&mut self, mut records: Records) -> Result<()> {
+        let moved = self.move_earlier_runs(&mut records);
+        records.inbox.move_left(&self.archive)?;
+        let forgotten = std::mem::take(&mut records.forgotten);
+        self.store.save(&self.records, &records)?;
+        let before = std::mem::replace(&mut self.records, records);
+        self.list.compare(&before.tasks, &self.records.tasks);
+        self.forget_earlier_runs(forgotten, moved);
         Ok(())
     }
 
@@ -418,18 +553,6 @@ impl Workspace {
             self.persist_links(&self.links)?;
             self.links_need_save = false;
         }
-        Ok(())
-    }
-
-    fn persist(&self, records: &Records) -> Result<()> {
-        let root = self
-            .path
-            .parent()
-            .context("Missing Native Dev workspace directory")?;
-        let file = tempfile::NamedTempFile::new_in(root)?;
-        serde_json::to_writer(file.as_file(), records)?;
-        file.as_file().sync_all()?;
-        file.persist(&self.path)?;
         Ok(())
     }
 }

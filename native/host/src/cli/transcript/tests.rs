@@ -152,6 +152,7 @@ fn delayed_records_preserve_card_identity_and_two_identical_sends_across_restart
             user: true,
             text: "Repeat".into(),
             images: vec![],
+            sender: None,
         });
     }
     let mut chat: Archive = serde_json::from_slice(&serde_json::to_vec(&chat)?)?;
@@ -205,6 +206,7 @@ fn attachment_paths_are_never_shared_or_loaded_from_the_log() -> Result<()> {
             name: "Photo.png".into(),
             copied: false,
         }],
+        sender: None,
     });
     chat.merge(vec![
         event(true, "Use this attached image: \"/private/path\". ", 1, 25),
@@ -349,6 +351,7 @@ fn codex_question_reply_confirms_a_send_once_across_layouts_and_checkpoints() ->
                 user: true,
                 text: text.clone(),
                 images: Vec::new(),
+                sender: None,
             });
             chat.merge(std::mem::take(&mut read.messages));
             assert_eq!(chat.messages.len(), 1);
@@ -491,6 +494,7 @@ fn whole_second_logs_match_only_sends_in_the_same_second_and_once_each() -> Resu
             user: true,
             text: "Same".into(),
             images: vec![],
+            sender: None,
         });
     }
     chat.merge(read.messages);
@@ -604,6 +608,7 @@ impl Log {
             user: true,
             text: text.into(),
             images: Vec::new(),
+            sender: None,
         });
     }
 
@@ -961,6 +966,7 @@ fn an_older_archive_matches_its_existing_user_cards_once() -> Result<()> {
             meta: Default::default(),
             user: true,
             images: Vec::new(),
+            sender: None,
         });
     }
     chat.index_legacy_cards();

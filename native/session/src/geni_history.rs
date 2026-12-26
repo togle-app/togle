@@ -56,6 +56,11 @@ pub enum Command {
     Clear {
         at: String,
     },
+    /// Turns before this one. Sent only when a [`View`] says that it has
+    /// earlier ones.
+    Earlier {
+        before: String,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,6 +87,9 @@ pub struct View {
     /// None acknowledges an unchanged revision. Some(empty) clears cached turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turns: Option<Vec<Entry>>,
+    /// There are turns before these.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub earlier: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

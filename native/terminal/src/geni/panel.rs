@@ -1,11 +1,50 @@
-//! The desktop panel: the header, then the conversation. Waiting agents,
-//! the last notice and the composer stay below it.
-use super::{Client, Density, Destination, Geni, assistant, screen_name};
-use crate::devices::PairedSessions;
-use assistant::{AvailableCommands, Header, Menu, Notice, Shortcut};
-use eframe::egui::{Context, Frame, Id, Key, Margin, Modifiers, TopBottomPanel, Ui};
-use togle_native_terminal::ui::{MessageAction, MessageComposer, SessionNames};
-use togle_session::{Action, AttentionId, GeniConnection, GeniScreen, Reply};
+//! The panel: which computer answers, the conversation, and the box to write
+//! in. The page draws it from plain data and says what someone pressed.
+use super::{
+    Client, Destination, Geni,
+    assistant::{self, GoalStep, Known, work::Pick},
+    commands::Origin,
+    facts::{Around, Beside, Opened, Thing},
+};
+use crate::{
+    devices::PairedSessions,
+    tasks::{PanelHead, TaskTab, TaskTarget},
+};
+use eframe::egui::{self, Context, Id, Key, Modifiers, Rect, Ui};
+use std::{collections::HashSet, time::Duration};
+use togle_native_terminal::{
+    pages::accounts::{Area, AreaPress},
+    pages::geni::{
+        self as page, Above, Body, Compose, GeniAction, Head, Lead, Meeting, Notices, Reading,
+        Room, Send, Speech, Talk, Unsent, unsent,
+    },
+    pages::setup::SetupAction,
+    theme::Palette,
+    ui::{SessionNames, assistant::Notice, typing},
+    view,
+};
+use togle_session::{
+    AttentionId, GeniConnection, GeniScreen, LocalSetup, ScheduledJobs, geni_manage,
+    geni_work::Review,
+};
+
+mod alerts;
+mod areas;
+mod asks;
+mod context;
+mod live;
+mod local;
+mod notes;
+mod plans;
+mod talk;
+use alerts::Alert;
+pub(super) use asks::Asks;
+use asks::{Decision, away};
+use context::{Offers, Where};
+pub(crate) use live::Space;
+
+/// What "Try a two-agent goal" plans.
+const SAMPLE_GOAL: &str = "Improve checkout on small screens and check for clipped labels.";
 
 fn desktop_name(paired: &str) -> &str {
     #[cfg(windows)]
@@ -27,10 +66,92 @@ pub struct Surroundings<'a> {
     pub names: &'a SessionNames,
     pub folder: &'a str,
     pub paired: &'a PairedSessions,
+    pub setup: &'a LocalSetup,
+    /// What starts by the clock here. None until the host named it.
+    pub jobs: Option<&'a ScheduledJobs>,
+    pub around: &'a Around,
+}
+
+impl<'a> Surroundings<'a> {
+    /// What this computer is called.
+    pub(super) fn host(&self) -> &'a str {
+        desktop_name(self.paired.computer())
+    }
+}
+
+/// How the panel shows the conversation now.
+#[derive(Default)]
+pub(super) struct Sight {
+    /// Older answers that someone opened again.
+    unfolded: HashSet<Id>,
+    /// The turn that the conversation last scrolled to, and its place.
+    revealed: Option<(usize, Id)>,
+    /// The ticket of a schedule review and the worker that someone marked in
+    /// it. The next review starts with its own first one.
+    worker: Option<(String, String)>,
+    /// The questions are about everything, although a page has something open.
+    everything: bool,
+    /// The keyboard was in the panel when the last frame ended.
+    focused: bool,
+    live: live::Live,
+}
+
+/// What an answer or a line above the box can do.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Act {
+    /// Asks this, as if someone had written it.
+    Say(String),
+    /// Asks this and answers it from what the window knows.
+    Know(String, Known),
+    /// Opens the conversation about a letter or an event and asks this there.
+    About(Thing, String),
+    /// An answer to the schedule review.
+    Answer(String),
+    Worker(String),
+    Pick(Pick),
+    Approve(Box<Review>),
+    Decline(String),
+    Go(Box<Destination>),
+    Screen(GeniScreen),
+    Alert(Alert),
+    Goal(GoalStep),
+    /// Plans a goal, with these words to start from.
+    Plan(String),
+    Close(Line),
+    Draft(Previous),
+    /// An answer to what the panel asks.
+    Decide(Decision),
+    /// Changes the form of the first steps.
+    Setup(SetupAction),
+    /// No further task starts for the request about the to-dos.
+    StopTodos,
+    /// Goes on with it.
+    Resume,
+}
+
+impl Act {
+    fn go(destination: impl Into<Destination>) -> Self {
+        Self::Go(Box::new(destination.into()))
+    }
+}
+
+/// A line above the box that someone can close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Line {
+    Problem,
+    Done,
+}
+
+/// What happens to a draft that was written for another connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Previous {
+    Reveal,
+    Use,
+    Discard,
 }
 
 impl Geni {
-    /// In a narrow window the panel floats over the page.
+    /// Beside the page, or over it in a smaller window.
     pub(super) fn place(
         &mut self,
         ctx: &Context,
@@ -38,338 +159,860 @@ impl Geni {
         around: &Surroundings<'_>,
     ) -> Option<Destination> {
         let mut dock = std::mem::take(&mut self.dock);
-        let opened = dock.show(ctx, Self::overlays_content(ctx), |ui| {
-            self.contents(ui, client, around)
-        });
+        let shown = dock.show(ctx, |ui, room| self.contents(ui, room, client, around));
         self.dock = dock;
-        opened
+        if shown.left {
+            self.close();
+        }
+        shown.inner
+    }
+
+    /// Opens the panel on the tasks of the Tasks page, to work through them
+    /// with someone. A second time closes it.
+    #[allow(dead_code)]
+    pub(crate) fn manage_tasks(&mut self) {
+        if self.manages_tasks() {
+            self.close();
+        } else {
+            self.turn_to(None);
+            self.manage = true;
+            self.open = true;
+        }
+    }
+
+    /// The panel manages the tasks, so the button for it is marked.
+    #[allow(dead_code)]
+    pub(crate) fn manages_tasks(&self) -> bool {
+        self.open && self.manage
+    }
+
+    /// Lends the open panel to a page that takes the place of the
+    /// conversation, such as the list of Geni sessions. Says as well whether
+    /// someone pressed the page behind it, which closes the panel.
+    pub(crate) fn lend<R>(
+        &mut self,
+        ctx: &Context,
+        add: impl FnOnce(&mut Ui, Room) -> R,
+    ) -> (R, bool) {
+        let mut dock = std::mem::take(&mut self.dock);
+        let shown = dock.show(ctx, add);
+        self.dock = dock;
+        if shown.left {
+            self.close();
+        }
+        (shown.inner, shown.left)
+    }
+
+    /// The name, the mark and the notices, for a page that borrows the panel.
+    pub(crate) fn panel_head(&self) -> PanelHead {
+        PanelHead {
+            name: self.assistant.name().to_owned(),
+            mark: self.mark(),
+            notices: self.notices(),
+        }
+    }
+
+    pub(crate) fn close(&mut self) {
+        // What a button of another page said is nowhere else.
+        self.put_expansion_back();
+        self.open = false;
+        self.manage = false;
+        self.asked = None;
+        self.areas.close();
+        self.talks.forget_wanted();
+        #[cfg(windows)]
+        self.earlier.close();
+        self.asks = None;
+        // What someone wrote in a dialog is there again when this opens.
+        self.dialog.take_if(|dialog| !dialog.edited());
+        self.sight.revealed = None;
+        self.sight.focused = false;
+        self.messages.suspend();
+        self.suppress_navigation();
     }
 
     fn contents(
         &mut self,
         ui: &mut Ui,
+        room: Room,
         client: &mut Client,
         around: &Surroundings<'_>,
     ) -> Option<Destination> {
+        // The page has its own spaces, and a new question starts at its place.
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        if self.shows_live() {
+            return self.live(ui, room, client, around);
+        }
+        ui.style_mut().scroll_animation = egui::style::ScrollAnimation::none();
+        #[cfg(windows)]
+        self.earlier.load(ui.ctx());
+        let rect = ui.max_rect();
+        // Inbox or Calendar as a whole, and the accounts' agents, have their
+        // own view. The conversation about an item stays this one, and so do
+        // the first steps, an earlier conversation and what waits for a
+        // decision.
+        let free = self.talks.front().is_none()
+            && self.talks.settled()
+            && !self.start.launch
+            && self.asks.is_none()
+            && self.reading().is_none()
+            && self.draft.previous().is_none();
+        // An account's own agent answers without Geni.
+        let shows = self.answers() || !self.areas.coordinates();
+        if free && shows && self.areas.holds() {
+            return self.show_areas(ui, rect, room, client, around);
+        }
+        let editor = self.draft.editor();
+        let writing = self.draft.previous().is_none();
+        let mut sends = false;
+        if self.escaped(ui) {
+            ui.ctx().request_repaint();
+            if self.asks.is_none() {
+                self.close();
+                return None;
+            }
+            self.decide(Decision::Keep);
+        } else if writing {
+            sends = assistant::sends(ui, editor);
+        }
+
+        let p = view::colors(ui);
+        let turn = self.messages.past().next_back();
+        let turn = turn.filter(|turn| turn.known.is_some() && !self.waits_here());
+        let form = turn.as_ref().map(|turn| (turn.key, turn.known.cloned()));
+        self.start.follow(form);
+        let mut time = std::mem::take(&mut self.start.form.time);
+        let mut draft = std::mem::take(&mut self.draft.text);
+        let before = draft.clone();
+        let offers = self.offers(around);
+        let last = self.last_turn();
+        let reveal = last.is_some() && last != self.sight.revealed;
+        let facts = Drawing {
+            around,
+            p,
+            room,
+            cancels: client.supports_geni_cancel(),
+            reveal,
+            blank: draft.is_empty(),
+            timing: ui.memory(|memory| memory.has_focus(plans::clock())),
+            writing: ui.memory(|memory| memory.has_focus(editor)),
+        };
+        let (page, offers) = self.scene(ui, facts, offers, &mut draft, &mut time);
+        let seen = view::show(ui, rect, page::geni(p, page, room));
+        self.draft.text = draft;
+        self.start.form.time = time;
+        let host = around.host();
+        self.choose(around, host, seen.answer("account"), seen.answer("agent"));
+        if !ui.is_sizing_pass() {
+            self.sight.revealed = last;
+        }
+        if self.draft.text != before {
+            self.skills.edited(&self.draft.text);
+            self.prompt_error = None;
+        }
+        self.focus(ui, room, editor);
+
+        let mut opened = None;
+        for action in seen.actions {
+            ui.ctx().request_repaint();
+            opened = self.press(ui, action, client, around, &offers).or(opened);
+        }
+        if self.pending.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(180));
+        }
+        self.skill_request(client);
+        self.goal_request(client);
+        if sends && !before.trim().is_empty() {
+            // A question on the first screen ends the setup.
+            self.end_launch();
+            opened = self.submit(ui.ctx(), client, around).or(opened);
+        }
+        self.read_alerts_in_view(client, around);
+        self.sight.focused = focus_in(ui, rect);
+        opened
+    }
+
+    /// Escape closes the panel while the keyboard is in it, or while it lies
+    /// over the page. A list, a dialog or a question closes first.
+    fn escaped(&self, ui: &Ui) -> bool {
+        let ctx = ui.ctx();
+        let free = ctx.memory(|memory| memory.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ctx);
+        free && (self.sight.focused || self.dock.over(ctx))
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+    }
+
+    /// The box takes the keyboard when the panel opens. On a phone that
+    /// would cover half of the conversation.
+    fn focus(&mut self, ui: &Ui, room: Room, editor: Id) {
+        // The first frame of a new layer only measures it.
+        if !self.take_focus || ui.is_sizing_pass() {
+            return;
+        }
+        self.take_focus = false;
+        if !room.narrow {
+            ui.memory_mut(|memory| memory.request_focus(editor));
+            self.focus_after_send = Some(editor);
+        }
+    }
+
+    /// The last turn, by its place in the conversation and its question. The
+    /// answer that arrives doesn't make it another one.
+    fn last_turn(&self) -> Option<(usize, Id)> {
+        let count = self.messages.past().len();
+        if let Some(pending) = self.pending.as_ref().filter(|_| self.waits_here()) {
+            let question = assistant::display_input(&pending.message);
+            return Some((count + 1, Id::new(question)));
+        }
+        let last = self.messages.past().next_back()?;
+        Some((count, Id::new(context::question(last.question))))
+    }
+
+    /// Geni is on here and has its CLI.
+    fn answers(&self) -> bool {
+        !self.off && !self.missing()
+    }
+
+    fn scene<'a>(
+        &self,
+        ui: &Ui,
+        draw: Drawing<'_>,
+        mut offers: Offers,
+        draft: &'a mut String,
+        time: &'a mut String,
+    ) -> (page::Geni<'a, Act>, Vec<Act>) {
+        let around = draw.around;
+        let host = draw.host();
+        let body = if let Some(previous) = self.draft.previous() {
+            let stuck = "Connect an AI account first. Then you can write on with it.";
+            let draft = Unsent {
+                text: previous.text.map(str::to_owned),
+                stuck: (!self.connected()).then(|| stuck.to_owned()),
+                review: Act::Draft(Previous::Reveal),
+                take: Act::Draft(Previous::Use),
+                discard: Act::Draft(Previous::Discard),
+            };
+            Body::Ask(unsent(draw.p, draft))
+        } else if let Some(problem) = &self.connection_error {
+            away(&draw, problem, ("Try again", GeniAction::Help))
+        } else if self.off {
+            let words = match self.settings_unread {
+                true => "Geni is off because Togle could not read its saved settings.",
+                false => "Geni is turned off on this computer.",
+            };
+            away(&draw, words, ("Geni settings", GeniAction::Settings))
+        } else if self.missing() {
+            let settings = ("Geni settings", GeniAction::Settings);
+            away(&draw, geni_manage::MISSING, settings)
+        } else if self.talks.front().is_some() && self.topic(around.around).is_none() {
+            let words = "This connection changed. Reopen the conversation from its source.";
+            away(&draw, words, ("Back to main Geni", GeniAction::Main))
+        } else if let Some(asks) = &self.asks {
+            Body::Ask(self.ask_page(&draw, asks))
+        } else if let Some(old) = self.reading() {
+            Body::Read(old)
+        } else if self.start.launch {
+            Body::Own(self.launch(&draw, draft, time))
+        } else {
+            let main = self.talks.front().is_none();
+            let area = matches!(offers.place, Where::Inbox | Where::Calendar);
+            let mut above = Vec::new();
+            above.extend(self.item_line(around.around));
+            above.append(&mut offers.above);
+            Body::Talk(Talk {
+                above,
+                trail: self.trail(),
+                welcome: offers.welcome,
+                earlier: self.earlier_button().filter(|_| main),
+                older: self.messages.has_earlier(),
+                turns: self.turns(&draw, host, time),
+                reveal: draw.reveal,
+                notes: self.notes(&draw),
+                notices: (main && !area).then(|| self.notices()),
+                compose: self.compose(ui, &draw, host, draft, offers.place),
+            })
+        };
+        let listed = around.around.tasks.is_some();
+        let page = page::Geni {
+            name: match self.answers() {
+                true => self.assistant.name().to_owned(),
+                false => "Geni".to_owned(),
+            },
+            manage: self.manage && listed,
+            mark: self.mark(),
+            // The switch shows only on the live meeting and during a call.
+            head: match self.shows_live() || around.around.records {
+                true => self.modes(around),
+                false => Head::Plain,
+            },
+            body,
+        };
+        (page, offers.acts)
+    }
+
+    fn compose<'a>(
+        &self,
+        ui: &Ui,
+        draw: &Drawing<'_>,
+        host: &str,
+        draft: &'a mut String,
+        place: Where,
+    ) -> Compose<'a> {
+        let editor = self.draft.editor();
         let model = self
             .connection
             .as_ref()
             .filter(|_| self.connected())
             .and_then(GeniConnection::display_model);
-        #[cfg(windows)]
-        let model = self.earlier.heading(model);
-        let header = Header {
-            mark: self.mark(),
-            name: self.assistant.name(),
-            host: desktop_name(around.paired.computer()),
-            model,
+        let topic = self.topic(draw.around.around);
+        let manages = self.manage && draw.around.around.tasks.is_some();
+        let send = match &self.pending {
+            Some(pending) if pending.stops() => Send::Busy,
+            Some(_) if draw.cancels && self.waits_here() => Send::Stop,
+            Some(_) => Send::Busy,
+            None if self.expansion.is_some() => Send::Busy,
+            None if draft.trim().is_empty() => Send::Empty,
+            None => Send::Ready,
         };
-        let spacing = ui.spacing().item_spacing;
-        ui.spacing_mut().item_spacing.y = 0.;
-        if header.show(ui) {
-            self.close();
-        }
-        if self.draft.needs_review() {
-            let connected = self.connected();
-            let margin = Margin {
-                left: 18,
-                right: 18,
-                top: 0,
-                bottom: 14,
-            };
-            Frame::NONE.inner_margin(margin).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = spacing;
-                self.draft.review(ui, Density::Desktop, connected);
-            });
-            return None;
-        }
-        #[cfg(windows)]
-        if let Some(pick) = self.earlier.show(ui, self.pending.is_none()) {
-            return pick;
-        }
-        self.chat(ui, client, around)
-    }
-
-    pub(super) fn close(&mut self) {
-        self.open = false;
-        #[cfg(windows)]
-        self.earlier.close();
-        self.shortcuts = false;
-        self.messages.suspend();
-        self.suppress_navigation();
-    }
-
-    fn chat(
-        &mut self,
-        ui: &mut Ui,
-        client: &mut Client,
-        around: &Surroundings<'_>,
-    ) -> Option<Destination> {
-        let editor = self.draft.editor();
-        let mut opened = self.compose(ui, client, around);
-        self.notice_line(ui, editor.with("notice"));
-        let review = self.waiting_agents(ui, client, around, editor.with("waiting"));
-        opened = opened.or(review);
-        if let Some(id) = Frame::NONE
-            .inner_margin(Margin::symmetric(18, 0))
-            .show(ui, |ui| {
-                ui.reset_style();
-                self.goals
-                    .home(ui, Density::Desktop, self.pending.is_none())
-            })
-            .inner
-        {
-            opened = Some(Destination::Review(id));
-        }
-        let picked = self.conversation(ui, around.paired.computer());
-        self.goal_request(client);
-        match picked {
-            Some(Picked::Reply(text)) => {
-                self.draft.text = text;
-                self.send(client, around.folder, around.paired);
-                ui.ctx().request_repaint();
-                opened
-            }
-            Some(Picked::Screen(screen)) => {
-                self.offered_screen = None;
-                Some(screen.into())
-            }
-            Some(Picked::Work(pick)) => self.pick_work(client, pick),
-            None => opened,
-        }
-    }
-
-    fn compose(
-        &mut self,
-        ui: &mut Ui,
-        client: &mut Client,
-        around: &Surroundings<'_>,
-    ) -> Option<Destination> {
-        let editor = self.draft.editor();
-        let name = self.assistant.name().to_owned();
-        let menu = Menu {
-            density: Density::Desktop,
-            editor,
-            name: &name,
-            commands: AvailableCommands {
-                goals: self.goals.available(),
-                models: self.models.available(),
-                settings: self.assistant.available(),
-                memory: self.assistant.memory.available(),
-                checks: self.connected() && client.supports_geni_checks(),
-            },
+        let hint = match (place, topic) {
+            (Where::Tasks(TaskTab::Suggested), _) => "Ask about suggestions…".to_owned(),
+            (Where::Tasks(TaskTab::Scheduled), _) => "What should I do and when?".to_owned(),
+            (Where::Tasks(TaskTab::All), _) if manages => "Ask about your tasks…".to_owned(),
+            (_, Some(topic)) if topic.is_event() => "Ask about this meeting…".to_owned(),
+            (_, Some(_)) => "Ask about this thread…".to_owned(),
+            (Where::Inbox, None) => "Ask about your inbox…".to_owned(),
+            (Where::Calendar, None) => "Ask about your calendar…".to_owned(),
+            _ => format!("Ask {} anything…", self.assistant.name()),
         };
-        let was_open = self.shortcuts;
-        let mut chosen = None;
-        if self.shortcuts {
-            chosen = menu.keys(ui, &mut self.skills, &mut self.draft.text);
-        } else if ui.memory(|memory| memory.has_focus(editor))
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            self.close();
-            return None;
-        }
-        let responding = self.pending.is_some();
-        let response = TopBottomPanel::bottom(editor.with("entry"))
-            .frame(Frame::NONE.inner_margin(Margin {
-                left: 14,
-                right: 14,
-                top: 0,
-                bottom: 14,
-            }))
-            .show_separator_line(false)
-            .default_height(62.)
-            .min_height(0.)
-            .show_inside(ui, |ui| {
-                MessageComposer::Assistant {
-                    name: &name,
-                    shortcuts: self.shortcuts,
-                    responding,
-                    available: !responding || client.supports_geni_cancel(),
+        let lead = match (topic, place) {
+            (Some(_), _) => Lead::Scope("Only in this conversation".to_owned()),
+            (None, Where::Inbox | Where::Calendar) => Lead::Sources,
+            _ => Lead::Tools,
+        };
+        // A meeting that records shows above, and one item keeps to itself.
+        let follows = topic.is_none() && !manages && !draw.around.around.records;
+        let clears = topic.is_none()
+            && !matches!(place, Where::Inbox | Where::Calendar)
+            && !self.messages.is_empty();
+        Compose {
+            id: editor,
+            rows: page::rows(ui, draft, draw.room.width),
+            draft,
+            hint,
+            focused: ui.memory(|memory| memory.has_focus(editor)),
+            lead,
+            meeting: follows.then_some(Meeting { without: None }),
+            clears,
+            talk: typing::talk(ui.ctx()).map(|talk| {
+                let words = match talk.listening {
+                    true => "Stop dictation",
+                    false => "Voice input",
+                };
+                Speech {
+                    on: talk.listening,
+                    label: match talk.key.as_str() {
+                        "" => words.to_owned(),
+                        key => format!("{words} · {key}"),
+                    },
+                    ready: talk.ready,
                 }
-                .show(ui, Density::Desktop, editor, &mut self.draft.text)
-            })
-            .inner;
-        if self.take_focus {
-            self.take_focus = false;
-            ui.memory_mut(|memory| memory.request_focus(editor));
-            self.focus_after_send = Some(editor);
+            }),
+            send,
+            note: match (model, topic) {
+                (Some(model), Some(_)) => format!("{host} · {model}"),
+                (Some(model), None) => model.to_owned(),
+                (None, _) => "No AI model is connected".to_owned(),
+            },
         }
-        if response.changed {
-            self.skills.edited(&self.draft.text);
-            self.prompt_error = None;
-            self.shortcuts = assistant::Skills::completes(&self.draft.text);
-        }
-        match response.action {
-            Some(MessageAction::ToggleShortcuts) => {
-                self.shortcuts = !self.shortcuts;
-                self.skills.edited(&self.draft.text);
-                ui.memory_mut(|memory| memory.request_focus(editor));
+    }
+
+    /// `.thread-context`: the line above the conversation about one letter or
+    /// event.
+    fn item_line(&self, near: &Around) -> Option<Above> {
+        let topic = self.topic(near)?;
+        let past = topic.is_past();
+        let only = match (past, topic.is_event()) {
+            (true, true) => "No longer in the calendar",
+            (true, false) => "No longer in the Inbox",
+            (false, true) => "Meeting prep",
+            (false, false) => "This thread only",
+        };
+        let shown = past || near.open.as_ref().is_some_and(|open| open.id == topic.id);
+        let open = match topic.is_event() {
+            true => "Open event",
+            false => "Open message",
+        };
+        Some(Above::Item {
+            symbol: topic.symbol,
+            title: topic.title.clone(),
+            place: match topic.place.as_str() {
+                "" => only.to_owned(),
+                place => format!("{place} · {only}"),
+            },
+            open: (!shown).then(|| open.to_owned()),
+            pinned: self.library.available().then(|| {
+                let row = self
+                    .talks
+                    .front()
+                    .and_then(|about| self.conversation(about));
+                row.is_some_and(|row| row.pinned)
+            }),
+            back: self.areas.way_back().unwrap_or_else(|| {
+                match near.beside {
+                    Beside::Inbox => "Back to Inbox",
+                    Beside::Calendar => "Back to Calendar",
+                    _ => "Main Geni",
+                }
+                .to_owned()
+            }),
+        })
+    }
+
+    /// The line above the conversation about the Inbox or the Calendar.
+    fn area_press(&mut self, press: AreaPress, around: &Surroundings<'_>) -> Option<Destination> {
+        let place = self.place_of(around.around);
+        match press {
+            AreaPress::Pick => {
+                let area = match place {
+                    Where::Calendar => Area::Calendar,
+                    _ => Area::Inbox,
+                };
+                return Some(Destination::AccountAgents(area));
             }
-            Some(MessageAction::Stop) => self.stop_answer(client),
-            Some(MessageAction::Send) => self.ask(ui, client, around),
-            _ => {}
+            AreaPress::Back => self.areas.coordinating = None,
+            AreaPress::Item => {
+                let open = around.around.open.as_ref();
+                self.turn_to(open.and_then(Opened::about));
+            }
+            AreaPress::Clear => self.ask_clear(),
         }
-        if self.shortcuts && !was_open {
-            self.skills.refresh();
+        None
+    }
+
+    /// What happened with the item lately.
+    fn trail(&self) -> Vec<String> {
+        let row = self
+            .talks
+            .front()
+            .and_then(|about| self.conversation(about));
+        let notes = row.map(|row| row.notes.as_slice()).unwrap_or_default();
+        let last = notes.len().saturating_sub(3);
+        notes[last..].iter().map(|note| note.text.clone()).collect()
+    }
+
+    fn notices(&self) -> Notices {
+        let (decisions, unseen) = self.decisions;
+        Notices { decisions, unseen }
+    }
+
+    fn press(
+        &mut self,
+        ui: &Ui,
+        action: GeniAction<Act>,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+        offers: &[Act],
+    ) -> Option<Destination> {
+        match action {
+            GeniAction::Close => self.close(),
+            // The switch that turns Geni on again is on the assistant's page,
+            // and so is the choice of its CLI.
+            GeniAction::Settings if self.assistant.available() || !self.answers() => {
+                return Some(Destination::Assistant);
+            }
+            GeniAction::Settings => return Some(Destination::AiConnection),
+            GeniAction::Help => self.connection_read.again(),
+            GeniAction::Context => self.sight.everything = !self.sight.everything,
+            GeniAction::Sessions => return Some(Destination::Sessions),
+            GeniAction::Clear => self.ask_clear(),
+            // The task list goes back to Ask Geni, and a letter or an event
+            // to the main conversation.
+            GeniAction::Main if self.talks.front().is_none() => self.manage = false,
+            GeniAction::Main => self.turn_to(None),
+            GeniAction::Area(press) => return self.area_press(press, around),
+            GeniAction::Open => {
+                let thing = self.topic(around.around).map(|topic| topic.thing.clone());
+                return thing.map(Destination::Thing);
+            }
+            GeniAction::Pin => {
+                if let Some(about) = self.talks.front().cloned() {
+                    let pinned = self.conversation(&about).is_some_and(|row| row.pinned);
+                    self.pin(about.topic, !pinned);
+                    self.refreshed = None;
+                }
+            }
+            GeniAction::Decisions => return Some(Destination::Overview { activity: false }),
+            GeniAction::Activity => return Some(Destination::Overview { activity: true }),
+            GeniAction::Suggest(index) => {
+                let act = offers.get(index)?.clone();
+                return self.act(ui.ctx(), act, client, around);
+            }
+            GeniAction::Unfold(index) => return self.unfold(client, around, index),
+            GeniAction::Copy(index) => {
+                let answer = self.messages.past().nth(index)?.answer.to_owned();
+                ui.ctx().copy_text(answer);
+            }
+            GeniAction::Older => self.messages.want_earlier(),
+            #[cfg(windows)]
+            GeniAction::Earlier(open) => self.earlier.show(open),
+            #[cfg(not(windows))]
+            GeniAction::Earlier(_) => {}
+            GeniAction::Tools => {
+                return self.say(client, around, context::TOOLS.to_owned(), None);
+            }
+            GeniAction::Sources => {
+                return self.know(client, around, "Check sources".to_owned(), Known::Sources);
+            }
+            GeniAction::Talk => typing::press_talk(ui.ctx(), self.draft.editor()),
+            GeniAction::Send => return self.submit(ui.ctx(), client, around),
+            GeniAction::Stop => self.stop_answer(client),
+            GeniAction::Live(live) => self.turn_live(live),
+            GeniAction::Do(act) => return self.act(ui.ctx(), act, client, around),
         }
-        if self.shortcuts && chosen.is_none() {
-            chosen = menu.show(ui, &mut self.skills, &mut self.draft.text, response.rect);
+        None
+    }
+
+    fn act(
+        &mut self,
+        ctx: &Context,
+        act: Act,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+    ) -> Option<Destination> {
+        match act {
+            Act::Say(words) => return self.say(client, around, words, None),
+            Act::Know(words, known) => return self.know(client, around, words, known),
+            Act::About(thing, words) => self.ask_about(thing, words),
+            Act::StopTodos => {
+                let folder = self.todo_folder(around);
+                let context = self
+                    .connection
+                    .as_ref()
+                    .and_then(|entry| entry.context.as_deref());
+                self.todos.stop(client, context, folder);
+            }
+            Act::Answer(words) => self.ask_model(client, around, words, None),
+            Act::Worker(worker) => self.mark_worker(worker),
+            Act::Pick(pick) => return self.pick_work(client, pick),
+            Act::Approve(review) => self.work.approve(*review),
+            Act::Decline(ticket) => {
+                self.messages.settle(std::slice::from_ref(&ticket));
+                self.work.decline(ticket);
+            }
+            Act::Go(destination) => return Some(*destination),
+            Act::Screen(screen) => {
+                self.offered_screen = None;
+                return Some(screen.into());
+            }
+            Act::Alert(alert) => {
+                self.mark_read(client, vec![alert.clone()]);
+                return match alert {
+                    Alert::Agent(id) => Some(Destination::Review(id)),
+                    Alert::Work(id) => self.open_insight(client, &id),
+                };
+            }
+            Act::Goal(step) => return self.goals.step(step).map(Destination::Review),
+            Act::Plan(words) => return Some(Destination::PlanGoal(words)),
+            Act::Close(Line::Problem) => {
+                self.prompt_error = None;
+                self.error = None;
+            }
+            Act::Close(Line::Done) => self.completed = None,
+            Act::Draft(choice) => {
+                match choice {
+                    Previous::Reveal => self.draft.reveal(),
+                    Previous::Use => self.draft.restore(),
+                    Previous::Discard => self.draft.discard(),
+                }
+                self.take_focus = choice != Previous::Reveal;
+            }
+            Act::Decide(decision) => self.decide(decision),
+            Act::Setup(SetupAction::Apply)
+                if self.wants() == Some(Known::Briefing) && !self.start.launch =>
+            {
+                self.start.form.account = self.brief_account(around);
+                self.schedule_brief(client, around);
+            }
+            Act::Setup(SetupAction::Find) => {
+                let account = self.brief_account(around);
+                self.start.resume(account);
+                return self.set_up(client, around, SetupAction::Find, &[]);
+            }
+            Act::Setup(SetupAction::Goal) => {
+                return Some(Destination::PlanGoal(SAMPLE_GOAL.to_owned()));
+            }
+            // What someone asks on the first screen ends the setup.
+            Act::Setup(SetupAction::Submit) => {
+                self.end_launch();
+                return self.submit(ctx, client, around);
+            }
+            Act::Setup(action) => {
+                let only = self.wanted();
+                return self.set_up(client, around, action, only);
+            }
+            Act::Resume => self.start.form.later = false,
         }
-        self.skill_request(client);
-        let chosen = chosen?;
-        self.shortcuts = false;
-        self.prompt_error = None;
-        ui.ctx().request_repaint();
-        match chosen {
-            Shortcut::Open(target, request) => self.open_target(client, target, &request),
-            Shortcut::Ask => {
-                self.ask(ui, client, around);
+        ctx.request_repaint();
+        None
+    }
+
+    /// Sends what is in the box. Commands and some questions need no model.
+    pub(super) fn submit(
+        &mut self,
+        ctx: &Context,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+    ) -> Option<Destination> {
+        let editor = self.draft.editor();
+        let mut opened = None;
+        let free = self.pending.is_none() && self.expansion.is_none();
+        if free && !self.draft.needs_review() {
+            let words = self.draft.text.trim().to_owned();
+            opened = self.take_words(client, around, words, Origin::Box);
+        }
+        ctx.memory_mut(|memory| memory.request_focus(editor));
+        self.leave_box(editor);
+        ctx.request_repaint();
+        opened
+    }
+
+    /// The keys that went back to the box after Send are no edit.
+    fn leave_box(&mut self, editor: Id) {
+        let sent = self.draft.is_empty() && self.prompt_error.is_none();
+        self.focus_after_send = sent.then_some(editor);
+    }
+
+    /// Sends what stands in the box. `words` is what it means.
+    pub(super) fn submit_words(
+        &mut self,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+        words: String,
+    ) -> Option<Destination> {
+        let editor = self.draft.editor();
+        let mut opened = None;
+        if let Some(command) = self.command_here(around.around, &words) {
+            let before = std::mem::take(&mut self.draft.text);
+            self.skills.edited("");
+            self.task_request = None;
+            opened = self.run(client, around, command, &words);
+            // What waits for a form, or could not run, stays in the box.
+            let waits = self.task_request.is_some();
+            if (waits || self.prompt_error.is_some()) && self.draft.is_empty() {
+                if waits {
+                    self.task_request = Some(before.clone());
+                }
+                self.draft.text = before;
+                self.skills.edited(&self.draft.text);
+            }
+        } else if let Some(known) = self.known(around.around, &words) {
+            self.draft.text.clear();
+            self.skills.edited("");
+            opened = self.answer_known(client, around, words, known);
+        } else {
+            let about = self.attach(&words, around.around, None);
+            self.send(client, around.folder, around.paired, about);
+        }
+        self.leave_box(editor);
+        opened
+    }
+
+    /// The answers of the window itself belong to the main conversation.
+    fn known(&self, near: &Around, words: &str) -> Option<Known> {
+        let main = self.talks.front().is_none();
+        let area = matches!(self.place_of(near), Where::Inbox | Where::Calendar);
+        let asked = || self.about_tasks(near, words).or_else(|| Known::of(words));
+        // The Inbox and the Calendar start no work on tasks.
+        let here = |known: &Known| !area || !matches!(known, Known::Todos { .. });
+        main.then(asked).flatten().filter(here)
+    }
+
+    /// An answer of the window. Some of them go on to the conversation about
+    /// one letter or meeting, which the window knows.
+    fn answer_known(
+        &mut self,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+        words: String,
+        known: Known,
+    ) -> Option<Destination> {
+        match known {
+            Known::NextMeeting => Some(Destination::NextMeeting(words)),
+            Known::Reply(name) => Some(Destination::ReplyTo(name, words)),
+            known => {
+                let known = self.begun(client, around, known);
+                self.answer_here(words, known);
                 None
             }
-            Shortcut::Close => None,
         }
     }
 
-    fn ask(&mut self, ui: &Ui, client: &mut Client, around: &Surroundings<'_>) {
-        let editor = self.draft.editor();
-        self.send(client, around.folder, around.paired);
-        ui.memory_mut(|memory| memory.request_focus(editor));
-        self.focus_after_send =
-            (self.draft.is_empty() && self.prompt_error.is_none()).then_some(editor);
-        ui.ctx().request_repaint();
-    }
-
-    /// The question returns to the composer, so it can be changed.
-    fn stop_answer(&mut self, client: &mut Client) {
-        let Some(pending) = self.pending.take() else {
-            return;
-        };
-        let ticket = pending.ticket;
-        if matches!(client.call(Action::GeniCancel { ticket }), Ok(Reply::Ok)) {
-            if self.draft.is_empty() {
-                self.draft.text = pending.message;
-            }
-        } else {
-            self.pending = Some(pending);
-            self.prompt_error = Some("Could not stop the answer. Try again.".into());
-        }
-    }
-
-    fn notice_line(&mut self, ui: &mut Ui, id: Id) {
-        if let Some(text) = &self.completed
-            && assistant::flash(ui, Density::Desktop, id.with("completed"), text, false)
-        {
-            self.completed = None;
-        }
-        let Some(text) = self.prompt_error.as_ref().or(self.error.as_ref()) else {
-            return;
-        };
-        if assistant::flash(ui, Density::Desktop, id, text, true) {
-            self.prompt_error = None;
-            self.error = None;
-        }
-    }
-
-    fn waiting_agents(
+    fn know(
         &mut self,
-        ui: &mut Ui,
         client: &mut Client,
         around: &Surroundings<'_>,
-        id: Id,
+        words: String,
+        known: Known,
     ) -> Option<Destination> {
-        let rows = self.alerts(around.names, around.paired.computer());
-        let (chosen, seen) = assistant::notice_list(ui, Density::Desktop, id, true, &rows);
-        let read = self.read_alerts(seen);
-        if !read.is_empty()
-            && matches!(
-                client.call(Action::ReadAttention { ids: read.clone() }),
-                Ok(Reply::Ok)
-            )
-        {
-            self.attention_read.cancel();
-            for alert in &mut self.attention {
-                alert.unread &= !read.contains(&alert.id);
-            }
+        if self.talks.front().is_some() || self.pending.is_some() {
+            return self.say(client, around, words, None);
         }
-        match chosen? {
-            Alert::Agent(id) => Some(Destination::Review(id)),
-            Alert::Work(id) => self.open_insight(client, &id),
+        self.answer_known(client, around, words, known)
+    }
+
+    /// Where the request about the to-dos works.
+    fn todo_folder(&self, around: &Surroundings<'_>) -> std::path::PathBuf {
+        self.check_folder
+            .clone()
+            .unwrap_or_else(|| around.folder.into())
+    }
+
+    /// Some answers start something first.
+    fn begun(&mut self, client: &mut Client, around: &Surroundings<'_>, known: Known) -> Known {
+        let Known::Todos { intent, .. } = known else {
+            return known;
+        };
+        let folder = self.todo_folder(around);
+        let open = around.around.open.as_ref().and_then(|one| match one.thing {
+            Thing::Task(TaskTarget::Local(id)) => Some(id),
+            _ => None,
+        });
+        let context = self
+            .connection
+            .as_ref()
+            .and_then(|entry| entry.context.as_deref());
+        let ask = self.todos.ask(client, context, folder, intent, open);
+        Known::Todos { intent, ask }
+    }
+
+    /// Shows an answer from what the window knows.
+    pub(crate) fn answer_here(&mut self, words: String, known: Known) {
+        self.prompt_error = None;
+        self.offered_screen = None;
+        self.messages.known(words, known);
+    }
+
+    /// Asks this without touching the draft. While Geni answers something
+    /// else, the words go into an empty box. `named` is what the question is
+    /// about when nothing in the panel says it.
+    pub(super) fn say(
+        &mut self,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+        words: String,
+        named: Option<&str>,
+    ) -> Option<Destination> {
+        if self.pending.is_some() || self.expansion.is_some() {
+            if self.draft.is_empty() {
+                self.skills.edited(&words);
+                self.draft.text = words;
+            }
+            return None;
+        }
+        let origin = Origin::Elsewhere(named.map(str::to_owned));
+        self.take_words(client, around, words, origin)
+    }
+
+    pub(super) fn say_words(
+        &mut self,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+        words: String,
+        named: Option<&str>,
+    ) -> Option<Destination> {
+        if let Some(command) = self.command_here(around.around, &words) {
+            return self.run(client, around, command, &words);
+        }
+        if let Some(known) = self.known(around.around, &words) {
+            return self.answer_known(client, around, words, known);
+        } else {
+            let about = self.attach(&words, around.around, named);
+            self.ask_model(client, around, words, about);
+        }
+        None
+    }
+
+    fn ask_model(
+        &mut self,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+        words: String,
+        about: Option<String>,
+    ) {
+        if self.draft.needs_review() {
+            return;
+        }
+        let draft = std::mem::replace(&mut self.draft.text, words);
+        self.skills.edited(&self.draft.text);
+        self.send(client, around.folder, around.paired, about);
+        if let Some(pending) = &mut self.pending {
+            pending.typed = false;
+        }
+        // What could not go out stays in an empty box.
+        if !draft.is_empty() {
+            self.draft.text = draft;
+            self.skills.edited(&self.draft.text);
         }
     }
 
-    fn conversation(&mut self, ui: &mut Ui, host: &str) -> Option<Picked> {
-        let connected = self.connected();
-        let name = self.assistant.name();
-        let id = Id::new("geni-history");
-        let quiet = self.pending.is_none()
-            && self.draft.is_empty()
-            && !self.draft.needs_review()
-            && self.connection_error.is_none();
-        let mut retry = false;
-        let picked = assistant::transcript(ui, Density::Desktop, id, |ui, asked| {
-            let mut picked = None;
-            if !connected {
-                let setup;
-                (setup, retry) = self.connection_status(ui);
-                if setup {
-                    picked = Some(Picked::Screen(GeniScreen::AiConnection));
-                }
-                ui.add_space(assistant::turn_gap(Density::Desktop));
-            } else if self.messages.is_empty() && self.pending.is_none() {
-                assistant::greeting(ui, Density::Desktop, self.attention.len(), None);
-            }
-            let ready = connected && quiet && self.work.available() && !self.work.writing();
-            if let Some(pick) =
-                self.messages
-                    .show_with_offers(ui, Density::Desktop, name, asked, host, ready)
-            {
-                picked = Some(Picked::Work(pick));
-            }
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.;
-                let reply = self
-                    .messages
-                    .schedule_buttons(ui, Density::Desktop, host, quiet);
-                if let Some(reply) = reply {
-                    picked = Some(Picked::Reply(reply));
-                }
-                if let Some(screen) = self.offered_screen {
-                    let label = match screen {
-                        GeniScreen::AiConnection => "Set up AI".to_owned(),
-                        _ => format!("Open {}", screen_name(screen)),
-                    };
-                    if ui.button(label).clicked() {
-                        picked = Some(Picked::Screen(screen));
-                    }
-                }
-                if self.pending.is_none()
-                    && let Some(pick) = self.work.links(ui, Density::Desktop, !self.work.writing())
-                {
-                    picked = Some(Picked::Work(pick));
-                }
-            });
-            if let Some(pending) = &self.pending {
-                let text = assistant::display_input(&pending.message);
-                asked.push((assistant::question(ui, Density::Desktop, text), text));
-                assistant::work::answering(ui, Density::Desktop, pending.progress.as_ref());
-            }
-            picked
-        });
-        if retry {
-            self.checked_connection = false;
-            ui.ctx().request_repaint();
+    #[cfg(windows)]
+    fn earlier_button(&self) -> Option<String> {
+        self.earlier.button().map(str::to_owned)
+    }
+
+    #[cfg(not(windows))]
+    fn earlier_button(&self) -> Option<String> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn reading<'a>(&self) -> Option<Reading<'a, Act>> {
+        self.earlier.reading()
+    }
+
+    #[cfg(not(windows))]
+    fn reading<'a>(&self) -> Option<Reading<'a, Act>> {
+        None
+    }
+
+    /// The question that the panel answers by itself now. The window reads
+    /// what the answer needs.
+    pub(crate) fn wants(&self) -> Option<Known> {
+        if !self.open || self.waits_here() {
+            return None;
         }
-        picked
+        self.messages.past().next_back()?.known.cloned()
     }
 }
 
-mod alerts;
-use alerts::Alert;
+/// What one frame of the panel is drawn from.
+struct Drawing<'a> {
+    around: &'a Surroundings<'a>,
+    p: &'static Palette,
+    room: Room,
+    /// The host can stop an answer.
+    cancels: bool,
+    /// Another turn is the last one now, so the conversation scrolls to it.
+    reveal: bool,
+    /// Nobody wrote anything yet.
+    blank: bool,
+    /// Someone changes the time of a briefing.
+    timing: bool,
+    /// Someone writes in the box.
+    writing: bool,
+}
 
-enum Picked {
-    Work(assistant::work::Pick),
-    /// An answer to the schedule review.
-    Reply(String),
-    Screen(GeniScreen),
+impl<'a> Drawing<'a> {
+    fn host(&self) -> &'a str {
+        self.around.host()
+    }
+}
+
+/// Whether what has the keyboard stands in the panel.
+fn focus_in(ui: &Ui, rect: Rect) -> bool {
+    let focused = ui.memory(|memory| memory.focused());
+    let response = focused.and_then(|id| ui.ctx().read_response(id));
+    response.is_some_and(|response| {
+        response.layer_id == ui.layer_id() && rect.contains(response.rect.center())
+    })
 }

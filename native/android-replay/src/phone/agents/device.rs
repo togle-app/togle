@@ -1,14 +1,17 @@
 //! What this phone knows about one device. Its last list of sessions stays
 //! while it does not answer. Only a fresh one lets this phone act there.
 use super::{
-    super::{DeviceTask, DeviceTasks},
+    super::{DeviceTask, DeviceTasks, device_channel},
     program,
 };
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-use togle_native_terminal::ui::{SessionNames, is_agent_report, roster::DeviceLink};
+use togle_native_terminal::ui::{
+    SessionNames, is_agent_report,
+    roster::{DeviceLink, UpdateHelp},
+};
 
 /// A list grants something this long.
 pub(super) const EXPIRE: Duration = Duration::from_secs(24);
@@ -100,6 +103,15 @@ impl Device {
     /// It answered neither the last time nor since then.
     pub fn is_silent(&self) -> bool {
         self.failed || self.outdated
+    }
+
+    /// Why it does not answer, once it is silent.
+    pub fn silence(&self) -> String {
+        if self.outdated {
+            let help = UpdateHelp::of(device_channel());
+            return help.text(self.server).to_owned();
+        }
+        format!("{} is offline.", self.name)
     }
 
     pub fn is_outdated(&self) -> bool {

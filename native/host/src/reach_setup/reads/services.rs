@@ -17,6 +17,7 @@ fn kinds(request: &Request) -> (&'static str, &'static str) {
             Schedule::Create(_) => ("native-create-schedule", "native-create-schedule-report"),
             Schedule::Change(_) => ("native-schedule-change", "native-schedule-change-report"),
             Schedule::Manage(_) => ("native-manage-schedule", "native-manage-schedule-report"),
+            Schedule::Earlier(_) => ("native-schedule-runs", "native-schedule-runs-report"),
         },
         Request::List(Page::Inbox) => ("project-inbox", "project-inbox-report"),
         Request::List(Page::Meetings) => ("project-calendar", "project-calendar-report"),
@@ -40,6 +41,7 @@ pub(super) fn note(id: &str, at: u64, request: &Request) -> Value {
             Schedule::Create(data) => value["request"] = json!(data),
             Schedule::Change(data) => value["request"] = json!(data),
             Schedule::Manage(data) => value["request"] = json!(data),
+            Schedule::Earlier(data) => value["request"] = json!(data),
         },
         Request::Inbox(command) => value["request"] = json!(command),
         Request::Prepare(target) => value["request"] = target.request(),
@@ -77,6 +79,9 @@ pub(super) fn reply(
                 }
                 Schedule::Manage(_) => {
                     ResultRow::Managed(serde_json::from_value(note["response"].clone())?)
+                }
+                Schedule::Earlier(_) => {
+                    ResultRow::Earlier(serde_json::from_value(note["response"].clone())?)
                 }
             };
             ensure!(
@@ -196,7 +201,7 @@ mod tests {
             note("id", 1, &active),
             json!({"n":"id","at":1,"kind":"project-tasks","nativeSchedules":true,"nativeScheduleReview":"a".repeat(32)})
         );
-        assert!(!active.list()); // Never retry an active lookup on a new connection.
+        assert!(!active.reads()); // Never retry an active lookup on a new connection.
         let mut report = json!({"kind":"project-tasks-report","n":"id","scope":"attacker","allowed":false,"scheduled":[{"title":"Secret"}]});
         assert!(matches("id", &request, &report));
         assert!(!matches("other", &request, &report));
@@ -213,6 +218,43 @@ mod tests {
         assert!(
             matches!(reply(Some(&binding()),&request,&report)?,Reply::PairedService{scope,response:Response::Schedule(ResultRow::Report(Some(_))),..} if scope==binding().project_tasks_scope()?)
         );
+        Ok(())
+    }
+    #[test]
+    fn earlier_runs_come_from_the_schedule_that_was_asked_for() -> Result<()> {
+        use togle_session::schedules::{RunsQuery, ScheduleRef};
+        let request = Request::Schedule(Schedule::Earlier(RunsQuery {
+            target: ScheduleRef {
+                id: 7,
+                version: 2,
+                grant: "a".repeat(32),
+            },
+            before: Some(40),
+        }));
+        assert!(request.reads());
+        assert_eq!(
+            note("id", 1, &request),
+            json!({"n":"id","at":1,"kind":"native-schedule-runs","request":{
+                "target":{"id":7,"version":2,"grant":"a".repeat(32)},"before":40}})
+        );
+        let answer = |response: Value| {
+            let note = json!({"kind":"native-schedule-runs-report","n":"id","response":response});
+            assert!(matches("id", &request, &note));
+            reply(Some(&binding()), &request, &note)
+        };
+        let part = json!({"runs":[{"at":30,"state":"finished"}],"next":12});
+        assert!(matches!(answer(part)?, Reply::PairedService {
+            response: Response::Schedule(ResultRow::Earlier(Some(runs))), ..
+        } if runs.next == Some(12) && runs.runs.len() == 1));
+        // The device lost the right to read them.
+        assert!(matches!(
+            answer(Value::Null)?,
+            Reply::PairedService {
+                response: Response::Schedule(ResultRow::Earlier(None)),
+                ..
+            }
+        ));
+        assert!(answer(json!({"runs":[{"at":-1,"state":"finished"}]})).is_err());
         Ok(())
     }
     #[test]

@@ -25,6 +25,7 @@ fn render(ctx: &Context, width: f32, updated: bool, offscreen: bool) -> (usize, 
             for index in 0..ROWS {
                 let changed = updated && index == 2;
                 let question = YouCard {
+                    sender: None,
                     text: if changed { "Changed" } else { QUESTION },
                     at: None,
                     ticks: Ticks::Taken,
@@ -112,6 +113,7 @@ fn the_last_answer_stays_at_the_bottom_while_earlier_turns_reflow() {
                     ui.spacing_mut().item_spacing.y = 0.;
                     for index in 0..ROWS {
                         let card = YouCard {
+                            sender: None,
                             text: QUESTION,
                             at: None,
                             ticks: Ticks::Taken,

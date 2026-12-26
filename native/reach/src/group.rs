@@ -233,6 +233,79 @@ mod tests {
         Ok(())
     }
 
+    /// DEV-06: a removed device, or one whose lease ran out, comes back with a
+    /// new invitation from the computer that managed its group.
+    #[test]
+    fn a_device_pairs_again_with_the_computer_that_removed_it() -> Result<()> {
+        let now = 1_797_811_200_000;
+        let account = "fixture-account";
+        let relay = RelayEndpoint::parse("wss://togle-courier.togle.app/v1")?;
+        let draft = GroupDraft::new("dev-scope", account, "Desk")?;
+        let (manager, mut desk, _) = draft.membership(now)?;
+        // The group as the phone gets it, with what the phone keeps of it.
+        let phone = |desk: &mut JoinedDevice, at| -> Result<_> {
+            let identity = Identity::generate()?;
+            let candidate = crate::Candidate {
+                keys: identity.public_keys(),
+                kind: DeviceKind::Phone,
+                name: "Phone".into(),
+                presence: None,
+            };
+            let pass = desk.roster.add_approved(&manager, candidate, at)?;
+            let credential = MemberPass::issue(&manager, account, &pass)?;
+            let relay_pass = MemberPass::verify(
+                manager.public_keys(),
+                account.into(),
+                credential,
+                &identity,
+                DeviceKind::Phone,
+                at,
+            )?;
+            let joined = JoinedDevice {
+                roster: desk.roster.clone(),
+                relay_pass,
+                acknowledgement: String::new(),
+            };
+            Ok((identity, joined))
+        };
+        let (identity, mut joined) = phone(&mut desk, now)?;
+        let expired = joined.store_payload(&identity, "dev-scope", now)?;
+        let device = identity.public_keys().device;
+        desk.roster.remove(&manager, &device, now + 1)?;
+        let update = serde_json::from_value(serde_json::json!({"book": desk.roster.snapshot()}))?;
+        let owner = manager.public_keys().device;
+        assert!(
+            joined
+                .update_roster(&identity, &owner, update, now + 2)
+                .is_err()
+        );
+        assert!(
+            joined
+                .store_payload(&identity, "dev-scope", now + 2)
+                .is_err()
+        );
+        let removed = joined.ended_payload("dev-scope")?;
+        assert!(JoinedDevice::has_ended(&removed, "dev-scope")?);
+        assert!(!JoinedDevice::has_ended(&expired, "dev-scope")?);
+        assert!(JoinedDevice::restore(&removed, "dev-scope", now + 2).is_err());
+        assert!(JoinedDevice::restore_manager(&removed, "dev-scope", now + 2).is_err());
+
+        let later = now + 3;
+        let (_, again) = phone(&mut desk, later)?;
+        let other = GroupDraft::new("dev-scope", account, "Other computer")?;
+        let (_, other, _) = other.membership(later)?;
+        for saved in [&removed, &expired] {
+            again.verify_saved_replacement(saved, "dev-scope", &relay, later)?;
+            // Another computer still has to prove that it replaces this one.
+            assert!(
+                other
+                    .verify_saved_replacement(saved, "dev-scope", &relay, later)
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_group_keeps_its_manager_and_only_enrolls_the_reviewed_device() -> Result<()> {
         let now = 1_797_811_200_000;

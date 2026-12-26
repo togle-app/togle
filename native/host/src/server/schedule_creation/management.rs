@@ -1,6 +1,6 @@
 //! Editing and removal stay bound to the original device. A phone never
 //! receives another device's job instructions, even for the same profile.
-use super::{Host, Offer, Peer, PhoneJob, digest, repeated, shared_schedule};
+use super::{Host, Offer, Peer, PhoneJob, digest, repeated, shared_schedule, shared_schedules};
 use crate::{reach_setup::project_request_id, workspace::Workspace};
 use anyhow::Result;
 use chrono::DateTime;
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use togle_session::{
     ScheduledJob,
-    schedules::{Create, JOB_LIMIT, Manage, ManagedReply, Management, Outcome, ScheduleRef},
+    schedules::{Create, Manage, ManagedReply, Management, Outcome, ScheduleRef},
 };
 
 impl Offer {
@@ -34,11 +34,7 @@ impl Offer {
         device: &str,
         epoch: String,
     ) {
-        for job in jobs
-            .iter()
-            .filter(|job| shared_schedule(job, folder))
-            .take(JOB_LIMIT)
-        {
+        for job in shared_schedules(jobs, folder) {
             // Ownership survives a run. Disable actions while it is active
             // without invalidating an open menu when the result appears.
             if job.schedule.folder != folder || job.schedule.timezone != self.setup.timezone {

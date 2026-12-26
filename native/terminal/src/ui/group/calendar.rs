@@ -1,64 +1,14 @@
 //! Sort meetings by absolute start. Anchor the calendar strip, day filters
 //! and event labels to the viewer even as sources come and go.
 use super::{Origin, ProjectCalendar};
-use crate::ui::page::{ButtonStyle, button};
 use chrono::{DateTime, Local, Utc};
-use togle_session::group_reports::{Preparation, ProjectEvent};
-
-/// Remote preparation stays on the calendar owner. The controller keeps
-/// permission checks, pending requests and navigation on the viewing device.
-pub fn prepare_event(
-    ui: &mut egui::Ui,
-    density: crate::ui::Density,
-    host: &str,
-    event: &ProjectEvent,
-    ready: bool,
-    pending: bool,
-) -> Option<Preparation> {
-    let action = event.prepare.as_ref()?;
-    let target = action.target()?;
-    let busy = action.working || pending;
-    let (status, label) = if busy {
-        (format!("Preparing on {host}."), "Preparing…")
-    } else if action.failed {
-        (
-            format!("{host} couldn’t finish preparation."),
-            "Try preparation again",
-        )
-    } else if action.ready_for_review {
-        (
-            format!("Preparation is ready for review on {host}."),
-            "Prepare again",
-        )
-    } else {
-        (
-            format!("Preparation runs on {host}."),
-            if event.preparation.is_some() {
-                "Update preparation"
-            } else {
-                "Prepare meeting"
-            },
-        )
-    };
-    ui.add_space(12.);
-    ui.weak(status);
-    button(ui, density, label, ButtonStyle::Secondary, ready && !busy)
-        .clicked()
-        .then_some(target)
-}
+use togle_session::{group_reports::ProjectEvent, planner::phone::PhoneCalendars};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CalendarKey {
     pub host: String,
     pub id: u64,
 }
-impl CalendarKey {
-    /// Color is decorative. All filtering and navigation use the full key.
-    pub fn color_id(&self) -> u64 {
-        egui::Id::new(self).value()
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Event<'a> {
     pub host: Origin<'a>,
@@ -80,6 +30,8 @@ pub struct Calendar<'a> {
     pub today: String,
     pub timezone: String,
     pub sources: usize,
+    /// The computers that let this phone change their calendars.
+    pub planners: Vec<(Origin<'a>, PhoneCalendars)>,
 }
 
 impl<'a> Calendar<'a> {
@@ -88,6 +40,9 @@ impl<'a> Calendar<'a> {
         for (host, calendar) in sources {
             list.sources += 1;
             list.checks.shared(host, &calendar.checks);
+            if let Some(planner) = &calendar.planner {
+                list.planners.push((host, planner.clone()));
+            }
             list.items.extend(calendar.items.iter().map(|event| Event {
                 host,
                 data: event.clone(),
@@ -136,6 +91,20 @@ pub struct EventKey {
 }
 
 impl EventKey {
+    /// Its name for things that outlive the window. A new title leaves it as
+    /// it is when the calendar names the event.
+    pub fn name(&self) -> String {
+        let host = &self.host;
+        match (&self.key, self.meeting) {
+            (Some(key), _) => format!("{host}/{key}"),
+            (None, Some(meeting)) => format!("{host}/meeting/{meeting}"),
+            (None, None) => format!(
+                "{host}/{:?}/{:?}/{}/{}/{}",
+                self.calendar, self.start, self.title, self.when, self.source
+            ),
+        }
+    }
+
     pub fn for_event(host: &str, event: &ProjectEvent) -> Self {
         Self {
             key: event.key.clone(),

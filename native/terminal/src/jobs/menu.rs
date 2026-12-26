@@ -1,9 +1,7 @@
 //! What someone can do with a schedule. Its row and its page offer the same.
 use super::removal;
 use eframe::egui;
-use togle_native_terminal::ui::{
-    Density, Icon, MenuItem, ReviewAction, ToolbarIcon, menu, menu_divider,
-};
+use togle_native_terminal::ui::{Icon, MenuItem, menu_divider};
 use togle_session::{AgentProfile, ScheduledJob, ScheduledJobs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,9 +28,8 @@ impl Can {
     pub fn of(report: &ScheduledJobs, job: &ScheduledJob, online: bool) -> Self {
         let free = online && !removal::busy(job);
         let goes = job.enabled || job.enable_on_success;
-        // The host lets only some profiles check a service by themselves.
-        let able = job.schedule.service.is_none()
-            || AgentProfile::supports_recurring_checks(&job.schedule.profile);
+        // The host lets only some profiles start by themselves.
+        let able = AgentProfile::supports_recurring_checks(&job.schedule.profile);
         let turns = !super::completed(job) && (goes || able);
         Self {
             run: Some(free),
@@ -73,23 +70,6 @@ impl Can {
             menu_divider(ui);
             let item = MenuItem::new(label).icon(Icon::Close).danger();
             add(ui, item, enabled, Choice::Remove);
-        }
-        choice
-    }
-
-    /// The end of the bar over the page: the menu at the right, then Run now.
-    pub fn tools(self, ui: &mut egui::Ui) -> Option<Choice> {
-        let mut choice = None;
-        if self.any() {
-            let more = ToolbarIcon::More.show(ui, Density::Desktop, false, "Schedule options");
-            let others = Self { run: None, ..self };
-            choice = menu(&more, |ui| others.menu(ui)).flatten();
-        }
-        if let Some(enabled) = self.run {
-            let run = ReviewAction::RunNow.button(ui, Density::Desktop, enabled);
-            if run.clicked() {
-                choice = Some(Choice::Run);
-            }
         }
         choice
     }

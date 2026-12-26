@@ -8,7 +8,9 @@ use super::{
 mod management;
 use crate::{
     geni::account::digest,
-    reach_setup::{Peer, project_request_id, schedule_creation_available, shared_schedule},
+    reach_setup::{
+        Peer, project_request_id, schedule_creation_available, shared_schedule, shared_schedules,
+    },
     workspace::PhoneJob,
 };
 use anyhow::Result;
@@ -18,7 +20,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use togle_session::{
     Schedule,
-    schedules::{Create, JOB_LIMIT, Outcome},
+    schedules::{Create, Outcome},
 };
 
 fn review_time(day: &str, time: &str, zone: &str) -> Option<i64> {
@@ -121,7 +123,11 @@ impl Host {
         review: Option<&str>,
     ) {
         if let Ok(Some(offer)) = self.review_schedule_offer(folder, peer, review) {
-            report["schedule_setup"] = json!(offer.setup);
+            let setup = match self.shares_usage(folder, peer) {
+                true => offer.setup,
+                false => offer.setup.without_usage(),
+            };
+            report["schedule_setup"] = json!(setup);
         }
     }
 
@@ -143,15 +149,12 @@ impl Host {
                 .ok_or(Outcome::Denied)?;
             let (owner, schedule) = offer.schedule(&peer.pass.keys.device, folder, create, now)?;
             let report = self.workspace.scheduled_jobs(now);
-            let existing = report
+            let mut existing = report
                 .jobs
                 .iter()
                 .filter(|job| shared_schedule(job, folder));
-            if existing.clone().any(|job| repeated(job, &schedule)) {
+            if existing.any(|job| repeated(job, &schedule)) {
                 return Err(Outcome::Duplicate);
-            }
-            if existing.count() >= JOB_LIMIT {
-                return Err(Outcome::Full);
             }
             if !self
                 .reach_setup

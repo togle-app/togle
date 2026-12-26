@@ -100,7 +100,7 @@ fn one_cached_texture_turns_the_three_rings_independently_in_subpixel_steps() {
     let next = frame(&ctx, ONLINE, FRAME.as_secs_f64(), View::Visible);
     let a = mesh(&start).unwrap();
     let b = mesh(&next).unwrap();
-    assert_eq!(a.vertices.len(), 20);
+    assert_eq!(a.vertices.len(), 24);
     assert_eq!(a.texture_id, b.texture_id);
     assert!(
         next.textures_delta
@@ -108,8 +108,9 @@ fn one_cached_texture_turns_the_three_rings_independently_in_subpixel_steps() {
             .iter()
             .all(|(id, _)| *id != a.texture_id)
     );
-    assert_eq!(a.vertices[..4], b.vertices[..4], "the orb stays still");
-    for (ring, direction) in [(1, 1.), (2, -1.), (3, 1.)] {
+    let still = "the orb and its light stay still";
+    assert_eq!(a.vertices[..8], b.vertices[..8], "{still}");
+    for (ring, direction) in [(2, 1.), (3, -1.), (4, 1.)] {
         let p = a.vertices[4 * ring].pos;
         let q = b.vertices[4 * ring].pos;
         assert!((0.1..1.).contains(&p.distance(q)));
@@ -121,16 +122,32 @@ fn one_cached_texture_turns_the_three_rings_independently_in_subpixel_steps() {
             .zip(&b.vertices)
             .all(|(a, b)| a.uv == b.uv)
     );
-    let cycle = frame(&ctx, ONLINE, 4.5, View::Visible);
-    assert_eq!(a.vertices[4..8], mesh(&cycle).unwrap().vertices[4..8]);
+    // The outer rings take 8 seconds, the inner one 6 and the spark 3 each way.
+    for (seconds, layers) in [(8., [2, 4]), (6., [3, 5])] {
+        let cycle = frame(&ctx, ONLINE, seconds, View::Visible);
+        for layer in layers {
+            let own = 4 * layer..4 * layer + 4;
+            assert_eq!(a.vertices[own.clone()], mesh(&cycle).unwrap().vertices[own]);
+        }
+    }
+}
+
+#[test]
+fn the_spark_fades_and_comes_back_softly() {
+    assert_eq!((breath(0.), breath(0.5), breath(1.)), (0., 1., 0.));
+    assert!((breath(0.25) - 0.5).abs() < 1e-3);
+    // A tenth of the way in time is a fiftieth of the way in light.
+    assert!((breath(0.05) - 0.0197).abs() < 1e-3);
+    assert!((breath(0.45) - 0.9803).abs() < 1e-3);
+    assert_eq!(breath(0.3), breath(0.7));
 }
 
 #[test]
 fn dpi_changes_use_separate_cached_atlases() {
     let ctx = Context::default();
-    let one = atlas::get(&ctx, 32., true);
-    let nearby = atlas::get(&ctx, 32.1, true);
-    let two = atlas::get(&ctx, 64., true);
+    let one = atlas::get(&ctx, 32., 1., true);
+    let nearby = atlas::get(&ctx, 32.1, 1., true);
+    let two = atlas::get(&ctx, 32., 2., true);
     assert_eq!(one.texture.id(), nearby.texture.id());
     assert_ne!(one.texture.id(), two.texture.id());
     assert!(one.texture.size()[1] < two.texture.size()[1]);

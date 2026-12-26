@@ -1,10 +1,16 @@
 //! Answers to individual questions stay separate from ordinary Chat messages.
 use super::{
-    Density,
-    page::{Field, SmallStyle, Words, small_button},
+    BannerButton, Density,
+    banner::{offers, place},
+    page::SmallStyle,
+};
+use crate::{
+    pages::tree::form::Fields,
+    view::{col, small},
 };
 use egui::Ui;
-use togle_session::{QuestionAnswer, SecretText, quote::REPLY_LIMIT};
+use taffy::prelude::AlignItems;
+use togle_session::{QuestionAnswer, SecretText};
 
 /// An asynchronous question can stay open while normal chat continues.
 /// Its own button is the only way to submit this field.
@@ -19,28 +25,29 @@ pub fn edit_answer(
     draft: &mut String,
     enabled: bool,
 ) -> (bool, egui::Id) {
-    let field = Field::text("Your answer", "Type an answer", REPLY_LIMIT, 2).bare();
-    let editor = ui
-        .add_enabled_ui(enabled, |ui| field.show(ui, density, draft))
-        .inner
-        .id;
-    let valid = QuestionAnswer::valid_text(draft);
-    if !draft.trim().is_empty() && !valid {
-        Words::Problem.show(
-            ui,
-            density,
-            "Use up to 4,000 characters without control codes.",
-        );
-    }
-    let send = small_button(
-        ui,
-        density,
-        "Send answer",
-        SmallStyle::Main,
-        enabled && valid,
-    )
-    .clicked();
-    (send, editor)
+    const NAME: &str = "Your answer";
+    let id = ui.make_persistent_id(NAME);
+    let form = Fields::new(ui.ctx());
+    let trouble = (!draft.trim().is_empty() && !QuestionAnswer::valid_text(draft))
+        .then_some("Use up to 4,000 characters without control codes.");
+    let field = match density {
+        Density::Desktop => form.area(id, NAME, draft, "Type an answer"),
+        Density::Touch => form.lines(id, NAME, draft, "Type an answer"),
+    };
+    let part = col()
+        .align(AlignItems::STRETCH)
+        .gap(6.)
+        .disabled(!enabled)
+        .kid(field)
+        .maybe(trouble.map(|words| small(form.p, words).ink(form.p.danger)));
+    place::<()>(ui, "answer", part);
+    let send = BannerButton {
+        label: "Send answer",
+        style: SmallStyle::Main,
+        enabled: enabled && QuestionAnswer::valid_text(draft),
+        action: (),
+    };
+    (offers(ui, "send-answer", vec![send]).is_some(), id)
 }
 
 /// A draft belongs only to the offer being shown. It must never enter

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::{self, File},
     io::{Read, Write},
     path::Path,
 };
@@ -91,13 +91,17 @@ impl Workspace {
     pub(in crate::workspace) fn checklist_ids(&self) -> Result<BTreeMap<u64, String>> {
         let path = self.path.with_file_name(CHECKLIST_IDS);
         let mut ids = self.records.checklist_ids.clone();
-        match File::open(path) {
-            Ok(file) => {
+        let saved = match crate::save::waiting(&path) {
+            Some(bytes) => Ok(bytes?),
+            None => fs::read(path),
+        };
+        match saved {
+            Ok(bytes) => {
                 ensure!(
-                    file.metadata()?.len() <= LIMIT,
+                    bytes.len() as u64 <= LIMIT,
                     "The task recovery IDs are too large"
                 );
-                let saved: BTreeMap<u64, String> = serde_json::from_reader(file.take(LIMIT))
+                let saved: BTreeMap<u64, String> = serde_json::from_slice(&bytes)
                     .context("Could not read the task recovery IDs")?;
                 for (task, id) in saved {
                     ensure!(
@@ -138,15 +142,14 @@ impl Workspace {
             .path
             .parent()
             .context("Missing Native Dev workspace directory")?;
-        let keys = tempfile::NamedTempFile::new_in(workspace)?;
-        serde_json::to_writer(keys.as_file(), ids)?;
-        keys.as_file().sync_all()?;
         let path = workspace.join(CHECKLIST_IDS);
         if replace {
-            keys.persist(path)?;
-        } else {
-            keys.persist_noclobber(path)?;
+            return crate::save::bytes(&path, serde_json::to_vec(ids)?);
         }
+        let mut keys = tempfile::NamedTempFile::new_in(workspace)?;
+        keys.write_all(&serde_json::to_vec(ids)?)?;
+        keys.as_file().sync_all()?;
+        keys.persist_noclobber(path)?;
         #[cfg(unix)]
         File::open(workspace)?.sync_all()?;
         Ok(())

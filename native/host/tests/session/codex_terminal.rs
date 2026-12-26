@@ -45,6 +45,7 @@ pub(super) fn check(
         title: "Check agenda".into(),
         notes: String::new(),
         done: false,
+        account: None,
     })?
     else {
         panic!("No task")

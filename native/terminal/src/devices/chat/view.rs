@@ -1,20 +1,21 @@
 //! The Chat of an agent on a paired device. It has the parts of the Chat of an
 //! agent here, and shows only what that device reported.
+mod page;
+
 use super::{Answers, ChatControls, LocalDelivery, RunBy};
-use crate::devices::project_tasks::Conversation;
 use eframe::egui::{Id, Ui};
 use togle_native_terminal::ui::{
-    self as shared, Asks, Density, Earlier, MessageAction, MessageQueue, QueueAction, ReplyAction,
-    ReplyBox, ReplyDock, Said, Talk, TalkKey, TerminalQuestion, Ticks, Turn, Uncertain, Waiting,
-    chat_band, chat_foot, foot_line,
-    page::{SmallStyle, Words, small_button},
+    self as shared, Asks, BannerButton, Density, MessageAction, MessageQueue, QueueAction,
+    ReplyAction, ReplyBox, ReplyDock, Said, Talk, TalkKey, TerminalQuestion, Ticks, Turn,
+    Uncertain, Waiting, banner, chat_band, chat_foot, foot_note, foot_problem,
+    page::SmallStyle,
     request::{Asker, Decision, Offered, RequestCard},
     typing::{press_talk, talk},
     unconfirmed_note,
 };
 use togle_session::{
     ChatMeta, PairedChatAction, PairedChatMessage, PairedChatPrompt, PairedChatRequest,
-    PairedQueue, PairedReplyState, Quote, SecretText, connector_title,
+    PairedQueue, PairedReplyState, Quote, SecretText, TerminalNeed, connector_title,
 };
 
 const DESKTOP: Density = Density::Desktop;
@@ -54,6 +55,26 @@ pub(in crate::devices) struct Pressed {
     quote: Option<Quote>,
     /// The reply that may not have arrived is read.
     forget: bool,
+}
+
+/// Reads the conversation again. Returns whether someone wants that.
+fn again(ui: &mut Ui) -> bool {
+    let button = BannerButton {
+        label: "Try again",
+        style: SmallStyle::Quiet,
+        enabled: true,
+        action: (),
+    };
+    shared::offers(ui, "read-again", vec![button]).is_some()
+}
+
+/// What someone does with a draft that the host does not have.
+#[derive(Clone, Copy)]
+enum Recovery {
+    Save,
+    Copy,
+    /// Takes the words that the host keeps.
+    Restore,
 }
 
 /// A reply that left this computer.
@@ -116,12 +137,9 @@ impl ChatPane<'_> {
         self.may_write() && !asks || self.chat.local.has_draft()
     }
 
-    pub fn show(mut self, ui: &mut Ui, review: Option<&mut Conversation<'_>>) -> Pressed {
+    pub fn show(mut self, ui: &mut Ui) -> Pressed {
         let mut pressed = Pressed::default();
-        let task = review.is_some();
-        if !task {
-            chat_band(ui);
-        }
+        chat_band(ui);
         let scope = ui.id().with(("paired-chat", &self.chat.view.conversation));
         let quote = self.chat.local.quote.is_some();
         let estimate = match (self.reopens(), self.writes()) {
@@ -132,10 +150,10 @@ impl ChatPane<'_> {
         };
         // The next frame knows the height.
         let dock = ReplyDock::new(ui, scope, estimate);
-        self.thread(ui, scope, &dock, review, &mut pressed);
+        self.thread(ui, scope, &dock, &mut pressed);
         dock.show(ui, |ui| {
             let field = scope.with("reply");
-            chat_foot(ui, task, |ui| self.foot(ui, field, task, &mut pressed));
+            chat_foot(ui, false, |ui| self.foot(ui, field, &mut pressed));
         });
         if pressed.forget {
             self.forget();
@@ -143,33 +161,15 @@ impl ChatPane<'_> {
         pressed
     }
 
-    fn thread(
-        &self,
-        ui: &mut Ui,
-        scope: Id,
-        dock: &ReplyDock,
-        mut review: Option<&mut Conversation<'_>>,
-        pressed: &mut Pressed,
-    ) {
+    fn thread(&self, ui: &mut Ui, scope: Id, dock: &ReplyDock, pressed: &mut Pressed) {
         let view = &self.chat.view;
         let earlier = self.chat.history.state(view);
         let questions = self.messages().filter(|row| row.user).take(3).count();
-        let talk = Talk::new(ui, scope, review.is_some(), self.can_quote(), questions);
+        let talk = Talk::new(ui, scope, false, self.can_quote(), questions);
         pressed.earlier = talk.show(ui, dock, earlier, |ui, talk| {
-            let mut rows = self.messages().enumerate().peekable();
-            if let Some((pane, page)) = review.as_deref_mut().zip(talk.page()) {
-                let opening = rows.peek().map(|(_, row)| *row);
-                let brief = opening
-                    .filter(|row| row.user && earlier == Earlier::Complete)
-                    .and_then(|row| row.meta.brief(&row.text, false));
-                talk.part(ui, |ui| pane.heading(ui, page, brief));
-                if brief.is_some() {
-                    rows.next();
-                }
-            }
             talk.earlier(ui);
             self.note(ui, talk, pressed);
-            for (index, row) in rows {
+            for (index, row) in self.messages().enumerate() {
                 self.message(ui, talk, index, row, pressed);
             }
             for row in self.outgoing() {
@@ -177,14 +177,8 @@ impl ChatPane<'_> {
             }
             let answered = self.chat.local.local_reply.is_none()
                 && view.messages.last().is_some_and(|row| !row.user);
-            let resolved = review.as_ref().is_some_and(|pane| pane.resolved());
-            let working = self.fresh() && view.working && !resolved;
+            let working = self.fresh() && view.working;
             talk.progress(ui, working, view.progress.as_deref(), answered);
-            if let Some(pane) = review
-                && pane.decides()
-            {
-                talk.part(ui, |ui| pane.actions(ui));
-            }
         });
     }
 
@@ -200,9 +194,7 @@ impl ChatPane<'_> {
             Report::Reading => talk.note(ui, "Reading the conversation…"),
             Report::Unavailable(problem) => {
                 talk.note(ui, problem);
-                pressed.refresh = talk.part(ui, |ui| {
-                    small_button(ui, DESKTOP, "Try again", SmallStyle::Quiet, true).clicked()
-                });
+                pressed.refresh = talk.part(ui, again);
             }
             Report::Current => {
                 let view = &self.chat.view;
@@ -231,6 +223,7 @@ impl ChatPane<'_> {
         let key = (&self.chat.view.conversation, &row.cursor, place);
         let said = Said {
             text: &row.text,
+            sender: row.sender.as_deref(),
             meta: row.meta,
             pictures: false,
         };
@@ -284,6 +277,7 @@ impl ChatPane<'_> {
     ) {
         let said = Said {
             text: row.text,
+            sender: None,
             meta: ChatMeta::default(),
             pictures: false,
         };
@@ -314,7 +308,7 @@ impl ChatPane<'_> {
         }
     }
 
-    fn foot(&mut self, ui: &mut Ui, field: Id, task: bool, pressed: &mut Pressed) {
+    fn foot(&mut self, ui: &mut Ui, field: Id, pressed: &mut Pressed) {
         if self.fresh() {
             let mut answers = std::mem::take(&mut self.chat.local.answers);
             for request in &self.chat.view.pending {
@@ -328,7 +322,7 @@ impl ChatPane<'_> {
         }
         let problems = [&self.chat.notice, &self.chat.view.draft_error];
         for problem in problems.into_iter().flatten() {
-            foot_line(ui, Words::Problem, problem);
+            foot_problem(ui, problem);
         }
         self.recovery(ui);
         if self.fresh() {
@@ -342,9 +336,9 @@ impl ChatPane<'_> {
         }
         if self.writes() {
             if self.may_write() && self.is_full() {
-                foot_line(ui, Words::Note, PairedQueue::FULL);
+                foot_note(ui, PairedQueue::FULL);
             }
-            self.compose(ui, field, task, pressed);
+            self.compose(ui, field, pressed);
         } else if self.fresh() && !self.chat.view.can_send && self.chat.view.asks.is_none() {
             self.read_only(ui);
         }
@@ -418,6 +412,7 @@ impl ChatPane<'_> {
                 approval,
                 danger,
                 connector,
+                note,
             } => {
                 let tool = connector.as_deref();
                 let title = tool.and_then(connector_title);
@@ -429,6 +424,7 @@ impl ChatPane<'_> {
                     title: title.as_deref().unwrap_or("Allow this action?"),
                     hint: tool.unwrap_or_default(),
                     folder,
+                    note: note.as_deref(),
                     danger: danger.as_deref(),
                     ..base
                 };
@@ -508,24 +504,34 @@ impl ChatPane<'_> {
         } else {
             "Draft not saved."
         };
-        foot_line(ui, Words::Note, text);
-        ui.horizontal_wrapped(|ui| {
-            let ready = !moved && !chat.check_send;
-            if small_button(ui, DESKTOP, "Save this draft", SmallStyle::Main, ready).clicked() {
-                chat.retry_draft = true;
+        let button = |label, style, enabled, action| BannerButton {
+            label,
+            style,
+            enabled,
+            action,
+        };
+        let ready = !moved && !chat.check_send;
+        let mut ways = vec![
+            button("Save this draft", SmallStyle::Main, ready, Recovery::Save),
+            button("Copy draft", SmallStyle::Plain, true, Recovery::Copy),
+        ];
+        if chat.local.saved.is_some() {
+            let label = "Use saved draft";
+            ways.push(button(label, SmallStyle::Plain, true, Recovery::Restore));
+        }
+        match banner(ui, "draft-recovery", text, ways) {
+            Some(Recovery::Save) => chat.retry_draft = true,
+            Some(Recovery::Copy) => ui.ctx().copy_text(chat.local.words()),
+            Some(Recovery::Restore) => {
+                if let Some(saved) = &chat.local.saved {
+                    chat.local.draft.clone_from(&saved.text);
+                    chat.local.quote.clone_from(&saved.quote);
+                    chat.local.changed_scope = false;
+                    chat.notice = None;
+                }
             }
-            if small_button(ui, DESKTOP, "Copy draft", SmallStyle::Plain, true).clicked() {
-                ui.ctx().copy_text(chat.local.words());
-            }
-            if let Some(saved) = &chat.local.saved
-                && small_button(ui, DESKTOP, "Use saved draft", SmallStyle::Plain, true).clicked()
-            {
-                chat.local.draft.clone_from(&saved.text);
-                chat.local.quote.clone_from(&saved.quote);
-                chat.local.changed_scope = false;
-                chat.notice = None;
-            }
-        });
+            None => {}
+        }
     }
 
     /// Only the agent's own screen can answer this.
@@ -538,29 +544,63 @@ impl ChatPane<'_> {
         let device = self.device;
         if self.run_by == RunBy::Person {
             text += &format!(" It runs in its own window on {device}, where it is answered.");
+        } else if !self.terminal && need == TerminalNeed::Approval {
+            text = format!("A command decision is pending on {device}.");
         } else if !self.terminal {
             text += &format!(" Continue on {device} or enable Terminal access there.");
         }
+        let refusal = view.refusal.as_ref();
+        if let Some(refusal) = refusal {
+            text += &format!(" {}", refusal.why.words());
+        }
+        let open = if refusal.is_some() {
+            "Open session"
+        } else {
+            "Open agent"
+        };
         let banner = TerminalQuestion {
             text: &text,
-            opens: self.terminal.then_some("Open agent"),
+            opens: self.terminal.then_some(open),
+            refuse: refusal.map(|refusal| self.refuses(&refusal.request)),
             queue: view.can_send.then_some(self.chat.queue_box),
             stop: view.can_stop.then_some(self.stopping()),
             ..TerminalQuestion::default()
         };
         match banner.show(ui, DESKTOP) {
             Some(Asks::Open) => pressed.terminal = true,
+            Some(Asks::Refuse) => {
+                pressed.action = refusal.map(|refusal| PairedChatAction::Decide {
+                    request: refusal.request.clone(),
+                    approval: refusal.token.clone(),
+                    allow: false,
+                });
+            }
             Some(Asks::Queue) => {
                 self.chat.queue_box ^= true;
                 self.chat.focus_reply = self.chat.queue_box;
             }
-            Some(Asks::Stop) => pressed.action = Some(PairedChatAction::Stop),
+            Some(Asks::Stop) => pressed.action = Some(self.stop()),
             None => {}
         }
     }
 
+    /// The no to this request is on its way.
+    fn refuses(&self, asked: &str) -> bool {
+        match &self.chat.doing {
+            Some(PairedChatAction::Decide { request, .. }) => request == asked,
+            _ => false,
+        }
+    }
+
+    /// Ends the turn that is on this page, and no later one.
+    fn stop(&self) -> PairedChatAction {
+        PairedChatAction::Stop {
+            turn: self.chat.view.turn.clone(),
+        }
+    }
+
     fn stopping(&self) -> bool {
-        self.chat.view.stopping || matches!(self.chat.doing, Some(PairedChatAction::Stop))
+        self.chat.view.stopping || matches!(self.chat.doing, Some(PairedChatAction::Stop { .. }))
     }
 
     /// The messages that wait on that device.
@@ -607,19 +647,11 @@ impl ChatPane<'_> {
         }
     }
 
-    fn compose(&mut self, ui: &mut Ui, field: Id, task: bool, pressed: &mut Pressed) {
-        if let Some(quote) = pressed.quote.take() {
-            self.chat.local.quote = Some(quote);
-            self.chat.focus_reply = true;
-        }
-        if std::mem::take(&mut self.chat.focus_reply) {
-            ui.memory_mut(|memory| memory.request_focus(field));
-        }
-        shared::reply_quote(ui, field, &mut self.chat.local.quote);
+    /// What the reply box takes now.
+    fn rules<'a>(&'a self, task: bool, voice: Option<&'a shared::typing::Talk>) -> ReplyBox<'a> {
         let view = &self.chat.view;
         let stops = self.fresh() && view.can_stop && view.asks.is_none();
-        let voice = talk(ui.ctx());
-        let reply = ReplyBox {
+        ReplyBox {
             agent: self.agent,
             can_attach: false,
             attached: false,
@@ -630,17 +662,32 @@ impl ChatPane<'_> {
                 interrupts: false,
             }),
             task,
-            talk: voice.as_ref().map(TalkKey::from),
-        };
-        let draft = &mut self.chat.local.draft;
-        match reply.show(ui, DESKTOP, field, draft, |_| {}).action {
+            talk: voice.map(TalkKey::from),
+        }
+    }
+
+    fn compose(&mut self, ui: &mut Ui, field: Id, pressed: &mut Pressed) {
+        if let Some(quote) = pressed.quote.take() {
+            self.chat.local.quote = Some(quote);
+            self.chat.focus_reply = true;
+        }
+        if std::mem::take(&mut self.chat.focus_reply) {
+            ui.memory_mut(|memory| memory.request_focus(field));
+        }
+        shared::reply_quote(ui, field, &mut self.chat.local.quote);
+        let voice = talk(ui.ctx());
+        let mut draft = std::mem::take(&mut self.chat.local.draft);
+        let reply = self.rules(false, voice.as_ref());
+        let shown = reply.show(ui, DESKTOP, field, &mut draft, |_| {});
+        self.chat.local.draft = draft;
+        match shown.action {
             Some(MessageAction::Send) => {
                 pressed.action = Some(PairedChatAction::Send {
                     text: self.chat.local.draft.clone(),
                     quote: self.chat.local.quote.clone(),
                 });
             }
-            Some(MessageAction::Stop) => pressed.action = Some(PairedChatAction::Stop),
+            Some(MessageAction::Stop) => pressed.action = Some(self.stop()),
             Some(MessageAction::Talk) => press_talk(ui.ctx(), field),
             _ => {}
         }

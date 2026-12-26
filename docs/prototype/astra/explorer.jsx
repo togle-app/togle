@@ -1,8 +1,9 @@
 import React,{useEffect,useRef,useState} from 'react'
-import {accounts,agentPane,hosts,states,visible} from './model'
+import {computers,accounts,agentPane,states,visible} from './model'
 import {folderKey,fullPath,labelOf,projectTree} from './projects'
 import {useDesk,Btn,I,Status,Dot} from './ui'
 import {Starters} from './project-ui'
+import {coordinatorTitle,sessionStatus,sessionVisible} from './coordination.js'
 
 function keys(e){
  const node=e.target.closest('[data-node]')
@@ -29,10 +30,10 @@ function keys(e){
  e.preventDefault()
 }
 export function Explorer({compact=false,rows}){
- const {pins,s,v,show,go,navigate,device,narrow,panel,small}=useDesk()
+ const {pins,s,v,show,go,navigate,device,narrow,panel,small,openedSession,setGeni}=useDesk()
  const root=useRef(null)
  const [hidden,setHidden]=useState({})
- const current=v.page==='agents'&&(!narrow||v.detail)?s.sessions.find(x=>x.id===v.agentId):null
+ const current=v.page==='agents'&&(!narrow||v.detail)?s.sessions.find(x=>x.id===v.agentId&&sessionVisible(s,device,x)):null
  const filtering=!compact&&(v.agentQuery||v.agentFilter!=='all')
  useEffect(()=>{
   if(!current)return
@@ -52,17 +53,21 @@ export function Explorer({compact=false,rows}){
  },[current?.id,panel,small])
  function open(x){
   const args={agentId:x.id,paneId:v.lastPane?.[x.id]||x.tabs[0].id,detail:true,focusPrompt:x.id}
-  if(compact&&v.page!=='agents')go('agents',x.id,args)
+  // The project tree spans all computers, even when the full browser was
+  // last filtered to a single computer. Honor the row selected in the tree.
+  if(compact&&v.host!=='all'&&v.host!==x.host)args.host='all'
+  if(openedSession===x.id)setGeni(false)
+  if(compact&&v.page!=='agents')go('agents',x.id,{...args,named:false})
   else navigate(args)
  }
  const expand=key=>!hidden[key]
  const flip=(key,open)=>setHidden(h=>({...h,[key]:open}))
  const arrow=open=><I n={open?'chevron':'right'} s={13}/>
  return <div ref={root} className={'explorer '+(compact?'compact':'roomy')} onKeyDown={keys} aria-label="Session explorer" role="group">
- {['pc','vps'].map(id=>{
+ {computers(s).map(id=>{
   if(!visible(s,device,id)||!compact&&v.host!=='all'&&v.host!==id)return null
-  const h=hosts[id],expanded=expand(id)
-  const folders=projectTree(pins,rows||s.sessions,id).filter(g=>!filtering||g.sessions.length)
+  const h=s.devices[id],expanded=expand(id)
+  const folders=projectTree(pins,rows||s.sessions.filter(x=>sessionVisible(s,device,x)),id).filter(g=>!filtering||g.sessions.length)
   if(filtering&&!folders.length)return null
   return <section data-node="" key={id}>
    <div className="row tree-machine"><button data-main="" className="grow" aria-expanded={expanded} onClick={()=>flip(id,expanded)}>{arrow(expanded)}<I n={h.icon} s={15}/>{h.name}<Dot color={s.live[id]?'teal':'grey'}/></button>
@@ -78,13 +83,14 @@ export function Explorer({compact=false,rows}){
      </div>
      {opened&&<div className="branches">{p.sessions.map(x=>{
       const chosen=x.id===current?.id
-      const state=s.tasks.find(t=>t.id===x.taskId)?.status||'idle'
+      const state=sessionStatus(s,device,x)
       const agent=agentPane(x)
-      const type=x.taskId?'Linked task':agent?'Agent':'Terminal'
+      const title=coordinatorTitle(x)
+      const type=x.geni?'Geni · Can coordinate linked sessions':x.taskId?'Linked task':agent?'Agent':'Terminal'
       return <div data-node="" key={x.id}>
-       <button data-main="" className={'row tree-session'+(chosen?' selected':'')} aria-current={chosen?'page':undefined} title={[x.title,type,agent?.profile||x.tool,accounts[x.account].name,states[state]].join(' · ')} onClick={()=>open(x)}>
-        <I n={x.taskId?'tasks':agent?'bot':'terminal'} s={15}/><span className="ellipsis grow">{x.title}</span>
-        {!compact&&<small>{accounts[x.account].name}</small>}{state!=='idle'&&<Status iconOnly value={state}/>}
+       <button data-main="" className={'row tree-session'+(chosen?' selected':'')} aria-current={chosen?'page':undefined} title={[title,type,agent?.profile||x.tool,accounts[x.account].name,states[state]].join(' · ')} onClick={()=>open(x)}>
+        <I n={x.taskId?'tasks':agent?'bot':'terminal'} s={15}/><span className="ellipsis grow">{title}</span>
+        {x.geni?<span className="geni-tag">Geni</span>:!compact&&<small>{accounts[x.account].name}</small>}{state!=='idle'&&<Status iconOnly value={state}/>}
        </button>
       </div>
      })}</div>}

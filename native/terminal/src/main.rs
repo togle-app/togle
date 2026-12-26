@@ -1,10 +1,12 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use eframe::egui::{self, Key};
+use launcher::refresh::Errand;
+use notes::Tone;
 use std::path::{Path, PathBuf};
 use terminal_layout::{Command as PaneCommand, Controls as PaneControls, PaneId, Tree};
-use terminal_pane::{Live, Pane, PaneView};
+use terminal_pane::{Live, Order, Pane, PaneView};
 use togle_native_host::Client;
-use togle_native_terminal::{Recording, Terminal};
+use togle_native_terminal::{Recording, Terminal, ui::AgentMark, view};
 use togle_session::{Action, Reply, Session};
 
 struct Workspace {
@@ -15,27 +17,84 @@ struct Workspace {
     master: Session,
     message: Option<String>,
     heading: session_header::Heading,
-    open_task: Option<u64>,
-    archive_session: Option<bool>,
     codex: Option<chat::ChatPanel>,
     show_chat: bool,
     sign_in: bool,
     terminal_history: bool,
     controls: session_controls::Controls,
+    /// The commands that someone ends.
+    ending: Option<Errand>,
+    /// The shell that opens, and the place beside which it goes.
+    opening: Option<(PaneId, terminal_layout::Axis, Errand)>,
+    /// The line below the terminal of the agent holds YOLO, not the header.
+    foot: bool,
 }
 
 impl Workspace {
-    fn split(&mut self) -> Result<(u64, Pane)> {
-        match self.browser.call(Action::OpenShell {
-            parent: self.master.id,
-        })? {
-            Reply::Started(shell) if shell.shell_of(&self.master) => Ok((
-                shell.id,
-                Pane::shell(&self.ghostty, &self.endpoint, &shell)?,
-            )),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not open a project shell"),
+    /// Opens a shell beside a terminal. A second press waits for the first.
+    fn split(&mut self, beside: PaneId, axis: terminal_layout::Axis) {
+        if self.opening.is_none() {
+            let parent = self.master.id;
+            let open = Errand::start(&mut self.browser, Action::OpenShell { parent });
+            self.opening = Some((beside, axis, open));
+            self.message = Some("Opening a terminal…".to_owned());
         }
+    }
+
+    /// The program in the terminal of the agent. A shell has none.
+    fn mark(&self) -> Option<AgentMark> {
+        let program = self.master.program.as_ref();
+        let program = || program.map(|program| AgentMark::of(&program.id, &program.name));
+        self.heading.mark().or_else(program)
+    }
+
+    /// The middle of the line below a terminal: YOLO and what the
+    /// conversation used below the agent, and what went wrong where it `says`
+    /// so.
+    fn show_foot(&mut self, ui: &mut egui::Ui, id: PaneId, rest: egui::Rect, says: bool) {
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        // "Ask" stands at the end of it below a shell.
+        let end = rest.right() - if id == PaneId::Primary { 0. } else { 120. };
+        let rest = rest.with_max_x(end.max(rest.left()));
+        let builder = egui::UiBuilder::new().id(ui.id().with(("foot-middle", id)));
+        let mut line = ui.new_child(builder.max_rect(rest).layout(layout));
+        line.set_clip_rect(rest.intersect(ui.clip_rect()));
+        line.spacing_mut().item_spacing.x = 9.;
+        let chat = self.codex.as_mut().filter(|_| id == PaneId::Primary);
+        if let Some(chat) = chat.filter(|_| self.master.agent_item())
+            && rest.width() > 80.
+            && let Some(problem) = chat.yolo_control(&mut line, &mut self.browser, &self.master)
+        {
+            self.message = Some(problem);
+        }
+        let room = line.available_width();
+        if let Some(message) = self.message.as_ref().filter(|_| says) {
+            let color = togle_native_terminal::theme::palette(line.visuals()).body;
+            let words = egui::RichText::new(message).size(12.).color(color);
+            line.add(egui::Label::new(words).truncate());
+        } else if let Some(chat) = self.codex.as_ref()
+            && id == PaneId::Primary
+            && room > 110.
+        {
+            line.add_space(9.);
+            chat.show_usage(&mut line);
+        }
+    }
+
+    /// The shell that opened, once.
+    fn opened(&mut self) -> Option<Result<(PaneId, terminal_layout::Axis, Session)>> {
+        let (beside, axis, open) = self.opening.as_ref()?;
+        let (reply, beside, axis) = (open.take(&self.browser)?, *beside, *axis);
+        self.opening = None;
+        self.message = None;
+        Some(match reply {
+            Ok(Reply::Started(shell)) if shell.shell_of(&self.master) => Ok((beside, axis, shell)),
+            Ok(Reply::Error(error)) => Err(anyhow!("{error}")),
+            Ok(_) => Err(anyhow!("Could not open a project shell")),
+            Err(_) => Err(anyhow!(
+                "Togle did not confirm the terminal. It appears here if it opened."
+            )),
+        })
     }
 }
 
@@ -51,6 +110,7 @@ struct Window {
     /// Someone chose this agent. Its terminal gets the keyboard once it is
     /// there.
     wants_keys: enter::Wish,
+    help: shell_help::ShellHelp,
     workspace: Option<Workspace>,
 }
 
@@ -58,6 +118,22 @@ impl Window {
     /// The conversation of the agent in this window.
     fn chat(&mut self) -> Option<&mut chat::ChatPanel> {
         self.workspace.as_mut()?.codex.as_mut()
+    }
+
+    /// The session whose terminals show here, not its conversation.
+    fn terminals_of(&self) -> Option<u64> {
+        let workspace = self.workspace.as_ref()?;
+        (!workspace.show_chat).then_some(workspace.master.id)
+    }
+
+    /// The page says above the terminals of this session what it waits for,
+    /// so no card says it in this frame.
+    fn says_above(&mut self, session: u64, above: chat::Above) {
+        if self.terminals_of() == Some(session)
+            && let Some(chat) = self.chat()
+        {
+            chat.says_above(above);
+        }
     }
 
     fn suspend_input(&mut self, ctx: Option<&egui::Context>) {
@@ -108,6 +184,7 @@ impl Window {
             keyboard: None,
             maximized: None,
             wants_keys: Default::default(),
+            help: Default::default(),
             workspace: Some(Workspace {
                 ghostty: ghostty.to_path_buf(),
                 endpoint: endpoint.to_path_buf(),
@@ -120,13 +197,14 @@ impl Window {
                     &Default::default(),
                     &Default::default(),
                 ),
-                open_task: None,
-                archive_session: None,
                 codex,
                 show_chat: vacant && session.background_job.is_some(),
                 sign_in: session.sign_in,
                 terminal_history: session.terminal_history(),
                 controls: Default::default(),
+                ending: None,
+                opening: None,
+                foot: !(vacant && session.background_job.is_some()),
             }),
         })
     }
@@ -146,7 +224,10 @@ impl Window {
     }
 
     fn show_panes(&mut self, ui: &mut egui::Ui) {
-        let viewport = ui.available_rect_before_wrap();
+        let viewport = match self.workspace {
+            Some(_) => terminal_layout::place(ui),
+            None => ui.available_rect_before_wrap(),
+        };
         if viewport.width() <= 0.0 || viewport.height() <= 0.0 {
             return;
         }
@@ -156,6 +237,7 @@ impl Window {
             return;
         };
         if self.maximized.is_some()
+            && !self.help.writes()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
             self.focus_pane = self.maximized;
@@ -190,6 +272,11 @@ impl Window {
         }
         let mut command = None;
         let mut go = None;
+        let around = shell_help::Around::new(workspace, &self.primary, &self.shells);
+        let mut wish = None;
+        let alone = geometry.panes.len() == 1;
+        let mark = workspace.mark();
+        let mut feet = Vec::new();
         for (id, bounds) in geometry.panes {
             let (index, pane) = match id {
                 PaneId::Primary => (0, &mut self.primary),
@@ -234,6 +321,8 @@ impl Window {
                             .terminal_title()
                             .unwrap_or("Agent terminal")
                     }),
+                    mark: mark.filter(|_| index == 0),
+                    alone,
                     index,
                     active,
                     focus,
@@ -257,6 +346,43 @@ impl Window {
                 command = Some((id, action));
             }
             go = go.or(shown.go);
+            if let Some(bar) = shown.bar {
+                let runs = pane.live.is_some().then(|| pane.runs());
+                let connection = pane.connection();
+                let foot = terminal_layout::foot(ui, ("foot", id), bar, &connection, runs);
+                if foot.attaches {
+                    pane.choose_files();
+                    ui.ctx().request_repaint();
+                }
+                feet.push((id, foot.rest));
+            }
+            if let Some(around) = &around {
+                let client = &workspace.browser;
+                let mut here = shell_help::Here { pane, client };
+                let wanted = self.help.show(ui, id, &mut here, around);
+                wish = wish.or(wanted);
+            }
+        }
+        let front = self.active_pane;
+        if let Some(workspace) = &mut self.workspace {
+            workspace.foot = feet.iter().any(|(id, _)| *id == PaneId::Primary);
+            // What went wrong stands where someone works.
+            let says = feet.iter().find(|(id, _)| *id == front).or(feet.first());
+            let says = says.map(|(id, _)| *id);
+            for (id, rest) in &feet {
+                workspace.show_foot(ui, *id, *rest, says == Some(*id));
+            }
+            if feet.is_empty()
+                && let Some(message) = &workspace.message
+            {
+                ui.put(
+                    viewport.with_max_y(viewport.top() + 24.),
+                    egui::Label::new(message),
+                );
+            }
+        }
+        if let Some(wish) = wish {
+            self.follow_wish(ui.ctx(), wish);
         }
         if let Some(go) = go {
             self.start(&ui.ctx().clone(), go);
@@ -264,7 +390,7 @@ impl Window {
         }
         let mut save = geometry.saved_change;
         if let Some((id, command)) = command {
-            save |= self.terminal_command(id, command);
+            save |= self.terminal_command(ui.ctx(), id, command);
             ui.ctx().request_repaint();
         }
         if save {
@@ -272,25 +398,15 @@ impl Window {
         }
     }
 
-    fn terminal_command(&mut self, id: PaneId, command: PaneCommand) -> bool {
+    fn terminal_command(&mut self, ctx: &egui::Context, id: PaneId, command: PaneCommand) -> bool {
         let Some(workspace) = &mut self.workspace else {
             return false;
         };
         match command {
-            PaneCommand::Split(axis) => match workspace.split() {
-                Ok((shell, pane)) => {
-                    self.layout.split(id, shell, axis);
-                    self.shells.push(pane);
-                    self.active_pane = PaneId::Shell(shell);
-                    self.focus_pane = Some(self.active_pane);
-                    workspace.message = None;
-                    true
-                }
-                Err(error) => {
-                    workspace.message = Some(error.to_string());
-                    false
-                }
-            },
+            PaneCommand::Split(axis) => {
+                workspace.split(id, axis);
+                self.settle_shells()
+            }
             PaneCommand::Maximize | PaneCommand::Restore => {
                 self.maximized = matches!(command, PaneCommand::Maximize).then_some(id);
                 self.active_pane = id;
@@ -309,20 +425,63 @@ impl Window {
                 else {
                     return false;
                 };
-                match live.stop() {
-                    Ok(()) => {
-                        workspace.message = None;
-                        self.forget_shell(shell);
-                        self.focus_pane = Some(self.active_pane);
-                        true
-                    }
-                    Err(error) => {
-                        workspace.message = Some(error.to_string());
-                        false
-                    }
-                }
+                let asked = live.order(ctx, Order::Stop);
+                workspace.message = asked.err().map(|error| error.to_string());
+                self.settle_shells()
             }
         }
+    }
+
+    /// Takes the shells that opened or closed since the press on them. Returns
+    /// whether the layout changed.
+    fn settle_shells(&mut self) -> bool {
+        let Some(workspace) = &mut self.workspace else {
+            return false;
+        };
+        workspace.settle_ending();
+        let mut changed = false;
+        if let Some(opened) = workspace.opened() {
+            let shown = opened.and_then(|(beside, axis, shell)| {
+                let id = PaneId::Shell(shell.id);
+                // The list of sessions can have it already.
+                let mut open = self.shells.iter().filter_map(|pane| pane.live.as_ref());
+                if !open.any(|live| live.session == shell.id) {
+                    let pane = Pane::shell(&workspace.ghostty, &workspace.endpoint, &shell)?;
+                    self.shells.push(pane);
+                }
+                self.layout.remove_shell(shell.id);
+                if !self.layout.split(beside, shell.id, axis) {
+                    self.layout.split(PaneId::Primary, shell.id, axis);
+                }
+                self.active_pane = id;
+                self.focus_pane = Some(id);
+                Ok(())
+            });
+            changed = shown.is_ok();
+            workspace.message = shown.err().map(|error| error.to_string());
+        }
+        let shells = self.shells.iter_mut();
+        let told: Vec<_> = shells
+            .filter_map(|pane| {
+                let live = pane.live.as_mut()?;
+                Some((live.session, live.told()?.1))
+            })
+            .collect();
+        for (shell, result) in told {
+            let closed = result.is_ok();
+            if let Some(workspace) = &mut self.workspace {
+                workspace.message = result.err().map(|error| error.to_string());
+            }
+            if closed {
+                let front = self.active_pane == PaneId::Shell(shell);
+                self.forget_shell(shell);
+                if front {
+                    self.focus_pane = Some(self.active_pane);
+                }
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn forget_shell(&mut self, shell: u64) {
@@ -351,28 +510,51 @@ impl Window {
     }
 }
 
-/// The part of the app that shows an agent.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Place {
-    Agents,
-    /// Under the title and the controls of its task.
-    Task,
-}
-
 impl eframe::App for Window {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        togle_native_terminal::ui::agent_pane(ctx).show(ctx, |ui| self.page(ui, Place::Agents));
+        self.header(ctx, Default::default());
+        self.terminals(ctx);
     }
 }
 
 impl Window {
+    /// The header over the terminals. What someone wants beyond this session
+    /// goes to the caller.
+    pub(crate) fn header(
+        &mut self,
+        ctx: &egui::Context,
+        around: session_header::Around<'_>,
+    ) -> Option<session_header::Intent> {
+        let workspace = self.workspace.as_mut()?;
+        if self.primary.ended() {
+            workspace.heading.stopped();
+        }
+        let live = self.primary.live.as_mut();
+        session_header::panel(ctx, |ui| workspace.session_header(ui, live, around))
+    }
+
+    /// The terminals below it.
+    pub(crate) fn terminals(&mut self, ctx: &egui::Context) {
+        togle_native_terminal::ui::agent_pane(ctx).show(ctx, |ui| self.page(ui));
+    }
+
     /// Reads what is new and draws the agent in the rest of `ui`.
-    pub(crate) fn page(&mut self, ui: &mut egui::Ui, place: Place) {
+    pub(crate) fn page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.settle(&ctx);
         self.read(&ctx);
+        if self.settle_shells() {
+            self.save_layout();
+        }
         self.keyboard = None;
-        self.draw(ui, place);
+        let foot = |window: &Self| window.workspace.as_ref().is_some_and(|all| all.foot);
+        let before = foot(self);
+        self.draw(ui);
+        if foot(self) != before {
+            // The header above it stands already.
+            ctx.request_repaint();
+        }
+        self.output(&ctx);
     }
 
     fn read(&mut self, ctx: &egui::Context) {
@@ -427,28 +609,29 @@ impl Window {
         }
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui, place: Place) {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         if let Some(workspace) = &mut self.workspace {
+            workspace.foot = false;
             #[cfg(windows)]
             if let Some(chat) = workspace.codex.as_mut() {
                 let visible = self.primary.live.is_none() && self.shells.is_empty();
                 chat.console
                     .update(ui.ctx(), &workspace.browser, &workspace.master, visible);
             }
-            if self.primary.ended() {
-                workspace.heading.stopped();
-            }
-            if place == Place::Agents {
-                workspace.session_header(ui, self.primary.live.as_mut());
-            }
             if matches!(
                 workspace.controls,
                 session_controls::Controls::ConfirmFinish
             ) && let Some(live) = self.primary.live.as_mut().filter(|live| !live.ended)
             {
-                ui.horizontal_wrapped(|ui| workspace.finish_confirmation(ui, live));
+                workspace.finish_confirmation(ui.ctx(), live);
             }
-            workspace.control_notice(ui, self.primary.ended());
+            if let Some(live) = self.primary.live.as_mut()
+                && workspace.settle_order(live)
+            {
+                self.wants_keys.want();
+            }
+            let order = self.primary.live.as_ref().and_then(Live::ordered);
+            workspace.control_notice(ui, self.primary.ended(), order);
             if workspace.agent_terminal(ui, self.primary.live.as_mut()) {
                 self.wants_keys.want();
             }
@@ -467,14 +650,16 @@ impl Window {
             {
                 // A scheduled run has only what it said.
                 let scheduled = workspace.master.background_job.is_some();
-                if !scheduled && ui.button("Back to terminal").clicked() {
+                let words = workspace.message.as_deref();
+                let back = [(view::Look::Text, "Back to terminal", ())];
+                let back = back.into_iter().filter(|_| !scheduled);
+                if (!scheduled || words.is_some())
+                    && notes::line(ui, Tone::Quiet, words.unwrap_or_default(), back).is_some()
+                {
                     workspace.show_chat = false;
                     self.wants_keys.want();
                 }
-                if let Some(message) = &workspace.message {
-                    ui.label(message);
-                }
-                chat.show(ui, &mut workspace.browser, &workspace.master, None);
+                chat.show(ui, &mut workspace.browser, &workspace.master);
                 if chat.take_open_terminal() && !scheduled {
                     workspace.show_chat = false;
                     self.wants_keys.want();
@@ -483,11 +668,7 @@ impl Window {
                 return;
             }
             if let Some(chat) = &mut workspace.codex {
-                chat.show_usage(ui);
                 chat.show_approvals(ui, &mut workspace.browser, &workspace.master);
-            }
-            if let Some(message) = &workspace.message {
-                ui.label(message);
             }
         }
         self.show_panes(ui);
@@ -496,6 +677,14 @@ impl Window {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    let software = graphics::software_requested(
+        &mut args,
+        std::env::var_os("TOGLE_SOFTWARE_RENDERING").as_deref(),
+    );
+    if args.next_if(|arg| arg == "--check-renderer").is_some() {
+        anyhow::ensure!(args.next().is_none(), "Unexpected renderer check arguments");
+        return check_renderer(software, true);
+    }
     #[cfg(windows)]
     if args.peek().is_some_and(|arg| arg == "--show-window") {
         args.next();
@@ -542,7 +731,7 @@ fn main() -> Result<()> {
     #[cfg(not(unix))]
     let update_record = None;
     let ghostty = args.next().map(PathBuf::from).context(
-        "Usage: togle-native-terminal <Ghostty library> <workspace endpoint | replay recording.json [allow|refuse] | attach endpoint session>",
+        "Usage: togle-native-terminal [--software] <Ghostty library> <workspace endpoint | replay recording.json [allow|refuse] | attach endpoint session>",
     )?;
     let mode = args.next().context("Choose workspace, replay or attach")?;
     #[cfg(windows)]
@@ -555,7 +744,7 @@ fn main() -> Result<()> {
     }
     #[cfg(windows)]
     if mode == "check-desktop" {
-        return check_desktop(&ghostty, args);
+        return check_desktop(&ghostty, args, software);
     }
     let app: Box<dyn eframe::App> = match mode.to_str() {
         Some("workspace") => {
@@ -590,6 +779,7 @@ fn main() -> Result<()> {
                 keyboard: None,
                 maximized: None,
                 wants_keys: Default::default(),
+                help: Default::default(),
                 workspace: None,
             })
         }
@@ -628,22 +818,28 @@ fn main() -> Result<()> {
     };
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: graphics::options(software),
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let ended = eframe::run_native(
         app_title,
         options,
         Box::new(move |context| {
             togle_native_terminal::theme::apply_desktop(&context.egui_ctx);
             Ok(app)
         }),
-    )
-    .map_err(|error| anyhow::anyhow!("{error}"))
+    );
+    parting::finish(std::time::Duration::from_secs(2));
+    ended.map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 #[cfg(windows)]
-fn check_desktop(ghostty: &Path, mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
+fn check_desktop(
+    ghostty: &Path,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+    software: bool,
+) -> Result<()> {
     let endpoint = args.next().map(PathBuf::from).context("Missing endpoint")?;
     let expected = args
         .next()
@@ -675,6 +871,10 @@ fn check_desktop(ghostty: &Path, mut args: impl Iterator<Item = std::ffi::OsStri
         launcher::Launcher::connect(ghostty.to_owned(), endpoint, None)?;
     }
 
+    check_renderer(software, false)
+}
+
+fn check_renderer(software: bool, report: bool) -> Result<()> {
     #[derive(Debug)]
     struct RendererReady;
     impl std::fmt::Display for RendererReady {
@@ -688,18 +888,24 @@ fn check_desktop(ghostty: &Path, mut args: impl Iterator<Item = std::ffi::OsStri
         "Togle Native Dev desktop check",
         eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
+            wgpu_options: graphics::options(software),
+            persist_window: false,
             viewport: egui::ViewportBuilder::default()
                 .with_icon(app_icon::icon())
                 .with_visible(false)
                 .with_inner_size([64.0, 64.0]),
             ..Default::default()
         },
-        Box::new(|context| {
-            if context.wgpu_render_state.is_none() {
-                return Err(std::io::Error::other(
-                    "Could not start the Native Dev desktop renderer",
-                )
-                .into());
+        Box::new(move |context| {
+            let renderer = context.wgpu_render_state.as_ref().ok_or_else(|| {
+                std::io::Error::other("Could not start the Native Dev desktop renderer")
+            })?;
+            if report {
+                let info = renderer.adapter.get_info();
+                println!(
+                    "Togle renderer {:?} via {:?}",
+                    info.device_type, info.backend
+                );
             }
             // Eframe shows its window after the first frame. The check ends before painting.
             Err(Box::new(RendererReady))
@@ -725,6 +931,7 @@ mod desktop_motion;
 mod devices;
 mod enter;
 mod geni;
+mod graphics;
 mod host_update;
 mod jobs;
 mod launcher;
@@ -734,14 +941,22 @@ mod local_console;
 mod look;
 #[cfg(target_os = "macos")]
 mod macos_bundle;
+#[cfg(test)]
+mod made_up_cli;
+#[cfg(test)]
+mod made_up_host;
 mod meetings;
+mod notes;
 mod pane_input;
 mod pane_sync;
+mod parting;
+mod plans;
 mod quick_task;
 mod screenshot;
 mod services;
 mod session_controls;
 mod session_header;
+mod shell_help;
 mod tasks;
 mod terminal_layout;
 mod terminal_pane;

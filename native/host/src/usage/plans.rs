@@ -2,6 +2,7 @@
 //! the installed program is asked. The request starts no turn. Hooks, MCP
 //! servers and tools stay off, and Togle keeps only the figures of the
 //! answer, in memory.
+use super::accounts;
 use crate::local;
 use anyhow::{Context, Result, ensure};
 use chrono::DateTime;
@@ -27,8 +28,16 @@ const ANSWER: Duration = Duration::from_secs(20);
 const MOST: usize = 2 * 1024 * 1024;
 const MOST_ACCOUNTS: usize = 16;
 
-/// The account and what its program said. Nothing without a subscription.
-type Answer = (String, Result<Vec<LimitWindow>>);
+/// The profile and what its program said.
+type Answer = (String, Result<Limits>);
+
+/// Nothing without a subscription.
+#[derive(Default)]
+struct Limits {
+    windows: Vec<LimitWindow>,
+    /// The mark of the account that has these limits.
+    account: Option<String>,
+}
 
 #[derive(Default)]
 pub(super) struct Plans {
@@ -46,7 +55,7 @@ struct Plan {
     /// When these figures came. Nothing after an answer without any.
     read: Option<Instant>,
     failed: bool,
-    windows: Vec<LimitWindow>,
+    limits: Limits,
 }
 
 impl Plans {
@@ -72,7 +81,17 @@ impl Plans {
             return Vec::new();
         };
         let current = |window: &&LimitWindow| window.resets_at.is_none_or(|at| at > now);
-        plan.windows.iter().filter(current).cloned().collect()
+        plan.limits
+            .windows
+            .iter()
+            .filter(current)
+            .cloned()
+            .collect()
+    }
+
+    /// The mark of the account behind these limits.
+    pub fn account(&self, id: &str) -> Option<String> {
+        self.accounts.get(id)?.limits.account.clone()
     }
 
     fn take_in(&mut self) {
@@ -85,12 +104,12 @@ impl Plans {
         }
     }
 
-    fn keep(&mut self, id: String, answer: Result<Vec<LimitWindow>>, now: Instant) {
+    fn keep(&mut self, id: String, answer: Result<Limits>, now: Instant) {
         let plan = self.accounts.entry(id).or_insert_with(|| Plan::new(now));
         plan.failed = answer.is_err();
-        if let Ok(windows) = answer {
+        if let Ok(limits) = answer {
             plan.read = Some(now);
-            plan.windows = windows;
+            plan.limits = limits;
         }
         plan.next = now + if plan.failed { LATER } else { AGAIN };
     }
@@ -143,7 +162,7 @@ impl Plan {
             next: now,
             read: None,
             failed: false,
-            windows: Vec::new(),
+            limits: Limits::default(),
         }
     }
 }
@@ -164,12 +183,13 @@ fn homes(only: Option<String>, later: &BTreeSet<String>) -> Vec<(String, PathBuf
 
 /// The limits of the subscription in this folder. Nothing for an account that
 /// is signed out or pays by use.
-fn limits(program: &Path, home: &Path) -> Result<Vec<LimitWindow>> {
+fn limits(program: &Path, home: &Path) -> Result<Limits> {
     let status = output(program, home, &["auth", "status", "--json"], "", STATUS)?;
     let status: Value = serde_json::from_slice(&status).context("Unknown account status")?;
     if status["loggedIn"] != true || status["authMethod"] != "claude.ai" {
-        return Ok(Vec::new());
+        return Ok(Limits::default());
     }
+    let account = accounts::claude(&status);
     let id = session_id()?;
     let args = [
         "-p",
@@ -200,7 +220,7 @@ fn limits(program: &Path, home: &Path) -> Result<Vec<LimitWindow>> {
         .unwrap_or_default();
     // A subscription always has limits, so it could not read them now.
     ensure!(!windows.is_empty(), "Claude Code did not say its limits");
-    Ok(windows)
+    Ok(Limits { windows, account })
 }
 
 fn windows(limits: &Value) -> Vec<LimitWindow> {
@@ -296,7 +316,7 @@ fn output(
 }
 
 /// Ends the program and what it started.
-struct Running {
+pub(crate) struct Running {
     child: Child,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
@@ -304,7 +324,7 @@ struct Running {
 
 impl Running {
     #[cfg(windows)]
-    fn new(mut child: Child) -> Result<Self> {
+    pub(crate) fn new(mut child: Child) -> Result<Self> {
         use std::os::windows::io::AsRawHandle;
         match crate::process::process_job(child.as_raw_handle(), Some(Provider::Claude)) {
             Ok(_job) => Ok(Self { child, _job }),
@@ -317,12 +337,25 @@ impl Running {
     }
 
     #[cfg(unix)]
-    fn new(child: Child) -> Result<Self> {
+    pub(crate) fn new(child: Child) -> Result<Self> {
         Ok(Self { child })
     }
 
     fn ended(&mut self) -> bool {
         !matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// How the program ended. Nothing when it still runs at that time.
+    pub(crate) fn code(&mut self, until: Instant) -> Option<Option<i32>> {
+        loop {
+            if let Some(status) = self.child.try_wait().ok()? {
+                return Some(status.code());
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 

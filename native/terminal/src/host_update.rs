@@ -1,11 +1,22 @@
+use crate::launcher::refresh::{Errand, Watch};
 use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::ui::{
-    Answer, Answers, Density, dialog,
-    page::{ButtonStyle, SmallStyle, Words, small_button},
+use togle_native_terminal::{
+    pages::settings::{Button, End, Line, Row},
+    ui::Symbol,
+    view::Look,
 };
 use togle_session::{Action, Reply, UpdateBlocker, UpdateTerminal};
+
+/// What someone does about a terminal that an update waits for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Step {
+    /// Asks before it closes.
+    Review(CloseTerminal),
+    Keep,
+    Close,
+}
 
 #[derive(serde::Deserialize)]
 struct StagedUpdate {
@@ -15,11 +26,13 @@ struct StagedUpdate {
 
 struct HostVersion {
     revision: String,
-    protocol: u16,
     update_review: bool,
+    /// The copy of the data from before this version.
+    earlier_data: Option<std::path::PathBuf>,
 }
 
-struct CloseTerminal {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CloseTerminal {
     host: [u8; 16],
     target: UpdateTerminal,
     title: String,
@@ -32,10 +45,14 @@ pub(crate) struct HostUpdate {
     version: Option<HostVersion>,
     staged: Option<StagedUpdate>,
     checked: Option<Instant>,
-    reviewed: Option<Instant>,
+    /// Asks for the version until it is known.
+    asks: Watch,
+    reads: Watch,
     review: Option<([u8; 16], Vec<UpdateBlocker>)>,
     open_sessions: Vec<UpdateBlocker>,
     confirm: Option<CloseTerminal>,
+    /// The terminal that the host still closes.
+    closing: Option<(Errand, CloseTerminal)>,
     notice: Option<String>,
 }
 
@@ -76,7 +93,8 @@ impl HostUpdate {
             self.version = None;
             self.confirm = None;
             self.notice = None;
-            self.reviewed = None;
+            self.asks.again();
+            self.reads.again();
             self.review = None;
             self.open_sessions.clear();
         }
@@ -91,227 +109,227 @@ impl HostUpdate {
         self.confirm.take()
     }
 
-    /// An update never takes focus from a terminal. Don't ask the host for
-    /// session details until the person actually opens Settings.
-    pub(crate) fn indicator(&mut self, ui: &mut egui::Ui) -> bool {
-        self.check_record(ui.ctx());
-        let Some(update) = &self.staged else {
-            return false;
-        };
-        let label = if update.pending.is_empty() {
-            "Check terminal update"
+    /// What the sidebar says about an update that waits. It never takes focus
+    /// from a terminal. Don't ask the host for session details until the
+    /// person actually opens Settings.
+    pub(crate) fn news(&mut self, ctx: &egui::Context) -> Option<&'static str> {
+        self.check_record(ctx);
+        let update = self.staged.as_ref()?;
+        Some(if update.pending.is_empty() {
+            "Check the update"
         } else {
-            "Terminal update ready"
-        };
-        let pressed = small_button(ui, Density::Desktop, label, SmallStyle::Plain, true)
-            .on_hover_text("Review the update in Settings. Open terminals stay connected.")
-            .clicked();
-        ui.add_space(6.);
-        pressed
+            "Update ready"
+        })
     }
 
-    fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
+    /// Asks the host what the Updates page shows. Only an open page does that.
+    pub(crate) fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
+        self.settle(client);
         self.check_record(ctx);
-        if self.staged.is_none()
-            || self
-                .reviewed
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
-        {
-            return;
-        }
-        self.reviewed = Some(Instant::now());
+        let recent = Duration::from_secs(2);
         if self.version.is_none()
-            && let Ok(Reply::HostInfo {
+            && let Some(Ok(Reply::HostInfo {
                 revision,
-                protocol,
                 update_review,
+                earlier_data,
                 ..
-            }) = client.call(Action::HostInfo)
+            })) = self.asks.look(client, recent, || Action::HostInfo)
         {
             self.version = Some(HostVersion {
                 revision,
-                protocol,
                 update_review,
+                earlier_data,
             });
         }
-        self.review = None;
-        self.open_sessions.clear();
-        let Some(update) = self
-            .staged
-            .as_ref()
-            .filter(|update| !update.pending.is_empty())
-        else {
+        let staged = self.staged.as_ref();
+        let staged = staged.filter(|update| !update.pending.is_empty());
+        let version = self.version.as_ref();
+        let action = match staged {
+            Some(_) if version.is_some_and(|version| version.update_review) => {
+                Action::ReviewHostUpdate
+            }
+            Some(update) if update.reason == "Host has active sessions" => Action::List,
+            _ => {
+                self.reads.again();
+                self.review = None;
+                self.open_sessions.clear();
+                return;
+            }
+        };
+        if self.closing.is_some() {
+            // What the host lists before it is done is old.
+            return;
+        }
+        // The page keeps what it shows until the next answer is there.
+        let Some(reply) = self.reads.read(client, recent, || action) else {
             return;
         };
-        if self
-            .version
-            .as_ref()
-            .is_some_and(|version| version.update_review)
-        {
-            if let Ok(Reply::HostUpdateReview { host, blockers }) =
-                client.call(Action::ReviewHostUpdate)
-            {
+        self.review = None;
+        self.open_sessions.clear();
+        match reply {
+            Ok(Reply::HostUpdateReview { host, blockers }) => {
                 self.review = Some((host, blockers));
             }
-        } else if update.reason == "Host has active sessions"
-            && let Ok(Reply::Sessions(sessions)) = client.call(Action::List)
-        {
-            self.open_sessions = sessions
-                .into_iter()
-                .filter(|session| !session.ended)
-                .map(|session| UpdateBlocker {
-                    title: session
-                        .label
-                        .unwrap_or_else(|| format!("Session {}", session.id)),
-                    folder: Some(session.folder),
-                    terminal: None,
-                    reason: None,
-                })
-                .collect();
+            Ok(Reply::Sessions(sessions)) => {
+                self.open_sessions = sessions
+                    .into_iter()
+                    .filter(|session| !session.ended)
+                    .map(|session| UpdateBlocker {
+                        title: session
+                            .label
+                            .unwrap_or_else(|| format!("Session {}", session.id)),
+                        folder: Some(session.folder),
+                        terminal: None,
+                        reason: None,
+                    })
+                    .collect()
+            }
+            _ => {}
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, client: &mut Client) {
-        self.refresh(ui.ctx(), client);
-        let Some(update) = &self.staged else {
-            return;
-        };
-        let title = if update.pending.is_empty() {
-            "Check terminal update"
-        } else {
-            "Terminal update ready"
-        };
-        let heading = ui.heading(title);
+    /// The version that runs, the one that waits and what it waits for.
+    pub(crate) fn lines<K>(&self, safe: bool, of: impl Fn(Step) -> K) -> Vec<Line<'static, K>> {
+        let short = |text: &str, most| text[..text.floor_char_boundary(most)].to_owned();
+        let mut row = Row::new("Togle Native Dev");
         if let Some(version) = &self.version {
-            let short = &version.revision[..version.revision.floor_char_boundary(12)];
-            let next = &update.pending[..update.pending.floor_char_boundary(12)];
-            heading.on_hover_text(format!(
-                "Host {short} · Protocol {}\nUpdate {next}",
-                version.protocol
-            ));
+            let revision = short(&version.revision, 12);
+            row = row.note(format!("Version {revision}"));
         }
-        if !update.pending.is_empty() && update.reason == "Host has active sessions" {
-            Words::Note.show(
-                ui,
-                Density::Desktop,
-                "Keep working. Togle can finish the update after your sessions close.",
-            );
+        let copy = self.version.as_ref().and_then(|version| {
+            let place = version.earlier_data.as_ref()?.display().to_string();
+            Some(Row::new("Copy of your data from before this update").note(place))
+        });
+        let copy = copy.map(Line::from);
+        let Some(update) = &self.staged else {
+            let row = row.end(End::Symbol(Symbol::CheckCircle)).into();
+            return std::iter::once(row).chain(copy).collect();
+        };
+        let waits = match short(&update.pending, 12) {
+            next if next.is_empty() => Row::new("Check the update"),
+            next => Row::new(format!("Update {next} ready")),
+        };
+        let sessions = !update.pending.is_empty() && update.reason == "Host has active sessions";
+        let waits = if sessions {
+            waits.note("Keep working. Togle can finish the update after your sessions close.")
         } else {
-            ui.small(&update.reason[..update.reason.floor_char_boundary(200)]);
-        }
+            waits.trouble(short(&update.reason, 200))
+        };
+        let mut lines: Vec<_> = std::iter::once(row.into()).chain(copy).collect();
+        lines.push(waits.into());
         let (host, blockers) = self
             .review
             .as_ref()
-            .map_or((None, self.open_sessions.as_slice()), |(host, blockers)| {
-                (Some(*host), blockers.as_slice())
+            .map_or((None, &self.open_sessions), |(host, blockers)| {
+                (Some(*host), blockers)
             });
-        if !blockers.is_empty() {
-            // Older hosts cannot check for unsent input and pending questions
-            // when closing. Only expose review there, never a destructive action.
-            let host = host.filter(|_| client.supports_session_safe_updates());
-            egui::ScrollArea::vertical()
-                .id_salt("host-update-work")
-                .max_height(175.0)
-                .show(ui, |ui| {
-                    for blocker in blockers {
-                        let row = egui::vec2(ui.available_width(), 46.);
-                        ui.allocate_ui_with_layout(
-                            row,
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if let (Some(host), Some(target)) = (host, blocker.terminal)
-                                    && ui.button("Close terminal…").clicked()
-                                {
-                                    self.confirm = Some(CloseTerminal {
-                                        host,
-                                        target,
-                                        title: blocker.title.clone(),
-                                        folder: blocker.folder.clone(),
-                                    });
-                                }
-                                ui.vertical(|ui| {
-                                    ui.add(egui::Label::new(&blocker.title).truncate())
-                                        .on_hover_text(&blocker.title);
-                                    let folder = blocker
-                                        .folder
-                                        .as_ref()
-                                        .map(|path| path.display().to_string());
-                                    if let Some(note) = blocker.reason.as_ref().or(folder.as_ref())
-                                    {
-                                        let hover = match (&blocker.reason, &folder) {
-                                            (Some(reason), Some(folder)) => {
-                                                format!("{reason}\n{folder}")
-                                            }
-                                            _ => note.clone(),
-                                        };
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(note).small().weak(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(hover);
-                                    }
-                                });
-                            },
-                        );
-                    }
+        // Older hosts cannot check for unsent input and pending questions
+        // when closing. They only show what waits.
+        let host = host.filter(|_| safe && self.closing.is_none());
+        for blocker in blockers {
+            let folder = blocker.folder.as_ref();
+            let folder = folder.map(|folder| folder.display().to_string());
+            let notes: Vec<_> = blocker.reason.iter().chain(&folder).cloned().collect();
+            let mut row = Row::new(&blocker.title).note(notes.join(" · "));
+            if let (Some(host), Some(target)) = (host, blocker.terminal) {
+                let close = Step::Review(CloseTerminal {
+                    host,
+                    target,
+                    title: blocker.title.clone(),
+                    folder: blocker.folder.clone(),
                 });
-        }
-        if let Some(notice) = &self.notice {
-            ui.label(notice);
-        }
-        self.confirm_close(ui.ctx(), client);
-        ui.add_space(8.);
-        ui.separator();
-    }
-
-    fn confirm_close(&mut self, ctx: &egui::Context, client: &mut Client) {
-        let Some(confirm) = &self.confirm else {
-            return;
-        };
-        let available = client.supports_session_safe_updates()
-            && self.review.as_ref().is_some_and(|(host, blockers)| {
-                *host == confirm.host
-                    && blockers
-                        .iter()
-                        .any(|item| item.terminal == Some(confirm.target))
-            });
-        let density = Density::Desktop;
-        let id = egui::Id::new("close-terminal-for-update");
-        let response = dialog(ctx, id, density, |ui| {
-            Words::Title.show(ui, density, "Close terminal?");
-            Words::Body.show(ui, density, &confirm.title);
-            if let Some(folder) = &confirm.folder {
-                Words::Small.show(ui, density, folder.display().to_string());
+                row = row.button(
+                    Button::new(Look::Text, "Close terminal…", of(close))
+                        .label(format!("Close terminal {}", blocker.title)),
+                );
             }
+            lines.push(row.into());
+        }
+        lines.extend(self.question(safe).map(|(terminal, available)| {
             let loss = "This ends the process and can lose unsaved terminal state. Other sessions stay open.";
-            Words::Note.show(ui, density, loss);
+            let mut words = vec![
+                Line::Strong("Close terminal?".into()),
+                Line::Text(terminal),
+                Line::Small(loss.into()),
+            ];
             if !available {
                 let gone = "This terminal is no longer available to close.";
-                Words::Note.show(ui, density, gone);
+                words.push(Line::Problem(gone.into()));
             }
-            let answers = Answers::new("Close terminal", ButtonStyle::Danger);
-            answers.enabled(available).show(ui, density)
-        });
-        let cancel = response.inner == Some(Answer::Cancel);
-        let close = response.inner == Some(Answer::Confirm);
-        if cancel || response.should_close() {
-            self.confirm = None;
-        } else if close
-            && available
-            && let Some(confirm) = self.take_confirmed(ctx)
-        {
-            self.notice = match client.call(Action::StopUpdateTerminal {
-                host: confirm.host,
-                target: confirm.target,
-            }) {
-                Ok(Reply::Ok) => None,
-                Ok(Reply::Error(message)) => Some(message),
-                _ => Some("Could not confirm the terminal closed. Review the current work.".into()),
-            };
-            self.checked = None;
-            self.reviewed = None;
+            words.push(Line::Buttons(vec![
+                Button::new(Look::Plain, "Cancel", of(Step::Keep)),
+                Button::new(Look::Danger, "Close terminal", of(Step::Close)).when(available),
+            ]));
+            Line::Review(words)
+        }));
+        lines.extend(self.closing.as_ref().map(|(_, terminal)| {
+            let words = format!("Closing {}…", terminal.named());
+            Line::Small(words)
+        }));
+        lines.extend(self.notice.clone().map(Line::Problem));
+        lines
+    }
+
+    /// The terminal that someone wants to close, and whether it is still
+    /// there.
+    fn question(&self, safe: bool) -> Option<(String, bool)> {
+        let confirm = self.confirm.as_ref()?;
+        let available = safe
+            && self.review.as_ref().is_some_and(|(host, blockers)| {
+                let mut blockers = blockers.iter();
+                *host == confirm.host && blockers.any(|item| item.terminal == Some(confirm.target))
+            });
+        Some((confirm.named(), available))
+    }
+
+    pub(crate) fn act(&mut self, ctx: &egui::Context, client: &mut Client, step: Step) {
+        match step {
+            Step::Review(terminal) => self.confirm = Some(terminal),
+            Step::Keep => self.confirm = None,
+            Step::Close => {
+                let safe = client.supports_session_safe_updates();
+                let available = self.question(safe).is_some_and(|(_, available)| available);
+                let Some(confirm) = available.then(|| self.take_confirmed(ctx)).flatten() else {
+                    return;
+                };
+                self.close(client, confirm);
+            }
+        }
+    }
+
+    /// Sends the terminal that someone confirmed, once.
+    fn close(&mut self, client: &mut Client, terminal: CloseTerminal) {
+        if self.closing.is_some() {
+            return;
+        }
+        let (host, target) = (terminal.host, terminal.target);
+        let sent = Errand::start(client, Action::StopUpdateTerminal { host, target });
+        self.notice = None;
+        self.closing = Some((sent, terminal));
+        self.settle(client);
+    }
+
+    fn settle(&mut self, client: &Client) {
+        let sent = self.closing.as_ref();
+        let Some(reply) = sent.and_then(|(sent, _)| sent.take(client)) else {
+            return;
+        };
+        self.closing = None;
+        self.notice = match reply {
+            Ok(Reply::Ok) => None,
+            Ok(Reply::Error(message)) => Some(message),
+            _ => Some("Could not confirm the terminal closed. Review the current work.".into()),
+        };
+        self.checked = None;
+        self.reads.again();
+    }
+}
+
+impl CloseTerminal {
+    fn named(&self) -> String {
+        match &self.folder {
+            Some(folder) => format!("{} in {}", self.title, folder.display()),
+            None => self.title.clone(),
         }
     }
 }
@@ -319,6 +337,34 @@ impl HostUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_closes_once_and_a_refusal_says_why() {
+        use crate::made_up_host::Held;
+        let host = Held::start(|_| Some(Reply::Error("Someone types in it.".into())));
+        let (mut client, _window) = host.client();
+        let mut update = HostUpdate::default();
+        let terminal = CloseTerminal {
+            host: [1; 16],
+            target: UpdateTerminal {
+                session: 42,
+                pid: 9,
+            },
+            title: "Shell".into(),
+            folder: None,
+        };
+        for _ in 0..3 {
+            update.close(&mut client, terminal.clone());
+            assert!(update.closing.is_some() && update.notice.is_none());
+        }
+        host.hold(false);
+        Held::until(|| {
+            update.settle(&client);
+            update.closing.is_none().then_some(())
+        });
+        assert_eq!(update.notice.as_deref(), Some("Someone types in it."));
+        assert_eq!(host.asked(), ["StopUpdateTerminal"]);
+    }
 
     #[test]
     fn only_the_reviewed_release_can_use_a_confirmation() {
@@ -339,8 +385,8 @@ mod tests {
             update.check_record(&ctx);
             update.version = Some(HostVersion {
                 revision: "old".into(),
-                protocol: 1,
                 update_review: true,
+                earlier_data: None,
             });
             update.review = Some((
                 [1; 16],

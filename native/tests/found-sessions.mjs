@@ -254,17 +254,17 @@ export async function checkFoundOnPhone({client, phone, guest, device, home, unt
 }
 
 export async function checkFoundOnAndroid({app, client, device, host, home, until, stopFixture, replyBox}) {
-  const {adb, labels, named, tapLabel, tapEditor, tapReply, tapControlForSession, seeLabel, seeSummary, type, capture} = app
+  const {adb, labels, named, tapLabel, tapEditor, tapReply, tapControlForSession, openSessions, seeSession, seeLabel, seeSummary, type, capture} = app
   const title = key => made(home, key).title
   const {row} = conversations(client, home)
   await grant(client, device)
   const listed = () => {
     const rows = labels()
-    return home.sessions.filter(({title}) => rows.some(row => row.includes(title + ' on '))).map(row => row.key)
+    return home.sessions.filter(({title}) => rows.some(row => row.includes(`="${title}, `))).map(row => row.key)
   }
   // A person with many conversations looks for one by a word of its title.
   const search = async word => {
-    await tapEditor('Search agents')
+    await tapEditor('Search projects or sessions')
     await delay(300)
     type(word)
   }
@@ -274,23 +274,23 @@ export async function checkFoundOnAndroid({app, client, device, host, home, unti
     await tapControlForSession(title(key))
   }
   const back = async () => {
-    await tapLabel('Back to Agents')
-    await until(() => seeLabel('Devices'), 'the list of agents', 15)
+    await tapLabel('Back to list')
+    await until(() => seeLabel('New session'), 'the list of sessions', 15)
     if (seeLabel('Clear search')) await tapLabel('Clear search')
     await until(() => !seeLabel('Clear search'), 'every conversation', 15)
   }
   const thisWeek = home.sessions.filter(row => row.this_week).map(row => row.key)
-  await tapLabel('Agents')
+  await openSessions()
   await until(() => listed().join() === thisWeek.join(), 'the conversations of a week', 40)
   capture('android-found-list.png')
   await search('winter')
   await until(() => seeLabel('No matching sessions'), 'an answer for an older conversation', 15)
-  await tapLabel('Show older sessions')
-  await until(() => listed().join() === 'old', 'the requested older session in this device', 25)
-  capture('android-older-session.png')
-  await tapLabel('Recent only')
-  await until(() => seeLabel('No matching sessions'), 'only the recent conversations again', 15)
   await tapLabel('Clear search')
+  await tapLabel('Older sessions')
+  await until(() => seeSession(title('old')), 'the older sessions of this device', 25)
+  capture('android-older-session.png')
+  await tapLabel('Newer sessions')
+  await until(() => listed().join() === thisWeek.join(), 'only the recent conversations again', 25)
   await show('studio', 'rye')
   await until(() => seeLabel('Saved conversation') && seeSummary(made(home, 'studio').texts.at(-1)), 'a saved conversation', 25)
   assert(seeSummary(`Continue this session on ${host} to reply here.`) && !seeLabel(replyBox))
@@ -326,7 +326,7 @@ export async function checkFoundOnAndroid({app, client, device, host, home, unti
   let place
   for (let swipe = 0; ; swipe += 1) {
     assert(swipe < 40, 'The start of the loaded part never shows')
-    const now = bounds(labels().find(row => named(row, 'Show earlier')))
+    const now = bounds(labels().find(row => named(row, 'Show earlier messages')))
     if (now?.[1] > 0 && now.join() === place?.join()) break
     place = now
     adb('shell', 'input', 'swipe', middle, String(Math.floor(height * .3)), middle, String(Math.floor(height * .7)), '120')
@@ -334,7 +334,7 @@ export async function checkFoundOnAndroid({app, client, device, host, home, unti
   }
   // One answer to a phone holds 24 messages.
   assert(seeSummary(long.at(-24)) && !seeSummary(long.at(-25)))
-  await tapLabel('Show earlier')
+  await tapLabel('Show earlier messages')
   await until(() => seeSummary(long.at(-25)), 'the part before it', 25)
   capture('android-found-earlier.png')
   await back()

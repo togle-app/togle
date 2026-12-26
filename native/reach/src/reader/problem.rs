@@ -38,7 +38,7 @@ pub(super) fn message(reply: &Value) -> &str {
     reply["message"]
         .as_str()
         .filter(|message| !message.trim().is_empty() && message.len() <= 1000)
-        .unwrap_or("The host declined this action")
+        .unwrap_or("The computer declined this action")
 }
 
 #[cfg(test)]
@@ -55,7 +55,7 @@ mod tests {
         };
         let said = "The queue changed. Check it and try again.";
         assert_eq!(words(json!({"ok": false, "message": said})), said);
-        let general = "The host declined this action";
+        let general = "The computer declined this action";
         for reply in [
             json!({"ok": false}),
             json!({"message": " "}),

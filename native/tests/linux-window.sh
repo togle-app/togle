@@ -140,7 +140,7 @@ if [ "$backend" = Wayland ]; then
 else
     window=$(find_window)
 fi
-# Allow the initial PTY output and input lease control to paint.
+# Allow the initial PTY output to paint. The first key takes the input.
 sleep 0.6
 xdotool windowfocus "$window"
 take_pane_input "$window" 0 0
@@ -257,7 +257,7 @@ PY
     geometry=$(xdotool getwindowgeometry --shell "$window")
     width=$(printf '%s\n' "$geometry" | awk -F= '$1 == "WIDTH" { print $2 }')
     height=$(printf '%s\n' "$geometry" | awk -F= '$1 == "HEIGHT" { print $2 }')
-    pane_button activate "Split vertically"
+    pane_button activate "Split right"
     pane_button wait "Maximize pane"
     take_pane_input "$window" "$((width / 2))" 0
     xdotool type --delay 1 -- 'stty size > split-before'
@@ -288,7 +288,7 @@ PY
     wait_for test -s "$work/split-restored"
     diff -u "$work/split-resized" "$work/split-restored"
 
-    pane_button activate "Split horizontally"
+    pane_button activate "Split down"
     pane_button wait-pane "Terminal 3"
     take_pane_input "$window" "$divider_x" "$divider_y"
     xdotool type --delay 1 -- 'stty size > split-rows'
@@ -296,7 +296,7 @@ PY
     wait_for test -s "$work/split-rows"
     [ "$(awk '{print $1}' "$work/split-rows")" -lt "$(awk '{print $1}' "$work/split-restored")" ]
 
-    pane_button activate "Close pane"
+    pane_button activate "Close Terminal 3"
     xdotool mousemove --window "$window" "$((width * 4 / 5))" 120 click 1
     pane_button activate "Maximize pane"
     pane_button wait "Restore panes"
@@ -308,7 +308,9 @@ PY
     xdotool key Return
 
     # The original primary pane becomes usable once the maximized split exits.
-    pane_button activate "Take input"
+    # Only a terminal that is not maximized can split.
+    pane_button wait "Split right"
+    take_pane_input "$window" 0 0
     xdotool type --delay 1 -- 'touch primary-after-maximized-exit'
     xdotool key Return
     wait_for test -f "$work/primary-after-maximized-exit"

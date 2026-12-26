@@ -1,7 +1,10 @@
 //! A published report and the latest run can be different. Keep both visible
 //! without attaching profile IDs, provider errors, instructions or controls.
 use super::Page;
-use crate::{JobState, ScheduledJob, Service, ServiceReport, ServiceRows};
+use crate::{
+    JobState, ScheduledJob, Service, ServiceReport, ServiceRows,
+    github::{GithubSource, is_repository},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -13,9 +16,31 @@ pub struct CheckStatus {
     pub enabled: bool,
     pub next_at: Option<i64>,
     pub partial: bool,
+    /// How often another agent took the source over there. Conversations
+    /// about what an earlier agent found don't belong to this one.
+    #[serde(default, skip_serializing_if = "first")]
+    pub assignment: u64,
+    /// Its schedule on that computer. An older host does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<u64>,
+    /// It has a schedule that waits for someone to resume it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// It reads through the GitHub CLI of its computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<GithubSource>,
+    /// Its computer keeps the agent to tools that read. An older one does not
+    /// say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+}
+
+fn first(times: &u64) -> bool {
+    *times == 0
 }
 
 impl CheckStatus {
+    /// Only the host knows whether checks that don't run wait or ended.
     pub fn from_job(
         job: &ScheduledJob,
         source: String,
@@ -47,6 +72,11 @@ impl CheckStatus {
                     }
                 )
             }),
+            assignment: 0,
+            job: Some(job.id),
+            paused: false,
+            github: None,
+            held: false,
         })
     }
     pub fn attention(&self) -> bool {
@@ -69,7 +99,11 @@ pub(super) fn valid(list: &[CheckStatus], page: Page) -> bool {
                     .is_some_and(|at| (1..=253_402_300_799).contains(&at))
                 && c.next_at
                     .is_none_or(|at| c.enabled && (1..=253_402_300_799).contains(&at))
+                && !(c.enabled && c.paused)
                 && (!c.partial || page == Page::Meetings)
+                && c.github.as_ref().is_none_or(|source| {
+                    c.service == Service::Github && is_repository(&source.repository)
+                })
         })
 }
 
@@ -86,6 +120,11 @@ mod tests {
             state: Some(JobState::Skipped),
             enabled: false,
             partial: false,
+            assignment: 0,
+            job: None,
+            paused: true,
+            github: None,
+            held: false,
         };
         let allowed = |r: &CheckStatus| valid(std::slice::from_ref(r), Page::Meetings);
         assert!(allowed(&row) && row.attention());
@@ -98,6 +137,9 @@ mod tests {
         row.next_at = Some(15);
         assert!(!allowed(&row));
         row.enabled = true;
+        assert!(!allowed(&row), "it runs or it is paused");
+        row.paused = false;
+        assert!(allowed(&row));
         row.checked_at = None;
         assert!(!allowed(&row));
         row.checked_at = Some(12);

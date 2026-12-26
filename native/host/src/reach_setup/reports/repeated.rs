@@ -10,16 +10,16 @@ use togle_native_reach::BookData;
 const LOST: &str = "Delivery could not be confirmed. Check the conversation on your computer.";
 
 /// A computer with one agent and a phone that may write to it.
-struct Computer {
-    access: Access,
+pub(super) struct Computer {
+    pub access: Access,
     control: Control,
     agents: BTreeMap<u64, cli::Journal>,
     program: Program,
     workspace: crate::workspace::Workspace,
-    book: Roster,
-    now: u64,
+    pub book: Roster,
+    pub now: u64,
     /// Whether the phone may use Terminal.
-    terminal: bool,
+    pub terminal: bool,
 }
 
 impl Drop for Computer {
@@ -30,7 +30,7 @@ impl Drop for Computer {
 }
 
 impl Computer {
-    fn new(mode: Mode) -> Self {
+    pub fn new(mode: Mode) -> Self {
         let Cli {
             journal, program, ..
         } = Cli::new(mode);
@@ -61,21 +61,21 @@ impl Computer {
         computer
     }
 
-    fn phone(&self) -> &Pass {
+    pub fn phone(&self) -> &Pass {
         let mut devices = self.book.devices(self.now);
         devices.find(|pass| pass.role == DeviceKind::Phone).unwrap()
     }
 
-    fn agent(&self) -> &cli::Journal {
+    pub fn agent(&self) -> &cli::Journal {
         &self.agents[&7]
     }
 
-    fn act(&self, change: impl FnOnce(&mut Script)) {
+    pub fn act(&self, change: impl FnOnce(&mut Script)) {
         self.program.act(change);
         self.agent().stays();
     }
 
-    fn until(&self, done: impl Fn(&Script) -> bool) {
+    pub fn until(&self, done: impl Fn(&Script) -> bool) {
         self.program.until(done);
         self.agent().stays();
     }
@@ -87,17 +87,38 @@ impl Computer {
     }
 
     fn say_at(&mut self, created: u64, id: &str, text: &str) -> Result<String, String> {
+        self.does(
+            json!({"what": "send-message", "task": "7", "id": format!("{id:0>24}"),
+            "createdAt": created, "text": text}),
+        )
+    }
+
+    /// The phone does something. Returns what it shows.
+    pub fn does(&mut self, act: Value) -> Result<String, String> {
+        let answer =
+            self.asks(json!({"kind": "act", "n": "request-1", "at": self.now, "act": act}));
+        assert_eq!(
+            (&answer["kind"], &answer["n"]),
+            (&json!("acted"), &json!("request-1"))
+        );
+        if answer["ok"] == true {
+            Ok(answer["delivery"].as_str().unwrap_or_default().to_owned())
+        } else {
+            Err(answer["message"].as_str().unwrap().to_owned())
+        }
+    }
+
+    /// One request of the phone, with its answer.
+    pub fn asks(&mut self, request: Value) -> Value {
         let folder = self.program.root.path().canonicalize().unwrap();
         let mut devices = self.book.devices(self.now);
         let phone = devices.find(|pass| pass.role == DeviceKind::Phone);
-        let act = json!({"what": "send-message", "task": "7", "id": format!("{id:0>24}"),
-            "createdAt": created, "text": text});
         let terminals = BTreeMap::new();
         let shared = Shared {
             folder: &folder,
             workspace: &self.workspace,
             meter: &mut Default::default(),
-            sessions: Vec::new(),
+            sessions: vec![self.agents[&7].session.clone()],
             groups: None,
             cli: &self.agents,
             notices: BTreeMap::new(),
@@ -109,20 +130,10 @@ impl Computer {
             now: self.now,
             connection: "test",
         };
-        let request = json!({"kind": "act", "n": "request-1", "at": self.now, "act": act});
         let (access, control) = (&mut self.access, &mut self.control);
-        let answer = response(access, control, shared, peer, request).unwrap();
-        let answer = answer.unwrap();
-        assert_eq!(
-            (&answer["kind"], &answer["n"]),
-            (&json!("acted"), &json!("request-1"))
-        );
-        let words = |key: &str| answer[key].as_str().unwrap().to_owned();
-        if answer["ok"] == true {
-            Ok(words("delivery"))
-        } else {
-            Err(words("message"))
-        }
+        response(access, control, shared, peer, request)
+            .unwrap()
+            .unwrap()
     }
 
     fn sent(&self) -> Vec<String> {

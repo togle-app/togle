@@ -34,7 +34,7 @@ impl Ticks {
             (Self::Waiting, Density::Desktop) => "Waiting",
             (Self::Waiting, Density::Touch) => "Sending",
             (Self::Sent, Density::Desktop) => "Sent to the agent",
-            (Self::Sent, Density::Touch) => "Sent to host",
+            (Self::Sent, Density::Touch) => "Sent to computer",
             (Self::Queued, _) => "The agent has it, and will take it in",
             (Self::Taken, Density::Desktop) => "The agent took it in",
             (Self::Taken, Density::Touch) => "Delivered to agent",

@@ -1,4 +1,4 @@
-//! What paired computers said last. A question, the Decisions page and the
+//! What paired computers said last. A question, the list of decisions and the
 //! alerts share one report, so they don't ask the same computer three times.
 use super::{GoalComputer, GoalRead, Setup, activity, collect, peer};
 use crate::geni::goals::act::Act;
@@ -377,7 +377,9 @@ fn checked(
 
 /// An older Togle and a missing permission look the same from here.
 pub(super) fn unavailable(name: &str) -> String {
-    format!("{name} did not allow it. Update Togle there, or check access in Devices.")
+    format!(
+        "{name} did not allow it. Update Togle there, or check access under Settings → Devices & access."
+    )
 }
 
 const UNCONFIRMED: &str =
@@ -443,7 +445,7 @@ impl Ordered {
                 }
             }
             Some(peer::Report::Started { target }) if self.target.is_none() => {
-                // Without a valid number the person finds it in Agents.
+                // Without a valid number the person finds it in Sessions.
                 let known = target.filter(|target| peer::token(&target.version));
                 Ok(known.map(there))
             }

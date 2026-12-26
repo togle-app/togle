@@ -33,6 +33,15 @@
 .pref-more:last-child{padding-bottom:0}
 .pref-more summary{color:var(--accent);cursor:pointer;font-weight:530}
 .pref-more[open] summary{margin-bottom:12px}
+.voice-editor .rows,.voice-editor .pair{gap:10px}
+.voice-editor .field{min-width:0}
+.prefs-body .voice-editor select{width:100%;max-width:100%}
+.voice-editor .voice-entries{max-height:198px;margin-top:12px;overflow-wrap:anywhere}
+.voice-editor .voice-entries small{white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.voice-editor .voice-result{background:var(--tint);border-radius:10px;padding:12px}
+.voice-editor .voice-result .btn{align-self:flex-start}
+.voice-editor .voice-history{border-top:1px solid var(--line);padding-top:10px}
+.narrow .voice-editor .pair{flex-direction:column;align-items:stretch}
 .looks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .looks button{display:flex;flex-direction:column;gap:8px;border-radius:8px;font-size:12.5px;font-weight:510;color:var(--muted)}
 .looks button[aria-pressed=true]{color:var(--accent)}
@@ -62,3 +71,8 @@
 .narrow .looks button .row svg:first-child{display:none}
 .narrow .prefs-body .device-select button{padding-inline:2px;font-size:12px}
 .narrow .prefs-body .device-select{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+.prefs-body .device-select{grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr))}
+.prefs-body .device-select button,.machine-card h3,.device-editor{overflow-wrap:anywhere}
+.settings-rows.device-editor .session-choice{margin-bottom:0;width:100%}
+.device-editor>p{font-size:14px;line-height:1.5;color:var(--muted)}
+.device-editor>small{line-height:1.45}

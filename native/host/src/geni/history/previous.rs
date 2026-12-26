@@ -63,7 +63,7 @@ impl Geni {
         ensure!(scope == expected && !workspace.is_empty(), "{CHANGED}");
         let owner = owner(&request.source, &user, &email)?;
         let context = self.connection()?.context.context(CHANGED)?;
-        let (mut store, _) = Store::open(self, &context)?;
+        let (mut store, _) = Store::open(self, &context, None)?;
         let source = digest(("previous-geni-owner", &owner, &workspace))?;
         if let Some(saved) = &store.book.previous {
             ensure!(

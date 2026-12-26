@@ -126,7 +126,7 @@ impl Access {
         let pass = roster
             .devices(at)
             .find(|pass| recipient(roster, pass).is_some_and(|r| r.binding == request.recipient))
-            .context("Check the device and its membership")?;
+            .context("Check that this device still belongs to the group")?;
         let id = &pass.keys.device;
         let identity = crate::local::project_id(folder)?;
         let grant = self.project_grants()?.get(id).cloned();

@@ -1,11 +1,15 @@
 //! Both clients edit one host-owned list. Only Save/Start can create a write.
 //! A refreshed list can retain a choice only if the exact revision survived.
-use crate::ui::{
-    Density,
-    page::{self, ButtonStyle, Page, Words, button},
+use crate::{
+    pages::settings::{Button, Line, Part, show_parts},
+    ui::{Density, page::Page},
+    view::{self, Look, h2},
 };
 use egui::Ui;
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use togle_session::checks::{
     Batch, CheckCommand as Request, CheckView, Frequency, ItemRef, MAX_ITEMS, Worker,
 };
@@ -14,7 +18,16 @@ mod form;
 #[cfg(test)]
 mod tests;
 
-pub type FolderEditor<'a> = &'a mut dyn FnMut(&mut Ui) -> bool;
+/// The folder for the agent, where someone can change it.
+pub type Folder<'a> = Option<&'a Path>;
+
+/// What someone wants outside the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leads {
+    Tasks,
+    /// Another folder. [`Checks::moved`] follows once someone chose it.
+    Folder,
+}
 
 /// The list on screen follows the computer's own list.
 const EVERY: Duration = Duration::from_secs(6);
@@ -140,6 +153,21 @@ impl Checks {
         *self = Self::default();
     }
 
+    /// A request is out, and its answer belongs to this page.
+    pub fn waits(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// A change never waits for a list that is still on its way. The caller
+    /// drops the request once nothing here [waits](Self::waits) for it.
+    pub fn hurry(&mut self) {
+        let saves = |request: &Option<Request>| matches!(request, Some(Request::Save { .. }));
+        if saves(&self.queued) && !saves(&self.loading) {
+            self.loading = None;
+            self.partial = None;
+        }
+    }
+
     pub fn suspend(&mut self) {
         // Drop a deferred write. Re-read before another deliberate tap.
         if self.open {
@@ -226,14 +254,23 @@ impl Checks {
         self.problem = Some(error);
     }
 
-    /// Returns whether someone wants to see Tasks instead.
+    /// The agent works in another folder now. Which agents can is another
+    /// question to the computer.
+    pub fn moved(&mut self) {
+        self.draft.worker = None;
+        // The list on its way is about the other folder.
+        self.loading = None;
+        self.partial = None;
+        self.queued = Some(Request::Open);
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
         density: Density,
         host: &str,
-        folder: Option<FolderEditor<'_>>,
-    ) -> bool {
+        folder: Folder<'_>,
+    ) -> Option<Leads> {
         if let Some(due) = self.poll {
             ui.ctx()
                 .request_repaint_after(due.saturating_duration_since(Instant::now()));
@@ -246,97 +283,98 @@ impl Checks {
             locked: self.writing(),
             busy: self.writing() || (busy && self.view.is_none()),
         };
-        let bar = (density == Density::Desktop && self.view.is_some()).then(|| {
-            page::sticky(ui, density, page.id.with("bar"), |ui| {
-                let open = ui.vertical_centered(|ui| {
-                    button(
-                        ui,
-                        density,
-                        "Open Tasks",
-                        ButtonStyle::Link,
-                        !self.writing(),
-                    )
-                    .clicked()
-                });
-                if open.inner {
-                    return Step::Tasks;
-                }
-                self.submit(ui, density).unwrap_or(Step::Stay)
-            })
-        });
-        let (back, step) = page.show(ui, |ui| self.contents(ui, density, host, folder));
+        let (back, press) = page.show(ui, |ui| self.contents(ui, density, host, folder));
         if back {
             self.interrupt();
-            return false;
+            return None;
         }
-        match bar
-            .filter(|step| !matches!(step, Step::Stay))
-            .unwrap_or(step)
-        {
-            Step::Stay => {}
-            Step::Refresh => self.queued = Some(Request::Open),
-            Step::Folder => {
-                self.draft.worker = None;
-                self.queued = Some(Request::Open);
-            }
-            Step::Save(request) => self.queued = Some(request),
-            Step::Tasks => {
+        self.press(press?)
+    }
+
+    fn press(&mut self, press: Press) -> Option<Leads> {
+        match press {
+            Press::Refresh => self.queued = Some(Request::Open),
+            Press::Every(frequency) => self.draft.frequency = Some(frequency),
+            Press::Toggle(item) => self.draft.toggle(&item),
+            Press::Agent(worker) => self.draft.worker = Some(worker),
+            Press::Send(request) => self.queued = Some(request),
+            Press::Folder => return Some(Leads::Folder),
+            Press::Tasks => {
                 self.interrupt();
-                return true;
+                return Some(Leads::Tasks);
             }
         }
-        false
+        None
     }
 
     fn contents(
-        &mut self,
+        &self,
         ui: &mut Ui,
         density: Density,
         host: &str,
-        folder: Option<FolderEditor<'_>>,
-    ) -> Step {
-        page::heading(ui, density, "To-do checks", None);
+        folder: Folder<'_>,
+    ) -> Option<Press> {
+        ui.spacing_mut().item_spacing.y = 17.;
+        let p = view::colors(ui);
+        let mut head = vec![Part::Own(h2(p, "Automatic tasks"))];
         if let Some(problem) = &self.problem {
-            Words::Problem.show(ui, density, problem);
-            if button(ui, density, "Refresh", ButtonStyle::Secondary, true).clicked() {
-                return Step::Refresh;
-            }
+            head.push(Part::Line(Line::Warning(problem.clone())));
+            head.push(Button::new(Look::Outline, "Refresh", Press::Refresh).into());
+        } else if self.view.is_none() {
+            head.push(small("Checking the desktop list…"));
         }
+        let pressed = put(ui, "head", head);
         let Some(view) = &self.view else {
-            if self.problem.is_none() {
-                Words::Note.show(ui, density, "Checking the desktop list…");
-            }
-            return Step::Stay;
+            return pressed;
+        };
+        let around = form::Around {
+            density,
+            host,
+            view,
+            folder,
         };
         let enabled = !self.writing() && !view.starting;
-        let form = ui.add_enabled_ui(enabled, |ui| {
-            self.draft.show(ui, density, host, view, folder)
-        });
-        if form.inner {
-            return Step::Folder;
-        }
-        match density {
-            Density::Desktop => Step::Stay,
-            Density::Touch => self.submit(ui, density).unwrap_or(Step::Stay),
-        }
+        let parts = self.draft.parts(&around);
+        let changed = ui
+            .add_enabled_ui(enabled, |ui| put(ui, "form", parts))
+            .inner;
+        let done = put(ui, "actions", vec![self.actions(density, view)]);
+        pressed.or(changed).or(done)
     }
 
-    /// The one action that writes. It names what it starts.
-    fn submit(&self, ui: &mut Ui, density: Density) -> Option<Step> {
-        let view = self.view.as_ref()?;
-        let command = self.draft.save(view);
-        let ready = command.is_ok() && !self.writing() && self.problem.is_none();
+    /// The one action that writes names what it starts.
+    fn actions(&self, density: Density, view: &CheckView) -> Part<'static, Press> {
+        let mut buttons = Vec::new();
+        if density == Density::Desktop {
+            let tasks = Button::new(Look::Plain, "Open Tasks", Press::Tasks);
+            buttons.push(tasks.when(!self.writing()));
+        }
+        let save = self.draft.save(view).ok();
+        let save = save.filter(|_| !self.writing() && self.problem.is_none());
         let label = self.draft.label(view);
-        let pressed = button(ui, density, &label, ButtonStyle::Primary, ready).clicked();
-        command.ok().filter(|_| pressed).map(Step::Save)
+        buttons.push(Button::new(Look::Primary, label, save.map(Press::Send)));
+        Part::Actions(buttons)
     }
 }
 
+/// Shows some parts of the page and returns the first press.
+fn put(ui: &mut Ui, key: &str, parts: Vec<Part<'_, Press>>) -> Option<Press> {
+    show_parts(ui, key, parts).into_iter().next()
+}
+
+fn small<'a>(words: impl Into<String>) -> Part<'a, Press> {
+    Part::Line(Line::Small(words.into()))
+}
+
 /// What a press on this page asks for.
-enum Step {
-    Stay,
+#[derive(Clone, Debug)]
+enum Press {
     Refresh,
+    Every(Frequency),
+    Toggle(ItemRef),
+    Agent(String),
     Folder,
-    Save(Request),
+    /// Goes to the computer as it stood on the screen.
+    Send(Request),
     Tasks,
 }

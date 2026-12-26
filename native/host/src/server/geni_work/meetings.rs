@@ -346,7 +346,7 @@ fn one(host: &mut Host, question: &mut Question, args: &Args<'_>) -> Result<Step
         let brief = host
             .workspace
             .shared_preparation(calendar.job, &calendar.event);
-        page["brief"] = json!(brief.map(|text| redacted(text, 2_000)));
+        page["brief"] = json!(brief.map(|text| redacted(&text, 2_000)));
     }
     Ok(Step::Done(page))
 }
@@ -391,7 +391,13 @@ fn create(host: &mut Host, _: &mut Question, args: &Args<'_>) -> Result<Draft> {
 
 fn edit(host: &mut Host, question: &mut Question, args: &Args<'_>) -> Result<Draft> {
     let event = host.event(question, args)?;
-    let Some((id, version)) = event.meeting.filter(|_| event.calendar.is_none()) else {
+    // A calendar service has to confirm a change of its own event.
+    let kept_here = |id| {
+        let meeting = host.workspace.meeting(id);
+        meeting.is_ok_and(|meeting| meeting.direct.is_none())
+    };
+    let own = event.meeting.filter(|_| event.calendar.is_none());
+    let Some((id, version)) = own.filter(|(id, _)| kept_here(*id)) else {
         return Err(told(ORIGINAL));
     };
     let mut review = base("Edit meeting", "Review meeting changes", &event.title);

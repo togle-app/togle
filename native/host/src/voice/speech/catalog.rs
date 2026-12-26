@@ -2,7 +2,7 @@
 //!
 //! The engine is whisper.cpp's own release build. Its Parakeet library hears
 //! 25 European languages, its Whisper library hears the others.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use togle_session::voice::SpeechState;
 
@@ -16,10 +16,17 @@ pub fn parakeet_hears(language: &str) -> bool {
     language == "auto" || PARAKEET_LANGUAGES.contains(&language)
 }
 
+/// The release of whisper.cpp that Togle is measured with.
+pub const RELEASE: &str = "b5454";
+const ENGINES: &str = "https://github.com/ggml-org/whisper.cpp/releases/download";
+const MODELS: &str = "https://huggingface.co";
+
 /// An engine build: the folder in its archive with the libraries, their file
-/// names and the size of the download.
+/// names, the size of the download and its checksum.
 pub struct Build {
     pub id: &'static str,
+    pub archive: &'static str,
+    pub sha256: &'static str,
     folder: &'static str,
     parakeet: &'static str,
     whisper: &'static str,
@@ -32,6 +39,8 @@ pub struct Build {
 const BUILDS: &[Build] = &[
     Build {
         id: "win-cuda",
+        archive: "whisper-bin-win-cuda-12.4.0-x64.zip",
+        sha256: "afef0b881c500958921c3f5523b50e59ee2ec9b6f5cbd25b324c51ed308a957a",
         folder: "Release",
         parakeet: "parakeet.dll",
         whisper: "whisper.dll",
@@ -41,6 +50,8 @@ const BUILDS: &[Build] = &[
     },
     Build {
         id: "win-cpu",
+        archive: "whisper-bin-x64.zip",
+        sha256: "6ba69e3482d7826214f90a6a9c84ca07782aec1e1d0c6a7c30c994fd5d816ccb",
         folder: "Release",
         parakeet: "parakeet.dll",
         whisper: "whisper.dll",
@@ -50,6 +61,8 @@ const BUILDS: &[Build] = &[
     },
     Build {
         id: "win-arm64",
+        archive: "whisper-bin-win-cpu-arm64.zip",
+        sha256: "28c37e7b598c3d9bbfef94f3bd67f2ee6f12b7c86f3da5edcf5e4308d615ff6d",
         folder: "Release",
         parakeet: "parakeet.dll",
         whisper: "whisper.dll",
@@ -59,6 +72,8 @@ const BUILDS: &[Build] = &[
     },
     Build {
         id: "linux-x64",
+        archive: "whisper-bin-ubuntu-x64.tar.gz",
+        sha256: "a72becf15d7917f990f6313867a52638b82b7f9ef237fb0c980dac56a135781c",
         folder: "whisper-bin-ubuntu-x64",
         parakeet: "libparakeet.so",
         whisper: "libwhisper.so",
@@ -68,6 +83,8 @@ const BUILDS: &[Build] = &[
     },
     Build {
         id: "linux-arm64",
+        archive: "whisper-bin-ubuntu-arm64.tar.gz",
+        sha256: "6b95ebfc60447df48e70ef00a73bdc3f41679ed2d01ef465827206a2ff325149",
         folder: "whisper-bin-ubuntu-arm64",
         parakeet: "libparakeet.so",
         whisper: "libwhisper.so",
@@ -78,6 +95,8 @@ const BUILDS: &[Build] = &[
     // One library for Apple silicon and Intel with both sets of functions.
     Build {
         id: "mac",
+        archive: "whisper-b5454-xcframework.zip",
+        sha256: "e57f8c48933000acabc13bb913fbe82805d483a2deff692cc6738836bd92393b",
         folder: "build-apple/whisper.xcframework/macos-arm64_x86_64/whisper.framework/Versions/A",
         parakeet: "whisper",
         whisper: "whisper",
@@ -90,35 +109,82 @@ const BUILDS: &[Build] = &[
 pub struct Model {
     pub id: &'static str,
     pub name: &'static str,
-    file: &'static str,
+    /// Where it is published.
+    from: &'static str,
+    pub file: &'static str,
     pub bytes: u64,
+    pub sha256: &'static str,
+}
+
+impl Build {
+    pub fn url(&self) -> String {
+        format!("{ENGINES}/{RELEASE}/{}", self.archive)
+    }
+
+    /// Whether this folder has the libraries of the build.
+    pub fn lies_in(&self, folder: &Path) -> bool {
+        let folder = folder.join(self.folder);
+        folder.join(self.parakeet).is_file()
+            && folder.join(self.whisper).is_file()
+            && self.backends.is_none_or(|file| folder.join(file).is_file())
+    }
+
+    #[cfg(test)]
+    pub fn folder(&self) -> &'static str {
+        self.folder
+    }
+
+    #[cfg(test)]
+    pub fn libraries(&self) -> impl Iterator<Item = &'static str> {
+        [self.parakeet, self.whisper]
+            .into_iter()
+            .chain(self.backends)
+    }
+}
+
+impl Model {
+    pub fn url(&self) -> String {
+        format!("{MODELS}/{}/resolve/main/{}", self.from, self.file)
+    }
+
+    pub fn path(&self, home: &Path) -> PathBuf {
+        home.join("models").join(self.file)
+    }
 }
 
 pub const PARAKEET: Model = Model {
     id: "parakeet",
     name: "Parakeet",
+    from: "ggml-org/parakeet-GGUF",
     file: "ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
     bytes: 668_757_119,
+    sha256: "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e",
 };
 /// The most accurate one first.
 const WHISPER: &[Model] = &[
     Model {
         id: "whisper-turbo",
         name: "Whisper large-v3-turbo",
+        from: "ggerganov/whisper.cpp",
         file: "ggml-large-v3-turbo-q5_0.bin",
         bytes: 574_041_195,
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
     },
     Model {
         id: "whisper-small",
         name: "Whisper small",
+        from: "ggerganov/whisper.cpp",
         file: "ggml-small-q5_1.bin",
         bytes: 190_085_487,
+        sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
     },
     Model {
         id: "whisper-base",
         name: "Whisper base",
+        from: "ggerganov/whisper.cpp",
         file: "ggml-base.bin",
         bytes: 147_951_465,
+        sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     },
 ];
 
@@ -172,12 +238,40 @@ pub struct Installed {
     pub name: String,
 }
 
-#[derive(Deserialize)]
-struct Record {
-    engine: String,
-    dir: String,
+impl Installed {
+    /// Whether one of its models hears this language.
+    pub fn hears(&self, language: &str) -> bool {
+        self.whisper.is_some() || self.parakeet.is_some() && parakeet_hears(language)
+    }
+}
+
+/// What an installation left. Older editions of Togle write the same.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Record {
     #[serde(default)]
-    models: Vec<String>,
+    pub release: String,
+    pub engine: String,
+    pub dir: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+impl Record {
+    pub fn path(home: &Path) -> PathBuf {
+        home.join("installed.json")
+    }
+
+    /// The installation in this folder and its build. The folder of the
+    /// engine lies below it.
+    pub fn read(home: &Path) -> Option<(Self, &'static Build)> {
+        let record = std::fs::read(Self::path(home)).ok()?;
+        let record: Self = serde_json::from_slice(&record).ok()?;
+        let plain = Path::new(&record.dir)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        let build = BUILDS.iter().find(|build| build.id == record.engine)?;
+        (plain && !record.dir.is_empty()).then_some((record, build))
+    }
 }
 
 /// Where the engine and the models are kept. Both editions of Togle use the
@@ -207,21 +301,13 @@ pub fn installed(home: &Path) -> Option<Installed> {
 }
 
 fn complete(home: &Path, size: impl Fn(&Path) -> Option<u64>) -> Option<Installed> {
-    let record = std::fs::read(home.join("installed.json")).ok()?;
-    let record: Record = serde_json::from_slice(&record).ok()?;
-    let plain = Path::new(&record.dir)
-        .components()
-        .all(|part| matches!(part, std::path::Component::Normal(_)));
-    let build = BUILDS.iter().find(|build| build.id == record.engine)?;
-    if !plain || record.dir.is_empty() {
-        return None;
-    }
+    let (record, build) = Record::read(home)?;
     let folder = home.join(&record.dir).join(build.folder);
     let recipe = |library: &str, model: &Model| {
         let recipe = Recipe {
             library: folder.join(library),
             backends: build.backends.map(|file| folder.join(file)),
-            model: home.join("models").join(model.file),
+            model: model.path(home),
             gpu: build.gpu,
         };
         let complete = record.models.iter().any(|id| id == model.id)

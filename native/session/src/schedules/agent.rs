@@ -138,7 +138,7 @@ mod tests {
     fn at<'a>(name: &'a str) -> Place<'a> {
         Place {
             name,
-            server: name == "TSOL",
+            server: name == "VEGA",
             runs_geni: name == "Laptop",
         }
     }
@@ -177,14 +177,14 @@ mod tests {
 
     #[test]
     fn a_named_computer_is_never_replaced() {
-        let text = "Use Codex on TSOL to check on staging";
+        let text = "Use Codex on VEGA to check on staging";
         assert_eq!(
-            read(text, "TSOL"),
+            read(text, "VEGA"),
             Some(("check on staging".into(), vec![1, 2]))
         );
         assert_eq!(read(text, "Laptop"), None);
-        assert!(read("Use Codex on my VPS to check tests", "TSOL").is_some());
-        assert!(read("Use Codex on this computer to check tests", "TSOL").is_none());
+        assert!(read("Use Codex on my VPS to check tests", "VEGA").is_some());
+        assert!(read("Use Codex on this computer to check tests", "VEGA").is_none());
         assert!(read("Use Codex on this computer to check tests", "Laptop").is_some());
         // Without "to", the computer's name has no clear end.
         assert_eq!(read("Have Codex on Work PC read files", "Work PC"), None);

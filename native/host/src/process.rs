@@ -1,8 +1,10 @@
 mod attached;
+mod shell;
 mod status;
 use crate::renderer::Renderer;
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+pub(crate) use shell::ShellRead;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -128,16 +130,30 @@ impl Watch {
 pub struct Process {
     pub session: Session,
     pub profile_home: Option<PathBuf>,
+    line: Arc<Line>,
+}
+
+/// Keys, screens and the size of one terminal. A copy works without the
+/// session table and ends nothing when it goes.
+pub struct Line {
     attached: Mutex<attached::Keys>,
     transcript: Arc<Mutex<Transcript>>,
     live: Arc<Mutex<Option<LiveProcess>>>,
-    input: Option<mpsc::SyncSender<Vec<u8>>>,
+    input: Mutex<Option<mpsc::SyncSender<Vec<u8>>>>,
     renderer: Option<Renderer>,
     /// The columns and rows that the program has.
     size: Mutex<(u16, u16)>,
-    /// When a window or a device last asked for its screen.
+    /// When a person last had its screen in a window or on a device.
     seen: Mutex<Instant>,
     watch: Arc<Watch>,
+}
+
+impl std::ops::Deref for Process {
+    type Target = Line;
+
+    fn deref(&self) -> &Line {
+        &self.line
+    }
 }
 
 /// A read can outlive its entry in the session table. It owns no keyboard
@@ -149,8 +165,8 @@ pub(crate) struct ScreenRead {
 }
 
 impl ScreenRead {
-    pub(crate) fn current(&self, process: &Process) -> bool {
-        Arc::ptr_eq(&self.transcript, &process.transcript)
+    pub(crate) fn current(&self, line: &Line) -> bool {
+        Arc::ptr_eq(&self.transcript, &line.transcript)
     }
 
     pub(crate) fn viewer(
@@ -277,7 +293,7 @@ impl Program for Mutex<Option<LiveProcess>> {
 impl Process {
     pub(crate) fn agent_port(&self) -> Result<AgentPort> {
         Ok(AgentPort {
-            input: self.input.as_ref().context("Session is stopping")?.clone(),
+            input: self.sender()?,
             transcript: self.transcript.clone(),
             live: Arc::downgrade(&self.live) as _,
             renderer: self.renderer.clone(),
@@ -582,6 +598,37 @@ fn a_terminal_does_not_restore_overrides_missing_from_the_parent() {
     }
 }
 
+/// The command prompt used to end right after such a start. Only a test that
+/// typed late enough noticed.
+#[cfg(all(windows, test))]
+#[test]
+fn a_program_runs_whichever_slash_its_path_has() -> Result<()> {
+    let windows = std::env::var("SystemRoot")?;
+    for path in [r"System32\cmd.exe", "System32/cmd.exe"] {
+        let program = PathBuf::from(format!(r"{windows}\{path}"));
+        let args = vec!["/D".into(), "/Q".into()];
+        let process = Process::spawn(7, program, args, std::env::temp_dir())?;
+        let (began, mut typed) = (Instant::now(), false);
+        let code = loop {
+            anyhow::ensure!(
+                began.elapsed() < Duration::from_secs(60),
+                "{path} is silent"
+            );
+            let output = process.read(0)?;
+            if let Some(code) = output.exit_code {
+                break code;
+            }
+            if !typed && output.bytes.contains(&b'>') {
+                process.send(b"exit 23\r".to_vec())?;
+                typed = true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!((typed, code), (true, 23), "{path}");
+    }
+    Ok(())
+}
+
 impl Process {
     pub fn spawn(id: u64, program: PathBuf, args: Vec<String>, folder: PathBuf) -> Result<Self> {
         Self::spawn_in(id, program, args, folder, None)
@@ -594,7 +641,19 @@ impl Process {
         folder: PathBuf,
         profile: Option<(Provider, &std::path::Path)>,
     ) -> Result<Self> {
-        Self::spawn_configured(id, program, args, folder, profile, None)
+        Self::spawn_configured(id, program, args, folder, profile, None, None)
+    }
+
+    /// An agent with the key for its tools. Nothing but its environment has it.
+    pub(crate) fn spawn_agent(
+        id: u64,
+        program: PathBuf,
+        args: Vec<String>,
+        folder: PathBuf,
+        profile: (Provider, &std::path::Path),
+        key: Option<&togle_session::SecretText>,
+    ) -> Result<Self> {
+        Self::spawn_configured(id, program, args, folder, Some(profile), None, key)
     }
 
     pub(crate) fn spawn_program(
@@ -606,7 +665,8 @@ impl Process {
         submitted: bool,
     ) -> Result<Self> {
         let monitor = status::Monitor::new(executable, submitted);
-        let mut process = Self::spawn_configured(id, program, args, folder, None, Some(monitor))?;
+        let mut process =
+            Self::spawn_configured(id, program, args, folder, None, Some(monitor), None)?;
         process.session.set_agent_status(process.program_status());
         Ok(process)
     }
@@ -618,6 +678,7 @@ impl Process {
         folder: PathBuf,
         profile: Option<(Provider, &std::path::Path)>,
         monitor: Option<status::Monitor>,
+        key: Option<&togle_session::SecretText>,
     ) -> Result<Self> {
         anyhow::ensure!(
             program.is_absolute() && program.is_file(),
@@ -635,6 +696,10 @@ impl Process {
         let pair = native_pty_system().openpty(grid(SIZE.0, SIZE.1))?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
+        // cmd.exe looks for its options in its own path too, and takes
+        // `System32/cmd.exe` for `/c md.exe`.
+        #[cfg(windows)]
+        let program: PathBuf = program.components().collect();
         let mut command = CommandBuilder::new(program);
         #[cfg(windows)]
         inherit_windows_environment(&mut command);
@@ -648,6 +713,9 @@ impl Process {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
             }
+        }
+        if let Some(key) = key {
+            command.env(crate::cli::tools::KEY, &key.0);
         }
         show_colors(&mut command);
         if let Some(monitor) = &monitor {
@@ -664,8 +732,12 @@ impl Process {
         let job = match child
             .as_raw_handle()
             .context("Missing terminal process handle")
-            .and_then(|handle| process_job(handle, profile.map(|(provider, _)| provider)))
-        {
+            .and_then(|handle| {
+                if monitor.is_some() {
+                    agents::enter(handle)?;
+                }
+                process_job(handle, profile.map(|(provider, _)| provider))
+            }) {
             Ok(job) => job,
             Err(error) => {
                 let _ = child.kill();
@@ -791,16 +863,92 @@ impl Process {
                 imported: None,
                 outside: None,
             },
-            attached: Mutex::default(),
             profile_home: profile.map(|(_, home)| home.to_owned()),
-            transcript,
-            live,
-            input: Some(input),
-            renderer,
-            size: Mutex::new(SIZE),
-            seen: Mutex::new(Instant::now()),
-            watch,
+            line: Arc::new(Line {
+                attached: Mutex::default(),
+                transcript,
+                live,
+                input: Mutex::new(Some(input)),
+                renderer,
+                size: Mutex::new(SIZE),
+                seen: Mutex::new(Instant::now()),
+                watch,
+            }),
         })
+    }
+
+    /// A terminal without a program behind it.
+    #[cfg(test)]
+    pub(crate) fn pretended(session: Session, updated: std::time::SystemTime) -> Self {
+        let transcript = Transcript {
+            exit_code: session.ended.then_some(0),
+            updated: Some(updated),
+            ..Transcript::default()
+        };
+        Self {
+            session,
+            profile_home: None,
+            line: Arc::new(Line {
+                attached: Mutex::default(),
+                transcript: Arc::new(Mutex::new(transcript)),
+                live: Arc::default(),
+                input: Mutex::new(None),
+                renderer: None,
+                size: Mutex::new(SIZE),
+                seen: Mutex::new(Instant::now()),
+                watch: Arc::default(),
+            }),
+        }
+    }
+
+    pub(crate) fn line(&self) -> Arc<Line> {
+        self.line.clone()
+    }
+
+    /// The agent that this terminal stays on.
+    pub(crate) fn agent(&self) -> Option<Provider> {
+        let cli = self.session.cli.as_ref();
+        cli.filter(|_| self.session.agent_item())
+            .map(|profile| profile.provider)
+    }
+
+    pub(crate) fn screen_read(&self) -> Option<ScreenRead> {
+        self.line.screen_read(self.session.program.is_some())
+    }
+
+    pub fn screen(&self, revision: Option<u64>, history_rows: u32) -> Result<Option<Screen>> {
+        self.looked();
+        self.screen_read()
+            .map(|reader| reader.read(revision, history_rows, None))
+            .transpose()
+    }
+
+    pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {
+        self.send_checked(bytes, None)
+    }
+
+    pub(crate) fn send_checked(
+        &self,
+        bytes: Vec<u8>,
+        retry: Option<&InputFull>,
+    ) -> Result<Option<String>> {
+        self.line.send(self.agent(), bytes, retry)
+    }
+
+    pub fn stop(&mut self) -> Result<()> {
+        if let Some(live) = self.live.lock().unwrap().as_mut() {
+            live.stop()?;
+            self.transcript.lock().unwrap().stopped = true;
+        }
+        self.input.lock().unwrap().take();
+        Ok(())
+    }
+}
+
+impl Line {
+    fn sender(&self) -> Result<mpsc::SyncSender<Vec<u8>>> {
+        let input = self.input.lock().unwrap();
+        input.clone().context("Session is stopping")
     }
 
     /// `tell` hears of the next change of the screen, once.
@@ -850,28 +998,25 @@ impl Process {
         self.transcript.lock().unwrap().exit()
     }
 
-    pub(crate) fn screen_read(&self) -> Option<ScreenRead> {
-        let renderer = self.renderer.clone()?;
+    /// A person has it in a window or on a device.
+    pub(crate) fn looked(&self) {
         *self.seen.lock().unwrap() = Instant::now();
+    }
+
+    /// `program` says that Togle knows the agent only by its screen.
+    pub(crate) fn screen_read(&self, program: bool) -> Option<ScreenRead> {
+        let renderer = self.renderer.clone()?;
         Some(ScreenRead {
             renderer,
             transcript: self.transcript.clone(),
-            program: self.session.program.is_some(),
+            program,
         })
     }
 
-    pub fn screen(&self, revision: Option<u64>, history_rows: u32) -> Result<Option<Screen>> {
-        self.screen_read()
-            .map(|reader| reader.read(revision, history_rows, None))
-            .transpose()
-    }
-
-    pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {
-        self.send_checked(bytes, None)
-    }
-
-    pub(crate) fn send_checked(
+    /// Keys of a person. `agent` keeps the terminal on its conversation.
+    pub(crate) fn send(
         &self,
+        agent: Option<Provider>,
         bytes: Vec<u8>,
         retry: Option<&InputFull>,
     ) -> Result<Option<String>> {
@@ -879,16 +1024,12 @@ impl Process {
         // The owner retries a full queue on the same input sequence. Do
         // not even update its key filter while Chat is checking an echo.
         self.check_input(&self.transcript.lock().unwrap(), retry)?;
-        if let Some(profile) = self
-            .session
-            .cli
-            .as_ref()
-            .filter(|_| self.session.agent_item())
-        {
+        if let Some(provider) = agent {
             let mut keys = self.attached.lock().unwrap();
             let mut next = keys.clone();
-            let filtered = next.filter(profile.provider, &bytes, || {
-                self.screen(None, 0).ok().flatten()?.frame
+            let filtered = next.filter(provider, &bytes, || {
+                let reader = self.screen_read(false)?;
+                reader.read(None, 0, None).ok()?.frame
             });
             // Commit the line only after the PTY accepted the write. On a
             // full queue the same sequence can safely be tried again.
@@ -899,6 +1040,13 @@ impl Process {
             return Ok(filtered.notice);
         }
         let submitted = matches!(bytes.last(), Some(b'\r' | b'\n' | 3));
+        let empty = matches!(bytes.as_slice(), b"\r" | b"\n" | b"\r\n" | [3]);
+        if !empty
+            && let Some(renderer) = &self.renderer
+            && !self.transcript.lock().unwrap().manual_edit
+        {
+            renderer.begin();
+        }
         self.enqueue_checked(bytes, Some(!submitted), retry)?;
         Ok(None)
     }
@@ -931,9 +1079,7 @@ impl Process {
             .monitor
             .as_ref()
             .and_then(|monitor| monitor.after_keys(&bytes));
-        self.input
-            .as_ref()
-            .context("Session is stopping")?
+        self.sender()?
             .try_send(bytes)
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => {
@@ -960,7 +1106,7 @@ impl Process {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        anyhow::ensure!(self.input.is_some(), "Session is stopping");
+        self.sender()?;
         let live = self.live.lock().unwrap();
         let live = live.as_ref().context("Session ended")?;
         let mut size = self.size.lock().unwrap();
@@ -983,20 +1129,21 @@ impl Process {
         self.watch.changed();
         Ok(())
     }
-
-    pub fn stop(&mut self) -> Result<()> {
-        if let Some(live) = self.live.lock().unwrap().as_mut() {
-            live.stop()?;
-            self.transcript.lock().unwrap().stopped = true;
-        }
-        self.input.take();
-        Ok(())
-    }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+impl Process {
+    /// Whether this program runs in the terminal, or something that runs there
+    /// started it. A program that left the terminal's job or its Unix session
+    /// does not count, and neither does one that nobody can ask about.
+    pub(crate) fn started(&self, pid: u32) -> bool {
+        let live = self.live.lock().unwrap();
+        live.as_ref().is_some_and(|live| live.started(pid))
     }
 }
 
@@ -1010,6 +1157,36 @@ fn grid(cols: u16, rows: u16) -> PtySize {
 }
 
 impl LiveProcess {
+    /// Every terminal is a session of its own, and its programs stay in it.
+    #[cfg(unix)]
+    fn runs(&self, pid: u32) -> bool {
+        let leader = self
+            .child
+            .process_id()
+            .and_then(|pid| i32::try_from(pid).ok());
+        let session = i32::try_from(pid).map(|pid| unsafe { libc::getsid(pid) });
+        leader.is_some_and(|leader| session == Ok(leader))
+    }
+
+    #[cfg(windows)]
+    fn runs(&self, pid: u32) -> bool {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::{
+            JobObjects::IsProcessInJob,
+            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        };
+
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            return false;
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut inside = 0;
+        let job = self.job.as_raw_handle();
+        let asked = unsafe { IsProcessInJob(process.as_raw_handle(), job, &mut inside) };
+        asked != 0 && inside != 0
+    }
+
     #[cfg(unix)]
     fn stop(&mut self) -> Result<()> {
         let leader = self
@@ -1033,6 +1210,21 @@ impl LiveProcess {
     }
 
     #[cfg(windows)]
+    fn started(&self, pid: u32) -> bool {
+        in_job(pid, &self.job) == Some(true)
+    }
+
+    #[cfg(unix)]
+    fn started(&self, pid: u32) -> bool {
+        // portable-pty makes the CLI the leader of a session of its own.
+        let Some(leader) = self.child.process_id() else {
+            return false;
+        };
+        let session = unsafe { libc::getsid(pid as libc::pid_t) };
+        session > 0 && session as u32 == leader
+    }
+
+    #[cfg(windows)]
     fn stop(&mut self) -> Result<()> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
@@ -1044,6 +1236,67 @@ impl LiveProcess {
     }
 }
 
+/// Whether a program belongs to a job. `None` when Windows does not say.
+#[cfg(windows)]
+fn in_job(pid: u32, job: &std::os::windows::io::OwnedHandle) -> Option<bool> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::{
+        JobObjects::IsProcessInJob,
+        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return None;
+    }
+    // The handle has no other owner.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut inside = 0;
+    let asked = unsafe {
+        IsProcessInJob(
+            process.as_raw_handle(),
+            job.as_raw_handle(),
+            &raw mut inside,
+        )
+    };
+    (asked != 0).then_some(inside != 0)
+}
+
+/// One Windows job around every agent that this host starts, with everything
+/// that such an agent starts. It ends nothing and limits nothing. It only says
+/// who belongs to an agent.
+#[cfg(windows)]
+pub(crate) mod agents {
+    use anyhow::{Context, Result};
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
+        sync::LazyLock,
+    };
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+
+    static JOB: LazyLock<Option<OwnedHandle>> = LazyLock::new(|| {
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        (!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
+    });
+
+    /// The agent enters it before its own job, which then lies inside.
+    pub fn enter(process: RawHandle) -> Result<()> {
+        let job = JOB
+            .as_ref()
+            .context("Could not make the job of the agents")?;
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("Could not assign the agent to its Windows job");
+        }
+        Ok(())
+    }
+
+    pub fn has(pid: u32) -> Option<bool> {
+        super::in_job(pid, JOB.as_ref()?)
+    }
+}
+
+/// With a provider the program is an agent.
 #[cfg(windows)]
 pub(crate) fn process_job(
     process: std::os::windows::io::RawHandle,
@@ -1051,6 +1304,10 @@ pub(crate) fn process_job(
 ) -> Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::System::JobObjects::*;
+
+    if provider.is_some() {
+        agents::enter(process)?;
+    }
 
     // The owned handle is the only owner of this unnamed job.
     let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };

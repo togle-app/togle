@@ -22,9 +22,7 @@ pub(super) fn path(root: &Path, id: u64) -> PathBuf {
 }
 
 pub(crate) fn has_continued_codex(root: &Path, id: u64) -> Result<bool> {
-    path(root, id)
-        .try_exists()
-        .context("Could not check the Codex terminal record")
+    crate::save::exists(&path(root, id)).context("Could not check the Codex terminal record")
 }
 
 pub(crate) fn continued_codex(root: &Path, id: u64) -> Result<Option<Session>> {

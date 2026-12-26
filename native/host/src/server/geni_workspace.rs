@@ -96,9 +96,17 @@ impl Host {
         client: u64,
         context: String,
         folder: PathBuf,
-        prompt: Prompt,
+        mut prompt: Prompt,
     ) -> Result<Reply> {
-        let question = self.desktop_purpose(client, &prompt);
+        if let Some(thread) = &mut prompt.thread {
+            // The answer goes to the agent that has the item now.
+            thread.topic = self.workspace.assignments().keep(thread.topic.clone());
+        }
+        // A question about one item is never a command.
+        let question = match prompt.thread {
+            Some(_) => None,
+            None => self.desktop_purpose(client, &prompt),
+        };
         let activity = if question
             .as_ref()
             .is_some_and(|q| matches!(q.purpose, Purpose::Activity))

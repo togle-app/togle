@@ -1,4 +1,4 @@
-use super::*;
+use super::{editor::Edit, view::Press, *};
 use egui::vec2;
 use togle_session::{
     Provider,
@@ -117,33 +117,23 @@ fn sessions_are_opened_only_after_a_matching_reply_while_visible() {
     let mut panel = Goals::default();
     panel.configure(true);
     let source = view("1", true);
-    let row = source.sessions[0].clone();
-    let target = row.target.clone();
-    let opening = || Request::Open {
+    let target = source.sessions[0].target.clone();
+    let opening = |at: &str| Request::Open {
         target: target.clone(),
-        at: None,
+        at: Some(at.into()),
     };
     let result = || Reply::Located {
         target: target.clone(),
         terminal: true,
         process: Some(98),
     };
-    let read = |panel: &mut Goals| {
-        panel.updates("");
-        assert_eq!(panel.take_request(false), Some(Request::Updates));
-        panel.receive(Reply::Updates {
-            partial: false,
-            rows: vec![togle_session::goals::SessionUpdate {
-                updated_at: 0,
-                session: row.clone(),
-                detail: None,
-                marks: None,
-            }],
-        });
-        panel.queued = Some(opening());
-        assert_eq!(panel.take_request(false), Some(opening()));
+    let ask = |panel: &mut Goals| {
+        panel.view = Some(source.clone());
+        panel.list_sessions();
+        panel.queued = Some(opening("1"));
+        assert_eq!(panel.take_request(false), Some(opening("1")));
     };
-    read(&mut panel);
+    ask(&mut panel);
     assert!(panel.take_location().is_none());
     panel.receive(result());
     assert_eq!(
@@ -157,17 +147,17 @@ fn sessions_are_opened_only_after_a_matching_reply_while_visible() {
     );
     assert!(panel.take_location().is_none() && !panel.shown());
 
-    read(&mut panel);
+    ask(&mut panel);
     panel.close();
     panel.receive(result());
     assert!(panel.take_location().is_none());
 
-    read(&mut panel);
+    ask(&mut panel);
     panel.interrupt();
     panel.receive(result());
-    assert!(panel.take_location().is_none() && panel.browser.rows.is_none());
+    assert!(panel.take_location().is_none());
 
-    read(&mut panel);
+    ask(&mut panel);
     let mut stale = target.clone();
     stale.version.push('2');
     panel.receive(Reply::Located {
@@ -177,19 +167,11 @@ fn sessions_are_opened_only_after_a_matching_reply_while_visible() {
     });
     assert!(panel.take_location().is_none());
 
-    panel.close();
-    panel.screen = Screen::Sessions;
-    panel.view = Some(source.clone());
-    panel.queued = Some(Request::Open {
-        target: target.clone(),
-        at: Some("1".into()),
-    });
+    // The list on the screen is another one by now.
+    panel.queued = Some(opening("1"));
     panel.view = Some(view("2", true));
     assert!(panel.take_request(true).is_none() && panel.problem.is_some());
-    panel.queued = Some(Request::Open {
-        target: target.clone(),
-        at: Some("2".into()),
-    });
+    panel.queued = Some(opening("2"));
     assert!(matches!(
         panel.take_request(true),
         Some(Request::Open { .. })
@@ -261,44 +243,6 @@ fn a_remote_open_survives_a_poll_and_cannot_be_redirected_to_a_local_twin() {
     assert_eq!(link.host.as_deref(), Some("other"));
     assert_eq!(link.session, local.target.session);
     assert!(link.terminal && link.process.is_none());
-}
-
-#[test]
-fn an_ambiguous_or_refreshed_session_cannot_receive_an_old_click() {
-    use togle_session::goals::SessionUpdate;
-    let mut panel = Goals::default();
-    panel.configure(true);
-    panel.updates("");
-    let mut row = SessionUpdate {
-        updated_at: 0,
-        session: view("1", true).sessions[0].clone(),
-        detail: None,
-        marks: None,
-    };
-    panel.take_request(false);
-    panel.receive(Reply::Updates {
-        partial: false,
-        rows: vec![row.clone(), row.clone()],
-    });
-    assert!(panel.browser.rows.is_none() && panel.problem.is_some());
-    panel.checked = None;
-    panel.take_request(true);
-    panel.receive(Reply::Updates {
-        partial: false,
-        rows: vec![row.clone()],
-    });
-    panel.checked = None;
-    assert_eq!(panel.take_request(true), Some(Request::Updates));
-    panel.queued = Some(Request::Open {
-        target: row.session.target.clone(),
-        at: None,
-    });
-    row.session.target.version.push('2');
-    panel.receive(Reply::Updates {
-        partial: false,
-        rows: vec![row],
-    });
-    assert!(panel.take_request(true).is_none() && panel.problem.is_some());
 }
 
 fn changed_draft() -> (Goals, GoalView, Request) {
@@ -417,9 +361,7 @@ fn failed_refresh_hides_edits_until_the_same_scope_can_read_again() {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if panel.shown() {
-                        panel.show(ui, Density::Touch, ("Geni", "Computer"));
-                    } else {
-                        panel.home(ui, Density::Touch, true);
+                        panel.show(ui, ("Geni", "Computer"));
                     }
                 });
             },
@@ -442,11 +384,7 @@ fn failed_refresh_hides_edits_until_the_same_scope_can_read_again() {
         && label != "Send to agent"));
     assert!(hidden.iter().any(|label| label == "Discard edits"));
     panel.close();
-    assert!(
-        inspect(&mut panel)
-            .iter()
-            .any(|label| label == "Review edits")
-    );
+    assert!(inspect(&mut panel).is_empty() && panel.dirty());
     assert_eq!(panel.take_request(true), Some(Request::View));
     panel.receive(Reply::View { view: current });
     panel.screen = Screen::Plan;
@@ -456,73 +394,108 @@ fn failed_refresh_hides_edits_until_the_same_scope_can_read_again() {
     assert!(!visible.iter().any(|label| label == "Send to agent"));
 }
 
+/// Only a press on the message sends it, with the words on the screen.
 #[test]
-fn narrow_screens_keep_the_selection_and_review_inside_the_panel() {
-    for (density, size) in [
-        (Density::Touch, vec2(320., 208.)),
-        (Density::Touch, vec2(411., 655.)),
-        (Density::Desktop, vec2(358., 580.)),
-    ] {
+fn a_message_goes_out_as_it_stands_and_can_be_reset() {
+    let ctx = egui::Context::default();
+    let (mut panel, current, send) = changed_draft();
+    let target = current.linked[0].clone();
+    panel.press(&ctx, Press::Message(target.clone()));
+    assert_eq!(panel.queued.take(), Some(send));
+
+    panel.press(&ctx, Press::Reset(target.clone()));
+    assert!(!panel.plan.as_ref().unwrap().dirty());
+    let plan = panel.plan.as_mut().unwrap();
+    plan.suggestions[0].draft.text = " ".into();
+    panel.press(&ctx, Press::Message(target.clone()));
+    assert!(panel.queued.is_none(), "it says nothing");
+
+    panel.press(&ctx, Press::Reset(target.clone()));
+    panel.view.as_mut().unwrap().sessions[0].can_send = false;
+    panel.press(&ctx, Press::Message(target));
+    assert!(panel.queued.is_none(), "the agent takes no message now");
+}
+
+/// The update keeps a goal that someone saved. It goes only after a second
+/// yes.
+#[test]
+fn a_saved_goal_stays_until_someone_clears_it_twice() {
+    let ctx = egui::Context::default();
+    let mut panel = Goals::default();
+    panel.configure(true);
+    panel.receive_view(view("v1", true));
+    let steps = panel.summary(true).unwrap();
+    assert_eq!(steps.title, Some("Ship pricing page"));
+    let mut steps = steps.steps.into_iter();
+    let edit = steps.find(|(words, _)| words == "Edit goal");
+    panel.step(edit.expect("the goal can be edited").1);
+    assert!(panel.shown() && !panel.dirty());
+    panel.receive_view(view("v1", true));
+
+    // Its sessions are those that someone linked before.
+    let current = view("v1", true);
+    let second = current.sessions[1].target.clone();
+    panel.press(&ctx, Press::Edit(Edit::Toggle(second.clone())));
+    let chosen = panel.editor.as_ref().unwrap().chosen(&current);
+    assert_eq!(chosen, [current.linked[0].clone(), second.clone()]);
+    assert!(panel.dirty());
+    panel.press(&ctx, Press::Edit(Edit::Toggle(second)));
+    assert!(!panel.dirty());
+
+    panel.press(&ctx, Press::Edit(Edit::Ask(true)));
+    assert!(panel.queued.is_none() && !panel.writing());
+    let at = "v1".to_owned();
+    panel.press(&ctx, Press::Send(Request::Clear { at }, false));
+    assert!(matches!(
+        panel.take_request(false),
+        Some(Request::Clear { .. })
+    ));
+}
+
+#[test]
+fn narrow_pages_keep_the_selection_and_review_inside_the_panel() {
+    for size in [vec2(320., 208.), vec2(411., 655.), vec2(358., 580.)] {
         let ctx = egui::Context::default();
         crate::theme::register_fonts(&ctx);
-        let mut panel = Goals::default();
-        panel.configure(true);
+        let (mut panel, current, _) = changed_draft();
+        panel.close();
         panel.open("");
-        panel.take_request(true);
-        panel.receive(Reply::View {
-            view: GoalView {
-                computers: true,
-                partial: true,
-                ..view("v1", true)
-            },
+        panel.receive_view(GoalView {
+            computers: true,
+            partial: true,
+            ..current
         });
+        assert!(panel.editor.is_some() && panel.plan.is_some());
         let place = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-        panel.browser.rows = Some(
-            panel
-                .view
-                .as_ref()
-                .unwrap()
-                .sessions
-                .iter()
-                .cloned()
-                .map(|session| togle_session::goals::SessionUpdate {
-                    updated_at: 0,
-                    session,
-                    detail: Some("A long detail ".repeat(26)),
-                    marks: None,
-                })
-                .collect(),
-        );
-        for screen in [
-            Screen::Edit,
-            Screen::Sessions,
-            Screen::Updates,
-            Screen::Home,
-        ] {
+        for screen in [Screen::Edit, Screen::Sessions, Screen::Plan, Screen::Home] {
             panel.screen = screen;
             for _ in 0..3 {
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(place),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            if panel.shown() {
-                                panel.show(ui, density, ("Geni", "Office computer"));
-                            } else {
-                                panel.home(ui, density, true);
-                            }
-                            assert!(
-                                ui.min_rect().right() <= place.right() + 1.,
-                                "{size:?} {:?}",
-                                ui.min_rect()
-                            );
-                        });
-                    },
-                );
+                let input = egui::RawInput {
+                    screen_rect: Some(place),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if panel.shown() {
+                            panel.show(ui, ("Geni", "Office computer"));
+                        }
+                        assert!(
+                            ui.min_rect().right() <= place.right() + 1.,
+                            "{size:?} {:?}",
+                            ui.min_rect()
+                        );
+                    });
+                });
             }
         }
-        assert!(!panel.dirty());
+    }
+}
+
+impl Goals {
+    /// The computer answers a question about the goal.
+    fn receive_view(&mut self, view: GoalView) {
+        self.queued = None;
+        self.loading = Some(Request::View);
+        self.receive(Reply::View { view });
     }
 }

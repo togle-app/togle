@@ -44,7 +44,7 @@ mod tests {
     use super::*;
     use crate::{
         theme,
-        ui::{ToolbarIcon, dialog, page::Page},
+        ui::{dialog, page::Page},
     };
     use egui::{Id, vec2};
 
@@ -141,7 +141,8 @@ mod tests {
             let mut seen = (false, false);
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let arrow = ToolbarIcon::Back.show(ui, density, false, "Back to agents");
+                    let arrow = ui.button("Back to agents");
+                    let arrow = arrow_back(ui, density, arrow);
                     seen.0 |= arrow.clicked();
                 });
                 seen.1 |= take_back(ctx);

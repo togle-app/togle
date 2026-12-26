@@ -1,8 +1,8 @@
 //! What stands in a terminal without a screen: that its agent opens, or what
 //! someone can do when it does not.
-use super::{BannerButton, Density, lines::Passage, page::Face};
-use crate::terminal_look::TerminalLook;
-use egui::{FontId, Rect, Spinner, Ui, UiBuilder, Vec2, accesskit::Live, pos2, vec2};
+use super::{BannerButton, Density, lines::Passage};
+use crate::{terminal_look::TerminalLook, view};
+use egui::{FontId, Rect, Spinner, Ui, UiBuilder, Vec2, accesskit::Live, pos2};
 
 /// The widest line of words.
 const WIDE: f32 = 380.;
@@ -50,18 +50,18 @@ impl<T> Vacant<'_, T> {
         let problem = self
             .problem
             .map(|problem| words(problem, crate::theme::palette(ui.visuals()).danger, room));
-        let buttons: Vec<_> = self
-            .buttons
-            .into_iter()
-            .map(|button| {
-                let face = Face::small(ui, density, button.label, button.style);
-                (face, button.action, button.enabled)
+        let p = view::colors(ui);
+        let buttons = self.buttons.into_iter().enumerate();
+        let buttons: Vec<_> = buttons
+            .map(|(index, button)| {
+                let button = button.draw(p).id(("vacant", index));
+                view::lay(ui, button, None, None)
             })
             .collect();
         let gap = 8.;
-        let row: f32 = buttons.iter().map(|(face, ..)| face.size.x + gap).sum();
+        let row: f32 = buttons.iter().map(|button| button.size().x + gap).sum();
         let stacked = row - gap > pane.width() - 16.;
-        let high = buttons.iter().map(|(face, ..)| face.size.y);
+        let high = buttons.iter().map(|button| button.size().y);
         let high = if stacked {
             high.map(|high| high + gap).sum::<f32>() - gap
         } else {
@@ -90,15 +90,13 @@ impl<T> Vacant<'_, T> {
         top += 14.;
         let mut left = pane.center().x - (row - gap) / 2.;
         let mut pressed = None;
-        for (index, (face, action, enabled)) in buttons.into_iter().enumerate() {
-            let size = face.size;
+        for button in buttons {
+            let size = button.size();
             if stacked {
                 left = pane.center().x - size.x / 2.;
             }
-            let place = Rect::from_min_size(pos2(left, top), vec2(size.x, size.y));
-            if face.place(ui, id.with(index), place, enabled).clicked() {
-                pressed = Some(action);
-            }
+            let seen = button.show(ui, pos2(left, top));
+            pressed = seen.actions.into_iter().next().or(pressed);
             if stacked {
                 top += size.y + gap;
             } else {

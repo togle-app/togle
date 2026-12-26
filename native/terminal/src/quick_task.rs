@@ -1,12 +1,15 @@
 use crate::clipboard::Pasting;
+use crate::launcher::{
+    asked,
+    refresh::{self, Course},
+};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::ui::SessionNames;
 use togle_session::{
-    Action, AgentProfile, AgentStart, AgentStarted, LocalSetup, PairedHost, Provider, Reply,
-    Session,
+    Action, AgentProfile, LocalSetup, PairedHost, Provider, Reply, Session, TaskAccount,
 };
 
 fn launch_terminal(provider: Provider, id: &str, folder: impl Into<PathBuf>) -> Action {
@@ -28,37 +31,17 @@ fn valid_assignment_prompt(prompt: &str) -> bool {
 mod assignment;
 mod files;
 mod group;
+mod job;
 mod memory;
+mod naming;
 mod remote;
 mod view;
 mod window;
-pub(crate) use assignment::TaskAssignment;
+pub(crate) use assignment::{Around as StartsOn, TaskAssignment};
 pub(crate) use group::{GroupPicker, GroupTarget};
 use memory::Memory;
 use remote::Remote;
 use view::{Around, Ask};
-
-pub(crate) fn project_picker(ui: &mut egui::Ui, project: &mut Option<PathBuf>, fallback: &str) {
-    let path = project.as_deref().unwrap_or_else(|| Path::new(fallback));
-    let picked = ui
-        .horizontal_wrapped(|ui| {
-            ui.weak(path.to_string_lossy());
-            if ui.small_button("Choose folder…").clicked() {
-                let picker = rfd::FileDialog::new();
-                return if path.is_dir() {
-                    picker.set_directory(path)
-                } else {
-                    picker
-                }
-                .pick_folder();
-            }
-            None
-        })
-        .inner;
-    if let Some(picked) = picked {
-        *project = Some(picked);
-    }
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Destination {
@@ -133,6 +116,8 @@ pub(crate) struct Opening {
     pub asks: bool,
     pub provider: Option<Provider>,
     pub folder: Option<PathBuf>,
+    /// The account of the task that these words make. Its agent comes from it.
+    pub account: Option<TaskAccount>,
 }
 
 /// The task box. It opens over any app, gives words and files to a new agent
@@ -155,6 +140,8 @@ pub struct QuickTask {
     task: Option<(u64, String)>,
     call: Option<(String, PathBuf)>,
     asks: bool,
+    /// The account of the new task, when the page that opened it chose one.
+    works_for: Option<TaskAccount>,
     group: Option<GroupPicker>,
     account: Option<(Provider, String)>,
     focus_editor: bool,
@@ -162,19 +149,32 @@ pub struct QuickTask {
     memory: Memory,
     memory_file: Option<PathBuf>,
     hosts: Vec<PairedHost>,
-    checked: Option<Instant>,
-    checked_setup: Option<Instant>,
+    host_read: refresh::Watch,
+    setup_read: refresh::Watch,
     remote: Option<Remote>,
+    /// The press on Start or Send that the host works on.
+    work: Option<Course<job::End>>,
+    setting: Option<Setting>,
+    new_setup: bool,
     starting: Option<(u64, Instant)>,
     new_task: Option<(u64, u32)>,
     can_link: bool,
     can_start: bool,
-    last_check: Option<Instant>,
+    ready_read: refresh::Watch,
     error: Option<String>,
     /// These words are for something else. Someone can clear them.
     clears: bool,
     /// The task went out, and something about it did not work.
     notice: Option<String>,
+}
+
+/// The profile that was saved, and the agents and profiles from after it.
+type Added = (Result<Option<AgentProfile>, String>, Option<LocalSetup>);
+
+/// An agent that installs or an account that the host saves, for this box.
+struct Setting {
+    says: &'static str,
+    course: Course<Added>,
 }
 
 type Call<'a> = dyn FnMut(Action) -> std::io::Result<Reply> + 'a;
@@ -209,7 +209,7 @@ impl QuickTask {
     pub fn reopen(&mut self) {
         self.open = true;
         self.focus_editor = true;
-        self.checked = None;
+        self.host_read.again();
     }
 
     /// Opens it with something new in it, also over another app.
@@ -226,25 +226,40 @@ impl QuickTask {
             asks,
             provider,
             folder,
+            account,
         } = opening;
+        self.works_for = account;
         self.draft.text = prompt;
         (self.title, self.task, self.call, self.asks) = (title, task, call, asks);
         self.project = folder;
         let profiles = setup.background_profiles();
         let wanted = |profile: &&&AgentProfile| Some(profile.provider) == provider;
-        self.choice = profiles
-            .iter()
-            .filter(wanted)
-            .map(|profile| Choice::profile(profile))
-            .find(|choice| self.remembers(choice))
-            .or_else(|| profiles.iter().find(wanted).map(|p| Choice::profile(p)));
+        let mut last = profiles.iter().filter(wanted);
+        let last = last.find(|profile| self.remembers(&Choice::profile(profile)));
+        let start = last.or_else(|| profiles.iter().find(wanted)).copied();
+        // What someone chose for the account comes before the last one, as far
+        // as it is this agent.
+        let chosen = start.map(|start| setup.defaults().instead(start));
+        let chosen = chosen.filter(|chosen| wanted(&chosen)).or(start);
+        self.choice = chosen.map(Choice::profile);
     }
 
-    pub(crate) fn open_from_tasks(&mut self, prompt: String, setup: &LocalSetup) {
+    /// Opens it for the words of a task, and of its account when it has one.
+    pub(crate) fn open_for(
+        &mut self,
+        prompt: String,
+        account: Option<TaskAccount>,
+        setup: &LocalSetup,
+    ) {
         let opening = Opening {
             prompt,
+            account,
             ..Opening::default()
         };
+        self.open_page(opening, setup);
+    }
+
+    fn open_page(&mut self, opening: Opening, setup: &LocalSetup) {
         self.open_with(opening, setup);
         self.from_page = true;
         if self.clears {
@@ -278,6 +293,7 @@ impl QuickTask {
         self.task = None;
         self.call = None;
         self.asks = false;
+        self.works_for = None;
         self.group = None;
         self.account = None;
         self.project = None;
@@ -294,7 +310,9 @@ impl QuickTask {
     }
 
     fn busy(&self) -> bool {
-        self.starting.is_some() || self.remote.as_ref().is_some_and(Remote::sending)
+        self.work.is_some()
+            || self.starting.is_some()
+            || self.remote.as_ref().is_some_and(Remote::sending)
     }
 
     pub fn has_unfinished_input(&self) -> bool {
@@ -355,14 +373,11 @@ impl QuickTask {
     }
 
     fn refresh_hosts(&mut self, client: &mut Client) {
-        if self
-            .checked
-            .is_some_and(|last| last.elapsed() < Duration::from_secs(5))
-        {
+        let every = Duration::from_secs(5);
+        let Some(reply) = self.host_read.look(client, every, || Action::DeviceSetup) else {
             return;
-        }
-        self.checked = Some(Instant::now());
-        self.hosts = match client.call(Action::DeviceSetup) {
+        };
+        self.hosts = match reply {
             Ok(Reply::DeviceSetup(status)) if status.available => status.hosts,
             _ => Vec::new(),
         };
@@ -377,15 +392,15 @@ impl QuickTask {
     }
 
     /// While an agent installs, its progress comes with the setup.
-    fn refresh_setup(&mut self, client: &mut Client, setup: &mut LocalSetup, now: bool) {
-        let installing = setup.agents.iter().any(|agent| agent.installing);
-        let waits = self
-            .checked_setup
-            .is_some_and(|last| last.elapsed() < Duration::from_secs(1));
-        if (now || installing && !waits)
-            && let Ok(Reply::LocalSetup(latest)) = client.call(Action::LocalSetup)
-        {
-            self.checked_setup = Some(Instant::now());
+    fn refresh_setup(&mut self, client: &mut Client, setup: &mut LocalSetup) {
+        let read = if setup.agents.iter().any(|agent| agent.installing) {
+            let every = Duration::from_secs(1);
+            self.setup_read.read(client, every, || Action::LocalSetup)
+        } else {
+            self.setup_read.pause();
+            None
+        };
+        if let Some(Ok(Reply::LocalSetup(latest))) = read {
             *setup = latest;
         }
     }
@@ -401,10 +416,27 @@ impl QuickTask {
             Some(remote) => remote.profiles(),
             None => setup.background_profiles(),
         };
-        let choices = || profiles.iter().map(|profile| Choice::profile(profile));
-        self.choice = choices()
-            .find(|choice| self.remembers(choice))
-            .or_else(|| choices().next());
+        // For a task of one account only its agents are offered to start.
+        let account = self.works_for;
+        let fits = |profile: &&&AgentProfile| account.is_none_or(|one| one.takes(&profile.name));
+        let choices = || {
+            let fitting = profiles.iter().filter(fits);
+            fitting.map(|profile| Choice::profile(profile))
+        };
+        let defaults = match &self.remote {
+            Some(remote) => remote.defaults(),
+            None => Some(setup.defaults()),
+        };
+        let owned = account.and_then(|one| defaults.as_ref()?.of(one));
+        self.choice = owned.map(Choice::profile).or_else(|| {
+            let last = choices().find(|choice| self.remembers(choice));
+            let start = last.or_else(|| choices().next())?;
+            // What someone chose for the account comes before the last one.
+            let mut own = profiles.iter();
+            let own = own.find(|profile| Choice::profile(profile) == start);
+            let chosen = own.zip(defaults.as_ref());
+            Some(chosen.map_or(start, |(own, all)| Choice::profile(all.instead(own))))
+        });
     }
 
     /// The words with what the call adds to them.
@@ -466,23 +498,29 @@ impl QuickTask {
         setup: &mut LocalSetup,
         folder: &str,
     ) -> Option<Destination> {
+        self.settle_setting(client, setup);
         self.can_link = client.supports_linked_agent_tasks();
         self.can_start = client.supports_agent_start();
         if !self.open && !self.busy() {
-            self.checked = None;
+            self.host_read.again();
             return None;
         }
         self.refresh_hosts(client);
-        self.refresh_setup(client, setup, false);
+        self.refresh_setup(client, setup);
         let page = self.from_page;
+        // Someone who closed the box in the meantime stays where they are.
+        let gone = !self.open && self.remote.is_none();
         if let Some(done) = self.wait(ctx, client) {
-            return page.then_some(done);
+            return (page && !gone).then_some(done);
         }
         if !self.open {
             return None;
         }
         self.settle(setup);
-        self.take_files(ctx);
+        // Files that come while the words are on their way are for the next ones.
+        if !self.busy() {
+            self.take_files(ctx);
+        }
         let around = Around {
             sessions,
             names,
@@ -497,7 +535,7 @@ impl QuickTask {
     fn wait(&mut self, ctx: &egui::Context, client: &mut Client) -> Option<Destination> {
         if let Some(remote) = &mut self.remote {
             ctx.request_repaint_after(Duration::from_millis(200));
-            let mut call = |action| client.call(action);
+            let mut call = |action| refresh::call(client, action);
             let sent = remote.poll(&mut call, &self.draft, &mut self.choice);
             if let Some((task, receipt)) = sent {
                 return self.delivered(task, receipt);
@@ -507,20 +545,24 @@ impl QuickTask {
                 self.existing = choice.existing();
             }
         }
+        if self.work.is_some() {
+            return self.worked(client);
+        }
         let (id, since) = self.starting?;
         ctx.request_repaint_after(Duration::from_millis(200));
         if since.elapsed() > Duration::from_secs(25) {
             self.starting = None;
             self.error =
                 Some("The session is still starting. Your draft is here when it is ready.".into());
-        } else if self
-            .last_check
-            .is_none_or(|last| last.elapsed() >= Duration::from_millis(200))
-        {
-            self.last_check = Some(Instant::now());
-            if matches!(client.call(Action::CodexChat { session: id }), Ok(Reply::Chat(chat)) if chat.ready && !chat.disconnected)
+        } else {
+            let every = Duration::from_millis(200);
+            let ask = || Action::CodexChat { session: id };
+            if let Some(Ok(Reply::Chat(chat))) = self.ready_read.look(client, every, ask)
+                && chat.ready
+                && !chat.disconnected
             {
-                return self.send_local(&mut |action| client.call(action), id);
+                let job = self.message(id)?;
+                return self.run_job(client, job);
             }
         }
         None
@@ -579,8 +621,11 @@ impl QuickTask {
                 let dropped: Vec<_> = dropped.filter_map(|file| file.path.clone()).collect();
                 (dropped, Pasting::asked(input))
             });
-            problems.extend(self.draft.files.add_all(dropped).err());
-            if pasted {
+            let busy = self.busy();
+            if !busy {
+                problems.extend(self.draft.files.add_all(dropped).err());
+            }
+            if pasted && !busy {
                 problems.extend(self.picking.paste().err());
             }
             match self.draft.screenshot.preview(ui.ctx()) {
@@ -607,7 +652,10 @@ impl QuickTask {
         folder: &str,
     ) -> Option<Destination> {
         match ask {
-            Ask::Send => return self.submit(&mut |action| client.call(action), folder),
+            Ask::Send => {
+                let job = self.prepare(&mut |action| refresh::call(client, action), folder)?;
+                return self.run_job(client, job);
+            }
             Ask::ChooseFiles => self.picking.choose_files(),
             Ask::ChooseFolder => self.picking.choose_folder(Some(self.folder(folder))),
             Ask::Screenshot => {
@@ -623,7 +671,7 @@ impl QuickTask {
             }
             Ask::Folder(ask) => {
                 if let Some(remote) = &mut self.remote {
-                    remote.ask_folder(&mut |action| client.call(action), ask);
+                    remote.ask_folder(&mut |action| refresh::call(client, action), ask);
                 }
             }
             Ask::SaveAccount(provider, name) => {
@@ -632,310 +680,73 @@ impl QuickTask {
                     id: None,
                     name,
                 };
-                if let Some(profile) = self.request(client, setup, action) {
+                self.request(client, setup, action);
+            }
+        }
+        None
+    }
+
+    /// Asks for an agent or an account. The box shows it until the host has
+    /// done it, and a second press waits for the first one.
+    fn request(&mut self, client: &mut Client, setup: &mut LocalSetup, action: Action) {
+        if self.setting.is_some() {
+            return;
+        }
+        self.error = None;
+        let says = asked::says(&action);
+        let unconfirmed = asked::unconfirmed(&action);
+        let course = Course::start(client, move |host| {
+            let profile = match host.call(action) {
+                Ok(Reply::Profile(profile)) => Ok(Some(profile)),
+                Ok(Reply::Error(error)) => Err(error),
+                Ok(_) => Ok(None),
+                Err(_) => Err(unconfirmed.to_owned()),
+            };
+            let latest = match host.call(Action::LocalSetup) {
+                Ok(Reply::LocalSetup(latest)) => Some(latest),
+                _ => None,
+            };
+            (profile, latest)
+        });
+        self.setting = Some(Setting { says, course });
+        self.settle_setting(client, setup);
+    }
+
+    fn settle_setting(&mut self, client: &Client, setup: &mut LocalSetup) {
+        let waits = self.setting.as_ref();
+        let Some(end) = waits.and_then(|one| one.course.take(client)) else {
+            return;
+        };
+        self.setting = None;
+        let (profile, latest) = end.unwrap_or_else(|error| (Err(error.to_string()), None));
+        if let Some(latest) = latest {
+            // An answer that is still on its way can be from before this.
+            self.setup_read.known();
+            self.new_setup = true;
+            *setup = latest;
+        }
+        match profile {
+            Ok(Some(profile)) => {
+                // Someone who closed the form or went on keeps their choice.
+                if self.account.take().is_some() && !self.busy() {
                     self.choose(Choice::profile(&profile));
                 }
             }
-        }
-        None
-    }
-
-    fn request(
-        &mut self,
-        client: &mut Client,
-        setup: &mut LocalSetup,
-        action: Action,
-    ) -> Option<AgentProfile> {
-        self.error = None;
-        let profile = match client.call(action) {
-            Ok(Reply::Profile(profile)) => Some(profile),
-            Ok(Reply::Error(error)) => {
-                self.error = Some(error);
-                None
-            }
-            Ok(_) => None,
-            Err(error) => {
-                self.error = Some(error.to_string());
-                None
-            }
-        };
-        self.refresh_setup(client, setup, true);
-        profile
-    }
-
-    fn submit(&mut self, call: &mut Call<'_>, folder: &str) -> Option<Destination> {
-        if self.busy() || !self.valid() {
-            return None;
-        }
-        let choice = self.choice.clone()?;
-        self.error = None;
-        self.notice = None;
-        if let Some(remote) = &mut self.remote {
-            self.error = remote.submit(call, &choice).err();
-            if self.error.is_some() && matches!(choice, Choice::Profile(..)) {
-                self.choice = None;
-            }
-            return None;
-        }
-        match choice {
-            Choice::Local(id, _) => return self.send_local(call, id),
-            Choice::Profile(provider, id) => {
-                if let Some(group) = &mut self.group
-                    && let Err(error) = group.confirm(call)
-                {
-                    self.error = Some(error);
-                    return None;
-                }
-                let folder = self.folder(folder);
-                if self.can_start {
-                    return self.start(call, provider, id, folder);
-                }
-                self.launch(call, provider, id, folder);
-            }
-            Choice::Remote(_) => self.error = Some("Select a paired computer.".into()),
-        }
-        None
-    }
-
-    fn remember(&mut self, provider: Provider, profile: String, folder: PathBuf) {
-        let memory = Memory {
-            agent: Some((provider, profile)),
-            folder: Some(folder),
-        };
-        if memory != self.memory {
-            self.memory = memory;
-            if let Some(file) = &self.memory_file {
-                // Without the file it lasts until Togle closes.
-                let _ = self.memory.save(file);
-            }
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
         }
     }
 
-    /// Starts an agent with its words. The host keeps them until the agent
-    /// takes them, also while it asks for a sign-in or about the folder.
-    fn start(
-        &mut self,
-        call: &mut Call<'_>,
-        provider: Provider,
-        profile: String,
-        folder: PathBuf,
-    ) -> Option<Destination> {
-        let words = self.words();
-        let (text, pictures) = match self.draft.files.split(&words, 4) {
-            Ok(parts) => parts,
-            Err(error) => {
-                self.fail(Some(error));
-                return None;
-            }
-        };
-        let start = AgentStart {
-            provider,
-            profile: Some(profile.clone()),
-            folder: folder.clone(),
-            text,
-            title: self.title.clone(),
-            pictures,
-            task: self.task.as_ref().map(|(id, _)| *id),
-            asks: self.asks || self.call.is_some(),
-        };
-        let start = Box::new(start);
-        let started = match call(Action::StartAgentTask { start }) {
-            Ok(Reply::AgentStarted(started)) => *started,
-            Ok(Reply::Error(error)) => {
-                self.error = Some(error);
-                return None;
-            }
-            _ => {
-                self.choice = None;
-                self.error =
-                    Some("The start is unconfirmed. Check Agents before trying again.".into());
-                return None;
-            }
-        };
-        self.remember(provider, profile, folder);
-        let AgentStarted {
-            session,
-            title,
-            task,
-            problem,
-        } = started;
-        let placed = self
-            .group
-            .take()
-            .map_or(Ok(()), |group| group.place(&session, call));
-        if let Some(problem) = problem {
-            // It is open, so the next try must not start another one.
-            self.existing = true;
-            self.other = None;
-            self.choice = Some(Choice::Local(session.id, session.pid));
-            self.error = Some(format!(
-                "{title} is open, but it does not have your words. {problem}"
-            ));
-            return None;
-        }
-        let page = self.from_page;
-        self.sent();
-        if let Err(problem) = placed {
-            self.notice = Some(problem);
-            self.open = !page;
-        }
-        Some(Destination::Created {
-            id: session.id,
-            pid: session.pid,
-            task: task.map(|task| task.id),
-        })
-    }
-
-    /// For a host that cannot keep the words: the box waits for the agent.
-    fn launch(&mut self, call: &mut Call<'_>, provider: Provider, id: String, folder: PathBuf) {
-        match call(launch_terminal(provider, &id, folder.clone())) {
-            Ok(Reply::Started(session)) => {
-                self.remember(provider, id, folder);
-                self.existing = true;
-                self.other = None;
-                self.choice = Some(Choice::Local(session.id, session.pid));
-                self.new_task = self.can_link.then_some((session.id, session.pid));
-                if let Some(group) = self.group.take()
-                    && let Err(error) = group.place(&session, call)
-                {
-                    self.error = Some(error);
-                    return;
-                }
-                self.starting = Some((session.id, Instant::now()));
-                self.last_check = None;
-            }
-            Ok(Reply::Error(error)) => self.error = Some(error),
-            _ => {
-                self.choice = None;
-                self.error =
-                    Some("The start is unconfirmed. Check Agents before trying again.".into());
-            }
-        }
-    }
-
-    fn send_local(&mut self, call: &mut Call<'_>, id: u64) -> Option<Destination> {
-        // The launcher may have reconnected between opening the picker and
-        // pressing Send. Resolve both the ID and process against a fresh list.
-        let launched = self
-            .starting
-            .take()
-            .is_some_and(|(started, _)| started == id);
-        let Some(Choice::Local(selected, pid)) = self.choice else {
-            return None;
-        };
-        let confirmed = matches!(call(Action::List), Ok(Reply::Sessions(sessions)) if sessions.iter().any(|row| {
-            selected==id && row.id==id && row.pid==pid && eligible(row)
-        }));
-        if !confirmed {
-            self.choice = None;
-            self.error =
-                Some("The session changed. Choose its current destination before sending.".into());
-            return None;
-        }
-        let link = self.new_task == Some((id, pid));
-        if link && !self.can_link {
-            self.error = Some("This host changed. Review the session before sending.".into());
-            return None;
-        }
-        let words = self.words();
-        let (text, image) = match self.draft.files.split(&words, 1) {
-            Ok((text, pictures)) => (text, pictures.into_iter().next()),
-            Err(error) => {
-                self.fail(Some(error));
-                return None;
-            }
-        };
-        let action = match image {
-            image if link => Action::QueueAgentTask {
-                session: id,
-                pid,
-                text,
-                image,
-            },
-            Some(source) => Action::SendChatImage {
-                session: id,
-                text,
-                source,
-            },
-            None => Action::CodexSend {
-                session: id,
-                text,
-                quote: None,
-                draft_version: None,
-            },
-        };
-        match call(action) {
-            Ok(Reply::Task(task)) if link && task.sessions == [id] => {
-                self.sent();
-                Some(Destination::Created {
-                    id,
-                    pid,
-                    task: Some(task.id),
-                })
-            }
-            Ok(Reply::Queued) if link => {
-                self.sent();
-                Some(Destination::Created {
-                    id,
-                    pid,
-                    task: None,
-                })
-            }
-            Ok(Reply::Queued) => {
-                let link = self.task.take().map(|(task, _)| link_task(call, task, id));
-                self.sent();
-                if let Some(Err(problem)) = link {
-                    self.notice =
-                        Some(format!("Sent. The task link could not be saved. {problem}"));
-                    self.open = true;
-                    return None;
-                }
-                Some(Destination::Local { id, pid, launched })
-            }
-            Ok(Reply::Error(error)) => {
-                self.error = Some(error);
-                None
-            }
-            _ => {
-                self.choice = None;
-                self.error =
-                    Some("Delivery is unconfirmed. Check the session before sending again.".into());
-                None
-            }
-        }
-    }
-}
-
-/// Puts the agent on the task it now works on.
-fn link_task(call: &mut Call<'_>, id: u64, session: u64) -> Result<(), String> {
-    let tasks = match call(Action::Tasks) {
-        Ok(Reply::Tasks(tasks)) => tasks,
-        Ok(Reply::Error(error)) => return Err(error),
-        _ => return Err("Check the task in Tasks.".into()),
-    };
-    let task = tasks.into_iter().find(|task| task.id == id);
-    let task = task.ok_or("The task is gone.")?;
-    if task.sessions.contains(&session) {
-        return Ok(());
-    }
-    let link = Action::LinkTaskSession {
-        task: id,
-        version: task.version,
-        links_version: task.links_version,
-        session,
-        linked: true,
-    };
-    match call(link) {
-        Ok(Reply::Error(error)) => Err(error),
-        Ok(_) => Ok(()),
-        Err(_) => Err("Check the task in Tasks.".into()),
+    /// Whether the agents of this computer came with an answer for this box.
+    pub fn took_setup(&mut self) -> bool {
+        std::mem::take(&mut self.new_setup)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use togle_session::InstalledAgent;
+    use togle_session::{AgentStarted, InstalledAgent};
 
     fn setup() -> LocalSetup {
         LocalSetup {
@@ -959,18 +770,20 @@ mod tests {
                     name: "Personal".into(),
                 })
                 .collect(),
+            hidden: Vec::new(),
+            defaults: None,
         }
     }
 
     #[test]
     fn tasks_options_preserve_a_quick_task_draft_and_never_send_it() {
         let mut task = QuickTask::default();
-        task.open_from_tasks("Prepare a report".into(), &setup());
+        task.open_for("Prepare a report".into(), None, &setup());
         assert_eq!(task.draft.text, "Prepare a report");
         assert!(task.open && task.from_page && task.focus_editor && !task.busy());
         task.settle(&setup());
         assert!(matches!(task.choice, Some(Choice::Profile(..))));
-        task.open_from_tasks("Another prompt".into(), &setup());
+        task.open_for("Another prompt".into(), None, &setup());
         assert_eq!(task.draft.text, "Prepare a report");
         assert!(task.error.is_some() && task.clears && !task.busy());
     }
@@ -1242,6 +1055,7 @@ mod tests {
                                 updated_at: None,
                                 sessions: vec![41],
                                 links_version: Some(1),
+                                account: Default::default(),
                             })
                         } else {
                             Reply::Queued
@@ -1387,9 +1201,65 @@ mod tests {
                 updated_at: None,
                 sessions: vec![41],
                 links_version: Some(1),
+                account: Default::default(),
             }),
             problem: problem.map(Into::into),
         }))
+    }
+
+    /// SET-06. The default of an account comes before the agent that someone
+    /// used last, and it changes nothing for the other account.
+    #[test]
+    fn new_work_starts_with_the_default_of_its_account() {
+        let profile = |provider, id: &str, name: &str| AgentProfile {
+            provider,
+            id: id.into(),
+            name: name.into(),
+        };
+        let mut setup = setup();
+        setup.profiles = vec![
+            profile(Provider::Codex, "work", "Work"),
+            profile(Provider::Codex, "home", "Personal"),
+            profile(Provider::Claude, "work", "Work"),
+        ];
+        let start = |setup: &LocalSetup, account, last: Option<usize>| {
+            let last = last.map(|at| &setup.profiles[at]);
+            let mut task = QuickTask {
+                works_for: account,
+                ..Default::default()
+            };
+            task.memory.agent = last.map(|one| (one.provider, one.id.clone()));
+            task.settle(setup);
+            task.choice
+        };
+        let at = |setup: &LocalSetup, place: usize| Some(Choice::profile(&setup.profiles[place]));
+        assert_eq!(start(&setup, None, None), at(&setup, 0));
+        assert_eq!(start(&setup, None, Some(2)), at(&setup, 2));
+
+        setup.defaults = Some(vec![setup.profiles[2].schedule_key()]);
+        for (account, last, place) in [
+            (Some(TaskAccount::Work), None, 2),
+            (None, None, 2),
+            (None, Some(0), 2),
+            (Some(TaskAccount::Personal), Some(0), 1),
+            (None, Some(1), 1),
+        ] {
+            assert_eq!(
+                start(&setup, account, last),
+                at(&setup, place),
+                "{account:?} {last:?}"
+            );
+        }
+        // Someone asked for Codex, so Claude Code is no answer.
+        let mut task = QuickTask::default();
+        task.open_with(
+            Opening {
+                provider: Some(Provider::Codex),
+                ..Opening::default()
+            },
+            &setup,
+        );
+        assert_eq!(task.choice, at(&setup, 0));
     }
 
     #[test]
@@ -1533,6 +1403,7 @@ mod tests {
                             updated_at: None,
                             sessions: vec![2],
                             links_version: Some(5),
+                            account: Default::default(),
                         }]),
                         Action::LinkTaskSession {
                             task: 7,
@@ -1560,6 +1431,86 @@ mod tests {
             let notice = "Sent. The task link could not be saved. The task changed.";
             assert_eq!(quick.notice.as_deref(), (!saved).then_some(notice));
         }
+    }
+
+    /// The box goes on while the host starts the agent. A second press starts
+    /// nothing, and the words stay until the agent has them.
+    #[test]
+    fn a_slow_start_holds_no_frame_and_goes_out_once() {
+        use crate::made_up_host::Held;
+        for sent in [true, false] {
+            let host = Held::start(move |action| match action {
+                Action::StartAgentTask { .. } if sent => Some(started(Some(7), None)),
+                Action::StartAgentTask { .. } => None,
+                _ => panic!("one request starts it"),
+            });
+            let (mut client, _window) = host.client();
+            let mut quick = new_host();
+            quick.toggle();
+            quick.settle(&setup());
+            quick.draft.text = "Fix the login".into();
+            let job = quick.prepare(&mut |_| unreachable!(), "default").unwrap();
+            assert_eq!(quick.run_job(&mut client, job), None);
+            assert!(quick.busy() && quick.has_unfinished_input());
+            assert!(quick.prepare(&mut |_| unreachable!(), "default").is_none());
+            // Someone closes the box, and the start still counts.
+            quick.toggle();
+            host.hold(false);
+            let done = Held::until(|| {
+                let done = quick.worked(&client);
+                (!quick.busy()).then_some(done)
+            });
+            let created = Destination::Created {
+                id: 41,
+                pid: 52,
+                task: Some(7),
+            };
+            assert_eq!(done, sent.then_some(created));
+            assert_eq!(quick.draft.text.is_empty(), sent);
+            assert_eq!(quick.error.is_some(), !sent);
+            assert_eq!(host.asked(), ["StartAgentTask"]);
+        }
+    }
+
+    #[test]
+    fn an_account_that_the_host_saves_slowly_is_chosen_when_it_is_there() {
+        use crate::made_up_host::Held;
+        let host = Held::start(|action| {
+            Some(match action {
+                Action::SaveProfile { provider, name, .. } => Reply::Profile(AgentProfile {
+                    provider,
+                    id: "new".into(),
+                    name,
+                }),
+                Action::LocalSetup => Reply::LocalSetup(LocalSetup::default()),
+                _ => panic!("nobody asked for this"),
+            })
+        });
+        let (mut client, _window) = host.client();
+        let mut quick = new_host();
+        let mut all = setup();
+        quick.toggle();
+        quick.account = Some((Provider::Codex, "Studio".into()));
+        for _ in 0..2 {
+            let save = Action::SaveProfile {
+                provider: Provider::Codex,
+                id: None,
+                name: "Studio".into(),
+            };
+            quick.request(&mut client, &mut all, save);
+        }
+        assert!(quick.setting.is_some() && quick.account.is_some());
+        assert!(!quick.took_setup());
+        host.hold(false);
+        Held::until(|| {
+            quick.settle_setting(&client, &mut all);
+            quick.setting.is_none().then_some(())
+        });
+        let new = Choice::Profile(Provider::Codex, "new".into());
+        assert_eq!(quick.choice, Some(new));
+        assert!(quick.account.is_none() && quick.took_setup());
+        assert!(all.profiles.is_empty(), "the answer of the host counts");
+        assert_eq!(host.asked(), ["SaveProfile", "LocalSetup"]);
     }
 
     #[test]

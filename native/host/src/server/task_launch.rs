@@ -50,11 +50,14 @@ impl Host {
             workers.push(row.worker);
         }
         super::checks::label_workers(&mut workers);
+        let agents = targets.iter().map(|(_, profile, _)| profile.provider.key());
         let profiles = workers
             .into_iter()
-            .map(|w| Profile {
+            .zip(agents)
+            .map(|(w, agent)| Profile {
                 key: w.key,
                 name: w.name,
+                agent: agent.into(),
             })
             .collect();
         let offer = Offer {

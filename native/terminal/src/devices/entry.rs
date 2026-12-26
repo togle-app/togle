@@ -1,18 +1,18 @@
 //! Someone chose an agent of a paired device. Its terminal takes the
 //! keyboard. When the agent stopped there, the device opens it first.
-use super::{PairedSelection, PairedSessions};
+use super::{PairedSelection, PairedSessions, terminal::Line};
 use crate::{
     enter::Wish,
+    notes::{self, Tone},
     tasks::{Shows, Visit},
-    terminal_layout::{pane_header, pane_ui},
+    terminal_layout::{Title, pane_header, pane_ui, place},
 };
 use eframe::egui::{Context, Ui};
 use std::{path::Path, time::Instant};
 use togle_native_host::Client;
-use togle_native_terminal::ui::{
-    BannerButton, Density, Vacant,
-    page::{SmallStyle, small_button},
-    provider_for,
+use togle_native_terminal::{
+    ui::{AgentMark, BannerButton, Density, Vacant, page::SmallStyle, provider_for},
+    view::Look,
 };
 use togle_session::{CliContinuation, PairedChatAction};
 
@@ -50,19 +50,18 @@ enum Go {
 impl PairedSessions {
     /// Someone chose this one and types next.
     pub(crate) fn enter(&mut self, ctx: &Context, client: &mut Client, selection: PairedSelection) {
-        let chosen = match &selection {
-            PairedSelection::Open(device, task) => Some((device.clone(), task.clone())),
-            PairedSelection::Start(_) => None,
-        };
+        let PairedSelection { device, key } = selection.clone();
         self.choose(client, selection);
-        if chosen.is_some_and(|(device, task)| self.matches_selection(&device, &task)) {
+        if self.selected.is_some() && self.matches_selection(&device, &key) {
             self.take_keys(ctx, client, true);
+        } else {
+            self.wait_for(&device, &key);
         }
     }
 
     /// `continues` says that the device opens the agent if it stopped.
     fn take_keys(&mut self, ctx: &Context, client: &mut Client, continues: bool) {
-        self.switch_terminal_view(client);
+        self.switch_terminal_view(&mut Line::of(client));
         // The row or the search field that led here has the keyboard.
         ctx.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -77,28 +76,25 @@ impl PairedSessions {
         ctx.request_repaint();
     }
 
-    /// A task brings its own agent. Agents gets back what it showed before.
+    /// A task brings its own agent. Sessions gets back what it showed before.
     pub(super) fn visit(&mut self, client: &mut Client, selection: PairedSelection) {
         let front = |paired: &Self| {
-            let device = paired.device.clone()?;
-            Some(match &paired.selected {
-                Some((key, _)) => PairedSelection::Open(device, key.clone()),
-                None => PairedSelection::Start(device),
-            })
+            let device = paired.device.as_deref()?;
+            let (key, _) = paired.selected.as_ref()?;
+            Some(PairedSelection::of(device, key.as_str()))
         };
         let home = self.home.take().unwrap_or_else(|| front(self));
         self.choose(client, selection);
         self.home = Some(home);
     }
 
-    /// Someone goes back to Agents.
+    /// Someone goes back to Sessions.
     pub(crate) fn come_home(&mut self, client: &mut Client) {
         let Some(home) = self.home.take() else {
             return;
         };
         let shared = home.filter(|selection| {
-            let (PairedSelection::Open(device, _) | PairedSelection::Start(device)) = selection;
-            let entry = self.catalog.entries.get(device);
+            let entry = self.catalog.entries.get(&selection.device);
             entry.is_some_and(|entry| entry.current(Instant::now()).is_some())
         });
         match shared {
@@ -135,12 +131,8 @@ impl PairedSessions {
         visit: &Visit<'_>,
     ) -> Shows {
         let here = self.matches_selection(device, key);
-        // The conversation says what someone has to finish first.
-        if !here && self.setup_in_progress() {
-            return Shows::Nothing;
-        }
         if !here || visit.chosen {
-            let selection = PairedSelection::Open(device.into(), key.into());
+            let selection = PairedSelection::of(device, key);
             self.visit(client, selection);
             if !self.matches_selection(device, key) {
                 return Shows::Nothing;
@@ -151,10 +143,10 @@ impl PairedSessions {
             self.terminals.focus_master();
         }
         self.draw();
-        self.switch_terminal_view(client);
-        self.finish_departure(ui.ctx(), client, ghostty);
+        self.switch_terminal_view(&mut Line::of(client));
+        self.finish_departure(ui.ctx(), &mut Line::of(client), ghostty);
         self.settle(ui.ctx(), client);
-        // Someone can read this conversation in Agents meanwhile.
+        // Someone can read this conversation in Sessions meanwhile.
         let reads = std::mem::take(&mut self.entry.reads);
         let shown = ui.push_id((device, key), |ui| self.agent_terminal(ui, client, ghostty));
         if std::mem::replace(&mut self.entry.reads, reads) {
@@ -207,12 +199,12 @@ impl PairedSessions {
         let Some(row) = row.filter(|row| row.can_read) else {
             return false;
         };
-        let label = "Back to terminal";
-        if row.terminal && small_button(ui, DESKTOP, label, SmallStyle::Plain, true).clicked() {
+        let back = [(Look::Text, "Back to terminal", ())];
+        if row.terminal && notes::line(ui, Tone::Quiet, "", back).is_some() {
             self.back_to_terminal(ui.ctx());
         }
         // Its agent opens now, or someone wants to see its screen.
-        if self.chat_body(ui, client, None) || self.chat.opens() {
+        if self.chat_body(ui, client) || self.chat.opens() {
             self.back_to_terminal(ui.ctx());
         }
         true
@@ -229,7 +221,7 @@ impl PairedSessions {
         let terminal = row.is_some_and(|row| row.terminal);
         let name = row.map(|row| row.agent.clone()).unwrap_or_default();
         if self.show_terminal && !terminal {
-            self.terminals.close(client);
+            self.terminals.close(&mut Line::of(client));
             if !can_read {
                 self.notice = Some("Terminal is no longer available on this device.".into());
             }
@@ -238,18 +230,31 @@ impl PairedSessions {
         if terminal && let Some(device) = &self.device {
             let shows = self.show_terminal;
             self.terminals.agent = provider_for(&name);
+            self.terminals.program.clone_from(&name);
+            let computer = self.catalog.name(device).unwrap_or("the paired device");
+            computer.clone_into(&mut self.terminals.computer);
+            let line = &mut Line::of(client);
             self.terminals
-                .update(ui.ctx(), client, ghostty, device, &task, shows);
+                .update(ui.ctx(), line, ghostty, device, &task, shows);
             if let Some(status) = self.terminals.take_status()
                 && self.report_status(status)
             {
                 ui.ctx().request_repaint();
             }
         }
-        if self.show_terminal {
+        let shows = self.show_terminal;
+        if shows {
+            self.terminals.waits = self.waits();
             let keys = &mut self.entry.keys;
             self.terminals.show(ui, provider_for(&name), keys);
-            self.terminals.send_keys(client);
+            self.terminals.send_keys(&mut Line::of(client));
+            if std::mem::take(&mut self.terminals.answers) {
+                self.answer_agent();
+                ui.ctx().request_repaint();
+            }
+        }
+        self.shell_output(ui.ctx(), client);
+        if shows {
             return true;
         }
         can_read && !self.entry.reads && self.stand_in(ui, client, &name)
@@ -307,9 +312,14 @@ impl PairedSessions {
                 button("Read the conversation", SmallStyle::Plain, Go::Read),
             ]
         };
-        let bounds = ui.available_rect_before_wrap();
-        let mut pane = pane_ui(ui, "paired-vacant", bounds, Some(true));
-        pane_header(&mut pane, agent, None, None, None);
+        let bounds = place(ui);
+        let mut pane = pane_ui(ui, "paired-vacant", bounds);
+        let title = Title {
+            text: agent,
+            mark: AgentMark::reported(agent),
+            active: true,
+        };
+        pane_header(&mut pane, title, None, None);
         let vacant = Vacant {
             text: &text,
             problem: self.chat.notice.as_deref().filter(|_| !busy),
@@ -398,7 +408,7 @@ mod tests {
         // A report that is late changes nothing on the page.
         paired.clear_chat();
         assert!(matches!(paired.stand(), Stand::Chat));
-        paired.notice = Some("Could not reach the paired host".into());
+        paired.notice = Some("Could not reach the other computer".into());
         assert!(matches!(paired.stand(), Stand::Chat));
         paired.notice = None;
         report(&mut paired, true);

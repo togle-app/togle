@@ -174,7 +174,7 @@ fn read(
 }
 
 #[derive(Default)]
-pub(super) struct Reader {
+pub(crate) struct Reader {
     source: Option<Source>,
     worker: Option<Worker>,
     terminal: bool,
@@ -184,7 +184,7 @@ pub(super) struct Reader {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Change {
+pub(crate) enum Change {
     Same,
     Reconnected,
     Different,

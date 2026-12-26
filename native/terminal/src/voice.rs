@@ -35,15 +35,20 @@ use service::{Ask, Board, Event, Look};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use togle_native_terminal::ui::{
-    BannerButton, Density, banner,
-    keys::{Hotkey, KeyChange, KeyEditor, KeyRow, Keys},
-    page::{SmallStyle, Words},
-    typing::{Takes, Talk, cursor, set_talk, take_press},
-    voice_bar::BarPhase,
-    voice_settings::{VoiceForm, VoicePage},
+use togle_native_terminal::{
+    pages::settings::{
+        self, Part,
+        voice::{Kind, Press as Choice, VoiceForm, VoiceView},
+    },
+    ui::{
+        BannerButton, Density, banner,
+        keys::{Hotkey, KeyChange, KeyEditor, KeyRow, Keys},
+        page::{SmallStyle, Words},
+        typing::{Takes, Talk, cursor, set_talk, take_press},
+        voice_bar::BarPhase,
+    },
 };
-use togle_session::voice::{Press, SpeechState, VoiceCommand};
+use togle_session::voice::{Press, SpeechState, VoiceCommand, VoiceState};
 
 /// This app runs beside the installed Togle, which has the plain keys. In
 /// this window they work anyway.
@@ -293,49 +298,84 @@ impl Voice {
                     button(&keep, SmallStyle::Quiet, false),
                     button("Change shortcut", SmallStyle::Main, true),
                 ];
-                banner(ui, &text, buttons)
+                banner(ui, "keys-offer", &text, buttons)
             })
             .inner?;
         self.bell.ask(Ask::AnswerOffer);
         pressed.then_some(Open::Settings(Page::Keys))
     }
 
-    /// The Voice section of Settings.
-    pub fn settings(&mut self, ui: &mut Ui) {
-        const LOOKS: Density = Density::Desktop;
+    /// The Voice section of Settings. `draw` shows it, and says what someone
+    /// pressed and whether they left.
+    pub fn settings(
+        &mut self,
+        ctx: &Context,
+        draw: impl FnOnce(settings::Page<'_, Choice>) -> (Vec<Choice>, bool),
+    ) -> bool {
         self.shows_voice = true;
+        let seen = self.board.seen().clone();
         if self.asked.is_none() {
+            self.form.open();
             self.bell.ask(Ask::Host(VoiceCommand::Microphones));
+            self.bell.ask(Ask::Host(VoiceCommand::History));
         }
-        let seen = self.board.seen();
-        let ready = seen
-            .state
-            .as_ref()
-            .is_some_and(|state| matches!(state.speech, SpeechState::Ready { .. }));
-        if !ready && self.asked.is_none_or(|at| at.elapsed() > LOOK_AGAIN) {
+        let gets = |state: &VoiceState| {
+            let setup = state.setup.as_ref();
+            setup.is_some_and(|setup| setup.download.is_some())
+        };
+        // A download shows how far it is.
+        let again = match &seen.state {
+            Some(state) if matches!(state.speech, SpeechState::Ready { .. }) => None,
+            Some(state) if gets(state) => Some(LOOK_AGAIN / 2),
+            _ => Some(LOOK_AGAIN),
+        };
+        if let Some(again) = again
+            && self.asked.is_none_or(|at| at.elapsed() > again)
+        {
             self.asked = Some(Instant::now());
             self.bell.ask(Ask::Host(VoiceCommand::Read));
-            ui.ctx().request_repaint_after(LOOK_AGAIN);
+            ctx.request_repaint_after(again);
         }
         self.asked.get_or_insert_with(Instant::now);
+        let about = |words: &str| vec![Part::About(words.to_owned())];
         if seen.unsupported {
-            let text = "Voice typing needs a newer Togle host on this computer.";
-            Words::Note.show(ui, LOOKS, text);
-            return;
+            return draw(about("Update Togle on this computer to use voice typing.")).1;
         }
         let Some(state) = &seen.state else {
-            Words::Note.show(ui, LOOKS, "Reading the voice settings…");
-            return;
+            return draw(about("Reading the voice settings…")).1;
         };
-        let page = VoicePage {
+        let view = VoiceView {
             state,
             microphones: &seen.microphones,
+            history: &seen.history,
             answers: seen.answers,
             problem: seen.problem.as_deref(),
         };
-        if let Some(command) = self.form.show(ui, LOOKS, &page) {
-            self.bell.ask(Ask::Host(command));
+        let (pressed, close) = draw(self.form.page(&view));
+        for press in pressed {
+            match &press {
+                Choice::Copy(text) => ctx.copy_text(text.clone()),
+                // Its fields stand above the list.
+                Choice::Edit(kind, _) => {
+                    let first = match kind {
+                        Kind::Word => "Spelling",
+                        Kind::Snippet => "Spoken phrase",
+                    };
+                    let first = settings::field_id(first);
+                    ctx.memory_mut(|memory| memory.request_focus(first));
+                }
+                _ => {}
+            }
+            let forgets = press == Choice::Forget;
+            if let Some(command) = self.form.take(press, &view) {
+                self.bell.ask(Ask::Host(command));
+            }
+            if forgets {
+                self.bell.ask(Ask::Host(VoiceCommand::History));
+            }
+            ctx.request_repaint();
         }
+        close
     }
 
     /// The Keys section of Settings.
@@ -412,6 +452,74 @@ fn meant(rows: &[KeyRow], keys: &Keys, terminal: bool) -> Option<Hotkey> {
         .map(|row| row.what)
 }
 
+/// The host's side of the voice in a test. No key is held and no microphone
+/// opens.
+#[cfg(test)]
+pub(crate) struct Pretend {
+    board: Arc<Board>,
+    asks: std::sync::mpsc::Receiver<service::Wake>,
+    state: VoiceState,
+    kept: Vec<togle_session::voice::Receipt>,
+}
+
+#[cfg(test)]
+impl Pretend {
+    pub fn start(
+        ctx: &Context,
+        state: VoiceState,
+        kept: Vec<togle_session::voice::Receipt>,
+    ) -> (Voice, Self) {
+        let board = Arc::new(Board::new(ctx.clone()));
+        let (bell, asks) = system::Bell::pretend();
+        let voice = Voice::with(board.clone(), bell);
+        let own = Self {
+            board,
+            asks,
+            state,
+            kept,
+        };
+        (voice, own)
+    }
+
+    /// Answers like the host, and returns what the window asked for.
+    pub fn answer(&mut self) -> Vec<VoiceCommand> {
+        let mut commands = Vec::new();
+        while let Ok(wake) = self.asks.try_recv() {
+            let service::Wake::Ask(Ask::Host(command)) = wake else {
+                continue;
+            };
+            let mut seen = self.board.seen();
+            match &command {
+                VoiceCommand::Save(settings) => self.state.settings = settings.clone(),
+                VoiceCommand::Edit(edit) => {
+                    let edited = self.state.vocabulary.edited(edit.clone());
+                    self.state.vocabulary = edited.expect("the page checks it first");
+                }
+                VoiceCommand::Forget { .. } => self.kept.clear(),
+                VoiceCommand::History => seen.history = self.kept.clone(),
+                VoiceCommand::Microphones => {
+                    seen.microphones = vec![togle_session::voice::Microphone {
+                        id: "headset".into(),
+                        name: "Headset".into(),
+                    }];
+                }
+                _ => {}
+            }
+            if matches!(
+                command,
+                VoiceCommand::Read | VoiceCommand::Save(_) | VoiceCommand::Edit(_)
+            ) {
+                seen.state = Some(self.state.clone());
+                seen.answers += 1;
+                seen.problem = None;
+            }
+            drop(seen);
+            commands.push(command);
+        }
+        commands
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +534,44 @@ mod tests {
         voice: Voice,
         asks: Receiver<Wake>,
         terminal: bool,
+    }
+
+    #[test]
+    fn the_page_of_settings_asks_the_host_and_sends_what_is_chosen() {
+        let mut stage = Stage::new();
+        let ctx = stage.ctx.clone();
+        let hosts = |stage: &Stage| -> Vec<VoiceCommand> {
+            let asked = stage.asked().into_iter();
+            asked
+                .filter_map(|ask| match ask {
+                    Ask::Host(command) => Some(command),
+                    _ => None,
+                })
+                .collect()
+        };
+        let left = stage.voice.settings(&ctx, |page| {
+            assert_eq!(page.len(), 1);
+            (Vec::new(), false)
+        });
+        assert!(!left);
+        let first = [
+            VoiceCommand::Microphones,
+            VoiceCommand::History,
+            VoiceCommand::Read,
+        ];
+        assert_eq!(hosts(&stage), first);
+        let settings = VoiceSettings {
+            clean_up: false,
+            ..VoiceSettings::default()
+        };
+        let pressed = vec![Choice::Save(Box::new(settings.clone())), Choice::Forget];
+        assert!(stage.voice.settings(&ctx, |_| (pressed, true)));
+        let sent = [
+            VoiceCommand::Save(settings),
+            VoiceCommand::Forget { id: None },
+            VoiceCommand::History,
+        ];
+        assert_eq!(hosts(&stage), sent);
     }
 
     impl Stage {
@@ -454,6 +600,7 @@ mod tests {
                     speech: SpeechState::Asleep,
                     online: None,
                     editor: None,
+                    setup: None,
                 });
             }
             let (bell, asks) = system::Bell::pretend();

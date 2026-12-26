@@ -6,7 +6,7 @@ use std::{
     sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
-use togle_native_reach::{check_device_protocol, stamp_device_protocol};
+use togle_native_reach::{LiveTerminal, check_device_protocol, stamp_device_protocol};
 use togle_session::{
     DeviceAgentRequest, DeviceAgentResult, PairedChatAction, PairedChatDraft, PairedProjectTask,
     Reply, SharedMessage, SharedSession,
@@ -18,6 +18,7 @@ mod follow;
 pub(crate) mod goals;
 mod message;
 mod services;
+mod shell;
 mod terminal;
 
 pub use follow::Follows;
@@ -49,6 +50,7 @@ enum Query {
     },
     Message(Box<message::Message>),
     Files(Box<files::Sending>),
+    Shell(shell::Question),
     Sessions {
         include_setup: bool,
         window: togle_session::SessionWindow,
@@ -62,6 +64,10 @@ enum Query {
     },
     AgentUsage {
         id: String,
+    },
+    Plans {
+        id: String,
+        command: Box<togle_session::plans::Command>,
     },
     TaskChange {
         id: String,
@@ -104,6 +110,8 @@ struct Ticket {
     expires: Instant,
     context: Option<ReadContext>,
     terminal: Option<terminal::Pending>,
+    /// The answer that `waits` found.
+    arrived: Option<Result<ReadReply>>,
 }
 
 pub(super) enum ReadContext {
@@ -228,6 +236,23 @@ impl Reads {
             client,
             binding.remote.clone(),
             Query::ProjectTasks { id: request_id()? },
+            Some(binding),
+        )
+    }
+
+    pub(super) fn plans(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        command: togle_session::plans::Command,
+    ) -> Result<u64> {
+        self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::Plans {
+                id: request_id()?,
+                command: Box::new(command),
+            },
             Some(binding),
         )
     }
@@ -378,6 +403,7 @@ impl Reads {
             | Query::ProjectTasks { .. }
             | Query::Service { .. }
             | Query::TaskChange { .. }
+            | Query::Plans { .. }
             | Query::AgentUsage { .. } => binding.clone().map(ReadContext::Workspace),
             _ => None,
         };
@@ -386,7 +412,7 @@ impl Reads {
         } else if matches!(query, Query::Files(_)) {
             FILES_TIMEOUT + Duration::from_secs(5)
         } else if matches!(query, Query::ProjectTasks { .. } | Query::AgentUsage { .. })
-            || matches!(&query, Query::Service{request,..} if request.list())
+            || matches!(&query, Query::Service{request,..} if request.reads())
         {
             PROJECT_TASK_READ_TIMEOUT
         } else {
@@ -421,6 +447,7 @@ impl Reads {
                 expires: now + limit,
                 context,
                 terminal,
+                arrived: None,
             },
         );
         Ok(self.next)
@@ -433,16 +460,18 @@ impl Reads {
     ) -> Result<(Reply, Option<ReadContext>)> {
         let request = self
             .tickets
-            .get(&ticket)
+            .get_mut(&ticket)
             .filter(|request| request.client == client)
             .context("This device request is unavailable")?;
-        let result = if request.expires <= Instant::now() {
-            Err(anyhow::anyhow!("The paired host did not reply"))
+        let result = if let Some(result) = request.arrived.take() {
+            result
+        } else if request.expires <= Instant::now() {
+            Err(anyhow::anyhow!("The other computer did not reply"))
         } else {
             match request.answer.try_recv() {
                 Ok(result) => result,
                 Err(TryRecvError::Disconnected) => {
-                    Err(anyhow::anyhow!("The paired host disconnected"))
+                    Err(anyhow::anyhow!("The other computer disconnected"))
                 }
                 Err(TryRecvError::Empty) => return Ok((Reply::DeviceReadPending, None)),
             }
@@ -459,6 +488,25 @@ impl Reads {
             #[cfg(feature = "geni-api")]
             ReadReply::Goal(_) => anyhow::bail!("Invalid device response"),
         }
+    }
+
+    /// Whether the device still has to answer. Then nobody needs the rest of
+    /// the host to say so.
+    pub(super) fn waits(&mut self, client: u64, ticket: u64) -> bool {
+        let Some(request) = self.tickets.get_mut(&ticket) else {
+            return false;
+        };
+        request.client == client
+            && request.expires > Instant::now()
+            && request.arrived.is_none()
+            && match request.answer.try_recv() {
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+                Ok(result) => {
+                    request.arrived = Some(result);
+                    false
+                }
+            }
     }
 
     pub fn disconnect(&mut self, client: u64) {
@@ -494,7 +542,7 @@ impl Read {
         } else if matches!(
             self.query,
             Query::ProjectTasks { .. } | Query::AgentUsage { .. }
-        ) || matches!(&self.query, Query::Service{request,..} if request.list())
+        ) || matches!(&self.query, Query::Service{request,..} if request.reads())
         {
             PROJECT_TASK_READ_TIMEOUT
         } else {
@@ -517,6 +565,7 @@ impl Read {
             }
             Query::Message(message) => message.note(at),
             Query::Files(files) => files.note(at),
+            Query::Shell(question) => question.note(at),
             #[cfg(feature = "geni-api")]
             Query::Goal { id, request } => {
                 json!({"kind":"native-goal-sources","n":id,"at":at,"request":request})
@@ -527,6 +576,9 @@ impl Read {
                 "query": {"kind": "native-agent-usage"}}),
             Query::TaskChange { id, change } => {
                 json!({"kind": "native-task-change", "n": id, "at": at, "request": change})
+            }
+            Query::Plans { id, command } => {
+                json!({"kind": "native-plans", "n": id, "at": at, "request": command})
             }
             Query::Chat { id, task, rich } => chat::request(id, task, at, *rich),
             Query::EarlierChat { id, task, before } => chat::earlier(id, task, at, before),
@@ -593,7 +645,7 @@ impl Read {
             // Another channel cannot confirm or replay this handoff.
             return false;
         }
-        if self.sent && matches!(&self.query, Query::Service{request,..} if !request.list()) {
+        if self.sent && matches!(&self.query, Query::Service{request,..} if !request.reads()) {
             let _ = self.reply.try_send(Err(anyhow::anyhow!(
                 "The device did not confirm this action. Review its latest update before trying again."
             )));
@@ -619,6 +671,10 @@ impl Read {
             )));
             return false;
         }
+        if self.sent && matches!(self.query, Query::Shell(_)) {
+            let _ = self.reply.try_send(Err(anyhow::anyhow!(shell::BROKEN)));
+            return false;
+        }
         if self.sent
             && (matches!(&self.query, Query::Terminal(_))
                 || self.protocol_checked
@@ -635,11 +691,15 @@ impl Read {
         true
     }
 
-    /// The terminal and its first screen, if this answer opens one that
+    /// The terminal at its first screen, if this answer opens one that
     /// sends its screens by itself.
-    pub(super) fn follows(&self, note: &Value) -> Option<(PeerBinding, String, u64)> {
+    pub(super) fn follows(
+        &self,
+        note: &Value,
+        now: Instant,
+    ) -> Option<(PeerBinding, LiveTerminal)> {
         match &self.query {
-            Query::Terminal(operation) if self.sent => operation.follows(note),
+            Query::Terminal(operation) if self.sent => operation.follows(note, now),
             _ => None,
         }
     }
@@ -672,6 +732,12 @@ impl Read {
                 Some(answer) => answer,
             };
             let reply = |paths| ReadReply::Local(Box::new(Reply::PairedTerminalFiles(paths)));
+            let _ = self.reply.try_send(answer.map(reply));
+            return Some(ReadProgress::Complete);
+        }
+        if let Query::Shell(question) = &self.query {
+            let answer = question.receive(note)?;
+            let reply = |reply| ReadReply::Local(Box::new(reply));
             let _ = self.reply.try_send(answer.map(reply));
             return Some(ReadProgress::Complete);
         }
@@ -723,7 +789,7 @@ impl Read {
                     || note["nativeGroupAccess"]["revision"].as_str() != Some(revision.as_str()))
             {
                 let _ = self.reply.try_send(Err(anyhow::anyhow!(
-                    "The shared groups or permissions changed. Refresh Agents and try again."
+                    "The shared groups or permissions changed. Refresh Sessions and try again."
                 )));
                 return Some(ReadProgress::Complete);
             }
@@ -751,6 +817,15 @@ impl Read {
                     .context("The host returned an invalid task response")
                     .and_then(|result| result.check().map_err(anyhow::Error::msg))
                     .map(|()| Reply::Ok)
+            }
+            Query::Plans { id, .. }
+                if note["kind"] == "native-plans-report" && note["n"] == *id =>
+            {
+                serde_json::from_value::<togle_session::plans::Answer>(note["response"].clone())
+                    .ok()
+                    .filter(togle_session::plans::Answer::valid)
+                    .map(Reply::PairedPlans)
+                    .context("The paired host returned an invalid plan")
             }
             Query::Service { id, request } if services::matches(id, request, note) => {
                 services::reply(self.binding.as_ref(), request, note)
@@ -868,10 +943,17 @@ fn project_tasks_report(host: &str, scope: String, note: &Value) -> Result<Reply
     } else {
         None
     };
+    // A computer without plans, or with ones that this build can't read, still
+    // shows its tasks.
+    let plans = allowed
+        .then(|| serde_json::from_value::<togle_session::plans::Plans>(note["plans"].clone()))
+        .and_then(Result::ok)
+        .filter(togle_session::plans::Plans::valid);
     Ok(Reply::PairedProjectTasks {
         device: host.into(),
         scope,
         tasks,
+        plans,
     })
 }
 
@@ -953,6 +1035,7 @@ fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
             history: serde_json::from_value(note["nativeSessionPage"].clone())?,
             group_access,
             can_setup: note["nativeAgentSetup"] == true,
+            geni_sessions: note["nativeGeniSessions"] == true,
             can_usage: note["nativeUsageShared"].as_bool(),
             services: (note["nativeProjectCalendar"] == true || note["nativeProjectInbox"] == true)
                 .then(|| togle_session::group_reports::Status {
@@ -969,7 +1052,7 @@ fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
 fn shared_chat(note: &Value, task: &str) -> Result<Reply> {
     ensure!(
         note["task"] == task && note["kind"] == "session",
-        "The host did not share that conversation"
+        "The other computer did not share that conversation"
     );
     let rows = note["activity"]
         .as_array()
@@ -1086,6 +1169,7 @@ mod tests {
             device,
             scope: returned_scope,
             tasks: Some(tasks),
+            plans: None,
         } = *value
         else {
             panic!("expected paired Tasks")
@@ -1112,7 +1196,65 @@ mod tests {
             Reply::PairedProjectTasks { tasks: None, .. }
         ));
         let duplicate = json!({"allowed":true,"tasks":[{"id":1,"title":"One","done":false},{"id":1,"title":"Two","done":false}]});
-        assert!(project_tasks_report("fixture-host", scope, &duplicate).is_err());
+        assert!(project_tasks_report("fixture-host", scope.clone(), &duplicate).is_err());
+
+        // Plans that this build can't read leave the tasks as they are.
+        let plans = |plans: Value| {
+            let note = json!({"allowed": true, "tasks": [], "plans": plans});
+            let reply = project_tasks_report("fixture-host", scope.clone(), &note).unwrap();
+            let Reply::PairedProjectTasks {
+                tasks: Some(_),
+                plans,
+                ..
+            } = reply
+            else {
+                panic!("expected Tasks")
+            };
+            plans
+        };
+        assert_eq!(plans(json!({"plans": []})), Some(Default::default()));
+        assert_eq!(
+            plans(json!({"plans": [{"id": "one", "phase": "later"}]})),
+            None
+        );
+        assert_eq!(plans(Value::Null), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_of_a_plan_takes_only_its_own_answer() -> Result<()> {
+        use togle_session::plans::{Answer, Command, Plans};
+        let (reply, answer) = sync_channel(1);
+        let mut read = Read {
+            host: "fixture-host".into(),
+            binding: None,
+            query: Query::Plans {
+                id: "live-nonce".into(),
+                command: Box::new(Command::Pause {
+                    id: "one-plan".into(),
+                }),
+            },
+            reply,
+            requested: Instant::now(),
+            sent: true,
+            protocol_checked: false,
+        };
+        let note = read.note(1000);
+        assert_eq!(note["kind"], "native-plans");
+        assert_eq!(note["request"], json!({"op": "pause", "id": "one-plan"}));
+        let report = |id: &str| {
+            json!({"kind": "native-plans-report", "n": id,
+                "response": Answer::Plans(Plans::default())})
+        };
+        assert!(read.receive(&report("old-nonce")).is_none());
+        assert!(matches!(
+            read.receive(&report("live-nonce")),
+            Some(ReadProgress::Complete)
+        ));
+        let ReadReply::Local(value) = answer.try_recv()?? else {
+            panic!("expected a local answer")
+        };
+        assert!(matches!(*value, Reply::PairedPlans(Answer::Plans(_))));
         Ok(())
     }
 

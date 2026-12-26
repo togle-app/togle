@@ -29,7 +29,7 @@ struct Mark {
 
 impl Terminal {
     /// A program such as an editor put its own screen in front of the lines.
-    fn fills_screen(&self) -> Result<bool> {
+    pub(super) fn fills_screen(&self) -> Result<bool> {
         let get = self.api.ghostty_terminal_get;
         let screen = unsafe { read::<c_int>(get, self.terminal.0, DATA_ACTIVE_SCREEN, None)? };
         Ok(screen == ALTERNATE_SCREEN)

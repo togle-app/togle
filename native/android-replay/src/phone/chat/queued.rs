@@ -161,7 +161,7 @@ impl Phone {
     }
 
     /// The draft leaves the box and waits on this phone.
-    pub(super) fn queue_draft(&mut self, host: &str, session: &str) -> Result<String> {
+    pub(super) fn queue_draft(&mut self, host: &str, session: &str) -> Result<()> {
         let task = match &self.chat {
             Some(chat) => chat.draft_key(),
             None => session.to_owned(),
@@ -181,7 +181,7 @@ impl Phone {
         let draft = self.drafts.remove(&key);
         self.outgoing.push(OutgoingReply {
             host: host.to_owned(),
-            task: task.clone(),
+            task,
             id,
             session: Some(session.to_owned()),
             queued: true,
@@ -194,7 +194,7 @@ impl Phone {
             self.drafts.extend(draft.map(|draft| (key, draft)));
             anyhow::bail!("Could not queue this reply.");
         }
-        Ok(task)
+        Ok(())
     }
 
     /// Sends the next reply whose computer is back. What someone does right
@@ -233,6 +233,7 @@ impl Phone {
         let reply = &mut self.outgoing[index];
         let first = reply.at.is_none();
         reply.at = reply.at.or(Some(wall));
+        reply.first_try |= first;
         let host = reply.host.clone();
         let press = Press::kept(reply, foreground::generation());
         // The time of the first try has to outlive the app. Without it a
@@ -275,17 +276,21 @@ impl Phone {
                 continue;
             };
             let reply = &self.outgoing[index];
+            if reply.held {
+                continue;
+            }
             let session = reply.session.as_deref().unwrap_or_default();
             let host = reply.host.clone();
             let waits = reply.queued || self.may_queue(&host, session);
             let reply = &mut self.outgoing[index];
             changed = true;
+            reply.first_try &= again == Again::Unsent;
             if again == Again::Never && reply.queued {
                 reply.failed = Some(reason(problem));
             } else if again == Again::Never || !waits {
                 reply.problem = Some(problem);
             } else {
-                if again == Again::Unsent && !reply.queued {
+                if reply.first_try && !reply.queued {
                     reply.at = None;
                 }
                 reply.queued = true;
@@ -339,8 +344,8 @@ impl Phone {
         }
     }
 
-    /// Someone signed out, or left the group. What still waits for its
-    /// computers goes with the account.
+    /// Someone signed out, or joined the group of another computer. What
+    /// still waits goes with the account.
     pub(in crate::phone) fn discard_queued(&mut self) {
         if self.outgoing.iter().any(|reply| reply.queued) {
             self.outgoing.retain(|reply| !reply.queued);

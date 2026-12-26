@@ -27,6 +27,9 @@
 .live-tabs button{font-size:12.5px;font-weight:540;color:var(--muted);padding:5px 0 10px;border-bottom:2px solid transparent;white-space:nowrap}
 .live-tabs [aria-pressed=true]{border-color:var(--violet);color:var(--accent)}
 .live-transcript{flex:1;min-height:0;padding:0 17px}
+.local-transcript{border-top:1px solid var(--line);padding-top:12px}
+.local-transcript summary{cursor:pointer;color:var(--accent);font-size:13px;font-weight:540}
+.local-transcript .live-transcript{padding:0;max-height:270px}
 .speech{display:flex;align-items:flex-start;gap:10px;margin:17px 0;font-size:13px;line-height:1.55}
 .speech b{font-size:12.5px}
 .live-transcript .speech small{display:inline;font-size:11px;margin-left:8px;color:var(--muted)}

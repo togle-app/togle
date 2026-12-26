@@ -45,7 +45,7 @@ impl Refusal {
     pub fn dictation(self) -> &'static str {
         match self {
             Self::None | Self::Unlisted => {
-                "That microphone is disconnected or unavailable. Choose another microphone in Dictation settings."
+                "That microphone is disconnected or unavailable. Choose another under Settings → Voice & meetings."
             }
             Self::Blocked if cfg!(windows) => {
                 "Windows is blocking the microphone: turn on Settings → Privacy & security → Microphone → “Let desktop apps access your microphone”."

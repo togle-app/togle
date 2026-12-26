@@ -5,12 +5,22 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc::TryRecvError;
-use togle_session::{DeviceGeniRequest, DeviceGeniResult, DeviceGeniScope};
+use togle_session::{DeviceGeniRequest, DeviceGeniResult, DeviceGeniScope, GeniConnection};
 
 const RESPONSE_LIMIT: u64 = 120_000;
 
 #[cfg(feature = "geni-api")]
 mod recent;
+
+/// Saved preferences are reviewed and changed on the computer that runs Geni.
+/// A paired device is not offered them, also when it may read the history,
+/// and no request of a device reaches them.
+fn for_device(connection: GeniConnection) -> GeniConnection {
+    GeniConnection {
+        memory: false,
+        ..connection
+    }
+}
 
 pub(crate) struct Assistant<'a> {
     #[cfg(feature = "geni-api")]
@@ -164,7 +174,7 @@ impl PairedGeni {
             self.revoke(device);
             return Ok(Reply::Denied);
         };
-        let provider = assistant.geni.connection()?;
+        let provider = for_device(assistant.geni.connection()?);
         let Some(connection) = provider.context.clone() else {
             self.revoke(device);
             return Ok(Reply::NoConnection);
@@ -188,6 +198,7 @@ impl PairedGeni {
                 goals: cfg!(feature = "geni-api") && setup.access.allowed(peer.book, peer.pass)?,
                 models: provider.chat_model.is_some(),
                 memory: provider.memory,
+                team: cfg!(feature = "geni-api"),
                 history: provider.history && can_read_history,
                 checks: setup.current_checks(folder, device)?,
                 #[cfg(feature = "geni-api")]
@@ -229,23 +240,6 @@ impl PairedGeni {
                 }
                 return Ok(Reply::History {
                     data: assistant.geni.history(&scope.connection, command)?,
-                });
-            }
-            #[cfg(feature = "geni-api")]
-            DeviceGeniRequest::Memory { scope, command } if scope == current => {
-                if command.revision().is_some() {
-                    let id = note["n"].as_str().context("Missing request ID")?;
-                    ensure!(
-                        setup.access.reserve_reply(peer.pass, id, at, peer.now)?,
-                        "The memory request was already received"
-                    );
-                }
-                return Ok(Reply::Memory {
-                    data: assistant.geni.memory_for(
-                        &scope.connection,
-                        command,
-                        can_read_history,
-                    )?,
                 });
             }
             #[cfg(feature = "geni-api")]
@@ -519,6 +513,18 @@ impl PairedGeni {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paired_device_is_offered_no_saved_preferences() {
+        let here: GeniConnection = serde_json::from_value(serde_json::json!({
+            "available": true, "memory": true, "history": true, "model": "example",
+        }))
+        .unwrap();
+        let shared = for_device(here);
+        assert!(!shared.memory);
+        // The rest of what the owner allows stays.
+        assert!(shared.available && shared.history);
+    }
 
     #[test]
     fn paired_geni_revocation_invalidates_a_pending_answer() {

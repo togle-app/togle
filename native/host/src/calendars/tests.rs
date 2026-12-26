@@ -338,6 +338,7 @@ fn draft(keeper: Keeper, title: &str, start: i64, guests: &[&str]) -> Draft {
         start: Some(start),
         minutes: 30,
         guests: guests.iter().map(|&guest| guest.to_owned()).collect(),
+        ..Draft::default()
     }
 }
 

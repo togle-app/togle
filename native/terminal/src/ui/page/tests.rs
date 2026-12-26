@@ -1,6 +1,6 @@
 use super::*;
-use crate::ui::{Icon, probe::Probe};
-use egui::{CentralPanel, Context, Event, Modifiers, PointerButton, Pos2, RawInput};
+use crate::ui::probe::Probe;
+use egui::{CentralPanel, Context, Event, Frame, Modifiers, PointerButton, Pos2, RawInput};
 
 /// Draws two frames, or a press and a release at `at`.
 fn draw<R>(width: f32, at: Option<Pos2>, mut add: impl FnMut(&mut Ui) -> R) -> R {
@@ -64,21 +64,12 @@ fn long_words_wrap_inside_a_narrow_page() {
         "Forget everything that the shared build server in the London office learned";
     for density in [Density::Desktop, Density::Touch] {
         let widest = draw(250., None, |ui| {
-            heading(ui, density, LONG, Some(("New skill", true)));
-            section(ui, density, LONG, Some(("Teach Geni", true)));
+            Words::Heading.show(ui, density, LONG);
             button(ui, density, LONG, ButtonStyle::Danger, true);
             actions(ui, density, |ui| {
-                small_button(ui, density, LONG, SmallStyle::Plain, true);
-                small_button(ui, density, "Keep", SmallStyle::Quiet, true);
+                button(ui, density, LONG, ButtonStyle::Secondary, true);
+                button(ui, density, "Keep", ButtonStyle::Link, true);
             });
-            Card::Rows.show(ui, density, |ui| {
-                let row = Item::new(LONG, LONG).divided(true);
-                row.icon(Icon::Slash).show(ui, density, true);
-                let agent = row.agent(togle_session::Provider::Codex);
-                agent.check(true).show(ui, density, true);
-                row.state(egui::Color32::GREEN).show(ui, density, true);
-            });
-            Tip::Warning.show(ui, density, LONG);
             ui.min_rect().right()
         });
         assert!(widest <= 250.5, "{density:?} {widest}");
@@ -100,32 +91,7 @@ fn a_disabled_part_never_answers() {
             .clicked()
         });
         assert_eq!(pressed, enabled);
-        let switched = draw(320., at, |ui| {
-            let toggle = Toggle {
-                title: "Learn my habits",
-                detail: "",
-                on: true,
-            };
-            toggle.show(ui, Density::Desktop, enabled)
-        });
-        assert_eq!(switched, enabled);
-        let opened = draw(320., at, |ui| {
-            let row = Item::new("Usage", "");
-            row.show(ui, Density::Touch, enabled).clicked()
-        });
-        assert_eq!(opened, enabled);
     }
-}
-
-#[test]
-fn one_press_moves_the_choice() {
-    let mut value = 1;
-    let changed = draw(300., Some(pos2(250., 20.)), |ui| {
-        let choices = [(1, "Everywhere"), (2, "Agents"), (3, "Meetings")];
-        segments(ui, Density::Touch, &choices, &mut value)
-    });
-    assert!(changed);
-    assert_eq!(value, 3);
 }
 
 #[test]
@@ -151,14 +117,9 @@ fn a_question_below_the_visible_part_scrolls_into_view() {
                 page.show(ui, |ui| {
                     ui.allocate_space(vec2(100., 500.));
                     if frame > 2 {
-                        let ask = Confirm {
-                            title: "",
-                            text: "Remove this conversation?",
-                            yes: "Confirm clear",
-                            no: "Keep",
-                        };
-                        ask.show(ui, Density::Touch, true);
-                        bottom = ui.min_rect().bottom();
+                        let (id, place) = ui.allocate_space(vec2(100., 150.));
+                        reveal(ui, id, place);
+                        bottom = place.bottom();
                     }
                 });
             });
@@ -179,7 +140,7 @@ fn back_waits_while_a_change_is_saved() {
                 busy: locked,
             };
             page.show(ui, |ui| {
-                heading(ui, Density::Touch, "Geni settings", None);
+                Words::Heading.show(ui, Density::Touch, "Geni settings");
                 ui.min_rect().width()
             })
         });
@@ -200,25 +161,4 @@ fn a_secret_field_takes_words_and_never_says_them() {
     probe.write("Code from your email", "123456", &mut form);
     assert!(!probe.says("123456"));
     assert_eq!(code, "123456");
-}
-
-#[test]
-fn a_screen_reader_can_switch_a_setting_and_see_that_it_is_on() {
-    for density in [Density::Desktop, Density::Touch] {
-        let mut on = false;
-        let mut probe = Probe::new(density);
-        let mut page = |ui: &mut Ui| {
-            let title = "Learn from my choices";
-            let toggle = Toggle {
-                title,
-                detail: "",
-                on,
-            };
-            on ^= toggle.show(ui, density, true);
-        };
-        probe.show(&mut page);
-        assert!(!probe.is_on("Learn from my choices"));
-        probe.press("Learn from my choices", &mut page);
-        assert!(probe.is_on("Learn from my choices"), "{density:?}");
-    }
 }

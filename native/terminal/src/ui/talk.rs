@@ -5,18 +5,19 @@ mod progress;
 use super::{
     Density, Earlier, ReplyAction, ReplyDock, TaskPage, Ticks, YouCard,
     day::{day_line, new_day},
-    page::{Face, Words},
+    page::Words,
     replies::{AgentAnswer, GUTTER, ThreadRail, shade},
     steps::chat_steps,
     task_column,
-    task_page::{between, keep_scroll, words},
+    task_page::{between, words},
 };
+use crate::view;
 use egui::{
-    Align, CentralPanel, Color32, Context, Frame, Id, Layout, Margin, Mesh, Rangef, Rect, Ui,
-    UiBuilder, Vec2, scroll_area::ScrollAreaOutput,
+    CentralPanel, Color32, Context, Frame, Id, Margin, Mesh, Rangef, Rect, Ui, UiBuilder, Vec2,
+    scroll_area::ScrollAreaOutput,
 };
 use std::hash::Hash;
-use togle_session::ChatMeta;
+use togle_session::{ChatMeta, collab::Party};
 
 /// The room between two turns.
 const TURN: f32 = 20.;
@@ -29,6 +30,8 @@ const REVIEW: f32 = 13.;
 #[derive(Clone, Copy)]
 pub struct Said<'a> {
     pub text: &'a str,
+    /// Another session wrote it.
+    pub sender: Option<&'a Party>,
     pub meta: ChatMeta,
     /// It came with pictures.
     pub pictures: bool,
@@ -62,11 +65,6 @@ impl<'a> Talk<'a> {
             earlier: Earlier::Complete,
             asks_earlier: false,
         }
-    }
-
-    /// The page of the task that it belongs to.
-    pub fn page(&self) -> Option<TaskPage> {
-        self.page
     }
 
     /// Scrolls what `contents` draws over the dock. Returns whether someone
@@ -103,9 +101,6 @@ impl<'a> Talk<'a> {
             });
         });
         ui.advance_cursor_after_rect(room.intersect(view.min_rect()));
-        if self.page.is_some() {
-            keep_scroll(ui, ui.id(), output.state.offset.y);
-        }
         self.fade(ui, &output);
         let offered = matches!(earlier, Earlier::Offered | Earlier::Failed);
         self.rail.show(ui, &output, offered) || self.asks_earlier
@@ -147,15 +142,13 @@ impl<'a> Talk<'a> {
 
     /// Leads to what was said before the first turn.
     pub fn earlier(&mut self, ui: &mut Ui) {
-        let (label, ready) = match self.earlier {
-            Earlier::Complete => return,
-            Earlier::Reading => ("Reading earlier messages…", false),
-            Earlier::Offered | Earlier::Failed => ("Show earlier", true),
-        };
+        if self.earlier == Earlier::Complete {
+            return;
+        }
         self.space(ui, true);
-        let face = Face::link(ui, Density::Desktop, label);
-        let link = ui.with_layout(Layout::top_down(Align::Center), |ui| face.show(ui, ready));
-        self.asks_earlier = link.inner.clicked();
+        let reading = self.earlier == Earlier::Reading;
+        let step = view::earlier(view::colors(ui), "messages", reading, false, ());
+        self.asks_earlier = !view::show_flow(ui, step).actions.is_empty();
         if self.earlier == Earlier::Failed {
             self.note(ui, "Earlier messages are unavailable. Try again.");
         }
@@ -185,6 +178,7 @@ impl<'a> Talk<'a> {
         let spacing = self.spacing;
         let card = YouCard {
             text: said.text,
+            sender: said.sender,
             at: said.meta.at,
             ticks,
             pictures: said.pictures,
@@ -295,13 +289,6 @@ fn stack<R>(ui: &mut Ui, gap: f32, foot: f32, contents: impl FnOnce(&mut Ui) -> 
     // Below the last part, not a whole gap further down.
     ui.add_space(foot - gap);
     inner
-}
-
-/// One line over the reply box.
-pub fn foot_line(ui: &mut Ui, words: Words, text: &str) {
-    Frame::new()
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| words.show(ui, Density::Desktop, text));
 }
 
 /// The room around the terminals of an agent, on every page.

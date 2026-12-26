@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use togle_session::{
     CliTakeover, PairedChat, PairedChatAction, PairedChatMessage, PairedChatPage, PairedChatPrompt,
     PairedChatReceipt, PairedChatRequest, PairedQueue, Reply, TerminalNeed,
+    whole::{self, Asked, Refusal, words},
 };
 
 pub(super) const NO_EARLIER: &str = "Earlier messages are unavailable. Try again.";
@@ -47,7 +48,7 @@ pub(super) fn action(id: &str, task: &str, at: u64, operation: &PairedChatAction
             json!({"what": if *allow { "allow-once" } else { "refuse-approval" },
                 "task": task, "request": request, "token": approval.0})
         }
-        PairedChatAction::Stop => json!({"what": "stop", "task": task}),
+        PairedChatAction::Stop { turn } => togle_session::stop_turn(task, turn.as_deref()),
         PairedChatAction::SendQueued { revision } => {
             json!({"what": "manage-queue", "task": task, "revision": revision, "action": "send"})
         }
@@ -89,7 +90,7 @@ pub(super) fn validate(operation: &PairedChatAction) -> Result<()> {
             request_id(request) && token(&approval.0),
             "Refresh the command before deciding"
         ),
-        PairedChatAction::Stop => {}
+        PairedChatAction::Stop { .. } => {}
         PairedChatAction::SendQueued { revision } => {
             ensure!(PairedQueue::valid_revision(revision), QUEUE_CHANGED)
         }
@@ -105,7 +106,7 @@ pub(super) fn validate(operation: &PairedChatAction) -> Result<()> {
 fn messages(note: &Value, task: &str) -> Result<Vec<PairedChatMessage>> {
     ensure!(
         note["kind"] == "session" && note["task"] == task,
-        "The host did not share that conversation"
+        "The other computer did not share that conversation"
     );
     let rows = note["activity"]
         .as_array()
@@ -126,9 +127,16 @@ fn messages(note: &Value, task: &str) -> Result<Vec<PairedChatMessage>> {
             user,
             text,
             cursor: cursor(&row["cursor"]),
+            sender: sender(&row["sender"]).filter(|_| user),
         })
     });
     Ok(said.take(60).collect())
+}
+
+/// The session that wrote a message, as its computer knows it.
+fn sender(value: &Value) -> Option<Box<togle_session::collab::Party>> {
+    let sender: togle_session::collab::Party = serde::Deserialize::deserialize(value).ok()?;
+    sender.valid().then(|| Box::new(sender))
 }
 
 /// What waits in the agent's own queue on that device.
@@ -180,10 +188,12 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
                         note["canSend"] != true
                             || !togle_session::QuestionAnswer::offered(&pending.id, token)
                     });
-                    display(question, 1000)
+                    words(question, whole::QUESTION, true).is_ok()
                         && (!choices.is_empty() || answer.is_some())
-                        && choices.len() <= 10
-                        && choices.iter().all(|choice| display(choice, 200))
+                        && choices.len() <= whole::OPTIONS
+                        && choices
+                            .iter()
+                            .all(|choice| words(choice, whole::OPTION, false).is_ok())
                 }
                 PairedChatPrompt::Command {
                     command,
@@ -191,11 +201,17 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
                     approval,
                     danger,
                     connector,
+                    note,
                 } => {
-                    display(command, 8_000)
-                        && place(folder, danger.as_deref())
-                        && connector.as_ref().is_none_or(|tool| line(tool, 256))
-                        && token(&approval.0)
+                    let asked = Asked {
+                        command,
+                        folder,
+                        files: &[],
+                        connector: connector.as_deref(),
+                        danger: danger.as_deref(),
+                        note: note.as_deref(),
+                    };
+                    asked.whole().is_ok() && token(&approval.0)
                 }
                 PairedChatPrompt::Edit {
                     files,
@@ -203,10 +219,13 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
                     approval,
                     danger,
                 } => {
-                    (1..=20).contains(&files.len())
-                        && files.iter().all(|file| line(file, 400))
-                        && place(folder, danger.as_deref())
-                        && token(&approval.0)
+                    let asked = Asked {
+                        folder,
+                        files,
+                        danger: danger.as_deref(),
+                        ..Asked::default()
+                    };
+                    !files.is_empty() && asked.whole().is_ok() && token(&approval.0)
                 }
             };
             valid.then_some(pending)
@@ -251,6 +270,10 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
     };
     let can_send = note["canSend"] == true;
     let asks = state == Some("waiting") && pending.is_empty();
+    let refusal = serde_json::from_value::<Refusal>(note["native_refusal"].clone());
+    let refusal = refusal
+        .ok()
+        .filter(|refusal| asks && can_send && refusal.valid());
     let progress = note["progress"].as_str().filter(|s| {
         display(s, 600) && s.encode_utf16().count() <= 600 && !s.chars().any(char::is_control)
     });
@@ -261,8 +284,13 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
     );
     Ok(PairedChat {
         can_stop: can_send && note["canStop"] == true,
+        turn: note["turn"]
+            .as_str()
+            .filter(|turn| (1..=64).contains(&turn.len()))
+            .map(str::to_owned),
         stopping: note["native_stopping"] == true,
         asks: asks.then(|| TerminalNeed::reported(note["waitingFor"].as_str())),
+        refusal,
         holds: note["native_holds"] == true,
         queue: serde_json::from_value::<PairedQueue>(note["queue"].clone())
             .ok()
@@ -316,10 +344,14 @@ pub(super) fn authorize(view: &PairedChat, operation: &PairedChatAction) -> Resu
             && view.pending.iter().any(|item| item.id == answer.request
                 && matches!(&item.prompt, PairedChatPrompt::Question { answer: Some(token), .. }
                     if token.0 == answer.token.0)),
-        PairedChatAction::Decide { request, approval, .. } => view.pending.iter().any(|item| item.id == *request
+        PairedChatAction::Decide { request, approval, allow } => view.pending.iter().any(|item| item.id == *request
             && matches!(&item.prompt, PairedChatPrompt::Command { approval: current, .. }
-                | PairedChatPrompt::Edit { approval: current, .. } if current.0 == approval.0)),
-        PairedChatAction::Stop => view.can_stop,
+                | PairedChatPrompt::Edit { approval: current, .. } if current.0 == approval.0))
+            || !allow && view.refusal.as_ref().is_some_and(|refusal| refusal.request == *request
+                && refusal.token.0 == approval.0),
+        // The turn that the person saw may be over by now.
+        PairedChatAction::Stop { turn } => view.can_stop
+            && (turn.is_none() || view.turn.is_none() || *turn == view.turn),
         PairedChatAction::SendQueued { revision } => view.can_send
             && view.queue.as_ref().is_some_and(|queue| queue.can_send && queue.revision == *revision),
         PairedChatAction::RemoveQueued { revision, index } => view.can_send
@@ -339,7 +371,7 @@ pub(super) fn result(note: &Value) -> Result<Reply> {
         note["message"]
             .as_str()
             .filter(|message| display(message, 1000))
-            .unwrap_or("The paired host declined this action")
+            .unwrap_or("The other computer declined this action")
     );
     Ok(Reply::Ok)
 }
@@ -375,16 +407,6 @@ fn display(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= limit && safe(value)
 }
 
-/// It can't pass for something else on the next line.
-fn line(value: &str, limit: usize) -> bool {
-    display(value, limit) && !value.chars().any(char::is_control)
-}
-
-/// Where the agent works, and why its request can do harm.
-fn place(folder: &str, danger: Option<&str>) -> bool {
-    line(folder, 1_000) && danger.is_none_or(|danger| line(danger, 1_000))
-}
-
 fn safe(value: &str) -> bool {
     value
         .chars()
@@ -394,6 +416,74 @@ fn safe(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another computer says that only its session shows a command. From here
+    /// it takes a no with the token of this very request.
+    #[test]
+    fn a_command_that_stays_on_its_computer_takes_only_a_no() {
+        let token = "t".repeat(43);
+        let read = |state: &str, sends: bool, refusal: Value| {
+            let note = json!({"kind": "session", "task": "17", "activity": [], "working": true,
+                "state": state, "canSend": sends, "pending": [], "waitingFor": "approval",
+                "native_refusal": refusal});
+            view(&note, "17").unwrap()
+        };
+        let refusal = json!({"request": "8", "why": "hidden", "token": token});
+        let shown = read("waiting", true, refusal.clone());
+        assert_eq!(shown.asks, Some(TerminalNeed::Approval));
+        assert_eq!(
+            shown.refusal.as_ref().map(|refusal| refusal.why),
+            Some(whole::Unseen::Hidden)
+        );
+        let decide = |request: &str, token: &str, allow: bool| {
+            let approval = togle_session::SecretText(token.into());
+            let request = request.into();
+            authorize(
+                &shown,
+                &PairedChatAction::Decide {
+                    request,
+                    approval,
+                    allow,
+                },
+            )
+            .is_ok()
+        };
+        assert!(decide("8", &token, false));
+        assert!(!decide("8", &token, true));
+        assert!(!decide("9", &token, false) && !decide("8", &"u".repeat(43), false));
+        let wrong = json!({"request": "8", "why": "hidden", "token": "short"});
+        assert!(read("waiting", true, wrong).refusal.is_none());
+        assert!(read("working", true, refusal.clone()).refusal.is_none());
+        assert!(read("waiting", false, refusal).refusal.is_none());
+    }
+
+    /// A computer with an earlier version may still send such a request.
+    #[test]
+    fn a_request_with_a_hidden_sign_stays_on_its_computer() {
+        let pending = |row: Value| {
+            let note = json!({"kind": "session", "task": "17", "activity": [], "working": true,
+                "state": "working", "canSend": true, "pending": [row]});
+            view(&note, "17").unwrap().pending.len()
+        };
+        let command = |command: &str, folder: &str| {
+            pending(
+                json!({"id": "8", "kind": "command", "command": command, "folder": folder,
+                "approval": "x".repeat(43)}),
+            )
+        };
+        assert_eq!(command("cargo test\n\tcargo build", "/work/shop"), 1);
+        for hidden in ['\u{202e}', '\u{200b}', '\u{3164}', '\u{fe0f}', '\u{e0041}'] {
+            assert_eq!(command(&format!("rm a{hidden}b"), "/work/shop"), 0);
+            assert_eq!(command("ls", &format!("/work/a{hidden}b")), 0);
+        }
+        let question = |text: &str| {
+            pending(json!({"id": "9", "kind": "question", "question": text,
+                "choices": ["Red", "Blue"]}))
+        };
+        assert_eq!(question("⚠️ Which color?"), 1);
+        assert_eq!(question("Which color?\u{e0041}"), 0);
+    }
+
     #[test]
     fn a_text_answer_can_only_go_to_the_current_writable_question() {
         let mut note = json!({
@@ -635,11 +725,19 @@ mod tests {
     fn stop_and_the_queue_need_what_the_last_report_offered() {
         let revision = "r".repeat(43);
         let mut note = json!({"kind":"session","task":"17","activity":[],"canSend":true,
-            "canStop":true,"state":"working","working":true,"native_holds":true,
+            "canStop":true,"turn":"2","state":"working","working":true,"native_holds":true,
             "queue":{"revision":revision,"messages":["Run the tests"],"canSend":false}});
         let current = view(&note, "17").unwrap();
         assert!(current.can_stop && current.holds && current.asks.is_none());
-        authorize(&current, &PairedChatAction::Stop).unwrap();
+        let stop = |turn: Option<&str>| PairedChatAction::Stop {
+            turn: turn.map(str::to_owned),
+        };
+        authorize(&current, &stop(Some("2"))).unwrap();
+        assert_eq!(current.turn.as_deref(), Some("2"));
+        assert!(
+            authorize(&current, &stop(Some("1"))).is_err(),
+            "that turn is over"
+        );
         let release = PairedChatAction::SendQueued {
             revision: revision.clone(),
         };
@@ -655,8 +753,16 @@ mod tests {
         assert_eq!(action("abc", "17", 1, &remove(0))["act"]["index"], 0);
         assert_eq!(action("abc", "17", 1, &release)["act"]["action"], "send");
         assert_eq!(
-            action("abc", "17", 1, &PairedChatAction::Stop)["act"]["what"],
-            "stop"
+            action("abc", "17", 1, &stop(Some("2")))["act"],
+            json!({"what":"stop","task":"17","turn":"2"})
+        );
+        // A device with an earlier version names no turn.
+        let mut earlier = note.clone();
+        earlier.as_object_mut().unwrap().remove("turn");
+        authorize(&view(&earlier, "17").unwrap(), &stop(None)).unwrap();
+        assert_eq!(
+            action("abc", "17", 1, &stop(None))["act"],
+            json!({"what":"stop","task":"17"})
         );
         note["queue"]["revision"] = json!("s".repeat(43));
         assert!(authorize(&view(&note, "17").unwrap(), &remove(0)).is_err());
@@ -672,7 +778,7 @@ mod tests {
         assert!(view(&note, "17").unwrap().asks.is_none());
         note["canSend"] = json!(false);
         assert!(!view(&note, "17").unwrap().can_stop);
-        assert!(authorize(&view(&note, "17").unwrap(), &PairedChatAction::Stop).is_err());
+        assert!(authorize(&view(&note, "17").unwrap(), &stop(Some("2"))).is_err());
     }
 
     #[test]

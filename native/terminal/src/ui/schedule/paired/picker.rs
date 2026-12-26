@@ -1,9 +1,13 @@
 //! Choose the execution host independently from the computer answering Geni.
 //! This stage can open a draft. It never submits or moves work.
-use super::super::form::Look;
 use super::{Local, Report, Status};
-use crate::ui::Density;
+use crate::{
+    pages::{choices::option, tree::form::Fields},
+    ui::Symbol,
+    view::{self, Dialog, El, Look, block, btn, para, small, strong},
+};
 use egui::{Context, Id};
+use taffy::prelude::AlignItems;
 use togle_session::{
     checks::Worker,
     geni_workspace::HostPreference,
@@ -187,89 +191,102 @@ pub(super) fn choose<'a>(
             return Decision::Local;
         }
     }
-    let look = Look(feeds.density());
+    let form = Fields::new(ctx);
+    let p = form.p;
     let id = Id::new((
         "schedule-host",
         selected,
         requested.map(HostPreference::label),
     ));
-    let dialog = look.sheet(
-        ctx,
-        id,
-        |ui| {
-            look.heading(ui, "Choose a computer");
-            if let Some(origin) = job.origin {
-                let text = format!(
-                    "Geni runs on {}. Choose where the job runs.",
-                    origin.name
-                );
-                look.note(ui, text);
-                ui.add_space(6.);
-            }
-            if let Some(host) = requested {
-                look.text(ui, format!("Requested host · {}", host.label()));
-            }
-            if checking {
-                look.note(ui, "Checking the group for available computers and servers…");
-            } else if offers.is_empty() && (requested.is_none() || local.is_none()) {
-                look.text(ui, if named {
-                    "No available computer has that agent. Check its name in Agents or cancel."
-                } else if requested.is_some() {
-                    "The requested host isn’t available for scheduling. Check the name and connection or cancel to choose another device."
-                } else {
-                    "Waiting for a computer that allows scheduling."
-                });
-                look.note(ui, "Open Devices in Settings on the computer. Share Tasks, schedule controls and new schedules with this device.");
-            }
-            let touch = feeds.density() == Density::Touch;
-            let missing = offers
-                .iter()
-                .any(|option| !option.ready && !option.offer.reading && !option.offer.can_refresh);
-            for choice in offers {
-                let Destination {
-                    device,
-                    name,
-                    offer,
-                    ..
-                } = choice;
-                let detail = format!("{} · {}", choice.caption(), offer.timezone);
-                if touch {
-                    look.note(ui, &detail);
-                }
-                let title = format!("{name} · {}", offer.folder);
-                let key = (device, &offer.grant);
-                if look.choice(ui, key, (&title, &detail), None, true) {
-                    return Decision::Remote(device, offer);
-                }
-            }
-            if let Some(local) = local {
-                let detail = format!("Local · {}", local.timezone);
-                if touch {
-                    look.note(ui, &detail);
-                }
-                let words = ("This computer", detail.as_str());
-                if look.choice(ui, "local-computer", words, None, local.ready) {
-                    return Decision::Local;
-                }
-                if !local.ready {
-                    look.note(ui, "Connect an agent on this computer to schedule here.");
-                }
-            }
-            if missing {
-                look.note(ui, "Scheduling needs an idle subscription profile with available allowance. Service checks reserve their own profiles.");
-            }
-            if look.cancel(ui) {
-                Decision::Cancel
-            } else {
-                Decision::Pending
-            }
-        },
-    );
-    if dialog.should_close() {
-        Decision::Cancel
-    } else {
-        dialog.inner
+    let mut about = Vec::new();
+    if let Some(origin) = job.origin {
+        let words = format!("Geni runs on {}. Choose where the job runs.", origin.name);
+        about.push(small(p, words));
     }
+    if let Some(host) = requested {
+        about.push(para(format!("Requested computer · {}", host.label())));
+    }
+    if checking {
+        let words = "Checking the group for available computers and servers…";
+        about.push(small(p, words));
+    } else if offers.is_empty() && (requested.is_none() || local.is_none()) {
+        about.push(para(if named {
+            "No available computer has that agent. Check its name in Sessions or cancel."
+        } else if requested.is_some() {
+            "The requested computer isn’t available for scheduling. Check its name and connection, or cancel and choose another one."
+        } else {
+            "Waiting for a computer that allows scheduling."
+        }));
+        about.push(small(p, "On the computer, open Settings → Devices & access. For this device, turn on Share project tasks, Allow scheduled jobs and Schedule new tasks."));
+    }
+    let missing = offers
+        .iter()
+        .any(|option| !option.ready && !option.offer.reading && !option.offer.can_refresh);
+    let mut rows: Vec<_> = offers
+        .iter()
+        .enumerate()
+        .map(|(index, choice)| {
+            let symbol = if choice.server {
+                Symbol::Server
+            } else {
+                Symbol::Monitor
+            };
+            let title = format!("{} · {}", choice.name, choice.offer.folder);
+            let detail = format!("{} · {}", choice.caption(), choice.offer.timezone);
+            place(form, symbol, &title, &detail).on(Press::Remote(index))
+        })
+        .collect();
+    if let Some(local) = local {
+        let detail = format!("Local · {}", local.timezone);
+        let row = place(form, Symbol::Monitor, "This computer", &detail);
+        rows.push(row.disabled(!local.ready).on(Press::Local));
+        if !local.ready {
+            let words = "Connect an agent on this computer to schedule here.";
+            rows.push(small(p, words));
+        }
+    }
+    if missing {
+        rows.push(small(p, "Scheduling needs an idle subscription profile with available allowance. Service checks reserve their own profiles."));
+    }
+    let dialog = Dialog {
+        title: "Choose a computer".into(),
+        width: 478.,
+        body: form
+            .rows()
+            .kid_if(!about.is_empty(), || below(about))
+            .kid_if(!rows.is_empty(), || below(rows)),
+        footer: vec![btn(p, Look::Plain, "Cancel").on(Press::Cancel)],
+        close: Press::Cancel,
+    };
+    let seen = view::dialog(ctx, id, form.narrow, dialog);
+    match seen.actions.first() {
+        Some(Press::Cancel) => Decision::Cancel,
+        Some(Press::Local) => Decision::Local,
+        Some(Press::Remote(index)) => offers.get(*index).map_or(Decision::Pending, |choice| {
+            Decision::Remote(choice.device, choice.offer)
+        }),
+        None => Decision::Pending,
+    }
+}
+
+enum Press {
+    Remote(usize),
+    Local,
+    Cancel,
+}
+
+/// Rows that belong together, one below the other.
+fn below(rows: Vec<El<'_, Press>>) -> El<'_, Press> {
+    view::col().align(AlignItems::STRETCH).gap(8.).kids(rows)
+}
+
+/// A computer, with what someone has to know before they choose it.
+fn place(form: Fields, symbol: Symbol, title: &str, detail: &str) -> El<'static, Press> {
+    let p = form.p;
+    let words = block()
+        .min_w(0.)
+        .kids([strong(p, title), small(p, detail).mt(1.)]);
+    option(p, symbol, words).label(format!("{title} · {detail}"))
 }
 
 #[cfg(test)]
@@ -284,7 +301,7 @@ mod tests {
         let server = Report {
             device: "vps",
             server: true,
-            name: "TSOL",
+            name: "VEGA",
             ..pc
         };
         let remote = [pc, server];
@@ -301,7 +318,7 @@ mod tests {
             }),
         };
         for (source, request, matches, local) in [
-            ("", "TSOL", Some("vps"), false),
+            ("", "VEGA", Some("vps"), false),
             ("", "my VPS", Some("vps"), false),
             ("", "missing VPS", None, false),
             ("", "this computer", None, true),
@@ -381,6 +398,55 @@ mod tests {
             assert_eq!(fixed.len(), 1);
             assert_eq!(fixed[0].device, "desktop");
             assert!(destinations(&both, Some("removed"), job).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_computer_opens_its_draft_and_the_cross_ends_it() {
+        use crate::ui::{Density, probe::Probe};
+        let mut busy = offer();
+        busy.workers[0].automatic = false;
+        let ready = offer();
+        let vps = Report {
+            device: "vps",
+            server: true,
+            name: "VEGA",
+            ..report(&ready)
+        };
+        let reports = [report(&busy), vps];
+        let feeds = Status {
+            saving: false,
+            checking: false,
+            error: None,
+            local: Some(Local {
+                name: "Laptop",
+                agents: Vec::new(),
+                ready: false,
+                alone: false,
+                timezone: "UTC",
+            }),
+        };
+        let job = Job {
+            origin: None,
+            text: "",
+        };
+        let here = "This computer · Local · UTC";
+        let server = "VEGA · Project · Recommended · VPS · UTC";
+        for (name, expected) in [(server, "vps"), ("Cancel", ""), ("Close dialog", "")] {
+            let mut done = Vec::new();
+            let mut draw = |ui: &mut egui::Ui| match choose(ui.ctx(), &reports, &feeds, None, job) {
+                Decision::Pending => {}
+                Decision::Cancel => done.push(""),
+                Decision::Local => done.push("local"),
+                Decision::Remote(device, _) => done.push(device),
+            };
+            let mut probe = Probe::new(Density::Touch);
+            probe.show(&mut draw);
+            assert!(!probe.offers(here));
+            assert!(probe.offers("Computer · Project · Computer · No available agent · UTC"));
+            assert!(probe.says("Connect an agent on this computer to schedule here."));
+            probe.press(name, &mut draw);
+            assert_eq!(done, [expected], "{name}");
         }
     }
 }

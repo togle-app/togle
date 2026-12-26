@@ -1,13 +1,8 @@
 //! A group action is a host preference edit, independent from the active
 //! terminal, its write lease and the paired conversation's pending request.
-use super::{
-    AgentList, Destination,
-    editor::{Editor, Subject},
-};
-use crate::{
-    agent_group::paired::{Intent, Target},
-    devices::PairedSessions,
-};
+use super::AgentList;
+use crate::launcher::refresh;
+use crate::{agent_group::paired::Target, devices::PairedSessions};
 use eframe::egui::Context;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
@@ -21,33 +16,6 @@ pub(super) struct Pending {
 }
 
 impl AgentList {
-    pub(super) fn receive_group_action(
-        &mut self,
-        client: &mut Client,
-        intent: Intent,
-    ) -> Option<Destination> {
-        if self.editing() {
-            return None;
-        }
-        let remove = matches!(intent, Intent::Remove(_));
-        match intent {
-            Intent::Launch(target) => return Some(Destination::PairedGroup(target)),
-            Intent::Rename(target) | Intent::Remove(target) => {
-                let title = target.group.name.clone();
-                self.editor = Some(Editor::new(
-                    Subject::Shared { target, remove },
-                    title,
-                    self.groups.version,
-                ));
-            }
-            Intent::Move(target, session) => {
-                let member = target.group.member;
-                self.edit_remote(client, target, SharedGroupChange::Place { member, session });
-            }
-        }
-        None
-    }
-
     pub(super) fn edit_remote(
         &mut self,
         client: &mut Client,
@@ -61,7 +29,7 @@ impl AgentList {
             device: target.device.clone(),
             request: target.request(change),
         };
-        match client.call(request) {
+        match refresh::change(client, request) {
             Ok(Reply::DeviceReadTicket(ticket)) => {
                 self.remote_problem = None;
                 if let Some(editor) = &mut self.editor {
@@ -104,9 +72,8 @@ impl AgentList {
             return;
         }
         active.checked = Some(Instant::now());
-        let result = client.call(Action::DeviceRead {
-            ticket: active.ticket,
-        });
+        let ticket = active.ticket;
+        let result = refresh::call(client, Action::DeviceRead { ticket });
         let issue = match result {
             Ok(Reply::DeviceReadPending) if active.since.elapsed() < Duration::from_secs(42) => {
                 return;

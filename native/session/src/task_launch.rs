@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const MAX_PROFILES: usize = 60;
+pub const MAX_PROFILES: usize = 500;
 fn token(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -22,6 +22,9 @@ pub struct Offer {
 pub struct Profile {
     pub key: String,
     pub name: String,
+    /// Such as "codex", for its mark. An earlier host leaves it out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
 }
 
 impl Offer {
@@ -33,10 +36,10 @@ impl Offer {
         token(&self.grant)
             && safe(&self.folder)
             && self.profiles.len() <= MAX_PROFILES
-            && self
-                .profiles
-                .iter()
-                .all(|p| token(&p.key) && ids.insert(&p.key) && safe(&p.name))
+            && self.profiles.iter().all(|p| {
+                let named = p.agent.is_empty() || safe(&p.agent);
+                token(&p.key) && ids.insert(&p.key) && safe(&p.name) && named
+            })
     }
 }
 
@@ -103,6 +106,7 @@ mod tests {
             profiles: vec![Profile {
                 key: "b".repeat(64),
                 name: "Release · Codex".into(),
+                agent: "codex".into(),
             }],
         };
         let start = Start {

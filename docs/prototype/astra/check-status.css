@@ -1,0 +1,36 @@
+.source-status{max-width:522px}
+.source-status .modalbody{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.source-status .modalbody>.btn{justify-self:start}
+.source-status p,.source-status dl,.source-status dd{margin:0}
+.source-status p{font-size:13px;color:var(--muted)}
+.source-status p.warning,.source-status .check-failed{color:var(--warn)}
+.source-status small{display:block;font-size:12px;color:var(--muted);line-height:1.5}
+.check-list,.check-details,.check-controls,.check-worker{display:grid;gap:12px;min-width:0}
+.check-list>button{display:flex;align-items:center;gap:8px;padding:13px 12px;background:var(--paper);border:1px solid var(--line);border-radius:12px;text-align:left}
+.check-list>button:hover,.check-list>button:focus-visible{background:var(--raised);border-color:var(--border)}
+.check-list>button>svg{color:var(--muted)}
+.check-source-name{flex:1 1 auto;min-width:0}
+.check-source-name strong{font-weight:610;font-size:14px;color:var(--ink)}
+.check-source-icon{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--tint);color:var(--accent)}
+.check-times{flex:none;text-align:right}
+.check-details dl,.check-worker{padding:13px 14px;border-radius:12px;background:var(--paper);border:1px solid var(--line)}
+.check-details dl>div{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px}
+.check-details dl>div+div{margin-top:7px}
+.check-details dt{color:var(--muted)}
+.check-details dd{color:var(--ink);font-weight:540;text-align:right}
+.check-worker{gap:3px;line-height:1.5;background:var(--field)}
+.check-worker b{font-weight:580;font-size:13px}
+.check-operations .btn{flex:1 1 auto;min-height:36px}
+.source-status .status-foot{display:flex;align-items:flex-start;gap:6px;color:var(--muted);padding-top:12px;border-top:1px solid var(--line)}
+.status-foot svg{flex:none;margin-top:1px}
+.narrow .check-list>button{padding:11px 8px;gap:5px}
+.narrow .check-list .check-source-icon{display:none}
+.narrow .check-list>button>.check-source-name small{font-size:11px}
+.narrow .check-list .check-times{max-width:46%}
+.narrow .check-operations .btn{flex:1 1 100%}
+.source-schedule,.source-schedule .reviewbox{display:grid;gap:12px;min-width:0}
+.source-schedule .check-source-name small,.source-schedule>small{display:block;line-height:1.5;color:var(--muted)}
+.source-schedule dl{margin:0;display:flex;gap:22px;flex-wrap:wrap}
+.source-schedule dt{color:var(--muted);font-size:12px}
+.source-schedule dd,.source-schedule p,.source-schedule h3{margin:0;overflow-wrap:anywhere}
+.source-schedule .reviewbox p{font-size:14px;line-height:1.5}

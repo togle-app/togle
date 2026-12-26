@@ -1,48 +1,22 @@
-//! One editor and shortcut menu for desktop and phone. Only a deliberate
-//! Send can invoke a saved instruction. Editing never calls a model.
-use super::super::{
-    Density, Icon,
-    page::{self, ButtonStyle, Card, Item, Page, Tip, Words, button},
-};
-use egui::Ui;
+//! The saved skills, for the commands of the box. Only a deliberate Send can
+//! invoke a saved instruction. The settings change them.
+use super::Listed;
 use togle_session::skills::{
-    SKILL_CHANGED, SKILL_LIMIT, SkillCommand, SkillDraft, SkillResult, SkillRevision, SkillSummary,
-    skill_key, skill_parts,
+    SKILL_CHANGED, SkillCommand, SkillDraft, SkillResult, SkillRevision, SkillSummary, skill_parts,
 };
-
-mod form;
-mod menu;
-use form::Editor;
-pub use menu::{Menu, Shortcut};
-
-#[derive(Default)]
-enum Screen {
-    #[default]
-    Chat,
-    List,
-    Form(Box<Editor>),
-}
-
-/// What a press on these pages asks for.
-enum Step {
-    Create,
-    Send(SkillCommand),
-    Refresh,
-}
 
 #[derive(Default)]
 pub struct Skills {
     available: bool,
     catalog: Vec<SkillSummary>,
+    /// The computer sent its list.
+    read: bool,
     selected: Option<(String, SkillRevision)>,
-    page: Screen,
     queued: Option<SkillCommand>,
     loading: bool,
     writing: bool,
-    problem: Option<String>,
-    /// The highlighted shortcut, and whether a key just moved to it.
-    active: usize,
-    moved: bool,
+    /// What came of the last new skill. No later request takes it away.
+    end: Option<Result<(), String>>,
 }
 
 impl Skills {
@@ -57,14 +31,9 @@ impl Skills {
         self.available
     }
 
-    pub fn shown(&self) -> bool {
-        !matches!(self.page, Screen::Chat)
-    }
-
-    pub fn dirty(&self) -> bool {
-        self.writing
-            || matches!(&self.page, Screen::Form(editor) if editor.changed())
-            || self.queued.as_ref().is_some_and(SkillCommand::writes)
+    /// A new skill is on its way to the computer.
+    pub fn saving(&self) -> bool {
+        self.writing || self.queued.as_ref().is_some_and(SkillCommand::writes)
     }
 
     pub fn busy(&self) -> bool {
@@ -72,84 +41,36 @@ impl Skills {
     }
 
     pub fn refresh(&mut self) {
-        if self.available && !self.busy() && !matches!(self.page, Screen::Form(_)) {
-            self.problem = None;
+        if self.available && !self.busy() {
             self.queued = Some(SkillCommand::List);
         }
-    }
-
-    pub fn open(&mut self) {
-        if self.available && !self.dirty() {
-            self.page = Screen::List;
-            self.refresh();
-        }
-    }
-
-    pub(super) fn review(&mut self, draft: SkillDraft) -> bool {
-        if !self.available || self.dirty() || self.busy() || self.shown() {
-            return false;
-        }
-        self.problem = None;
-        self.page = Screen::Form(Box::new(Editor::review(draft)));
-        true
-    }
-
-    fn create(&mut self) {
-        self.problem = None;
-        self.page = Screen::Form(Box::default());
-        self.queued = None;
-    }
-
-    pub fn open_requested(&mut self, create: bool) -> bool {
-        if !self.available || self.busy() || self.shown() {
-            return false;
-        }
-        if create {
-            self.create()
-        } else {
-            self.open()
-        }
-        true
     }
 
     pub fn take_request(&mut self) -> Option<SkillCommand> {
         let command = self.queued.take()?;
         self.writing = command.writes();
         self.loading = true;
-        self.problem = None;
         Some(command)
     }
 
     pub fn receive(&mut self, reply: SkillResult) {
         self.loading = false;
-        let writing = std::mem::take(&mut self.writing);
-        self.problem = None;
-        match reply {
-            SkillResult::Catalog { skills } => {
-                self.catalog = skills;
-                if writing && self.shown() {
-                    self.page = Screen::List;
-                }
-            }
-            SkillResult::Edit { at, skill } => {
-                if self.shown() {
-                    self.page = Screen::Form(Box::new(Editor::edit(at, skill)));
-                }
-            }
+        if std::mem::take(&mut self.writing) {
+            self.end = Some(Ok(()));
+        }
+        if let SkillResult::Catalog { skills } = reply {
+            self.catalog = skills;
+            self.read = true;
         }
     }
 
     pub fn failed(&mut self, message: String) {
+        if self.saving() {
+            self.end = Some(Err(message));
+        }
         self.loading = false;
         self.writing = false;
         self.queued = None;
-        self.problem = Some(message);
-    }
-
-    pub fn dismiss_unedited(&mut self) {
-        if !self.dirty() {
-            self.page = Screen::Chat;
-        }
     }
 
     pub fn interrupt(&mut self) {
@@ -163,7 +84,6 @@ impl Skills {
     /// Selecting /name binds the draft to that version even if a second
     /// client edits the skill while the person is entering arguments.
     pub fn edited(&mut self, draft: &str) {
-        self.active = 0;
         if let Some((key, _)) = &self.selected
             && !skill_parts(draft).is_some_and(|(name, _)| name.eq_ignore_ascii_case(key))
         {
@@ -199,123 +119,57 @@ impl Skills {
         Ok(Some(skill.at.clone()))
     }
 
-    pub fn show(&mut self, ui: &mut Ui, density: Density, host: &str) {
-        let editing = matches!(self.page, Screen::Form(_));
-        let busy = self.busy();
-        let page = Page {
-            density,
-            id: ui.id().with(("geni-skills", host, editing)),
-            back: if editing {
-                "Back to skills"
-            } else {
-                "Back to Ask Geni"
+    /// Whether a saved skill goes by this name.
+    pub fn has(&self, key: &str) -> bool {
+        self.named(key).is_some()
+    }
+
+    fn named(&self, key: &str) -> Option<&SkillSummary> {
+        let mut skills = self.catalog.iter();
+        skills.find(|skill| skill.key.eq_ignore_ascii_case(key))
+    }
+
+    /// Such as "/brief, /triage". None before the computer sent its list.
+    pub fn in_words(&self) -> Option<String> {
+        let keys = self.catalog.iter().map(|skill| format!("/{}", skill.key));
+        self.read.then(|| match self.catalog.is_empty() {
+            true => "None".to_owned(),
+            false => keys.collect::<Vec<_>>().join(", "),
+        })
+    }
+
+    /// The saved skills, for the list of the commands.
+    pub fn listed(&self) -> impl Iterator<Item = Listed> + '_ {
+        self.catalog.iter().map(|skill| Listed {
+            name: skill.key.clone(),
+            title: match skill.summary.trim() {
+                "" => skill.name.clone(),
+                summary => summary.to_owned(),
             },
-            locked: busy,
-            busy,
-        };
-        let (back, step) = page.show(ui, |ui| self.contents(ui, density, host));
-        if back {
-            self.problem = None;
-            if editing {
-                self.open_list_after_edit();
-            } else {
-                self.page = Screen::Chat;
-            }
-            return;
-        }
-        match step {
-            Some(Step::Create) => {
-                self.create();
-                ui.ctx().request_repaint();
-            }
-            Some(Step::Send(command)) => self.queued = Some(command),
-            Some(Step::Refresh) => self.refresh(),
-            None => {}
-        }
+            example: match skill.needs_input {
+                true => "{input}".to_owned(),
+                false => String::new(),
+            },
+        })
     }
 
-    fn contents(&mut self, ui: &mut Ui, density: Density, host: &str) -> Option<Step> {
-        let busy = self.busy();
-        if let Screen::Form(editor) = &mut self.page {
-            let title = if editor.at.is_some() {
-                "Edit skill"
-            } else {
-                "Create a skill"
-            };
-            page::heading(ui, density, title, None);
-            if let Some(problem) = &self.problem {
-                Words::Problem.show(ui, density, problem);
-            }
-            let form = ui.add_enabled_ui(!busy, |ui| editor.show(ui, density, host, &self.catalog));
-            return form.inner.map(Step::Send);
-        }
-        let mut step = None;
-        let title = match density {
-            Density::Desktop => "Skills",
-            Density::Touch => "My skills",
-        };
-        let room = !busy && self.catalog.len() < SKILL_LIMIT;
-        if page::heading(ui, density, title, Some(("New skill", room))) {
-            step = Some(Step::Create);
-        }
-        Words::Note.show(
-            ui,
-            density,
-            "Type / in Ask Geni to see skills for the current conversation.",
-        );
-        if let Some(problem) = &self.problem {
-            Words::Problem.show(ui, density, problem);
-            let again = "Refresh skills";
-            if button(ui, density, again, ButtonStyle::Secondary, !busy).clicked() {
-                step = Some(Step::Refresh);
-            }
-        }
-        if self.catalog.is_empty() {
-            if !busy {
-                Tip::Note.show(ui, density, match density {
-                    Density::Desktop => "Save a request you use often, like “Summarize what’s blocking the release and who needs an answer.”",
-                    Density::Touch => "Save a request you use often, like “Show me what’s blocking the release and who needs an answer.”",
-                });
-            }
-            return step;
-        }
-        if let Some(command) = self.list(ui, density, !busy) {
-            step = Some(Step::Send(command));
-        }
-        if self.catalog.len() >= SKILL_LIMIT {
-            let full = "Remove an unused skill before creating another.";
-            Words::Note.show(ui, density, full);
-        }
-        step
+    /// The skill in these words, when it stands for another command. Its
+    /// computer has to tell the whole of it.
+    pub fn stands_for_command(&self, words: &str) -> Option<SkillRevision> {
+        let skill = self.named(skill_parts(words)?.0)?;
+        let command = skill.summary.trim_start().starts_with('/');
+        command.then(|| skill.at.clone())
     }
 
-    fn list(&self, ui: &mut Ui, density: Density, enabled: bool) -> Option<SkillCommand> {
-        let touch = density == Density::Touch;
-        let mut chosen = None;
-        let mut list = |ui: &mut Ui| {
-            for (index, skill) in self.catalog.iter().enumerate() {
-                let (key, label) = (format!("/{}", skill.key), format!("Edit /{}", skill.key));
-                let row = Item::new(&skill.name, &key)
-                    .icon(Icon::Slash)
-                    .divided(touch && index > 0)
-                    .label(&label);
-                let row = ui.push_id(&skill.at.id, |ui| row.show(ui, density, enabled));
-                if row.inner.clicked() {
-                    let at = skill.at.clone();
-                    chosen = Some(SkillCommand::Read { at });
-                }
-            }
-        };
-        match density {
-            Density::Touch => Card::Plain.show(ui, density, list),
-            Density::Desktop => list(ui),
-        }
-        chosen
+    /// Saves a new skill with the next request.
+    pub fn add(&mut self, skill: SkillDraft) {
+        self.end = None;
+        self.queued = Some(SkillCommand::Save { at: None, skill });
     }
 
-    fn open_list_after_edit(&mut self) {
-        self.page = Screen::List;
-        self.refresh();
+    /// What came of the new skill, once. None while nobody knows it.
+    pub fn take_end(&mut self) -> Option<Result<(), String>> {
+        self.end.take()
     }
 }
 
@@ -342,7 +196,6 @@ mod tests {
     #[test]
     fn saved_shortcuts_do_not_run_until_complete_or_follow_an_edit() {
         let mut skills = Skills::default();
-        assert!(!skills.open_requested(true));
         skills.configure(true);
         skills.receive(catalog(1));
         assert!(skills.invocation("/progress").is_err());
@@ -370,71 +223,51 @@ mod tests {
     }
 
     #[test]
-    fn changing_access_clears_the_editor_and_only_saves_close_a_new_form() {
+    fn a_skill_can_stand_for_a_command_and_ask_for_its_words() {
         let mut skills = Skills::default();
         skills.configure(true);
-        skills.refresh();
-        assert!(matches!(skills.take_request(), Some(SkillCommand::List)));
-        skills.create();
-        skills.receive(catalog(1));
-        assert!(matches!(skills.page, Screen::Form(_)));
-        let at = skills.catalog[0].at.clone();
-        let skill = SkillDraft {
-            name: "Get updates".into(),
-            key: "progress".into(),
-            instructions: "Report {input}".into(),
+        let SkillResult::Catalog { skills: mut rows } = catalog(1) else {
+            unreachable!()
         };
-        skills.receive(SkillResult::Edit {
-            at: at.clone(),
-            skill: skill.clone(),
-        });
-        assert!(!skills.dirty());
-        skills.queued = Some(SkillCommand::Save {
-            at: Some(at),
-            skill,
-        });
-        assert!(skills.dirty());
-        let _ = skills.take_request();
-        assert!(skills.dirty());
-        skills.interrupt();
-        assert!(skills.shown() && !skills.busy());
-        assert!(skills.problem.is_some());
-        skills.configure(false);
-        assert!(skills.catalog.is_empty() && !skills.shown());
+        rows[0].summary = "/updates {input}".into();
+        skills.receive(SkillResult::Catalog { skills: rows });
+        assert!(skills.has("Progress") && !skills.has("release"));
+        assert!(skills.stands_for_command("/progress VEGA").is_some());
+        assert!(skills.stands_for_command("/other VEGA").is_none());
+        let listed: Vec<_> = skills.listed().collect();
+        assert_eq!(listed[0].title, "/updates {input}");
+        assert_eq!(listed[0].example, "{input}");
+        skills.receive(catalog(2));
+        assert!(skills.stands_for_command("/progress VEGA").is_none());
+        assert_eq!(skills.listed().next().unwrap().title, "Get updates");
     }
 
     #[test]
-    fn short_and_narrow_screens_keep_the_editor_within_the_panel() {
-        for (density, size) in [
-            (Density::Touch, egui::vec2(320., 208.)),
-            (Density::Touch, egui::vec2(411., 655.)),
-            (Density::Desktop, egui::vec2(358., 580.)),
-        ] {
-            let ctx = egui::Context::default();
-            crate::theme::register_fonts(&ctx);
-            let mut skills = Skills::default();
-            skills.configure(true);
-            assert!(skills.open_requested(true));
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            for _ in 0..3 {
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            skills.show(ui, density, "Office computer");
-                            assert!(
-                                ui.min_rect().right() <= screen.right() + 1.,
-                                "{size:?} {:?}",
-                                ui.min_rect()
-                            );
-                        });
-                    },
-                );
-            }
-            assert!(skills.shown() && !skills.dirty());
-        }
+    fn a_new_skill_counts_as_saved_only_after_an_answer() {
+        let mut skills = Skills::default();
+        skills.refresh();
+        assert!(skills.take_request().is_none(), "this computer has none");
+        skills.configure(true);
+        skills.refresh();
+        assert!(matches!(skills.take_request(), Some(SkillCommand::List)));
+        skills.receive(catalog(1));
+        skills.add(SkillDraft {
+            name: "Get updates".into(),
+            key: "updates-now".into(),
+            instructions: "Report {input}".into(),
+        });
+        assert!(skills.saving());
+        let _ = skills.take_request();
+        assert!(skills.saving());
+        skills.interrupt();
+        assert!(!skills.busy() && !skills.saving());
+        // The list can be read again before someone looks.
+        skills.refresh();
+        let _ = skills.take_request();
+        skills.receive(catalog(1));
+        assert!(skills.take_end().is_some_and(|end| end.is_err()));
+        assert!(skills.take_end().is_none());
+        skills.configure(false);
+        assert!(skills.catalog.is_empty());
     }
 }

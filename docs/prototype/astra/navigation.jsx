@@ -4,22 +4,22 @@ import {Explorer} from './explorer'
 import {attention,mailGroup} from './attention'
 import {art,Btn,Seg,Choice,Avatar,I,Orb,Dot,keyName,useDesk} from './ui'
 
-export const scenarios=[['daily','Daily workspace'],['setup','First launch'],['expired','Access expired'],['missing','Missing MCP tool'],['offline','TSOL offline']]
+export const scenarios=[['local','One computer'],['daily','Paired devices'],['failed','Failed release check'],['setup','First launch'],['expired','Access expired'],['missing','Missing MCP tool'],['offline','Remote computer offline']]
 export const steps=[
- ['setup','First launch','Manual setup','Start typing while Geni finds your agents.','Type pwd, then edit the plan.'],
- ['today','Today','Separate badges','See every decision in one list.','Answer the waiting agent.'],
- ['tasks','Tasks','Technical details','Follow the conversation in plain language.','Open the linked agent.'],
+ ['setup','First launch','Manual setup','Start with a question, a goal or a terminal.','Try the checkout goal, or type pwd.'],
+ ['today','Today','Separate updates','Let Geni follow a goal.','Watch the Friday checks or plan a goal.'],
+ ['tasks','Tasks','One mixed list','Keep tasks, suggestions and schedules separate.','Accept a suggestion or turn a scheduled report into a task.'],
  ['inbox','Inbox','Copying test results','Draft a reply using live agent progress.','Open Maya’s Friday question and wait for the last check.'],
  ['meetings','Calendar','Comparing calendars','Find a free slot across accounts.','Find a time with Maya and Leo.'],
- ['agents','Terminal','Lost sessions','Choose a group to see its tabs.','Use a folder shortcut to start a terminal or agent.'],
- ['devices','Devices','Unclear dependencies','See what needs each computer.','Manage TSOL and simulate going offline.'],
+ ['agents','Terminal','Lost sessions','Keep your agents in view.','Open Friday release with the Geni tag.'],
+ ['devices','Devices','Unclear dependencies','Start on one computer.','Rename a device or add another.'],
  ['phone','Phone','Duplicate requests','One answer updates both screens.','Answer on the phone and watch the desktop.']
 ]
 export const slug=key=>({agents:'terminal',meetings:'calendar',setup:'start'}[key]||key)
-export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme,guide,setGuide,setFull}){
+export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme,guide,setGuide,setFull,openCases}){
  const [expanded,setExpanded]=useState(false)
  const [,,before,why,trial]=steps.find(([id])=>id===step)||steps[1]
- const tryIt=step==='inbox'&&['expired','missing'].includes(mode)?'Check the calendar agent in Maya’s launch review.':step==='agents'&&mode==='offline'?'Open Devices to reconnect TSOL.':layout==='phone'&&step==='agents'?'Try pwd in a shared terminal.':layout==='phone'&&step==='phone'?'Answer the waiting agent.':layout==='phone'&&step==='setup'?'Review the plan or open the terminal.':trial
+ const tryIt=step==='today'&&mode==='failed'?'Choose Plan a fix, then start the reviewed plan.':step==='inbox'&&['expired','missing'].includes(mode)?'Check the calendar in Maya’s launch review.':step==='agents'&&mode==='offline'?'Reconnect the offline computer in Devices.':layout==='phone'&&step==='agents'?'Try pwd in a shared terminal.':layout==='phone'&&step==='phone'?'Answer the waiting agent.':layout==='phone'&&step==='setup'?'Review the plan or open the terminal.':trial
  const index=steps.findIndex(([k])=>k===step)
  const views=[['desk','Desktop','monitor'],['both','Both','both'],['phone','Phone','phone']]
  return <header className={'previewbar'+(expanded?' options-open':'')}>
@@ -27,13 +27,14 @@ export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme
   <span className="signature">Astra</span>
   {guide?<Btn kind="quiet" icon="left" onClick={()=>setGuide(false)}>Design</Btn>:<Choice small label="Walkthrough step" options={steps} value={step} set={key=>{setExpanded(false);jump(key)}}/>}
   <span className="grow"/>
-  {!guide&&<Btn label="Research" icon="book" onClick={()=>{setExpanded(false);setGuide(true)}}/>}
+  <Btn label="Cases" icon="tasks" onClick={()=>{setExpanded(false);openCases()}}/>
+ {!guide&&<Btn label="Research" icon="book" onClick={()=>{setExpanded(false);setGuide(true)}}/>}
   <Btn label="Preview options" icon="sliders" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}/>
   {!guide&&<Btn label="Hide preview controls" icon="expand" onClick={()=>{setExpanded(false);setFull(true)}}/>}
  </div>
  <div className="preview-line row">
  <div className="signature"><span className="astraGlyph" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24"><path fill="currentColor" d="M12 0Q12.8 11.1 24 12Q12.8 12.9 12 24Q11.2 12.9 0 12Q11.2 11.1 12 0Z"/><circle cx="19.5" cy="4.5" r="1.5" fill="currentColor"/></svg></span>Astra</div>
- <Seg className="design-toggle" options={[['design','Design'],['research','Research']]} label="Design or research" value={guide?'research':'design'} set={key=>setGuide(key==='research')}/>
+ <Seg className="design-toggle" options={[['design','Design'],['cases','Cases'],['research','Research']]} label="Prototype sections" value={guide?'research':'design'} set={key=>key==='cases'?openCases():setGuide(key==='research')}/>
  {!guide&&<><nav className="tour-steps" aria-label="Walkthrough">{steps.map(([id,name])=><button key={id} onClick={()=>jump(id)} aria-current={step===id?'step':undefined}>{name}</button>)}</nav>
  <Choice small label="Walkthrough step" options={steps} value={step} set={jump}/>
  <div className="grow"/>

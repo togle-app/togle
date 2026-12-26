@@ -4,8 +4,8 @@ import path from 'node:path'
 
 // Use the disposable host and the same isolated model as the desktop checks.
 // The real phone's grants and assistant history are never accessed.
-export async function testAndroidHistory({local,guest,context,folder,root,tapEditor,tapLabel,type,until,
-  ask,openShortcut,seeLabel,seeSummary,capture,reloadState}) {
+export async function testAndroidHistory({local,guest,context,folder,root,tapEditor,tapLabel,tapControl,type,until,
+  ask,openGeni,composer,seeComposer,seeLabel,seeSummary,capture,reloadState}) {
   const grant=async enabled=>{
     const changed=await local.call('set_device_geni_history',{device:guest,enabled})
     assert.equal(changed.result,'device_setup')
@@ -33,7 +33,7 @@ export async function testAndroidHistory({local,guest,context,folder,root,tapEdi
   }
   const reply='Preference test passed.'
   assert.deepEqual((await history()).turns,[])
-  await tapLabel('Ask Geni')
+  await openGeni()
   await ask('First mobile question')
   await until(()=>seeSummary('Desktop answered the phone.'),'the selected desktop answering an unshared question',38)
   await ask('Followup mobile question')
@@ -42,10 +42,10 @@ export async function testAndroidHistory({local,guest,context,folder,root,tapEdi
   await submit('First desktop question','From the selected desktop.')
   assert(!seeSummary('From the selected desktop.'))
   await grant(true)
-  await until(()=>seeLabel('Ask Geni a question') && seeSummary('From the selected desktop.') && !seeSummary('Desktop kept the context.'),
+  await until(()=>seeComposer() && seeSummary('From the selected desktop.') && !seeSummary('Desktop kept the context.'),
     'the exact approved conversation on the phone',38)
   capture('android-native-geni-restored.png')
-  await tapEditor('Ask Geni a question')
+  await tapEditor(composer)
   type('Continue%son%sphone')
   await until(()=>reloadState().includes('TogleDevReload=busy'),'the edited question to block Dev reload')
   await tapLabel('Send to Geni')
@@ -60,18 +60,17 @@ export async function testAndroidHistory({local,guest,context,folder,root,tapEdi
   const saved=await history()
   assert.equal(saved.turns.length,3)
   capture('android-native-geni-two-way.png')
-  await openShortcut('/settings, Assistant settings')
-  await tapLabel('Clear this conversation')
-  await tapLabel('Keep')
+  await tapLabel('Clear conversation')
+  await tapLabel('Cancel')
   assert.deepEqual(await history(),saved)
-  await tapLabel('Clear this conversation')
+  await tapLabel('Clear conversation')
+  await until(()=>seeSummary('Clear saved conversation?'),'the question before the saved conversation goes',10)
   capture('android-native-geni-clear.png')
-  await tapLabel('Confirm clear')
-  await until(async()=>!(await history()).turns.length && !seeLabel('Clear this conversation'),'clearing both devices',18)
-  await tapLabel('Back to Ask Geni')
+  await tapLabel('Clear saved chat')
+  await until(async()=>!(await history()).turns.length && !seeLabel('Clear conversation'),'clearing both devices',18)
   await until(()=>seeLabel('Send to Geni') && !seeSummary('Shared context on the desktop.'),'an empty conversation')
 
-  await checkShortcuts({local,context,history,tapEditor,tapLabel,type,until,seeLabel,capture,reloadState})
+  await checkShortcuts({local,context,history,ask,tapEditor,tapLabel,tapControl,composer,type,until,seeLabel,seeSummary,capture,reloadState})
   await submit()
   await until(()=>seeSummary('Check pause'),'the new desktop answer',27)
   await grant(false)
@@ -83,7 +82,7 @@ export async function testAndroidHistory({local,guest,context,folder,root,tapEdi
   await until(()=>seeSummary('New private reply.'),'a clean private conversation after access changed',38)
   assert.equal((await history()).turns.length,8)
   // Revoke access while the desktop awaits an answer. No delayed reply
-  // may open the requested tab or affect the saved conversation.
+  // may show on the phone or affect the saved conversation.
   const hold=path.join(root,'workspace-hold')
   const requests=async()=>{
     try{return (await readFile(path.join(root,'workspace-requests.jsonl'),'utf8')).trim().split(/\r?\n/).length}
@@ -92,24 +91,26 @@ export async function testAndroidHistory({local,guest,context,folder,root,tapEdi
   const beforeCount=await requests()
   await writeFile(hold,'hold',{flag:'wx'})
   try{
-    await ask('/agents')
-    await until(async()=>await requests()===beforeCount+1,'the desktop actually received the navigation question',25)
+    await ask('/activity')
+    await until(async()=>await requests()===beforeCount+1,'the desktop actually received the question',25)
     const changed=await local.call('set_device_geni',{device:guest,enabled:false})
     assert.equal(changed.result,'device_setup')
   }finally{
     await unlink(hold)
   }
-  await until(()=>seeLabel('Phone access is off') && !seeSummary('New private reply.'),'revocation before a delayed answer',36)
-  assert(!seeLabel('Devices') && !seeLabel('Ask Geni a question'))
+  await until(()=>seeSummary('Allow Geni access for this phone on the managing computer.') && !seeSummary('New private reply.'),
+    'revocation before a delayed answer',36)
+  assert(!seeSummary('AI report') && !seeComposer())
   assert.equal((await history()).turns.length,8)
   assert.deepEqual(await live(),before)
   capture('android-native-geni-interrupted.png')
-  console.log('One desktop model continued private and shared phone conversations. Verified exact prompts in both directions, shared clear, revoked history and a delayed navigation blocked on revocation. Both terminals stayed open.')
+  console.log('One desktop model continued private and shared phone conversations. Verified exact prompts in both directions, shared clear, revoked history and a delayed answer blocked on revocation. Both terminals stayed open.')
 }
 
-// Exercise the real slash menu. The disposable model rejects any expansion
-// that uses a style learned from only one answer or applies it to normal chat.
-async function checkShortcuts({local,context,history,tapEditor,tapLabel,type,until,seeLabel,capture,reloadState}) {
+// Exercise the real list of commands. The disposable model rejects any
+// expansion that uses a style learned from only one answer or applies it to
+// normal chat.
+async function checkShortcuts({local,context,history,ask,tapEditor,tapLabel,tapControl,composer,type,until,seeLabel,seeSummary,capture,reloadState}) {
   const library=async (command={op:'list'})=>{
     const reply=await local.call('geni_skills',{command})
     assert.equal(reply.result,'geni_skills')
@@ -118,14 +119,18 @@ async function checkShortcuts({local,context,history,tapEditor,tapLabel,type,unt
   const habits=async()=> (await local.call('geni_memory',{context,command:{op:'open'}})).data.habits
   const send=async (text,search=false)=>{
     const count=(await history()).turns.length
-    await tapEditor('Ask Geni a question')
     if(search) {
-      type('/ail')
-      await until(()=>seeLabel('/daily, Daily summary'),'the partial shortcut key',16)
-      await tapLabel('/daily, Daily summary')
+      await ask('/help')
+      await until(()=>seeLabel('Geni commands'),'the commands and saved skills',16)
+      await tapEditor('Find a Geni command')
+      type('ail')
+      await tapControl('/daily',row=>row.includes('="/daily '))
+      // The missing detail is marked, so typing replaces it.
+      await until(()=>seeSummary('/daily {input}'),'the chosen skill in the composer',12)
       type(text.split(' ')[1])
     } else {
-      type(text.replaceAll(' ','%s'))
+      await tapEditor(composer)
+      type(text)
     }
     await until(()=>reloadState().includes('TogleDevReload=busy'),'the pending question')
     await tapLabel('Send to Geni')
@@ -147,10 +152,12 @@ async function checkShortcuts({local,context,history,tapEditor,tapLabel,type,unt
   assert(once.every(row=>row.count===1 && row.title.startsWith('/daily')))
   await send('/daily second',true)
   assert.equal((await library())[0].favorite_rank,1)
-  await tapLabel('Choose skill')
-  await until(()=>seeLabel('/daily, Daily summary') && seeLabel('/updates, Get updates'),'the promoted shortcut next to built-ins',17)
+  await ask('/help')
+  await tapEditor('Find a Geni command')
+  type('da')
+  await until(()=>seeSummary('="/daily ') && seeSummary('="/updates '),'the promoted shortcut next to built-ins',17)
   capture('android-native-geni-favorite.png')
-  await tapLabel('Close skills')
+  await tapLabel('Close dialog')
   await send('Use bullets')
   await send('Check pause')
   await send('/daily third')

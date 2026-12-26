@@ -5,7 +5,7 @@ import {readFile,writeFile,unlink} from 'node:fs/promises'
 import path from 'node:path'
 import {seedScheduleProfile} from './schedule-chat.mjs'
 
-export async function testPhoneServiceAgents({local,guest,root,folder,ask,until,tapLabel,tapTab,
+export async function testPhoneServiceAgents({local,guest,root,folder,ask,openPlace,seeComposer,until,tapLabel,
     seeLabel,seeSummary,labels,named,capture,nativeComputer}) {
   const name='Work reports'
   const {profile}=await seedScheduleProfile({local,root,folder,name})
@@ -27,7 +27,7 @@ export async function testPhoneServiceAgents({local,guest,root,folder,ask,until,
   await tapLabel('Set up email with Geni')
   await until(()=>seeSummary('Help me set up an email agent') && seeLabel('Send to Geni'),'the visible editable request',35)
   assert.equal((await jobs()).length,0)
-  assert(seeSummary('Geni runs on '+nativeComputer))
+  assert(seeLabel('Geni computer: '+nativeComputer))
   capture('android-native-service-prompt.png')
   await grant('inbox')
   await tapLabel('Send to Geni')
@@ -38,7 +38,6 @@ export async function testPhoneServiceAgents({local,guest,root,folder,ask,until,
   await tapLabel('Refresh hosts')
   await check('Check now and schedule')
   assert(seeSummary('Run on '+nativeComputer))
-  assert(seeSummary('Geni runs on '+nativeComputer))
   assert(seeSummary(name))
   assert.equal((await jobs()).length,0)
   capture('android-native-service-review.png')
@@ -76,34 +75,32 @@ export async function testPhoneServiceAgents({local,guest,root,folder,ask,until,
   await grant('calendar',false)
   await tapLabel('Back to Geni')
   await ask('/setup-vps')
-  await until(()=>seeSummary('Open Togle on the managing computer and ask Geni there'),'the VPS setup guide',35)
+  await until(()=>seeLabel('Use the managing computer'),'the computer that sets up a VPS',35)
   assert(!seeSummary('npm run') && !seeSummary('install.sh'))
   assert(!seeLabel('Check VPS sign-in'))
   capture('android-native-vps-guide.png')
-  await tapLabel('Back to Geni')
-  await until(()=>seeLabel('Ask Geni a question'),'return to Ask Geni')
+  await tapLabel('Close dialog')
+  await until(seeComposer,'return to Ask Geni')
   await ask('Check my email on Cloud every weekday')
   const hostChoice=await until(()=>{
     const rows=labels()
-    return rows.some(a=>named(a,'Requested host · Cloud')) && rows.some(a=>named(a,'Show all devices')) && rows
+    return rows.some(a=>named(a,'Requested computer · Cloud')) && rows.some(a=>named(a,'Show all devices')) && rows
   },'the requested missing service host is never replaced',35)
   assert(!hostChoice.some(a=>named(a,'Check now and schedule') || named(a,name)))
   capture('android-native-service-missing.png')
   await tapLabel('Back to Geni')
   const before=(await local.call('scheduled_jobs')).data.jobs
-  await ask('Review builds daily at 9 on Cloud')
-  const missing=await until(()=>{
-    const rows=labels()
-    return rows.some(a=>named(a,'Requested host · Cloud')) && rows.some(a=>a.includes('requested host isn’t available')) && rows
-  },'missing named scheduler does not select the computer running Geni',45)
-  assert(!missing.some(a=>named(a,'Schedule job') || named(a,'Review what the agent receives')))
+  await ask('Review builds every weekday at 9 AM on Cloud')
+  await until(()=>seeSummary('I can’t find that computer. Check its name in Devices.'),
+    'missing named scheduler does not select the computer running Geni',45)
+  assert(!seeLabel('View schedule'))
   capture('android-native-schedule-missing.png')
-  await tapLabel('Cancel')
-  await tapTab('Ask Geni')
-  await until(()=>seeLabel('Ask Geni a question'),'return after the missing device review')
   assert.deepEqual((await local.call('scheduled_jobs')).data.jobs,before)
   await grant('inbox_agents')
   await ask('/github-agent')
+  await until(()=>seeSummary('No agent reads GitHub here yet.'),'the short command explains GitHub',12)
+  await tapLabel('Close dialog')
+  await ask('Help me set up GitHub checks')
   await until(()=>seeSummary('Setup permission required') && seeSummary('GitHub checks'),'separate GitHub permission',40)
   assert(!seeLabel('Check now and schedule'))
   await grant('github_agents')
@@ -118,14 +115,15 @@ export async function testPhoneServiceAgents({local,guest,root,folder,ask,until,
   assert.equal(reviewed.length,1)
   assert(!reviewed[0].enabled && !reviewed[0].latest.session && reviewed[0].latest.state==='finished')
   await tapLabel('Back to Geni')
-  await tapTab('Inbox')
+  await openPlace('Inbox')
   await until(()=>seeSummary('Tools #7 needs review') && seeSummary('Grouped service update'),'email and GitHub together in the shared Inbox',45)
   capture('android-native-github-inbox.png')
   const count=async file=>(await readFile(path.join(root,file),'utf8')).trim().split(/\r?\n/).length
   assert.equal(await count('service-checks.jsonl'),2)
-  assert.equal(await count('workspace-requests.jsonl'),7)
+  // The phone answers short commands and a schedule by itself.
+  assert.equal(await count('workspace-requests.jsonl'),4)
   await grant('inbox',false)
-  console.log('LDPlayer reviewed the agent on its Geni host, ran once, resumed, paused, enforced revocation and opened the VPS guide. One combined email and calendar question kept separate approvals. Unavailable named destinations stayed unassigned. GitHub needed its own permission and joined Email in one Inbox. Seven model calls and two isolated CLI checks.')
+  console.log('LDPlayer reviewed the agent on its Geni host, ran once, resumed, paused, enforced revocation and named the computer that sets up a VPS. One combined email and calendar question kept separate approvals. Unavailable named destinations stayed unassigned. GitHub needed its own permission and joined Email in one Inbox. Four model calls and two isolated CLI checks.')
 }
 
 async function pairedSchedules({send,grant,allow,until,name,idle}) {
@@ -489,5 +487,5 @@ export async function serviceSetupProof({client,root,folder,other,grant,send,unt
   await privatePreparation({client,root,folder,profile:profile.data.id,grant,send,until})
   assert.deepEqual((await client.call('list')).data,before)
   console.log('GitHub required separate setup, stayed in the shared Inbox and paused on withdrawal. No stale approval could restart it.')
-  console.log('Service setup checked all grants, scope, quota, expiry, profile changes, initial failure, retry, pause and one-time checks. No service transcript appeared in Agents.')
+  console.log('Service setup checked all grants, scope, quota, expiry, profile changes, initial failure, retry, pause and one-time checks. No service transcript appeared in Sessions.')
 }

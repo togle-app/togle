@@ -9,10 +9,11 @@ use super::{
 use crate::{
     theme::{Palette, palette, semibold},
     ui::{
-        Density, TaskPage, Ticks,
+        BannerButton, Density, TaskPage, Ticks,
         lines::Passage,
         message::framed,
-        page::{Compact, Face, with_buttons},
+        page::{Compact, Face, SmallStyle},
+        remark,
         shadow::Shadow,
     },
 };
@@ -20,10 +21,13 @@ use egui::{
     Align, Color32, FontId, Frame, Id, Layout, Margin, Mesh, Rangef, Rect, Sense, Shape,
     TextFormat, Ui, UiBuilder, pos2, text::LayoutJob, vec2,
 };
+use togle_session::collab::{Party, Writer};
 
 #[derive(Clone, Copy)]
 pub struct YouCard<'a> {
     pub text: &'a str,
+    /// Another session wrote it.
+    pub sender: Option<&'a Party>,
     pub at: Option<u64>,
     pub ticks: Ticks,
     /// A message of pictures alone has no words.
@@ -32,7 +36,11 @@ pub struct YouCard<'a> {
     pub page: Option<TaskPage>,
 }
 
-impl YouCard<'_> {
+impl<'a> YouCard<'a> {
+    fn writer(&self) -> (Writer<'a>, &'a str) {
+        Writer::of(self.sender, self.text)
+    }
+
     /// Whether someone asked for all of its words.
     pub fn open(ui: &Ui, id: Id) -> bool {
         let open = ui.data(|data| data.get_temp(id.with("whole-message")));
@@ -44,14 +52,15 @@ impl YouCard<'_> {
     pub fn show(self, ui: &mut Ui, id: Id, more: impl FnOnce(&mut Ui)) -> Rect {
         let colors = palette(ui.visuals());
         if let Some(page) = self.page {
-            let wide = self.pictures || self.ticks == Ticks::Unconfirmed;
+            let agent = self.writer().0 != Writer::Person;
+            let wide = self.pictures || self.ticks == Ticks::Unconfirmed || agent;
             let bubble = match wide {
                 true => Bubble::WithPictures,
                 false => Bubble::Prompt(self.text),
             };
             return bubble.show(ui, page, |ui| {
                 // The agent has it, so only its words matter.
-                if self.ticks != Ticks::Taken {
+                if self.ticks != Ticks::Taken || agent {
                     self.head(ui, colors);
                 }
                 self.message(ui, colors, id, more);
@@ -115,7 +124,11 @@ impl YouCard<'_> {
                 extra_letter_spacing: 0.44,
                 ..TextFormat::simple(semibold(11.), colors.accent)
             };
-            ui.label(LayoutJob::single_section("You".into(), name));
+            let author = match self.writer().0 {
+                Writer::Person => "You",
+                _ => "Agent",
+            };
+            ui.label(LayoutJob::single_section(author.into(), name));
             message_time(ui, self.at);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.ticks.show(ui, Density::Desktop);
@@ -126,7 +139,11 @@ impl YouCard<'_> {
     /// Returns whether the words need more than four lines.
     fn words(&self, ui: &mut Ui, colors: &Palette, whole: bool) -> bool {
         let prose = self.page.map_or(Prose::Chat, TaskPage::prose);
-        let prompt = super::Prompt::new(ui, self.text, self.pictures);
+        let (writer, text) = self.writer();
+        if let Some(place) = writer.place() {
+            super::agent_byline(ui, &place);
+        }
+        let prompt = super::Prompt::new(ui, text, self.pictures);
         let short = prose.line() * 4. * prompt.parts().take(3).count() as f32;
         let place = ui.available_rect_before_wrap();
         let builder = UiBuilder::new().max_rect(place).id_salt("words");
@@ -234,43 +251,22 @@ pub enum Uncertain {
 
 /// Says that nobody knows whether the agent got the message above.
 pub fn unconfirmed_note(ui: &mut Ui, terminal: bool, dismiss: bool) -> Option<Uncertain> {
-    let colors = palette(ui.visuals());
-    let frame = Frame::new()
-        .fill(colors.wait_soft)
-        .corner_radius(6)
-        .inner_margin(Margin::symmetric(10, 7))
-        .outer_margin(Margin {
-            top: 6,
-            ..Margin::ZERO
-        });
-    let note = frame.show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        let mut faces = Vec::new();
-        if terminal {
-            let face = Face::compact(ui, "Open Terminal", Compact::Text);
-            faces.push((face, Uncertain::OpenTerminal, true));
-        }
-        if dismiss {
-            let face = Face::compact(ui, "Dismiss", Compact::Quiet);
-            faces.push((face, Uncertain::Dismiss, true));
-        }
-        let place = if terminal {
-            "Check Terminal."
-        } else {
-            "On a computer with access, open Terminal for this session."
-        };
-        let text = format!(" {place} If this exact reply is still in the draft, press Enter once.");
-        let words = |ui: &Ui, width| {
-            let mut job = LayoutJob::default();
-            let font = FontId::proportional(12.);
-            let format = |font, color| crate::ui::lines::format(font, color, 16.8);
-            let strong = crate::theme::bold(12.);
-            job.append("Delivery unconfirmed.", 0., format(strong, colors.wait));
-            job.append(&text, 0., format(font.clone(), colors.ink));
-            job.wrap.max_width = width;
-            Passage::styled(ui, job, font, colors.ink)
-        };
-        with_buttons(ui, 280., vec2(12., 4.), words, faces)
-    });
-    note.inner
+    let button = |label, action| BannerButton {
+        label,
+        style: SmallStyle::Quiet,
+        enabled: true,
+        action,
+    };
+    let open = terminal.then(|| button("Open Terminal", Uncertain::OpenTerminal));
+    let dismiss = dismiss.then(|| button("Dismiss", Uncertain::Dismiss));
+    let place = if terminal {
+        "Check Terminal."
+    } else {
+        "On a computer with access, open Terminal for this session."
+    };
+    let words = format!(
+        "Delivery unconfirmed. {place} If this exact reply is still in the draft, press Enter once."
+    );
+    let buttons = open.into_iter().chain(dismiss).collect();
+    remark(ui, "unconfirmed", &words, buttons)
 }

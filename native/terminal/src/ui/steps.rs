@@ -1,21 +1,19 @@
 //! Activity stays separate from the agent's answer and never enters
 //! Copy, Quote, delivery receipts, or the assistant's model context.
-use super::{
-    Icon,
-    lines::{Lines, Passage, format},
-};
-use crate::theme::{palette, semibold};
-use egui::{
-    Color32, FontId, Label, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, text::LayoutJob,
-    vec2,
-};
+#[cfg(feature = "window")]
+use super::{Icon, lines::Passage};
+#[cfg(feature = "window")]
+use crate::theme::palette;
+#[cfg(feature = "window")]
+use egui::{Color32, FontId, Label, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 use togle_session::ChatSteps;
 
 fn count(value: u32, singular: &str, plural: &str) -> String {
     std::format!("{value} {}", if value == 1 { singular } else { plural })
 }
 
-fn summary(steps: ChatSteps) -> String {
+/// "3 commands · 2 file reads · 1 edit".
+pub(crate) fn summary(steps: ChatSteps) -> String {
     [
         (steps.commands, "command", "commands"),
         (steps.reads, "file read", "file reads"),
@@ -31,6 +29,7 @@ fn summary(steps: ChatSteps) -> String {
 }
 
 /// A quiet line that opens what stands below it. `opened` is how it starts.
+#[cfg(feature = "window")]
 pub(super) fn disclosure(
     ui: &mut Ui,
     height: f32,
@@ -89,61 +88,9 @@ pub(super) fn chat_steps(ui: &mut Ui, steps: ChatSteps, review: bool) {
     });
 }
 
-/// Everything that the agent did in one turn, on a phone. `rows` are the
-/// words of a computer that describes the work itself.
-pub(super) fn turn_work(ui: &mut Ui, steps: ChatSteps, rows: &[&str]) {
-    disclosure(ui, 36., semibold(12.), "Activity", false, |ui| {
-        ui.spacing_mut().item_spacing.y = 4.;
-        ui.add_space(4.);
-        let muted = palette(ui.visuals()).muted;
-        let plain = || format(FontId::proportional(13.), muted, 20.);
-        let mut line = |job| {
-            let label = Label::new(job).wrap().selectable(true);
-            Lines::place(ui, label, &FontId::proportional(13.)).paint(ui);
-        };
-        if !steps.is_empty() {
-            line(LayoutJob::single_section(summary(steps), plain()));
-        }
-        for row in rows {
-            let mut job = LayoutJob::default();
-            match counted(row) {
-                Some((count, detail)) => {
-                    job.append(count, 0., format(semibold(13.), muted, 20.));
-                    job.append(&std::format!(" · {detail}"), 0., plain());
-                }
-                None => job.append(row, 0., plain()),
-            }
-            line(job);
-        }
-    });
-}
-
-/// The count and the rest of a line such as "3 steps: Read 2 files".
-fn counted(row: &str) -> Option<(&str, &str)> {
-    let (count, detail) = row.split_once(": ")?;
-    let (number, unit) = count.split_once(' ')?;
-    let digits = !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit());
-    (digits && matches!(unit, "step" | "steps") && !detail.is_empty()).then_some((count, detail))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn only_a_number_of_steps_stands_out() {
-        let row = "3 steps: Read 2 files: a and b";
-        assert_eq!(counted(row), Some(("3 steps", "Read 2 files: a and b")));
-        assert_eq!(counted("1 step: Read"), Some(("1 step", "Read")));
-        for row in [
-            "Ran the tests",
-            "steps: Read",
-            "two steps: Read",
-            "3 steps: ",
-        ] {
-            assert_eq!(counted(row), None, "{row}");
-        }
-    }
-
     #[test]
     fn combines_only_nonzero_counts() {
         let actions = ChatSteps {

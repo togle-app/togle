@@ -48,6 +48,11 @@ pub enum PlannerCommand {
         task: u64,
         linked: bool,
     },
+    /// Gives a follow-up of a recap, by the number of its suggestion, to a task that is there already.
+    FollowUp {
+        suggestion: u64,
+        task: u64,
+    },
     /// Looks for words in guests, briefs, recaps and private chats, which the list leaves out.
     Find {
         query: String,

@@ -1,18 +1,18 @@
 //! Local Android Dev checkpoints contain navigation only. The watcher receives
 //! a readiness bit, never the selected device, session or editor contents.
-use super::{
-    Phone, Project, ProjectPage, Record, ResumeView, Vault, device_channel, now, task_list,
-};
+use super::{Phone, ProjectPage, Record, ResumeView, Vault, device_channel, now, task_list};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Mutex};
 
 #[derive(Serialize, Deserialize)]
 enum Page {
+    Today,
     Tasks(task_list::Tab),
     Agents,
     Inbox,
     Meetings,
+    Devices,
     Chat(String),
     Terminal {
         task: String,
@@ -26,10 +26,6 @@ enum Page {
 struct View {
     host: String,
     page: Page,
-    #[serde(default)]
-    agent_view: (togle_native_terminal::ui::SessionFilter, bool),
-    #[serde(default)]
-    usage: togle_native_terminal::ui::UsagePanel,
     #[serde(default)]
     task_review: Option<task_list::Review>,
     #[serde(default)]
@@ -105,17 +101,19 @@ impl Phone {
                 return_to_chat,
             }
         } else if let Some((_, task)) = self.contact.of()
-            && !matches!(self.project, Some(Project::Tasks))
+            && self.project != Some(ProjectPage::Tasks)
         {
             Page::Chat(task.to_owned())
         } else {
-            match self.project.as_ref().map(Project::page) {
+            match self.project {
                 None => Page::Agents,
+                Some(ProjectPage::Today) => Page::Today,
                 Some(ProjectPage::Tasks) => {
                     Page::Tasks(task_list::current_tab(ctx, self.personal_tasks.as_ref()))
                 }
                 Some(ProjectPage::Inbox) => Page::Inbox,
                 Some(ProjectPage::Meetings) => Page::Meetings,
+                Some(ProjectPage::Devices) => Page::Devices,
             }
         };
         Some(View {
@@ -128,16 +126,12 @@ impl Phone {
             host,
             scope,
             page,
-            agent_view: self.agents.dev_view(),
-            usage: self.agents.roster.usage,
             at: 0,
         })
     }
 
     fn dev_blocker(&self, ctx: &egui::Context) -> Option<&'static str> {
-        if self.geni.goal_input() {
-            Some("goal")
-        } else if self.geni.has_input() {
+        if self.geni.has_input() {
             Some("geni")
         } else if self.inbox.has_input() {
             Some("inbox")
@@ -149,7 +143,7 @@ impl Phone {
             || task_list::has_input(ctx, self.personal_tasks.as_ref())
         {
             Some("tasks")
-        } else if self.new_session || self.agents.busy() {
+        } else if self.new_session.is_some() || self.agents.busy() {
             Some("agents")
         } else if self.picker.is_some() || self.scanner.is_some() || self.picture_upload.is_some() {
             Some("attachment")
@@ -215,8 +209,6 @@ impl Phone {
         }
         self.agents.restore_panes(&view.host, view.panes);
         self.active = Some(view.host);
-        self.agents.restore_view(view.agent_view);
-        self.agents.roster.usage = view.usage;
         self.resume_view = Some(match view.page {
             Page::Tasks(tab) => {
                 task_list::restore_tab(
@@ -226,9 +218,14 @@ impl Phone {
                     view.task_review,
                     &self.devices,
                 );
-                ResumeView::Home
+                ResumeView::Project(ProjectPage::Tasks)
             }
-            Page::Agents => ResumeView::Agents,
+            Page::Agents => {
+                self.project = None;
+                ResumeView::Agents
+            }
+            Page::Today => ResumeView::Home,
+            Page::Devices => ResumeView::Project(ProjectPage::Devices),
             Page::Inbox => ResumeView::Project(ProjectPage::Inbox),
             Page::Meetings => ResumeView::Project(ProjectPage::Meetings),
             Page::Chat(task) => ResumeView::Chat(task),

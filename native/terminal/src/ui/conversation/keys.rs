@@ -12,7 +12,8 @@ pub(crate) enum Pressed {
     Recall,
 }
 
-pub(super) fn pressed(ui: &Ui, id: Id, empty: bool) -> Option<Pressed> {
+/// What someone pressed in the reply box `id`.
+pub(crate) fn pressed(ui: &Ui, id: Id, empty: bool) -> Option<Pressed> {
     let up = |input: &mut egui::InputState| input.consume_key(Modifiers::NONE, Key::ArrowUp);
     if empty && ui.is_enabled() && ui.input(|input| input.focused) && ui.input_mut(up) {
         return Some(Pressed::Recall);

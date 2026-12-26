@@ -1,0 +1,147 @@
+//! A host for tests that answers by a rule. A rule can take its time, and
+//! every connection has a thread of its own, like in the real host.
+use crate::launcher::refresh::Window;
+use interprocess::local_socket::prelude::*;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use togle_native_host::Client;
+use togle_session::{Action, Reply, Request, read_frame, write_frame};
+
+pub(crate) struct MadeUpHost {
+    pub endpoint: PathBuf,
+    #[cfg(unix)]
+    _folder: tempfile::TempDir,
+}
+
+impl MadeUpHost {
+    /// `answer` gets the number of the connection. Without a reply, that
+    /// connection ends.
+    pub fn start(answer: impl Fn(u64, Action) -> Option<Reply> + Send + Sync + 'static) -> Self {
+        static STARTED: AtomicU64 = AtomicU64::new(0);
+        let number = STARTED.fetch_add(1, Ordering::Relaxed);
+        #[cfg(windows)]
+        let endpoint = PathBuf::from(format!("togle-made-up-{}-{number}", std::process::id()));
+        #[cfg(unix)]
+        let folder = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let endpoint = folder.path().join(format!("{number}.sock"));
+        let listener = crate::launcher::listen(&endpoint);
+        let answer = Arc::new(answer);
+        thread::spawn(move || {
+            for (number, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { continue };
+                let answer = Arc::clone(&answer);
+                thread::spawn(move || {
+                    while let Ok(Some(request)) = read_frame::<Request>(&mut stream) {
+                        let reply = match request.action {
+                            Action::HostInfo => Some(info()),
+                            action => answer(number as u64, action),
+                        };
+                        let Some(reply) = reply else { return };
+                        if write_frame(&mut stream, &reply).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Self {
+            endpoint,
+            #[cfg(unix)]
+            _folder: folder,
+        }
+    }
+}
+
+/// A host that holds its answers until the test lets them go.
+pub(crate) struct Held {
+    host: MadeUpHost,
+    state: Arc<(Mutex<Holding>, Condvar)>,
+}
+
+struct Holding {
+    on: bool,
+    /// The name of every request, as they came.
+    asked: Vec<String>,
+}
+
+/// A test that waits this long has found a frame that waits for the host.
+const STUCK: Duration = Duration::from_secs(20);
+
+impl Held {
+    pub fn start(answer: impl Fn(Action) -> Option<Reply> + Send + Sync + 'static) -> Self {
+        let holding = Holding {
+            on: true,
+            asked: Vec::new(),
+        };
+        let state = Arc::new((Mutex::new(holding), Condvar::new()));
+        let kept = Arc::clone(&state);
+        let host = MadeUpHost::start(move |_, action| {
+            let (state, changed) = &*kept;
+            let mut state = state.lock().unwrap();
+            let mut name = format!("{action:?}");
+            name.truncate(name.find([' ', '(']).unwrap_or(name.len()));
+            state.asked.push(name);
+            let held = changed.wait_timeout_while(state, STUCK, |state| state.on);
+            let (state, waited) = held.unwrap();
+            drop(state);
+            assert!(!waited.timed_out(), "a frame waited for the host");
+            answer(action)
+        });
+        Self { host, state }
+    }
+
+    pub fn endpoint(&self) -> &std::path::Path {
+        &self.host.endpoint
+    }
+
+    /// Holds the answers from now on, or lets them go.
+    pub fn hold(&self, on: bool) {
+        self.state.0.lock().unwrap().on = on;
+        self.state.1.notify_all();
+    }
+
+    pub fn asked(&self) -> Vec<String> {
+        self.state.0.lock().unwrap().asked.clone()
+    }
+
+    /// The connection of a window. Without the window its requests would run
+    /// in the frame.
+    pub fn client(&self) -> (Client, Window) {
+        let client = Client::connect(&self.host.endpoint).unwrap();
+        let mut window = Window::default();
+        window.prepare(&eframe::egui::Context::default(), &client);
+        (client, window)
+    }
+
+    /// Runs frames until something is there.
+    pub fn until<T>(mut frame: impl FnMut() -> Option<T>) -> T {
+        let started = Instant::now();
+        loop {
+            if let Some(found) = frame() {
+                return found;
+            }
+            assert!(started.elapsed() < STUCK, "nothing came");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+fn info() -> Reply {
+    serde_json::from_value(serde_json::json!({
+        "result": "host_info",
+        "data": {
+            "revision": "made up", "protocol": togle_session::VERSION, "store": 1,
+            "staged": false, "agent_states": true, "chat_quotes": true,
+            "geni_setup": 1, "inbox_handling": true, "inbox_discussion": true,
+        },
+    }))
+    .unwrap()
+}

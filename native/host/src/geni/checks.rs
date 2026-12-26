@@ -77,7 +77,7 @@ impl Geni {
         let owner = account(&self.root, &connection)?;
         let context = connection
             .context
-            .context("Connect an account to review To-do checks.")?;
+            .context("Connect an account to review automatic tasks.")?;
         let assistant = connection
             .assistant
             .context("Connect an assistant account first.")?;
@@ -111,7 +111,7 @@ impl Plan {
                                         .any(|prev| prev.task == item.task)
                             })
                     }),
-                "Invalid saved To-do checks."
+                "Invalid saved automatic tasks."
             );
             Ok(())
         };

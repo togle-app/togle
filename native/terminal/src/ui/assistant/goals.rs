@@ -1,6 +1,7 @@
-//! One goal editor and plan reviewer for the desktop and its paired phone.
-//! Keep model output and private local drafts separate from Geni history.
-use super::super::Density;
+//! Goals from before Tasks planned them: a saved outcome, the sessions that
+//! work on it, and messages that a model suggests for them. A saved goal stays
+//! until someone clears it. Keep model output and private local drafts
+//! separate from Geni history.
 use std::time::{Duration, Instant};
 use togle_session::goals::{
     CHANGED, GoalCommand as Request, GoalResult as Reply, GoalTarget, GoalView, Handoff,
@@ -9,15 +10,13 @@ use togle_session::goals::{
 mod card;
 mod editor;
 mod picker;
-mod progress;
 mod review;
 mod sessions;
 mod view;
+pub use card::{GoalStep, GoalSummary};
 use editor::Editor;
-pub use progress::updates_command;
-use sessions::Browser;
-pub use sessions::SessionLocation;
-pub(super) use sessions::{color, matches, runs_on};
+pub use sessions::{SessionLocation, runs_on};
+pub(super) use sessions::{line as session_line, matches};
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +26,6 @@ enum Screen {
     Home,
     Edit,
     Sessions,
-    Updates,
     Plan,
 }
 
@@ -55,7 +53,8 @@ impl Plan {
 pub struct Goals {
     available: bool,
     screen: Screen,
-    browser: Browser,
+    /// What someone looks for in the sessions of the goal.
+    search: String,
     location: Option<SessionLocation>,
     view: Option<GoalView>,
     editor: Option<Editor>,
@@ -133,7 +132,6 @@ impl Goals {
 
     pub fn interrupt(&mut self) {
         self.checking = None;
-        self.browser.rows = None;
         self.location = None;
         let request = self.loading.take();
         if matches!(request, Some(Request::Send { .. })) {
@@ -150,33 +148,20 @@ impl Goals {
         }
     }
 
-    pub fn updates(&mut self, query: &str) {
-        self.browser = Browser::new(query);
-        self.location = None;
-        self.screen = Screen::Updates;
-        self.problem = None;
-        self.checked = None;
-        self.queued = Some(Request::Updates);
-    }
-
     pub fn take_location(&mut self) -> Option<SessionLocation> {
         let location = self.location.take()?;
         self.close();
         Some(location)
     }
 
+    /// The session still stands on the page that someone pressed it on.
     fn still_listed(&self, target: &GoalTarget, at: Option<&str>) -> bool {
-        match (&self.screen, at) {
-            (Screen::Sessions, Some(at)) => self.view.as_ref().is_some_and(|view| {
-                view.at == at && view.linked.contains(target) && view.session(target).is_some()
-            }),
-            (Screen::Updates, None) => self
-                .browser
-                .rows
-                .as_ref()
-                .is_some_and(|rows| rows.iter().any(|row| row.session.target == *target)),
-            _ => false,
-        }
+        self.screen == Screen::Sessions
+            && self.view.as_ref().is_some_and(|view| {
+                at == Some(view.at.as_str())
+                    && view.linked.contains(target)
+                    && view.session(target).is_some()
+            })
     }
 
     pub fn open(&mut self, initial: &str) {
@@ -196,7 +181,7 @@ impl Goals {
         self.discover = false;
         self.confirm_discard = false;
         self.screen = Screen::Home;
-        self.browser = Browser::default();
+        self.search.clear();
         self.location = None;
         self.problem = None;
         self.initial = None;
@@ -258,11 +243,6 @@ impl Goals {
                     at: self.view.as_ref()?.at.clone(),
                     ticket: plan.ticket.clone(),
                 }
-            } else if self.screen == Screen::Updates {
-                if elapsed < Duration::from_secs(4) {
-                    return None;
-                }
-                Request::Updates
             } else {
                 let seconds = if self.shown()
                     || self.view.as_ref().is_some_and(|view| view.title.is_some())
@@ -321,21 +301,6 @@ impl Goals {
         }
         self.checking = None;
         match (request, reply) {
-            (Request::Updates, Reply::Updates { rows, partial }) => {
-                if self.screen == Screen::Updates {
-                    let mut ids = std::collections::BTreeSet::new();
-                    if rows.iter().all(|row| ids.insert(row.session.target.key())) {
-                        self.browser.partial = partial;
-                        self.browser.rows = Some(rows);
-                        self.problem = None;
-                    } else {
-                        self.browser.rows = None;
-                        self.problem = Some(CHANGED.into());
-                    }
-                } else {
-                    self.checked = None;
-                }
-            }
             (
                 Request::Open { target, at },
                 Reply::Located {
@@ -344,7 +309,7 @@ impl Goals {
                     process,
                 },
             ) => {
-                if matches!(self.screen, Screen::Sessions | Screen::Updates) {
+                if self.screen == Screen::Sessions {
                     if target == current && self.still_listed(&target, at.as_deref()) {
                         self.location = Some(SessionLocation {
                             host: target.host,
@@ -444,9 +409,6 @@ impl Goals {
             )
         ) {
             self.retire_plan();
-        }
-        if matches!(request, Some(Request::Updates)) {
-            self.browser.rows = None;
         }
         if matches!(request, Some(Request::View | Request::Discover)) {
             self.view = None;

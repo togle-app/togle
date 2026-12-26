@@ -1,11 +1,7 @@
 //! A conversation that Togle does not run: where it is open now, and the way
 //! to go on with it here.
-use super::DESKTOP;
 use eframe::egui::Ui;
-use togle_native_terminal::ui::{
-    BannerButton, banner,
-    page::{SmallStyle, Words},
-};
+use togle_native_terminal::ui::{BannerButton, banner, foot_problem, page::SmallStyle};
 use togle_session::{Outside, Session};
 
 /// What a person wants done with it.
@@ -125,9 +121,9 @@ impl Banner<'_> {
 
     pub fn show(&self, ui: &mut Ui) -> Option<Go> {
         let (text, buttons) = self.content()?;
-        let pressed = banner(ui, &text, buttons);
+        let pressed = banner(ui, "outside", &text, buttons);
         if let Some(problem) = self.problem {
-            Words::Problem.show(ui, DESKTOP, problem);
+            foot_problem(ui, problem);
         }
         ui.add_space(9.);
         pressed

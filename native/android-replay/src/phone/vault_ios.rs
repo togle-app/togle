@@ -42,8 +42,9 @@ impl Record {
         match self {
             Self::PictureDrafts => 12 * 1024 * 1024,
             // Up to 32 drafts plus 32 pending replies, including escaped
-            // Unicode and a separately bounded excerpt per message.
-            Self::Drafts => 2 * 1024 * 1024,
+            // Unicode and a separately bounded excerpt per message. The
+            // replies to letters have a bound of their own.
+            Self::Drafts => 3 * 1024 * 1024,
             _ => MAX,
         }
     }
@@ -87,6 +88,17 @@ impl Vault {
         self.write(record, value)?
             .persist(self.0.join(record.name()))?;
         Ok(())
+    }
+
+    /// Keeps a record that nobody can read under another name, so a new one
+    /// does not replace it.
+    pub(super) fn set_aside(&self, record: Record) {
+        let file = self.file(record);
+        let _ = fs::rename(&file, file.with_extension("unread"));
+    }
+
+    pub(super) fn file(&self, record: Record) -> PathBuf {
+        self.0.join(record.name())
     }
 
     pub fn forget_account(&self) -> Result<()> {

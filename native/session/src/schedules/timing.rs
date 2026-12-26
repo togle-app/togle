@@ -20,8 +20,26 @@ pub fn first_day(
         .ok_or(FUTURE)?
         .with_timezone(&zone)
         .date_naive();
-    if !matches!(repeat, Repeat::Weekdays | Repeat::Daily | Repeat::Once) {
+    if repeat == Repeat::Every30Minutes {
         return Err("Edit this schedule in Tasks.");
+    }
+    // A weekly schedule keeps its weekday when only the time moves.
+    if repeat == Repeat::Weekly && when.day.is_none() {
+        let weekday = preserve
+            .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+            .map_or(today.weekday(), |date| date.weekday());
+        let clock = NaiveTime::parse_from_str(&when.time, "%H:%M").map_err(|_| FUTURE)?;
+        let mut days = today.iter_days().take(15);
+        return days
+            .find(|date| {
+                date.weekday() == weekday
+                    && zone
+                        .from_local_datetime(&date.and_time(clock))
+                        .earliest()
+                        .is_some_and(|value| value.timestamp() > now)
+            })
+            .map(|date| date.to_string())
+            .ok_or(FUTURE);
     }
     let mut day = match when.day.as_deref().or(preserve) {
         Some("today") => today,
@@ -38,6 +56,9 @@ pub fn first_day(
     };
     if when.day.is_none() && preserve.is_none() && timestamp(day)? <= now {
         day = day.succ_opt().ok_or(FUTURE)?;
+    }
+    if repeat == Repeat::Weekly && timestamp(day)? <= now {
+        day = day.checked_add_days(chrono::Days::new(7)).ok_or(FUTURE)?;
     }
     if repeat == Repeat::Weekdays {
         while matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {

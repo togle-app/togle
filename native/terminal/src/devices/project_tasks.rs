@@ -1,14 +1,14 @@
+use crate::launcher::refresh;
 use eframe::egui;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::ui::{Density, ProjectTaskEditor};
+use togle_native_terminal::ui::ProjectTaskEditor;
 use togle_session::{
-    Action, PairedHost, PairedProjectTask, ProjectTaskChange, ProjectTaskEdit, Reply,
+    Action, PairedHost, PairedProjectTask, ProjectTaskChange, ProjectTaskEdit, Reply, plans::Plans,
 };
 
 mod conversation;
-pub(super) use conversation::Conversation;
 
 const ROSTER_REFRESH: Duration = Duration::from_secs(3);
 const REPORT_REFRESH: Duration = Duration::from_secs(5);
@@ -20,6 +20,7 @@ const MAX_PENDING: usize = 4;
 pub struct PairedTasks {
     sources: BTreeMap<String, Source>,
     roster_checked: Option<Instant>,
+    roster_read: refresh::Pending,
     generation: u64,
 }
 
@@ -30,6 +31,8 @@ struct Source {
     requested: Option<Instant>,
     ticket: Option<u64>,
     report: Option<(Instant, Vec<PairedProjectTask>)>,
+    /// The plans that it reported last. They stay while it is offline.
+    plans: Option<Plans>,
     /// The last report ran out, and the device has not answered since.
     lapsed: bool,
     editors: BTreeMap<u64, ProjectTaskEditor>,
@@ -166,58 +169,6 @@ impl PairedTasks {
             .collect()
     }
 
-    pub fn review(
-        &mut self,
-        ui: &mut egui::Ui,
-        client: &mut Client,
-        device: &str,
-        id: u64,
-        directory: &super::PairedSessions,
-    ) -> Option<super::PairedSelection> {
-        let source = self.sources.get_mut(device)?;
-        let Some(task) = source
-            .fresh(Instant::now())
-            .and_then(|tasks| tasks.iter().find(|task| task.id == id))
-            .cloned()
-        else {
-            ui.weak("Refreshing shared tasks…");
-            return None;
-        };
-        let editor = source.editors.entry(id).or_default();
-        if let Some(change) = editor.show(
-            ui,
-            Density::Desktop,
-            device,
-            &source.name,
-            &task,
-            source.saving.is_some(),
-        ) {
-            source.save(device, client, change);
-            ui.ctx().request_repaint();
-            return None;
-        }
-        if source.saving.is_some() || directory.setup_in_progress() || directory.finishing_input() {
-            return None;
-        }
-        let entry = directory.catalog.entries.get(device)?;
-        if entry.host.project_task_scope.as_ref() != Some(&source.scope) {
-            return None;
-        }
-        let report = entry.current(Instant::now())?;
-        let agent = editor.open_agent(ui, Density::Desktop, &task, |key| {
-            report
-                .rows
-                .iter()
-                .find(|row| {
-                    row.key == key
-                        && (row.can_read || row.terminal)
-                        && togle_native_terminal::ui::is_agent_report(&row.agent, row.can_read)
-                })
-                .map(|row| row.title.as_str())
-        })?;
-        Some(super::PairedSelection::Open(device.into(), agent))
-    }
-
     pub fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
         ctx.request_repaint_after(ROSTER_REFRESH);
         if self.generation != client.generation() || !client.supports_paired_project_tasks() {
@@ -229,28 +180,28 @@ impl PairedTasks {
             return;
         }
         let now = Instant::now();
-        if self
-            .roster_checked
-            .is_none_or(|checked| now.duration_since(checked) >= ROSTER_REFRESH)
+        let (last, devices) = (&mut self.roster_checked, refresh::Query::Devices);
+        match self
+            .roster_read
+            .renew(ctx, client, last, ROSTER_REFRESH, devices)
         {
-            self.roster_checked = Some(now);
-            match client.call(Action::DeviceSetup) {
-                Ok(Reply::DeviceSetup(setup)) if setup.available && setup.paired => {
-                    self.replace_roster(setup.hosts);
-                }
-                _ => self.sources.clear(),
+            Some(Ok(Reply::DeviceSetup(setup))) if setup.available && setup.paired => {
+                self.replace_roster(setup.hosts);
             }
+            Some(_) => self.sources.clear(),
+            None => {}
         }
         for (device, source) in &mut self.sources {
             if source.fresh(now).is_none() {
                 source.lapsed |= source.report.take().is_some();
             }
             if let Some(ticket) = source.ticket {
-                source.receive(device, client.call(Action::DeviceRead { ticket }).ok(), now);
+                let reply = refresh::call(client, Action::DeviceRead { ticket });
+                source.receive(device, reply.ok(), now);
             }
             if let Some((ticket, _)) = &source.saving {
-                let result = client.call(Action::DeviceRead { ticket: *ticket }).ok();
-                source.finish(result);
+                let reply = refresh::call(client, Action::DeviceRead { ticket: *ticket });
+                source.finish(reply.ok());
             }
             source.take_back(device, client, now);
             source.editors.retain(|id, editor| {
@@ -283,9 +234,8 @@ impl PairedTasks {
                 break;
             };
             source.requested = Some(now);
-            match client.call(Action::StartPairedProjectTasks {
-                device: device.clone(),
-            }) {
+            let device = device.clone();
+            match refresh::call(client, Action::StartPairedProjectTasks { device }) {
                 Ok(Reply::DeviceReadTicket(ticket)) => source.ticket = Some(ticket),
                 _ => {
                     source.report = None;
@@ -338,6 +288,26 @@ impl PairedTasks {
         })
     }
 
+    /// The plans that each device reported last, and whether it still does.
+    pub(crate) fn plans(&self) -> impl Iterator<Item = (&str, bool, &Plans)> {
+        let now = Instant::now();
+        self.sources.iter().filter_map(move |(device, source)| {
+            let plans = source.plans.as_ref()?;
+            Some((device.as_str(), source.fresh(now).is_some(), plans))
+        })
+    }
+
+    /// Takes the plans that a device answered with, so a change shows before
+    /// its next report.
+    pub(crate) fn planned(&mut self, device: &str, plans: Plans) {
+        if let Some(source) = self.sources.get_mut(device) {
+            source.plans = Some(plans);
+            // A report from before the change must not undo it here.
+            source.ticket = None;
+            source.requested = Some(Instant::now());
+        }
+    }
+
     fn replace_roster(&mut self, hosts: Vec<PairedHost>) {
         let mut previous = std::mem::take(&mut self.sources);
         for host in hosts {
@@ -354,6 +324,7 @@ impl PairedTasks {
                 requested: None,
                 ticket: None,
                 report: None,
+                plans: None,
                 lapsed: false,
                 editors: BTreeMap::new(),
                 saving: None,
@@ -380,7 +351,7 @@ impl Source {
             scope: self.scope.clone(),
             change: change.clone(),
         };
-        match client.call(action) {
+        match refresh::call(client, action) {
             Ok(Reply::DeviceReadTicket(ticket)) => self.saving = Some((ticket, change)),
             Ok(Reply::Error(error)) => self.news = Some(News::Failed(error)),
             _ => self.news = Some(News::Failed("Check Tasks before trying again.".into())),
@@ -470,14 +441,16 @@ impl Source {
                 Some(Reply::PairedProjectTasks {
                     device,
                     scope,
-                    tasks: Some(tasks),
+                    tasks,
+                    plans,
                 }),
                 Some(requested),
             ) if device == expected_device
                 && scope == self.scope
                 && now.duration_since(requested) < REPORT_LIFETIME =>
             {
-                Some((requested, tasks))
+                self.plans = plans;
+                tasks.map(|tasks| (requested, tasks))
             }
             _ => None,
         };
@@ -569,6 +542,7 @@ mod tests {
                 done: false,
                 revision: None,
             }]),
+            plans: Some(Plans::default()),
         };
         let first = tasks.sources.get_mut("first").unwrap();
         first.requested = Some(now);
@@ -587,6 +561,14 @@ mod tests {
         );
         assert_eq!(first.fresh(now).unwrap()[0].title, "First remote task");
         assert!(first.fresh(now + REPORT_LIFETIME).is_none());
+        // Its plans stay visible until it answers without them.
+        first.receive("first", None, now);
+        assert!(first.fresh(now).is_none() && first.plans.is_some());
+        first.receive(
+            "first",
+            Some(report("first", "scope-1", "First remote task")),
+            now,
+        );
         let other = tasks.sources.get_mut("other").unwrap();
         other.requested = Some(now);
         other.receive(
@@ -635,10 +617,11 @@ mod tests {
                 device: "other".into(),
                 scope: "scope-2".into(),
                 tasks: None,
+                plans: None,
             }),
             now,
         );
-        assert!(other.fresh(now).is_none());
+        assert!(other.fresh(now).is_none() && other.plans.is_none());
         assert!(tasks.resolve_review(&mut revoked).is_none() && revoked.is_none());
         tasks.replace_roster(vec![host("first", "new-scope")]);
         assert!(tasks.resolve_review(&mut replacement).is_none() && replacement.is_none());

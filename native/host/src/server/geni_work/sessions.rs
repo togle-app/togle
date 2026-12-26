@@ -2,9 +2,10 @@
 //! someone can review.
 use super::{
     Host, Need, Question, Row, Step,
+    decisions::{decide, partly, yolo},
     log::Note,
     registry::{Args, Operation, change, open, read},
-    review::{self, Change, Draft, Order, YOLO_TIME, check_message},
+    review::{self, Change, Draft, Order, check_message},
     told, topics,
 };
 use crate::geni::goals::{Sessions, act::Act};
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use togle_session::{
     Action, GroupChange,
+    collab::Writer,
     geni_work::{Detail, Fact, Kept, Line, Open, Review, Show, TEXT_LIMIT, Wish, Words},
     goals::GoalTarget,
 };
@@ -23,7 +25,7 @@ const PAGE: usize = 16;
 const PAGE_TEXT: usize = 4_200;
 /// What one reading of a session may tell the model.
 const READ_TEXT: usize = 3_900;
-const OUTSIDE: &str = "This session runs outside Togle. Continue it in Agents first.";
+const OUTSIDE: &str = "This session runs outside Togle. Continue it in Sessions first.";
 
 pub(super) const OPERATIONS: &[Operation] = &[
     read(
@@ -394,7 +396,13 @@ pub(super) fn lines(messages: &[Line], most: usize) -> Vec<Value> {
             if text.len() < line.text.len() && !text.ends_with('…') {
                 text.push('…');
             }
-            json!({"from": if line.user {"user"} else {"agent"}, "text": text})
+            let person = Writer::of(line.sender.as_deref(), &line.text).0 == Writer::Person;
+            let from = match (line.user, person) {
+                (false, _) => "agent",
+                (true, true) => "user",
+                (true, false) => "another session",
+            };
+            json!({"from": from, "text": text})
         })
         .collect()
 }
@@ -421,11 +429,18 @@ fn requests(host: &mut Host, question: &mut Question, args: &Args<'_>) -> Result
         .iter()
         .map(|open| {
             let id = question.request(&target, open);
-            let text: String = open.text.chars().take(400).collect();
+            let mut text: String = open.text.chars().take(400).collect();
+            if text.len() < open.text.len() {
+                text.push('…');
+            }
+            // The rest of the path can name the person.
+            let folder = open.folder.as_deref().unwrap_or_default();
+            let folder = folder.rsplit(['/', '\\']).find(|name| !name.is_empty());
             json!({"request": id, "kind": if open.question {"question"} else {"command"},
-                "text": text, "folder": open.folder, "danger": open.danger(),
-                "choices": open.choices, "canWriteAnswer": open.free,
-                "canAllow": open.approve, "canRefuse": open.refuse})
+                "text": text, "folder": folder, "danger": open.danger(),
+                "choices": open.offers(), "canWriteAnswer": open.writes(),
+                "canAllow": open.allows(), "canRefuse": open.refuse,
+                "notShown": open.unseen().map(|why| why.words())})
         })
         .collect();
     Ok(Step::Done(json!(list)))
@@ -471,13 +486,13 @@ fn show(_: &mut Host, question: &mut Question, args: &Args<'_>) -> Result<Show> 
 }
 
 /// The parts that every review of a session has.
-fn base(title: &str, button: &str, row: &Row) -> Review {
+pub(super) fn base(title: &str, button: &str, row: &Row) -> Review {
     let mut review = review::review(title, button, &row.host);
     review.sessions = vec![row.session.clone()];
     review
 }
 
-fn draft(review: Review, need: Need, orders: Vec<Order>) -> Draft {
+pub(super) fn draft(review: Review, need: Need, orders: Vec<Order>) -> Draft {
     Draft {
         review,
         change: Change::Sessions(orders),
@@ -582,19 +597,30 @@ pub(super) fn stop(row: &Row, keep: Option<&Row>) -> Result<Draft> {
     ))
 }
 
+/// The question as the agent asked it, or its first words with the reason.
+fn quote(review: &mut Review, open: &Open) {
+    review.quote = Some(open.words().to_owned());
+    if let Some(why) = open.unseen() {
+        review.caution = Some(why.words().to_owned());
+        review.open = true;
+    }
+}
+
 pub(super) fn answer(question: &Question, row: &Row, open: &Open, text: &str) -> Result<Draft> {
-    if !(open.question && open.free) {
-        return Err(told(if open.question {
-            "Choose one of the answers that the agent offers."
-        } else {
-            "This is a command. Allow it once or refuse it."
-        }));
+    if !open.question {
+        return Err(told("This is a command. Allow it once or refuse it."));
+    }
+    if !open.writes() {
+        if let Some(why) = open.unseen() {
+            return Ok(partly(row, open, why));
+        }
+        return Err(told("Choose one of the answers that the agent offers."));
     }
     if !text.is_empty() {
         check_message(text)?;
     }
     let mut review = base("Send answer", "Review answer", row);
-    review.quote = Some(open.text.clone());
+    quote(&mut review, open);
     review.words = words(text, "Your answer", "");
     review.notes = vec![format!("{} will send this on your behalf.", question.name)];
     review.again = Some(Wish::Reply {
@@ -605,6 +631,7 @@ pub(super) fn answer(question: &Question, row: &Row, open: &Open, text: &str) ->
     let act = Act::Answer {
         request: open.id.clone(),
         text: text.trim().to_owned(),
+        seal: open.seal.clone(),
     };
     Ok(draft(review, Need::Terminal, vec![Order::new(row, act)]))
 }
@@ -615,12 +642,18 @@ pub(super) fn choose(
     open: &Open,
     choice: Option<usize>,
 ) -> Result<Draft> {
+    if let Some(why) = open.unseen()
+        && open.question
+        && open.offers().is_empty()
+    {
+        return Ok(partly(row, open, why));
+    }
     let text = choice
-        .and_then(|choice| open.choices.get(choice))
+        .and_then(|choice| open.offers().get(choice))
         .filter(|_| open.question)
         .ok_or_else(|| told("Choose one of the answers that the agent offers."))?;
     let mut review = base("Send answer", "Review answer", row);
-    review.quote = Some(open.text.clone());
+    quote(&mut review, open);
     review.facts = vec![Fact::new("Answer", text)];
     review.notes = vec![format!("{} will send this on your behalf.", question.name)];
     review.again = Some(Wish::Reply {
@@ -631,91 +664,18 @@ pub(super) fn choose(
     let act = Act::Answer {
         request: open.id.clone(),
         text: text.clone(),
+        seal: open.seal.clone(),
     };
     Ok(draft(review, Need::Terminal, vec![Order::new(row, act)]))
-}
-
-pub(super) fn decide(row: &Row, open: &Open, allow: bool) -> Result<Draft> {
-    let possible = if allow { open.approve } else { open.refuse };
-    if open.question || !possible {
-        return Err(told("Open the session to answer this request."));
-    }
-    let title = if allow {
-        "Allow once"
-    } else {
-        "Refuse request"
-    };
-    let mut review = base(title, title, row);
-    review.quote = Some(open.text.clone());
-    if let Some(folder) = &open.folder {
-        review.facts = vec![Fact::new("Folder", folder)];
-    }
-    if allow {
-        review.caution = open.danger().map(str::to_owned);
-        review.danger = review.caution.is_some();
-    }
-    review.again = Some(Wish::Decide {
-        target: row.target().clone(),
-        request: open.id.clone(),
-        allow,
-    });
-    let act = Act::Decide {
-        request: open.id.clone(),
-        allow,
-    };
-    Ok(draft(review, Need::Terminal, vec![Order::new(row, act)]))
-}
-
-pub(super) fn yolo(row: &Row, enabled: bool) -> Result<Draft> {
-    if row.target().host.is_some() {
-        return Err(told("Change YOLO on the computer that runs the agent."));
-    }
-    match row.marks.yolo {
-        None => return Err(told("Change this in the agent's own terminal.")),
-        Some(now) if now == enabled => {
-            return Err(told(if enabled {
-                "YOLO is already on."
-            } else {
-                "YOLO is already off."
-            }));
-        }
-        Some(_) => {}
-    }
-    let title = if enabled {
-        "Turn YOLO on"
-    } else {
-        "Turn YOLO off"
-    };
-    let mut review = base(title, "Review YOLO change", row);
-    if enabled {
-        review.caution = Some(
-            "The agent can run commands and change files without asking, including pending actions. Changes may be irreversible.".into(),
-        );
-        let pending: Vec<_> = row
-            .marks
-            .open
-            .iter()
-            .filter(|open| !open.question)
-            .map(|open| open.text.as_str())
-            .collect();
-        review.quote = (!pending.is_empty()).then(|| pending.join("\n"));
-        review.notes = vec![YOLO_TIME.into()];
-        review.danger = true;
-    }
-    review.again = Some(Wish::Yolo {
-        target: row.target().clone(),
-        enabled,
-    });
-    Ok(draft(
-        review,
-        Need::Yolo,
-        vec![Order::new(row, Act::Yolo { enabled })],
-    ))
 }
 
 /// The same question, whatever its spaces and its end look like.
 pub(super) fn same_question(open: &Open) -> String {
-    let words = open.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = open
+        .words()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     words.trim_end_matches(['?', '!', '.']).to_lowercase()
 }
 
@@ -728,13 +688,15 @@ pub(super) fn together(question: &Question, rows: &[Row], text: &str) -> Result<
             return Err(told(CHANGED));
         };
         let key = same_question(open);
-        if !(open.question && open.free) || asked.as_ref().is_some_and(|asked| *asked != key) {
+        let whole = open.question && open.unseen().is_none() && open.writes();
+        if !whole || asked.as_ref().is_some_and(|asked| *asked != key) {
             return Err(told(CHANGED));
         }
         asked = Some(key);
         let act = Act::Answer {
             request: open.id.clone(),
             text: text.trim().to_owned(),
+            seal: open.seal.clone(),
         };
         orders.push(Order::new(row, act));
     }
@@ -748,7 +710,8 @@ pub(super) fn together(question: &Question, rows: &[Row], text: &str) -> Result<
     hosts.sort_unstable();
     hosts.dedup();
     let mut review = review::review("Answer together", "Review answer", &hosts.join(", "));
-    review.quote = rows[0].marks.open.first().map(|open| open.text.clone());
+    let first = rows[0].marks.open.first();
+    review.quote = first.map(|open| open.words().to_owned());
     review.sessions = rows.iter().map(|row| row.session.clone()).collect();
     review.choose = true;
     review.words = words(text, "Your answer", "");

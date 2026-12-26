@@ -7,12 +7,14 @@ use togle_native_terminal::ui::{
 };
 use togle_session::{Action, AgentGroups, GroupChange, Reply};
 
+#[derive(Clone, Debug)]
 pub(crate) struct GroupTarget {
     pub key: String,
     pub name: String,
     pub folder: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug)]
 pub(crate) struct GroupPicker {
     options: Vec<GroupTarget>,
     selected: Option<usize>,
@@ -75,9 +77,17 @@ impl GroupPicker {
         }
     }
 
+    /// The group as it is now. It comes back with the reason when it is gone.
+    pub(super) fn confirmed(mut self, call: &mut Call<'_>) -> Result<Self, (Self, String)> {
+        match self.confirm(call) {
+            Ok(()) => Ok(self),
+            Err(problem) => Err((self, problem)),
+        }
+    }
+
     // Confirm that the item the user saw hasn't been renamed or removed
     // in a second window. Never start a CLI if the choice went stale.
-    pub(super) fn confirm(&mut self, call: &mut Call<'_>) -> Result<(), String> {
+    fn confirm(&mut self, call: &mut Call<'_>) -> Result<(), String> {
         let Some(target) = self.current() else {
             return Ok(());
         };
@@ -118,7 +128,7 @@ impl GroupPicker {
         {
             Ok(())
         } else {
-            Err("The session started, but its group is unconfirmed. Check Agents. Your message is still here.".into())
+            Err("The session started, but its group is unconfirmed. Check Sessions. Your message is still here.".into())
         }
     }
 }

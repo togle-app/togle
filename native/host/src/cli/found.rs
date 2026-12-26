@@ -378,7 +378,7 @@ pub(crate) fn account(root: &Path, id: u64) -> Option<AgentProfile> {
     row(root, id).map(|row| row.profile)
 }
 
-/// The same identities as the Agents list, without reading any transcript.
+/// The same identities as the Sessions list, without reading any transcript.
 pub(crate) fn known_threads(root: &Path) -> BTreeMap<u64, Thread> {
     if !accounts::enabled() {
         return BTreeMap::new();
@@ -453,7 +453,7 @@ fn joined(
 
 /// Whether this number stands for a conversation that Togle has not continued.
 pub(crate) fn outside(root: &Path, id: u64) -> bool {
-    is(id) && !history::path(root, id).exists()
+    is(id) && !crate::save::exists(&history::path(root, id)).unwrap_or(false)
 }
 
 /// Refresh only rows that the previous host has already listed. Never

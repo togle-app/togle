@@ -21,6 +21,8 @@ const ENDPOINT: &str = "wss://api.openai.com/v1/realtime?intent=transcription";
 const RATE: u32 = 24_000;
 const MODEL: &str = "gpt-live-transcribe";
 const MAX_TEXT: usize = 64 * 1024;
+/// Above the last part of long captions.
+const EARLIER: &str = "[Earlier captions show again after the recording.]";
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
 // Keep the capture epoch through Stop so the consumer can drain its queued frames.
 const STOP: u64 = 1 << 63;
@@ -40,6 +42,9 @@ pub fn capture_epoch(state: u64) -> u64 {
 
 #[derive(Default)]
 pub struct Caption {
+    /// What was said before the first item. A long meeting has more items
+    /// than anyone has to look through for each new word.
+    earlier: String,
     items: Vec<CaptionItem>,
     drafts: Vec<CaptionItem>,
     show_drafts: bool,
@@ -67,11 +72,34 @@ impl Caption {
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        if text.len() > MAX_TEXT {
-            text[text.ceil_char_boundary(text.len() - MAX_TEXT)..].to_owned()
+        let cut = text.len() > MAX_TEXT || !self.earlier.is_empty();
+        if cut {
+            let from = text.ceil_char_boundary(text.len().saturating_sub(MAX_TEXT));
+            format!("{EARLIER}\n{}", &text[from..])
         } else {
             text
         }
+    }
+
+    #[cfg(test)]
+    pub fn said(text: &str) -> Self {
+        Self {
+            items: vec![CaptionItem {
+                id: "one".into(),
+                text: text.into(),
+                done: true,
+            }],
+            ..Self::default()
+        }
+    }
+
+    /// Everything that was said, without what can still change.
+    pub fn whole(&self) -> String {
+        let done = self.items.iter().filter(|item| item.done);
+        let done = done.map(|item| item.text.as_str());
+        let earlier = std::iter::once(self.earlier.as_str());
+        let lines = earlier.chain(done).filter(|text| !text.is_empty());
+        lines.collect::<Vec<_>>().join("\n")
     }
 
     fn commit(&mut self, event: &Value) -> Result<bool> {
@@ -94,7 +122,13 @@ impl Caption {
             });
         self.items.insert(position, item);
         if self.items.len() > 512 {
-            self.items.remove(0);
+            let first = self.items.remove(0);
+            if !first.text.is_empty() {
+                if !self.earlier.is_empty() {
+                    self.earlier.push('\n');
+                }
+                self.earlier.push_str(&first.text);
+            }
         }
         Ok(true)
     }

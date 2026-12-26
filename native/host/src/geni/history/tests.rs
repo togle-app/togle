@@ -28,8 +28,8 @@ fn account_bound_history_survives_host_restart_and_clears_without_replaying_pend
         let geni = Geni::new(temp.path().into());
         let context = geni.use_profile("work".into())?.context.unwrap();
         let empty = open(&geni, &context)?;
-        let first = Pending::prepare(&geni, &context, &empty.at, "PRIVATE-QUESTION")?.0;
-        let other = Pending::prepare(&geni, &context, &empty.at, "PRIVATE-QUESTION")?.0;
+        let first = Pending::prepare(&geni, &context, &empty.at, "PRIVATE-QUESTION", None)?.0;
+        let other = Pending::prepare(&geni, &context, &empty.at, "PRIVATE-QUESTION", None)?.0;
         assert!(open(&geni, &context)?.turns.unwrap().is_empty());
         let single = first.record(&geni, "PRIVATE-ANSWER")?.unwrap();
         assert!(single.revision.is_some());
@@ -68,11 +68,85 @@ fn account_bound_history_survives_host_restart_and_clears_without_replaying_pend
                 .history(&back, Command::Clear { at: both.at })
                 .is_err()
         );
-        let late = Pending::prepare(&restarted, &back, &restored.at, "late")?.0;
+        let late = Pending::prepare(&restarted, &back, &restored.at, "late", None)?.0;
         let cleared = restarted.history(&back, Command::Clear { at: restored.at })?;
         assert!(cleared.turns.unwrap().is_empty());
         assert!(late.record(&restarted, "already cleared").is_err());
         assert!(open(&restarted, &back)?.turns.unwrap().is_empty());
+        Ok(())
+    })();
+    result.and(vault.remove_test_key())
+}
+
+/// CHT-05. Taking a profile off the launchers stops its chat and nothing else.
+#[test]
+fn a_hidden_profile_keeps_its_history_and_no_other_account_gets_a_question() -> Result<()> {
+    use crate::{geni::*, local::offers::Offers};
+    use togle_session::{AgentProfile, Provider, geni_manage::MISSING, launch::ProfileChoice};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    for name in ["work", "personal"] {
+        profile(root, name)?;
+    }
+    let offers = Offers::new(root);
+    let own = |id: &str| AgentProfile {
+        provider: Provider::Codex,
+        id: id.into(),
+        name: id.into(),
+    };
+    let vault = Vault::new(root)?;
+    let result = (|| -> Result<()> {
+        let mut geni = Geni::new(root.into());
+        geni.pretend = Some(std::sync::Arc::new(|_: &mut work::Turn<'_>| {
+            Ok("Yes.".into())
+        }));
+        let context = geni.use_profile("work".into())?.context.unwrap();
+        let at = open(&geni, &context)?.at;
+        Pending::prepare(&geni, &context, &at, "What changed?", None)?
+            .0
+            .record(&geni, "The export.")?;
+        let ask = |geni: &Geni, context: &str| {
+            let question = GeniChatMessage {
+                user: true,
+                text: "And now?".into(),
+            };
+            let options = ChatOptions::default();
+            let profiles = &mut crate::codex::Profiles::default();
+            let mode = AskMode::Desktop;
+            geni.begin_chat(vec![question], mode, Some(context), options, profiles)
+                .map(|_| ())
+        };
+        ask(&geni, &context)?;
+        assert!(!geni.connection()?.unavailable);
+
+        offers.choose(&own("work"), ProfileChoice::Hide)?;
+        let hidden = geni.connection()?;
+        assert!(hidden.unavailable, "the window says so");
+        assert_eq!(hidden.profile.as_deref(), Some("work"));
+        assert_eq!(hidden.context.as_deref(), Some(&*context));
+        let refused = ask(&geni, &context).unwrap_err();
+        assert_eq!(refused.to_string(), MISSING);
+        assert_eq!(open(&geni, &context)?.turns.unwrap().len(), 1);
+        assert!(geni.use_profile("work".into()).is_err());
+
+        // Someone chooses another one. It starts with its own history.
+        let personal = geni.use_profile("personal".into())?;
+        assert!(!personal.unavailable);
+        let other = personal.context.unwrap();
+        assert!(open(&geni, &other)?.turns.unwrap().is_empty());
+        ask(&geni, &other)?;
+
+        offers.choose(&own("work"), ProfileChoice::Offer)?;
+        let back = geni.use_profile("work".into())?.context.unwrap();
+        let turns = open(&geni, &back)?.turns.unwrap();
+        assert_eq!(turns[0].question, "What changed?");
+        ask(&geni, &back)?;
+
+        // A profile that is gone says the same.
+        fs::remove_dir_all(root.join("codex").join("work"))?;
+        let gone = geni.connection()?;
+        assert!(gone.unavailable && gone.assistant.is_none());
+        assert_eq!(gone.context.as_deref(), Some(&*back));
         Ok(())
     })();
     result.and(vault.remove_test_key())
@@ -86,7 +160,7 @@ fn retention_keeps_the_latest_complete_turns_in_an_encrypted_device_view() -> Re
     let result = (|| -> Result<()> {
         let geni = Geni::new(temp.path().into());
         let context = geni.use_profile("test".into())?.context.unwrap();
-        let (mut store, _) = Store::open(&geni, &context)?;
+        let (mut store, _) = Store::open(&geni, &context, None)?;
         store.book.turns = (0..65)
             .map(|n| Entry {
                 id: n.to_string(),
@@ -109,6 +183,7 @@ fn retention_keeps_the_latest_complete_turns_in_an_encrypted_device_view() -> Re
         let rows = view.turns.unwrap();
         assert_eq!(rows.last().unwrap().at, 64);
         assert!(rows.len() < TURN_LIMIT && rows.iter().all(|row| row.answer.len() == 16_000));
+        assert!(view.earlier);
         Ok(())
     })();
     result.and(vault.remove_test_key())
@@ -130,7 +205,7 @@ fn repeated_reports_require_actual_history_two_days_and_a_new_review() -> Result
         let context = geni.use_profile("team".into())?.context.unwrap();
         let ask = |question: &str, days: u64| -> Result<()> {
             let mut request =
-                Pending::prepare(&geni, &context, &open(&geni, &context)?.at, question)?.0;
+                Pending::prepare(&geni, &context, &open(&geni, &context)?.at, question, None)?.0;
             request.started -= days * 86_400_000;
             assert!(
                 request
@@ -271,7 +346,7 @@ fn a_correction_belongs_to_one_successful_shortcut_answer_and_version() -> Resul
         };
         let run = |question: &str, skill: Option<&SkillRevision>, age: u64| -> Result<String> {
             let mut pending =
-                Pending::prepare(&geni, &context, &open(&geni, &context)?.at, question)?.0;
+                Pending::prepare(&geni, &context, &open(&geni, &context)?.at, question, None)?.0;
             pending.started -= age;
             let mut messages = [GeniChatMessage {
                 user: true,
@@ -347,6 +422,84 @@ fn a_correction_belongs_to_one_successful_shortcut_answer_and_version() -> Resul
             run("/report after-edit", Some(&second), 0)?,
             "Private report for after-edit"
         );
+        Ok(())
+    })();
+    result.and(vault.remove_test_key())
+}
+
+fn turn(n: u64) -> Entry {
+    Entry {
+        id: format!("{n:032x}"),
+        at: 1_700_000_000_000 + n,
+        question: format!("PRIVATE question {n}"),
+        answer: "PRIVATE answer. ".repeat(40),
+        model: None,
+    }
+}
+
+/// Every turn, one page after the other.
+fn all(geni: &Geni, context: &str) -> Result<Vec<Entry>> {
+    let mut view = open(geni, context)?;
+    let mut turns = view.turns.take().unwrap();
+    while view.earlier {
+        let before = turns[0].id.clone();
+        view = geni.history(context, Command::Earlier { before })?;
+        assert!(serde_json::to_vec(&view)?.len() < 160_000);
+        let mut page = view.turns.take().unwrap();
+        assert!(!page.is_empty());
+        page.append(&mut turns);
+        turns = page;
+    }
+    Ok(turns)
+}
+
+#[test]
+fn a_conversation_of_thousands_of_turns_stays_complete_and_quick() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    profile(temp.path(), "work")?;
+    let vault = Vault::new(temp.path())?;
+    let result = (|| -> Result<()> {
+        let geni = Geni::new(temp.path().into());
+        let context = geni.use_profile("work".into())?.context.unwrap();
+        let (mut store, _) = Store::open(&geni, &context, None)?;
+        store.book.turns = (0..5_000).map(turn).collect();
+        store.save()?;
+        let started = std::time::Instant::now();
+        let ask = |question: &str| -> Result<Vec<GeniChatMessage>> {
+            let at = open(&geni, &context)?.at;
+            let (request, prompt) = Pending::prepare(&geni, &context, &at, question, None)?;
+            assert!(request.record(&geni, "One more.")?.is_some());
+            Ok(prompt)
+        };
+        // The model reads the last ones only.
+        assert_eq!(ask("What now?")?.len(), 13);
+        eprintln!("one question after 5,000 turns: {:?}", started.elapsed());
+        let started = std::time::Instant::now();
+        let turns = all(&geni, &context)?;
+        eprintln!("all turns in pages: {:?}", started.elapsed());
+        assert_eq!(turns.len(), 5_001);
+        assert!(
+            turns
+                .iter()
+                .take(5_000)
+                .enumerate()
+                .all(|(n, row)| row.id == turn(n as u64).id)
+        );
+        for entry in fs::read_dir(temp.path())?.flatten() {
+            if entry.file_type()?.is_file() {
+                let bytes = fs::read(entry.path())?;
+                assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE"));
+            }
+        }
+        // An unknown turn is no place to go on from.
+        let before = "f".repeat(32);
+        assert!(geni.history(&context, Command::Earlier { before }).is_err());
+        let at = open(&geni, &context)?.at;
+        geni.history(&context, Command::Clear { at })?;
+        assert!(all(&geni, &context)?.is_empty());
+        assert!(!open(&geni, &context)?.earlier);
+        ask("A new start")?;
+        assert_eq!(all(&geni, &context)?.len(), 1);
         Ok(())
     })();
     result.and(vault.remove_test_key())

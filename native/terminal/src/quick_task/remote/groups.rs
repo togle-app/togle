@@ -44,6 +44,7 @@ fn load(
                 sessions: vec![session.clone()],
                 history: None,
                 can_setup: true,
+                geni_sessions: false,
                 can_usage: None,
                 services: None,
                 group_access: access.clone(),

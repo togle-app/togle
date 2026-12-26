@@ -1,79 +1,69 @@
-use egui::{
-    Align, Context, Frame, Id, Layout, Rect, RichText, Stroke, ThemePreference, Ui, UiBuilder,
+//! A window with the shared parts of the interface and made-up words. It needs
+//! no account and no host.
+use eframe::egui::{self, Context, Id, Rect, ThemePreference};
+use togle_native_terminal::{
+    theme::{self, Palette},
+    ui::{AgentMark, Symbol},
+    view::{self, Dialog, El, Look, State, *},
 };
-use togle_native_terminal::{theme, ui as components};
-
-use components::{
-    Answer, Answers, Density, TaskRow, TaskStatus,
-    page::{ButtonStyle, Words, button},
-};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Tasks,
-    Approvals,
-}
+use togle_session::Provider;
 
 const THEMES: [(ThemePreference, &str); 3] = [
     (ThemePreference::System, "System"),
     (ThemePreference::Light, "Light"),
     (ThemePreference::Dark, "Dark"),
 ];
-const PAGES: [(Page, &str); 2] = [(Page::Tasks, "Tasks"), (Page::Approvals, "Approvals")];
-
-struct SampleTask {
-    title: &'static str,
-    note: &'static str,
-    owner: &'static str,
-    status: TaskStatus,
-    age: &'static str,
-}
-
-const TASKS: [SampleTask; 5] = [
-    SampleTask {
-        title: "Review the release notes",
-        note: "The draft includes the updated keyboard shortcuts and two corrected installation steps.",
-        owner: "Release checklist",
-        status: TaskStatus::NeedsInput,
-        age: "2m",
-    },
-    SampleTask {
-        title: "Check attendee time zones",
-        note: "The meeting schedule is being checked against the calendar invitation.",
-        owner: "Weekly planning",
-        status: TaskStatus::Working,
-        age: "6m",
-    },
-    SampleTask {
-        title: "Draft the onboarding handoff",
-        note: "The onboarding handoff is ready to review with the team.",
-        owner: "Team onboarding",
-        status: TaskStatus::Ready,
-        age: "15m",
-    },
-    SampleTask {
-        title: "Update the support checklist",
-        note: "The checklist is open for the next planning session.",
-        owner: "Support queue",
-        status: TaskStatus::Open,
-        age: "1h",
-    },
-    SampleTask {
-        title: "Choose the launch date",
-        note: "The team agreed to launch on Tuesday.",
-        owner: "Release checklist",
-        status: TaskStatus::Resolved,
-        age: "1d",
-    },
+const TASKS: [(&str, &str, Provider, State); 5] = [
+    (
+        "Review the release notes",
+        "Codex · 2m",
+        Provider::Codex,
+        State::Waiting,
+    ),
+    (
+        "Check attendee time zones",
+        "Claude Code · 6m",
+        Provider::Claude,
+        State::Working,
+    ),
+    (
+        "Draft the onboarding handoff",
+        "Codex · 15m",
+        Provider::Codex,
+        State::Ready,
+    ),
+    (
+        "Update the support checklist",
+        "No agent · 1h",
+        Provider::Hermes,
+        State::Todo,
+    ),
+    (
+        "Choose the launch date",
+        "Claude Code · 1d",
+        Provider::Claude,
+        State::Done,
+    ),
 ];
+
+#[derive(Clone)]
+enum Press {
+    Theme(ThemePreference),
+    /// The layout of a phone.
+    Compact,
+    Task(usize),
+    Switch,
+    Review,
+    Close,
+    Nothing,
+}
 
 struct Preview {
     compact: bool,
-    page: Page,
     search: String,
     task: usize,
-    review_open: bool,
-    approved: bool,
+    on: bool,
+    review: bool,
 }
 
 impl Preview {
@@ -82,181 +72,143 @@ impl Preview {
         ctx.set_theme(ThemePreference::System);
         Self {
             compact: false,
-            page: Page::Tasks,
             search: String::new(),
             task: 0,
-            review_open: false,
-            approved: false,
+            on: true,
+            review: false,
         }
     }
 
-    fn task_list(&mut self, ui: &mut Ui, density: Density) {
-        let editor = egui::TextEdit::singleline(&mut self.search);
-        components::search_field(ui, density, editor, "Search tasks");
-        ui.add_space(8.0);
+    fn page(&mut self, ctx: &Context, p: &'static Palette) -> El<'_, Press> {
+        let theme = ctx.options(|options| options.theme_preference);
+        let themes = THEMES.map(|(theme, name)| (theme, name, None));
+        let top = row().wrap().gap(12.).kids([
+            h1(p, "Togle UI preview").grow(),
+            seg(p, &theme, themes, Press::Theme),
+            toggle(p, self.compact, "Compact").on(Press::Compact),
+            small(p, "Compact"),
+        ]);
+        let looks = [
+            (Look::Primary, "Primary"),
+            (Look::Soft, "Soft"),
+            (Look::Outline, "Outline"),
+            (Look::Plain, "Plain"),
+            (Look::Text, "Text"),
+            (Look::Quiet, "Quiet"),
+            (Look::Danger, "Danger"),
+        ];
+        let buttons = looks.map(|(look, name)| btn(p, look, name).on(Press::Nothing));
+        let buttons = row().wrap().gap(8.).kids(buttons).kids([
+            btn_with(p, Look::Outline, Symbol::Plus, "With a symbol").on(Press::Nothing),
+            btn(p, Look::Primary, "Not now").disabled(true),
+            btn_icon(p, Look::Plain, Symbol::Settings, 17., "Settings").on(Press::Nothing),
+            toggle(p, self.on, "A switch").on(Press::Switch),
+            locked_toggle(p, true, "A locked switch"),
+        ]);
         let query = self.search.trim().to_lowercase();
-        let mut any = false;
-        for (index, task) in TASKS.iter().enumerate() {
-            if !task.title.to_lowercase().contains(&query) {
-                continue;
-            }
-            any = true;
-            let row = TaskRow {
-                title: task.title,
-                detail: Some(task.owner),
-                status: if index == 0 && self.approved {
-                    TaskStatus::Resolved
-                } else {
-                    task.status
-                },
-                age: Some(task.age),
-                selected: self.task == index,
-                owner: None,
-                controls: Default::default(),
-            };
-            if row.show(ui, density).is_some() {
-                self.task = index;
-            }
-        }
-        if !any {
-            ui.weak("No matching tasks.");
-        }
+        let found = TASKS.iter().enumerate();
+        let found = found.filter(|(_, task)| task.0.to_lowercase().contains(&query));
+        let rows: Vec<_> = found
+            .map(|(at, (title, note, provider, state))| {
+                press(p)
+                    .wide()
+                    .gap(11.)
+                    .pad((12., 13.))
+                    .when(at == self.task, |el| el.fill(p.picked))
+                    .kids([
+                        tool_mark(p, AgentMark::from(*provider), 19.),
+                        col()
+                            .grow()
+                            .min_w(0.)
+                            .kids([strong(p, *title), small(p, *note)]),
+                        status(p, *state, phase(title)),
+                    ])
+                    .label(*title)
+                    .selected(at == self.task)
+                    .on(Press::Task(at))
+            })
+            .collect();
+        let none = rows.is_empty();
+        let search = Id::new("preview-search");
+        let field = field(p, ctx.memory(|memory| memory.has_focus(search)))
+            .pad((8., 12.))
+            .gap(9.)
+            .kids([
+                icon(Symbol::Search, 15.).ink(p.muted),
+                input(p, search, &mut self.search, "Search tasks", 14.),
+            ]);
+        let list = col()
+            .border(1., p.line)
+            .radius(12.)
+            .clip()
+            .kids(rows)
+            .kid_if(none, || {
+                empty(
+                    p,
+                    icon(Symbol::Search, 29.),
+                    "No tasks found",
+                    "Try a different word.",
+                )
+            });
+        col()
+            .gap(18.)
+            .pad(if self.compact { 17. } else { 28. })
+            .kids([
+                top,
+                buttons,
+                field,
+                list,
+                row().kid(btn(p, Look::Soft, "Review draft").on(Press::Review)),
+            ])
     }
 
-    fn task_detail(&mut self, ui: &mut Ui, density: Density) {
-        let task = &TASKS[self.task];
-        ui.weak(task.owner);
-        ui.label(RichText::new(task.title).font(theme::display(20.0)));
-        ui.label(task.note);
-        if self.task == 0 {
-            ui.add_space(8.0);
-            self.review_button(ui, density);
+    fn follow(&mut self, ctx: &Context, press: Press) {
+        match press {
+            Press::Theme(theme) => ctx.set_theme(theme),
+            Press::Compact => self.compact = !self.compact,
+            Press::Task(at) => self.task = at,
+            Press::Switch => self.on = !self.on,
+            Press::Review => self.review = true,
+            Press::Close => self.review = false,
+            Press::Nothing => {}
         }
-    }
-
-    fn review_button(&mut self, ui: &mut Ui, density: Density) {
-        if self.approved {
-            ui.colored_label(theme::palette(ui.visuals()).ok, "Approved in this preview");
-        } else if button(ui, density, "Review draft", ButtonStyle::Secondary, true).clicked() {
-            self.review_open = true;
-        }
-    }
-
-    fn gallery(&mut self, ui: &mut Ui, density: Density) {
-        let page = ui
-            .horizontal(|ui| components::tabs(ui, density, &PAGES, self.page))
-            .inner;
-        if let Some(page) = page {
-            self.page = page;
-        }
-        ui.separator();
-        ui.add_space(10.0);
-        match self.page {
-            Page::Tasks if !self.compact && ui.available_width() >= 660.0 => {
-                ui.columns(2, |columns| {
-                    self.task_list(&mut columns[0], density);
-                    columns[1].horizontal_top(|ui| {
-                        ui.add_space(12.0);
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            self.task_detail(ui, density);
-                        });
-                    });
-                });
-            }
-            Page::Tasks => {
-                self.task_list(ui, density);
-                ui.add_space(12.0);
-                ui.separator();
-                self.task_detail(ui, density);
-            }
-            Page::Approvals => {
-                ui.weak("Release checklist");
-                ui.label(RichText::new("Publish release notes").font(theme::display(20.0)));
-                if !self.approved {
-                    ui.label("A draft is waiting for approval.");
-                }
-                ui.add_space(8.0);
-                self.review_button(ui, density);
-            }
-        }
-    }
-
-    fn review_dialog(&mut self, ctx: &Context, density: Density) {
-        if !self.review_open {
-            return;
-        }
-        let modal = components::dialog(ctx, Id::new("preview-review-draft"), density, |ui| {
-            Words::Title.show(ui, density, "Approve release notes?");
-            Words::Note.show(
-                ui,
-                density,
-                "This draft lists the updated keyboard shortcuts and corrected installation steps.",
-            );
-            let choice = Answers::new("Approve draft", ButtonStyle::Primary).show(ui, density);
-            self.approved |= choice == Some(Answer::Confirm);
-            choice.is_some()
-        });
-        self.review_open = !(modal.inner || modal.should_close());
+        ctx.request_repaint();
     }
 }
 
 impl eframe::App for Preview {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        let palette = theme::palette(&ctx.style().visuals);
-        egui::TopBottomPanel::top("preview-controls")
-            .frame(Frame::new().fill(palette.surface).inner_margin(14.0))
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Togle UI preview").font(theme::display(22.0)));
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Theme");
-                    let current = ctx.options(|options| options.theme_preference);
-                    if let Some(preference) =
-                        components::tabs(ui, Density::Desktop, &THEMES, current)
-                    {
-                        ctx.set_theme(preference);
-                    }
-                    ui.checkbox(&mut self.compact, "Compact");
-                });
-            });
-
-        let density = if self.compact {
-            Density::Touch
-        } else {
-            Density::Desktop
-        };
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(palette.bg).inner_margin(16.0))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let available = ui.available_rect_before_wrap();
-                        let width = available
-                            .width()
-                            .min(if self.compact { 440.0 } else { 900.0 });
-                        let left = available.center().x - width * 0.5;
-                        let rect = Rect::from_min_max(
-                            egui::pos2(left, available.min.y),
-                            egui::pos2(left + width, available.max.y),
-                        );
-                        ui.scope_builder(
-                            UiBuilder::new()
-                                .max_rect(rect)
-                                .layout(Layout::top_down(Align::Min)),
-                            |ui| {
-                                ui.set_width(width);
-                                Frame::new()
-                                    .fill(palette.surface)
-                                    .stroke(Stroke::new(1.0_f32, palette.line))
-                                    .corner_radius(10.0)
-                                    .inner_margin(16.0)
-                                    .show(ui, |ui| self.gallery(ui, density));
-                            },
-                        );
-                    });
-            });
-        self.review_dialog(ctx, density);
+        let p = theme::palette(&ctx.style().visuals);
+        let mut pressed = view::page(ctx, |ui| {
+            let room = ui.max_rect();
+            ui.painter().rect_filled(room, 0., p.paper);
+            let width = room.width().min(if self.compact { 440. } else { 900. });
+            let left = room.center().x - width / 2.;
+            let place = Rect::from_min_max(
+                egui::pos2(left, room.min.y),
+                egui::pos2(left + width, room.max.y),
+            );
+            let page = col().id("preview").scroll().kid(self.page(ctx, p));
+            view::show(ui, place, page).actions
+        });
+        if self.review {
+            let dialog = Dialog {
+                title: "Approve release notes?".to_owned(),
+                width: 478.,
+                body: para("This draft lists two corrected installation steps."),
+                footer: vec![
+                    btn(p, Look::Plain, "Cancel").on(Press::Close),
+                    btn(p, Look::Primary, "Approve draft").on(Press::Close),
+                ],
+                close: Press::Close,
+            };
+            let compact = self.compact || view::narrow(ctx);
+            let seen = view::dialog(ctx, Id::new("preview-review"), compact, dialog);
+            pressed.extend(seen.actions);
+        }
+        for press in pressed {
+            self.follow(ctx, press);
+        }
     }
 }
 

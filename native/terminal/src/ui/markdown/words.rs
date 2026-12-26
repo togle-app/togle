@@ -5,8 +5,7 @@ use crate::{
     ui::lines::{self, Lines, spans},
 };
 use egui::{
-    Align, Color32, FontId, Id, Label, Rect, Sense, Stroke, TextFormat, Ui, Vec2, WidgetInfo,
-    WidgetType,
+    Align, Color32, FontId, Label, Rect, Stroke, TextFormat, Ui, Vec2,
     text::{LayoutJob, TextWrapping},
 };
 use std::{ops::Range, sync::Arc};
@@ -19,35 +18,16 @@ pub(super) struct Face {
     pub line: f32,
     pub strong: bool,
     pub ink: Color32,
-    /// The first strong words name the person who took something on.
-    pub owner: bool,
 }
 
-/// Where a pressed time of the notes waits for the page.
-pub(super) fn cited_id() -> Id {
-    Id::new("cited-time")
-}
+/// The size of code.
+pub(super) const CODE: f32 = 12.;
 
-/// The room around a time and around the name of an owner.
-const TIME: f32 = 7.;
-const OWNER: f32 = 8.;
-
-/// The highlight behind a word of code.
+/// The round highlight behind a word of code, with this room around it.
 #[derive(Clone, Copy)]
-pub(super) enum Chip {
-    /// Round, with this room around the word.
-    Snug { inset: Vec2, radius: u8 },
-    /// As high as the line, without room of its own.
-    Line,
-}
-
-impl Chip {
-    fn inset(self) -> Vec2 {
-        match self {
-            Self::Snug { inset, .. } => inset,
-            Self::Line => Vec2::ZERO,
-        }
-    }
+pub(super) struct Chip {
+    pub inset: Vec2,
+    pub radius: u8,
 }
 
 pub(super) struct Words<'a> {
@@ -58,7 +38,6 @@ pub(super) struct Words<'a> {
     /// Characters, because the layout doesn't count bytes.
     code: Vec<Range<usize>>,
     struck: Vec<Range<usize>>,
-    owner: Option<Range<usize>>,
 }
 
 impl<'a> Words<'a> {
@@ -71,7 +50,7 @@ impl<'a> Words<'a> {
         } else {
             FontId::proportional(face.size)
         };
-        let room = face.prose.chip().inset().x;
+        let room = face.prose.chip().inset.x;
         let end = text.words.trim_end_matches('\n').len();
         let mut words = Self {
             text,
@@ -80,12 +59,9 @@ impl<'a> Words<'a> {
             job: LayoutJob::default(),
             code: Vec::new(),
             struck: Vec::new(),
-            owner: None,
         };
         let mut at = 0;
         let mut after_code = false;
-        // The room that a chip needs behind its words.
-        let mut behind = 0.;
         for (range, style) in &text.runs {
             if range.start >= end {
                 break;
@@ -93,39 +69,16 @@ impl<'a> Words<'a> {
             let part = &text.words[range.start..range.end.min(end)];
             let chars = at..at + part.chars().count();
             at = chars.end;
-            let owner = face.owner && chars.start == 0 && style.strong > 0;
-            let font = if owner {
-                semibold(12.)
-            } else if style.time {
-                FontId::monospace(11.)
-            } else if style.code {
-                FontId::monospace(face.prose.code())
+            let font = if style.code {
+                FontId::monospace(CODE)
             } else if style.strong > 0 {
                 semibold(face.size)
             } else {
                 words.base.clone()
             };
-            let ink = if style.link || owner {
-                accent
-            } else if style.time {
-                palette(ui.visuals()).muted
-            } else {
-                face.ink
-            };
-            let before = match (owner, style.time) {
-                (true, _) => OWNER,
-                (_, true) => TIME + 3.,
-                _ => 0.,
-            };
+            let ink = if style.link { accent } else { face.ink };
             let space = if style.code == after_code { 0. } else { room };
-            let space = space + before + std::mem::take(&mut behind);
             after_code = style.code;
-            if owner {
-                behind = OWNER + 6.;
-                words.owner = Some(chars.clone());
-            } else if style.time {
-                behind = TIME + 1.;
-            }
             let format = TextFormat {
                 italics: style.emphasis > 0,
                 ..lines::format(font, ink, face.line)
@@ -170,31 +123,12 @@ impl<'a> Words<'a> {
             return;
         }
         let chip = self.face.prose.chip();
-        indent_wrapped(&mut lines, &self.code, chip.inset().x);
-        let times: Vec<_> = self.text.times.iter().map(|time| time.0.clone()).collect();
-        indent_wrapped(&mut lines, &times, TIME);
-        show_times(ui, self.text, &lines, times);
-        let owner: Vec<_> = self.owner.into_iter().collect();
-        spans(lines.pos, &lines.galley, owner, |_, line, rect| {
-            let words = lines.words(line, rect.x_range()).unwrap_or(rect);
-            let middle = words.center().y;
-            let place = Rect::from_x_y_ranges(
-                rect.expand2(egui::vec2(OWNER, 0.)).x_range(),
-                middle - 9.5..=middle + 9.5,
-            );
-            let soft = palette(ui.visuals()).accent_soft;
-            ui.painter().rect_filled(place, 9.5, soft);
-        });
+        indent_wrapped(&mut lines, &self.code, chip.inset.x);
         let raised = palette(ui.visuals()).raised;
         spans(lines.pos, &lines.galley, self.code, |_, line, rect| {
-            let (place, radius) = match chip {
-                Chip::Line => (rect, 0),
-                Chip::Snug { inset, radius } => {
-                    let words = lines.words(line, rect.x_range());
-                    (words.unwrap_or(rect).expand2(inset), radius)
-                }
-            };
-            ui.painter().rect_filled(place, radius, raised);
+            let words = lines.words(line, rect.x_range());
+            let place = words.unwrap_or(rect).expand2(chip.inset);
+            ui.painter().rect_filled(place, chip.radius, raised);
         });
         let struck: Vec<Rect> = {
             let mut found = Vec::new();
@@ -204,48 +138,13 @@ impl<'a> Words<'a> {
             });
             found
         };
-        self.text
-            .links
-            .show(ui, self.face.prose.density(), &lines, &self.text.words);
+        self.text.links.show(ui, &lines, &self.text.words);
         lines.paint(ui);
         for rect in struck {
             let stroke = Stroke::new(1_f32, self.face.ink);
             ui.painter().hline(rect.x_range(), rect.top(), stroke);
         }
     }
-}
-
-/// Makes each cited time a small button.
-fn show_times(ui: &mut Ui, text: &Inline, lines: &Lines, ranges: Vec<Range<usize>>) {
-    let id = lines.response.id.with("times");
-    let colors = palette(ui.visuals());
-    spans(lines.pos, &lines.galley, ranges, |index, line, rect| {
-        let words = lines.words(line, rect.x_range()).unwrap_or(rect);
-        let middle = words.center().y;
-        let place = Rect::from_x_y_ranges(
-            rect.expand2(egui::vec2(TIME, 0.)).x_range(),
-            middle - 10.0..=middle + 10.,
-        );
-        let (range, seconds) = &text.times[index];
-        let letters = text.words.chars().skip(range.start).take(range.len());
-        let label = format!("Show transcript at {}", letters.collect::<String>());
-        let hit = ui.interact(place, id.with((index, line)), Sense::click());
-        hit.widget_info(|| {
-            WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label.as_str())
-        });
-        let over = hit.hovered() || hit.has_focus();
-        let (fill, edge) = if over {
-            (colors.accent_soft, colors.accent)
-        } else {
-            (colors.raised, colors.line)
-        };
-        let edge = Stroke::new(1_f32, edge);
-        ui.painter()
-            .rect(place, 6, fill, edge, egui::StrokeKind::Inside);
-        if hit.on_hover_text(label.as_str()).clicked() {
-            ui.data_mut(|data| data.insert_temp(cited_id(), *seconds));
-        }
-    });
 }
 
 /// Runs of one kind that follow each other become one range.
@@ -312,7 +211,6 @@ mod tests {
             line: prose.line(),
             strong: false,
             ink: palette(ui.visuals()).ink,
-            owner: false,
         }
     }
 
@@ -336,7 +234,7 @@ mod tests {
     #[test]
     fn a_highlight_stays_around_its_word_and_inside_the_column() {
         let text = paragraph("Ask whether to run the migration on `staging` today");
-        for prose in [Prose::Chat, Prose::Panel, Prose::Phone] {
+        for prose in [Prose::Chat, Prose::Panel] {
             for width in [120., 180., 400.] {
                 let mut left = 0.;
                 let shapes = draw(width, |ui| {

@@ -2,17 +2,14 @@
 //! that nobody typed into ends again and frees its memory. Its conversation
 //! goes on from the same place the next time.
 use super::Host;
-use std::{
-    cmp::Reverse,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{cmp::Reverse, time::Duration};
 
 /// Nobody looked at it for this long.
 const LEFT: Duration = Duration::from_secs(5 * 60);
 /// A window that shows it asks for the screen many times in this time.
 const LOOKING: Duration = Duration::from_secs(10);
-/// How many can stay at once.
+/// How many of them can stay at once. An agent that someone typed into, or
+/// that has work, never counts.
 const MOST: usize = 6;
 
 /// A resumed CLI can be waiting for a confirmation before anyone has typed
@@ -35,7 +32,7 @@ impl Host {
         let mut unused: Vec<_> = self
             .sessions
             .iter()
-            .filter(|(_, state)| state.resumed && state.owner.is_none())
+            .filter(|(_, state)| state.resumed && state.entry.hold().owner.is_none())
             .filter_map(|(&id, state)| Some((id, state.process.unused_for()?)))
             .filter(|(id, left)| *left >= LOOKING && self.rests(*id))
             .collect();
@@ -55,23 +52,12 @@ impl Host {
 
     pub(super) fn end_unused(&mut self) {
         for id in over(&self.unused()) {
-            let _ = self.stop_terminal(id);
-        }
-    }
-
-    /// Another session needs its place, so it ends before its time.
-    pub(super) fn end_longest_unused(&mut self) -> Option<u64> {
-        let (id, _) = *self.unused().first()?;
-        self.stop_terminal(id).ok()?;
-        let process = &self.sessions.get(&id)?.process;
-        let started = Instant::now();
-        while !process.ended() {
-            if started.elapsed() > Duration::from_secs(2) {
-                return None;
+            // Someone can open it while the others are looked at.
+            let state = self.sessions.get(&id);
+            if state.is_some_and(|state| state.entry.hold().owner.is_none()) {
+                let _ = self.stop_terminal(id);
             }
-            thread::sleep(Duration::from_millis(10));
         }
-        Some(id)
     }
 }
 

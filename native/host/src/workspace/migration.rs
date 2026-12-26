@@ -1,4 +1,4 @@
-use super::{FORMAT, MAX_TASKS, Records, Workspace};
+use super::{FORMAT, Records, Workspace};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,12 +14,13 @@ mod previous;
 mod rollback;
 pub(super) use rollback::{checklist_id, lower_hex, new_checklist_id};
 
-pub(super) const LIMIT: u64 = 512 * 1024;
+/// The size of a checklist file that is read into memory.
+pub(super) const LIMIT: u64 = 64 * 1024 * 1024;
 // Keep deterministically imported IDs in a range ordinary task creation cannot reach.
 pub(super) const IMPORTED: u64 = 1 << 48;
 const IMPORTED_JOB: u64 = 1 << 51;
 const COPY_LIMIT: u64 = 128 * 1024 * 1024;
-const CHECKLIST_IDS: &str = "task-checklist-ids.json";
+pub(super) const CHECKLIST_IDS: &str = "task-checklist-ids.json";
 const ORIGINAL_AGENT_SESSION: &str = "Original agent session · ";
 
 #[derive(Deserialize, Serialize)]
@@ -201,7 +202,7 @@ impl Workspace {
             job.enable_on_success = false;
         }
         for meeting in &mut workspace.meetings {
-            meeting.share_preparation = false;
+            meeting.stop_sharing();
             meeting.share_chat = false;
             meeting.device_preparation = false;
             meeting.device_captions = false;
@@ -260,6 +261,7 @@ impl Workspace {
             .iter()
             .filter_map(|task| ids.get(&task.id).map(String::as_str))
             .collect();
+        let mut known: BTreeSet<_> = next.tasks.iter().map(|task| task.id).collect();
         let mut occurrences = BTreeMap::<_, u32>::new();
         let mut existing = 0;
         let mut added = 0;
@@ -281,14 +283,10 @@ impl Workspace {
                 )
             };
             let id = imported_task_id(&key);
-            if next.tasks.iter().any(|task| task.id == id) {
+            if !known.insert(id) {
                 existing += 1;
                 continue;
             }
-            ensure!(
-                next.tasks.len() < MAX_TASKS,
-                "The copied tasks would exceed this workspace's task limit"
-            );
             ensure!(item.title.len() <= 2_000, "A copied task title is too long");
             let notes = item
                 .reference
@@ -307,6 +305,7 @@ impl Workspace {
                 updated_at: None,
                 sessions: Vec::new(),
                 links_version: None,
+                account: Default::default(),
             });
             added += 1;
         }
@@ -383,6 +382,7 @@ impl Workspace {
             self.persist_links(&links)?;
             self.links = links;
             self.links_need_save = false;
+            self.list.changed(self.links.keys().copied());
         }
         Ok(())
     }

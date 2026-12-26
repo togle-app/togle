@@ -47,7 +47,15 @@ impl Credential {
 /// The key that transcribes: OpenAI's, whichever connection Geni answers with.
 #[cfg(feature = "voice")]
 pub fn load(root: &Path) -> Result<Option<Credential>> {
-    super::connections::openai(root)
+    super::connections::openai(root, None)
+}
+
+#[cfg(feature = "voice")]
+pub fn load_for_captions(
+    root: &Path,
+    review: Option<&togle_session::geni_connections::CaptionReview>,
+) -> Result<Option<Credential>> {
+    super::connections::openai(root, review)
 }
 
 pub(super) fn ask(

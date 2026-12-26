@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use togle_session::{AgentStatus, PairedQueue, TerminalNeed};
+use togle_session::{AgentStatus, PairedQueue, TerminalNeed, whole::Refusal};
 pub use way::{GaveWay, Patience, Way};
 
 #[derive(Clone, Deserialize)]
@@ -43,11 +43,22 @@ pub struct DeviceTask {
     pub can_send: bool,
     #[serde(rename = "canStop", default)]
     pub can_stop: bool,
+    /// Names the turn that Stop ends. An earlier host names none.
+    #[serde(default)]
+    turn: Option<String>,
     /// What the agent asks for on its own screen.
     #[serde(rename = "waitingFor", default)]
     waiting_for: Option<String>,
     #[serde(default)]
     pub pending: Vec<DeviceRequest>,
+    /// It waits with a command that only its session shows. This device can
+    /// say no.
+    #[serde(
+        default,
+        rename = "nativeRefusal",
+        deserialize_with = "details::refusal"
+    )]
+    pub refusal: Option<Refusal>,
     #[serde(rename = "remoteTerminal", default)]
     pub remote_terminal: bool,
     #[serde(rename = "nativePanes", default)]
@@ -74,10 +85,24 @@ pub struct DeviceTask {
 }
 
 impl DeviceTask {
+    /// Whether the agent still waits with the request of this name.
+    pub fn waits_with(&self, request: &str) -> bool {
+        waits_with(self.pending.iter(), self.refusal.as_ref(), request)
+    }
+
     /// A conversation that nobody runs now, as far as its computer knows.
     pub fn is_saved(&self) -> bool {
         self.can_read && !self.mine && !self.elsewhere && rests(&self.state)
     }
+}
+
+fn waits_with<'a>(
+    mut pending: impl Iterator<Item = &'a DeviceRequest>,
+    refusal: Option<&Refusal>,
+    request: &str,
+) -> bool {
+    pending.any(|asked| asked.id == request)
+        || refusal.is_some_and(|refusal| refusal.request == request)
 }
 
 /// A saved turn may retain its outcome. The owner and the continuation
@@ -124,6 +149,9 @@ pub struct DeviceTasks {
     /// Whether the limits of its accounts may show here.
     #[serde(default, rename = "agentUsage")]
     usage_shared: Option<bool>,
+    /// What this phone may do there, only to show it. None from an older host.
+    #[serde(default, rename = "nativeAccess", deserialize_with = "details::rights")]
+    pub access: Option<togle_session::PairedPhone>,
 }
 
 /// A delayed reply for a different page must not replace the page someone
@@ -268,6 +296,12 @@ pub struct ProjectTasks {
     pub schedule_setup: Option<togle_session::schedules::Setup>,
     #[serde(default)]
     pub task_start: Option<togle_session::task_launch::Offer>,
+    /// The goals in the shared folder. None from a host without them.
+    #[serde(default)]
+    pub plans: Option<togle_session::plans::Plans>,
+    /// Present when this phone may add to-dos there.
+    #[serde(default)]
+    pub task_add: Option<togle_session::ProjectTaskOffer>,
 }
 
 pub use standing::Standing;
@@ -309,6 +343,9 @@ pub struct DeviceChat {
     pub can_send: Option<bool>,
     #[serde(default, rename = "canStop")]
     can_stop: Option<bool>,
+    /// Names the turn that Stop ends. An earlier host names none.
+    #[serde(default)]
+    turn: Option<String>,
     /// Stop was pressed and the turn has not ended yet.
     #[serde(default, rename = "native_stopping")]
     pub stopping: bool,
@@ -322,6 +359,13 @@ pub struct DeviceChat {
     pub queue: Option<PairedQueue>,
     #[serde(default)]
     pub pending: Option<Vec<DeviceRequest>>,
+    /// The agent waits with a command that only its session shows.
+    #[serde(
+        default,
+        rename = "native_refusal",
+        deserialize_with = "details::refusal"
+    )]
+    pub refusal: Option<Refusal>,
     #[serde(default)]
     pub history_allowed: bool,
     #[serde(default)]
@@ -365,8 +409,10 @@ impl DeviceChat {
         self.state = Some(row.state.clone());
         self.can_send = Some(row.can_send);
         self.can_stop = Some(row.can_stop);
+        self.turn.clone_from(&row.turn);
         self.waiting_for.clone_from(&row.waiting_for);
         self.pending = Some(row.pending.clone());
+        self.refusal.clone_from(&row.refusal);
         self.working = None;
         self.progress = None;
         self.stopping = false;
@@ -423,11 +469,22 @@ impl DeviceChat {
         }
         if let Some(stop) = self.can_stop {
             row.can_stop = stop;
+            row.turn.clone_from(&self.turn);
             row.waiting_for.clone_from(&self.waiting_for);
         }
         if let Some(pending) = &self.pending {
             row.pending.clone_from(pending);
+            row.refusal.clone_from(&self.refusal);
         }
+    }
+
+    /// Whether the agent still waits with the request of this name.
+    pub fn waits_with(&self, request: &str) -> bool {
+        waits_with(
+            self.pending.iter().flatten(),
+            self.refusal.as_ref(),
+            request,
+        )
     }
 
     /// The agent works on a turn that this phone may end.
@@ -436,6 +493,17 @@ impl DeviceChat {
             && self
                 .can_stop
                 .unwrap_or_else(|| row.is_some_and(|row| row.can_stop && row.can_send))
+    }
+
+    /// Ends the turn that is on this page, and no later one.
+    pub fn stop(&self, row: Option<&DeviceTask>) -> DeviceAction {
+        let turn = match self.can_stop {
+            Some(_) => self.turn.as_ref(),
+            None => row.and_then(|row| row.turn.as_ref()),
+        };
+        DeviceAction::Stop {
+            turn: turn.cloned(),
+        }
     }
 
     /// What the agent asks for on its own screen, when no card here can
@@ -503,8 +571,10 @@ pub enum DeviceAction {
         text: String,
         quote: Option<togle_session::Quote>,
     },
-    /// Ends the turn that the agent works on.
-    Stop,
+    /// Ends the turn that the person saw.
+    Stop {
+        turn: Option<String>,
+    },
     SendQueued {
         revision: String,
     },
@@ -578,7 +648,7 @@ impl DeviceAction {
                 );
                 togle_session::quote::send_message(task, &id, at, &text, quote.as_ref())
             }
-            Self::Stop => json!({"what": "stop", "task": task}),
+            Self::Stop { turn } => togle_session::stop_turn(task, turn.as_deref()),
             Self::SendQueued { revision } => {
                 queued(&revision)?;
                 json!({"what": "manage-queue", "task": task, "revision": revision, "action": "send"})
@@ -643,6 +713,19 @@ pub struct ChatLine {
     pub cursor: Option<String>,
     #[serde(default)]
     pub attachments: Vec<ChatAttachment>,
+    /// Another session wrote it. One that this version cannot read is left
+    /// out, and the rest of the chat still shows.
+    #[serde(default, deserialize_with = "sender")]
+    pub sender: Option<Box<togle_session::collab::Party>>,
+}
+
+fn sender<'de, D>(line: D) -> Result<Option<Box<togle_session::collab::Party>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let sender = serde_json::Value::deserialize(line)?;
+    let sender: Option<togle_session::collab::Party> = serde_json::from_value(sender).ok();
+    Ok(sender.filter(|party| party.valid()).map(Box::new))
 }
 
 #[derive(Clone, Deserialize)]
@@ -709,7 +792,7 @@ pub struct DeviceReader {
     way: Way,
 }
 
-const REGROUPED: &str = "The group membership changed. Refresh your devices.";
+const REGROUPED: &str = "Your group of devices changed. Refresh your devices.";
 
 /// What came in from the relay for this device.
 enum Arrived {
@@ -909,7 +992,12 @@ impl DeviceReader {
         self.project_tasks_for_review(None)
     }
     pub fn project_tasks_for_review(&mut self, grant: Option<&str>) -> Result<ProjectTasks> {
-        let report: ProjectTasks = self.project_report("project-tasks", grant)?;
+        let mut report: ProjectTasks = self.project_report("project-tasks", grant)?;
+        // A plan that this phone can't read is left out. The tasks still show.
+        if let Some(plans) = &mut report.plans {
+            plans.plans.retain(togle_session::plans::Plan::valid);
+            plans.plans.truncate(togle_session::plans::LISTED);
+        }
         ensure!(
             report.tasks.len() <= 32
                 && report.scheduled.len() <= togle_session::schedules::JOB_LIMIT,
@@ -968,6 +1056,23 @@ impl DeviceReader {
             .map_err(anyhow::Error::msg)
     }
 
+    /// The runs of a schedule before the ones in its details. Its computer
+    /// says there that it has some. None means that this device may no longer
+    /// read them.
+    pub fn earlier_runs(
+        &mut self,
+        query: &togle_session::schedules::RunsQuery,
+    ) -> Result<Option<togle_session::schedules::Runs>> {
+        ensure!(query.target.valid(), "Invalid project schedule");
+        let reply = self.native_request("native-schedule-runs", serde_json::to_value(query)?)?;
+        let runs: Option<togle_session::schedules::Runs> = serde_json::from_value(reply)?;
+        ensure!(
+            runs.as_ref().is_none_or(|runs| runs.valid()),
+            "Invalid schedule runs"
+        );
+        Ok(runs)
+    }
+
     pub fn change_schedule(&mut self, change: &togle_session::schedules::Change) -> Result<()> {
         ensure!(change.target.valid(), "Invalid project schedule");
         let response =
@@ -983,6 +1088,33 @@ impl DeviceReader {
         serde_json::from_value::<togle_session::ProjectTaskResult>(response)?
             .check()
             .map_err(anyhow::Error::msg)
+    }
+
+    /// Adds a to-do on a computer that offered it. No agent starts.
+    pub fn add_project_task(
+        &mut self,
+        add: &togle_session::ProjectTaskAdd,
+    ) -> Result<togle_session::ProjectTaskAddResult> {
+        ensure!(
+            add.valid(),
+            "Check the task name and details, then try again."
+        );
+        let response = self.native_request("native-add-task", serde_json::to_value(add)?)?;
+        let result: togle_session::ProjectTaskAddResult = serde_json::from_value(response)?;
+        result.check().map_err(anyhow::Error::msg)?;
+        Ok(result)
+    }
+
+    /// Reads or changes the goals of a computer. It checks the right to start
+    /// work before any change.
+    pub fn plans(
+        &mut self,
+        command: &togle_session::plans::Command,
+    ) -> Result<togle_session::plans::Answer> {
+        let response = self.native_request("native-plans", serde_json::to_value(command)?)?;
+        let answer: togle_session::plans::Answer = serde_json::from_value(response)?;
+        ensure!(answer.valid(), "The host sent an invalid plan");
+        Ok(answer)
     }
 
     pub fn project_inbox(&mut self) -> Result<Vec<ProjectInboxItem>> {
@@ -1068,6 +1200,17 @@ impl DeviceReader {
     ) -> Result<Value> {
         ensure!(target.valid(), "Refresh this meeting before preparing it.");
         self.native_request("native-meeting-chat", target.request())
+    }
+
+    /// Sends a calendar change that someone confirmed on its review, or asks
+    /// what came of one.
+    pub fn change_meeting(
+        &mut self,
+        request: &togle_session::planner::phone::DeviceMeetingChange,
+    ) -> Result<togle_session::planner::phone::DeviceMeetingChanged> {
+        let response =
+            self.native_request("native-meeting-change", serde_json::to_value(request)?)?;
+        Ok(serde_json::from_value(response)?)
     }
 
     pub fn geni(&mut self, request: Value) -> Result<Value> {
@@ -1867,8 +2010,13 @@ pub(crate) mod tests {
         let revision = "r".repeat(43);
         let act = |action: DeviceAction| action.request("17", Some("thread"));
         assert_eq!(
-            act(DeviceAction::Stop).unwrap(),
+            act(DeviceAction::Stop { turn: None }).unwrap(),
             json!({"what":"stop","task":"17","conversation":"thread"})
+        );
+        let turn = Some("2".into());
+        assert_eq!(
+            act(DeviceAction::Stop { turn }).unwrap(),
+            json!({"what":"stop","task":"17","turn":"2","conversation":"thread"})
         );
         let send = DeviceAction::SendQueued {
             revision: revision.clone(),
@@ -1900,8 +2048,12 @@ pub(crate) mod tests {
     fn a_report_offers_stop_and_its_queue_only_while_the_host_does() {
         let read = |json: Value| serde_json::from_value::<DeviceChat>(json).unwrap();
         let queue = json!({"revision":"q".repeat(43),"messages":["Run the tests"],"canSend":true});
+        let turn = |action: DeviceAction| match action {
+            DeviceAction::Stop { turn } => turn,
+            _ => panic!("another action"),
+        };
         let mut report = json!({"task":"7","activity":[],"canSend":true,"canStop":true,
-            "native_stopping":true,"native_holds":true,"queue":queue,
+            "turn":"2","native_stopping":true,"native_holds":true,"queue":queue,
             "state":"working","pending":[]});
         let chat = read(report.clone());
         assert!(chat.can_stop(None) && chat.stopping && chat.holds);
@@ -1913,6 +2065,11 @@ pub(crate) mod tests {
         .unwrap();
         chat.update_session(&mut rows);
         assert!(rows[0].can_stop);
+        assert_eq!(turn(chat.stop(None)).as_deref(), Some("2"));
+        // A page that the phone kept names the turn of the newer list.
+        let mut kept = read(json!({"task":"7","activity":[],"canStop":true,"turn":"1"}));
+        kept.follow_session(&rows[0]);
+        assert_eq!(turn(kept.stop(None)).as_deref(), Some("2"));
         // The newest report decides, whatever the list said before.
         report["canStop"] = json!(false);
         report["queue"]["revision"] = json!("not a revision");
@@ -1930,8 +2087,9 @@ pub(crate) mod tests {
         // An older host reports the turn only in its list of sessions.
         let older = read(json!({"task":"7","activity":[]}));
         let row = json!({"key":"7","title":"CLI","folder":"project","state":"waiting",
-            "mine":true,"canSend":true,"canStop":true,"waitingFor":"sign-in"});
+            "mine":true,"canSend":true,"canStop":true,"turn":"3","waitingFor":"sign-in"});
         let row: DeviceTask = serde_json::from_value(row).unwrap();
+        assert_eq!(turn(older.stop(Some(&row))).as_deref(), Some("3"));
         assert!(older.can_stop(Some(&row)) && !older.can_stop(None));
         assert_eq!(older.asks(Some(&row)), Some(TerminalNeed::SignIn));
     }
@@ -2004,6 +2162,28 @@ pub(crate) mod tests {
             denied["tasks"][0][field] = value;
             assert!(read(denied).is_none());
         }
+    }
+
+    #[test]
+    fn the_rights_of_this_phone_are_optional_and_never_cost_the_list() {
+        let read = |access: Value| {
+            let report = json!({"canAct": true, "tasks": [], "nativeAccess": access});
+            DeviceTasks::from_reply(report).unwrap().access
+        };
+        let own = json!({"device": "pixel", "name": "Pixel 9", "chat": true, "terminal": true});
+        let known = read(own.clone()).unwrap();
+        assert!(known.chat && known.terminal && !known.yolo && known.geni.is_none());
+        // A newer host can say more, and one that says it badly says nothing.
+        let mut newer = own.clone();
+        newer["cooking"] = json!(true);
+        assert!(read(newer).is_some());
+        let mut bad = own;
+        bad["chat"] = json!("often");
+        for unknown in [bad, json!(null), json!(7), json!({"name": "Pixel 9"})] {
+            assert!(read(unknown).is_none());
+        }
+        let older = json!({"canAct": true, "tasks": []});
+        assert!(DeviceTasks::from_reply(older).unwrap().access.is_none());
     }
 
     #[test]

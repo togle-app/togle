@@ -4,34 +4,45 @@ mod rows;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-#[path = "task_form.rs"]
-mod form;
+#[path = "task_board.rs"]
+mod board;
 #[path = "task_launch.rs"]
 mod launch;
 #[path = "task_links.rs"]
 mod links;
-#[path = "task_schedules.rs"]
-mod scheduled;
+#[path = "task_manage.rs"]
+mod manage;
+#[path = "task_new.rs"]
+mod new;
+#[path = "task_plans.rs"]
+mod plans;
+#[path = "task_send.rs"]
+mod send;
+#[path = "task_sentence.rs"]
+pub(super) mod sentence;
 #[path = "task_shared.rs"]
 mod shared;
 #[path = "task_transfer.rs"]
 mod transfer;
-pub(super) use links::{LinkedTask, SessionAction, link_label, select_review, session_action};
+pub(super) use board::{draw, plan_first, to_geni};
+pub(super) use links::{LinkedTask, SessionAction, select_review, session_action};
+pub(super) use new::Origin;
 #[path = "task_filters.rs"]
 mod filters;
 use filters::DeviceFilter;
 use shared::SharedReview;
 
 use togle_native_terminal::{
-    theme::palette,
-    ui::{
-        self as components, Answer, Answers, Density, TaskHistory,
-        page::{ButtonStyle, Field, Words, button},
-    },
+    pages::{jobs::PlanKey, tasks::PlanPress},
+    ui::{self as components, TaskHistory, schedule::paired},
 };
 use zeroize::Zeroizing;
 
 const TITLE_LIMIT: usize = 240;
+const SAVING: &str = "Saving the schedule…";
+/// Why another page can't open the form of a new task.
+pub(super) const EDITING: &str =
+    "You have an edit in Tasks. Finish or cancel it before you add a task.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) struct SessionLink {
@@ -40,13 +51,40 @@ pub(super) struct SessionLink {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-struct PersonalTask {
-    id: u64,
+pub(super) struct PersonalTask {
+    pub id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expo_id: Option<String>,
+    pub title: String,
+    pub done: bool,
+    pub link: Option<SessionLink>,
+    /// The message that a suggestion came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The copy of it on a computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<TaskCopy>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct TaskCopy {
+    pub host: String,
+    /// What this phone calls the request, so that sending it again adds nothing.
+    pub key: String,
+    /// What went out under that name, until the computer said that it has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    words: Option<CopyWords>,
+    /// The task there, once the computer said that it has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+}
+
+/// What a computer gets of a private task.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct CopyWords {
     title: String,
-    done: bool,
-    link: Option<SessionLink>,
+    notes: String,
+    account: togle_session::TaskAccount,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -72,6 +110,8 @@ impl AccountTasks {
                 title,
                 done,
                 link,
+                source: None,
+                copy: None,
             },
         );
         true
@@ -93,9 +133,31 @@ pub(super) struct PersonalTasks {
 
 pub(super) enum Navigation {
     OpenSession(SessionLink),
+    /// The message of a suggestion, on its computer. Without the access to
+    /// it, the Inbox opens.
+    Letter(String, Option<togle_session::InboxAccess>),
     Change(String, super::task_feeds::Edit),
+    /// The next part of the runs of a schedule on that computer.
+    EarlierRuns(String, u64),
     Refresh,
     Retry,
+    /// The sessions of all computers.
+    Sessions,
+    Geni,
+    /// Sends these words to Geni.
+    Ask(String),
+    /// The same with words that someone typed under Manage Tasks. They stay
+    /// there until Geni has them.
+    Question(String),
+    Devices,
+    /// The progress of the goal that runs a task.
+    Goal(String),
+    /// The page of the Geni session that has a task's agent.
+    Lead(u64),
+    /// Several of them have this agent, so someone chooses one.
+    Leads(SessionLink),
+    /// A press on the page of a background agent.
+    Checks(PlanKey, PlanPress),
 }
 
 impl PersonalTasks {
@@ -140,17 +202,16 @@ impl PersonalTasks {
         self.data.is_some()
     }
 
-    pub(super) fn has_open_link(&self, host: &str, key: &str) -> bool {
-        self.items().iter().any(|task| {
-            !task.done
-                && task
-                    .link
-                    .as_ref()
-                    .is_some_and(|link| link.host == host && link.session == key)
-        })
+    pub(super) fn task(&self, id: u64) -> Option<&PersonalTask> {
+        self.items().iter().find(|task| task.id == id)
     }
 
-    fn items(&self) -> &[PersonalTask] {
+    /// Opens the import of tasks from another phone.
+    fn start_import(&mut self) {
+        self.transfer = Some(transfer::Transfer::default());
+    }
+
+    pub(super) fn items(&self) -> &[PersonalTask] {
         self.data
             .as_ref()
             .and_then(|data| data.accounts.iter().find(|list| list.scope == self.scope))
@@ -200,6 +261,59 @@ impl PersonalTasks {
             |list| {
                 let item = list.items.iter_mut().find(|item| item.id == id);
                 item.map(|item| item.done = done).is_some()
+            },
+            save,
+        )
+    }
+
+    /// Names the copy before it goes out, so that a second try after a lost
+    /// answer adds no second task there. A computer answers for a name with
+    /// the words that it got first, so other words get a new one.
+    fn start_copy(
+        &mut self,
+        id: u64,
+        host: &str,
+        key: String,
+        words: CopyWords,
+        save: impl FnOnce(&str) -> bool,
+    ) -> Option<String> {
+        let kept = self.task(id)?.copy.as_ref();
+        let same = |copy: &&TaskCopy| {
+            copy.host == host && copy.id.is_none() && copy.words.as_ref() == Some(&words)
+        };
+        if let Some(copy) = kept.filter(same) {
+            return Some(copy.key.clone());
+        }
+        let copy = TaskCopy {
+            host: host.into(),
+            key: key.clone(),
+            words: Some(words),
+            id: None,
+        };
+        let saved = self.edit(
+            |list| {
+                let item = list.items.iter_mut().find(|item| item.id == id);
+                item.map(|item| item.copy = Some(copy)).is_some()
+            },
+            save,
+        );
+        saved.then_some(key)
+    }
+
+    /// Whether a task of this phone went out as a copy under this name.
+    fn copies(&self, key: &str) -> bool {
+        let mut copies = self.items().iter().filter_map(|item| item.copy.as_ref());
+        copies.any(|copy| copy.key == key)
+    }
+
+    /// The computer said which task the copy became.
+    fn copied(&mut self, key: &str, task: u64, save: impl FnOnce(&str) -> bool) -> bool {
+        self.edit(
+            |list| {
+                let mut items = list.items.iter_mut();
+                let copy = items.find_map(|item| item.copy.as_mut().filter(|one| one.key == key));
+                copy.map(|copy| (copy.id, copy.words) = (Some(task), None))
+                    .is_some()
             },
             save,
         )
@@ -361,12 +475,14 @@ fn expo_tasks(items: Vec<ExpoTask>) -> Option<Vec<PersonalTask>> {
                 title: task.title,
                 done: task.done,
                 link,
+                source: None,
+                copy: None,
             })
         })
         .collect()
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(super) enum Tab {
     #[default]
     All,
@@ -374,69 +490,66 @@ pub(super) enum Tab {
     Scheduled,
 }
 
-impl Tab {
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Suggested => "Suggested",
-            Self::Scheduled => "Scheduled",
-        }
-    }
-
-    fn search_label(self) -> &'static str {
-        match self {
-            Self::All => "Search tasks",
-            Self::Suggested => "Search suggestions",
-            Self::Scheduled => "Search schedules",
-        }
-    }
+/// A change of the schedules on its way to a computer. The words come back
+/// when that computer does not confirm it, and only then the receipt shows.
+#[derive(Clone)]
+enum Sent {
+    Box {
+        words: String,
+        receipt: String,
+    },
+    Form {
+        form: Box<new::Form>,
+        receipt: String,
+    },
+    /// This schedule goes, by its computer and its ID.
+    Removal(String, u64),
 }
 
-#[derive(Clone)]
-struct TaskList {
+/// What someone looks at on the Tasks screen.
+#[derive(Clone, Default)]
+pub(super) struct TaskList {
     tab: Tab,
     filter: DeviceFilter,
     history: TaskHistory<rows::Key>,
     shared: SharedReview,
-    schedules: scheduled::Schedules,
+    schedules: paired::Schedules,
     launcher: launch::Launch,
     searching: bool,
     query: String,
-    folds: components::TaskFolds,
-    draft: String,
+    /// The parts of the list that someone opened or closed.
+    folded: BTreeSet<String>,
     selected: Option<u64>,
+    suggestion: Option<String>,
+    plan: Option<(String, u64)>,
+    /// The background agent whose page is open.
+    source: Option<PlanKey>,
+    plan_review: Option<plans::Asked>,
+    plan_details: bool,
+    /// What someone writes in the box over the schedules.
+    asked: String,
+    /// Why those words made no schedule.
+    refused: Option<String>,
+    sent: Option<Sent>,
+    /// A form that came back while someone wrote in another one.
+    returned: Option<new::Form>,
     linked: Option<SessionLink>,
-    review_menu: bool,
+    /// The menu of the open task.
+    more: bool,
     edit: Option<String>,
     confirm_remove: bool,
-    options: bool,
-    focus_draft: bool,
     confirm_clear: bool,
-}
-
-impl Default for TaskList {
-    fn default() -> Self {
-        Self {
-            tab: Tab::All,
-            filter: DeviceFilter::default(),
-            history: Default::default(),
-            shared: SharedReview::default(),
-            schedules: Default::default(),
-            launcher: Default::default(),
-            searching: false,
-            query: String::new(),
-            folds: Default::default(),
-            draft: String::new(),
-            selected: None,
-            linked: None,
-            review_menu: false,
-            edit: None,
-            confirm_remove: false,
-            options: false,
-            focus_draft: false,
-            confirm_clear: false,
-        }
-    }
+    new_task: Option<new::Form>,
+    /// The box that copies a private task to a computer.
+    send: Option<send::Form>,
+    managing: bool,
+    manage: manage::State,
+    /// Words about what just happened, and since when they show.
+    said: Option<(String, f64)>,
+    /// Someone reads older messages of the open task.
+    away: bool,
+    /// The conversation moves to its end in the next frame.
+    to_end: bool,
 }
 
 fn view_id(personal: Option<&PersonalTasks>) -> egui::Id {
@@ -462,7 +575,21 @@ pub(super) fn suggested(ctx: &egui::Context, personal: Option<&PersonalTasks>) -
         .is_some_and(|view| view.tab == Tab::Suggested)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A task, a suggestion or a schedule is on the screen in place of the list.
+pub(super) fn opened(ctx: &egui::Context, personal: Option<&PersonalTasks>) -> bool {
+    ctx.data(|data| data.get_temp::<TaskList>(view_id(personal)))
+        .is_some_and(|view| view.opened())
+}
+
+/// The background agent whose page is open.
+pub(super) fn open_source(
+    ctx: &egui::Context,
+    personal: Option<&PersonalTasks>,
+) -> Option<PlanKey> {
+    TaskList::load(ctx, personal).source
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(super) enum Review {
     Personal(u64),
     Shared(String, u64),
@@ -490,9 +617,21 @@ impl TaskList {
         self.edit.is_some()
             || self.confirm_remove
             || self.confirm_clear
+            || self.new_task.is_some()
+            || self.send.is_some()
             || self.schedules.editing()
             || self.launcher.active()
             || self.shared.editor.editing()
+    }
+
+    /// Turns to another tab, as a press on it does.
+    fn apply_tab(&mut self, tab: Tab) {
+        self.close();
+        self.filter = DeviceFilter::default();
+        self.folded.clear();
+        self.searching = false;
+        self.query.clear();
+        self.tab = tab;
     }
 }
 
@@ -518,7 +657,7 @@ pub(super) fn restore_tab(
     if tab == Tab::All {
         match review {
             Some(Review::Personal(key))
-                if personal.is_some_and(|list| list.items().iter().any(|task| task.id == key)) =>
+                if personal.is_some_and(|list| list.task(key).is_some()) =>
             {
                 view.selected = Some(key);
             }
@@ -531,6 +670,144 @@ pub(super) fn restore_tab(
     ctx.data_mut(|data| data.insert_temp(view_id(personal), view));
 }
 
+/// Opens a task that another page names. An edit that someone began stays.
+pub(super) fn open_review(ctx: &egui::Context, personal: Option<&PersonalTasks>, task: Review) {
+    change(ctx, personal, |view| match task {
+        Review::Personal(id) => view.selected = Some(id),
+        Review::Shared(host, id) => view.shared.selected = Some((host, id)),
+    });
+}
+
+/// Opens the form of a new task.
+pub(super) fn write_task(ctx: &egui::Context, personal: Option<&PersonalTasks>) {
+    change(ctx, personal, |view| {
+        view.new_task = Some(Default::default())
+    });
+}
+
+/// Shows what agents suggest.
+pub(super) fn show_suggested(ctx: &egui::Context, personal: Option<&PersonalTasks>) {
+    change(ctx, personal, |view| view.tab = Tab::Suggested);
+}
+
+/// Opens the checks of a background agent on Scheduled.
+pub(super) fn show_source(ctx: &egui::Context, personal: Option<&PersonalTasks>, key: PlanKey) {
+    change(ctx, personal, |view| {
+        view.close();
+        view.tab = Tab::Scheduled;
+        view.source = Some(key);
+    });
+}
+
+/// The same with a title to start from, and "Work" or "Personal" when the
+/// words named one. False while someone edits something else in Tasks, which
+/// stays.
+pub(super) fn write_task_titled(
+    ctx: &egui::Context,
+    personal: Option<&PersonalTasks>,
+    title: String,
+    account: Option<&str>,
+) -> bool {
+    change(ctx, personal, |view| {
+        view.new_task = Some(new::Form::named(title, account));
+    })
+}
+
+/// Geni has these words from the box under Manage Tasks.
+pub(super) fn asked(ctx: &egui::Context, personal: Option<&PersonalTasks>, words: &str) {
+    let mut view = TaskList::load(ctx, personal);
+    view.manage.taken(words);
+    view.store(ctx, personal);
+}
+
+/// Opens the form of a new task that comes from a message. False while someone
+/// edits something else in Tasks, which stays.
+pub(super) fn write_task_from(
+    ctx: &egui::Context,
+    personal: Option<&PersonalTasks>,
+    origin: Origin,
+) -> bool {
+    let mut view = TaskList::load(ctx, personal);
+    if view.editing() {
+        return false;
+    }
+    view.new_task = Some(new::Form::from_message(origin));
+    view.store(ctx, personal);
+    ctx.request_repaint();
+    true
+}
+
+/// Whether the form of a task from a message is open.
+pub(super) fn from_message(ctx: &egui::Context, personal: Option<&PersonalTasks>) -> bool {
+    let view = TaskList::load(ctx, personal);
+    view.new_task.is_some_and(|form| form.origin().is_some())
+}
+
+/// Closes the message to that form once its computer no longer shares it with
+/// the same permission.
+pub(super) fn check_message(
+    ctx: &egui::Context,
+    personal: Option<&PersonalTasks>,
+    shares: impl Fn(&str, &togle_session::InboxAccess) -> bool,
+) {
+    let mut view = TaskList::load(ctx, personal);
+    if view
+        .new_task
+        .as_mut()
+        .is_some_and(|form| form.check(shares))
+    {
+        view.store(ctx, personal);
+        ctx.request_repaint();
+    }
+}
+
+/// Draws that form over the page of its message.
+pub(super) fn show_from_message(
+    ctx: &egui::Context,
+    feeds: &Feeds,
+    mut personal: Option<&mut PersonalTasks>,
+    mut save: impl FnMut(&str) -> bool,
+) -> Option<Navigation> {
+    if !from_message(ctx, personal.as_deref()) {
+        return None;
+    }
+    let mut view = TaskList::load(ctx, personal.as_deref());
+    let navigation = new::show(&mut view, ctx, feeds, personal.as_deref_mut(), &mut save);
+    view.store(ctx, personal.as_deref());
+    navigation
+}
+
+/// Whether the open form sent the to-do with this key.
+pub(super) fn sent_from_form(
+    ctx: &egui::Context,
+    personal: Option<&PersonalTasks>,
+    key: &str,
+) -> bool {
+    let view = TaskList::load(ctx, personal);
+    view.new_task.is_some_and(|form| form.sent(key))
+}
+
+fn change(
+    ctx: &egui::Context,
+    personal: Option<&PersonalTasks>,
+    shows: impl FnOnce(&mut TaskList),
+) -> bool {
+    let changed = ctx.data_mut(|data| {
+        let view = data.get_temp_mut_or_default::<TaskList>(view_id(personal));
+        if view.editing() {
+            return false;
+        }
+        view.tab = Tab::All;
+        view.close();
+        view.linked = None;
+        view.managing = false;
+        shows(view);
+        true
+    });
+    ctx.request_repaint();
+    changed
+}
+
 pub(super) fn open_shared_tab(
     ctx: &egui::Context,
     personal: Option<&PersonalTasks>,
@@ -541,9 +818,13 @@ pub(super) fn open_shared_tab(
     if has_input(ctx, personal) {
         return false;
     }
+    let last = TaskList::load(ctx, personal);
     let view = TaskList {
         tab,
         filter: DeviceFilter::remote(host, name),
+        asked: last.asked,
+        sent: last.sent,
+        returned: last.returned,
         ..Default::default()
     };
     ctx.data_mut(|data| data.insert_temp(view_id(personal), view));
@@ -573,6 +854,11 @@ pub(super) fn schedule_task(
     });
 }
 
+/// Opens the schedules of every computer.
+pub(super) fn show_schedules(ctx: &egui::Context, personal: Option<&PersonalTasks>) {
+    change(ctx, personal, |view| view.apply_tab(Tab::Scheduled));
+}
+
 pub(super) fn agent_started(
     ctx: &egui::Context,
     personal: Option<&mut PersonalTasks>,
@@ -582,9 +868,10 @@ pub(super) fn agent_started(
 ) -> Option<bool> {
     let id = view_id(personal.as_deref());
     let mut view = ctx.data(|data| data.get_temp::<TaskList>(id))?;
+    let mut draft = String::new();
     let confirmed = view
         .launcher
-        .received(host, receipt.task, &mut view.draft, |key, title| {
+        .received(host, receipt.task, &mut draft, |key, title| {
             personal.is_some_and(|tasks| {
                 tasks.attach_master(
                     key,
@@ -599,6 +886,75 @@ pub(super) fn agent_started(
         })?;
     ctx.data_mut(|data| data.insert_temp(id, view));
     Some(confirmed)
+}
+
+/// A computer added what this phone sent it. The page of that task opens.
+/// Returns the words for the person.
+pub(super) fn added(
+    ctx: &egui::Context,
+    personal: Option<&mut PersonalTasks>,
+    (host, computer): (&str, &str),
+    add: &togle_session::ProjectTaskAdd,
+    result: togle_session::ProjectTaskAddResult,
+    save: impl FnOnce(&str) -> bool,
+) {
+    use togle_session::ProjectTaskAddResult as Outcome;
+    let id = view_id(personal.as_deref());
+    let mut view = ctx.data_mut(|data| data.get_temp::<TaskList>(id).unwrap_or_default());
+    let task = match result {
+        Outcome::Added { id } => Some(id),
+        Outcome::AlreadyAdded => None,
+        _ => return,
+    };
+    let form = view.new_task.as_mut().filter(|form| form.sent(&add.key));
+    let fresh = form.is_some();
+    let message = form.as_ref().and_then(|form| form.origin());
+    let message = message.map(|from| from.suggestion.clone());
+    if let (Some(form), None) = (form, task) {
+        form.is_taken();
+        ctx.data_mut(|data| data.insert_temp(id, view));
+        return;
+    }
+    // A suggestion leaves the list, and someone goes on with the next one.
+    if add.source.is_some() && !fresh {
+        if let Some(list) = personal {
+            shared::settled(list, &add.key, save);
+        }
+        view.suggestion = None;
+        match task {
+            Some(_) => view.say(ctx, board::ADDED),
+            None => view.say(ctx, &format!("It has a task on {computer} already")),
+        }
+        ctx.data_mut(|data| data.insert_temp(id, view));
+        return;
+    }
+    let Some(task) = task else { return };
+    if fresh {
+        view.new_task = None;
+    }
+    let mut save = Some(save);
+    let mut personal = personal;
+    // Its message is no suggestion anymore.
+    if let (Some(key), Some(list)) = (message, personal.as_deref_mut())
+        && let Some(save) = save.take()
+    {
+        shared::settled(list, &key, save);
+    }
+    let copy = personal.filter(|list| list.copies(&add.key));
+    let copied = copy.is_some();
+    let kept = copy
+        .zip(save)
+        .is_none_or(|(list, save)| list.copied(&add.key, task, save));
+    view.close();
+    view.apply_tab(Tab::All);
+    view.shared.selected = Some((host.into(), task));
+    let words = match (copied, kept) {
+        (false, _) => format!("Task added on {computer}"),
+        (true, true) => format!("Copied to {computer}"),
+        (true, false) => format!("Copied to {computer}. This phone could not save the link."),
+    };
+    view.say(ctx, &words);
+    ctx.data_mut(|data| data.insert_temp(id, view));
 }
 
 pub(super) fn edit_schedule(
@@ -627,27 +983,46 @@ pub(super) fn edit_schedule(
     })
 }
 
+/// The computer has the change of a schedule that went out last.
 pub(super) fn schedule_saved(ctx: &egui::Context, personal: Option<&PersonalTasks>, host: &str) {
-    let id = view_id(personal);
-    ctx.data_mut(|data| {
-        if let Some(mut view) = data.get_temp::<TaskList>(id)
-            && view.schedules.saved(host)
-        {
-            view.filter = DeviceFilter::default();
-            view.searching = false;
-            view.query.clear();
-            data.insert_temp(id, view);
-        }
-    });
+    let mut view = TaskList::load(ctx, personal);
+    let sent = view.sent.take();
+    let edited = view.schedules.saved(host);
+    if sent.is_none() && !edited {
+        return;
+    }
+    if let Some(sent) = sent {
+        view.confirmed(ctx, sent);
+    }
+    if edited {
+        view.filter = DeviceFilter::default();
+        view.searching = false;
+        view.query.clear();
+    }
+    view.store(ctx, personal);
+    ctx.request_repaint();
+}
+
+/// Gives back what no computer confirmed, on whatever page someone is. The
+/// next change must not count as the answer to it.
+pub(super) fn give_back(ctx: &egui::Context, personal: Option<&PersonalTasks>, feeds: &Feeds) {
+    let mut view = TaskList::load(ctx, personal);
+    if feeds.saving() || view.sent.is_none() {
+        return;
+    }
+    view.give_back(feeds);
+    view.store(ctx, personal);
+    ctx.request_repaint();
 }
 
 pub(super) fn has_input(ctx: &egui::Context, personal: Option<&PersonalTasks>) -> bool {
     personal.is_some_and(|tasks| tasks.transfer.is_some())
         || ctx
             .data(|data| data.get_temp::<TaskList>(view_id(personal)))
-            .is_some_and(|view| !view.draft.is_empty() || view.editing() || view.linked.is_some())
+            .is_some_and(|view| view.editing() || view.linked.is_some())
 }
 
+/// Draws the screen for a list or a page without a conversation.
 pub(super) fn show<'a>(
     ui: &mut egui::Ui,
     feeds: &Feeds,
@@ -655,407 +1030,48 @@ pub(super) fn show<'a>(
     agent: impl Fn(&str, &str) -> Option<&'a togle_native_reach::DeviceTask>,
     mut save: impl FnMut(&str) -> bool,
 ) -> Option<Navigation> {
-    let id = view_id(personal.as_deref());
-    let mut view = ui.data_mut(|data| data.get_temp::<TaskList>(id).unwrap_or_default());
-    let previous = (view.selected, view.shared.selected.clone());
-    let menu = view.review_menu;
-    let mut navigation = ui
-        .push_id(id, |ui| {
-            view.show(ui, feeds, personal.as_deref_mut(), &agent, &mut save)
-        })
-        .inner;
-    if view.linked.is_some() {
-        view.review_linked(ui.ctx(), id, feeds, personal.as_deref());
-    }
-    // The page can switch to a linked conversation on the next frame.
-    // Do not briefly paint an action sheet over the selected row.
-    let selected_now = previous.0 != view.selected || previous.1 != view.shared.selected;
-    if view.launcher.active() {
-        let reports = feeds.reports();
-        navigation = view
-            .launcher
-            .show(ui.ctx(), id, &view.filter.visible(&reports), feeds);
-    } else if selected_now {
-        // A row's options button asks for the menu itself.
-        view.review_menu &= !menu;
-        ui.ctx().request_discard("Select task review");
-    } else if let Some(personal) = personal
-        && let Some(open) = view.review(
-            ui.ctx(),
-            id,
-            personal,
-            |link| agent(&link.host, &link.session).is_some(),
-            &mut save,
-        )
-    {
-        navigation = Some(Navigation::OpenSession(open));
-    }
-    if !selected_now
-        && !view.launcher.active()
-        && let Some(action) = view.shared.review(ui.ctx(), id, feeds, |host, key| {
-            agent(host, key).map(|row| row.title.as_str())
-        })
-    {
-        navigation = Some(action);
-    }
-    if view.selected.is_none() && view.shared.selected.is_none() {
-        view.review_menu = false;
-    }
-    ui.data_mut(|data| data.insert_temp(id, view));
-    navigation
-}
-
-impl TaskList {
-    fn show<'a>(
-        &mut self,
-        ui: &mut egui::Ui,
-        feeds: &Feeds,
-        mut personal: Option<&mut PersonalTasks>,
-        agent: &impl Fn(&str, &str) -> Option<&'a togle_native_reach::DeviceTask>,
-        save: &mut impl FnMut(&str) -> bool,
-    ) -> Option<Navigation> {
+    let ctx = ui.ctx().clone();
+    let mut view = TaskList::load(&ctx, personal.as_deref());
+    view.settle(feeds, personal.as_deref());
+    let navigation = if view.managing {
+        manage::show(&mut view, ui, feeds, personal.as_deref(), &agent)
+    } else {
+        let mut query = view.query.clone();
+        let mut asked = view.asked.clone();
+        let mut list = view.list(&mut query, feeds, personal.as_deref(), &agent);
+        if let Some(search) = &mut list.search {
+            search.focused = ctx.memory(|memory| memory.has_focus(search.id));
+        }
+        if view.tab == Tab::Scheduled && feeds.members().next().is_some() {
+            list.request = Some(togle_native_terminal::pages::tasks::Request {
+                id: egui::Id::new("phone-task-request"),
+                words: &mut asked,
+                focused: false,
+                problem: view.refused.clone(),
+                waits: view.saves_schedule(feeds).then_some(SAVING),
+            });
+        }
+        let open = view.opened();
+        let detail = view.detail(feeds, personal.as_deref(), &agent);
+        let actions = board::draw(ui, list, detail, open).actions;
+        view.query = query;
+        if view.asked != asked {
+            view.asked = asked;
+            view.refused = None;
+        }
         let mut navigation = None;
-        let reports = feeds.reports();
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(9, 9))
-            .show(ui, |ui| {
-                super::onboarding::workspace_title(ui, "Tasks");
-                ui.add_space(8.0);
-                self.toolbar(ui);
-                let rows = if self.tab == Tab::All {
-                    rows::collect(
-                        &reports,
-                        personal.as_deref().map_or(&[], PersonalTasks::items),
-                        agent,
-                    )
-                } else {
-                    Vec::new()
-                };
-                if self.filter.show(ui, &reports, self.tab, feeds, &rows) {
-                    navigation = Some(Navigation::Refresh);
-                }
-                if let Some(error) = &feeds.error {
-                    ui.colored_label(palette(ui.visuals()).danger, error);
-                }
-                ui.add_space(8.0);
-                if self.tab == Tab::All
-                    && !self.searching
-                    && self.filter.local()
-                    && let Some(personal) = personal.as_deref_mut()
-                {
-                    if personal.data.is_some() {
-                        self.composer(ui, personal, &mut *save);
-                        ui.add_space(8.0);
-                    } else if ui.button("Try again").clicked() {
-                        navigation = Some(Navigation::Retry);
-                    }
-                    if let Some(error) = personal.error {
-                        ui.colored_label(palette(ui.visuals()).danger, error);
-                    }
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt(self.tab.label())
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let query = self.query.trim().to_lowercase();
-                        let visible = self.filter.visible(&reports);
-                        match self.tab {
-                            Tab::Scheduled => {
-                                if let Some(action) = scheduled::show(
-                                    &mut self.schedules,
-                                    ui,
-                                    &visible,
-                                    &query,
-                                    self.filter.enabled,
-                                    feeds,
-                                ) {
-                                    navigation = Some(action);
-                                }
-                            }
-                            Tab::Suggested => {
-                                shared::suggestions(ui, &visible, &query, personal, save)
-                            }
-                            Tab::All => match self.show_tasks(ui, rows, &query) {
-                                Some(rows::Pressed::Check(id, done)) => {
-                                    if let Some(personal) = personal {
-                                        personal.set_done(id, done, save);
-                                    }
-                                }
-                                Some(rows::Pressed::Agent(link)) => {
-                                    navigation = Some(Navigation::OpenSession(link));
-                                }
-                                None => {}
-                            },
-                        }
-                    });
-            });
+        for action in actions {
+            let list = personal.as_deref_mut();
+            navigation = view
+                .apply(&ctx, action, feeds, list, &agent, &mut save)
+                .or(navigation);
+            ctx.request_repaint();
+        }
         navigation
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let mut focus_search = false;
-        let input_id = ui.id().with("task-search");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let tabs = [
-                (Tab::All, Tab::All.label()),
-                (Tab::Suggested, Tab::Suggested.label()),
-                (Tab::Scheduled, Tab::Scheduled.label()),
-            ];
-            if let Some(tab) = components::tabs(ui, Density::Touch, &tabs, self.tab) {
-                self.filter = DeviceFilter::default();
-                self.schedules.close_menu();
-                self.folds = Default::default();
-                self.tab = tab;
-                self.searching = false;
-                self.query.clear();
-                ui.memory_mut(|memory| memory.surrender_focus(input_id));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if components::ToolbarIcon::search(
-                    ui,
-                    Density::Touch,
-                    self.searching,
-                    self.tab.search_label(),
-                )
-                .clicked()
-                {
-                    self.searching = !self.searching;
-                    self.query.clear();
-                    focus_search = self.searching;
-                    if !self.searching {
-                        ui.memory_mut(|memory| memory.surrender_focus(input_id));
-                    }
-                }
-                // The current shared suggestion feed contains follow-ups only.
-                if self.tab != Tab::Suggested
-                    && components::ToolbarIcon::Filter
-                        .show(ui, Density::Touch, self.filter.active(), "Filter tasks")
-                        .clicked()
-                {
-                    ui.memory_mut(|memory| memory.surrender_focus(input_id));
-                    self.filter.open = true;
-                }
-            });
-        });
-        if self.searching {
-            let field = components::search_field(
-                ui,
-                Density::Touch,
-                egui::TextEdit::singleline(&mut self.query)
-                    .id(input_id)
-                    .char_limit(256),
-                self.tab.search_label(),
-            );
-            if focus_search {
-                field.request_focus();
-            }
-        }
-    }
-
-    fn composer(
-        &mut self,
-        ui: &mut egui::Ui,
-        personal: &mut PersonalTasks,
-        save: &mut impl FnMut(&str) -> bool,
-    ) {
-        let input = ui.make_persistent_id("phone-add-task");
-        let (options, sent) = components::task_composer(
-            ui,
-            Density::Touch,
-            input,
-            &mut self.draft,
-            std::mem::take(&mut self.focus_draft),
-            TITLE_LIMIT,
-        );
-        if options.clicked() {
-            self.options = true;
-        }
-        if sent && valid_title(&self.draft) && personal.add_title(&self.draft, None, save) {
-            self.draft.clear();
-            self.folds.important_open = true;
-            self.query.clear();
-            self.searching = false;
-        }
-    }
-
-    fn options_sheet(
-        &mut self,
-        ui: &mut egui::Ui,
-        personal: &mut PersonalTasks,
-        save: &mut impl FnMut(&str) -> bool,
-    ) {
-        let density = Density::Touch;
-        if self.confirm_clear {
-            Words::Heading.show(ui, density, "Clear local tasks?");
-            let loss = "This removes all local tasks saved on this phone.";
-            Words::Body.show(ui, density, loss);
-            match Answers::new("Clear list", ButtonStyle::Danger).show(ui, density) {
-                Some(Answer::Confirm) => {
-                    let clear = |list: &mut AccountTasks| {
-                        list.items.clear();
-                        true
-                    };
-                    if personal.edit(clear, save) {
-                        self.options = false;
-                        self.confirm_clear = false;
-                    }
-                }
-                Some(_) => self.confirm_clear = false,
-                None => (),
-            }
-            return;
-        }
-        Words::Heading.show(ui, density, "Task options");
-        let mut add = |label, style| button(ui, density, label, style, true).clicked();
-        if !self.editing() && add("Start with an agent", ButtonStyle::Secondary) {
-            self.options = false;
-            self.launcher.open(&self.draft);
-        }
-        if add("Schedule a task", ButtonStyle::Secondary) {
-            self.options = false;
-            self.tab = Tab::Scheduled;
-            self.filter = DeviceFilter::default();
-            self.searching = false;
-            self.query.clear();
-            self.schedules.propose(None, self.draft.trim().to_owned());
-        }
-        if personal.available() && add("Import phone tasks", ButtonStyle::Secondary) {
-            self.options = false;
-            personal.transfer = Some(transfer::Transfer::default());
-        }
-        if !personal.items().is_empty() && add("Clear list", ButtonStyle::Link) {
-            self.confirm_clear = true;
-        }
-        if add("Cancel", ButtonStyle::Link) {
-            self.options = false;
-        }
-        ui.ctx().request_repaint();
-    }
-
-    fn review(
-        &mut self,
-        ctx: &egui::Context,
-        id: egui::Id,
-        personal: &mut PersonalTasks,
-        can_open: impl Fn(&SessionLink) -> bool,
-        save: &mut impl FnMut(&str) -> bool,
-    ) -> Option<SessionLink> {
-        if self.options {
-            let id = id.with("phone-task-options");
-            let sheet = components::dialog(ctx, id, Density::Touch, |ui| {
-                self.options_sheet(ui, personal, save);
-            });
-            if sheet.should_close() {
-                self.options = false;
-                self.confirm_clear = false;
-            }
-            return None;
-        }
-        let selected = self.selected?;
-        let Some(task) = personal
-            .items()
-            .iter()
-            .find(|task| task.id == selected)
-            .cloned()
-        else {
-            self.selected = None;
-            return None;
-        };
-        let id = id.with(("phone-task-review", selected));
-        let dialog = components::dialog(ctx, id, Density::Touch, |ui| {
-            let density = Density::Touch;
-            if let Some(error) = personal.error {
-                Words::Problem.show(ui, density, error);
-            }
-            if let Some(title) = &mut self.edit {
-                Words::Heading.show(ui, density, "Edit task");
-                Field::line("Task title", "", TITLE_LIMIT).show(ui, density, title);
-                let title = title.trim().to_owned();
-                let answers = Answers::new("Save", ButtonStyle::Primary);
-                match answers.enabled(valid_title(&title)).show(ui, density) {
-                    Some(Answer::Confirm) => {
-                        let rename = |list: &mut AccountTasks| {
-                            let item = list.items.iter_mut().find(|item| item.id == selected);
-                            item.map(|item| item.title = title).is_some()
-                        };
-                        if personal.edit(rename, &mut *save) {
-                            self.selected = None;
-                        }
-                    }
-                    Some(_) => self.edit = None,
-                    None => (),
-                }
-                return None;
-            }
-            if self.confirm_remove {
-                Words::Heading.show(ui, density, "Remove this task?");
-                Words::Body.show(ui, density, &task.title);
-                match Answers::new("Remove", ButtonStyle::Danger).show(ui, density) {
-                    Some(Answer::Confirm) => {
-                        let remove = |list: &mut AccountTasks| {
-                            list.items.retain(|item| item.id != selected);
-                            true
-                        };
-                        if personal.edit(remove, &mut *save) {
-                            self.selected = None;
-                        }
-                    }
-                    Some(_) => self.confirm_remove = false,
-                    None => (),
-                }
-                return None;
-            }
-            Words::Heading.show(ui, density, &task.title);
-            let mut add = |label, style| button(ui, density, label, style, true).clicked();
-            let mut opened = None;
-            if let Some(link) = &task.link {
-                if can_open(link) {
-                    if add("Open agent", ButtonStyle::Primary) {
-                        opened = Some(link.clone());
-                    }
-                } else {
-                    let gone = "This session is unavailable. Your task is still here.";
-                    Words::Note.show(ui, density, gone);
-                }
-            }
-            let mut add = |label, style| button(ui, density, label, style, true).clicked();
-            let (label, style) = if task.done {
-                ("Reopen task", ButtonStyle::Secondary)
-            } else if task.link.is_some() {
-                ("Mark as done", ButtonStyle::Secondary)
-            } else {
-                ("Mark as done", ButtonStyle::Primary)
-            };
-            if add(label, style) && personal.set_done(selected, !task.done, &mut *save) {
-                self.selected = None;
-            }
-            let free = task.link.is_none() && !task.done && !self.editing();
-            if free && add("Start with an agent", ButtonStyle::Secondary) {
-                self.selected = None;
-                self.launcher.open_personal(task.id, &task.title);
-                ctx.request_repaint();
-            }
-            if add("Edit task", ButtonStyle::Secondary) {
-                self.edit = Some(task.title.clone());
-            }
-            if add("Remove task", ButtonStyle::Danger) {
-                self.confirm_remove = true;
-            }
-            if opened.is_some() || add("Cancel", ButtonStyle::Link) {
-                self.selected = None;
-            }
-            opened
-        });
-        if dialog.should_close() {
-            self.selected = None;
-        }
-        if self.selected.is_none() {
-            self.edit = None;
-            self.confirm_remove = false;
-        }
-        dialog.inner
-    }
+    };
+    let dialogs = view.dialogs(&ctx, feeds, personal.as_deref_mut(), &agent, &mut save);
+    view.store(&ctx, personal.as_deref());
+    dialogs.or(navigation)
 }
 
 fn title_matches(title: &str, query: &str) -> bool {
@@ -1083,10 +1099,14 @@ mod tests {
     }
 
     #[test]
-    fn opens_resolved_rows_and_switches_to_schedules_from_the_phone_controls() {
+    fn closes_the_done_group_and_switches_to_schedules_from_the_phone_controls() {
         let report = serde_json::from_value(serde_json::json!({
             "tasks": [{"id":1, "title": "Release completed", "done": true}],
-            "scheduled": [{"title": "Review every Friday", "enabled": false}]
+            "scheduled": [{"title": "Review every Friday", "enabled": false, "next": 4102444800i64,
+                "details": {
+                    "target": {"id": 1, "version": 1, "grant": "b".repeat(32)},
+                    "repeat": "weekly", "time": "09:00", "timezone": "UTC", "history": []
+                }}]
         }))
         .expect("task and schedule report");
         let feeds = Feeds::fixture(report);
@@ -1129,8 +1149,10 @@ mod tests {
         };
 
         let initial = draw(Vec::new());
-        assert!(position(&initial, "Release completed").is_none());
-        let revealed = click(position(&initial, "Resolved").expect("resolved button"));
+        assert!(position(&initial, "Release completed").is_some());
+        let closed = click(position(&initial, "DONE").expect("the title of the done group"));
+        assert!(position(&closed, "Release completed").is_none());
+        let revealed = click(position(&closed, "DONE").expect("the title of the done group"));
         assert!(position(&revealed, "Release completed").is_some());
         let scheduled = click(position(&revealed, "Scheduled").expect("scheduled tab"));
         assert!(position(&scheduled, "Review every Friday").is_some());
@@ -1172,7 +1194,7 @@ mod tests {
         assert!(!current(&mine, &feeds).done && !current(&mine, &feeds).undo);
         let other = PersonalTasks::new("dev".into(), "other".into());
         assert!(LinkedTask::current(&ctx, &feeds, Some(&other)).is_none());
-        review.leave(&ctx, Some(&mine), false);
+        review.leave(&ctx, Some(&mine));
         assert!(LinkedTask::current(&ctx, &feeds, Some(&mine)).is_none());
     }
 
@@ -1193,6 +1215,8 @@ mod tests {
                 scheduled: vec![],
                 task_start: None,
                 schedule_setup: None,
+                plans: None,
+                task_add: None,
             })
         };
         let select = |host: &str| {
@@ -1227,7 +1251,7 @@ mod tests {
             session: "session:4".into(),
         };
         let mut view = TaskList {
-            draft: "next task".into(),
+            query: "next task".into(),
             selected: Some(2),
             edit: Some("still typing".into()),
             ..Default::default()
@@ -1241,15 +1265,16 @@ mod tests {
         view.edit = None;
         view.selected = None;
         view.shared.selected = Some(("vps".into(), 4));
-        view.review_menu = true;
+        view.more = true;
+        view.managing = true;
         ctx.data_mut(|d| d.insert_temp(id, view));
         select_review(&ctx, None, Some(link.clone()));
         assert_eq!(stored().linked, Some(link));
         assert_eq!(current_review(&ctx, None), None);
-        assert!(!stored().review_menu);
+        assert!(!stored().more && !stored().managing);
         select_review(&ctx, None, None);
         assert!(stored().linked.is_none());
-        assert_eq!(stored().draft, "next task");
+        assert_eq!(stored().query, "next task");
     }
 
     #[test]
@@ -1452,20 +1477,15 @@ mod tests {
         };
 
         let frame = draw(Vec::new()).0;
+        click(text(&frame, "New task").expect("new task"), &mut draw);
+        draw(Vec::new());
+        draw(Vec::new());
+        draw(vec![egui::Event::Text("Write launch notes".into())]);
+        let frame = draw(Vec::new()).0;
         click(
-            text(&frame, "Add a task").expect("phone composer"),
+            text(&frame, "Create task").expect("a task of this phone"),
             &mut draw,
         );
-        draw(vec![
-            egui::Event::Text("Write launch notes".into()),
-            egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ]);
         let frame = draw(Vec::new()).0;
         assert!(text(&frame, "Write launch notes").is_some());
         click(
@@ -1486,6 +1506,342 @@ mod tests {
         assert!(
             matches!(click(text(&frame, "Open agent").expect("authorized session"), &mut draw).1,
             Some(Navigation::OpenSession(target)) if target == link)
+        );
+    }
+
+    /// TSK-05: a running plan says when its task is done.
+    #[test]
+    fn a_task_of_a_running_plan_waits_for_the_plan() {
+        use togle_native_terminal::pages::tasks::{Decision, Detail};
+        let agent = |_: &str, _: &str| None;
+        for (phase, free) in [("implement", false), ("ready", true)] {
+            let step = |task: Option<u64>| {
+                serde_json::json!({"provider": "codex", "profile": "p", "instruction": "Fix it.",
+                    "task": task, "session": task})
+            };
+            let report = serde_json::json!({
+                "tasks": [{"id": 1, "title": "Fix dates in exports", "done": false,
+                    "revision": {"version": 1, "links": 1, "grant": "a".repeat(32), "can_rename": true}}],
+                "scheduled": [],
+                "plans": {"plans": [{
+                    "id": "plan", "title": "Exports", "folder": "", "project": "storefront",
+                    "implement": step(Some(1)), "review": step(None), "phase": phase,
+                    "started": 1, "changed": 1
+                }]}
+            });
+            let feeds = Feeds::fixture(serde_json::from_value(report).unwrap());
+            let mut view = TaskList::default();
+            view.shared.selected = Some(("desktop".into(), 1));
+            let Detail::Task(page) = view.detail(&feeds, None, &agent) else {
+                panic!("the page of the task")
+            };
+            assert_eq!(page.decision, Some((Decision::Done, free)), "{phase}");
+            let warning = (!free).then_some(togle_session::plans::KEEPS);
+            assert_eq!(page.warning.as_deref(), warning, "{phase}");
+        }
+    }
+
+    /// JOB-07: a yes belongs to the schedule that someone saw.
+    #[test]
+    fn a_schedule_that_changed_is_not_removed_before_another_review() {
+        use super::super::task_feeds::Edit;
+        use togle_native_terminal::pages::tasks::{Detail, PlanPress, TasksAction};
+        use togle_session::schedules::Management;
+
+        let feeds = |title: &str, version: u64| {
+            let target = serde_json::json!({"id": 4, "version": version, "grant": "a".repeat(32)});
+            let report = serde_json::json!({
+                "tasks": [],
+                "scheduled": [{
+                    "title": title, "enabled": true, "next": 4_000_000_000_i64, "state": null,
+                    "details": {"target": &target, "repeat": "daily", "time": "09:00",
+                        "timezone": "UTC", "history": []}
+                }],
+                "schedule_setup": {
+                    "grant": "b".repeat(32), "folder": "Store", "timezone": "UTC",
+                    "day": "2040-01-01", "time": "09:00", "reading": false, "workers": [],
+                    "managed": [&target]
+                }
+            });
+            Feeds::fixture(serde_json::from_value(report).unwrap())
+        };
+        let (before, after) = (feeds("Review builds", 1), feeds("Review releases", 2));
+        let ctx = egui::Context::default();
+        let mut view = TaskList {
+            plan: Some(("desktop".into(), 4)),
+            ..TaskList::default()
+        };
+        let agent = |_: &str, _: &str| None;
+        let press = |view: &mut TaskList, feeds: &Feeds, press| {
+            let action = TasksAction::Plan(press);
+            view.apply(&ctx, action, feeds, None, &agent, &mut |_| true)
+        };
+        let stale = |view: &TaskList, feeds: &Feeds| {
+            let Detail::Plan(page) = view.detail(feeds, None, &agent) else {
+                panic!("the page of the schedule")
+            };
+            page.review.expect("the question").stale
+        };
+        assert!(press(&mut view, &before, PlanPress::Remove).is_none());
+        assert_eq!(stale(&view, &before), None);
+        assert!(press(&mut view, &after, PlanPress::Confirm).is_none());
+        assert_eq!(
+            stale(&view, &after).as_deref(),
+            Some("The schedule changed. Review its latest status.")
+        );
+        press(&mut view, &after, PlanPress::Cancel);
+        press(&mut view, &after, PlanPress::Remove);
+        let Some(Navigation::Change(device, Edit::Manage(manage))) =
+            press(&mut view, &after, PlanPress::Confirm)
+        else {
+            panic!("the reviewed schedule is removed")
+        };
+        assert_eq!((device.as_str(), manage.job.target.version), ("desktop", 2));
+        assert!(matches!(manage.action, Management::Remove));
+
+        // Nobody confirmed it, so its page stays and says why.
+        let mut lost = feeds("Review releases", 2);
+        lost.error = Some("Desktop did not answer.".into());
+        view.settle(&lost, None);
+        let Detail::Plan(page) = view.detail(&lost, None, &agent) else {
+            panic!("the page of the schedule")
+        };
+        assert_eq!(page.warning.as_deref(), Some("Desktop did not answer."));
+        assert!(view.sent.is_none() && view.said.is_none());
+        press(&mut view, &after, PlanPress::Remove);
+        assert!(press(&mut view, &after, PlanPress::Confirm).is_some());
+        view.store(&ctx, None);
+        schedule_saved(&ctx, None, "desktop");
+        let view = TaskList::load(&ctx, None);
+        assert!(view.plan.is_none() && view.sent.is_none());
+        assert_eq!(view.said.expect("the news").0, "Schedule removed");
+    }
+
+    /// JOB-09, for a schedule of another computer.
+    #[test]
+    fn a_skipped_run_says_why_and_promises_no_report() {
+        use togle_native_terminal::pages::tasks::Detail;
+        let why = togle_session::schedules::below_reserve(20);
+        let run = |at: i64, state: &str| serde_json::json!({"at": at, "state": state});
+        let report = serde_json::json!({
+            "tasks": [],
+            "scheduled": [{
+                "title": "Review builds", "enabled": true, "next": 4_000_000_000_i64,
+                "state": "skipped",
+                "details": {
+                    "target": {"id": 4, "version": 1, "grant": "a".repeat(32)},
+                    "repeat": "daily", "time": "09:00", "timezone": "UTC",
+                    "history": [run(30, "skipped"), run(20, "skipped"), run(10, "finished")],
+                    "reasons": [{"at": 30, "words": why}]
+                }
+            }]
+        });
+        let feeds = Feeds::fixture(serde_json::from_value(report).unwrap());
+        let view = TaskList {
+            plan: Some(("desktop".into(), 4)),
+            ..TaskList::default()
+        };
+        let Detail::Plan(page) = view.detail(&feeds, None, &|_: &str, _: &str| None) else {
+            panic!("the page of the schedule")
+        };
+        assert!(page.timing.contains("Oct 2 at 09:00"), "{}", page.timing);
+        let computer = &page.device.1;
+        assert_eq!(
+            page.runs
+                .iter()
+                .map(|run| &*run.summary)
+                .collect::<Vec<_>>(),
+            [
+                why,
+                format!("The reason stays on {computer}."),
+                format!("The report stays on {computer}."),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_box_over_the_schedules_saves_one_schedule() {
+        use super::super::task_feeds::Edit;
+        use togle_native_terminal::pages::tasks::TasksAction;
+
+        let setup = serde_json::json!({
+            "grant": "a".repeat(32), "folder": "Store", "timezone": "UTC",
+            "day": "2040-01-01", "time": "09:00", "reading": false,
+            "workers": [{"key": "b".repeat(64), "name": "Codex", "remaining": 80, "automatic": true}]
+        });
+        let report = serde_json::json!({"tasks": [], "scheduled": [], "schedule_setup": setup});
+        let feeds = Feeds::fixture(serde_json::from_value(report).unwrap());
+        let ctx = egui::Context::default();
+        let mut view = TaskList::default();
+        let agent = |_: &str, _: &str| None;
+        let send = |view: &mut TaskList| {
+            let action = TasksAction::Request(String::new());
+            view.apply(&ctx, action, &feeds, None, &agent, &mut |_| true)
+        };
+        view.asked = "Review builds every weekday at 9 AM on Studio".into();
+        assert!(send(&mut view).is_none());
+        assert_eq!(
+            view.refused.as_deref(),
+            Some("I can’t find that computer. Check its name in Devices.")
+        );
+        assert!(!view.asked.is_empty());
+        view.asked = "Review builds every weekday at 9 AM on Desktop".into();
+        let Some(Navigation::Change(device, Edit::Create(create))) = send(&mut view) else {
+            panic!("a new schedule")
+        };
+        assert_eq!(
+            (device.as_str(), create.title.as_str()),
+            ("desktop", "Review builds")
+        );
+        assert!(view.asked.is_empty() && view.refused.is_none());
+    }
+
+    /// JOB-03: a computer that saved nothing gives the words back.
+    #[test]
+    fn a_schedule_that_was_not_saved_gives_its_words_back() {
+        use togle_native_terminal::pages::tasks::TasksAction;
+
+        let setup = serde_json::json!({
+            "grant": "a".repeat(32), "folder": "Store", "timezone": "UTC",
+            "day": "2040-01-01", "time": "09:00", "reading": false,
+            "workers": [{"key": "b".repeat(64), "name": "Codex", "remaining": 80, "automatic": true}]
+        });
+        let report = serde_json::json!({"tasks": [], "scheduled": [], "schedule_setup": setup});
+        let fresh = || serde_json::from_value(report.clone()).unwrap();
+        let mut feeds = Feeds::fixture(fresh());
+        let ctx = egui::Context::default();
+        let mut view = TaskList::default();
+        let agent = |_: &str, _: &str| None;
+        let words = "Review builds every weekday at 9 AM on Desktop";
+        let send = |view: &mut TaskList, feeds: &mut Feeds| {
+            let action = TasksAction::Request(String::new());
+            let asked = view.apply(&ctx, action, feeds, None, &agent, &mut |_| true);
+            let Some(Navigation::Change(device, change)) = asked else {
+                return false;
+            };
+            feeds.queue(device, change);
+            true
+        };
+        view.asked = words.into();
+        assert!(send(&mut view, &mut feeds));
+        view.settle(&feeds, None);
+        assert!(view.asked.is_empty());
+        // Nothing else goes out before this one has its answer.
+        view.asked = "Check exports every day at 8 AM on Desktop".into();
+        assert!(!send(&mut view, &mut feeds));
+        assert!(view.asked.starts_with("Check exports"));
+        view.asked.clear();
+
+        let devices = [("desktop".to_owned(), "Desktop".to_owned())];
+        let now = std::time::Instant::now();
+        let every = std::time::Duration::from_secs(60);
+        let goes_out = |feeds: &mut Feeds| {
+            let next = feeds.next_for_review(&devices, None, now, every, |_, _, _, _| false);
+            matches!(next, Some(super::super::Operation::TaskChange(..)))
+        };
+        assert!(goes_out(&mut feeds));
+        assert!(feeds.failed("Desktop did not answer."));
+        view.settle(&feeds, None);
+        assert_eq!(view.asked, words);
+
+        // The app lost the front before the answer. What someone wrote in the
+        // meantime stays below the words.
+        for out in [false, true] {
+            view.asked = words.into();
+            feeds.add_fixture("Desktop", false, fresh());
+            assert!(send(&mut view, &mut feeds));
+            if out {
+                assert!(goes_out(&mut feeds));
+            }
+            view.asked = "Check exports".into();
+            feeds.ask_again();
+            view.settle(&feeds, None);
+            assert_eq!(view.asked, format!("{words}\nCheck exports"));
+            assert!(feeds.error.is_some() && view.said.is_none());
+        }
+
+        // Once it is saved, the words are gone for good. Only then the list
+        // says when it runs.
+        view.asked = words.into();
+        feeds.add_fixture("Desktop", false, fresh());
+        assert!(send(&mut view, &mut feeds));
+        assert!(goes_out(&mut feeds));
+        view.settle(&feeds, None);
+        assert!(view.saves_schedule(&feeds) && view.said.is_none());
+        assert!(feeds.saved("desktop"));
+        view.store(&ctx, None);
+        schedule_saved(&ctx, None, "desktop");
+        let mut view = TaskList::load(&ctx, None);
+        view.settle(&feeds, None);
+        assert!(view.asked.is_empty() && view.sent.is_none());
+        let (says, _) = view.said.expect("the receipt");
+        assert!(says.ends_with("Desktop"), "{says}");
+    }
+
+    #[test]
+    fn manage_tasks_opens_over_the_list_and_leaves_private_tasks_out() {
+        let report = serde_json::from_value(serde_json::json!({
+            "tasks": [{"id": 1, "title": "Fix dates in exports", "done": false}],
+            "scheduled": []
+        }))
+        .expect("a shared task");
+        let feeds = Feeds::fixture(report);
+        let mut local = PersonalTasks::new("fixture".into(), "account".into());
+        local.load(None);
+        assert!(local.add_title("Call the landlord", None, |_| true));
+        let ctx = egui::Context::default();
+        togle_native_terminal::theme::apply(&ctx);
+        let mut draw = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 740.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show(ui, &feeds, Some(&mut local), |_, _| None, |_| true)
+                    });
+                },
+            )
+        };
+        let texts = |frame: &egui::FullOutput| {
+            let shapes = frame.shapes.iter();
+            let texts = shapes.filter_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                let place = text.visual_bounding_rect().center();
+                Some((text.galley.text().to_owned(), place))
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let list = texts(&draw(Vec::new()));
+        assert!(list.iter().any(|(words, _)| words == "Call the landlord"));
+        let manage = list.iter().find(|(words, _)| words == "Manage Tasks");
+        let pos = manage.expect("the way to Manage Tasks").1;
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(vec![egui::Event::PointerMoved(pos), pointer(true)]);
+        draw(vec![pointer(false)]);
+        draw(Vec::new());
+        let panel = texts(&draw(Vec::new()));
+        assert!(!panel.iter().any(|(words, _)| words.contains("landlord")));
+        let id = view_id(Some(&PersonalTasks::new(
+            "fixture".into(),
+            "account".into(),
+        )));
+        assert!(
+            ctx.data(|data| data.get_temp::<TaskList>(id))
+                .unwrap()
+                .managing
         );
     }
 }

@@ -1,12 +1,9 @@
 //! A page that Geni opens takes the place of its normal tab. The
 //! conversation stays in the panel.
-use super::{Client, Density, Destination, Geni, assistant, panel::Surroundings, theme};
-use assistant::{OpenPage, OpenPages, SettingsHost, SettingsLink};
+use super::{Client, Destination, Geni, assistant, panel::Surroundings, theme};
+use assistant::{OpenPage, OpenPages};
 use eframe::egui::{CentralPanel, Context, Frame, Margin, Ui};
-use togle_session::{GeniConnection, Service};
-
-/// In a narrower window the open panel would cover the page.
-const BESIDE_PANEL: f32 = 1000.;
+use togle_session::Service;
 
 /// The tab that a page belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,9 +29,6 @@ pub(super) struct Pages {
 impl Geni {
     fn page_shown(&self, page: OpenPage) -> bool {
         match page {
-            OpenPage::Settings => self.assistant.shown(),
-            OpenPage::Skills => self.skills.shown(),
-            OpenPage::Models => self.models.shown(),
             OpenPage::Checks => self.checks.shown(),
             OpenPage::Goals => self.goals.shown(),
             OpenPage::Work => self.work.shown(),
@@ -45,15 +39,7 @@ impl Geni {
     /// Why closing this page now would lose something.
     pub(super) fn page_edit(&self, page: OpenPage) -> Option<&'static str> {
         match page {
-            OpenPage::Settings if self.assistant.memory.dirty() => {
-                Some("Save or discard the preference")
-            }
-            OpenPage::Settings if self.assistant.dirty() => {
-                Some("Save the assistant name or go back")
-            }
-            OpenPage::Skills if self.skills.dirty() => Some("Save the skill or go back"),
-            OpenPage::Models if self.models.writing() => Some("Wait for the chat model to save"),
-            OpenPage::Checks if self.checks.dirty() => Some("Save the To-do checks or go back"),
+            OpenPage::Checks if self.checks.dirty() => Some("Save the automatic tasks or go back"),
             OpenPage::Goals => self.goals.reload_reason(),
             OpenPage::Work => self.work.reload_reason(),
             OpenPage::Setup if self.enrollment.pending() => Some("Wait for VPS setup to finish"),
@@ -64,7 +50,7 @@ impl Geni {
                 Some("Review or discard the VPS permissions")
             }
             OpenPage::Setup if self.service_setup.writing() => {
-                Some("Wait for the service host to confirm")
+                Some("Wait for the computer to confirm")
             }
             _ => None,
         }
@@ -72,9 +58,6 @@ impl Geni {
 
     fn close_page(&mut self, page: OpenPage) {
         match page {
-            OpenPage::Settings => self.assistant.close(),
-            OpenPage::Skills => self.skills.dismiss_unedited(),
-            OpenPage::Models => self.models.interrupt(),
             OpenPage::Checks => self.checks.interrupt(),
             OpenPage::Goals => self.goals.close(),
             OpenPage::Work => self.work.close(),
@@ -113,9 +96,19 @@ impl Geni {
         false
     }
 
-    pub(super) fn open_settings(&mut self) {
-        if self.renew(OpenPage::Settings) {
-            self.assistant.open();
+    /// Someone can review the agents of paired computers here.
+    pub(crate) fn reaches_computers(&self, client: &Client) -> bool {
+        self.connected() && client.supports_paired_services()
+    }
+
+    /// Opens the review of the agents that can read a service: those of the
+    /// computer with this name, or of all of them.
+    pub(crate) fn review_agents(&mut self, service: Service, host: Option<&str>) {
+        if self.renew(OpenPage::Setup) {
+            let label = service.label();
+            let request = host.map(|host| format!("Manage my {label} checks on {host}"));
+            let request = request.unwrap_or_default();
+            self.service_setup.open(service, &request);
         }
     }
 
@@ -136,16 +129,17 @@ impl Geni {
     /// Someone chose another place. A page without edits closes. One with
     /// edits waits until its tab is chosen again.
     pub fn leave_page(&mut self) {
+        self.meeting_sent = None;
         self.work.leave_foreground();
         for page in OpenPage::ALL {
             if self.page_shown(page) && self.page_edit(page).is_none() {
                 self.close_page(page);
             }
         }
-        self.messages.keep();
         // Saved data is read again before anyone can act on it.
-        self.assistant.suspend();
-        self.checks.suspend();
+        if !self.saves_checks() {
+            self.checks.suspend();
+        }
         self.settle();
         self.pages.parked = self.pages.open.top().is_some();
     }
@@ -190,14 +184,14 @@ impl Geni {
             && !self.work.shown();
         self.settle();
         let tab = self.page_tab();
-        if leaving_work && tab.is_none() && ctx.content_rect().width() < BESIDE_PANEL {
+        if leaving_work && tab.is_none() && self.dock.over(ctx) {
             self.open = true;
             ctx.request_repaint();
         }
         let moved = tab != std::mem::replace(&mut self.pages.tab, tab);
         let forward = std::mem::take(&mut self.pages.forward);
         let tab = tab.filter(|_| moved || forward)?;
-        if ctx.content_rect().width() < BESIDE_PANEL {
+        if self.dock.over(ctx) {
             self.open = false;
         }
         Some(tab)
@@ -238,85 +232,15 @@ impl Geni {
                 self.show_setup(ui, client, around.paired, around.folder, connected);
                 None
             }
-            OpenPage::Settings => self.show_assistant(ui, client, host),
             OpenPage::Checks => self.show_checks(ui, client, around.folder, host),
             OpenPage::Work => self.show_work(ui, client, host),
-            OpenPage::Models => {
-                self.models.show(ui, Density::Desktop, host);
-                self.model_request(client);
-                None
-            }
-            OpenPage::Skills => {
-                self.skills.show(ui, Density::Desktop, host);
-                self.skill_request(client);
-                None
-            }
             OpenPage::Goals => {
                 let names = (self.assistant.name(), host);
-                let review = self.goals.show(ui, Density::Desktop, names);
+                let review = self.goals.show(ui, names);
                 self.goal_request(client);
                 let master = self.goals.take_location().map(Destination::Master);
                 review.map(Destination::Review).or(master)
             }
-        }
-    }
-
-    fn show_assistant(
-        &mut self,
-        ui: &mut Ui,
-        client: &mut Client,
-        host: &str,
-    ) -> Option<Destination> {
-        let connected = self.connected();
-        let model = self
-            .connection
-            .as_ref()
-            .filter(|_| connected)
-            .and_then(GeniConnection::display_model);
-        let mut links = vec![SettingsLink::Connection, SettingsLink::Accounts];
-        if self.skills.available() {
-            links.push(SettingsLink::Skills);
-        }
-        links.extend([SettingsLink::Calendars, SettingsLink::Devices]);
-        let state = if connected {
-            "Connected"
-        } else {
-            "Check your connection"
-        };
-        let settings = SettingsHost {
-            name: host,
-            model,
-            state,
-            links: &links,
-            notice: self
-                .connection
-                .as_ref()
-                .and_then(|saved| saved.storage.as_deref()),
-        };
-        let ready = connected && self.pending.is_none();
-        let messages = &mut self.messages;
-        let link = self
-            .assistant
-            .show(ui, Density::Desktop, ready, settings, messages);
-        if let Some(change) = self.assistant.take_rename() {
-            self.rename_assistant(client, change);
-        } else if connected {
-            self.history_request(client);
-            self.memory_request(client);
-        }
-        match link? {
-            SettingsLink::Connection => Some(Destination::AiConnection),
-            SettingsLink::Accounts => Some(Destination::Profiles),
-            SettingsLink::Devices => Some(Destination::Devices),
-            SettingsLink::Skills => {
-                self.skills.open();
-                None
-            }
-            SettingsLink::Calendars if client.supports_service_agents() => {
-                self.service_setup.open(Service::Calendar, "");
-                None
-            }
-            SettingsLink::Calendars => Some(Destination::Service(Service::Calendar)),
         }
     }
 }
@@ -325,7 +249,23 @@ impl Geni {
 mod tests {
     use super::*;
     use eframe::egui::{Pos2, RawInput, Rect, vec2};
-    use togle_session::geni_work::Place;
+    use togle_session::goals::GoalTarget;
+
+    #[test]
+    fn the_agents_of_a_service_open_where_its_messages_are() {
+        let ctx = Context::default();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            for (service, tab) in [
+                (Service::Email, Tab::Settings),
+                (Service::Calendar, Tab::Meetings),
+            ] {
+                let mut geni = Geni::default();
+                geni.review_agents(service, Some("Remote PC"));
+                assert_eq!(geni.service_setup.service(), Some(service));
+                assert_eq!(geni.take_tab(ctx), Some(tab));
+            }
+        });
+    }
 
     #[test]
     fn narrow_review_returns_to_chat_only_when_the_user_stays_here() {
@@ -341,7 +281,11 @@ mod tests {
                     ..Default::default()
                 };
                 geni.work.configure(true);
-                assert!(geni.work.open(Place::Decisions));
+                geni.work.session(GoalTarget {
+                    host: None,
+                    session: 1,
+                    version: "v1".into(),
+                });
                 assert_eq!(geni.take_tab(ctx), Some(Tab::Agents));
                 assert!(!geni.open);
                 if away {

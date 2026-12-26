@@ -1,15 +1,20 @@
 // Offline simulation. The profile owns its MCP tools and the source identity.
 // A binding is a specific device, CLI profile and verified resource, never a display name.
+import {historyShared,hostAccess,phoneAssistants} from './host-geni.js'
+import {phoneMember} from './access.js'
+import {serviceAllowed,inboxKinds} from './account-scope.js'
+export {serviceAllowed,inboxKinds}
+import {canEditJob,jobVisible} from './scheduled-job.js'
 const sources={
  work:{mail:'northstar/mail/a17',slack:'northstar/slack/a17',jira:'northstar/jira/a17',cal:'northstar/calendar/a17'},
  personal:{mail:'personal/mail/42',cal:'personal/calendar/42'}
 }
 export const roles={mail:'Email',slack:'Slack',jira:'Jira',cal:'Calendar'}
 export const kindsFor=account=>Object.keys(sources[account])
-export const inboxKinds=['mail','slack','jira']
 export const kindOf=m=>m?.kind||'mail'
 export const iconFor=kind=>kind==='cal'?'calendar2':kind
 export const replyAction={mail:'send',slack:'post',jira:'comment'}
+const permissionFor=kind=>kind==='cal'?'calendar':'inbox'
 const team=[
  {id:'chat-launch',kind:'slack',channel:'#launch',who:'sofia',account:'work',time:'9:10 AM',subject:'Which screen goes in the demo?',preview:'Can you confirm the welcome screen for the Friday demo?',body:['I’m recording the Friday walkthrough at noon. Should I show the new welcome screen or the current one?'],priority:true,unread:true,draft:'Please use the current screen for now. I’ll share the new version once we finish the review.',summary:'Sofia needs a decision about the welcome screen before noon.'},
  {id:'bug-218',kind:'jira',channel:'WEB-218',who:'leo',account:'work',time:'8:55 AM',subject:'Check the mobile export layout',preview:'Can you verify the download button on the smallest screen?',body:['The Download button wraps below the preview on narrow screens. Can you verify the Android layout before we close this issue?'],priority:true,unread:true,draft:'I’ll check the download button on a narrow Android screen and add the result here.',summary:'Leo wants the Android download button checked before closing WEB-218.'}
@@ -23,12 +28,12 @@ export function sampleAgents(mode,mail,events){
   cal:tool('work','cal','Outlook Calendar',['create','update'],issue)
  })
  const agents=[
-  {id:'office',profile:'work-codex',host:'pc',name:'Codex',tools:workTools()},
-  {id:'planner',profile:'work-claude',host:'vps',name:'Claude Code',tools:workTools(['expired','missing'].includes(mode)?mode:null)},
-  {id:'home',profile:'personal-claude',host:'pc',name:'Claude Code',tools:{
+  {id:'office',profile:'work-codex',host:'pc',project:'storefront',name:'Codex',tools:workTools()},
+  {id:'planner',profile:'work-claude',host:'vps',project:'storefront',name:'Claude Code',tools:workTools(['expired','missing'].includes(mode)?mode:null)},
+  {id:'home',profile:'personal-claude',host:'pc',project:'experiments',name:'Claude Code',tools:{
    mail:tool('personal','mail','Gmail',['send']),
    cal:tool('personal','cal','Google Calendar',['create','update'])}},
-  {id:'reader',profile:'work-codex-remote',host:'vps',name:'Codex',tools:{
+  {id:'reader',profile:'work-codex-remote',host:'vps',project:'api-server',name:'Codex',tools:{
    mail:tool('work','mail','Outlook Mail',[])}}
  ]
  const bindings={work:{},personal:{}}
@@ -39,7 +44,7 @@ export function sampleAgents(mode,mail,events){
   }
   data[keys.cal]=events.filter(e=>e.account===account)
  }
- const state={agents,bindings,data,agentRuns:[],revision:0}
+ const state={agents,bindings,data,agentRuns:[],accountChats:{},revision:0}
  if(mode!=='setup'){
   for(const account of Object.keys(sources))for(const kind of kindsFor(account)){
    const split=kind==='cal'&&['offline','split','missing','expired'].includes(mode)
@@ -51,29 +56,33 @@ export function sampleAgents(mode,mail,events){
  return state
 }
 function identity(a,kind,version){
- return {id:a.id,profile:a.profile,host:a.host,source:a.tools[kind].source,version}
+ return {id:a.id,profile:a.profile,host:a.host,project:a.project,source:a.tools[kind].source,version}
 }
 export function inspect(s,account,kind,id=s.bindings[account]?.[kind]?.id){
  const a=s.agents.find(a=>a.id===id)
- const tool=a?.tools[kind]
+ const tool=a?.tools?.[kind]
  const saved=s.bindings[account]?.[kind]
  const selected=!!id&&saved?.id===id
  let issue=null
- if(!a||!tool)issue=id?'missing':'unassigned'
+ if(id&&!serviceAllowed(s,s.viewer||'desk',selected?saved.host:a?.host,permissionFor(kind)))issue='denied'
+ else if(!a||!tool)issue=id?'missing':'unassigned'
  else if(!s.live[a.host])issue='offline'
  else if(tool.issue)issue=tool.issue
- else if(tool.source!==sources[account]?.[kind]||selected&&(saved.profile!==a.profile||saved.host!==a.host||saved.source!==tool.source))issue='identity'
- else if(!tool.actions.includes('read'))issue='missing'
- return {id,account,kind,name:a?.name,host:a?.host,profile:a?.profile,tool,selected,issue,
+ else if(tool.source!==sources[account]?.[kind]||selected&&(saved.profile!==a.profile||saved.host!==a.host||saved.project!==a.project||saved.source!==tool.source))issue='identity'
+ else if(!s.profiles.some(p=>p.id===a.profile&&p.host===a.host&&p.account===account&&p.tool===a.name&&!p.hidden))issue='identity'
+ else if(!tool.actions?.includes('read'))issue='missing'
+ return {id,account,kind,name:a?.name,host:a?.host,profile:a?.profile,project:a?.project,tool,selected,issue,
+  summaryOnly:!issue&&kind!=='cal'&&!serviceAllowed(s,s.viewer||'desk',a.host,'inboxChat'),
   ready:!issue&&selected,version:selected?saved.version:null}
 }
 export function candidates(s,account,kind){
- return s.agents.filter(a=>a.tools[kind]&&a.tools[kind].source===sources[account]?.[kind]).map(a=>inspect(s,account,kind,a.id))
+ return s.agents.filter(a=>a.tools?.[kind]&&a.tools[kind].source===sources[account]?.[kind]).map(a=>inspect(s,account,kind,a.id))
 }
 export function accountAgents(s,account){
- return s.agents.filter(a=>kindsFor(account).every(k=>a.tools[k]?.source===sources[account][k]))
+ return s.agents.filter(a=>kindsFor(account).every(k=>a.tools?.[k]?.source===sources[account][k]))
 }
-export function bind(s,account,selection){
+export function bind(s,account,selection,device=s.viewer||'desk'){
+ if(device!=='desk'||s.viewer==='phone')return false
  const choices=Object.entries(selection)
  if(!sources[account]||!choices.length||choices.some(([kind,id])=>!sources[account][kind]||!id||inspect(s,account,kind,id).issue))return false
  for(const [kind,id] of choices){
@@ -88,25 +97,31 @@ export function bind(s,account,selection){
 function pauseBrief(s,account){
  for(const r of s.routines)if(!r.host&&r.account===account)r.active=false
 }
-export function unbind(s,account,kind){
+export function unbind(s,account,kind,device=s.viewer||'desk'){
+ if(device!=='desk'||s.viewer==='phone')return false
  delete s.bindings[account][kind]
  if(kind==='mail'&&account==='work'&&s.release)s.release.watch=null
  if(kind==='mail'||kind==='cal')pauseBrief(s,account)
- if(kind==='cal'&&s.call&&s.data[sources[account].cal].some(e=>e.id===s.call.id))s.call=null
+ // Removing the feed does not discard an in-progress desktop call.
 }
-export function repair(s,account,kind,id){
+export function repair(s,account,kind,id,device=s.viewer||'desk'){
+ if(device!=='desk'||s.viewer==='phone')return false
  const r=inspect(s,account,kind,id)
  if(!['expired','missing'].includes(r.issue)||!r.tool||r.tool.source!==sources[account][kind])return false
  r.tool.issue=null
  return !inspect(s,account,kind,id).issue
+}
+function summaryOnly({id,account,kind,who,channel,time,subject,summary,priority,unread}){
+ return {id,account,kind,who,channel,time,subject,summary,preview:summary,priority,unread,summaryOnly:true}
 }
 export function readFeed(s,kind){
  const out=[]
  for(const account of Object.keys(s.bindings)){
   const r=inspect(s,account,kind)
   if(!r.ready)continue
-  for(const row of s.data[r.tool.source]){
-   if(row.account===account)out.push({...row,via:r.id})
+  const limited=kind!=='cal'&&!serviceAllowed(s,s.viewer||'desk',r.host,'inboxChat')
+  for(const row of s.data[r.tool.source]||[]){
+   if(row.account===account)out.push({...(limited?summaryOnly(row):row),via:r.id,routeVersion:r.version})
   }
  }
  return out
@@ -118,7 +133,7 @@ export function connectionIssues(s,kinds=Object.keys(roles),scope='all'){
   if(scope!=='all'&&scope!==account)continue
   for(const kind of kinds){
    const route=inspect(s,account,kind)
-   if(!route.id||!route.issue)continue
+   if(!route.id||!route.issue||route.issue==='denied')continue
    const same=route.issue==='offline'&&rows.find(r=>r.issue==='offline'&&r.account===account&&r.id===route.id)
    if(same)same.kinds.push(kind)
    else rows.push({...route,kinds:[kind]})
@@ -134,35 +149,202 @@ export function inboxItems(s){
  if(s.inbox)return s.inbox
  return inboxKinds.flatMap(k=>readFeed(s,k)).sort((a,b)=>inboxTime(b)-inboxTime(a))
 }
-export function agentView(s){
+
+// This is an explicit direct address, distinct from filtering the coordinator
+// to one account. Split tool assignments must never pick a host by accident.
+export function accountRecipients(s,device,page){
+ if(!['inbox','meetings'].includes(page)||s.viewer&&s.viewer!==device)return []
+ const rows=[]
+ const calendar=page==='meetings'
+ for(const [account,tools] of Object.entries(s.bindings)){
+  const groups=new Map()
+  for(const kind of calendar?['cal']:inboxKinds){
+   const b=tools[kind]
+   if(!b||!serviceAllowed(s,device,b.host,calendar?'calendar':'inboxChat'))continue
+   const access=hostAccess(s,device,b.host)
+   if(access==='denied')continue
+   const identity=JSON.stringify([page,account,b.id,b.host,b.profile,b.project])
+   if(!groups.has(identity))groups.set(identity,{page,account,host:b.host,profile:b.profile,project:b.project,id:b.id,access,inputs:[]})
+   const row=groups.get(identity)
+   const r=inspect(s,account,kind)
+   row.name=r.name
+   row.inputs.push({kind,source:b.source,version:b.version,issue:r.issue})
+  }
+  for(const [identity,row] of groups){
+   const key=JSON.stringify([identity,row.inputs.map(i=>[i.kind,i.source,i.version])])
+   const temporary=!historyShared(s,device,row.host)
+   const grants=s.grants[row.host]
+   const grant=device==='phone'?[s.membership.version,grants.geniVersion||0,grants[calendar?'calendarVersion':'inboxVersion']||0,grants.historyVersion||0]:null
+   const ticket=JSON.stringify([key,device,grant,temporary])
+   const ready=row.access==='online'&&!row.inputs.some(i=>i.issue==='identity')&&row.inputs.some(i=>!i.issue)
+   rows.push({...row,key,temporary,ticket,chatKey:temporary?ticket:key,split:groups.size>1,ready})
+  }
+ }
+ return rows
+}
+export function accountRecipient(s,device,ref){
+ return ref&&accountRecipients(s,device,ref.page).find(r=>r.ticket===ref.ticket&&r.key===ref.key&&r.account===ref.account&&r.host===ref.host)
+}
+function sharedAccountChats(s,device,now=Date.now()){
+ const chats={}
+ if(!Object.keys(s.accountChats||{}).length)return chats
+ for(const page of ['inbox','meetings'])for(const r of accountRecipients(s,device,page)){
+  const chat=s.accountChats[r.chatKey]
+  if(r.ready&&chat&&(!chat.expires||now<chat.expires))chats[r.chatKey]=chat
+ }
+ return chats
+}
+export function clearTemporaryAccounts(s,now=Date.now()){
+ for(const [id,chat] of Object.entries(s.accountChats||{})){
+  if(!chat.expires)continue
+  if(chat.expires<=now||!accountRecipients(s,'phone',chat.page).some(r=>r.ready&&r.chatKey===id))delete s.accountChats[id]
+ }
+}
+export function postAccountQuestion(s,device,ref,id,text,now=Date.now()){
+ const r=accountRecipient(s,device,ref)
+ if(!r?.ready||!id||typeof text!=='string'||!text.trim()||text.length>2000||!Number.isFinite(now))return false
+ const chat=s.accountChats[r.chatKey]
+ const turns=chat&&(!chat.expires||now<chat.expires)?chat.turns:[]
+ if(turns.some(t=>t.id===id))return false
+ s.accountChats[r.chatKey]={page:r.page,turns:[...(r.temporary?turns.slice(-5):turns),{id,text:text.trim()}],
+  expires:r.temporary?now+20*60*1000:null}
+ return true
+}
+export function agentView(s,device='desk'){
+ const view={...s,viewer:device,inbox:undefined,accountChats:sharedAccountChats(s,device)}
+ // Sent excerpts are part of the task. A pending excerpt belongs only
+ // to its author and requires continuing access to that conversation.
+ view.taskQuotes=Object.fromEntries(Object.entries(s.taskQuotes||{}).filter(([key])=>{
+  if(!key.startsWith(device+':task:'))return false
+  const task=s.tasks.find(t=>key===device+':task:'+t.id)
+  return task&&(device==='desk'||phoneMember(s)&&s.grants[task.host]?.tasks)
+ }))
+ if(device==='phone'){
+  // Microphones, remembered voices and saved dictation text stay on the
+  // computer. The phone receives just its own preferences and shared policy.
+  view.prefs={phone:s.prefs.phone,shared:s.prefs.shared}
+  view.bindings=Object.fromEntries(Object.entries(s.bindings).map(([account,tools])=>[account,
+   Object.fromEntries(Object.entries(tools).filter(([kind,r])=>r&&serviceAllowed(s,device,r.host,permissionFor(kind))))
+  ]))
+  const shared=Object.values(view.bindings)
+  view.agents=s.agents.filter(a=>shared.some(routes=>Object.values(routes).some(r=>r.id===a.id)))
+   .map(a=>({...a,tools:Object.fromEntries(Object.entries(a.tools||{}).filter(([kind])=>shared.some(routes=>routes[kind]?.id===a.id)))}))
+ }
  const access={}
  for(const account of Object.keys(s.bindings)){
   access[account]={}
   for(const kind of Object.keys(roles)){
-   const route=inspect(s,account,kind)
+   const route=inspect(view,account,kind)
    access[account][kind]=route.ready?route:null
   }
  }
- const inbox=inboxItems(s)
- return {...s,access,inbox,mail:inbox.filter(m=>kindOf(m)==='mail'),events:readFeed(s,'cal')}
+ const inbox=inboxItems(view),events=readFeed(view,'cal')
+ Object.assign(view,{access,inbox,mail:inbox.filter(m=>kindOf(m)==='mail'),events})
+ if(device==='desk')return view
+ // The phone has no live transcript, private Q&A, preparation conversation or
+ // source selection. Only a reviewed excerpt belongs in the shared agenda.
+ const eventIds=new Set(events.map(e=>e.id))
+ const inboxIds=new Set(inbox.filter(m=>!m.summaryOnly).map(m=>m.id))
+ const reportIds=new Set(inbox.map(m=>m.id))
+ const canReadThread=r=>!!r&&serviceAllowed(s,device,r.host,'inboxChat')
+ const routes=Object.values(access).flatMap(group=>Object.values(group).filter(Boolean))
+ const data=Object.fromEntries(routes.map(r=>{
+  const rows=(s.data[r.tool.source]||[]).filter(item=>item.account===r.account)
+  return [r.tool.source,r.kind==='cal'||canReadThread(r)?rows:rows.map(summaryOnly)]
+ }))
+ const subset=(record,ids)=>Object.fromEntries(Object.entries(record||{}).filter(([key])=>ids.has(key)))
+ const call=s.call&&eventIds.has(s.call.id)?{id:s.call.id,device:s.call.device}:null
+ const drafts=Object.fromEntries(Object.entries(s.drafts).filter(([key])=>inboxIds.has(key)||key.startsWith(device+':')))
+ const assistants=phoneAssistants(view)
+ const temporaryExpiry=Math.min(...Object.values(s.assistants).map(a=>a.transient?.expires??Infinity),...Object.values(view.accountChats).map(a=>a.expires??Infinity))
+ const sharedIds=new Set(Object.keys(s.sharedBriefs||{}).filter(id=>eventIds.has(id)&&briefStatus(view,device,id).shared))
+ const suggestions=s.suggestions.filter(t=>(!t.meeting||eventIds.has(t.meeting))&&(!t.source||inboxIds.has(t.source)))
+ const routines=s.routines.filter(r=>r.host?jobVisible(s,device,r):
+  canReadThread(access[r.account]?.mail)&&!!access[r.account]?.cal)
+ const editable=new Set(routines.filter(r=>canEditJob(s,device,r)).map(r=>r.id))
+ // The phone needs a status and a stop action, never the owner's pending
+ // prompts, project instructions or snapshots of future tasks.
+ const taskChecks=Object.fromEntries(Object.entries(s.taskChecks||{})
+  .filter(([host])=>phoneMember(s)&&s.grants[host]?.tasks&&s.grants[host]?.checks)
+  .map(([host,state])=>[host,{automatic:state.automatic,queue:!!state.queue}]))
+ const sourceChecks=Object.fromEntries(Object.entries(s.sourceChecks||{}).filter(([key])=>{
+  const [account,kind]=key.split(':')
+  return !!view.bindings[account]?.[kind]
+ }))
+ const applied={...s.applied}
+ for(const row of s.suggestions)if(!suggestions.includes(row))delete applied[row.id]
+ const release={...s.release}
+ if(!inboxIds.has('ship')){
+  delete release.draftBase
+  delete release.draftVersion
+  release.watch=null
+ }
+ const {tier,online,ending}=s.plan
+ return {...view,plan:{tier,online,ending},assistants,temporaryExpiry,call,checksDeferred:!!s.call,localNotes:{},meetingHistory:[],lastMeeting:null,liveAI:null,sources:{},
+  threads:s.threads.filter(ref=>validThread(view,device,ref)),
+  data,drafts,replies:subset(s.replies,inboxIds),routines,sourceChecks,taskChecks,jobInstructions:subset(s.jobInstructions,editable),
+  seen:subset(s.seen,reportIds),snoozed:subset(s.snoozed,reportIds),handled:subset(s.handled,reportIds),slots:subset(s.slots,inboxIds),
+  recaps:subset(s.recaps,eventIds),briefs:subset(s.briefs,eventIds),
+  briefVersions:subset(s.briefVersions,eventIds),sharedBriefs:subset(s.sharedBriefs,sharedIds),
+  sent:s.sent.filter(m=>canReadThread(access[m.account]?.mail)),
+  agentRuns:s.agentRuns.filter(run=>run.kind==='cal'?access[run.account]?.cal:canReadThread(access[run.account]?.[run.kind])),
+  suggestions,applied,release}
+}
+// Use the same availability rules for the time picker and final approval.
+export function conflict(s,d,time,duration,except,guests=[]){
+ if(d<0||d===0&&time<555)return 'In the past'
+ const event=(s.events??readFeed(s,'cal')).find(e=>e.id!==except&&e.day===d&&time<e.at+e.duration&&time+duration>e.at)
+ if(event)return event.account==='personal'?'Busy · Personal':'Busy · Work'
+ if(d===1&&guests.includes('leo')&&time<840&&time+duration>780)return 'Leo is busy'
+ if(d===1&&guests.includes('maya')&&time<900&&time+duration>870)return 'Maya is busy'
+ return ''
 }
 export function canAct(s,account,kind,action,version){
  if(s.prefs?.shared.worker==='Read only'&&action!=='read')return false
  const r=inspect(s,account,kind)
- return !!(r.ready&&r.version===version&&r.tool.actions.includes(action))
+ return !!(r.ready&&r.version===version&&r.tool.actions.includes(action)&&
+  (kind==='cal'||action==='read'||serviceAllowed(s,s.viewer||'desk',r.host,'inboxChat')))
+}
+// A phone approval belongs to one pairing and uninterrupted grants on every
+// source involved. A calendar invitation from a message depends on both.
+export function writeReview(s,device,account,kind,mailId){
+ if(s.viewer==='phone'&&device!=='phone')return null
+ const route=inspect(s,account,kind)
+ const allowed=r=>r.ready&&serviceAllowed(s,device,r.host,r.kind==='cal'?'calendar':'inboxChat')
+ if(!allowed(route))return null
+ const scope=r=>[r.id,r.host,r.profile,r.project,r.kind,r.version,r.tool.source,
+  device==='phone'?s.grants[r.host][permissionFor(r.kind)+'Version']||0:null]
+ const review=[device,device==='phone'?s.membership.version:null,account,scope(route)]
+ if(mailId){
+  const m=inboxItems(s).find(m=>m.id===mailId&&m.account===account)
+  if(!m||m.summaryOnly||kind!=='cal'&&kindOf(m)!==kind)return null
+  const source=inspect(s,account,kindOf(m))
+  if(!allowed(source))return null
+  review.push(scope(source),mailId,m.who,m.subject,m.channel)
+  if(kind!=='cal')review.push(s.drafts[mailId],s.replies[mailId]?.length)
+ }
+ return JSON.stringify(review)
 }
 // Only the final review buttons dispatch writes. Re-resolve the saved binding at execution time.
 export function execute(s,request){
- const {account,kind,action,version,item,mailId}=request
- if(!item||item.account!==account||!canAct(s,account,kind,action,version))return false
+ const {account,kind,action,version,item,mailId,device=s.viewer||'desk'}=request
+ if(!item?.id||item.account!==account||!canAct(s,account,kind,action,version))return false
  const r=inspect(s,account,kind)
+ const source=kind==='cal'?(action==='create'?item.source:null):mailId
+ const review=writeReview(s,device,account,kind,source)
+ if(!review||(device==='phone'||request.review!==undefined)&&request.review!==review)return false
  const rows=s.data[r.tool.source]
  const record={agent:r.id,host:r.host,profile:r.profile,account,kind,tool:r.tool.name,action,id:item.id}
+ if(kind!=='cal'&&(typeof item.text!=='string'||!item.text.trim()||s.agentRuns.some(run=>run.account===account&&run.kind===kind&&run.id===item.id)))return false
  if(kind==='mail'&&action==='send'){
-  if(mailId&&!rows.some(m=>m.id===mailId))return false
+  if(mailId&&!rows.some(m=>m.id===mailId&&m.account===account&&kindOf(m)===kind))return false
   s.sent.unshift({...item,via:r.id})
   if(mailId){
-   if(mailId==='ship'&&s.release)s.release.watch=null
+   if(mailId==='ship'&&s.release){
+    s.release.watch=null
+    delete s.release.draftVersion
+    delete s.release.draftBase
+   }
    s.replies[mailId]=[...(s.replies[mailId]||[]),item.text]
    delete s.drafts[mailId]
    s.seen[mailId]=true
@@ -176,17 +358,118 @@ export function execute(s,request){
   s.seen[mailId]=true
  }else if(kind==='cal'&&['create','update'].includes(action)){
   const i=rows.findIndex(e=>e.id===item.id)
-  if((i===-1)!==(action==='create'))return false
+  const current={...s,viewer:device,events:undefined,inbox:undefined}
+  if(typeof item.title!=='string'||!item.title.trim()||!Number.isInteger(item.day)||!Number.isInteger(item.at)||
+   ![15,30,45,60].includes(item.duration)||item.at<510||item.at+item.duration>1080||!Array.isArray(item.guests)||
+   conflict(current,item.day,item.at,item.duration,item.id,item.guests))return false
+  if((i===-1)!==(action==='create')||s.call?.id===item.id)return false
+  if(i!==-1&&(rows[i].account!==account||request.original!==calendarVersion(rows[i])))return false
+  if(item.source&&rows.some(e=>e.id!==item.id&&e.source===item.source&&e.invited))return false
   if(i===-1)rows.push({...item,via:r.id})
   else rows[i]={...item,via:r.id}
-  if(item.source)s.seen[item.source]=true
+  delete s.briefs[item.id]
+  delete s.sharedBriefs?.[item.id]
+  if(action==='create'&&item.source)s.seen[item.source]=true
  }else return false
+ const ref=mailId&&threadRef(s,'inbox',mailId)
+ if(ref&&findThread(s,ref))logThread(s,ref,'sent',kind==='mail'?'Reply sent in preview':kind==='jira'?'Comment added in preview':'Reply posted in preview')
  s.agentRuns.unshift(record)
  return true
 }
+export const calendarVersion=event=>event&&JSON.stringify([event.id,event.account,event.day,event.at,event.duration,event.guests,event.title,event.note,event.source])
 export function briefReady(s,account,versions){
  return ['mail','cal'].every(kind=>{
   const r=inspect(s,account,kind)
-  return r.ready&&(!versions||r.version===versions[kind])
+  return r.ready&&(!versions||r.version===versions[kind])&&(kind!=='mail'||serviceAllowed(s,s.viewer||'desk',r.host,'inboxChat'))
  })
+}
+
+// Reading a feed never opens a conversation. A reply or brief gets its
+// own CLI context tied to one resource and the precise account assignment.
+function sourceRef(s,page,id){
+ if(!['inbox','meetings'].includes(page)||!id)return null
+ const calendar=page==='meetings'
+ const row=(calendar?readFeed(s,'cal'):inboxItems(s)).find(x=>x.id===id)
+ if(!row||row.summaryOnly)return null
+ const kind=calendar?'cal':kindOf(row)
+ const r=inspect(s,row.account,kind)
+ if(!r.ready)return null
+ const key=JSON.stringify([row.account,kind,r.tool.source,id,r.host,r.profile,r.project,r.version])
+ return {key,page,id,account:row.account,kind,host:r.host,profile:r.profile,project:r.project,title:calendar?row.title:row.subject}
+}
+export function threadRef(s,page,id){
+ if(page==='meetings'&&s.viewer==='phone')return null
+ return sourceRef(s,page,id)
+}
+export function validThread(s,device,ref){
+ if(!ref||hostAccess(s,device,ref.host)!=='online')return false
+ if(device==='phone'&&ref.kind==='cal'||!serviceAllowed(s,device,ref.host,ref.kind==='cal'?'calendar':'inboxChat'))return false
+ const current=threadRef(s,ref.page,ref.id)
+ return !!current&&['key','account','kind','host','profile','project'].every(k=>current[k]===ref[k])
+}
+export const findThread=(s,ref)=>s.threads.find(x=>x.key===ref?.key)
+export function openThread(s,ref){
+ const current=ref&&threadRef(s,ref.page,ref.id)
+ if(!current||current.key!==ref.key)return null
+ let thread=findThread(s,ref)
+ if(!thread){
+  thread={...current,turns:[],events:[],pinned:false}
+  s.threads.unshift(thread)
+ }
+ return thread
+}
+export function logThread(s,ref,action,label){
+ const thread=openThread(s,ref)
+ if(!thread)return false
+ if(thread.events.at(-1)?.action!==action)thread.events.push({action,label})
+ return true
+}
+export function postThread(s,device,ref,turn){
+ if(!validThread(s,device,ref)||!turn?.id||typeof turn.text!=='string'||!turn.text.trim()||turn.agentId||turn.taskId||turn.account!==ref.account||
+  (ref.kind==='cal'?turn.eventId!==ref.id||turn.mailId:turn.mailId!==ref.id||turn.eventId))return false
+ const thread=openThread(s,ref)
+ if(!thread||thread.turns.some(t=>t.id===turn.id))return false
+ if(ref.kind==='cal'&&turn.intent==='brief'&&!briefStatus(s,device,ref.id).ready)prepareBrief(s,device,ref.id)
+ thread.turns.push({...turn})
+ thread.title=threadRef(s,ref.page,ref.id).title
+ s.threads.splice(s.threads.indexOf(thread),1)
+ s.threads.unshift(thread)
+ return true
+}
+export function briefStatus(s,device,id){
+ const ref=sourceRef(s,'meetings',id)
+ if(!ref||!serviceAllowed(s,device,ref.host,'calendar'))return {ready:false,allowed:false}
+ const ready=s.briefs[id]===ref.key
+ const version=s.briefVersions?.[id]
+ const excerpt=s.sharedBriefs?.[id]
+ const recipient=phoneMember(s)&&s.grants[ref.host]?.calendar?
+  JSON.stringify([s.membership.version,ref.key,s.grants[ref.host].calendarVersion||0]):null
+ const shared=recipient&&ready&&excerpt?.key===ref.key&&excerpt.version===version&&excerpt.recipient===recipient?excerpt.text:''
+ const allowed=hostAccess(s,'desk',ref.host)==='online'&&serviceAllowed(s,device,ref.host,'brief')
+ return {ready,allowed,shared,version,host:ref.host,recipient}
+}
+export function prepareBrief(s,device,id){
+ const ref=sourceRef(s,'meetings',id)
+ if(!ref||!briefStatus(s,device,id).allowed||s.viewer==='phone')return false
+ if(!logThread(s,ref,'prepared',device==='phone'?'Brief requested from phone':'Brief prepared from the selected sources'))return false
+ s.briefs[id]=ref.key
+ s.briefVersions??={}
+ s.briefVersions[id]=(s.briefVersions[id]||0)+1
+ delete s.sharedBriefs?.[id]
+ return true
+}
+// Share exactly the text the owner reviewed, never a reference that would
+// silently reveal new task output or an edited private source on the phone.
+export function shareBrief(s,device,id,version,excerpt,recipient){
+ if(device!=='desk'||s.viewer==='phone')return false
+ const status=briefStatus(s,device,id)
+ if(!status.ready||status.version!==version)return false
+ if(excerpt===null){
+  delete s.sharedBriefs?.[id]
+  return true
+ }
+ if(!status.allowed||typeof excerpt!=='string'||!excerpt.trim()||excerpt.length>2400||!recipient||recipient!==status.recipient)return false
+ s.sharedBriefs??={}
+ s.sharedBriefs[id]={key:s.briefs[id],version,text:excerpt.trim(),recipient}
+ return true
 }

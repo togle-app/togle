@@ -6,12 +6,10 @@ use super::{
 };
 use eframe::egui::Ui;
 use togle_native_terminal::ui::{
-    Background, ChatHost, Density, Icon, Reopen, ReplyNotice, continue_session, foot_line,
-    page::{SmallStyle, Words, small_button},
+    Background, BannerButton, ChatHost, Reopen, ReplyNotice, continue_session, foot_note,
+    host_symbol, page::SmallStyle,
 };
 use togle_session::{CliContinuation, CliTakeover, PairedChatAction};
-
-const DESKTOP: Density = Density::Desktop;
 
 /// Who runs the agent of a conversation on that device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +82,7 @@ impl ChatPane<'_> {
                     Background::Runs
                 }),
             });
-            if continue_session(ui, DESKTOP, host, state, None) {
+            if continue_session(ui, host, state, None) {
                 let offer = offer.clone();
                 pressed.action = Some(PairedChatAction::Continue { offer });
             }
@@ -119,36 +117,34 @@ impl ChatPane<'_> {
             "Take control ends it there and opens the same conversation in Togle.".to_owned()
         };
         let notice = ReplyNotice {
-            icon: Icon::host(self.server),
+            symbol: host_symbol(self.server),
             title: &title,
             detail: &detail,
+            problem: None,
         };
         let ready = state == Reopen::Offered;
-        let (take, cancel) = notice.show(ui, DESKTOP, |ui| {
-            if !offered && state != Reopen::Running {
-                return (false, false);
-            }
-            ui.add_space(4.);
-            let button = |ui: &mut Ui, label, style, enabled| {
-                small_button(ui, DESKTOP, label, style, enabled).clicked()
+        let button = |label, style, enabled, take| BannerButton {
+            label,
+            style,
+            enabled,
+            action: take,
+        };
+        let buttons = if !offered && state != Reopen::Running {
+            Vec::new()
+        } else if asks {
+            vec![
+                button("Stop turn and take control", SmallStyle::Main, ready, true),
+                button("Cancel", SmallStyle::Quiet, true, false),
+            ]
+        } else {
+            let label = match state {
+                Reopen::Running => "Opening…",
+                Reopen::Offered | Reopen::Waits => "Take control",
             };
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                if asks {
-                    let label = "Stop turn and take control";
-                    return (
-                        button(ui, label, SmallStyle::Main, ready),
-                        button(ui, "Cancel", SmallStyle::Quiet, true),
-                    );
-                }
-                let label = match state {
-                    Reopen::Running => "Opening…",
-                    _ => "Take control",
-                };
-                (button(ui, label, SmallStyle::Plain, ready), false)
-            })
-            .inner
-        });
+            vec![button(label, SmallStyle::Plain, ready, true)]
+        };
+        let pressed_here = notice.show(ui, buttons);
+        let (take, cancel) = (pressed_here == Some(true), pressed_here == Some(false));
         if take && takeover.interrupts && !asks {
             self.chat.confirms = true;
         } else if take {
@@ -171,6 +167,6 @@ impl ChatPane<'_> {
                 format!("Read-only conversation. Continue this session on {device}.")
             }
         };
-        foot_line(ui, Words::Note, &note);
+        foot_note(ui, &note);
     }
 }

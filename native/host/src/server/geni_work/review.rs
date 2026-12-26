@@ -16,7 +16,7 @@ use crate::geni::goals::{Sessions, act::Act, planning::clean_text};
 use anyhow::Result;
 use std::time::{Duration, Instant};
 use togle_session::{
-    Action, PairedReply, Reply,
+    Action, FromDevice, PairedReply, Reply,
     geni_work::{CHANGED, Decision, Place, Response, Review, Setting, Show},
     goals::GoalTarget,
     memory,
@@ -91,6 +91,8 @@ pub(super) struct Allowed {
     session: u64,
     pid: u32,
     until: Instant,
+    /// The phone that asked for it. It ends with the right of the phone.
+    devices: Vec<FromDevice>,
 }
 
 /// Something that another computer has not answered yet.
@@ -323,6 +325,11 @@ impl Host {
         let Some(mut held) = self.geni_work.reviews.remove(ticket).filter(|_| own) else {
             return Err(told(CHANGED));
         };
+        // It only offers the session, so there is nothing to carry out.
+        if held.draft.review.confirm.is_empty() {
+            self.geni_work.reviews.insert(ticket.to_owned(), held);
+            return Err(told("Open the session to decide."));
+        }
         // An empty message is the person's to correct. The review stays.
         if let Err(error) = question
             .require(held.draft.need)
@@ -337,6 +344,13 @@ impl Host {
     fn carry_out_draft(&mut self, question: &mut Question, draft: Draft) -> Result<Response> {
         let mut draft = draft;
         let change = std::mem::replace(&mut draft.change, Change::Actions(Vec::new()));
+        // Notes, tasks and settings belong to the person. The rest makes
+        // agents work.
+        if let Change::Sessions(_) | Change::Delegate(_) | Change::Actions(_) = &change
+            && let Some(why) = self.control.read_only()
+        {
+            return Err(told(why));
+        }
         match change {
             Change::Sessions(orders) => self.carry_out_orders(question, draft, orders),
             Change::Delegate(work) => self.start_delegation(question, draft, &work),
@@ -501,17 +515,38 @@ impl Host {
         if *row.target() != order.target || !turn {
             return Err(told("The session changed since this review opened."));
         }
-        self.carry_out(order.target.session, &order.act, &question.name, None)?;
-        if matches!(order.act, Act::Yolo { enabled: true })
-            && let Some(journal) = self.cli.get(&order.target.session)
-        {
-            self.geni_work.yolo.push(Allowed {
-                session: order.target.session,
-                pid: journal.session.pid,
-                until: Instant::now() + YOLO,
-            });
+        let devices = self.asking(&question.viewer)?;
+        let session = order.target.session;
+        self.carry_out(session, &order.act, &question.name, None, devices.clone())?;
+        if matches!(order.act, Act::Yolo { enabled: true, .. }) {
+            self.watch_yolo(session, devices);
         }
         Ok(())
+    }
+
+    /// `end_yolo` turns it off again, also when a device that asked for it
+    /// loses its right.
+    pub(in crate::server) fn watch_yolo(&mut self, session: u64, devices: Vec<FromDevice>) {
+        if let Some(pid) = self.cli.get(&session).map(|journal| journal.session.pid) {
+            self.geni_work.yolo.push(Allowed {
+                session,
+                pid,
+                until: Instant::now() + YOLO,
+                devices,
+            });
+        }
+    }
+
+    /// The paired phone that an order comes from. It needs its right until the
+    /// agent has the order.
+    fn asking(&mut self, viewer: &Viewer) -> Result<Vec<FromDevice>> {
+        match viewer {
+            Viewer::Window(_) => Ok(Vec::new()),
+            #[cfg(feature = "reach-setup")]
+            Viewer::Phone { device, .. } => self
+                .reach_setup
+                .with_phone(device, |_, peer| Ok(vec![peer.sender()])),
+        }
     }
 
     /// One checked act in an agent of this computer, for a person here or on
@@ -522,11 +557,17 @@ impl Host {
         act: &Act,
         name: &str,
         origin: Option<PairedReply>,
+        devices: Vec<FromDevice>,
     ) -> Result<()> {
         self.ensure_job_idle(session)?;
+        let journal = self.journal(session)?;
+        // Read before the check. A command that comes after it stays for a
+        // person.
+        let seen = matches!(act, Act::Yolo { enabled: true, .. }).then(|| journal.waiting());
+        journal.still_asks(act).map_err(told)?;
         let number = |text: &str| text.parse::<u64>().map_err(|_| told(CHANGED));
         let action = match act {
-            Act::Answer { request, text } => {
+            Act::Answer { request, text, .. } => {
                 let (request, question) = request.split_once(':').ok_or_else(|| told(CHANGED))?;
                 Action::CodexAnswer {
                     session,
@@ -534,25 +575,37 @@ impl Host {
                     answers: vec![(question.to_owned(), text.clone())],
                 }
             }
-            Act::Decide { request, allow } => Action::CodexDecide {
+            Act::Decide { request, allow, .. } => Action::CodexDecide {
                 session,
                 request: number(request)?,
                 allow: *allow,
                 always: false,
+                // `still_asks` checked it.
+                mark: None,
             },
-            Act::Yolo { enabled } => Action::SetCodexYolo {
+            Act::Yolo { enabled, .. } => Action::SetCodexYolo {
                 session,
                 enabled: *enabled,
                 version: self.journal(session)?.chat().yolo.version,
+                seen,
             },
-            act => return self.journal(session)?.act(act, name, origin),
+            act => return self.journal(session)?.act(act, name, origin, devices),
         };
-        self.request(u64::MAX, action).map(|_| ())
+        self.request(u64::MAX, action)?;
+        // The review has a note of its own.
+        if let Act::Decide { .. } = act {
+            self.journal(session)?.take_decisions();
+        }
+        Ok(())
     }
 
     /// YOLO ends with the turn that it was turned on for.
     pub(super) fn end_yolo(&mut self) {
         let allowed = std::mem::take(&mut self.geni_work.yolo);
+        let off = Act::Yolo {
+            enabled: false,
+            seals: Vec::new(),
+        };
         for item in allowed {
             let Some(journal) = self
                 .cli
@@ -566,16 +619,34 @@ impl Host {
                 continue;
             }
             let runs = chat.working || chat.asks.is_some() || chat.can_interrupt;
-            let over = Instant::now() >= item.until || !runs;
+            let lost = !item.devices.is_empty() && self.lost_yolo(&item.devices);
+            let over = Instant::now() >= item.until || !runs || lost;
             // A failed attempt stays in the list for the next second.
             if !over
                 || self
-                    .carry_out(item.session, &Act::Yolo { enabled: false }, "", None)
+                    .carry_out(item.session, &off, "", None, Vec::new())
                     .is_err()
             {
                 self.geni_work.yolo.push(item);
             }
         }
+    }
+
+    #[cfg(feature = "reach-setup")]
+    fn lost_yolo(&mut self, devices: &[FromDevice]) -> bool {
+        // While nobody can tell, it ends with the turn or its time.
+        let Ok(standing) = self.reach_setup.standing() else {
+            return false;
+        };
+        let access = &mut self.reach_setup.access;
+        devices
+            .iter()
+            .any(|from| matches!(standing.approves(access, from), Ok(false)))
+    }
+
+    #[cfg(not(feature = "reach-setup"))]
+    fn lost_yolo(&mut self, _: &[FromDevice]) -> bool {
+        true
     }
 
     #[cfg(feature = "reach-setup")]

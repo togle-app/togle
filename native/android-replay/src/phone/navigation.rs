@@ -1,23 +1,35 @@
+//! The strip at the bottom of the phone and the ways from page to page.
 use super::{Phone, ProjectPage};
-use eframe::egui::{self, Color32, FontId, Rect, Stroke, TextureHandle, pos2, vec2};
-use togle_native_terminal::theme::palette;
+use eframe::egui::{self, Rect, vec2};
+use togle_native_terminal::{
+    pages::frame::{self, FrameAction, Person, Side, strip, strip_height},
+    theme::palette,
+    view::{self, face_of, initials},
+};
 
-const TAB_HEIGHT: f32 = 54.0;
-const ICON_EDGE: f32 = 19.0;
-const GENI_EDGE: f32 = 21.0;
-const TABS: [(Tab, &str); 5] = [
-    (Tab::Project(ProjectPage::Tasks), "Tasks"),
-    (Tab::Agents, "Agents"),
-    (Tab::Project(ProjectPage::Inbox), "Inbox"),
-    (Tab::Project(ProjectPage::Meetings), "Meetings"),
-    (Tab::Geni, "Ask Geni"),
-];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
     Agents,
     Project(ProjectPage),
     Geni,
+}
+
+impl ProjectPage {
+    /// Its place in the strip.
+    fn place(self) -> Option<frame::Tab> {
+        Some(match self {
+            Self::Today => frame::Tab::Today,
+            Self::Tasks => frame::Tab::Tasks,
+            Self::Inbox => frame::Tab::Inbox,
+            Self::Meetings => frame::Tab::Calendar,
+            Self::Devices => return None,
+        })
+    }
+
+    fn at(place: frame::Tab) -> Option<Self> {
+        let pages = [Self::Today, Self::Tasks, Self::Inbox, Self::Meetings];
+        pages.into_iter().find(|page| page.place() == Some(place))
+    }
 }
 
 impl Phone {
@@ -46,26 +58,87 @@ impl Phone {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return InputMode::Deferred;
         }
-        // A request in flight belongs to this page. The tab opens after it. A
-        // conversation, a terminal that opens again or a list that reads its
-        // next report has nothing to wait for.
-        let reads =
-            self.chat_request.is_some() || self.agents.reading() || self.returns_to_terminal();
-        let quiet = self.refresh_in_background && reads;
-        if self.pending.is_none() || quiet {
+        // What someone pressed on this page still runs, and the next page
+        // waits for it. A report that the phone reads by itself belongs to no
+        // page, so nothing waits for that.
+        if self.pending.is_none() || self.refresh_in_background {
             InputMode::Ready
         } else {
             InputMode::Deferred
         }
     }
 
-    /// No page wanted the system's Back. Ask Geni goes back to the agents, and
-    /// every other tab leaves the app.
+    /// Shows the strip above `inset`, the phone's own bar, and says where
+    /// someone wants to go.
+    pub(super) fn show_strip(&mut self, ctx: &egui::Context, inset: f32) -> Option<Tab> {
+        let p = palette(&ctx.style().visuals);
+        let window = ctx.content_rect().size();
+        let queued = self.navigation.queued;
+        let here = match self.project {
+            Some(ProjectPage::Tasks) if !self.terminal_visible => Some(ProjectPage::Tasks),
+            page if !self.shows_session(ctx) => page,
+            _ => None,
+        };
+        // A tapped place answers at once, also when its page opens later.
+        let chosen = match queued {
+            Some(Tab::Project(page)) => page.place(),
+            Some(Tab::Agents | Tab::Geni) => None,
+            None => here
+                .filter(|_| !self.geni.open)
+                .and_then(ProjectPage::place),
+        };
+        let name = self.account.as_deref().unwrap_or_default();
+        let side = Side {
+            chosen,
+            today: self.today.count(),
+            inbox: 0,
+            calendar: None,
+            recording: false,
+            person: Person {
+                name: name.to_owned(),
+                letters: initials(name),
+                tone: face_of(name),
+            },
+        };
+        let height = strip_height(window.y);
+        // The strip has 8 px of its own below its places.
+        let below = (inset - 8.).max(0.);
+        let under = Rect::from_min_max(
+            egui::pos2(ctx.viewport_rect().left(), ctx.content_rect().bottom()),
+            ctx.viewport_rect().max,
+        );
+        ctx.layer_painter(egui::LayerId::background())
+            .with_clip_rect(ctx.viewport_rect())
+            .rect_filled(under, 0., p.rail);
+        let seen = egui::TopBottomPanel::bottom("phone-strip")
+            .frame(egui::Frame::NONE.fill(p.rail))
+            .show_separator_line(false)
+            .exact_height(height + below)
+            .show(ctx, |ui| {
+                let room =
+                    Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), height));
+                view::show(ui, room, strip(p, &side, window))
+            })
+            .inner;
+        let mut places = seen.actions.into_iter().filter_map(|action| match action {
+            FrameAction::Go(place) => ProjectPage::at(place),
+            _ => None,
+        });
+        places.next_back().map(Tab::Project)
+    }
+
+    /// No page wanted the system's Back. Ask Geni goes back to what it covers,
+    /// every page goes back to Today, and Today leaves the app.
     #[cfg(target_os = "android")]
     pub(super) fn leave_tab(&mut self, ctx: &egui::Context) {
-        match &mut self.navigation {
-            Some(navigation) if self.geni.open => navigation.queue(Tab::Agents),
-            _ => crate::android_back::leave_app(&self.android),
+        let below = self.project.map_or(Tab::Agents, Tab::Project);
+        if self.geni.open && self.accounts.back() {
+        } else if self.geni.open {
+            self.navigation.queue(below);
+        } else if self.project == Some(ProjectPage::Today) || self.active.is_none() {
+            crate::android_back::leave_app(&self.android);
+        } else {
+            self.navigation.queue(Tab::Project(ProjectPage::Today));
         }
         ctx.request_repaint();
     }
@@ -77,22 +150,28 @@ impl Phone {
                 memory.surrender_focus(focused);
             }
         });
-        if tab == Tab::Project(ProjectPage::Tasks) {
+        // Whoever closes Geni finds the page below as it was.
+        let below = self.geni.open && self.project.map(Tab::Project) == Some(tab);
+        if tab == Tab::Project(ProjectPage::Tasks) && !below {
             super::task_list::select_review(
                 ctx,
                 self.personal_tasks.as_ref(),
                 self.visible_task_link(ctx),
             );
         }
+        // Ask Geni only covers the page, and whoever closes it is there again.
+        let covered = self.geni.open && self.project.map_or(Tab::Agents, Tab::Project) == tab;
+        if tab != Tab::Geni && !covered {
+            self.team.leave_task();
+        }
         if self.contact.is_open() {
             self.leave_chat();
         }
-        self.services = Default::default();
-        if tab != Tab::Project(ProjectPage::Inbox) {
+        if !matches!(tab, Tab::Geni | Tab::Project(ProjectPage::Inbox)) {
             self.inbox.close();
         }
-        if tab != Tab::Project(ProjectPage::Meetings) {
-            self.meetings = Default::default();
+        if !matches!(tab, Tab::Geni | Tab::Project(ProjectPage::Meetings)) {
+            self.meetings.leave();
         }
         if self.terminal_visible {
             self.leave_terminal();
@@ -100,26 +179,16 @@ impl Phone {
         self.agents.leave();
         if tab != Tab::Geni {
             self.geni.close();
+            self.team.close_library();
         }
         match tab {
             Tab::Agents => {
                 self.project = None;
-                self.new_session = false;
+                self.new_session = None;
             }
-            Tab::Project(ProjectPage::Tasks) => self.open_phone_tasks(),
-            Tab::Project(page) => self.open_services(page, false),
+            Tab::Project(page) => self.open_page(page),
             Tab::Geni if !self.geni.open => self.geni.open(),
             Tab::Geni => {}
-        }
-    }
-}
-
-impl Tab {
-    fn available(self, projects: [bool; 3], geni: bool) -> bool {
-        match self {
-            Self::Agents => true,
-            Self::Project(page) => projects[page as usize],
-            Self::Geni => geni,
         }
     }
 }
@@ -131,160 +200,27 @@ pub(super) enum InputMode {
     Disabled,
 }
 
-use togle_native_terminal::ui::{GeniMark, Icon};
-
-pub(super) struct TabState {
-    pub projects: [bool; 3],
-    pub geni: bool,
-    pub counts: super::badges::Counts,
-}
-
+/// The place that someone tapped while the page could not leave yet.
+#[derive(Default)]
 pub(super) struct Navigation {
-    agents: TextureHandle,
-    inbox: TextureHandle,
-    meetings: TextureHandle,
     queued: Option<Tab>,
 }
 
 impl Navigation {
-    pub(super) fn new(ctx: &egui::Context) -> Self {
-        Self {
-            agents: Icon::Agents.texture(ctx),
-            inbox: Icon::Inbox.texture(ctx),
-            meetings: Icon::Calendar.texture(ctx),
-            queued: None,
-        }
-    }
-
     pub(super) fn clear_pending(&mut self) {
         self.queued = None;
     }
 
-    /// Opens a tab as if someone had tapped it.
+    /// Opens a place as if someone had tapped it.
     #[cfg(target_os = "android")]
     fn queue(&mut self, tab: Tab) {
         self.queued = Some(tab);
     }
 
-    pub(super) fn show(
-        &mut self,
-        ctx: &egui::Context,
-        bottom: f32,
-        selected: Tab,
-        input: InputMode,
-        state: TabState,
-    ) -> Option<Tab> {
-        let TabState {
-            projects: project_allowed,
-            geni: geni_available,
-            counts,
-        } = state;
-        let colors = palette(&ctx.style().visuals);
-        let viewport = ctx.viewport_rect();
-        ctx.layer_painter(egui::LayerId::background())
-            .with_clip_rect(viewport)
-            .rect_filled(
-                Rect::from_min_max(
-                    pos2(viewport.left(), ctx.content_rect().bottom()),
-                    viewport.max,
-                ),
-                0.0,
-                colors.surface,
-            );
-        let height = TAB_HEIGHT + bottom;
-        let clicked = egui::TopBottomPanel::bottom("phone-workspace-tabs")
-            .frame(egui::Frame::NONE.fill(colors.surface))
-            .show_separator_line(false)
-            .exact_height(height)
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                ui.set_min_height(height);
-                let edge = ui.available_rect_before_wrap();
-                ui.painter().hline(
-                    edge.x_range(),
-                    edge.top() + 0.5,
-                    Stroke::new(1.0_f32, colors.line),
-                );
-                let tabs = if geni_available {
-                    &TABS[..]
-                } else {
-                    &TABS[..TABS.len() - 1]
-                };
-                let width = (edge.width() / tabs.len() as f32).max(48.0);
-                // A tapped tab answers at once, also when it opens later.
-                let selected = self.queued.unwrap_or(selected);
-                ui.horizontal(|ui| {
-                    let mut clicked = None;
-                    for &(tab, label) in tabs {
-                        let available = tab.available(project_allowed, geni_available);
-                        let current = tab == selected;
-                        ui.add_enabled_ui(input != InputMode::Disabled && available, |ui| {
-                            let (rect, response) = ui
-                                .allocate_exact_size(vec2(width, TAB_HEIGHT), egui::Sense::click());
-                            response.widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::WidgetType::SelectableLabel,
-                                    ui.is_enabled(),
-                                    current,
-                                    label,
-                                )
-                            });
-                            if response.clicked() {
-                                clicked = Some(tab);
-                            }
-                            let icon = pos2(rect.center().x, rect.top() + 17.0);
-                            if current || response.hovered() || response.has_focus() {
-                                let pill = Rect::from_center_size(icon, vec2(46.0, 26.0));
-                                let fill = if current {
-                                    colors.accent_soft
-                                } else {
-                                    colors.raised
-                                };
-                                ui.painter().rect_filled(pill, 13.0, fill);
-                            }
-                            let color = if current {
-                                colors.accent
-                            } else if available {
-                                colors.muted
-                            } else {
-                                colors.muted.gamma_multiply(0.55)
-                            };
-                            if tab == Tab::Geni {
-                                GeniMark::Online { turning: current }.paint(ui, icon, GENI_EDGE);
-                            } else {
-                                self.paint_icon(ui.painter(), tab, icon, color);
-                            }
-                            if available {
-                                counts.paint(ui, tab, response.id, icon);
-                            }
-                            ui.painter().text(
-                                pos2(rect.center().x, rect.top() + 39.0),
-                                egui::Align2::CENTER_CENTER,
-                                label,
-                                FontId::proportional(11.0),
-                                color,
-                            );
-                        });
-                    }
-                    clicked
-                })
-                .inner
-            })
-            .inner;
-        self.resolve_tab(input, clicked, project_allowed, geni_available)
-    }
-
-    fn resolve_tab(
-        &mut self,
-        input: InputMode,
-        clicked: Option<Tab>,
-        projects: [bool; 3],
-        geni: bool,
-    ) -> Option<Tab> {
+    /// Where to go now. Only the last tap counts.
+    pub(super) fn resolve(&mut self, input: InputMode, clicked: Option<Tab>) -> Option<Tab> {
         match input {
-            InputMode::Ready => clicked
-                .or(self.queued.take())
-                .filter(|tab| tab.available(projects, geni)),
+            InputMode::Ready => clicked.or(self.queued.take()),
             InputMode::Deferred => {
                 self.queued = clicked.or(self.queued);
                 None
@@ -294,37 +230,6 @@ impl Navigation {
                 None
             }
         }
-    }
-
-    fn paint_icon(&self, painter: &egui::Painter, tab: Tab, center: egui::Pos2, color: Color32) {
-        let texture = match tab {
-            Tab::Agents => &self.agents,
-            Tab::Geni => return,
-            Tab::Project(ProjectPage::Inbox) => &self.inbox,
-            Tab::Project(ProjectPage::Meetings) => &self.meetings,
-            Tab::Project(ProjectPage::Tasks) => {
-                let stroke = Stroke::new(1.6_f32, color);
-                painter.add(egui::Shape::line(
-                    vec![
-                        center + vec2(-9.0, -4.0),
-                        center + vec2(-6.7, -1.7),
-                        center + vec2(-2.7, -6.0),
-                    ],
-                    stroke,
-                ));
-                painter.circle_stroke(center + vec2(-6.0, 4.5), 2.4, stroke);
-                for y in [-4.0, 4.5] {
-                    painter.line_segment([center + vec2(0.0, y), center + vec2(9.0, y)], stroke);
-                }
-                return;
-            }
-        };
-        painter.image(
-            texture.id(),
-            Rect::from_center_size(center, vec2(ICON_EDGE, ICON_EDGE)),
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            color,
-        );
     }
 }
 
@@ -347,70 +252,39 @@ pub(super) fn android_keyboard_open(app: &winit::platform::android::activity::An
 
 #[cfg(test)]
 mod tests {
-    use super::{InputMode, Navigation, ProjectPage, Tab};
-    use eframe::egui;
+    use super::*;
+
+    const INBOX: Tab = Tab::Project(ProjectPage::Inbox);
 
     #[test]
-    fn a_project_refresh_dispatches_only_the_last_tap() {
-        let mut navigation = Navigation::new(&egui::Context::default());
-        let projects = [true; 3];
-        let inbox = Tab::Project(ProjectPage::Inbox);
-        assert!(
-            navigation
-                .resolve_tab(InputMode::Deferred, Some(Tab::Agents), projects, true)
-                .is_none()
-        );
-        assert!(
-            navigation
-                .resolve_tab(InputMode::Deferred, Some(inbox), projects, true)
-                .is_none()
-        );
-        assert!(
-            navigation
-                .resolve_tab(InputMode::Deferred, None, projects, true)
-                .is_none()
-        );
-        assert!(navigation.resolve_tab(InputMode::Ready, None, projects, true) == Some(inbox));
-        assert!(
-            navigation
-                .resolve_tab(InputMode::Ready, None, projects, true)
-                .is_none()
-        );
+    fn a_request_that_someone_made_dispatches_only_the_last_tap() {
+        let mut navigation = Navigation::default();
+        for tap in [Some(Tab::Agents), Some(INBOX), None] {
+            assert!(navigation.resolve(InputMode::Deferred, tap).is_none());
+        }
+        assert_eq!(navigation.resolve(InputMode::Ready, None), Some(INBOX));
+        assert!(navigation.resolve(InputMode::Ready, None).is_none());
     }
 
     #[test]
-    fn a_deferred_tap_requires_current_access_and_an_eligible_view() {
-        let mut navigation = Navigation::new(&egui::Context::default());
-        let projects = [true; 3];
-        let _ = navigation.resolve_tab(
-            InputMode::Deferred,
-            Some(Tab::Project(ProjectPage::Meetings)),
-            projects,
-            true,
-        );
+    fn a_page_that_cannot_leave_forgets_the_taps() {
+        let mut navigation = Navigation::default();
+        let _ = navigation.resolve(InputMode::Deferred, Some(INBOX));
         assert!(
             navigation
-                .resolve_tab(InputMode::Ready, None, [true, true, false], true)
+                .resolve(InputMode::Disabled, Some(Tab::Agents))
                 .is_none()
         );
+        assert!(navigation.resolve(InputMode::Ready, None).is_none());
+    }
 
-        let _ = navigation.resolve_tab(InputMode::Deferred, Some(Tab::Geni), projects, true);
-        assert!(
-            navigation
-                .resolve_tab(InputMode::Ready, None, projects, false)
-                .is_none()
-        );
-
-        let _ = navigation.resolve_tab(InputMode::Deferred, Some(Tab::Agents), projects, true);
-        assert!(
-            navigation
-                .resolve_tab(InputMode::Disabled, Some(Tab::Agents), projects, true)
-                .is_none()
-        );
-        assert!(
-            navigation
-                .resolve_tab(InputMode::Ready, None, projects, true)
-                .is_none()
-        );
+    #[test]
+    fn every_place_in_the_strip_opens_its_page() {
+        for place in frame::Tab::listed(true) {
+            let page = ProjectPage::at(place).unwrap();
+            assert!(page.place() == Some(place), "{page:?}");
+        }
+        assert!(ProjectPage::Devices.place().is_none());
+        assert!(ProjectPage::at(frame::Tab::Sessions).is_none());
     }
 }

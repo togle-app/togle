@@ -118,6 +118,7 @@ impl Host {
             title: task.title,
             notes: task.notes,
             done: false,
+            account: None,
         };
         let Reply::Task(mut saved) = self.request(client, action)? else {
             return Err(told(CHANGED));
@@ -187,7 +188,7 @@ fn base(title: &str, task: &Task) -> Review {
 }
 
 fn updated(text: &str) -> Note {
-    Note::new("Updated To-do", text).at(Show::open(Place::Todo))
+    Note::new("Updated Tasks", text).at(Show::open(Place::Todo))
 }
 
 fn add(_: &mut Host, question: &mut Question, args: &Args<'_>) -> Result<Draft> {
@@ -233,6 +234,7 @@ fn save(task: &Task, title: String, notes: String, done: bool) -> Action {
         title,
         notes,
         done,
+        account: None,
     }
 }
 

@@ -41,8 +41,15 @@ struct Pending {
 }
 
 impl Sorting {
+    /// A person has the sessions on the screen.
     pub fn viewed(&mut self) {
         self.viewed = Some(Instant::now());
+    }
+
+    /// Only then does the model sort them.
+    pub fn in_view(&self) -> bool {
+        self.viewed
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(12))
     }
 
     pub(super) fn clear(&mut self) {
@@ -99,10 +106,7 @@ impl Host {
             self.collect_subjects(now);
             return;
         }
-        if self
-            .sorting
-            .viewed
-            .is_none_or(|last| last.elapsed() >= Duration::from_secs(12))
+        if !self.sorting.in_view()
             || self
                 .sorting
                 .sampled

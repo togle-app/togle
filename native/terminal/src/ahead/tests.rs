@@ -7,6 +7,20 @@ const ROWS: usize = 9;
 /// The row of a message that has only one.
 const MESSAGE: usize = ROWS - 3;
 
+impl Ahead {
+    /// The screen that someone sees: `frame` with what was typed.
+    fn screen(&self, frame: &Frame, now: Instant) -> Option<Frame> {
+        let line = self.line(frame, now)?;
+        let mut rows = frame.rows.clone();
+        rows[line.row] = line.cells.to_vec();
+        Some(Frame {
+            rows,
+            background: frame.background,
+            cursor: line.cursor,
+        })
+    }
+}
+
 /// Rows of a screen. `|` is the cursor, and faint words are in `{` and `}`.
 fn screen(rows: &[&str], drawn: bool) -> Frame {
     let cell = |text: &str, flags: u16| Cell {

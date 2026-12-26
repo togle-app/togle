@@ -1,6 +1,7 @@
 //! Turns sound into text. This computer hears it, unless the person chose
 //! their AI service for that. Nothing else in the host sends sound anywhere.
 mod catalog;
+mod install;
 mod library;
 mod recognizer;
 pub mod worker;
@@ -14,6 +15,7 @@ use std::time::Duration;
 use togle_session::voice::{SpeechState, language_name};
 
 pub use catalog::home;
+pub use install::{Engine, Files, Install};
 pub use recognizer::Source;
 
 /// The samples per second every recognizer wants.
@@ -28,6 +30,9 @@ const UNSURE_DICTATION: f32 = 0.6;
 const NOISY_DB: f32 = 25.0;
 /// Whisper would guess at a shorter sound in which Parakeet hears nothing.
 const SHORT_SOUND: usize = RATE * 3 / 2;
+
+/// How long an answer may take when everything else goes first.
+const QUIET_ANSWER: Duration = Duration::from_secs(300);
 
 /// Lines Whisper invents on silence or noise.
 const INVENTED: &[&str] = &[
@@ -76,14 +81,21 @@ pub struct Local {
 }
 
 impl Local {
-    fn open(program: &Path, installed: &Installed) -> Result<Self> {
-        let start = |kind: &'static str, recipe: &Option<catalog::Recipe>, limits: Limits| {
+    /// A quiet one gives way to everything else on this computer, so an
+    /// answer can take long without being stuck.
+    fn open(program: &Path, installed: &Installed, quiet: bool) -> Result<Self> {
+        let start = |kind: &'static str, recipe: &Option<catalog::Recipe>, mut limits: Limits| {
             let Some(recipe) = recipe.clone() else {
                 return Ok(None);
             };
+            if quiet {
+                limits.answer = QUIET_ANSWER;
+            }
             let program = program.to_path_buf();
             let recognizer = Recognizer::new(kind, limits, move || {
-                Ok(Box::new(worker::Worker::start(&program, kind, &recipe)?))
+                Ok(Box::new(worker::Worker::start(
+                    &program, kind, &recipe, quiet,
+                )?))
             })?;
             Ok::<_, anyhow::Error>(Some(Box::new(recognizer) as Box<dyn Recognize>))
         };
@@ -305,9 +317,17 @@ impl Speech {
         {
             return Ok(Some(local.clone()));
         }
-        let local = Arc::new(Local::open(&self.program, &installed)?);
+        let local = Arc::new(Local::open(&self.program, &installed, false)?);
         self.open = Some((installed, local.clone()));
         Ok(Some(local))
+    }
+
+    /// The same files for work that nobody waits for, and to fetch them.
+    pub fn files(&self) -> Files {
+        Files {
+            program: self.program.clone(),
+            home: self.home.clone(),
+        }
     }
 
     pub fn state(&mut self, language: &str) -> SpeechState {

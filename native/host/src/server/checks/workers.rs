@@ -8,10 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use togle_session::{
-    AgentProfile, Provider,
-    checks::{RESERVE, Worker},
-};
+use togle_session::{AgentProfile, Provider, checks::Worker};
 
 pub(in crate::server) struct Choice {
     pub worker: Worker,
@@ -66,6 +63,7 @@ impl Host {
     ) -> Result<Roster> {
         let project = digest((folder, local::project_id(folder)?))?;
         let now = workspace::now();
+        let reserve = self.control.reserve();
         let mut reading = match refresh {
             Refresh::ServiceReview | Refresh::ScheduleReview => self.meter.review_settling(),
             Refresh::None => self.meter.settling(),
@@ -94,6 +92,7 @@ impl Host {
             }
         }
         let mut choices = Vec::new();
+        let chosen = local::offers::chosen();
         for provider in Provider::ALL {
             let Some(program) = local::executable(provider) else {
                 continue;
@@ -102,9 +101,11 @@ impl Host {
                 continue;
             };
             let executable = (&program, meta.len(), meta.modified().ok());
-            let Ok(profiles) = local::read_profiles(provider) else {
+            let Ok(mut profiles) = local::read_profiles(provider) else {
                 continue;
             };
+            // Among equals the one that someone chose for its account runs.
+            profiles.sort_by_key(|profile| !chosen.contains(&profile.schedule_key()));
             for profile in profiles {
                 let account = local::account(provider, &profile.id)?;
                 let home = &account.home;
@@ -113,7 +114,7 @@ impl Host {
                 };
                 let key = digest((&generation, &executable, &project, &profile.name))?;
                 let mut allowance = if provider == Provider::Codex {
-                    self.meter.allowance(&profile.id, now, signed_in)
+                    self.meter.allowance(&profile.id, now, signed_in, reserve)
                 } else {
                     Default::default()
                 };
@@ -162,7 +163,7 @@ impl Host {
                         name,
                         remaining: allowance.remaining,
                         automatic: allowance.verified
-                            && allowance.remaining.is_some_and(|left| left > RESERVE),
+                            && allowance.remaining.is_some_and(|left| left > reserve),
                     },
                     service_busy: unavailable,
                     can_refresh,

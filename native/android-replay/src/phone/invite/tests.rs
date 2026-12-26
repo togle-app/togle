@@ -53,7 +53,7 @@ fn review(name: &str) -> InviteStep {
     }
 }
 
-/// Draws the sheet and returns its words, and what a press on `label` asks for.
+/// Draws the dialog and returns its words, and what a press on `label` asks for.
 fn draw(stage: &Stage, label: &str) -> (Vec<String>, Option<Press>) {
     let ctx = egui::Context::default();
     togle_native_terminal::theme::apply(&ctx);
@@ -69,13 +69,15 @@ fn draw(stage: &Stage, label: &str) -> (Vec<String>, Option<Press>) {
             ..Default::default()
         };
         ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                press = content(ui, stage, None);
-            });
+            let shown = dialog(Fields::new(ctx), stage, None);
+            let seen = view::dialog(ctx, Id::new("add-device"), true, shown);
+            press = press.or(seen.actions.into_iter().next());
         })
     };
     let mut words = Vec::new();
     let mut target = None;
+    // A new dialog only finds its size in the first frame.
+    frame(Vec::new());
     let output = frame(Vec::new());
     for (id, node) in output.platform_output.accesskit_update.unwrap().nodes {
         if node.role() == accesskit::Role::TextRun {

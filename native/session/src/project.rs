@@ -106,8 +106,109 @@ impl ProjectTaskResult {
             Self::Denied => Err("This device can no longer edit that task."),
             Self::Invalid => Err("Check the task name and try again."),
             Self::Unavailable => {
-                Err("The host could not save this task. Refresh Tasks before trying again.")
+                Err("The computer could not save this task. Refresh Tasks before trying again.")
             }
         }
+    }
+}
+
+/// A computer offers this to a phone that may add to-dos there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectTaskOffer {
+    pub grant: String,
+}
+
+/// A to-do that a phone adds on a computer. No agent starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectTaskAdd {
+    pub grant: String,
+    /// The phone's own name for this copy, so that a second request adds
+    /// nothing.
+    pub key: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default)]
+    pub account: crate::TaskAccount,
+    /// The shared message that a suggestion came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::InboxAccess>,
+}
+
+pub const TASK_TITLE_LIMIT: usize = 180;
+pub const TASK_NOTES_LIMIT: usize = 2_000;
+
+impl ProjectTaskAdd {
+    pub fn valid(&self) -> bool {
+        let token = |text: &str| {
+            (8..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        token(&self.grant)
+            && token(&self.key)
+            && valid_title(&self.title)
+            && self.notes.len() <= TASK_NOTES_LIMIT
+            && !self
+                .notes
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum ProjectTaskAddResult {
+    Added {
+        id: u64,
+    },
+    /// The message has a task there already.
+    AlreadyAdded,
+    Changed,
+    Denied,
+    Invalid,
+    Unavailable,
+}
+
+impl ProjectTaskAddResult {
+    pub fn check(self) -> Result<(), &'static str> {
+        match self {
+            Self::Added { id } if id != 0 => Ok(()),
+            Self::AlreadyAdded => Ok(()),
+            Self::Changed => Err("Access changed on that computer. Check the task and try again."),
+            Self::Denied => Err("This phone may not add tasks on that computer."),
+            Self::Invalid => Err("Check the task name and details, then try again."),
+            Self::Added { .. } | Self::Unavailable => {
+                Err("The computer could not save this task. Try again.")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_to_do_needs_a_name_and_keeps_its_details_short() {
+        let add = ProjectTaskAdd {
+            grant: "0".repeat(32),
+            key: "1a2b3c4d5e".into(),
+            title: "Check the launch copy".into(),
+            notes: "Two lines.\nBy Friday.".into(),
+            account: crate::TaskAccount::Personal,
+            source: None,
+        };
+        assert!(add.valid());
+        let with = |change: fn(&mut ProjectTaskAdd)| {
+            let mut other = add.clone();
+            change(&mut other);
+            other.valid()
+        };
+        assert!(!with(|add| add.title = "  ".into()));
+        assert!(!with(|add| add.title = "a".repeat(TASK_TITLE_LIMIT + 1)));
+        assert!(!with(|add| add.title = "two\nlines".into()));
+        assert!(!with(|add| add.notes = "a".repeat(TASK_NOTES_LIMIT + 1)));
+        assert!(!with(|add| add.key = "not hex".into()));
+        assert!(ProjectTaskAddResult::Added { id: 0 }.check().is_err());
     }
 }

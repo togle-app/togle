@@ -1,6 +1,6 @@
 //! Local subject placement and folding. The grouping preference doesn't
 //! participate in session lookup, workspace ownership, or access checks.
-use super::{MAX_ENTRIES, eligible};
+use super::eligible;
 use anyhow::{Context, Result, ensure};
 use togle_session::{AgentGroups, Session, SubjectFold};
 
@@ -68,14 +68,13 @@ pub(super) fn fold(
                     && groups.subject(s) == Some(subject.as_str()))
                 .nth(1)
                 .is_some(),
-        "This subject is no longer shown. Check the Agents list."
+        "This subject is no longer shown. Check the list in Sessions."
     );
     let folds = &mut groups.subjects.folded;
     folds.retain(|at| {
         at.group != group || at.earlier != earlier || at.subject.to_lowercase() != lower
     });
     if folded {
-        ensure!(folds.len() < MAX_ENTRIES, "Too many folded subjects.");
         folds.push(SubjectFold {
             group,
             subject,

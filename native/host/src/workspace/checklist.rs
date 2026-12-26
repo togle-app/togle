@@ -5,25 +5,27 @@
 //! The rows of the last look tell who changed what. A change in the editor
 //! goes into Tasks, and a change in Tasks goes into the file.
 use super::{
-    MAX_TASKS, Records, Workspace,
+    Records, Workspace,
     migration::{
         IMPORTED, Item, LIMIT, checklist_id, imported_task_id, item, lower_hex, new_checklist_id,
     },
     now,
 };
-use anyhow::{Context, Result, ensure};
+use crate::save;
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File},
-    io::{ErrorKind, Read, Write},
+    io::{BufReader, ErrorKind, Read},
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError, sync_channel},
     time::SystemTime,
 };
 use togle_session::Task;
 
 pub(crate) const FILE: &str = "to-do.md";
-const ROWS: &str = "to-do-rows.json";
+pub(super) const ROWS: &str = "to-do-rows.json";
 const TITLE: &str = "# To do";
 
 type Stamp = (SystemTime, u64);
@@ -47,10 +49,15 @@ pub(crate) struct Checklist {
     rows: Rows,
     /// The file as it was when it was last read or written here.
     seen: Option<Stamp>,
+    /// The version of the tasks that agreed with the file.
+    agreed: Option<u64>,
     /// A change that an editor may still be writing.
     changing: Option<Stamp>,
     /// A file that this host cannot read. It waits for the next change.
     unread: Option<Stamp>,
+    /// The saved rows lack some that are known here, because a save failed.
+    behind: bool,
+    writing: Option<Writing>,
 }
 
 /// The words of a task as one line of the file. Comment marks would break
@@ -86,32 +93,99 @@ fn read(file: &Path) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-fn write(file: &Path, bytes: &[u8]) -> Result<()> {
-    let folder = file.parent().context("Missing workspace directory")?;
-    let mut next = tempfile::NamedTempFile::new_in(folder)?;
-    next.write_all(bytes)?;
-    next.as_file().sync_all()?;
-    next.persist(file)?;
-    Ok(())
+/// What another thread writes now. The host goes on meanwhile.
+struct Writing {
+    done: Receiver<Result<Option<Stamp>>>,
+    rows: Rows,
+    /// The tasks that came from new lines of the file.
+    added: Vec<u64>,
+    /// The version of the tasks that it has.
+    version: u64,
+}
+
+/// The file first. A row that is newer than its line would look like a change
+/// that a person made.
+fn write(
+    file: &Path,
+    read: Option<Stamp>,
+    text: Option<String>,
+    rows: Option<Vec<u8>>,
+) -> Result<Option<Stamp>> {
+    if let Some(text) = text {
+        save::put(file, text.as_bytes(), || {
+            // Someone saved it in an editor since it was read.
+            ensure!(stamp(file) == read, "{FILE} changed");
+            Ok(())
+        })?;
+    }
+    let seen = stamp(file);
+    if let Some(rows) = rows {
+        save::put(&file.with_file_name(ROWS), &rows, || Ok(()))?;
+    }
+    Ok(seen)
 }
 
 impl Checklist {
     pub fn open(root: &Path) -> Self {
         let rows = File::open(root.join(ROWS)).ok();
-        let rows = rows.and_then(|file| serde_json::from_reader(file.take(LIMIT)).ok());
+        let rows = rows.map(|file| BufReader::new(file.take(LIMIT)));
+        let rows = rows.and_then(|file| serde_json::from_reader(file).ok());
         Self {
             file: root.join(FILE),
             rows: rows.unwrap_or_default(),
             seen: None,
+            agreed: None,
             changing: None,
             unread: None,
+            behind: false,
+            writing: None,
+        }
+    }
+
+    /// Takes over what was written. Returns false while that still runs.
+    fn written(&mut self) -> Result<bool> {
+        let Some(writing) = &self.writing else {
+            return Ok(true);
+        };
+        let done = match writing.done.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => Err(anyhow!("{FILE} was not written")),
+            Ok(done) => done,
+        };
+        let Some(writing) = self.writing.take() else {
+            return Ok(true);
+        };
+        match done {
+            Ok(seen) => {
+                self.seen = seen;
+                self.rows = writing.rows;
+                self.behind = false;
+                self.agreed = Some(writing.version);
+                Ok(true)
+            }
+            Err(error) => {
+                // The next look finds the new lines again. They have a task.
+                let mut rows = writing.rows;
+                self.behind |= !writing.added.is_empty();
+                let added = writing.added.into_iter();
+                self.rows
+                    .extend(added.filter_map(|id| Some((id, rows.remove(&id)?))));
+                Err(error)
+            }
         }
     }
 
     /// Brings Tasks and the file together. The host calls it once a second,
     /// and most of the time there is nothing to do.
     pub fn sync(&mut self, workspace: &mut Workspace) -> Result<()> {
+        if !self.written()? {
+            return Ok(());
+        }
         let stamp = stamp(&self.file);
+        let version = workspace.task_version();
+        if stamp.is_some() && stamp == self.seen && self.agreed == Some(version) {
+            return Ok(());
+        }
         let tasks = workspace.tasks();
         let agreed = tasks.len() == self.rows.len()
             && tasks.iter().all(|task| {
@@ -121,7 +195,9 @@ impl Checklist {
         let unread = stamp.is_some() && stamp == self.unread;
         // The first task makes the file.
         let nothing = stamp.is_none() && agreed && tasks.is_empty();
-        if agreed && stamp == self.seen && stamp.is_some() || unread || nothing {
+        let same = agreed && stamp == self.seen && !self.behind;
+        if same && stamp.is_some() || unread || nothing {
+            self.agreed = agreed.then_some(version);
             return Ok(());
         }
         if stamp != self.seen && stamp.is_some() && stamp != self.changing {
@@ -133,17 +209,34 @@ impl Checklist {
         let text = read(&self.file).inspect_err(|_| self.unread = stamp)?;
         let mut merge = Merge::new(workspace, &self.rows)?;
         let next = merge.file(text.as_deref())?;
+        let added = std::mem::take(&mut merge.added);
         let rows = merge.finish(workspace)?;
-        if text.as_deref() != Some(&next) {
-            write(&self.file, next.as_bytes())?;
+        let next = (text.as_deref() != Some(&next)).then_some(next);
+        let list = (rows != self.rows || self.behind)
+            .then(|| serde_json::to_vec(&rows))
+            .transpose()?;
+        let version = workspace.task_version();
+        if next.is_none() && list.is_none() {
+            self.seen = self::stamp(&self.file);
+            self.agreed = Some(version);
+            return Ok(());
         }
-        self.seen = self::stamp(&self.file);
-        if rows != self.rows {
-            let folder = self.file.parent().context("Missing workspace directory")?;
-            write(&folder.join(ROWS), &serde_json::to_vec(&rows)?)?;
-            self.rows = rows;
-        }
-        Ok(())
+        let (tell, done) = sync_channel(1);
+        let file = self.file.clone();
+        // A row says that its task was saved. After a power loss, a row
+        // without a task would take the line of the person away.
+        let tasks = save::so_far(&workspace.path);
+        save::beside(move || {
+            let written = tasks.wait().and_then(|()| write(&file, stamp, next, list));
+            let _ = tell.send(written);
+        });
+        self.writing = Some(Writing {
+            done,
+            rows,
+            added,
+            version,
+        });
+        self.written().map(|_| ())
     }
 }
 
@@ -151,10 +244,14 @@ impl Checklist {
 struct Merge<'a> {
     before: &'a Rows,
     records: Records,
+    /// Where each task stands in the records.
+    places: HashMap<u64, usize>,
     changed: bool,
+    added: Vec<u64>,
     removed: Vec<u64>,
     sessions: BTreeMap<u64, Vec<u64>>,
     ids: BTreeMap<u64, String>,
+    names: HashSet<String>,
     known_ids: usize,
     after: Rows,
 }
@@ -171,11 +268,14 @@ impl<'a> Merge<'a> {
         let sessions = workspace.tasks().into_iter();
         Ok(Self {
             before,
+            places: places(&workspace.records.tasks),
             records: workspace.records.clone(),
             changed: false,
+            added: Vec::new(),
             removed: Vec::new(),
             sessions: sessions.map(|task| (task.id, task.sessions)).collect(),
             known_ids: ids.len(),
+            names: ids.values().cloned().collect(),
             ids,
             after: Rows::new(),
         })
@@ -273,19 +373,24 @@ impl<'a> Merge<'a> {
         if there.is_empty() && self.before.len() > 1 {
             return;
         }
-        for id in self.before.keys().filter(|id| !there.contains(*id)) {
-            let before = self.records.tasks.len();
-            self.records.tasks.retain(|task| task.id != *id);
-            if self.records.tasks.len() < before {
-                self.records.inbox.unlink(*id);
-                self.removed.push(*id);
-                self.changed = true;
-            }
+        let gone = self.before.keys().filter(|id| !there.contains(*id));
+        let gone: BTreeSet<_> = gone.filter(|id| self.places.contains_key(*id)).collect();
+        if gone.is_empty() {
+            return;
         }
+        self.records.tasks.retain(|task| !gone.contains(&task.id));
+        for id in gone {
+            self.records.inbox.unlink(*id);
+            self.removed.push(*id);
+        }
+        self.places = places(&self.records.tasks);
+        self.changed = true;
     }
 
     fn task(&self, id: u64) -> Option<&Task> {
-        self.records.tasks.iter().find(|task| task.id == id)
+        self.places
+            .get(&id)
+            .map(|&place| &self.records.tasks[place])
     }
 
     /// The line as it stands from now on. None when its task was removed.
@@ -298,7 +403,7 @@ impl<'a> Merge<'a> {
             }
             None => match self.add(item)? {
                 Some(id) => id,
-                // Tasks is full, or the line is too long for it.
+                // The line is too long for a task.
                 None => return Ok(Some(text.to_owned())),
             },
         };
@@ -325,8 +430,10 @@ impl<'a> Merge<'a> {
         let before = self.before.get(&id);
         let title = before.is_none_or(|before| before.title != item.title);
         let done = before.is_none_or(|before| before.done != item.done);
-        let task = self.records.tasks.iter_mut().find(|task| task.id == id);
-        let Some(task) = task else { return };
+        let Some(&place) = self.places.get(&id) else {
+            return;
+        };
+        let task = &mut self.records.tasks[place];
         let title = title && line_title(&task.title) != item.title && item.title.len() <= 2_000;
         let done = done && task.done != item.done;
         if title {
@@ -343,7 +450,7 @@ impl<'a> Merge<'a> {
     }
 
     fn add(&mut self, item: &Item<'_>) -> Result<Option<u64>> {
-        if self.records.tasks.len() >= MAX_TASKS || item.title.len() > 2_000 {
+        if item.title.len() > 2_000 {
             return Ok(None);
         }
         let task = Workspace::insert_task(
@@ -357,16 +464,19 @@ impl<'a> Merge<'a> {
                 updated_at: None,
                 sessions: Vec::new(),
                 links_version: None,
+                account: Default::default(),
             },
         )?;
         // The ID of a line from another computer stays with it.
         if let Some(id) = item.work
             && id.bytes().all(lower_hex)
-            && !self.ids.values().any(|known| known == id)
+            && self.names.insert(id.to_owned())
         {
             self.ids.insert(task.id, id.to_owned());
         }
+        self.places.insert(task.id, self.records.tasks.len() - 1);
         self.changed = true;
+        self.added.push(task.id);
         Ok(Some(task.id))
     }
 
@@ -403,6 +513,11 @@ impl<'a> Merge<'a> {
         }
         Ok(self.after)
     }
+}
+
+fn places(tasks: &[Task]) -> HashMap<u64, usize> {
+    let places = tasks.iter().enumerate();
+    places.map(|(place, task)| (task.id, place)).collect()
 }
 
 impl Row {
@@ -476,6 +591,90 @@ mod tests {
 
     fn open(title: &str) -> (String, bool) {
         (title.into(), false)
+    }
+
+    #[test]
+    fn a_new_line_counts_once_its_task_is_on_the_disk() {
+        let mut desk = Desk::new();
+        desk.task("First");
+        desk.sync();
+        let rows = |desk: &Desk| fs::read(desk.root.path().join(ROWS)).unwrap();
+        let before = rows(&desk);
+        // Nobody can write the file of the tasks for a while.
+        let tasks = desk.workspace.path.clone();
+        fs::remove_file(&tasks).unwrap();
+        fs::create_dir(&tasks).unwrap();
+        desk.edit(|text| text + "- [ ] Second\n");
+        let request = save::Scope::open();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let wait = || {
+            assert!(std::time::Instant::now() < until, "nothing changed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        while desk.list.sync(&mut desk.workspace).is_ok() {
+            wait();
+        }
+        assert_eq!(rows(&desk), before);
+        assert!(desk.text().ends_with("- [ ] Second\n"));
+
+        fs::remove_dir(&tasks).unwrap();
+        while rows(&desk) == before {
+            let _ = desk.list.sync(&mut desk.workspace);
+            wait();
+        }
+        drop(request);
+        let saved = Workspace::open(desk.root.path()).unwrap();
+        let titles: Vec<_> = saved.tasks().into_iter().map(|task| task.title).collect();
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert!(titles.contains(&"First".to_owned()) && titles.contains(&"Second".to_owned()));
+    }
+
+    #[test]
+    fn a_change_in_an_editor_during_a_slow_write_stays() {
+        let mut desk = Desk::new();
+        desk.task("Water the beds");
+        desk.sync();
+        desk.edit(|text| text + "- [ ] Call Marta\n");
+        let file = desk.root.path().join(FILE);
+        let read = stamp(&file);
+        let ours = desk
+            .text()
+            .replace("Call Marta", "Call Marta <!-- togle:id=0 -->");
+        // The person saves again while the disk still takes the last write.
+        desk.edit(|text| text + "- [ ] Buy seeds\n");
+        assert!(write(&file, read, Some(ours), None).is_err());
+        assert!(desk.text().ends_with("- [ ] Call Marta\n- [ ] Buy seeds\n"));
+        desk.sync();
+        let titles = ["Water the beds", "Call Marta", "Buy seeds"];
+        assert_eq!(desk.tasks(), titles.map(open));
+    }
+
+    #[test]
+    fn a_line_gets_one_task_even_if_the_file_was_not_written() {
+        let mut desk = Desk::new();
+        desk.task("Water the beds");
+        desk.sync();
+        desk.edit(|text| text + "- [ ] Call Marta\n");
+        // Its first look only sees that the file changed.
+        desk.list.sync(&mut desk.workspace).unwrap();
+        let scope = save::Scope::open();
+        desk.list.sync(&mut desk.workspace).unwrap();
+        drop(scope);
+        let (tell, done) = sync_channel(1);
+        tell.send(Err(anyhow!("The disk is full"))).unwrap();
+        let writing = desk.list.writing.as_mut().expect("it writes beside");
+        while writing.done.try_recv().is_err() {
+            std::thread::yield_now();
+        }
+        writing.done = done;
+        assert!(desk.list.sync(&mut desk.workspace).is_err());
+        // The file has the line without a mark again.
+        desk.edit(|text| {
+            let line = text.lines().find(|line| line.contains("Marta")).unwrap();
+            text.replace(line, "- [ ] Call Marta")
+        });
+        desk.sync();
+        assert_eq!(desk.tasks(), ["Water the beds", "Call Marta"].map(open));
     }
 
     #[test]

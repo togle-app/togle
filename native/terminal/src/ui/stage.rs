@@ -1,13 +1,10 @@
 //! Draws one part of the interface for a test, says what a screen reader would
 //! say, and presses its buttons by name.
-use crate::ui::Density;
 use egui::{
-    CentralPanel, Context, Event, Frame, Pos2, RawInput, Rect, Ui, Vec2,
+    CentralPanel, Context, Event, Frame, Key, Modifiers, Pos2, RawInput, Rect, Ui, Vec2,
     accesskit::{Action, ActionRequest, Node, NodeId, Role},
     pos2,
 };
-
-pub(super) const BOTH: [Density; 2] = [Density::Desktop, Density::Touch];
 
 pub(super) struct Stage {
     ctx: Context,
@@ -59,14 +56,45 @@ impl Stage {
     /// the drawing after it returned.
     #[track_caller]
     pub fn press<T>(&self, name: &str, part: impl Fn(&mut Ui) -> T) -> T {
-        let shown = self.show(&part);
-        let request = ActionRequest {
-            target: shown.find(name).unwrap_or_else(|| panic!("no {name}")).0,
-            action: Action::Click,
-            data: None,
-        };
-        let event = Event::AccessKitActionRequest(request);
+        let event = self.wish(name, Action::Click, &part);
         self.draw(vec![event], part).answer
+    }
+
+    #[track_caller]
+    fn wish<T>(&self, name: &str, action: Action, part: impl Fn(&mut Ui) -> T) -> Event {
+        let shown = self.show(part);
+        Event::AccessKitActionRequest(ActionRequest {
+            target: shown.find(name).unwrap_or_else(|| panic!("no {name}")).0,
+            action,
+            data: None,
+        })
+    }
+
+    /// Asks the part with this name for something, as a screen reader does.
+    /// Returns how it stands then.
+    #[track_caller]
+    pub fn ask<T>(&self, name: &str, action: Action, part: impl Fn(&mut Ui) -> T) -> Shown<T> {
+        let event = self.wish(name, action, &part);
+        self.draw(vec![event], &part);
+        self.show(part)
+    }
+
+    /// Presses a key. Returns how the part stands then.
+    pub fn key<T>(&self, key: Key, part: impl Fn(&mut Ui) -> T) -> Shown<T> {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        self.draw(vec![event(true), event(false)], &part);
+        self.show(part)
+    }
+
+    /// The window gets this wide.
+    pub fn resize(&mut self, width: f32) {
+        self.size.x = width;
     }
 }
 

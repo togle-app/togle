@@ -1,36 +1,52 @@
 # Togle across your devices
 
-Togle can show and control the sessions of your other computers, servers and phones. In the code this part is called Reach. A relay passes encrypted messages between the devices and cannot read them.
+Togle can show and control the sessions of your other computers, servers and phones. In the code this part is called Reach. A relay passes encrypted messages between the devices and cannot read them. Togle’s own relay needs an account with Pro, an active trial or an invitation. Work on each computer goes on without it. [Free and Pro](../README.md#free-and-pro)
 
 A development build needs the addresses of an account service and a relay. [Device enrollment](../native/README.md#device-enrollment) lists the settings. Togle Native Dev keeps its own pairing records, so connect each device there once even if an installed Togle knows it already.
 
 ## Add a device
 
-1. On the computer that will manage the group, open **Settings → Devices**. Sign in with the code from the email and choose **Create device group**.
-2. Choose **Invite a device**. Scan the QR code with the phone app, or choose **Copy invitation** for a computer.
-3. On the other device, sign in to the same Togle account and paste the invitation.
-4. Back on the first computer, check the name and role and choose **Add device**.
+1. On the computer that will manage the group, open **Settings → Devices & access** and sign in with the code from the email. This is also possible under **Account & plan**.
+2. Choose **Add device**. The first time, this creates the group. Choose **Computer** or **Phone**, enter a name, then choose **Add computer** or **Review pairing**.
+3. For a phone, scan the QR code with the phone app. For a computer, choose **Copy invitation**.
+4. On the other computer, sign in to the same Togle account. Paste the invitation under **Use this computer in an existing group** and choose **Join device group**.
+5. Back on the first computer, check the name and choose **Approve computer** or **Approve phone**.
+6. Choose what to share. Every switch starts off.
 
-A paired phone can add devices too, from **Add device** in the app. The new device then shares the access of that phone and leaves the group together with it. A server cannot invite anyone.
+A group has one phone. Remove it before you pair another one. The phone can add computers too, from **Add device** in the app. The new device needs a name that no other device in the group has. It then shares the access of that phone and leaves the group together with it. A server cannot invite anyone.
 
 [Pair devices](development.md#pair-devices) has the steps for the Dev account and a server.
 
 ## What another device may do
 
-A new device can see the shared sessions and read their Chat. The computer that runs the work decides about everything else, separately for each device. Its shared folder sets the scope. With `TOGLE_NATIVE_SHARE_ALL=1`, a permission covers every project on that computer.
+A new device can see the shared sessions and read their Chat. The computer that runs the work decides about everything else, separately for each device. Set it there under **Settings → Devices & access**.
 
-| Choice in Settings → Devices | What it allows |
+A release build for a desktop shares every project on that computer with the devices that you allow. A host without a window shares only its shared folder. `TOGLE_NATIVE_SHARE_ALL` changes this: `1` means every project, `0` only the shared folder. The Dev scripts set it to `1`.
+
+| Switch | What it allows |
 | --- | --- |
-| **Allow control** | Stop a turn, send Chat replies and decide approvals. A phone can also watch terminals. |
-| **Allow remote Terminal** | Type in terminals. Claude Code, Codex and Hermes need this for Chat replies and approvals too, because Togle types them into their terminal. |
-| **Allow session YOLO** | Switch YOLO for a session while its terminal is open on that device. |
-| **Allow agent setup in the shared project** | See the installed agents, add accounts and start sessions. |
-| **Share project Tasks**, **Share project Inbox** and **Share project calendar** | Read each of these. Schedules, private Inbox chats and the setup of background agents are further choices. |
-| **Review Geni access** | Ask Geni on this computer from the phone. Its saved conversation is a separate choice. |
+| **Share tasks and chat** | Read the shared tasks, send Chat replies, stop a turn, decide approvals and watch terminals. **More permissions** has the two halves, **Reply in Chat** and **Share project tasks**. |
+| **Allow terminal input** | Type in terminals and open a shell in the shared folder. Claude Code, Codex and Hermes need this for Chat replies and approvals too, because Togle types them into their terminal. |
+| **Set up agents** | See the installed agents, add accounts and start sessions. |
+| **Add tasks with a new agent** | Add tasks and start an agent for them. |
+| **Allow scheduled jobs** | See the jobs, their earlier runs and control them. **Schedule new tasks** also adds jobs. |
+| **Share Inbox** and **Share Calendar** | Read the reports and events. Private Inbox chats, brief requests and the setup of checks are further switches. |
+| **Share agent usage** | See the limits of the agents on this computer. |
 
-A terminal shows everything that an agent prints, including paths and secrets. Chat hides credentials that it recognizes. An approval reaches another device only when that device can show all of it. [Chat standard](chat-standard.md)
+A phone has more switches.
 
-A change of the shared folder ends the permissions that were given for the old one. Removing a permission also removes those that depend on it. A server gets no rights over other devices.
+| Switch | What it allows |
+| --- | --- |
+| **Allow Geni on phone** | Ask Geni on this computer. Questions use the AI connection and the allowance of the computer. |
+| **Share Ask Geni history** | Read, add to and clear the saved conversation. |
+| **Allow automatic tasks** | Have Geni work through tasks that you request from the phone. |
+| **Allow YOLO on phone** | Switch YOLO for a session. |
+
+A terminal shows everything that an agent prints, including paths and secrets. Chat hides credentials that it recognizes. An approval reaches another device only when that device can show all of it. The device can refuse any other command, and it says why you can’t approve it there. [Chat standard](chat-standard.md)
+
+**Stop** ends the turn that the other device showed. If the agent works on a new turn by the time the request arrives, that turn goes on and the device says so.
+
+A change of the shared folder ends the permissions that were given for the old one. A switch that needs another one stays locked until that one is on. Removing a permission also removes those that depend on it. A server gets no rights over other devices.
 
 ## Linux without a desktop
 
@@ -45,9 +61,13 @@ A server has no desktop keyring. Its key stays in a private file under `${XDG_CO
 
 ## Remove a device or replace the managing computer
 
-**Remove** beside a device ends its membership, and that of the devices that joined through it. The managing computer signs the removal and passes it to the others. A membership lasts seven days and only the managing computer can renew it, so a removed device that was offline also loses access within a week.
+On the managing computer, choose the device under **Settings → Devices & access**, then **Review** and **Remove** with its name. This also removes the devices that joined through it. The managing computer signs the removal and passes it to the others at once. A device that is away gets it as soon as it and the managing computer are both connected again. While the managing computer is off, nobody else can pass the removal on. A device that missed it then trusts the removed one until its membership runs out. That takes at most seven days, because only the managing computer renews a membership.
 
-Choose **Copy recovery key** on the managing computer and keep the key in a password manager. On a new computer, sign in to the same account, open **Recover a device group** and choose **Replace managing computer**. This gives you a new recovery key. Your other computers join again with **Pair with replacement**. They check that the new computer proved the saved key of their old group.
+Work that a device started stops when its access ends. Its goals and schedules pause, and its sign-in for an agent ends. Messages that still waited stay in the conversation as not sent. You can resume a goal yourself, or edit such a message and send it. The same happens when you turn off the permission that the work needs. Old work stays paused after you give the access back. When you remove a computer, the rights between its sessions and yours end as well. Allow them again after you pair it.
+
+A device that was away for more than a week pairs again. Remove its old entry on the managing computer and choose **Add device**. On the device, use the new invitation under **Pair this computer again** or **Pair this phone again**. On a server, use the host command `device-rejoin`. The phone keeps its unsent drafts when it pairs with the same managing computer. Replies that waited stay unsent until you send them.
+
+Choose **Recovery options → Copy recovery key** on the managing computer and keep the key in a password manager. On a new computer, sign in to the same account, open **Use this computer in an existing group**, enter the key and choose **Replace managing computer**. This gives you a new recovery key. Your other devices join again with **Pair this computer again** or **Pair this phone again**. They check that the new computer proved the saved key of their old group.
 
 ## How the connection is protected
 

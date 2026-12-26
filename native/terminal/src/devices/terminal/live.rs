@@ -1,12 +1,13 @@
 //! A terminal on another device that sends each new screen by itself. The
 //! window takes what came and hands over keys without waiting for an answer.
 use super::{Pane, Session, TerminalClient};
-use crate::terminal_pane::{after, piece};
+use crate::terminal_pane::piece;
 use eframe::egui;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use togle_native_terminal::canvas::after;
 use togle_session::{
     Action, PairedTerminalRequest, PairedTerminalScreen, Reply, SharedTerminalPane,
 };
@@ -23,6 +24,8 @@ const BEHIND: Duration = Duration::from_millis(500);
 /// A terminal that got lost opens again by itself, but not over and over.
 const AGAIN: Duration = Duration::from_secs(10);
 const LOST: &str = "The paired terminal disconnected.";
+const BROKE: &str = "The connection broke while you typed. Check the last words.";
+const LONG: &str = "The connection was away for a while. Type the last words again.";
 
 #[derive(Default)]
 pub(super) struct Live {
@@ -30,17 +33,29 @@ pub(super) struct Live {
     pace: Pace,
     /// A prefix was accepted but a suffix still sits in this window.
     pub partial: bool,
+    /// Keys left the pane, and the host has not taken them yet.
+    pub sending: bool,
     /// The last screen that came, also while someone reads further back.
     pub newest: Option<Arc<PairedTerminalScreen>>,
     pub pages: super::history::Pages,
+    /// Someone goes further back.
+    pub up: bool,
+    /// The top line of the last page that was asked for in advance.
+    pub asked: Option<u64>,
+    /// The ticket is for a page that nobody looks at yet.
+    pub further: bool,
     /// The rows that someone reads can be different now.
     pub stale: bool,
     /// Someone went back to the newest line before older ones arrived.
     pub skip: bool,
     /// How many bytes of the keys the program has had time to show.
     pub taken: Option<u64>,
+    /// How many bytes went out over this connection.
+    sent: u64,
     /// When it last opened again by itself.
     again: Option<Instant>,
+    /// Every key before that arrived. What someone types meanwhile follows.
+    whole: bool,
 }
 
 #[derive(Default)]
@@ -112,6 +127,7 @@ impl Live {
     pub fn close(&mut self) {
         *self = Self {
             again: self.again,
+            whole: self.whole,
             ..Self::default()
         };
     }
@@ -121,7 +137,10 @@ impl Pane {
     // Work that needs an immediate host response. Once the host accepts
     // the keys, repeated UI passes only need one read per typing interval.
     fn urgent(&self) -> bool {
-        self.needs_drain() || self.scroll.is_some() || self.seeking.is_some()
+        self.needs_drain()
+            || self.scroll.is_some()
+            || self.seeking.is_some()
+            || !self.asks.is_empty()
     }
 
     /// Hands over the keys and takes what came since the last time.
@@ -131,10 +150,12 @@ impl Pane {
         client: &mut impl TerminalClient,
         session: &Session<'_>,
     ) -> Option<Vec<SharedTerminalPane>> {
+        client.wakes(ctx);
         self.newest_line(ctx, client, session);
         let handle = self.handle.filter(|_| self.live.on)?;
         let size = self.size.filter(|_| session.visible && !self.read_only);
         if !self.urgent()
+            && !client.arrived(handle)
             && let Some(wait) = self.live.pace.wait(Instant::now(), session.visible, size)
         {
             after(ctx, wait);
@@ -159,6 +180,7 @@ impl Pane {
             // refused a burst and cleared its queue. Check this before
             // retrying the bytes that didn't fit last frame.
             self.upload(ctx, client);
+            self.answer(ctx, client);
             self.send_keys(client);
             let busy = self.urgent();
             let wait = self
@@ -211,11 +233,12 @@ impl Pane {
                 Ok(Reply::Ok) => {
                     self.input.drain(..end);
                     self.sent(end);
+                    self.live.sent += end as u64;
                     self.live.partial = !self.input.is_empty();
                     self.live.pace.typed(Instant::now());
                 }
                 // A long paste is still on its way. The rest waits here.
-                Ok(Reply::DeviceReadPending) => return,
+                Ok(Reply::DeviceReadPending) => break,
                 Ok(Reply::Error(error)) => self.lose(client, error),
                 // The host may have accepted this write before the receipt
                 // went missing. Replaying it could run a command twice.
@@ -225,25 +248,53 @@ impl Pane {
                 ),
             }
         }
+        let handle = self.handle.filter(|_| self.live.on);
+        self.live.sending = handle.is_some_and(|handle| client.sending(handle));
+    }
+
+    /// The terminal opens again after a short break, right where it was.
+    pub(super) fn returns(&self) -> bool {
+        let again = self.live.again.filter(|at| at.elapsed() < AGAIN);
+        self.live.whole && again.is_some() && self.fault.is_none() && self.screen.frame.is_some()
+    }
+
+    /// After a longer break the program can show something else.
+    pub(super) fn forget_old_words(&mut self) {
+        if !self.input.is_empty() && self.live.again.is_some_and(|at| at.elapsed() >= AGAIN) {
+            self.input.clear();
+            self.screen.told(LONG);
+        }
     }
 
     /// The way to the terminal broke. It opens again by itself, and the last
-    /// screen stays until then. Keys that went out are never sent again.
+    /// screen stays until then. Keys that went out are never sent again. If
+    /// one of them has no receipt, the ones after it stay here too, because
+    /// the rest of a line can be a different command.
     fn lose(&mut self, client: &mut impl TerminalClient, error: String) {
         if self.live.partial {
             // A new lease may not be in the same prompt or paste mode.
             // A suffix on its own can be a completely different command.
-            return self.fail(
-                client,
-                "Only part of the input was sent. Reconnect and check the terminal.".into(),
-            );
+            return self.fail(client, super::line::PARTLY.into());
         }
+        let left = self.handle.map(|handle| client.unsent(handle));
+        let left = match left.unwrap_or_else(|| Ok(String::new())) {
+            Ok(words) => words,
+            Err(reason) => return self.fail(client, reason),
+        };
+        self.input.insert_str(0, &left);
+        let sent = self.live.sent.saturating_sub(left.len() as u64);
         if self.live.again.is_some_and(|at| at.elapsed() < AGAIN) {
             return self.fail(client, error);
         }
+        let whole = sent == 0 || self.live.taken >= Some(sent);
         let words = std::mem::take(&mut self.input);
         self.rest(client);
-        self.input = words;
+        if whole {
+            self.input = words;
+        } else {
+            self.screen.told(BROKE);
+        }
+        self.live.whole = whole;
         self.live.again = Some(Instant::now());
     }
 }
@@ -342,12 +393,12 @@ mod tests {
             };
             Ok(match request {
                 PairedTerminalRequest::Close => Reply::Ok,
-                _ if self.lost => Reply::Error("The paired host disconnected".into()),
+                _ if self.lost => Reply::Error("The other computer disconnected".into()),
                 PairedTerminalRequest::Input { .. } if self.full => Reply::DeviceReadPending,
                 PairedTerminalRequest::Input { .. }
                     if self.reject_tail && !self.typed.is_empty() =>
                 {
-                    Reply::Error("The paired host disconnected".into())
+                    Reply::Error("The other computer disconnected".into())
                 }
                 PairedTerminalRequest::Input { text } => {
                     self.typed.push_str(&text);
@@ -360,7 +411,7 @@ mod tests {
                     Reply::DeviceReadPending
                 }
                 PairedTerminalRequest::Follow { .. } => Reply::PairedTerminal(self.came.remove(0)),
-                PairedTerminalRequest::History { rows } => {
+                PairedTerminalRequest::History { rows, .. } => {
                     self.asked.push(rows);
                     Reply::DeviceReadTicket(2)
                 }
@@ -623,11 +674,9 @@ mod tests {
 
     #[test]
     fn rapid_wheel_turns_accumulate_while_the_first_page_is_in_flight() {
-        let mut pane = Pane {
-            handle: Some(5),
-            ..Pane::default()
+        let Some((mut pane, mut near)) = open() else {
+            return;
         };
-        let mut near = Near::default();
         pane.move_by(3);
         update(&mut pane, &mut near);
         assert_eq!(near.asked, [3]);
@@ -636,9 +685,10 @@ mod tests {
         pane.move_by(6);
         pane.move_by(-1);
         assert_eq!(pane.position(), 12);
-        // A slow response for row 3 must not pull the scroll handle back.
+        // A slow response for row 3 must not pull the scroll handle back. The
+        // rows still move with the wheel.
         update(&mut pane, &mut near);
-        assert_eq!((pane.position(), pane.history), (12, 0));
+        assert_eq!((pane.position(), pane.history), (12, 3));
         update(&mut pane, &mut near);
         assert_eq!(near.asked, [3, 12]);
         // A reversal all the way to the prompt cancels the older ticket.
@@ -646,7 +696,7 @@ mod tests {
         update(&mut pane, &mut near);
         assert_eq!(pane.position(), 0);
         assert!(pane.ticket.is_none() && pane.scroll.is_none());
-        assert_eq!(pane.input, "a");
+        assert_eq!((pane.input.as_str(), near.typed.as_str()), ("", "a"));
     }
 
     #[test]
@@ -889,6 +939,9 @@ mod tests {
         near.lost = true;
         next_poll(&mut pane, &mut near);
         assert_eq!(near.opened, 2);
-        assert_eq!(pane.fault.as_deref(), Some("The paired host disconnected"));
+        assert_eq!(
+            pane.fault.as_deref(),
+            Some("The other computer disconnected")
+        );
     }
 }

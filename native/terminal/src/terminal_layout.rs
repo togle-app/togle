@@ -1,13 +1,21 @@
-use eframe::egui::{
-    self, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Theme, Ui, pos2, vec2,
-};
+use crate::launcher::keys::taken;
+use eframe::egui::{self, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use togle_native_terminal::{terminal_look::TerminalLook, theme};
+use togle_native_terminal::{
+    pages::terminal::{
+        Connection,
+        desk::{self, FootPress, StripPress},
+    },
+    terminal_look::{TerminalLook, over_screen},
+    theme,
+    ui::{AgentMark, PANE_MARGIN},
+    view,
+};
 
 pub const MAX_PANES: usize = togle_session::MAX_TERMINAL_PANES;
-const GUTTER: f32 = 6.0;
+const GUTTER: f32 = 4.0;
 const RATIO: std::ops::RangeInclusive<f32> = 0.15..=0.85;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -221,12 +229,8 @@ impl Tree {
                 let (before, divider, after) = axis.partition(bounds, *ratio);
                 let palette = theme::palette(ui.visuals());
                 let busy = response.hovered() || response.dragged() || response.has_focus();
-                let stroke = if busy { palette.accent } else { palette.line };
-                ui.painter().rect_filled(
-                    axis.line(divider, if busy { 2.0 } else { 1.0 }),
-                    1,
-                    stroke,
-                );
+                let color = if busy { palette.accent } else { palette.line };
+                ui.painter().rect_filled(divider, 0, color);
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Other, true, axis.label())
                 });
@@ -315,14 +319,6 @@ impl Axis {
         }
     }
 
-    fn line(self, divider: Rect, thickness: f32) -> Rect {
-        let size = match self {
-            Self::Columns => vec2(thickness, divider.height()),
-            Self::Rows => vec2(divider.width(), thickness),
-        };
-        Rect::from_center_size(divider.center(), size)
-    }
-
     fn label(self) -> &'static str {
         match self {
             Self::Columns => "Resize columns",
@@ -339,247 +335,185 @@ pub enum Command {
     Close,
 }
 
+#[derive(Default)]
 pub struct Controls {
     pub split: bool,
     pub zoom: Option<Command>,
     pub close: bool,
 }
 
-/// Use the same pane chrome and controls for local and paired terminals. The
-/// whole pane has the background of its screen, from edge to edge.
-pub fn pane_ui(
-    parent: &mut Ui,
-    id: impl std::hash::Hash,
-    bounds: Rect,
-    active: Option<bool>,
-) -> Ui {
-    let palette = theme::palette(parent.visuals());
+/// Local and paired terminals have the same frame. The whole pane has the
+/// background of its screen, from edge to edge.
+pub fn pane_ui(parent: &mut Ui, id: impl std::hash::Hash, bounds: Rect) -> Ui {
     let look = TerminalLook::of(parent.ctx());
     let ground = look.palette(parent.visuals()).background;
-    let content = if let Some(active) = active {
-        let outline = if active { palette.accent } else { palette.line };
-        parent.painter().rect(
-            bounds,
-            8,
-            ground,
-            Stroke::new(1.0_f32, outline),
-            StrokeKind::Inside,
-        );
-        bounds.shrink2(vec2(6.0, 4.0).min(bounds.size() / 2.0))
-    } else {
-        parent.painter().rect_filled(bounds, 0, ground);
-        bounds
-    };
-    let mut child = parent.new_child(egui::UiBuilder::new().id(id).max_rect(content));
-    child.set_clip_rect(content.intersect(parent.clip_rect()));
-    let dark = look.dark(parent.visuals());
-    if dark != parent.visuals().dark_mode {
-        // The title and the notes have to stand out from this background.
-        let theme = if dark { Theme::Dark } else { Theme::Light };
-        child.set_style(parent.ctx().style_of(theme));
+    parent.painter().rect_filled(bounds, 0, ground);
+    over_screen(parent, id, bounds)
+}
+
+/// The place of the terminals. They reach the edges of their page, below what
+/// stands over them.
+pub fn place(ui: &Ui) -> Rect {
+    let page = (ui.max_rect() + PANE_MARGIN).intersect(ui.clip_rect());
+    let top = ui.available_rect_before_wrap().top();
+    if top <= ui.max_rect().top() + 0.5 {
+        return page;
     }
-    child
+    page.with_min_y(top.min(page.bottom()))
+}
+
+/// The program in a pane, and whether someone works there.
+pub struct Title<'a> {
+    pub text: &'a str,
+    pub mark: Option<AgentMark>,
+    pub active: bool,
 }
 
 #[derive(Default)]
 pub struct HeaderAction {
     pub focus: bool,
     pub command: Option<Command>,
-    pub toggle_input: bool,
+    /// The search opens, or closes again.
+    pub find: bool,
 }
 
+/// The strip over a pane. Only the pane that someone works in has `controls`.
 pub fn pane_header(
     ui: &mut Ui,
-    title: &str,
+    title: Title<'_>,
     zoom: Option<Command>,
     controls: Option<Controls>,
-    input: Option<bool>,
 ) -> HeaderAction {
-    let muted = theme::palette(ui.visuals()).muted;
     let mut action = HeaderAction::default();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.;
-        action.toggle_input = mark(ui, input);
-        let reserve = controls.as_ref().map_or(0., |c| {
-            (2 * u8::from(c.split) + u8::from(c.close) + u8::from(c.zoom.is_some())) as f32 * 23.
-                + 9.
-        });
-        let width = (ui.available_width() - reserve).max(12.);
-        let label = ui
-            .scope(|ui| {
-                ui.set_max_width(width);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(title).color(muted).size(11.0))
-                        .truncate()
-                        .sense(Sense::click()),
-                )
-            })
-            .inner;
-        if label.double_clicked() {
-            action.command = zoom;
+    let room = ui.available_rect_before_wrap();
+    let place = Rect::from_min_size(room.min, vec2(room.width(), desk::STRIP));
+    let builder = egui::UiBuilder::new().id(ui.id().with("strip"));
+    let mut top = ui.new_child(builder.max_rect(place));
+    // The strip belongs to the page, whatever colors its terminal has.
+    top.reset_style();
+    let p = theme::palette(top.visuals());
+    let some = controls.as_ref();
+    let strip = desk::Strip {
+        name: title.text,
+        mark: title.mark,
+        active: title.active,
+        width: room.width(),
+        splits: some.is_some_and(|controls| controls.split),
+        whole: some
+            .and_then(|controls| controls.zoom)
+            .map(|zoom| matches!(zoom, Command::Restore)),
+        closes: some.is_some_and(|controls| controls.close),
+    };
+    for press in view::show(&mut top, place, desk::strip(p, strip)).actions {
+        match press {
+            StripPress::Choose => {
+                action.focus = true;
+                let twice = |input: &egui::InputState| {
+                    let pointer = &input.pointer;
+                    pointer.button_double_clicked(PointerButton::Primary)
+                };
+                if top.input(twice) {
+                    action.command = zoom;
+                }
+            }
+            StripPress::Close => action.command = Some(Command::Close),
+            StripPress::Whole => action.command = zoom,
+            StripPress::Add => {
+                let wide = room.width() >= room.height();
+                let axis = if wide { Axis::Columns } else { Axis::Rows };
+                action.command = Some(Command::Split(axis));
+            }
+            StripPress::Right => action.command = Some(Command::Split(Axis::Columns)),
+            StripPress::Down => action.command = Some(Command::Split(Axis::Rows)),
+            StripPress::Find => action.find = true,
         }
-        action.focus = label.clicked();
-        if let Some(controls) = controls {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                action.command = controls.show(ui).or(action.command);
-            });
-        }
-    });
+    }
+    match some.and_then(|controls| controls.keys(ui)) {
+        Some(Key::D) => action.command = Some(Command::Split(Axis::Columns)),
+        Some(Key::E) => action.command = Some(Command::Split(Axis::Rows)),
+        Some(_) => action.find = true,
+        None => {}
+    }
+    // The screen begins right below it.
+    let between = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    ui.advance_cursor_after_rect(place);
+    ui.spacing_mut().item_spacing.y = between;
     action
 }
 
+/// What the line below a terminal has left between its two ends, and whether
+/// someone wants to add files.
+pub struct Foot {
+    pub rest: Rect,
+    pub attaches: bool,
+}
+
+/// The line below a terminal. `attach` says whether files can go in, and
+/// whether that works at the moment.
+pub fn foot(
+    parent: &mut Ui,
+    id: impl std::hash::Hash,
+    bar: Rect,
+    connection: &Connection,
+    attach: Option<bool>,
+) -> Foot {
+    let builder = egui::UiBuilder::new().id(parent.id().with(id));
+    let mut ui = parent.new_child(builder.max_rect(bar));
+    ui.set_clip_rect(bar.intersect(parent.clip_rect()));
+    let p = theme::palette(ui.visuals());
+    ui.painter().rect_filled(bar, 0, p.list);
+    let line = Rect::from_min_size(bar.min, vec2(bar.width(), 1.));
+    ui.painter().rect_filled(line, 0, p.line);
+    let top = bar.top() + 1.;
+    let state = view::lay(&ui, desk::state::<()>(p, connection), None, None);
+    let start = bar.left() + 14.;
+    let end = start + state.size().x;
+    state.show(&mut ui, pos2(start, top));
+    let tools = view::lay(&ui, desk::tools(p, attach), None, None);
+    let right = bar.right() - desk::TOOLS;
+    let mut attaches = false;
+    for press in tools.show(&mut ui, pos2(right, top)).actions {
+        match press {
+            FootPress::Attach => attaches = true,
+            FootPress::Shortcuts => {
+                ui.data_mut(|data| data.insert_temp(shortcuts(), true));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    let rest = Rect::from_min_max(pos2(end + 9., top), pos2(right - 6., bar.bottom()));
+    Foot { rest, attaches }
+}
+
+fn shortcuts() -> egui::Id {
+    egui::Id::new("terminal-shortcuts")
+}
+
+/// Someone pressed the button for the shortcuts, since the last look.
+pub fn wants_shortcuts(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp::<bool>(shortcuts()))
+        .is_some()
+}
+
 impl Controls {
-    pub fn show(self, ui: &mut Ui) -> Option<Command> {
-        let mut command = None;
-        ui.spacing_mut().item_spacing.x = 2.0;
-        if self.close && tool(ui, Command::Close, "Close pane") {
-            command = Some(Command::Close);
+    /// The keys for the pane that someone works in. A dialog keeps them.
+    fn keys(&self, ui: &Ui) -> Option<Key> {
+        if ui.memory(|memory| memory.top_modal_layer().is_some()) {
+            return None;
         }
-        if let Some(zoom) = self.zoom {
-            let label = if matches!(zoom, Command::Restore) {
-                "Restore panes"
-            } else {
-                "Maximize pane"
-            };
-            if tool(ui, zoom, label) {
-                command = Some(zoom);
-            }
-        }
-        if self.split {
-            // right_to_left layout presents the split controls in the product's order.
-            if tool(ui, Command::Split(Axis::Rows), "Split horizontally") {
-                command = Some(Command::Split(Axis::Rows));
-            }
-            if tool(ui, Command::Split(Axis::Columns), "Split vertically") {
-                command = Some(Command::Split(Axis::Columns));
-            }
-        }
-        command
+        let commands = Modifiers::COMMAND | Modifiers::SHIFT;
+        let splits = [Key::D, Key::E].into_iter().filter(|_| self.split);
+        ui.input_mut(|input| {
+            let mut keys = std::iter::once(Key::F).chain(splits);
+            keys.find(|key| taken(input, commands, *key))
+        })
     }
-}
-
-fn tool(ui: &mut Ui, command: Command, label: &str) -> bool {
-    let (bounds, response) = ui.allocate_exact_size(vec2(21.0, 21.0), Sense::click());
-    let palette = theme::palette(ui.visuals());
-    if response.hovered() {
-        ui.painter().rect_filled(bounds, 4, palette.raised);
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            bounds,
-            4,
-            Stroke::new(1.0_f32, palette.accent),
-            StrokeKind::Inside,
-        );
-    }
-    let center = bounds.center();
-    let point = |(x, y): (f32, f32)| center + vec2(x, y);
-    let ink = Stroke::new(
-        1.25_f32,
-        if response.hovered() {
-            palette.ink
-        } else {
-            palette.muted
-        },
-    );
-    let line = |start, end| ui.painter().line_segment([point(start), point(end)], ink);
-    match command {
-        Command::Split(axis) => {
-            ui.painter().rect_stroke(
-                Rect::from_center_size(center, vec2(12.0, 10.0)),
-                2,
-                ink,
-                StrokeKind::Middle,
-            );
-            match axis {
-                Axis::Columns => line((0.0, -5.0), (0.0, 5.0)),
-                Axis::Rows => line((-6.0, 0.0), (6.0, 0.0)),
-            };
-        }
-        Command::Maximize | Command::Restore => {
-            let offset = if matches!(command, Command::Restore) {
-                1.0
-            } else {
-                5.0
-            };
-            let arm = if matches!(command, Command::Restore) {
-                -3.5
-            } else {
-                3.5
-            };
-            for sign in [-1.0_f32, 1.0] {
-                let tip = offset * sign;
-                let base = (offset - arm) * sign;
-                line((base, tip), (tip, tip));
-                line((tip, tip), (tip, base));
-                line(
-                    (tip, tip),
-                    ((offset - arm * 1.5) * sign, (offset - arm * 1.5) * sign),
-                );
-            }
-        }
-        Command::Close => {
-            line((-4.0, -4.0), (4.0, 4.0));
-            line((-4.0, 4.0), (4.0, -4.0));
-        }
-    }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    response.on_hover_text(label).clicked()
-}
-
-// A local pane's terminal glyph doubles as the keyboard ownership control.
-// A paired or stopped pane never offers a local writer.
-fn mark(ui: &mut Ui, input: Option<bool>) -> bool {
-    let palette = theme::palette(ui.visuals());
-    let sense = if input.is_some() {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (bounds, response) = ui.allocate_exact_size(vec2(21., 21.), sense);
-    let selected = input == Some(true);
-    let color = if selected || response.has_focus() {
-        palette.accent
-    } else {
-        palette.muted
-    };
-    if input.is_some() && (response.hovered() || response.has_focus() || selected) {
-        ui.painter().rect_filled(
-            bounds,
-            4,
-            if selected {
-                palette.accent_soft
-            } else {
-                palette.raised
-            },
-        );
-    }
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            bounds,
-            4,
-            Stroke::new(1.0_f32, palette.accent),
-            StrokeKind::Inside,
-        );
-    }
-    let rect = Rect::from_center_size(bounds.center(), vec2(12., 12.));
-    let point = |x: f32, y: f32| rect.min + vec2(x, y);
-    let stroke = Stroke::new(1.15_f32, color);
-    ui.painter()
-        .line_segment([point(1.0, 3.0), point(4.0, 6.0)], stroke);
-    ui.painter()
-        .line_segment([point(4.0, 6.0), point(1.0, 9.0)], stroke);
-    ui.painter()
-        .line_segment([point(6.0, 9.0), point(11.0, 9.0)], stroke);
-    let Some(owned) = input else { return false };
-    let label = if owned { "Release input" } else { "Take input" };
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    response.on_hover_text(label).clicked()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::Theme;
 
     #[test]
     fn a_pane_has_the_background_of_its_screen_and_words_that_show_on_it() {
@@ -593,22 +527,67 @@ mod tests {
             let look = TerminalLook::read(look);
             look.set(&ctx);
             let bounds = Rect::from_min_size(pos2(10., 10.), vec2(300., 200.));
-            for active in [None, Some(false), Some(true)] {
-                let output = ctx.run(Default::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let pane = pane_ui(ui, "pane", bounds, active);
-                        assert_eq!(pane.visuals().dark_mode, look.dark(ui.visuals()));
-                    });
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let pane = pane_ui(ui, "pane", bounds);
+                    assert_eq!(pane.visuals().dark_mode, look.dark(ui.visuals()));
                 });
-                let visuals = &ctx.style().visuals;
-                let ground = look.palette(visuals).background;
-                let filled = output.shapes.iter().any(|shape| {
-                    matches!(&shape.shape, egui::Shape::Rect(part)
-                        if part.rect == bounds && part.fill == ground)
-                });
-                assert!(filled, "{look:?} {active:?}");
-            }
+            });
+            let visuals = &ctx.style().visuals;
+            let ground = look.palette(visuals).background;
+            let filled = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(part)
+                    if part.rect == bounds && part.fill == ground)
+            });
+            assert!(filled, "{look:?}");
         }
+    }
+
+    #[test]
+    fn the_keys_of_the_terminal_split_the_pane_and_open_its_search() {
+        let commands = Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT;
+        let pressed = |key, split| {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: commands,
+            };
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let mut action = HeaderAction::default();
+            let ctx = egui::Context::default();
+            theme::apply_desktop_style(&ctx);
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let controls = Controls {
+                        split,
+                        ..Controls::default()
+                    };
+                    let title = Title {
+                        text: "Codex",
+                        mark: None,
+                        active: true,
+                    };
+                    action = pane_header(ui, title, None, Some(controls));
+                });
+            });
+            let axis = match action.command {
+                Some(Command::Split(axis)) => Some(axis),
+                _ => None,
+            };
+            (axis, action.find)
+        };
+        assert!(matches!(
+            pressed(Key::D, true),
+            (Some(Axis::Columns), false)
+        ));
+        assert!(matches!(pressed(Key::E, true), (Some(Axis::Rows), false)));
+        assert!(matches!(pressed(Key::D, false), (None, false)));
+        assert!(matches!(pressed(Key::F, false), (None, true)));
     }
 
     #[test]

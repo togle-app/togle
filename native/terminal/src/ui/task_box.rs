@@ -2,18 +2,24 @@
 //! agent: buttons that open a list, tags that can be taken out, and one field
 //! that grows with its words.
 use super::{
-    Density, Icon,
-    conversation::{editor::Editor, keys::submitted},
-    glyph::Glyph,
-    lines::Passage,
+    AgentMark, Symbol,
+    banner::{next_key, place},
+    conversation::keys::submitted,
     menu::list,
-    page::{ButtonStyle, Compact, Face},
 };
-use crate::theme::{palette, primary, semibold};
+use crate::{
+    pages::{
+        route::warning,
+        tree::form::{Choices, Fields},
+    },
+    theme::{Palette, palette},
+    view::{self, *},
+};
 use egui::{
-    Align, FontId, Frame, Layout, Margin, Popup, PopupCloseBehavior, PopupKind, Rect, Response,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Frame, Layout, Margin, Popup, PopupCloseBehavior, PopupKind, Rect, ScrollArea, Stroke,
+    StrokeKind, Ui, vec2,
 };
+use taffy::prelude::AlignItems;
 use togle_session::Provider;
 
 /// The box and its window at their widest and tallest.
@@ -36,14 +42,40 @@ impl Reach {
     }
 }
 
+/// How high a list and what stands beside it are.
+const HIGH: f32 = 40.;
+/// The list in the part of the page that shows it.
+const LIST: &str = "list";
+
+/// The fields of the dialogs for new work, as a narrow window has them. The
+/// box is never wide, also where it lies over a wide window.
+fn fields(ui: &Ui) -> Fields {
+    let mut form = Fields::new(ui.ctx());
+    form.narrow = true;
+    form
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickMark {
     None,
     Computer,
+    Folder,
     Agent(Provider),
 }
 
-/// A small button with the choice in use. Its list hangs below it.
+impl PickMark {
+    fn draw<'a>(self, p: &'static Palette) -> Option<El<'a, ()>> {
+        Some(match self {
+            Self::None => return None,
+            Self::Computer => icon(Symbol::Monitor, 17.),
+            Self::Folder => icon(Symbol::Folder, 17.),
+            Self::Agent(provider) => tool_mark(p, AgentMark::from(provider), 18.),
+        })
+    }
+}
+
+/// A `select` with the choice in use, as wide as the room that is left. Its
+/// list hangs below it.
 #[derive(Clone, Copy, Debug)]
 pub struct Pick<'a> {
     /// What it chooses, for a screen reader.
@@ -59,71 +91,30 @@ pub struct Pick<'a> {
 }
 
 impl Pick<'_> {
-    fn button(self, ui: &mut Ui, enabled: bool) -> Response {
-        let colors = palette(ui.visuals());
-        let (pad, gap) = (8., 5.);
-        let mark = if self.mark == PickMark::None {
-            0.
-        } else {
-            14. + gap
-        };
-        let arrow = if self.arrow { 10. + gap } else { 0. };
-        let room = ui.available_width() - 2. * pad - mark - arrow;
-        let words = Passage::clamped(
-            ui,
-            self.text,
-            semibold(12.),
-            colors.ink,
-            17.,
-            room.max(24.),
-            1,
-        );
-        let size = vec2(words.width() + 2. * pad + mark + arrow, 23.);
-        let (id, rect) = ui.allocate_space(size.round());
-        let mut chip = ui.new_child(UiBuilder::new().max_rect(rect));
-        if !enabled {
-            chip.disable();
+    fn draw<'a>(self, form: Fields, enabled: bool) -> El<'a, ()> {
+        let mark = self.mark.draw(form.p);
+        if !self.arrow {
+            // Nobody has to choose, so it only says what it is.
+            return row()
+                .min_h(HIGH)
+                .gap(6.)
+                .font(12.5, 480)
+                .ink(form.p.muted)
+                .nowrap()
+                .maybe(mark)
+                .kid(text(self.text).ellipsis())
+                .label(format!("{}: {}", self.name, self.text));
         }
-        let response = chip.interact(rect, id, Sense::click());
-        let said = if self.text.is_empty() {
-            self.name.to_owned()
-        } else {
-            format!("{}: {}", self.name, self.text)
-        };
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, enabled, &said));
-        if !chip.is_rect_visible(rect) {
-            return response;
-        }
-        let edge = if response.has_focus() {
-            colors.accent
-        } else if enabled && response.hovered() {
-            colors.muted
-        } else {
-            colors.line
-        };
-        let line = Stroke::new(1_f32, edge);
-        chip.painter()
-            .rect(rect, 8, colors.surface, line, StrokeKind::Inside);
-        let middle = rect.center().y;
-        let place = pos2(rect.left() + pad + 7., middle);
-        let place = Rect::from_center_size(place, Vec2::splat(14.));
-        match self.mark {
-            PickMark::None => {}
-            PickMark::Computer => Glyph::Monitor.paint(chip.painter(), place, colors.ink),
-            PickMark::Agent(provider) => Icon::from(provider).paint(&chip, place, colors.ink),
-        }
-        if self.arrow {
-            let place = pos2(rect.right() - pad - 5., middle);
-            let place = Rect::from_center_size(place, Vec2::splat(10.));
-            Icon::Down.paint(&chip, place, colors.ink);
-        }
-        let start = pos2(rect.left() + pad + mark, middle - words.height() / 2.);
-        words.paint(&chip, start);
-        if self.hint.is_empty() {
-            response
-        } else {
-            response.on_hover_text(self.hint)
-        }
+        let list = form
+            .choose(LIST, self.name, &Choices::new([self.text], Some(0)))
+            .when(mark.is_some(), |el| el.pad((10., 23., 10., 42.)))
+            .when(!self.hint.is_empty(), |el| el.tip(self.hint))
+            .disabled(!enabled);
+        let mark = mark.map(|mark| {
+            let mark = mark.at(Some(11.), None, None, Some(11.));
+            mark.when(!enabled, |el| el.opacity(0.7))
+        });
+        block().kid(list).maybe(mark)
     }
 
     /// Shows the button and, while it is open, the rows of its list.
@@ -134,10 +125,10 @@ impl Pick<'_> {
         reach: &mut Reach,
         rows: impl FnOnce(&mut Ui) -> R,
     ) -> Option<R> {
-        let button = self.button(ui, enabled);
-        if !self.arrow {
-            return None;
-        }
+        let page = self.draw(fields(ui), enabled);
+        let seen = view::show_flow(ui, page.id(("pick", self.name)));
+        // Only what has a list has an answer.
+        let button = seen.answer(LIST)?.clone();
         // Every opening is a new area, so that the first frame of it measures
         // the rows and stays invisible while the window grows.
         let key = button.id.with("opening");
@@ -161,7 +152,8 @@ impl Pick<'_> {
             .gap(4.)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .open_bool(&mut opening.open);
-        let widest = if self.paths { 530. } else { 306. };
+        let widest = if self.paths { 530_f32 } else { 306. };
+        let widest = widest.max(button.rect.width() - 14.);
         let mut tall = 0.;
         let answer = list(popup, &button, widest, |ui| {
             // It takes the height of its rows, also while the window is lower.
@@ -197,104 +189,57 @@ pub fn switch<T: Copy + PartialEq>(
     ui: &mut Ui,
     choices: [(T, &str); 2],
     value: T,
-    enabled: [bool; 2],
+    enabled: bool,
 ) -> Option<T> {
-    let colors = palette(ui.visuals());
-    let words = choices.map(|(choice, label)| {
-        let ink = if choice == value {
-            primary(ui.visuals(), true, false).1
-        } else {
-            colors.muted
-        };
-        Passage::new(ui, label, semibold(12.), ink, 17., f32::INFINITY)
-    });
-    let half = words
-        .iter()
-        .map(|w| w.width())
-        .fold(0., f32::max)
-        .ceil()
-        .max(60.);
-    let size = vec2(2. * (half + 18.) + 2., 33.);
-    let (id, rect) = ui.allocate_space(size);
-    let line = Stroke::new(1_f32, colors.line);
-    let inner = rect.shrink(1.);
-    let mut pressed = None;
-    for (index, (words, (choice, label))) in words.into_iter().zip(choices).enumerate() {
-        let left = inner.left() + index as f32 * inner.width() / 2.;
-        let place = Rect::from_min_size(pos2(left, inner.top()), inner.size() * vec2(0.5, 1.));
-        let mut part = ui.new_child(UiBuilder::new().max_rect(place));
-        if !enabled[index] {
-            part.disable();
-        }
-        let response = part.interact(place, id.with(index), Sense::click());
-        let on = choice == value;
-        response.widget_info(|| {
-            WidgetInfo::selected(WidgetType::RadioButton, enabled[index], on, label)
-        });
-        if on {
-            let (fill, _) = primary(part.visuals(), true, false);
-            let mut round = egui::CornerRadius::same(7);
-            if index == 0 {
-                (round.ne, round.se) = (0, 0);
-            } else {
-                (round.nw, round.sw) = (0, 0);
-            }
-            part.painter().rect_filled(place, round, fill);
-        }
-        if response.has_focus() {
-            let ring = Stroke::new(1_f32, colors.accent);
-            part.painter()
-                .rect_stroke(place, 7, ring, StrokeKind::Inside);
-        }
-        let start = place.center() - vec2(words.width(), words.height()) / 2.;
-        words.paint(&part, start);
-        if response.clicked() && !on {
-            pressed = Some(choice);
-        }
-    }
-    ui.painter().rect_stroke(rect, 8, line, StrokeKind::Inside);
-    pressed
+    let choices = choices.map(|(choice, words)| (choice, words, None));
+    let choices = seg(view::colors(ui), &value, choices, |choice| choice);
+    let page = row().min_h(HIGH).kid(choices.disabled(!enabled));
+    let laid = lay(ui, page.id("switch"), None, None);
+    let rect = Rect::from_min_size(ui.cursor().min, laid.size());
+    let seen = laid.show(ui, rect.min);
+    ui.advance_cursor_after_rect(rect);
+    seen.actions.into_iter().find(|choice| *choice != value)
 }
 
 /// Something that goes with the task. Returns whether someone took it out.
 pub fn tag(ui: &mut Ui, words: &str, remove: &'static str) -> bool {
-    let colors = palette(ui.visuals());
-    let width = ui.available_width();
-    let font = FontId::proportional(12.);
-    let shown = Passage::clamped(ui, words, font, colors.muted, 17., width - 44., 1);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.), Sense::hover());
-    let line = Stroke::new(1_f32, colors.line);
-    ui.painter()
-        .rect(rect, 8, colors.bg, line, StrokeKind::Inside);
-    let start = pos2(rect.left() + 11., rect.center().y - shown.height() / 2.);
-    shown.show(ui, start, response.id.with("words"));
-    let place = pos2(rect.right() - 16., rect.center().y);
-    let place = Rect::from_center_size(place, Vec2::splat(18.));
-    let cross = ui.interact(place, response.id.with("remove"), Sense::click());
-    cross.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), remove));
-    let ink = if cross.hovered() || cross.has_focus() {
-        colors.ink
-    } else {
-        colors.muted
-    };
-    let mark = Rect::from_center_size(place.center(), Vec2::splat(10.));
-    Glyph::Close.paint(ui.painter(), mark, ink);
-    cross.on_hover_text(remove).clicked()
+    let p = view::colors(ui);
+    let cross = press(p)
+        .m((-3., -4., -3., 0.))
+        .to_end()
+        .pad(3.)
+        .no_shrink()
+        .ink(p.muted)
+        .kid(icon(Symbol::SmallX, 14.))
+        .label(remove)
+        .tip(remove)
+        .on(());
+    let line = flex()
+        .align(AlignItems::CENTER)
+        .gap(8.)
+        .pad((10., 12.))
+        .radius(9.)
+        .fill(p.raised)
+        .px(13.)
+        .kids([text(words).ellipsis().tip(words), cross]);
+    place(ui, ("tag", remove), line).is_some()
 }
 
 /// A muted line of the box.
-pub fn context(ui: &mut Ui, text: &str) -> Response {
-    let ink = palette(ui.visuals()).muted;
-    super::paragraph(ui, text, FontId::proportional(12.), ink, 17.)
+pub fn context(ui: &mut Ui, words: &str) {
+    let line = small(view::colors(ui), words);
+    let key = next_key(ui);
+    place::<()>(ui, key, line);
 }
 
 /// What went wrong.
-pub fn trouble(ui: &mut Ui, text: &str) -> Response {
-    let ink = palette(ui.visuals()).danger;
-    super::paragraph(ui, text, FontId::proportional(12.), ink, 17.)
+pub fn trouble(ui: &mut Ui, words: &str) {
+    let line = warning(view::colors(ui), words).m(0.).alert();
+    let key = next_key(ui);
+    place::<()>(ui, key, line);
 }
 
-/// The words of the task, with Attach before and the main button after them.
+/// The words of the task, with Attach and the main button below them.
 #[derive(Clone, Copy, Debug)]
 pub struct TaskField<'a> {
     pub hint: &'a str,
@@ -314,91 +259,70 @@ pub struct Written {
     pub send: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Press {
+    Attach,
+    Send,
+}
+
 impl TaskField<'_> {
     pub fn show(self, ui: &mut Ui, text: &mut String) -> Written {
-        let colors = palette(ui.visuals());
+        let form = fields(ui);
+        let p = form.p;
         let id = ui.make_persistent_id("task-words");
-        let mut written = Written::default();
-        let width = ui.available_width();
-        let main = Face::action(ui, Density::Desktop, self.button, ButtonStyle::Primary);
-        let button = main.size;
-        let attach = if self.attaches { 36. + 8. } else { 0. };
-        let left = if self.attaches { 7. } else { 11. };
-        let room = width - left - attach - 8. - button.x - 7.;
-        let editor = Editor {
-            id,
-            hint: self.hint,
-            label: "Task",
-            size: 13.,
-            lowest: button.y,
-            tallest: 140.,
-            // A long paste stays whole. Its first part alone never goes out.
-            limit: usize::MAX,
-        };
         // Enter sends before the field can take it as a new line.
         let enter = !self.busy && submitted(ui, id).is_some();
-        let tall = editor.height(ui, text, room);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, tall + 14.), Sense::hover());
-        let focused = ui.memory(|memory| memory.has_focus(id));
-        let edge = if focused { colors.accent } else { colors.line };
-        let line = Stroke::new(1_f32, edge);
-        ui.painter()
-            .rect(rect, 10, colors.bg, line, StrokeKind::Inside);
-        let foot = rect.bottom() - 7.;
-        if self.attaches {
-            let face = Face::compact(ui, "", Compact::Ghost)
-                .named("Attach files".to_owned())
-                .hint("Attach files");
-            let size = vec2(36., 28.);
-            let at = pos2(rect.left() + left, foot - (button.y + size.y) / 2.);
-            let place = Rect::from_min_size(at, size);
-            let pressed = face.place(ui, id.with("attach"), place, !self.busy);
-            let mark = Rect::from_center_size(place.center(), Vec2::splat(18.));
-            let ink = if self.busy { colors.muted } else { colors.ink };
-            Glyph::Plus.paint(ui.painter(), mark, ink);
-            written.attach = pressed.clicked();
-        }
-        let start = rect.min + vec2(left + attach, 7.);
-        let place = Rect::from_min_size(start, vec2(room, tall));
-        let mut words = ui.new_child(UiBuilder::new().max_rect(place));
-        if self.busy {
-            words.disable();
-        }
-        editor.show(&mut words, place, text);
+        let ready = self.ready && !self.busy;
+        // A long paste stays whole. Its first part alone never goes out.
+        let words = form.area(id, "Task", text, self.hint).disabled(self.busy);
+        let attach = self.attaches.then(|| attach(p).disabled(self.busy));
+        let send = btn(p, Look::Primary, self.button)
+            .to_end()
+            .disabled(!ready)
+            .id("send")
+            .on(Press::Send);
+        let foot = row().gap(8.).maybe(attach).kid(send);
+        let page = col()
+            .align(AlignItems::STRETCH)
+            .gap(10.)
+            .kids([words, foot]);
+        let pressed = place(ui, "task-field", page);
         if self.focus {
             ui.memory_mut(|memory| memory.request_focus(id));
         }
-        let at = pos2(rect.right() - 7. - button.x, foot - button.y);
-        let place = Rect::from_min_size(at, button);
-        let ready = self.ready && !self.busy;
-        let pressed = main.place(ui, id.with("send"), place, ready);
-        written.send = ready && (pressed.clicked() || enter);
-        written
+        Written {
+            attach: pressed == Some(Press::Attach),
+            send: ready && (enter || pressed == Some(Press::Send)),
+        }
     }
 }
 
-/// The box itself: its border, its room, and the gaps between its parts.
+/// The quiet control for files of the dialogs for new work.
+fn attach<'a>(p: &'static Palette) -> El<'a, Press> {
+    press(p)
+        .gap(5.)
+        .pad((7., 6.))
+        .font(12., 510)
+        .ink(p.muted)
+        .kids([icon(Symbol::Paperclip, 14.), text("Attach files")])
+        .id("attach")
+        .on(Press::Attach)
+}
+
+/// The room around the parts of the box, and the gaps between them. The
+/// window behind it has the color.
 pub fn task_box<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> (R, f32) {
-    let colors = palette(ui.visuals());
-    let shown = Frame::new()
-        .fill(colors.surface)
-        .inner_margin(Margin {
-            left: 14,
-            right: 14,
-            top: 12,
-            bottom: 14,
-        })
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(6., 8.);
-            ui.set_width(ui.available_width());
-            content(ui)
-        });
+    let shown = Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(8., 10.);
+        ui.set_width(ui.available_width());
+        content(ui)
+    });
     (shown.inner, shown.response.rect.height())
 }
 
 /// The line around the window. It is drawn last, over every part.
 pub fn outline(ui: &Ui, window: Rect) {
-    let line = Stroke::new(1_f32, palette(ui.visuals()).line);
+    let line = Stroke::new(1_f32, palette(ui.visuals()).border);
     ui.painter()
         .rect_stroke(window, 0, line, StrokeKind::Inside);
 }
@@ -468,13 +392,39 @@ mod tests {
     fn the_switch_answers_only_when_the_other_choice_is_pressed() {
         let stage = Stage::new(WIDTH);
         let choices = [(true, "Existing task"), (false, "New task")];
-        let part = |enabled| move |ui: &mut Ui| switch(ui, choices, false, [enabled, true]);
+        let part = |enabled| move |ui: &mut Ui| switch(ui, choices, false, enabled);
         assert_eq!(stage.press("New task", part(true)), None);
         assert_eq!(stage.press("Existing task", part(true)), Some(true));
         assert_eq!(stage.press("Existing task", part(false)), None);
         let shown = stage.show(part(true));
         let [first, second] = ["Existing task", "New task"].map(|name| shown.at(name));
-        assert!((first.width() - second.width()).abs() < 1. && first.right() <= second.left());
+        assert!(first.right() <= second.left() && (first.top() - second.top()).abs() < 1.);
+    }
+
+    #[test]
+    fn a_choice_without_a_list_only_says_what_it_is() {
+        let stage = Stage::new(WIDTH);
+        let part = |arrow, enabled| {
+            move |ui: &mut Ui| {
+                let pick = Pick {
+                    name: "Folder",
+                    text: "storefront",
+                    hint: "",
+                    mark: PickMark::Folder,
+                    arrow,
+                    paths: true,
+                };
+                let mut reach = Reach::default();
+                let open = pick.show(ui, enabled, &mut reach, |ui| {
+                    MenuItem::new("Choose…").show(ui, true);
+                });
+                open.is_some()
+            }
+        };
+        assert!(stage.show(part(false, true)).has("Folder: storefront"));
+        assert!(!stage.press("Folder: storefront", part(false, true)));
+        assert!(!stage.press("Folder: storefront", part(true, false)));
+        assert!(stage.press("Folder: storefront", part(true, true)));
     }
 
     #[test]

@@ -1,12 +1,16 @@
 //! Local phone drafts. Preserve the existing three-column records for older
 //! installations, with optional excerpts stored under the same exact key.
-use super::DRAFT_LIMIT;
+use super::{
+    DRAFT_LIMIT,
+    inbox::Papers,
+    vault::{Record, Vault},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-use togle_native_reach::{ChatLine, DeviceChat, DeviceReplyState};
+use togle_native_reach::{ChatLine, DeviceAction, DeviceChat, DeviceReplyState};
 use togle_session::{Quote, quote};
 
 /// How many replies can wait on this phone for their computers.
@@ -16,10 +20,21 @@ const OUTGOING: usize = QUEUED + DRAFT_LIMIT;
 /// How many finished messages stay hidden by their id. A computer keeps as
 /// many receipts.
 const DISMISSED: usize = 48;
+const NOT_SENT_BEFORE: &str = "Not sent before this phone was paired again.";
+const UNSURE_BEFORE: &str = "This may have arrived before this phone was paired again. Check the conversation before you send it again.";
 /// A computer without receipts shows a message that it took within this time.
 const PLACED: Duration = Duration::from_secs(30);
 
 pub(super) type DraftMap = BTreeMap<(String, String), ChatDraft>;
+
+/// Whom the drafts of a phone are for: its account, the computer that manages
+/// its group, and its own key, which is a new one after every pairing.
+pub(super) type Scope = [String; 3];
+
+/// Whether both stand for one phone, maybe from before it was paired again.
+pub(super) fn same_group(one: &Scope, other: &Scope) -> bool {
+    one[..2] == other[..2]
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) struct ChatDraft {
@@ -48,6 +63,10 @@ pub(super) struct OutgoingReply {
     /// without a second copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// `at` belongs to a try that left nothing at the computer so far. Only
+    /// then it can get another time.
+    #[serde(skip)]
+    pub first_try: bool,
     /// Its session, as the computer calls it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -57,6 +76,9 @@ pub(super) struct OutgoingReply {
     /// Why it waits no longer and still did not go out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// This phone was paired again since. Only a person sends it now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     #[serde(flatten)]
     pub draft: ChatDraft,
     pub acknowledged: bool,
@@ -81,9 +103,58 @@ impl OutgoingReply {
         self.queued && self.failed.is_none()
     }
 
+    /// Its computer knows this phone by a new key now, and says nothing about
+    /// what the old one sent.
+    fn hold(&mut self) {
+        self.held = true;
+        self.queued = false;
+        self.failed = None;
+        self.acknowledged = false;
+    }
+
+    /// Why a reply that is held needs a person.
+    pub fn held_note(&self) -> Option<&'static str> {
+        let note = match self.at {
+            None => NOT_SENT_BEFORE,
+            Some(_) => UNSURE_BEFORE,
+        };
+        self.held.then_some(note)
+    }
+
+    /// The same message once more. With the same time and ID its computer
+    /// takes it only once. One that was held is a new message for it.
+    pub fn again(&mut self, chat: &DeviceChat) -> Option<DeviceAction> {
+        let ChatDraft { text, quote } = self.draft.clone();
+        if self.held {
+            let action = DeviceAction::reply_with_quote(text, quote).ok()?;
+            let DeviceAction::Send { id, at, .. } = &action else {
+                return None;
+            };
+            self.id.clone_from(id);
+            self.at = Some(*at);
+            self.first_try = true;
+            self.session = Some(chat.task.clone());
+            self.known = same_words(&chat.activity, &self.draft.words()).collect();
+            self.held = false;
+            return Some(action);
+        }
+        let at = self.at?;
+        self.problem = None;
+        let id = self.id.clone();
+        Some(DeviceAction::Send {
+            id,
+            at,
+            text,
+            quote,
+        })
+    }
+
     /// Compares it with a new report. Returns whether the conversation shows
     /// it without this copy.
     pub fn settled(&mut self, chat: &DeviceChat) -> bool {
+        if self.held {
+            return false;
+        }
         let Some(receipts) = &chat.receipts else {
             // Someone may have said the same before, and a reply that waits
             // goes out once more under its own ID.
@@ -147,7 +218,7 @@ fn reply_id(id: &str) -> bool {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Drafts {
-    pub scope: [String; 3],
+    pub scope: Scope,
     drafts: Vec<(String, String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     quotes: Vec<(String, String, Quote)>,
@@ -155,6 +226,12 @@ pub(super) struct Drafts {
     outgoing: Vec<OutgoingReply>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dismissed: Vec<String>,
+    /// The replies to letters that their computers do not have yet.
+    #[serde(default, skip_serializing_if = "Papers::is_empty")]
+    pub letters: Papers,
+    /// The phone had some, and nobody could read them.
+    #[serde(skip)]
+    pub lost: bool,
 }
 
 /// What a phone kept from the last time.
@@ -163,21 +240,52 @@ pub(super) struct Restored {
     pub drafts: DraftMap,
     pub outgoing: Vec<OutgoingReply>,
     pub dismissed: Vec<String>,
+    pub letters: Papers,
 }
 
 impl Drafts {
-    pub fn empty(scope: [String; 3]) -> Self {
+    /// What this phone kept for its group. After a new pairing with the same
+    /// computer, no reply goes out by itself. Another account and another
+    /// managing computer get nothing.
+    pub fn open(vault: &Vault, scope: Scope) -> Self {
+        let saved = vault.read(Record::Drafts).and_then(|data| {
+            let saved = data.map(|data| serde_json::from_str::<Self>(&data));
+            Ok(saved.transpose()?)
+        });
+        let Ok(saved) = saved else {
+            // The app starts without them.
+            vault.set_aside(Record::Drafts);
+            return Self {
+                lost: true,
+                ..Self::empty(scope)
+            };
+        };
+        let Some(mut saved) = saved.filter(|saved| same_group(&saved.scope, &scope)) else {
+            return Self::empty(scope);
+        };
+        if saved.scope != scope {
+            saved.scope = scope;
+            saved.outgoing.iter_mut().for_each(OutgoingReply::hold);
+            // Another permission never shows the words again.
+            saved.letters.clear();
+        }
+        saved
+    }
+
+    fn empty(scope: Scope) -> Self {
         Self {
             scope,
             drafts: Vec::new(),
             quotes: Vec::new(),
             outgoing: Vec::new(),
             dismissed: Vec::new(),
+            letters: Papers::new(),
+            lost: false,
         }
     }
 
     pub fn capture(
-        scope: [String; 3],
+        scope: Scope,
         drafts: &DraftMap,
         outgoing: &[OutgoingReply],
         dismissed: &[String],
@@ -244,6 +352,7 @@ impl Drafts {
             drafts,
             outgoing,
             dismissed: dismissed.take(DISMISSED).collect(),
+            letters: self.letters,
         }
     }
 }
@@ -318,6 +427,7 @@ mod tests {
             mut drafts,
             mut outgoing,
             dismissed,
+            ..
         } = saved.restore(&devices());
         assert_eq!(drafts.len(), 2);
         assert!(dismissed.is_empty() && outgoing[0].at.is_none());
@@ -374,6 +484,7 @@ mod tests {
             drafts: restored,
             outgoing,
             dismissed,
+            ..
         } = saved.restore(&devices());
         assert_eq!(restored, drafts);
         assert_eq!(dismissed, hidden[..1]);
@@ -500,6 +611,44 @@ mod tests {
         // One that never got there stays until its words show.
         sent.acknowledged = false;
         assert!(!sent.settled(&before));
+    }
+
+    #[test]
+    fn a_reply_from_before_a_new_pairing_goes_out_as_a_new_message() {
+        let old = "a".repeat(24);
+        let mut reply = OutgoingReply {
+            id: old.clone(),
+            queued: true,
+            draft: ChatDraft {
+                text: "Go on".into(),
+                quote: None,
+            },
+            ..OutgoingReply::default()
+        };
+        reply.hold();
+        assert!(!reply.waits());
+        assert_eq!(reply.held_note(), Some(NOT_SENT_BEFORE));
+        let said = json!([{"kind": "you", "text": "Go on", "cursor": "1"}]);
+        let chat = report(json!({"activity": said, "receipts": []}));
+        // Words that someone said before are no proof that it arrived.
+        assert!(!reply.settled(&chat) && !reply.settled(&report(json!({"activity": said}))));
+        let Some(DeviceAction::Send { id, at, text, .. }) = reply.again(&chat) else {
+            panic!("nothing to send");
+        };
+        assert!(id != old && reply_id(&id) && text == "Go on");
+        assert_eq!((&reply.id, reply.at), (&id, Some(at)));
+        assert_eq!(reply.held_note(), None);
+        assert_eq!(reply.known, ["1"]);
+        // From now on it is a message as every other one.
+        let Some(DeviceAction::Send {
+            id: next, at: then, ..
+        }) = reply.again(&chat)
+        else {
+            panic!("nothing to send");
+        };
+        assert_eq!((next, then), (id, at));
+        reply.hold();
+        assert_eq!(reply.held_note(), Some(UNSURE_BEFORE));
     }
 
     #[test]

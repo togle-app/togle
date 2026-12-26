@@ -187,7 +187,7 @@ impl Row {
         }
     }
 
-    /// "Claude Code · Work · TSOL"
+    /// "Claude Code · Work · VEGA"
     pub fn place(&self) -> String {
         format!("{} · {}", self.agent(), self.host)
     }
@@ -341,7 +341,7 @@ impl Question {
         Err(told(match need {
             Need::Yolo => "This phone cannot change YOLO. Check its access on the computer.",
             Need::Terminal | Need::Start => {
-                "This phone cannot control agents. Check its access in Devices on the computer."
+                "This phone cannot control agents. On the computer, check its access under Settings → Devices & access."
             }
             _ => "This is not available here. Open Togle on the computer.",
         }))

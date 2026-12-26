@@ -1,12 +1,12 @@
 # Dictation
 
-A voice build of the Togle desktop types what you say into the text field with the cursor. On Windows that field can belong to any app. On [macOS](macos.md) and [Linux](linux.md) it is a field in the Togle window. The [keys](../README.md#keys) table shows how to start and stop.
+A voice build of the Togle desktop types what you say into the text field with the cursor. On Windows that field can belong to any app. On [macOS](macos.md) and [Linux](linux.md) it is a field in the Togle window. The [keys](../README.md#keys) table shows how to start and stop. You can change the keys under **Settings → Keyboard shortcuts**.
 
 ## Speech recognition
 
 Togle recognizes speech on your computer by default, and the sound stays there. It uses Parakeet TDT 0.6B v3 for 25 European languages. Whisper checks passages that Parakeet is unsure of and hears the other languages.
 
-The Rust app reads the speech programs and models that an installed released Togle downloaded. It cannot download them itself. In the released Togle, install them under **Settings → Voice**.
+Togle downloads the speech program and the models only after you press **Download** under **Settings → Voice & meetings** or on the page of a meeting. The button names the size. Togle checks each file against a fixed checksum before it uses it. There are builds for Windows, Linux and macOS on x64 and ARM64. An installed released Togle uses the same folder, so its files count too.
 
 | System | Folder |
 | --- | --- |
@@ -16,13 +16,17 @@ The Rust app reads the speech programs and models that an installed released Tog
 
 Set `TOGLE_SPEECH_HOME` to use another folder.
 
-Under **Settings → Voice → Speech is heard** you can choose OpenAI. Then the sound goes to OpenAI and a saved OpenAI key pays for it.
+With a connected OpenAI key you can choose OpenAI under **Settings → Voice & meetings → Speech is heard**. Then the sound goes to OpenAI and that key pays for it.
 
 **Clean up what I say** is on by default. The AI model that you connected for Geni gets the words without the sound. It adds punctuation, drops filler words and follows corrections that you make while you speak. If it takes longer than eight seconds or no model is connected, Togle types what it heard.
 
 ## Names and terms
 
-**Settings → Voice → Names and terms** holds up to 100 words with the spelling that you want. Add a “heard as” form to a word that Togle keeps getting wrong. It also holds up to 50 snippets. Say the phrase of a snippet, such as “my work email”, and Togle inserts the saved text.
+**Settings → Voice & meetings → Names and terms** holds up to 100 words with the spelling that you want. Add a “heard as” form to a word that Togle keeps getting wrong. **Snippets** below it holds up to 50 longer texts. Say the phrase of a snippet, such as “my work email”, and Togle inserts the saved text. **Try sample text** shows what your words and snippets do to a text, without a microphone.
+
+## Recent dictations
+
+Your last ten dictations stay in the tray menu under **Copy a recent dictation** until Togle closes. To keep more, turn on **Keep recent dictations** under **Settings → Voice & meetings**. Togle then keeps the last 50 for seven days, encrypted on this computer. You can copy each one there or clear them all.
 
 ## How words reach a field on Windows
 
@@ -39,7 +43,7 @@ Some fields get other treatment.
 - **A clipboard that Togle cannot save.** One line is typed instead. Longer text stays ready to copy.
 - **Pictures.** A picture that you took with Show goes in first and the words follow. A terminal gets its path in quotes.
 
-One dictation can hold 16,000 characters. Your last ten dictations stay in the tray menu under **Copy a recent dictation** until Togle closes.
+One dictation can last two minutes and hold 16,000 characters.
 
 ## Checks
 

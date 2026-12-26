@@ -2,9 +2,9 @@
 //! an imported session, and a person can save them.
 mod previews;
 use super::{Pressed, Request};
-use eframe::egui::{Ui, vec2};
+use eframe::egui::Ui;
 pub(super) use previews::Pictures;
-use togle_native_terminal::ui::{FileAction, FileTag};
+use togle_native_terminal::ui::{FileAction, FileTag, file_tags};
 use togle_session::{Action, ImageAttachment};
 
 /// Files that a dialog or the agent accepts.
@@ -12,14 +12,7 @@ const TYPES: [&str; 3] = ["png", "jpg", "jpeg"];
 
 /// A message still on its way has no transcript image to load yet.
 pub(super) fn said(ui: &mut Ui, images: &[ImageAttachment], session: u64, pressed: &mut Pressed) {
-    row(
-        ui,
-        6.,
-        images,
-        |image| (image.copied, false),
-        session,
-        pressed,
-    );
+    row(ui, images, false, |image| image.copied, session, pressed);
 }
 
 /// Over the reply that they go with.
@@ -30,45 +23,48 @@ pub(super) fn attached(
     session: u64,
     pressed: &mut Pressed,
 ) {
-    row(
-        ui,
-        10.,
-        images,
-        |image| (image.copied || copies, true),
-        session,
-        pressed,
-    );
+    let copy = |image: &ImageAttachment| image.copied || copies;
+    row(ui, images, true, copy, session, pressed);
 }
 
 fn row(
     ui: &mut Ui,
-    gap: f32,
     images: &[ImageAttachment],
-    kind: impl Fn(&ImageAttachment) -> (bool, bool),
+    draft: bool,
+    copy: impl Fn(&ImageAttachment) -> bool,
     session: u64,
     pressed: &mut Pressed,
 ) {
     if images.is_empty() {
         return;
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(gap, gap);
-        for image in images {
-            let (copy, draft) = kind(image);
-            let tag = FileTag {
-                name: &image.name,
-                draft,
-                copy,
-            };
-            match tag.show(ui) {
-                Some(FileAction::Remove) => {
-                    pressed.request = Some(Request::RemoveImage(image.id));
-                }
-                Some(FileAction::Save) => save(image, session, pressed),
-                None => {}
-            }
-        }
+    let files = images.iter().map(|image| FileTag {
+        name: &image.name,
+        copy: copy(image),
     });
+    let Some((index, action)) = file_tags(ui, draft, files) else {
+        return;
+    };
+    let image = &images[index];
+    match action {
+        FileAction::Remove => pressed.request = Some(Request::RemoveImage(image.id)),
+        FileAction::Save => save(image, session, pressed),
+    }
+}
+
+/// The files that go with a reply to the terminal of the earlier app. Returns
+/// the place of the one that someone takes out.
+#[cfg(windows)]
+pub(super) fn taken_out(ui: &mut Ui, files: &[std::path::PathBuf]) -> Option<usize> {
+    if files.is_empty() {
+        return None;
+    }
+    let names = files
+        .iter()
+        .map(|path| path.file_name().unwrap_or_default().to_string_lossy());
+    let names: Vec<_> = names.collect();
+    let tags = names.iter().map(|name| FileTag { name, copy: false });
+    file_tags(ui, true, tags).map(|(index, _)| index)
 }
 
 fn save(image: &ImageAttachment, session: u64, pressed: &mut Pressed) {

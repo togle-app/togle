@@ -28,10 +28,29 @@ function visible(app) {
   const rows=app.labels()
   return {
     has: label=>rows.some(row=>app.named(row,label)),
-    actionable: label=>rows.some(row=>app.named(row,label)&&row.includes('clickable="true"')&&row.includes('enabled="true"')),
+    composer: host=>rows.some(composer(app,host)),
     includes: text=>rows.some(row=>row.includes(text)),
-    event: name=>rows.find(row=>row.includes('="'+name+', ')),
+    // A capital heading keeps its own words.
+    heading: text=>rows.some(row=>row.toLowerCase().includes('="'+text.toLowerCase()+'"')),
+    // One row says who wrote, the subject and what this phone may read.
+    letter: title=>rows.find(row=>row.includes(title)&&row.includes('clickable="true"')),
+    event: name=>rows.find(row=>row.includes('="'+name+' · ')),
   }
+}
+
+const windows='Native fixture manager'
+const vps='Fixture VPS'
+const answers=host=>'Geni computer: '+host
+const composer=(app,host)=>row=>row.includes('class="android.widget.EditText"')&&app.named(row,'Ask on '+host+'…')
+
+// Asks Geni on the computer that the phone has chosen.
+async function ask(app,until,host,words) {
+  await app.openGeni()
+  await until(()=>visible(app).composer(host),'the composer for '+host,35)
+  await app.tapControl('Ask on '+host,composer(app,host),false)
+  app.type(words)
+  await until(()=>app.seeLabel(words),'the words for Geni on '+host)
+  await app.tapLabel('Send to Geni')
 }
 
 // Read and update the isolated server through the same private review as
@@ -143,89 +162,99 @@ export async function verifyServerGroup({owner,server,app,info,device,manager,pa
     await grant(owner,phone,'calendar')
     await grant(server,phone,'inbox_chat')
     await permit(true)
-    const {seeLabel,tapLabel,tapTab,tapEditor,type,capture}=app
+    const {seeLabel,tapLabel,tapControl,openPlace,openGeni,capture}=app
     const both=()=>{
       const screen=visible(app)
-      return screen.has('Work project update') && screen.has('Server project update') ? screen : null
+      return screen.letter('Work project update') && screen.letter('Server project update') ? screen : null
     }
-    const header='Geni runs on Fixture VPS, VPS · Codex · ChatGPT account, change Geni host'
+    const letter=title=>tapControl(title,row=>row.includes(title))
+    const header=answers(vps)
+    const model=()=>app.labels().some(row=>/="AI (?:report|checked)/.test(row))
+    // The page of a source has the same name as the button that opens it.
+    const checks=()=>visible(app).includes('Select a source to review its latest update and check schedule.')
     let paired=false
     try{
-      await tapTab('Ask Geni')
+      await openGeni()
       paired=true
-      await until(()=>seeLabel(header)&&seeLabel('Ask Geni a question'),'Geni on the VPS with the host name visible',35)
+      await until(()=>seeLabel(header)&&visible(app).composer(vps),'Geni on the VPS with the host name visible',35)
       capture('android-native-vps-geni.png')
-      await tapEditor('Ask Geni a question')
-      type('/inbox')
-      await until(()=>seeLabel('/inbox'),'the VPS Inbox shortcut')
-      await tapLabel('Send to Geni')
-      const inbox=await until(both,'the VPS model opens one Inbox on the phone',45)
+      await ask(app,until,vps,'Which model are you using?')
+      await until(model,'the VPS model answers the phone',45)
+      // The phone opens a page without a model.
+      await ask(app,until,vps,'/inbox')
+      const inbox=await until(both,'one Inbox of both computers on the phone',45)
       assert(!inbox.includes('Outside shared project') && !inbox.includes('private reply'))
-      assert(inbox.has('Urgent') && inbox.has('Updates'))
-      assert(!inbox.actionable('Work project update'),'a summary cannot open a private conversation')
-      assert(inbox.actionable('Server project update'),'the shared thread opens from the update row')
+      assert(inbox.heading('Your turn') && inbox.heading('Worth knowing'))
+      assert(inbox.letter('Work project update').includes('Summary only'),'a summary cannot open a private conversation')
+      assert(!inbox.letter('Server project update').includes('Summary only'),'the shared thread opens from its row')
       capture('android-native-multi-inbox.png')
-      await tapLabel('Check status · 2')
+      await tapLabel('Check status')
       await until(()=>{
         const screen=visible(app)
-        return screen.has('Background checks') && screen.includes('Last update ·') &&
-          screen.includes('Fixture VPS') && screen.includes('Native fixture manager')
+        return checks() && screen.includes(vps+' Email check status.') && screen.includes(windows+' Email check status.')
       },'the two published mail checks from the correct computers',24)
       capture('android-native-inbox-checks.png')
-      await tapLabel('Close')
-      await until(both,'dismiss status without launching anything',20)
-      await tapLabel('Server project update')
+      await tapLabel('Close dialog')
+      await until(()=>!checks()&&both(),'dismiss status without launching anything',20)
+      await letter('Server project update')
       const thread=await until(()=>{
         const screen=visible(app)
-        return screen.has('Server private reply')&&screen.has('Mark handled')&&screen
+        return screen.has('Back to list')&&screen.has('Mark handled')&&screen
       },'the VPS update thread',22)
-      assert(!thread.has('Work private reply'))
+      assert(!thread.includes('Work private reply'))
       capture('android-native-vps-thread.png')
       await tapLabel('Mark handled')
-      await until(async()=>both()?.has('Handled')&&(await read('inbox')).data.items[0].handled,
-        'the phone and desktop both see the one handled update',25)
+      await until(async()=>(await read('inbox')).data.items[0].handled,'the VPS keeps the mark',25)
+      await until(()=>{
+        const screen=visible(app)
+        return screen.letter('Work project update')&&!screen.letter('Server project update')
+      },'the handled update leaves Priority',25)
+      await tapLabel('Handled')
+      await until(()=>{
+        const screen=visible(app)
+        return screen.letter('Server project update')&&!screen.letter('Work project update')
+      },'the phone and desktop both see the one handled update',25)
+      await tapLabel('Priority')
       assert.equal((await owner.call('inbox_unread')).data,2,'both local fixture messages are intact')
-      await tapTab('Meetings')
+      await openPlace('Calendar')
       const agenda=await until(()=>{
         const screen=visible(app)
         return screen.event('Fixture planning')&&screen.event('VPS standup')&&screen
-      },'the group agenda from Windows and TSOL',35)
+      },'the group agenda from Windows and VEGA',35)
       const top = name => Number(agenda.event(name).match(/bounds="\[\d+,(\d+)\]/)[1])
       assert(top('VPS standup')<top('Fixture planning'))
       const time=screen=>screen.event('VPS standup')?.match(/\b\d{1,2}:\d{2} [AP]M\b/)?.[0]
       assert(time(agenda),'the requested VPS meeting has a visible local time')
       capture('android-native-multi-calendar.png')
-      await tapLabel('Check status · 2')
+      await tapLabel('Check status')
       await until(()=>{
         const screen=visible(app)
-        return screen.has('Background checks')&&screen.includes('Recurring checks off')
+        return checks()&&screen.includes(vps+' Calendar check status.')&&screen.includes(windows+' Calendar check status.')
       },'both inactive calendars without starting a check',22)
       capture('android-native-calendar-checks.png')
-      await tapLabel('Close')
+      await tapLabel('Close dialog')
       await app.openMeeting()
       const brief=await until(()=>{
         const screen=visible(app)
-        return screen.has('Review the fixture agenda.')&&screen
+        return screen.includes('Review the fixture agenda.')&&screen
       },'the desktop brief from the correct calendar')
-      assert(!brief.has('Brief from the VPS.')&&!brief.has('Start recording'))
+      assert(!brief.includes('Brief from the VPS.')&&!brief.has('Record'))
       await grant(owner,phone,'calendar',false)
       const remaining=await until(()=>{
         const screen=visible(app)
-        return !screen.has('Review the fixture agenda.')&&!screen.event('Fixture planning')&&screen.event('VPS standup')&&screen
+        return !screen.includes('Review the fixture agenda.')&&!screen.event('Fixture planning')&&screen.event('VPS standup')&&screen
       },'one host revoked while the other calendar remains',35)
       assert.equal(time(remaining),time(agenda),'the remaining meeting stays on the phone clock')
       capture('android-native-multi-calendar-revoked.png')
-      await tapTab('Ask Geni')
-      await until(()=>seeLabel(header)&&seeLabel('AI checked your request.'),'the VPS model turn retained in Geni',25)
+      await openGeni()
+      await until(()=>seeLabel(header)&&model(),'the VPS model turn retained in Geni',25)
       await permit(false)
       await until(()=>{
         const screen=visible(app)
-        return screen.has('Geni host · Fixture VPS, VPS, change Geni host') &&
-          screen.includes('Ask Geni on this VPS') &&
-          !screen.has('Ask Geni a question')&&!screen.has('AI checked your request.')
+        return screen.has(header) && screen.includes('Ask Geni on this VPS') && !screen.composer(vps) && !model()
       },'Geni access removed without switching hosts',30)
       capture('android-native-vps-geni-revoked.png')
-      console.log('LDPlayer requested Geni on TSOL and merged Windows and VPS mail and dates. One remote update changed, one calendar was withdrawn and revoking Geni cleared the reply.')
+      console.log('LDPlayer requested Geni on VEGA and merged Windows and VPS mail and dates. One remote update changed, one calendar was withdrawn and revoking Geni cleared the reply.')
       if(goalModel){
         const fixture={owner,server,phone,app,root,share,grant,read,until,phoneAccess}
         await preferServer(fixture)
@@ -242,20 +271,21 @@ export async function verifyServerGroup({owner,server,app,info,device,manager,pa
 // Choosing another available host must not submit the old editor. Exercise
 // both decisions with the real clients and check both model call counts.
 async function draftBetweenHosts({app,until,permit,root}) {
-  const {seeLabel,seeSummary,tapLabel,tapEditor,type,capture}=app
-  const desktop='Geni runs on Native fixture manager, Computer · Codex · ChatGPT account, change Geni host'
-  const server='Geni runs on Fixture VPS, VPS · Codex · ChatGPT account, change Geni host'
+  const {seeLabel,seeSummary,tapLabel,tapControl,openGeni,type,capture}=app
+  const desktop=answers(windows)
+  const server=answers(vps)
   const draft='UnsentTestQuestion'
   await permit(true)
-  await tapEditor('Ask Geni a question')
+  await openGeni()
+  await tapControl('Ask on '+windows,composer(app,windows),false)
   type(draft)
   await until(()=>seeSummary(draft),'the private unsent phone question')
   const review=async ()=>{
     await tapLabel(desktop)
-    await tapLabel('Fixture VPS')
+    await tapLabel(vps)
     const sheet=await until(()=>{
       const screen=visible(app)
-      return screen.has('Switch Geni to Fixture VPS?')&&screen.has('Keep my draft')&&screen
+      return screen.has('Switch to '+vps+'?')&&screen.has('Keep my draft')&&screen
     },'a review before changing the host')
     assert(!sheet.includes(draft))
   }
@@ -265,18 +295,18 @@ async function draftBetweenHosts({app,until,permit,root}) {
   await until(()=>seeLabel(desktop)&&seeSummary(draft),'the private draft restored only on the chosen host',30)
   await review()
   await tapLabel('Discard draft and switch')
-  const empty=async (header,description)=>{
-    const composer=await until(()=>{
+  const empty=async (host,description)=>{
+    const shown=await until(()=>{
       const screen=visible(app)
-      return screen.has(header)&&screen.has('Ask Geni a question')&&screen
+      return screen.has(answers(host))&&screen.composer(host)&&screen
     },description,30)
-    assert(!composer.includes(draft))
+    assert(!shown.includes(draft))
   }
-  await empty(server,'the selected server with an empty composer')
+  await empty(vps,'the selected server with an empty composer')
   await tapLabel(server)
-  await tapLabel('Native fixture manager')
-  await empty(desktop,'an explicit switch back to Windows')
-  assert.equal((await readFile(path.join(root,'workspace-requests.jsonl'),'utf8')).trim().split(/\r?\n/).length,2)
+  await tapLabel(windows)
+  await empty(windows,'an explicit switch back to Windows')
+  assert.equal((await readFile(path.join(root,'workspace-requests.jsonl'),'utf8')).trim().split(/\r?\n/).length,1)
   await permit(false)
   console.log('LDPlayer kept a draft on the original Geni, discarded only on confirmation, and never sent the draft to either model.')
 }
@@ -284,7 +314,7 @@ async function draftBetweenHosts({app,until,permit,root}) {
 // The model and the service job can have different destinations. Both hosts
 // have spare allowance and a usable profile. No CLI credentials are shared.
 async function preferServer({owner,server,phone,app,root,share,grant,read,until,phoneAccess}){
-  const {seeLabel,seeSummary,tapLabel,tapEditor,type,capture}=app
+  const {seeLabel,seeSummary,tapLabel,capture}=app
   const {profile}=await seedScheduleProfile({local:owner,root,folder:share,name:'Windows reports'})
   await grant(owner,phone,'inbox_agents')
   await phoneAccess.replace(['inbox','inbox_agents','calendar'])
@@ -293,23 +323,20 @@ async function preferServer({owner,server,phone,app,root,share,grant,read,until,
   const jobs=async host=>(await host.call('scheduled_jobs')).data.jobs.filter(job=>job.schedule.service==='email')
   const before=await jobs(owner)
   const existing=(await jobs(server)).length
-  await tapLabel('Geni host · Fixture VPS, VPS, change Geni host')
-  await tapLabel('Native fixture manager')
-  const header='Geni runs on Native fixture manager, Computer · Codex · ChatGPT account, change Geni host'
-  await until(()=>seeLabel(header)&&seeLabel('Ask Geni a question'),'the phone switches explicitly to the Windows Geni',30)
-  assert(!seeLabel('AI checked your request.'))
-  await tapEditor('Ask Geni a question')
-  type('Set up email')
-  await until(()=>seeLabel('Set up email'),'the plain language service request')
-  await tapLabel('Send to Geni')
+  await tapLabel(answers(vps))
+  await tapLabel(windows)
+  const header=answers(windows)
+  await until(()=>seeLabel(header)&&visible(app).composer(windows),'the phone switches explicitly to the Windows Geni',30)
+  assert(!app.labels().some(row=>/="AI (?:report|checked)/.test(row)))
+  await ask(app,until,windows,'Set up email')
   await until(()=>seeLabel('Check now and schedule')&&seeSummary('Run on Fixture VPS'),'recommended background agent on the separate server',50)
-  assert(seeLabel(header)&&seeSummary('Server reports')&&seeSummary('Recommended · VPS'))
-  assert(seeSummary('Only the check runs on Fixture VPS'))
+  assert(seeSummary('Server reports')&&seeSummary('Recommended · VPS'))
+  assert(seeSummary('Only the check runs on '+vps+'. Geni stays on '+windows+'.'))
   assert.equal((await jobs(server)).length,existing)
   capture('android-native-vps-service-review.png')
   await tapLabel('Check now and schedule')
   await until(()=>seeLabel('Pause checks'),'the VPS confirmed and scheduled the first successful check',50)
-  assert(seeLabel(header)&&seeSummary('Run on Fixture VPS'))
+  assert(seeSummary('Geni stays on '+windows)&&seeSummary('Run on Fixture VPS'))
   capture('android-native-vps-service-enabled.png')
   const remote=await jobs(server)
   assert.equal(remote.length,existing+1)
@@ -321,27 +348,25 @@ async function preferServer({owner,server,phone,app,root,share,grant,read,until,
   await phoneAccess.replace(['inbox','calendar'])
   await until(async()=>!(await jobs(server)).find(j=>j.id===report.id).enabled,'grant removal pauses the VPS job')
   await until(()=>!seeLabel('Pause checks')&&seeSummary('permission changed'),'the selected connection was revoked',45)
-  assert(seeLabel(header))
   await tapLabel('Back to Geni')
-  await until(()=>seeLabel('Ask Geni a question'),'Windows Geni stays ready independently')
+  await until(()=>seeLabel(header)&&visible(app).composer(windows),'Windows Geni stays ready independently')
   await grant(owner,phone,'inbox_agents',false)
   assert.equal((await readFile(path.join(root,'workspace-requests.jsonl'),'utf8')).trim().split(/\r?\n/).length,1)
   await assert.rejects(readFile(path.join(root,'service-checks.jsonl')), {code:'ENOENT'})
   console.log('Windows Geni stayed selected on LDPlayer. With two eligible hosts only the reviewed VPS ran the check. Windows received its report and the revoked job paused.')
 }
 
-// Geni answers on the desktop. The phone sends a new reviewed request
-// directly to the VPS. A second reviewer cannot fetch its private draft.
+// Geni answers on the desktop. The phone saves a sentence with a time
+// directly on the VPS. A second reviewer cannot fetch its instructions.
 async function scheduleOnServer({owner,server,phone,app,root,grant,until,manager,device,scope,phoneAccess}){
-  const {seeLabel,seeSummary,tapLabel,tapEditor,type,capture,labels,named,tapTab}=app
+  const {seeLabel,seeSummary,tapLabel,openGeni,capture}=app
   const jobs=async host=>(await host.call('scheduled_jobs')).data
   const before=await jobs(owner)
   const start=await jobs(server)
   const hour=(Number(new Intl.DateTimeFormat('en-GB',{timeZone:start.timezone,hour:'2-digit',hourCycle:'h23'}).format(new Date()))+5)%24
   const time=String(hour).padStart(2,'0')+':25'
-  const displayed=(hour%12||12)+':25 '+(hour>=12?'PM':'AM')
   const title='Review release builds'
-  const prompt=title+' every weekday at '+time
+  const prompt=title+' every weekday at '+time+' on '+vps
   const job=async()=>(await jobs(server)).jobs.find(j=>j.schedule.title===title)
   const grantJobs=async (host,client)=>{
     for(const view of ['tasks','schedule_control','schedule_creation'])await grant(host,client,view)
@@ -349,35 +374,29 @@ async function scheduleOnServer({owner,server,phone,app,root,grant,until,manager
   await grantJobs(owner,phone)
   await phoneAccess.replace(['inbox','calendar','tasks','schedule_control','schedule_creation'])
   await grantJobs(server,manager)
-  await tapEditor('Ask Geni a question')
-  type(prompt)
-  await until(()=>seeLabel(prompt),'the requested weekday and time')
-  await tapLabel('Send to Geni')
-  const target='Fixture VPS · shared'
-  const menu='Options for '+title
-  await until(()=>{
-    const rows=labels()
-    const first=rows.findIndex(row=>named(row,target))
-    return first>=0 && rows.some(row=>row.includes('Recommended · VPS')) &&
-      rows.findIndex(row=>row.includes('Native fixture manager · '))>first
-  },'the authorized server offered first, before Windows',70)
-  capture('android-native-vps-schedule-choices.png')
-  await tapLabel(target)
-  await until(()=>seeLabel('Schedule a job') && seeSummary('Run on Fixture VPS') && seeSummary(title) && seeSummary(time),'the server’s prefilled time and requested instructions',30)
-  if(seeLabel('Choose an agent')){
-    await tapLabel('Choose an agent')
-    await tapLabel('Server tasks · Codex')
+  const listed=async()=>{
+    const ticket=await owner.call('start_paired_service',{device,scope,request:{operation:'schedule',data:{action:'list'}}})
+    assert.equal(ticket.result,'device_read_ticket')
+    const report=await until(async()=>{
+      const answer=await owner.call('device_read',{ticket:ticket.data})
+      return answer.result!=='device_read_pending'&&answer
+    },'the paired desktop schedule list',25)
+    assert.equal(report.result,'paired_service')
+    return report.data.response.data.data
   }
-  await until(()=>seeSummary('53% left'),'the fresh allowance for the VPS scheduling worker',35)
-  capture('android-native-vps-schedule-form.png')
-  await tapLabel('Review what the agent receives')
-  await until(()=>seeLabel('Schedule job')&&seeSummary('Schedule on Fixture VPS')&&seeSummary('Weekdays at '+displayed)&&seeSummary(start.timezone),'review on the correct server clock',24)
-  assert(seeSummary('Geni runs on Native fixture manager'))
+  // The phone saves at once, so the VPS needs a current allowance first.
+  await until(async()=>{
+    const setup=(await listed()).schedule_setup
+    return setup && !setup.reading && setup.workers.some(worker=>worker.automatic)
+  },'the allowance for the VPS scheduling worker',45)
   assert(!await job())
-  capture('android-native-vps-schedule-review.png')
-  await tapLabel('Schedule job')
-  const saved=await until(job,'a schedule saved only on the server',40)
-  assert.equal(saved.schedule.profile,'profile-93')
+  await ask(app,until,windows,prompt)
+  const saved=await until(job,'a schedule saved only on the server',45)
+  await until(()=>seeSummary('Weekdays · ')&&seeSummary(' at '+time+' '+start.timezone+' · '+vps)&&seeLabel('View schedule'),
+    'the answer with the server clock and its computer',24)
+  assert(seeLabel(answers(windows)))
+  capture('android-native-vps-schedule-saved.png')
+  assert(['profile-1','profile-93'].includes(saved.schedule.profile))
   assert.equal(saved.schedule.time,time)
   assert.equal(saved.schedule.repeat,'weekdays')
   assert.equal(saved.schedule.instructions,title)
@@ -385,26 +404,20 @@ async function scheduleOnServer({owner,server,phone,app,root,grant,until,manager
   assert(saved.enabled && saved.next_at>Date.now()/1000)
   assert.equal((await jobs(server)).jobs.length,start.jobs.length+1)
   assert.deepEqual((await jobs(owner)).jobs,before.jobs)
-  await until(()=>seeLabel(menu),'the remote schedule listed on the phone',45)
+  await tapLabel('View schedule')
+  await until(()=>!seeLabel('Close Ask Geni')&&seeSummary(title),'the remote schedule listed on the phone',45)
   capture('android-native-vps-schedule-list.png')
-  const ticket=await owner.call('start_paired_service',{device,scope,request:{operation:'schedule',data:{action:'list'}}})
-  assert.equal(ticket.result,'device_read_ticket')
-  const report=await until(async()=>{
-    const answer=await owner.call('device_read',{ticket:ticket.data})
-    return answer.result!=='device_read_pending'&&answer
-  },'the paired desktop schedule list',25)
-  assert.equal(report.result,'paired_service')
-  const feed=report.data.response.data.data
+  const feed=await listed()
   assert(feed.scheduled.some(row=>row.title===title && row.details.target.id===saved.id))
   assert(!feed.schedule_setup.managed?.some(row=>row.id===saved.id))
   assert(!JSON.stringify(feed).includes('"instructions"'))
   await phoneAccess.replace(['inbox','calendar','tasks','schedule_control'])
   await until(async()=>!(await job()).enabled,'revoking the phone grant pauses the server schedule')
-  await tapTab('Ask Geni')
-  await until(()=>seeSummary('Geni runs on Native fixture manager')&&seeLabel('Ask Geni a question'),'the Geni host remained unchanged',35)
-  assert(!seeSummary('Schedule on Native fixture manager'))
-  assert.equal((await readFile(path.join(root,'workspace-requests.jsonl'),'utf8')).trim().split(/\r?\n/).length,2)
+  await openGeni()
+  await until(()=>seeLabel(answers(windows))&&visible(app).composer(windows),'the Geni host remained unchanged',35)
+  // No model read the sentence.
+  assert.equal((await readFile(path.join(root,'workspace-requests.jsonl'),'utf8')).trim().split(/\r?\n/).length,1)
   for(const host of [owner,server])await grant(host,phone,'tasks',false)
   await grant(server,manager,'tasks',false)
-  console.log('LDPlayer kept Windows Geni, selected the recommended VPS, preserved weekday timing, saved exactly one job there, separated the author from the Windows reviewer and paused on revocation.')
+  console.log('LDPlayer kept Windows Geni, scheduled one sentence on the VPS that it named, preserved weekday timing, separated the author from the Windows reviewer and paused on revocation.')
 }

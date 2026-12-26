@@ -1,14 +1,13 @@
 //! The recordings on this computer as a list, and their removal.
-use super::store::{self, Scope};
-use super::{MAX_CLIPS, Voice, audio_path, captions_path, capture_stopped, transcript_path};
+use super::shelf::{each, whole};
+use super::{Voice, audio_path, capture_stopped, transcript_path};
 use anyhow::{Result, ensure};
-use std::fs::{self, File};
+use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::time::UNIX_EPOCH;
 
-/// A finished recording. `at` is when it began, in seconds.
+/// A finished recording, with all of its files. `at` is when it began, in
+/// seconds.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Kept {
     pub meeting: u64,
@@ -20,10 +19,6 @@ pub struct Kept {
 impl Voice {
     pub fn recordings(&mut self) -> Result<Vec<Kept>> {
         self.tick();
-        let running = self
-            .recording
-            .as_ref()
-            .map(|row| (row.meeting, row.clip.load(Ordering::Acquire)));
         let folders = match fs::read_dir(self.root.join("meeting-audio")) {
             Ok(folders) => folders,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -39,33 +34,44 @@ impl Voice {
             else {
                 continue;
             };
-            for clip in 1..=MAX_CLIPS {
-                if running != Some((meeting, clip))
-                    && let Some(row) = kept(&folder.path(), meeting, clip)
-                {
-                    found.push(row);
-                }
-            }
+            // One folder that nobody can read keeps no other one away.
+            let Ok(entries) = self.shelf(meeting) else {
+                continue;
+            };
+            found.extend(entries.iter().map(|entry| Kept {
+                meeting,
+                clip: entry.id,
+                at: entry.at(),
+                seconds: (entry.length() / 1_000) as u32,
+            }));
         }
         found.sort_by_key(|row| (std::cmp::Reverse(row.at), row.meeting, row.clip));
         Ok(found)
     }
 
-    /// Removes the sound and what was written down from it.
+    /// Removes the sound of a whole recording and what was written down from
+    /// it.
     pub fn remove_recording(&mut self, meeting: u64, clip: u64) -> Result<()> {
-        ensure!((1..=MAX_CLIPS).contains(&clip), "Unknown recording");
+        ensure!(clip > 0 && whole(clip) == clip, "Unknown recording");
         self.unused(meeting, Some(clip))?;
         let folder = self.directory(meeting);
-        for path in [
-            transcript_path(&folder, clip),
-            captions_path(&folder, clip),
-            // The sound goes last. Without it the recording is off the list, so a failure before can be repeated.
-            audio_path(&folder, clip),
-        ] {
-            match fs::remove_file(path) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
-            }
+        self.transcripts.forget(&folder, meeting, clip);
+        let entries = self.shelf(meeting)?;
+        let Some(entry) = Self::entry(&entries, clip) else {
+            return Ok(());
+        };
+        let written = entry.parts.iter().filter(|part| part.words.is_some());
+        let words = written.map(|part| transcript_path(&folder, part.clip));
+        let words: Vec<_> = words.chain(entry.captions_path(&folder)).collect();
+        let sound = entry.parts.iter();
+        let sound: Vec<_> = sound.map(|part| audio_path(&folder, part.clip)).collect();
+        // The sound goes last. Without it the recording is off the list, so a failure before can be repeated.
+        for files in [words, sound] {
+            let gone = each(&files, |path| match fs::remove_file(path) {
+                Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            });
+            gone.into_iter().collect::<std::io::Result<()>>()?;
         }
         Ok(())
     }
@@ -77,17 +83,18 @@ impl Voice {
         let recording = self.recording.as_ref().is_some_and(|row| {
             row.meeting == meeting
                 && (clip.is_none() || !capture_stopped(row.control.load(Ordering::Acquire)))
-                && touches(row.clip.load(Ordering::Acquire))
+                && touches(row.id())
         });
         ensure!(!recording, "Stop the recording first.");
         let heard = self
             .transcription
             .as_ref()
-            .is_some_and(|row| row.meeting == meeting && touches(row.clip))
+            .is_some_and(|row| row.meeting == meeting && touches(row.recording))
             || self
                 .live
                 .as_ref()
-                .is_some_and(|row| row.meeting == meeting && touches(row.clip));
+                .is_some_and(|row| row.meeting == meeting && touches(row.clip))
+            || self.transcripts.works_on(meeting, clip);
         ensure!(!heard, "Wait until the recording is transcribed.");
         ensure!(
             !self
@@ -100,28 +107,10 @@ impl Voice {
     }
 }
 
-fn kept(folder: &Path, meeting: u64, clip: u64) -> Option<Kept> {
-    let file = File::open(audio_path(folder, clip)).ok()?;
-    let ended = file.metadata().ok()?.modified().ok()?;
-    let ended = ended.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-    let scope = Scope {
-        meeting,
-        clip,
-        rate: 0,
-    };
-    let (rate, bytes) = store::scan(file, scope, None).ok()?;
-    let seconds = (bytes / (u64::from(rate) * 2)) as u32;
-    Some(Kept {
-        meeting,
-        clip,
-        at: ended - i64::from(seconds),
-        seconds,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// A sealed clip has a header with its rate and blocks of samples. The list never opens them.
     fn clip(folder: &Path, name: &str, seconds: u32) {
@@ -164,7 +153,8 @@ mod tests {
         // Removing it again changes nothing, and a made-up number is refused.
         voice.remove_recording(3, 1)?;
         assert!(voice.remove_recording(3, 0).is_err());
-        assert!(voice.remove_recording(3, MAX_CLIPS + 1).is_err());
+        // This is a file in the middle of a recording.
+        assert!(voice.remove_recording(3, 1_001).is_err());
         Ok(())
     }
 }

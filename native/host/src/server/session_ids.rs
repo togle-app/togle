@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -25,6 +25,11 @@ impl CliIds {
                 .max()
                 .unwrap_or(BASE),
         }
+    }
+
+    /// Each host keeps its CLI journals alongside its own session counter.
+    pub(super) fn root(&self) -> Result<&Path> {
+        self.path.parent().context("Missing session directory")
     }
 
     // The host owns the data directory lock, and all launches (including
@@ -54,11 +59,7 @@ impl CliIds {
             .checked_add(1)
             .filter(|id| *id < LIMIT)
             .context("No more terminal session IDs are available")?;
-        let root = self.path.parent().context("Missing session directory")?;
-        let mut file = tempfile::NamedTempFile::new_in(root)?;
-        file.write_all(&next.to_le_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist(&self.path)?;
+        crate::save::first(&self.path, next.to_le_bytes().into())?;
         self.last = next;
         Ok(next)
     }

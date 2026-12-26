@@ -557,11 +557,13 @@ impl Updater {
             .spawn()
             .context("Could not start the bundled Native Dev host")?;
         let verified = (|| -> Result<()> {
-            let deadline = Instant::now() + Duration::from_secs(6);
+            let began = Instant::now();
+            let mut said = false;
             loop {
                 ensure!(
                     child.try_wait()?.is_none(),
-                    "The bundled host stopped before it was ready"
+                    "The bundled host stopped before it was ready. See {}",
+                    self.log.display()
                 );
                 if let Ok(Some(host)) = self.probe() {
                     ensure!(
@@ -573,8 +575,15 @@ impl Updater {
                     );
                     return Ok(());
                 }
+                // The first start of a version copies the data before it
+                // answers. That takes as long as the disk needs.
+                let copying = crate::earlier_data::copying(&bundle.data);
+                if copying && !said && began.elapsed() >= Duration::from_secs(2) {
+                    said = true;
+                    eprintln!("Togle copies your data before this update. This can take a minute.");
+                }
                 ensure!(
-                    Instant::now() < deadline,
+                    copying || began.elapsed() < Duration::from_secs(120),
                     "The bundled host did not become ready"
                 );
                 thread::sleep(Duration::from_millis(100));

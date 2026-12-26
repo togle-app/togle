@@ -1,13 +1,13 @@
 //! A goal can follow a journal across a verified continuation, never a
 //! shell, a profile lookalike or a new CLI launched in the same directory.
-use super::{Archive, Journal, Launch, prompt, queue};
+use super::{Archive, Journal, Launch, prompt, queue, sealed};
 use crate::geni::{account::digest, goals::act::Act};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use togle_session::{
-    AttentionId, ChatDelivery, ChatMessage, ChatRequest, PairedReply, Prompt, TurnControl,
-    geni_work::{Detail, Line, Marks, Open},
+    AttentionId, ChatDelivery, ChatMessage, FromDevice, PairedReply, TurnControl,
+    geni_work::{Detail, Line, Marks},
     goals::{GoalSession, GoalState, GoalTarget},
 };
 
@@ -19,7 +19,7 @@ pub(crate) struct Source {
     pub recent: Vec<(bool, String)>,
 }
 
-fn safe(text: &str, limit: usize) -> String {
+pub(super) fn safe(text: &str, limit: usize) -> String {
     if crate::credentials::contains_secret(text) {
         return "[redacted]".into();
     }
@@ -40,9 +40,9 @@ fn confirmed(archive: &Archive) -> impl Iterator<Item = &ChatMessage> {
 }
 
 /// Cut text ends with a mark, so nobody reads it as the whole message.
-fn clipped(text: &str, limit: usize) -> String {
+pub(crate) fn clipped(text: &str, limit: usize) -> String {
     let mut short = safe(text, limit);
-    if text.chars().count() > limit && short != "[redacted]" {
+    if short.len() < safe(text, usize::MAX).len() {
         short.push('…');
     }
     short
@@ -59,6 +59,7 @@ pub(crate) fn excerpt(messages: &[ChatMessage], earlier: bool, detail: &mut Deta
         .map(|row| Line {
             user: row.user,
             text: clipped(&row.text, Detail::LINE),
+            sender: row.sender.clone(),
         })
         .collect();
     detail.earlier = rows
@@ -77,48 +78,6 @@ fn verifies(line: &str) -> bool {
                 "test" | "tests" | "testing" | "build" | "building" | "release" | "benchmark"
             )
         })
-}
-
-/// A question with a private answer stays in the agent's own terminal, and
-/// so does a form with several questions.
-fn open(request: &ChatRequest) -> Option<Open> {
-    match &request.prompt {
-        Prompt::Questions { questions } => {
-            let [question] = questions.as_slice() else {
-                return None;
-            };
-            let choices = question.options.iter().take(8);
-            (!question.secret).then(|| Open {
-                id: format!("{}:{}", request.id, question.id),
-                question: true,
-                text: safe(&question.text, Open::TEXT),
-                folder: None,
-                choices: choices.map(|option| safe(option, 200)).collect(),
-                free: question.free,
-                approve: false,
-                refuse: false,
-            })
-        }
-        Prompt::Command {
-            command,
-            folder,
-            approve,
-            deny,
-            ..
-        } => Some(Open {
-            id: request.id.to_string(),
-            question: false,
-            text: safe(command, Open::TEXT),
-            folder: Path::new(folder)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(|name| safe(name, 120)),
-            choices: Vec::new(),
-            free: false,
-            approve: *approve,
-            refuse: *deny,
-        }),
-    }
 }
 
 impl Journal {
@@ -174,8 +133,13 @@ impl Journal {
         };
         if active {
             let chat = self.chat();
-            let requests = chat.pending.iter().filter_map(open);
-            marks.open = requests.take(Marks::OPEN).collect();
+            let waits = chat.pending.iter();
+            marks.open = waits
+                .filter_map(|request| sealed::open(&self.session, request))
+                .collect();
+            let listed = marks.open.len().min(Marks::OPEN);
+            marks.more = listed < chat.pending.len() || self.requests.beside();
+            marks.open.truncate(listed);
             marks.yolo = (chat.yolo.version != 0).then_some(chat.yolo.enabled);
         }
         let open: Vec<_> = marks.open.iter().map(|open| &open.id).collect();
@@ -184,19 +148,25 @@ impl Journal {
     }
 
     /// One reviewed message, stop or change of what waits. `origin` names the
-    /// device and the request that a message came from.
-    pub(crate) fn act(&self, act: &Act, name: &str, origin: Option<PairedReply>) -> Result<()> {
+    /// device and the request that a message came from, and `devices` everyone
+    /// who needs a right for it.
+    pub(crate) fn act(
+        &self,
+        act: &Act,
+        name: &str,
+        origin: Option<PairedReply>,
+        devices: Vec<FromDevice>,
+    ) -> Result<()> {
         let handoff = |text: &str| {
             let on_behalf = togle_session::assistant::on_behalf(name);
             format!("{on_behalf}\n{}", text.trim())
         };
         match act {
             Act::Send { text } => match origin {
-                #[cfg(feature = "reach-setup")]
-                Some(origin) => self.reply(handoff(text), None, origin, None).map(|_| ()),
-                _ => self.send_or_wait(handoff(text), None, None, false),
+                Some(origin) => self.ask(handoff(text), origin, devices),
+                None => self.send_for(devices, handoff(text), false),
             },
-            Act::Interrupt { text } => self.send_or_wait(handoff(text), None, None, true),
+            Act::Interrupt { text } => self.send_for(devices, handoff(text), true),
             Act::Stop => self.control(TurnControl::Stop).map(|_| ()),
             Act::Release => self.control(TurnControl::Send).map(|_| ()),
             Act::Withdraw { index, text } => {
@@ -231,6 +201,7 @@ impl Journal {
             detail.messages.push(Line {
                 user: row.user,
                 text: clipped(&row.text, Detail::LINE),
+                sender: row.sender.clone(),
             });
         }
         detail.messages.reverse();
@@ -325,7 +296,8 @@ impl Journal {
             prompt::Prompt::Ready => GoalState::Idle,
             prompt::Prompt::Unknown | prompt::Prompt::Typed => GoalState::Terminal,
         };
-        let can_send = terminal && state == GoalState::Idle && archive.queue.is_empty();
+        let nothing_waits = archive.queue.iter().all(|row| row.withheld);
+        let can_send = terminal && state == GoalState::Idle && nothing_waits;
         let row = GoalSession {
             target,
             title,
@@ -339,7 +311,7 @@ impl Journal {
         let mut turn = String::new();
         if evidence(&key) {
             for message in confirmed(archive).take(2) {
-                recent.push((message.user, safe(&message.text, 440)));
+                recent.push((message.by_person(), safe(&message.text, 440)));
             }
             recent.reverse();
             turn = format!(
@@ -369,5 +341,10 @@ mod tests {
     fn hides_secrets_before_clipping_and_never_splits_text() {
         assert_eq!(safe("hello\nAPI_KEY=some-secret", 6), "[redacted]");
         assert_eq!(safe("one  two 😀", 10), "one two");
+        assert_eq!(clipped("one  two 😀", 10), "one two…");
+        assert_eq!(clipped("one  two 😀", 20), "one two 😀");
+        // The limit counts bytes, and so does the mark of a cut.
+        assert_eq!(clipped("ééé", 4), "éé…");
+        assert_eq!(clipped("API_KEY=some-secret", 6), "[redacted]");
     }
 }

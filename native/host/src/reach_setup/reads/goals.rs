@@ -71,6 +71,16 @@ impl Computer {
         &self.binding.remote
     }
 
+    /// When it joined.
+    pub fn joined(&self) -> u64 {
+        self.binding.remote_membership
+    }
+
+    /// This computer, as the other one knows it.
+    pub fn local(&self) -> &str {
+        &self.binding.local
+    }
+
     pub fn start(&self, setup: &Setup, operation: peer::Query) -> Result<GoalRead> {
         let (reply, wait) = sync_channel(1);
         let requested = Instant::now();
@@ -83,7 +93,7 @@ impl Computer {
             query: operation,
         };
         setup
-            .reads
+            .reads()
             .send
             .try_send(Read {
                 host: self.id().to_owned(),

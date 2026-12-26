@@ -2,41 +2,39 @@
 //! phone sent, and what stands at the foot of the page. It returns what
 //! someone pressed and does nothing about it.
 use super::{
-    super::{
-        ChatDraft, OutgoingReply, agents::Agents, attachment::Compose, device_channel,
-        task_review::ReviewPane,
-    },
+    super::{ChatDraft, OutgoingReply, agents::Agents, attachment::Compose, device_channel},
     contact::Contact,
     history::History,
     outbox::{Presses, UNCONFIRMED},
     pictures::Pictures,
     queued::queued_card,
 };
-use eframe::egui::{
-    Frame, Id, Margin, Rect, Sense, Spinner, Ui, Vec2, WidgetInfo, WidgetType, vec2,
-};
+use eframe::egui::{Context, Id, Ui};
 use std::borrow::Cow;
 use togle_native_reach::{
     AppSignIn, ChatLine, DeviceAction, DeviceChat, DevicePrompt, DeviceReplyState, DeviceRequest,
     DeviceTask, rests,
 };
-use togle_native_terminal::ui::{
-    Asks, AttachedPicture, Background, ChatHost, Density, Icon, MessageAction, MessageQueue,
-    PictureAction, QueueAction, Reopen, ReplyBox, ReplyDock, ReplyNotice, TerminalQuestion, Ticks,
-    Turn, Waiting,
-    answer::paired_answer,
-    continue_session,
-    page::Words,
-    provider_for, queued_replies, quote_bar,
-    roster::UpdateHelp,
-    terminal_need,
-    thread::{
-        ApprovalCard, Line, Picture, QuestionCard, Reached, Reply, SignIn, SignInRequest, Thread,
-        ThreadAction, Yours, thread_card, thread_foot, thread_line, thread_note, thread_side,
-        thread_status,
+use togle_native_terminal::{
+    pages::tasks::{Conversation, Turn as Part},
+    ui::{
+        Asks, AttachedPicture, Background, ChatHost, Density, MessageAction, MessageQueue,
+        PictureAction, QueueAction, Reopen, ReplyBox, ReplyNotice, Symbol, TerminalQuestion, Ticks,
+        Turn, Waiting,
+        answer::paired_answer,
+        continue_session, host_symbol, provider_for, queued_replies,
+        roster::UpdateHelp,
+        terminal_need,
+        thread::{
+            ApprovalCard, Picture, QuestionCard, Reached, SignIn, SignInRequest, thread_status,
+        },
     },
 };
-use togle_session::{CliContinuation, PairedQueue, Provider, Quote, TerminalNeed};
+use togle_session::{CliContinuation, PairedQueue, Provider, TerminalNeed};
+
+#[path = "view/page.rs"]
+mod page;
+pub(super) use page::On;
 
 const TOUCH: Density = Density::Touch;
 /// A card has room for this many answers.
@@ -125,7 +123,6 @@ pub(super) enum Event {
     Queue,
     /// Take back a reply that waits on this phone.
     Unqueue(String),
-    Quote(Quote),
     Earlier,
     /// Send this message once more.
     Again(String),
@@ -175,93 +172,44 @@ struct Own<'a> {
     again: bool,
 }
 
-/// Where a conversation keeps its place on the page.
-pub(super) fn place(host: &str, key: &str, task: bool) -> Id {
-    Id::new(("phone-chat", host, key, task))
+/// What someone answered to a question, before the conversation has it.
+struct Answered<'a> {
+    request: &'a str,
+    words: &'a str,
+    ticks: Ticks,
 }
 
-/// The page of a conversation that its computer has not sent yet. Returns
-/// whether someone wants to load it again.
-pub(in crate::phone) fn unread(
-    ui: &mut Ui,
-    host: Host<'_>,
-    contact: &Contact,
-    mut review: Option<&mut ReviewPane>,
-) -> bool {
-    let side = thread_side(ui.available_width());
-    ui.spacing_mut().item_spacing.y = 0.;
-    let task = review.is_some();
-    let dock = ReplyDock::new(ui, place(host.id, "", task), 0.);
-    let transcript = dock.transcript().show(ui, |ui| {
-        let frame = Frame::NONE.inner_margin(Margin::symmetric(side as i8, 12));
-        let shown = frame.show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            if let Some(pane) = &review {
-                pane.heading(ui, None);
-            }
-            let again = match &review {
-                Some(pane) if !pane.is_readable() => {
-                    let text = "Open the agent to use its terminal.";
-                    thread_note(ui, text, None)
-                }
-                _ => missing(ui, contact),
-            };
-            if let Some(pane) = &mut review {
-                pane.actions(ui);
-            }
-            again
-        });
-        shown.inner
-    });
-    dock.show(ui, |ui| {
-        if let Some(problem) = host.silence(contact) {
-            thread_foot(ui, side, |ui| {
-                let notice = ReplyNotice {
-                    icon: Icon::host(host.server),
-                    title: UNAVAILABLE,
-                    detail: &problem,
-                };
-                notice.show(ui, TOUCH, |_| ());
-            });
-        }
-    });
-    transcript.inner
-}
-
-/// Says why there is nothing to read yet.
-fn missing(ui: &mut Ui, contact: &Contact) -> bool {
-    if contact.is_unshared() {
-        return thread_note(ui, UNSHARED, None);
-    }
-    if contact.is_offline() || contact.is_outdated() {
-        return thread_note(ui, NOT_SAVED, None);
-    }
-    if !contact.is_reachable() {
-        let text = "Could not load the conversation.";
-        return thread_note(ui, text, Some("Try again"));
-    }
+/// What stands for a conversation that its computer has not sent yet. Its only
+/// choice, where it has one, asks for it again.
+pub(super) fn unread(ctx: &Context, host: Host<'_>, contact: &Contact) -> Conversation<'static> {
     let patience = contact.patience();
-    if !patience.is_zero() {
-        ui.ctx().request_repaint_after(patience);
-        return false;
+    let failed = !(contact.is_reachable()
+        || contact.is_unshared()
+        || contact.is_offline()
+        || contact.is_outdated());
+    let words = if contact.is_unshared() {
+        UNSHARED
+    } else if failed {
+        "Could not load the conversation."
+    } else if !contact.is_reachable() {
+        NOT_SAVED
+    } else if patience.is_zero() {
+        "Loading the conversation…"
+    } else {
+        ctx.request_repaint_after(patience);
+        ""
+    };
+    let words = Some(words).filter(|words| !words.is_empty());
+    let again = failed.then(|| "Try again".to_owned());
+    Conversation {
+        turns: words
+            .map(|words| Part::Note(words.to_owned()))
+            .into_iter()
+            .collect(),
+        choices: (again.into_iter().collect(), true),
+        warning: host.silence(contact),
+        ..Conversation::default()
     }
-    ui.add_space(18.);
-    let size = vec2(ui.available_width(), 22.);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::ProgressIndicator,
-            true,
-            "Loading the conversation",
-        )
-    });
-    Spinner::new().paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(22.)));
-    false
-}
-
-/// What [`Thread::go_to_end`] needs to know about it.
-pub(super) fn scope(host: &str, key: &str, task: bool) -> Id {
-    place(host, key, task).with("thread")
 }
 
 /// The box for a reply. A task and its session have the same one.
@@ -270,58 +218,6 @@ pub(super) fn field(host: &str, key: &str) -> Id {
 }
 
 impl<'a> ChatPane<'a> {
-    /// `draft` is missing when this phone has no room for another one.
-    pub fn show(
-        &self,
-        ui: &mut Ui,
-        draft: Option<&mut ChatDraft>,
-        mut review: Option<&mut ReviewPane>,
-    ) -> Shown {
-        let task = review.is_some();
-        let done = review.as_ref().is_some_and(|pane| pane.done());
-        let field = field(self.host.id, self.key);
-        let written = draft.as_ref().is_some_and(|draft| !draft.is_empty());
-        let foot = if done {
-            Foot::Nothing
-        } else {
-            self.foot(written || ui.memory(|memory| memory.has_focus(field)))
-        };
-        let side = thread_side(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 0.;
-        let estimate = if foot == Foot::Nothing { 0. } else { 75. };
-        let page = place(self.host.id, self.key, task);
-        let dock = ReplyDock::new(ui, page, estimate);
-        let mut shown = Shown::default();
-        let own = self.own();
-        let can_quote = foot == Foot::Reply && self.chat.supports_quotes();
-        let scope = scope(self.host.id, self.key, task);
-        let thread = Thread::new(ui.ctx(), scope, !task, can_quote);
-        let pressed = thread.show(ui, dock.transcript(), side, |ui, thread| {
-            let pane = review.as_deref_mut();
-            self.thread(ui, thread, &own, pane, &mut shown.event);
-        });
-        if let Some(pressed) = pressed {
-            shown.event = Some(pressed.into());
-        }
-        dock.show(ui, |ui| {
-            if foot == Foot::Nothing {
-                return;
-            }
-            thread_foot(ui, side, |ui| match (&foot, draft) {
-                (Foot::Reply, Some(draft)) => self.compose(ui, field, draft, task, &mut shown),
-                (Foot::Reply, None) => {
-                    let full = "Send or clear a saved draft to make space.";
-                    Words::Note.show(ui, TOUCH, full);
-                }
-                _ => {
-                    self.image(ui, &mut shown.event);
-                    self.instead(ui, &foot, review, &mut shown.event);
-                }
-            });
-        });
-        shown
-    }
-
     /// How the agent stands, in the words of its computer.
     fn state(&self) -> &'a str {
         let state = self.chat.state.as_deref();
@@ -478,96 +374,10 @@ impl<'a> ChatPane<'a> {
         let opens = self.chat.history_allowed
             && self.history.before(self.chat).is_none()
             && first.kind == "you"
+            && first.sender.is_none()
             && !first.queued;
         let brief = first.meta.brief(&first.text, !first.attachments.is_empty());
         brief.filter(|_| opens)
-    }
-
-    fn thread<'t>(
-        &'t self,
-        ui: &mut Ui,
-        thread: &mut Thread<'t>,
-        own: &'t [Own<'a>],
-        mut review: Option<&mut ReviewPane>,
-        event: &mut Option<Event>,
-    ) {
-        let done = review.as_ref().is_some_and(|pane| pane.done());
-        let brief = review.as_ref().and_then(|_| self.brief());
-        if let Some(pane) = &mut review {
-            pane.heading(ui, brief);
-        }
-        if self.contact.is_unshared() {
-            thread_note(ui, UNSHARED, None);
-            return;
-        }
-        thread.earlier(ui, self.history.state(self.chat), self.history.problem());
-        if let Some(notice) = &self.chat.history_notice {
-            thread_status(ui, notice);
-        }
-        let progress_words = self.chat.progress.as_deref();
-        let quiet = progress_words.is_none_or(|words| words.trim().is_empty());
-        let empty = self.rows().next().is_none();
-        let upgrade = self.row.and_then(DeviceTask::upgrade);
-        if let Some(upgrade) = &upgrade {
-            let host = self.host.name;
-            let text = format!(
-                "{upgrade} Open this session on your managing computer to update the agent on {host}. Your message hasn’t been resent."
-            );
-            thread_status(ui, &text);
-        }
-        let last = self.row.and_then(DeviceTask::line);
-        let last = last.filter(|_| upgrade.is_none() && quiet && empty);
-        let last = last.filter(|_| review.is_none() || !self.mine());
-        if let Some(last) = last {
-            thread_line(ui, last);
-        }
-        let opening = self.chat.opening().filter(|_| own.is_empty());
-        let rows = self.rows().skip(usize::from(brief.is_some()));
-        let rows = opening.into_iter().chain(rows);
-        let mut lines: Vec<_> = rows.filter_map(|row| self.line(row)).collect();
-        lines.extend(own.iter().map(Own::line));
-        lines.extend(self.answers());
-        thread.lines(ui, &lines);
-        let said = brief.is_some() || last.is_some() || !lines.is_empty();
-        let progress = self.progress(!own.is_empty(), said).filter(|_| !done);
-        if let Some((working, text)) = progress {
-            thread.progress(ui, review.is_some(), working, text);
-        }
-        self.waiting(ui, event);
-        for request in self.requests() {
-            let token = request.answer_token().map(|token| &token.0);
-            ui.push_id((&request.id, token), |ui| self.request(ui, request, event));
-        }
-        let setup = self.row.and_then(DeviceTask::setup);
-        if let Some(setup) = setup.filter(|_| self.contact.is_reachable()) {
-            let host = self.host.name;
-            let text = if setup == "model-provider" {
-                format!(
-                    "Run hermes model on {host} to connect a model provider, then send your request again."
-                )
-            } else {
-                format!(
-                    "Hermes could not build its terminal on {host}. Install Hermes with a prebuilt terminal, then start a new task."
-                )
-            };
-            thread_card(ui, "Agent setup needed", &text);
-        }
-        self.queue(ui, event);
-        let silent = !said
-            && setup.is_none()
-            && progress.is_none()
-            && self.requests().is_empty()
-            && self.chat.queue.is_none()
-            && self.asks().is_none();
-        if silent && (self.contact.is_offline() || self.contact.is_outdated()) {
-            thread_note(ui, NOT_SAVED, None);
-        } else if silent && self.contact.is_current() {
-            let text = "This agent hasn’t shared messages from this session.";
-            thread_note(ui, text, None);
-        }
-        if let Some(pane) = review {
-            pane.actions(ui);
-        }
     }
 
     /// The messages from this phone, the ones that a computer still lists
@@ -602,6 +412,8 @@ impl<'a> ChatPane<'a> {
             let receipt = receipts.iter().find(|receipt| receipt.id == reply.id);
             let reached = if self.presses.sends(&reply.id) {
                 Reached::Ticks(Ticks::Waiting)
+            } else if let Some(note) = reply.held_note() {
+                Reached::Failed(note)
             } else if receipt.is_some_and(|r| r.state == DeviceReplyState::Unconfirmed) {
                 Reached::Unconfirmed
             } else if reply.acknowledged {
@@ -620,7 +432,7 @@ impl<'a> ChatPane<'a> {
                 at: reply.at,
                 reached,
                 again: self.can_send()
-                    && reply.at.is_some()
+                    && (reply.held || reply.at.is_some())
                     && (quotes || reply.draft.quote.is_none()),
             })
         });
@@ -628,22 +440,20 @@ impl<'a> ChatPane<'a> {
     }
 
     /// What someone chose, until the conversation has it.
-    fn answers(&self) -> impl Iterator<Item = Line<'a>> {
+    fn answers(&self) -> impl Iterator<Item = Answered<'a>> {
         self.listed().iter().filter_map(|request| {
             let DevicePrompt::Question { choices, .. } = &request.prompt else {
                 return None;
             };
-            let (text, taken) = self.presses.typed_answer(request).or_else(|| {
+            let (words, taken) = self.presses.typed_answer(request).or_else(|| {
                 let (index, taken) = self.presses.answer(&request.id)?;
                 Some((choices.get(index)?.as_str(), taken))
             })?;
-            let ticks = if taken { Ticks::Sent } else { Ticks::Waiting };
-            Some(Line::You(Yours {
-                key: &request.id,
-                text,
-                reached: Reached::Ticks(ticks),
-                ..Yours::default()
-            }))
+            Some(Answered {
+                request: &request.id,
+                words,
+                ticks: if taken { Ticks::Sent } else { Ticks::Waiting },
+            })
         })
     }
 
@@ -746,6 +556,7 @@ impl<'a> ChatPane<'a> {
             title: &review.title,
             folder: review.folder,
             action: &review.action,
+            note: review.note,
             danger: review.danger,
             sending: decision.map(|(allow, _)| allow),
             problem,
@@ -849,101 +660,16 @@ impl<'a> ChatPane<'a> {
         *event = Some(Event::Image(action));
     }
 
-    fn compose(
-        &self,
-        ui: &mut Ui,
-        field: Id,
-        draft: &mut ChatDraft,
-        task: bool,
-        shown: &mut Shown,
-    ) {
-        let quotes = self.chat.supports_quotes();
-        if let Some(quote) = &draft.quote
-            && quote_bar(ui, TOUCH, quote)
-        {
-            draft.quote = None;
-            shown.edited = true;
-        }
-        let quoted = draft.quote.is_some();
-        let words = !draft.text.trim().is_empty();
-        let queues = self.queues();
-        let full = !queues && self.chat.queue.as_ref().is_some_and(PairedQueue::is_full);
-        let takes = if queues {
-            // Only words wait on this phone.
-            self.image.is_none()
-        } else {
-            self.can_send() && !full && (self.image.is_none() || self.chat.native_image_upload)
-        };
-        let ready = takes && !self.presses.attaches() && (!quoted || quotes && words);
-        let attaches = self.can_attach && self.can_send() && !queues;
-        let reply = ReplyBox {
-            agent: self.agent,
-            can_attach: attaches && self.chat.native_image_upload,
-            attached: self.image.is_some(),
-            can_send: ready,
-            waits: queues
-                || self.chat.holds
-                || (self.state() == "waiting"
-                    && !self
-                        .requests()
-                        .iter()
-                        .any(|request| self.answer_token(request).is_some())),
-            turn: self.stop().map(|stopping| Turn {
-                stopping,
-                interrupts: false,
-            }),
-            task,
-            talk: None,
-        };
-        let output = reply.show(ui, TOUCH, field, &mut draft.text, |ui| {
-            if self.image.is_some() {
-                self.image(ui, &mut shown.event);
-                ui.add_space(6.);
-            }
-        });
-        shown.edited |= output.changed;
-        match output.action {
-            Some(MessageAction::Attach) => shown.event = Some(Event::Image(Compose::Pick)),
-            Some(MessageAction::Send) if queues => shown.event = Some(Event::Queue),
-            Some(MessageAction::Send) => shown.event = Some(Event::Send),
-            Some(MessageAction::Stop) => shown.event = Some(Event::Act(DeviceAction::Stop)),
-            _ => {}
-        }
-        if let Some(problem) = self.presses.trouble(None) {
-            Words::Problem.show(ui, TOUCH, problem);
-        }
-        let host = self.host.name;
-        let silence = self.host.silence(self.contact).filter(|_| !queues);
-        let note = if let Some(silence) = silence {
-            silence
-        } else if queues && self.image.is_some() {
-            "Remove the image to queue this reply.".to_owned()
-        } else if quoted && !quotes {
-            format!("Update Togle on {host} or remove the quote to send.")
-        } else if full {
-            PairedQueue::FULL.to_owned()
-        } else {
-            return;
-        };
-        Words::Note.show(ui, TOUCH, note);
-    }
-
     /// What stands in the place of the box.
-    fn instead(
-        &self,
-        ui: &mut Ui,
-        foot: &Foot<'_>,
-        review: Option<&mut ReviewPane>,
-        event: &mut Option<Event>,
-    ) {
+    fn instead(&self, ui: &mut Ui, foot: &Foot<'_>, task: bool, event: &mut Option<Event>) {
         let name = self.host.name;
         let server = self.host.server;
         let codex = self.row.and_then(|row| provider_for(&row.agent)) == Some(Provider::Codex);
         let trouble = self.presses.trouble(None);
-        let (icon, title, detail) = match foot {
+        let (symbol, title, detail) = match foot {
             Foot::Nothing | Foot::Upload | Foot::Reply => return,
-            Foot::Question(need) => return self.question(ui, *need, review, event),
-            Foot::SignIn => return self.asks_for_sign_in(ui, review.is_some(), event),
+            Foot::Question(need) => return self.question(ui, *need, task, event),
+            Foot::SignIn => return self.asks_for_sign_in(ui, task, event),
             Foot::Saved(_) => {
                 let waits = self.state() == "waiting";
                 let background = self.chat.background.then_some(match waits {
@@ -961,14 +687,14 @@ impl<'a> ChatPane<'a> {
                 } else {
                     Reopen::Offered
                 };
-                let pressed = continue_session(ui, TOUCH, Some(host), reopen, trouble);
+                let pressed = continue_session(ui, Some(host), reopen, trouble);
                 if let Some(offer) = self.offer().filter(|_| pressed) {
                     *event = Some(Event::Act(DeviceAction::Continue(offer.clone())));
                 }
                 return;
             }
             Foot::Unavailable => (
-                Icon::host(server),
+                host_symbol(server),
                 UNAVAILABLE,
                 self.host.silence(self.contact).unwrap_or_default(),
             ),
@@ -987,34 +713,31 @@ impl<'a> ChatPane<'a> {
                         "Togle is showing the saved history. Continue this session on {name}."
                     ),
                 };
-                (Icon::Lock, "Read-only conversation", detail)
+                (Symbol::Lock, "Read-only conversation", detail)
             }
             Foot::RepliesOff => {
                 let detail = if server {
                     format!(
-                        "On the managing computer, open Settings → Devices. Under this phone, select {name} and turn on Allow control."
+                        "On the managing computer, open Settings → Devices & access. Under this phone, select {name} and turn on Reply in Chat."
                     )
                 } else {
                     format!(
-                        "On {name}, open Togle → Settings → Devices and turn on Allow control for this phone."
+                        "On {name}, open Settings → Devices & access in Togle and turn on Reply in Chat for this phone."
                     )
                 };
-                (Icon::Lock, "Phone replies are off", detail)
+                (Symbol::Lock, "Phone replies are off", detail)
             }
         };
         let notice = ReplyNotice {
-            icon,
+            symbol,
             title,
             detail: &detail,
+            problem: trouble,
         };
-        notice.show(ui, TOUCH, |ui| {
-            if let Some(trouble) = trouble {
-                Words::Problem.show(ui, TOUCH, trouble);
-            }
-        });
+        notice.show::<()>(ui, Vec::new());
     }
 
-    fn asks_for_sign_in(&self, ui: &mut Ui, review: bool, event: &mut Option<Event>) {
+    fn asks_for_sign_in(&self, ui: &mut Ui, task: bool, event: &mut Option<Event>) {
         let Some((request, app)) = self.sign_in() else {
             return;
         };
@@ -1022,7 +745,7 @@ impl<'a> ChatPane<'a> {
         let ask = SignInRequest {
             app: &app.name,
             opened: self.signing == Some(request.id.as_str()),
-            yolo: !review && yolo.is_some_and(|yolo| yolo.enabled),
+            yolo: !task && yolo.is_some_and(|yolo| yolo.enabled),
             answers: AppSignIn::ANSWERS,
             busy: false,
             problem: self.presses.trouble(Some(&request.id)),
@@ -1038,116 +761,48 @@ impl<'a> ChatPane<'a> {
         });
     }
 
-    /// A line that its computer shares.
-    fn line<'t>(&self, row: &'t ChatLine) -> Option<Line<'t>> {
-        let key = row.cursor.as_deref().unwrap_or_default();
-        let text = row.text.as_str();
-        let blank = text.trim().is_empty();
-        match row.kind.as_str() {
-            "you" if !blank || !row.attachments.is_empty() => {
-                let pictures = row.attachments.iter().map(|picture| Picture {
-                    name: if picture.name.trim().is_empty() {
-                        "Image"
-                    } else {
-                        &picture.name
-                    },
-                    id: picture.picture.as_deref(),
-                    loaded: picture
-                        .picture
-                        .as_deref()
-                        .and_then(|id| self.pictures.get(id)),
-                });
-                Some(Line::You(Yours {
-                    key,
-                    text,
-                    at: row.meta.at,
-                    reached: if row.queued {
-                        Reached::Queued
-                    } else {
-                        Reached::Ticks(row.meta.into())
-                    },
-                    pictures: pictures.collect(),
-                    again: false,
-                }))
-            }
-            "agent" if !blank || !row.meta.steps.is_empty() => Some(Line::Agent(Reply {
-                key,
-                text,
-                at: row.meta.at,
-                steps: row.meta.steps,
-            })),
-            "work" if !blank => Some(Line::Work { key, text }),
-            _ => None,
-        }
-    }
-
-    fn question(
-        &self,
-        ui: &mut Ui,
-        need: TerminalNeed,
-        review: Option<&mut ReviewPane>,
-        event: &mut Option<Event>,
-    ) {
+    fn question(&self, ui: &mut Ui, need: TerminalNeed, task: bool, event: &mut Option<Event>) {
         let there = self.row.is_some_and(|row| row.remote_terminal);
         let (text, detail) = if there {
             (terminal_need(self.agent, need, false), String::new())
+        } else if need == TerminalNeed::Approval {
+            let pending = format!("A command decision is pending on {}.", self.host.name);
+            (pending, String::new())
         } else {
             (
                 format!("Continue on {}", self.host.name),
                 format!("{} is waiting for an answer there.", self.agent),
             )
         };
-        let opens = if review.is_some() {
-            "Open agent"
-        } else {
-            "Open Terminal"
+        let refusal = self.chat.refusal.as_ref().filter(|_| self.mine());
+        let asked = refusal.map(|refusal| refusal.request.as_str());
+        let opens = match (refusal, task) {
+            (Some(_), _) => "Open session",
+            (None, true) => "Open agent",
+            (None, false) => "Open Terminal",
         };
         let question = TerminalQuestion {
             text: &text,
-            detail: &detail,
-            problem: self.presses.trouble(None).unwrap_or_default(),
+            detail: refusal.map_or(&*detail, |refusal| refusal.why.words()),
+            problem: self.presses.trouble(asked).unwrap_or_default(),
             opens: there.then_some(opens),
+            refuse: asked.map(|request| self.presses.decision(request).is_some()),
             queue: None,
             stop: self.stop(),
         };
         match question.show(ui, TOUCH) {
-            Some(Asks::Open) => match review {
-                Some(pane) => pane.open_agent(),
-                None => *event = Some(Event::Terminal),
-            },
-            Some(Asks::Stop) => *event = Some(Event::Act(DeviceAction::Stop)),
+            Some(Asks::Open) => *event = Some(Event::Terminal),
+            Some(Asks::Refuse) => {
+                *event = refusal.map(|refusal| {
+                    Event::Act(DeviceAction::Decide {
+                        request: refusal.request.clone(),
+                        approval: refusal.token.0.clone(),
+                        allow: false,
+                    })
+                });
+            }
+            Some(Asks::Stop) => *event = Some(Event::Act(self.chat.stop(self.row))),
             Some(Asks::Queue) | None => {}
-        }
-    }
-}
-
-impl<'a> Own<'a> {
-    fn line<'t>(&'t self) -> Line<'t>
-    where
-        'a: 't,
-    {
-        Line::You(Yours {
-            key: self.id,
-            text: &self.words,
-            at: self.at,
-            reached: self.reached,
-            pictures: Vec::new(),
-            again: self.again,
-        })
-    }
-}
-
-impl From<ThreadAction<'_>> for Event {
-    fn from(action: ThreadAction<'_>) -> Self {
-        match action {
-            ThreadAction::Earlier => Self::Earlier,
-            ThreadAction::Quote(quote) => Self::Quote(quote),
-            ThreadAction::Again(id) => Self::Again(id.to_owned()),
-            ThreadAction::Forget(id) => Self::Forget(id.to_owned()),
-            ThreadAction::Picture(picture) => Self::Picture {
-                name: picture.name.to_owned(),
-                id: picture.id.unwrap_or_default().to_owned(),
-            },
         }
     }
 }

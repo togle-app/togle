@@ -1,22 +1,23 @@
 //! Only an explicit send or review tap can send a request or open a master.
 //! The paired desktop answers every submitted question.
 use super::super::agents::Agents;
-use super::{Command, DeviceGeniScope, Panel, Request, TOUCH, margins};
-use assistant::{AvailableCommands, Menu, OpenPage, SettingsHost, SettingsLink, Shortcut, Skills};
-use eframe::egui::{Frame, Id, Margin, TopBottomPanel, Ui};
-use togle_native_terminal::ui::{MessageAction, MessageComposer, assistant, take_back};
-use togle_session::{Service, geni_workspace::Target, schedules::chat::Others};
+use super::{Command, DeviceGeniScope, Panel, Request, TOUCH, commands::Dialog};
+use assistant::OpenPage;
+use eframe::egui::Ui;
+use togle_native_terminal::ui::assistant::Command as Typed;
+use togle_native_terminal::{pages::geni::PHONE_SUGGESTIONS, ui::assistant};
+use togle_session::{
+    asks::{WorkIntent, work_intent},
+    geni_workspace::Target,
+    schedules::chat::Others,
+};
 
-/// What the person did in the composer or its list.
-enum Entry {
-    Send,
-    Stop,
-    Open(Target, String),
-}
-
-enum Picked {
-    Schedule(String),
-    Work(assistant::work::Pick),
+/// What someone decided when the page asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Decision {
+    Keep,
+    /// Switches the computer, or clears the conversation.
+    Go,
 }
 
 pub(super) struct PendingSend {
@@ -27,6 +28,12 @@ pub(super) struct PendingSend {
 }
 
 impl Panel {
+    /// What goes out: a suggestion or an answer that someone pressed, or else
+    /// the draft.
+    fn words(&self) -> &str {
+        self.asked.as_deref().unwrap_or(&self.draft.text)
+    }
+
     /// One press can wait for a read already on the wire. It belongs only
     /// to this foreground desktop, verified grant, model and exact draft.
     fn send_ready(
@@ -46,66 +53,34 @@ impl Panel {
                 schedule: self.messages.schedule_ticket().map(str::to_owned),
                 host: desktop.to_owned(),
                 scope: scope.clone(),
-                text: self.draft.text.clone(),
+                text: self.words().to_owned(),
             });
         }
         if self.pending_send.as_ref().is_some_and(|pending| {
             pending.schedule.as_deref() != self.messages.schedule_ticket()
-                || pending.text != self.draft.text
+                || pending.text != self.words()
                 || pending.host != desktop
                 || pending.scope != *scope
                 || self.notice_host() != Some(desktop)
                 || self.live_scope.as_ref() != Some(scope)
         }) {
             self.pending_send = None;
+            self.asked = None;
         }
         !working && self.pending_send.take().is_some()
     }
 
-    fn page_shown(&self, page: OpenPage) -> bool {
+    pub(super) fn page_shown(&self, page: OpenPage) -> bool {
         match page {
-            OpenPage::Settings => self.assistant.shown(),
-            OpenPage::Skills => self.skills.shown(),
-            OpenPage::Models => self.models.shown(),
             OpenPage::Checks => self.checks.shown(),
-            OpenPage::Goals => self.goals.shown(),
+            // Tasks plans the goals, and answers list the updates.
+            OpenPage::Goals => false,
             OpenPage::Work => self.work.shown(),
             OpenPage::Setup => self.setup.shown(),
         }
     }
 
-    /// A page of the assistant covers the conversation.
-    pub(super) fn covered(&self) -> bool {
-        OpenPage::ALL.into_iter().any(|page| self.page_shown(page))
-    }
-
-    pub(super) fn connected(
-        &mut self,
-        ui: &mut Ui,
-        agents: &Agents,
-        desktop: &str,
-        scope: DeviceGeniScope,
-        working: bool,
-    ) -> Option<Command> {
-        let mut pages = std::mem::take(&mut self.pages);
-        pages.update(|page| self.page_shown(page));
-        let top = pages.top();
-        self.pages = pages;
-        if let Some(page) = top {
-            ui.reset_style();
-            return self.page(ui, page, agents, desktop, scope, working);
-        }
-        if self.draft.needs_review() {
-            margins(ui, |ui| {
-                ui.reset_style();
-                self.draft.review(ui, TOUCH, true);
-            });
-            return None;
-        }
-        self.chat(ui, agents, desktop, scope, working)
-    }
-
-    fn page(
+    pub(super) fn page(
         &mut self,
         ui: &mut Ui,
         page: OpenPage,
@@ -116,82 +91,31 @@ impl Panel {
     ) -> Option<Command> {
         let host = agents.host(desktop).name;
         match page {
-            // The caller draws it, because it needs every computer.
-            OpenPage::Setup => None,
-            OpenPage::Settings => self.settings(ui, host, desktop, scope, working),
+            OpenPage::Setup => {
+                let hosts = self.hosts.iter().map(|(id, name)| assistant::setup::Host {
+                    id: id.clone(),
+                    name: name.clone(),
+                    server: agents.is_server(id),
+                    scope: scope.grant.clone(),
+                });
+                self.setup.roster(hosts.collect());
+                let query = self.setup.show(ui, TOUCH, desktop, true, !working);
+                query.map(Command::Setup)
+            }
             OpenPage::Work => self.work_page(ui, host, desktop, scope, working),
             OpenPage::Checks => {
                 self.checks.show(ui, TOUCH, host, None);
                 self.check_request(desktop, scope, working)
             }
-            OpenPage::Models => {
-                self.models.show(ui, TOUCH, host);
-                self.model_request(desktop, scope, working)
-            }
-            OpenPage::Skills => {
-                self.skills.show(ui, TOUCH, host);
-                self.skill_request(desktop, scope, working)
-            }
-            OpenPage::Goals => {
-                if !working
-                    && self.allowed(desktop, &scope)
-                    && let Some(link) = self.goals.take_location()
-                {
-                    self.pending_review = None;
-                    return Some(Command::Master(desktop.to_owned(), link));
-                }
-                let names = (self.assistant.name(), host);
-                if let Some(id) = self.goals.show(ui, TOUCH, names) {
-                    self.pending_review = Some(id);
-                }
-                if self.pending_review.is_some() {
-                    return self.review_ready(agents, desktop, working);
-                }
-                self.goal_request(desktop, scope, working, true)
-            }
+            OpenPage::Goals => None,
         }
     }
 
-    fn settings(
-        &mut self,
-        ui: &mut Ui,
-        host: &str,
-        desktop: &str,
-        scope: DeviceGeniScope,
-        working: bool,
-    ) -> Option<Command> {
-        let allowed = self.allowed(desktop, &scope);
-        let mut links = Vec::new();
-        if self.skills.available() {
-            links.push(SettingsLink::Skills);
+    /// The next question after a cleared chat starts a new one on the host.
+    fn forget_cleared(&mut self) {
+        if self.messages.is_empty() {
+            self.previous = None;
         }
-        links.push(SettingsLink::Calendars);
-        let settings = SettingsHost {
-            name: host,
-            model: self.model.as_deref(),
-            state: "Connected",
-            links: &links,
-            notice: None,
-        };
-        // A tap during an access check waits. It is never lost.
-        let messages = &mut self.messages;
-        match self.assistant.show(ui, TOUCH, allowed, settings, messages) {
-            Some(SettingsLink::Skills) => self.skills.open(),
-            Some(SettingsLink::Calendars) => self.setup.open(Service::Calendar, ""),
-            _ => {}
-        }
-        if !allowed || working {
-            return None;
-        }
-        let request = if let Some(change) = self.assistant.take_rename() {
-            Request::RenameAssistant { scope, change }
-        } else if let Some(command) = self.assistant.memory.take_request() {
-            Request::Memory { scope, command }
-        } else {
-            let command = self.messages.take_request()?;
-            Request::History { scope, command }
-        };
-        Some(Command::Request(desktop.to_owned(), request))
     }
 
     /// This computer still answers for the access that it confirmed.
@@ -201,46 +125,105 @@ impl Panel {
             && self.skill_scope.as_ref() == Some(scope)
     }
 
-    fn chat(
+    /// Another computer answers from now on. An unsent question stays with
+    /// its own one until someone lets it go.
+    pub(super) fn switch_to(&mut self, at: usize) {
+        let Some((host, _)) = self.hosts.get(at).cloned() else {
+            return;
+        };
+        self.drop_pending();
+        self.clearing = None;
+        self.dialog = None;
+        if self.chosen.as_ref() == Some(&host) {
+            self.switching = None;
+        } else if self.needs_discard(&host) {
+            self.draft.conceal();
+            self.switching = Some(host);
+        } else {
+            self.switching = None;
+            self.wanted = Some(host);
+        }
+    }
+
+    pub(super) fn decide(&mut self, decision: Decision) {
+        if let Some(host) = self.switching.take() {
+            self.wanted = (decision == Decision::Go).then_some(host);
+            return;
+        }
+        if let Some(Some(seen)) = self.clearing.take()
+            && decision == Decision::Go
+            && self.messages.clear_seen(&seen)
+        {
+            self.error = None;
+            self.forget_cleared();
+        }
+    }
+
+    /// A tap that waited for the connection doesn't follow a change.
+    fn drop_pending(&mut self) {
+        self.pending_send = None;
+        self.pending_page = None;
+        self.pending_review = None;
+        self.asked = None;
+    }
+
+    /// Someone wrote in the box.
+    pub(super) fn edited(&mut self) {
+        self.error = None;
+        self.drop_pending();
+        self.skills.edited(&self.draft.text);
+    }
+
+    /// The words of the last send went out, or a command took them.
+    pub(super) fn wrote(&mut self) {
+        if self.asked.take().is_none() {
+            self.draft.text.clear();
+            self.skills.edited("");
+        }
+    }
+
+    pub(super) fn current_scope(&self) -> Option<DeviceGeniScope> {
+        let scope = self.live_scope.as_ref()?;
+        let desktop = self.chosen.as_deref()?;
+        self.allowed(desktop, scope).then(|| scope.clone())
+    }
+
+    /// A page asked for a connection. Its words wait in the box.
+    pub(super) fn suggest(&mut self) {
+        if let Some(suggestion) = self.suggestion.take()
+            && !self.has_input()
+            && assistant::setup::prefill(&mut self.draft, suggestion)
+        {
+            self.skills.edited(&self.draft.text);
+        }
+    }
+
+    /// One of the suggestions of an empty chat. Returns whether its words go
+    /// out now. A draft in the box stays there.
+    pub(super) fn take_suggestion(&mut self, at: usize) -> bool {
+        let Some((_, words)) = PHONE_SUGGESTIONS.get(at) else {
+            return false;
+        };
+        if *words == "Plan a goal" {
+            self.planning = Some(String::new());
+            return false;
+        }
+        self.asked = Some((*words).to_owned());
+        true
+    }
+
+    /// What the page needs after it was drawn. A press comes before any read.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn follow_chat(
         &mut self,
-        ui: &mut Ui,
+        ui: &Ui,
         agents: &Agents,
         desktop: &str,
         scope: DeviceGeniScope,
         working: bool,
+        sent: bool,
+        decisions: bool,
     ) -> Option<Command> {
-        let free = !working || self.flight == super::Flight::Refresh || agents.reading();
-        let entry = self.compose(ui, free);
-        let mut sent = false;
-        match entry {
-            Some(Entry::Send) => sent = true,
-            Some(Entry::Stop) => self.stopping = self.ticket.clone(),
-            Some(Entry::Open(target, request)) => {
-                self.open_target(scope, target, &request);
-                return None;
-            }
-            None => {}
-        }
-        let waiting = self.waiting(agents);
-        let notice = self.notices(ui, agents, desktop, working, &scope, &waiting);
-        let review_goal = margins(ui, |ui| {
-            ui.reset_style();
-            self.goals.home(ui, TOUCH, self.ticket.is_none() && free)
-        });
-        let host = agents.host(desktop).name;
-        match self.conversation(ui, desktop, host, waiting.len(), free) {
-            Some(Picked::Schedule(label)) => {
-                self.draft.text = label;
-                sent = true;
-            }
-            Some(Picked::Work(pick)) => {
-                if self.allowed(desktop, &scope) {
-                    self.pick_work(scope, pick);
-                }
-                return None;
-            }
-            None => {}
-        }
         if self.send_ready(desktop, &scope, sent, working || self.skills.busy()) {
             let mut others = self.hosts.iter().filter(|(id, _)| id != desktop);
             let others = Others {
@@ -250,15 +233,13 @@ impl Panel {
                         || (!agents.is_server(desktop) && agents.is_server(id))
                 }),
             };
-            return self.submit(desktop, scope, others);
-        }
-        if let Some(id) = review_goal {
-            self.pending_send = None;
-            self.pending_review = Some(id);
-        }
-        if let Some(Command::Review(_, id)) = notice {
-            self.pending_send = None;
-            self.pending_review = Some(id);
+            let editor = self.draft.editor();
+            ui.memory_mut(|memory| memory.surrender_focus(editor));
+            ui.ctx().request_repaint();
+            let command = self.submit(desktop, scope, others);
+            // The next press sends the words in the box.
+            self.asked = None;
+            return command;
         }
         if self.pending_review.is_some() {
             return self.review_ready(agents, desktop, working);
@@ -271,11 +252,20 @@ impl Panel {
             let request = Request::Cancel { scope, ticket };
             return Some(Command::Request(desktop.to_owned(), request));
         }
+        if let Some(problem) = self.work.take_refused() {
+            self.error = Some(problem);
+        }
         if let Some(command) = self.skill_request(desktop, scope.clone(), working) {
             return Some(command);
         }
-        if notice.is_some() || sent || self.ticket.is_some() {
-            return notice;
+        if let Some(command) = self.todo_request(desktop, &scope, working) {
+            return Some(command);
+        }
+        if decisions && let Some(command) = self.read_waiting(agents, desktop, &scope, working) {
+            return Some(command);
+        }
+        if sent || self.ticket.is_some() {
+            return None;
         }
         // A finger on the screen comes before any background read.
         let touched = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
@@ -286,162 +276,10 @@ impl Panel {
             let request = Request::History { scope, command };
             return Some(Command::Request(desktop.to_owned(), request));
         }
-        if let Some(request) =
-            self.goal_request(desktop, scope.clone(), working, !self.shortcuts && !touched)
-        {
-            return Some(request);
-        }
-        if self.shortcuts || touched || self.pending_send.is_some() {
+        if touched && !self.work.pending() || self.pending_send.is_some() {
             return None;
         }
         self.work_request(desktop, scope, working)
-    }
-
-    /// The composer and, while it completes a shortcut, the list above it.
-    fn compose(&mut self, ui: &mut Ui, free: bool) -> Option<Entry> {
-        let editor = self.draft.editor();
-        let name = self.assistant.name().to_owned();
-        let responding = self.ticket.is_some();
-        let was_open = self.shortcuts;
-        let listed = self.shortcuts && !responding;
-        let side = assistant::sides(ui, TOUCH)[1] as i8;
-        let margin = Margin {
-            left: side,
-            right: side,
-            top: if listed { 0 } else { 8 },
-            bottom: 14,
-        };
-        // Anchor the editor before the lists. They must never push it below
-        // the keyboard or the navigation bar.
-        let response = TopBottomPanel::bottom(editor.with("entry"))
-            .frame(Frame::NONE.inner_margin(margin))
-            .show_separator_line(false)
-            .default_height(72.)
-            .min_height(0.)
-            .show_inside(ui, |ui| {
-                MessageComposer::Assistant {
-                    name: &name,
-                    shortcuts: listed,
-                    responding,
-                    available: free,
-                }
-                .show(ui, TOUCH, editor, &mut self.draft.text)
-            })
-            .inner;
-        if response.changed {
-            self.error = None;
-            self.pending_review = None;
-            self.pending_send = None;
-            self.pending_page = None;
-            self.skills.edited(&self.draft.text);
-            self.shortcuts = Skills::completes(&self.draft.text);
-            if self.shortcuts != was_open {
-                ui.ctx().request_repaint();
-            }
-        }
-        let mut entry = None;
-        match response.action {
-            Some(MessageAction::ToggleShortcuts) => {
-                self.pending_send = None;
-                if self.shortcuts && Skills::completes(&self.draft.text) {
-                    self.draft.text.clear();
-                }
-                self.shortcuts = !self.shortcuts;
-                self.skills.edited(&self.draft.text);
-                ui.ctx().request_repaint();
-            }
-            Some(MessageAction::Send) => entry = Some(Entry::Send),
-            Some(MessageAction::Stop) => entry = Some(Entry::Stop),
-            _ => {}
-        }
-        if self.shortcuts && !was_open {
-            self.skills.refresh();
-        }
-        if listed && self.shortcuts && entry.is_none() {
-            let menu = Menu {
-                density: TOUCH,
-                editor,
-                name: &name,
-                commands: AvailableCommands {
-                    goals: self.goals.available(),
-                    models: self.models.available(),
-                    settings: self.assistant.available(),
-                    memory: self.assistant.memory.available(),
-                    checks: self.check_grant.is_some(),
-                },
-            };
-            let chosen = menu.show(ui, &mut self.skills, &mut self.draft.text, response.rect);
-            let chosen = chosen.or_else(|| take_back(ui.ctx()).then_some(Shortcut::Close));
-            if let Some(chosen) = chosen {
-                self.shortcuts = false;
-                self.pending_send = None;
-                self.pending_review = None;
-                self.error = None;
-                entry = match chosen {
-                    Shortcut::Open(target, request) => Some(Entry::Open(target, request)),
-                    Shortcut::Ask => Some(Entry::Send),
-                    Shortcut::Close => None,
-                };
-                ui.ctx().request_repaint();
-            }
-        }
-        if matches!(entry, Some(Entry::Send)) {
-            self.shortcuts = false;
-            ui.memory_mut(|memory| memory.surrender_focus(editor));
-            ui.ctx().request_repaint();
-        }
-        entry
-    }
-
-    /// A typed tap. An agent review only opens a page.
-    fn conversation(
-        &self,
-        ui: &mut Ui,
-        desktop: &str,
-        host: &str,
-        waiting: usize,
-        free: bool,
-    ) -> Option<Picked> {
-        let quiet = free
-            && self.pending_send.is_none()
-            && self.ticket.is_none()
-            && self.submitted.is_none()
-            && self.draft.is_empty();
-        let id = Id::new(("phone-geni-messages", desktop));
-        assistant::transcript(ui, TOUCH, id, |ui, asked| {
-            if self.messages.is_empty() && self.submitted.is_none() {
-                assistant::greeting(ui, TOUCH, waiting, Some(host));
-            }
-            let active = quiet && self.work.available() && !self.work.writing();
-            let answer = self.messages.show_with_offers(
-                ui,
-                TOUCH,
-                self.assistant.name(),
-                asked,
-                host,
-                active,
-            );
-            let schedule = ui
-                .scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.;
-                    self.messages.schedule_buttons(ui, TOUCH, host, quiet)
-                })
-                .inner;
-            if let Some(prompt) = &self.submitted {
-                let text = assistant::display_input(prompt.trim());
-                asked.push((assistant::question(ui, TOUCH, text), text));
-                assistant::work::answering(ui, TOUCH, self.progress.as_ref());
-            }
-            let link = if self.ticket.is_none() {
-                self.work
-                    .links(ui, TOUCH, free && self.pending_send.is_none())
-            } else {
-                None
-            };
-            schedule
-                .map(Picked::Schedule)
-                .or_else(|| answer.or(link).map(Picked::Work))
-        })
     }
 
     fn check_request(
@@ -462,39 +300,6 @@ impl Panel {
                 grant,
                 command,
             },
-        ))
-    }
-
-    fn model_request(
-        &mut self,
-        desktop: &str,
-        scope: DeviceGeniScope,
-        working: bool,
-    ) -> Option<Command> {
-        if working || !self.allowed(desktop, &scope) {
-            return None;
-        }
-        let command = self.models.take_request()?;
-        Some(Command::Request(
-            desktop.to_owned(),
-            Request::Models { scope, command },
-        ))
-    }
-
-    fn goal_request(
-        &mut self,
-        desktop: &str,
-        scope: DeviceGeniScope,
-        working: bool,
-        refresh: bool,
-    ) -> Option<Command> {
-        if working || !self.allowed(desktop, &scope) {
-            return None;
-        }
-        let command = self.goals.take_request(refresh)?;
-        Some(Command::Request(
-            desktop.to_owned(),
-            Request::Goal { scope, command },
         ))
     }
 
@@ -522,13 +327,20 @@ impl Panel {
 
     fn submit(&mut self, desktop: &str, scope: DeviceGeniScope, others: Others) -> Option<Command> {
         if self.ticket.is_some()
+            || self.scheduling.is_some()
             || self.draft.needs_review()
             || self.live_scope.as_ref() != Some(&scope)
             || self.notice_host() != Some(desktop)
         {
             return None;
         }
-        let mut prompt = match self.messages.prompt(&self.draft.text, &self.skills) {
+        let words = self.words().to_owned();
+        if self.messages.schedule_ticket().is_none()
+            && let Some(done) = self.typed(&scope, &words)
+        {
+            return done;
+        }
+        let mut prompt = match self.messages.prompt(&words, &self.skills) {
             Ok(prompt) => prompt,
             Err(problem) => {
                 self.messages.refresh();
@@ -536,12 +348,31 @@ impl Panel {
                 return None;
             }
         };
+        // Geni says in the chat how the to-dos go. No task is open here, so
+        // "this task" is a question for the computer.
+        let intent = work_intent(&prompt.text).filter(|_| prompt.skill.is_none());
+        if let Some(intent) = intent.filter(|intent| *intent != WorkIntent::This) {
+            self.error = None;
+            self.wrote();
+            self.work_through(prompt.text, intent);
+            return None;
+        }
+        // Work with a time is saved in one step, on the computer that it
+        // names or else on a server.
+        if prompt.skill.is_none()
+            && prompt.review.is_none()
+            && let Some(Typed::Schedule(words)) = Typed::of(&prompt.text, |_| false)
+        {
+            self.error = None;
+            return Some(Command::Schedule(words));
+        }
         prompt.choose_schedule_host = self.choose_schedule_host
             && prompt.skill.is_none()
             && togle_session::schedules::chat::review_hosts(&prompt.text, others);
         prompt.work = self.work.available() && prompt.skill.is_none() && prompt.review.is_none();
         self.error = None;
         self.pending_page = None;
+        self.by_hand = self.asked.is_none();
         Some(Command::Request(
             desktop.to_owned(),
             Request::Workspace {
@@ -560,7 +391,6 @@ impl Panel {
             || !self.verified
             || self.live_scope.as_ref() != Some(&scope)
             || !self.draft.is_empty()
-            || self.picking
         {
             return;
         }
@@ -579,59 +409,41 @@ impl Panel {
                 }
             }
             Target::Updates(filter) => {
-                if self.goals.available() {
-                    self.goals.updates(&filter)
-                } else {
-                    self.error =
-                        Some("Agent updates need Chat and Ask Geni access on this desktop.".into())
-                }
+                // The answer stands in the conversation below that page.
+                self.work.close();
+                let known = assistant::Known::Updates(filter);
+                self.messages.known("Show agent updates".into(), known);
             }
-            Target::Goal(title) => {
-                if self.goals.available() {
-                    self.goals.open(&title)
-                } else {
-                    self.error = Some("Goals need Chat and Ask Geni access on this desktop.".into())
-                }
-            }
+            Target::Goal(title) => self.planning = Some(title),
             Target::Checks(interval) => {
-                if self.check_grant.is_some() {
-                    self.checks.open(interval)
+                if work_intent(prompt) == Some(WorkIntent::All { personal: false }) {
+                    let intent = WorkIntent::All { personal: false };
+                    self.work_through(prompt.to_owned(), intent);
+                } else if self.check_grant.is_none() {
+                    self.error = Some(
+                        "Turn on “Allow automatic tasks” for this phone on your computer.".into(),
+                    );
                 } else {
-                    self.error =
-                        Some("Allow To-do checks for this phone in Settings on the desktop.".into())
+                    self.checks.open(interval)
                 }
             }
-            Target::Settings | Target::Preferences => {
-                if let Err(problem) = self.assistant.open_requested(&target, prompt) {
-                    self.error = Some(problem.into());
-                    if self.draft.is_empty() {
-                        self.draft.text = prompt.to_owned();
-                    }
-                }
+            Target::Models if !self.server.models.available() => {
+                self.error = Some("Chat models are unavailable on this connection.".into());
             }
-            Target::Models => {
-                if !self.models.open() {
-                    self.error = Some("Chat models are unavailable on this connection.".into())
-                }
+            Target::Skills if !self.skills.available() => {
+                self.error = Some("Skills are unavailable on this connection.".into());
             }
-            Target::CreateSkill | Target::Skills => {
-                if !self.skills.open_requested(target == Target::CreateSkill) {
-                    self.error = Some("Skills are unavailable on this connection.".into())
-                }
+            // The page shows what this phone can change, and names the
+            // computer for the rest.
+            Target::Settings | Target::Models | Target::Skills => self.settings = true,
+            // The computer that answers manages these.
+            Target::Preferences | Target::CreateSkill | Target::Profiles | Target::ServerSetup => {
+                self.dialog = Some(Dialog::Managed);
             }
             Target::Service(service) => {
                 if togle_session::geni_workspace::commands::service_setup(prompt) == Some(service) {
                     self.setup.open(service, prompt);
                 }
-            }
-            Target::ServerSetup => {
-                if togle_session::geni_workspace::commands::vps_setup(prompt) {
-                    self.setup.guide();
-                }
-            }
-            Target::Profiles => {
-                self.error =
-                    Some("Finish setting up this connection on the selected desktop.".into());
             }
         }
     }
@@ -641,6 +453,7 @@ impl Panel {
 mod tests {
     use super::*;
     use eframe::egui;
+    use togle_session::checks::CheckCommand;
 
     fn panel() -> (Panel, DeviceGeniScope) {
         let scope = DeviceGeniScope {
@@ -666,14 +479,14 @@ mod tests {
     }
 
     #[test]
-    fn the_shortcut_menu_reserves_space_for_the_editor_above_the_keyboard() {
+    fn the_box_stays_above_the_keyboard() {
         for (width, height) in [(320., 205.), (360., 292.), (411., 650.)] {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
             let ctx = egui::Context::default();
-            togle_native_terminal::theme::register_fonts(&ctx);
-            let (mut chat, scope) = panel();
+            togle_native_terminal::theme::apply(&ctx);
+            let (mut chat, _) = panel();
+            chat.hosts.push(("pc".into(), "Test desktop".into()));
             chat.draft.text.clear();
-            chat.shortcuts = true;
             let agents = Agents::default();
             for _ in 0..4 {
                 let input = egui::RawInput {
@@ -681,11 +494,10 @@ mod tests {
                     ..Default::default()
                 };
                 let _ = ctx.run(input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        assert!(
-                            chat.connected(ui, &agents, "pc", scope.clone(), false)
-                                .is_none()
-                        );
+                    let frame = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                    frame.show(ctx, |ui| {
+                        let asked = chat.contents(ui, &agents, false, Default::default());
+                        assert!(asked.is_none());
                     });
                 });
             }
@@ -695,9 +507,177 @@ mod tests {
                 "editor {:?} on {screen:?}",
                 editor.rect
             );
-            assert!(editor.rect.height() >= 38.);
             assert!(editor.rect.width() > 135.);
         }
+    }
+
+    #[test]
+    fn a_question_from_another_page_says_why_the_box_did_not_take_it() {
+        let (mut chat, _) = panel();
+        let words = "What changed today?";
+        assert!(!chat.ask(words.into()));
+        assert_eq!(chat.draft.text, "/activity");
+        let says = |chat: &Panel, why: &str| {
+            let error = chat.error.as_deref();
+            error.is_some_and(|error| error.contains(why))
+        };
+        assert!(says(&chat, "has a draft"));
+        chat.draft.text.clear();
+        chat.ticket = Some("t".into());
+        assert!(!chat.ask(words.into()));
+        assert!(chat.draft.is_empty() && says(&chat, "still answers"));
+        chat.ticket = None;
+        assert!(chat.ask(words.into()));
+        assert_eq!(chat.draft.text, words);
+        assert!(chat.error.is_none());
+    }
+
+    #[test]
+    fn a_sentence_with_a_time_is_scheduled_by_this_phone() {
+        let (mut chat, scope) = panel();
+        let words = "Review builds every weekday at 9 AM on Desktop";
+        chat.draft.text = words.into();
+        let others = Others {
+            any: true,
+            preferred: false,
+        };
+        let sent = chat.submit("pc", scope, others);
+        assert!(matches!(&sent, Some(Command::Schedule(text)) if text == words));
+        // It stays in the composer until a computer has the schedule.
+        assert_eq!(chat.draft.text, words);
+        chat.scheduled(
+            words.into(),
+            Err("Schedule access is off on Desktop.".into()),
+        );
+        assert_eq!(chat.draft.text, words);
+        let asked = |chat: &Panel| {
+            let last = chat.messages.past().next_back().expect("an answer");
+            last.question.to_owned()
+        };
+        assert_eq!(asked(&chat), "Schedule a task");
+        let receipt = assistant::Receipt {
+            title: "Review builds".into(),
+            line: "Weekdays · 09:00 UTC · Desktop".into(),
+            job: None,
+        };
+        chat.scheduled(words.into(), Ok(receipt));
+        assert!(chat.draft.is_empty());
+        assert_eq!(asked(&chat), "Schedule “Review builds”");
+    }
+
+    #[test]
+    fn the_to_dos_start_only_with_the_permission_to_run_them() {
+        let (mut chat, scope) = panel();
+        let words = "Work through my to-dos";
+        let said = |chat: &Panel| {
+            let last = chat.messages.past().next_back().expect("an answer");
+            last.answer.to_owned()
+        };
+        chat.open_target(scope.clone(), Target::Checks(None), words);
+        assert!(said(&chat).contains("Allow automatic tasks"));
+        assert!(chat.todo_request("pc", &scope, false).is_none());
+
+        chat.check_grant = Some("grant".into());
+        chat.draft.text = words.into();
+        let others = Others {
+            any: false,
+            preferred: false,
+        };
+        assert!(chat.submit("pc", scope.clone(), others).is_none());
+        assert!(chat.draft.is_empty() && !chat.checks.shown());
+        let Some(Command::Request(_, Request::Checks { command, .. })) =
+            chat.todo_request("pc", &scope, false)
+        else {
+            panic!("a request to the computer")
+        };
+        assert!(matches!(command, CheckCommand::Work { task: None }));
+        let run = togle_session::checks::Automatic {
+            request: "one".into(),
+            last: 4,
+            started: 1,
+            extra: 0,
+            more: true,
+            error: None,
+            stopped: false,
+        };
+        assert!(chat.todo_reply(&command, Ok(Some(run))));
+        assert_eq!(chat.todos.task(), Some(4));
+        let works = ("Check the form", assistant::TodoProgress::Works);
+        chat.todo_found(Some(Some(works)));
+        assert!(said(&chat).starts_with("I’m working on “Check the form”."));
+        chat.stop_todos();
+        chat.todos.read_due();
+        let next = chat.todo_request("pc", &scope, false);
+        assert!(matches!(
+            next,
+            Some(Command::Request(
+                _,
+                Request::Checks {
+                    command: CheckCommand::StopWork { .. },
+                    ..
+                }
+            ))
+        ));
+    }
+
+    /// CHK-03: "Stop after this task" ends the run and never goes to a model.
+    #[test]
+    fn written_words_stop_the_to_dos() {
+        let (mut chat, scope) = panel();
+        chat.check_grant = Some("grant".into());
+        let write = |chat: &mut Panel, words: &str| {
+            chat.draft.text = words.into();
+            let sent = chat.submit("pc", scope.clone(), Others::default());
+            assert!(sent.is_none(), "{words}");
+        };
+        let ask = |chat: &mut Panel| match chat.todo_request("pc", &scope, false) {
+            Some(Command::Request(_, Request::Checks { command, .. })) => Some(command),
+            Some(_) => panic!("another request"),
+            None => None,
+        };
+        write(&mut chat, "Stop after this task");
+        assert!(ask(&mut chat).is_none(), "Nothing runs.");
+        // A start that is still here does not go out.
+        write(&mut chat, "Work through my to-dos");
+        write(&mut chat, "Stop after this task");
+        assert!(ask(&mut chat).is_none());
+        // One that is on its way ends as soon as the computer took it.
+        write(&mut chat, "Work through my personal tasks");
+        let command = ask(&mut chat).expect("a start");
+        assert!(matches!(command, CheckCommand::WorkPersonal));
+        write(&mut chat, "Stop after this task.");
+        let reading = Err("Wait for the latest allowance reading.".into());
+        assert!(chat.todo_reply(&command, reading));
+        chat.todos.heard = None;
+        assert!(ask(&mut chat).is_none(), "It does not ask again.");
+        write(&mut chat, "Work through my personal tasks");
+        let command = ask(&mut chat).expect("a start");
+        write(&mut chat, "Stop after this task.");
+        let run = togle_session::checks::Automatic {
+            request: "one".into(),
+            last: 4,
+            started: 1,
+            extra: 0,
+            more: true,
+            error: None,
+            stopped: false,
+        };
+        assert!(chat.todo_reply(&command, Ok(Some(run))));
+        let stop = ask(&mut chat).expect("a stop");
+        assert!(matches!(stop, CheckCommand::StopWork { request } if request == "one"));
+    }
+
+    #[test]
+    fn a_cleared_chat_starts_a_new_one_on_the_host() {
+        let (mut chat, _) = panel();
+        chat.previous = Some("turn".into());
+        chat.messages
+            .known("What runs next?".into(), assistant::Known::Work);
+        chat.forget_cleared();
+        assert_eq!(chat.previous.as_deref(), Some("turn"));
+        chat.messages.clear();
+        chat.forget_cleared();
+        assert_eq!(chat.previous, None);
     }
 
     #[test]
@@ -758,7 +738,9 @@ mod tests {
         ] {
             let (mut chat, scope) = panel();
             chat.choose_schedule_host = capable;
-            chat.draft.text = "Review builds every weekday at 9 AM".into();
+            // This phone schedules plain work with a time itself. Words about
+            // a brief still go to the computer that runs Geni.
+            chat.draft.text = "Review the brief every weekday at 9 AM".into();
             let others = Others {
                 any: other,
                 preferred: other,
@@ -782,7 +764,7 @@ mod tests {
     #[test]
     fn no_provider_response_means_no_answer_or_action() {
         let (mut chat, scope) = panel();
-        chat.draft.text = "Open Tasks".into();
+        chat.draft.text = "What is new?".into();
         let Some(Command::Request(host, request)) =
             chat.submit("pc", scope.clone(), Others::default())
         else {
@@ -805,8 +787,92 @@ mod tests {
             },
         );
         assert!(chat.messages.is_empty() && chat.pending_page.is_none());
-        assert_eq!(chat.draft.text, "Open Tasks");
+        assert_eq!(chat.draft.text, "What is new?");
         assert_eq!(chat.error.as_deref(), Some("Offline"));
+    }
+
+    /// The computer works on "What is new?" while someone writes the next one.
+    fn asks_and_writes() -> (Panel, Request) {
+        let (mut chat, scope) = panel();
+        chat.draft.text = "What is new?".into();
+        let Some(Command::Request(host, request)) =
+            chat.submit("pc", scope.clone(), Others::default())
+        else {
+            panic!()
+        };
+        let ticket = "t".to_owned();
+        let started = super::super::Reply::Started {
+            ticket: ticket.clone(),
+        };
+        chat.received(host, request, started);
+        assert!(chat.draft.is_empty());
+        chat.draft.text = "And tomorrow?".into();
+        (chat, Request::Answer { scope, ticket })
+    }
+
+    const BOTH: &str = "What is new?\n\nAnd tomorrow?";
+
+    #[test]
+    fn a_question_without_an_answer_comes_back_before_the_next_words() {
+        use super::super::Reply;
+        let error = |message: &str| Reply::Error {
+            message: message.into(),
+        };
+        let replies = [
+            error("Offline"),
+            error(togle_session::geni_history::CHANGED),
+            Reply::Canceled,
+        ];
+        for reply in replies {
+            let (mut chat, answer) = asks_and_writes();
+            chat.received("pc".into(), answer, reply);
+            assert_eq!(chat.draft.text, BOTH);
+            assert!(chat.submitted.is_none() && chat.ticket.is_none());
+        }
+        let breaks: [fn(&mut Panel); 2] = [Panel::failed, Panel::suspend];
+        for connection in breaks {
+            let (mut chat, _) = asks_and_writes();
+            connection(&mut chat);
+            connection(&mut chat);
+            assert_eq!(chat.draft.text, BOTH);
+        }
+        // The box has the whole question still, with more behind it.
+        let (mut chat, _) = asks_and_writes();
+        chat.draft.text = "What is new? And tomorrow?".into();
+        chat.failed();
+        assert_eq!(chat.draft.text, "What is new? And tomorrow?");
+    }
+
+    #[test]
+    fn a_question_of_the_last_connection_waits_for_a_review_with_the_next_words() {
+        use super::super::Reply;
+        let ready = Reply::Ready {
+            scope: DeviceGeniScope {
+                grant: "g".into(),
+                connection: "another".into(),
+            },
+            skills: false,
+            goals: false,
+            models: false,
+            memory: false,
+            team: false,
+            history: false,
+            assistant: None,
+            checks: None,
+            scheduling: None,
+            choose_schedule_host: false,
+            manage: false,
+            model: None,
+            work: false,
+        };
+        for reply in [ready, Reply::Unavailable] {
+            let (mut chat, _) = asks_and_writes();
+            chat.received("pc".into(), Request::Status, reply);
+            assert!(chat.draft.text.is_empty() && chat.draft.needs_review());
+            chat.draft.reveal();
+            chat.draft.restore();
+            assert_eq!(chat.draft.text, BOTH);
+        }
     }
 
     #[test]

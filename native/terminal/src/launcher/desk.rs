@@ -20,7 +20,7 @@ pub(crate) struct Desk {
     drawn: bool,
     /// The last frame did not have it.
     hidden: bool,
-    /// The agent that Agents shows, while a task has its own in front.
+    /// The agent that Sessions shows, while a task has its own in front.
     home: Option<Option<u64>>,
     /// The last one was in front last.
     behind: Vec<(u64, Window)>,
@@ -37,7 +37,7 @@ fn unfinished(window: &Window) -> bool {
 
 /// The places of the ones that close, when each has this many terminals.
 /// The first was left the longest time ago. One that someone still has to
-/// finish stays, and so does the one that Agents shows again.
+/// finish stays, and so does the one that Sessions shows again.
 fn surplus(open: &[(usize, bool)]) -> Vec<usize> {
     let mut count = open.len();
     let mut panes: usize = open.iter().map(|(panes, _)| panes).sum();
@@ -148,7 +148,7 @@ impl Desk {
         Ok(window)
     }
 
-    /// The same for the page of a task. Agents gets back what it showed.
+    /// The same for the page of a task. Sessions gets back what it showed.
     pub fn visit(&mut self, sessions: &[Session], id: u64) -> Result<&mut Window> {
         let before = self.home;
         if self.shown() != Some(id) {
@@ -161,7 +161,7 @@ impl Desk {
         Ok(self.window().expect("opened above"))
     }
 
-    /// Someone goes back to Agents.
+    /// Someone goes back to Sessions.
     pub fn come_home(&mut self, sessions: &[Session]) {
         let Some(home) = self.home.take() else {
             return;
@@ -171,7 +171,7 @@ impl Desk {
         }
     }
 
-    /// Agents shows the agent in front now, whoever brought it.
+    /// Sessions shows the agent in front now, whoever brought it.
     pub fn stay(&mut self) {
         self.home = None;
     }

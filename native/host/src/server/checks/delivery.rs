@@ -5,16 +5,14 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
-use togle_session::{
-    Chat, ChatDelivery, Reply, Task,
-    assistant::Identity,
-    checks::{RESERVE, TASK_CHANGED},
-};
+use togle_session::{Chat, ChatDelivery, Reply, Task, assistant::Identity, checks::TASK_CHANGED};
 
-const REVIEW: &str = "Queue stopped. Review the linked task and terminal before retrying.";
-const CHANGED: &str = "The agent, account or project changed. Review the queue again.";
+pub(super) const REVIEW: &str =
+    "Queue stopped. Review the linked task and terminal before retrying.";
+pub(super) const CHANGED: &str = "The agent, account or project changed. Review the queue again.";
 const WAIT: &str = "Waiting for the previous agent to reply and return to an idle prompt.";
-const LIMIT: &str = "Waiting for an available agent and a recent allowance above reserve.";
+pub(super) const LIMIT: &str =
+    "Waiting for an available agent and a recent allowance above reserve.";
 
 pub(super) struct Pending {
     queue: Queue,
@@ -39,6 +37,21 @@ impl Receipt {
 }
 
 impl Pending {
+    /// How many tasks wait behind the one that starts now.
+    pub(super) fn waiting(&self) -> usize {
+        self.queue.batch.items.len()
+    }
+
+    /// Nothing is kept for later after this delivery.
+    pub(super) fn leave_rest(&mut self) {
+        self.queue.batch.items.clear();
+    }
+
+    /// The task that starts now.
+    pub(super) fn task(&self) -> u64 {
+        self.linked.task.task
+    }
+
     pub(super) fn belongs_to(&self, peer: &Phone, folder: Option<&std::path::Path>) -> bool {
         self.queue.phone.as_ref() == Some(peer) && Some(self.queue.folder.as_path()) == folder
     }
@@ -86,7 +99,7 @@ fn answered(chat: &Chat, prompt: &str) -> Result<bool> {
 }
 
 impl Host {
-    fn completed(
+    pub(super) fn completed(
         &self,
         tasks: &[Task],
         previous: &Previous,
@@ -100,7 +113,8 @@ impl Host {
         );
         let state = self.sessions.get(&previous.session).context(REVIEW)?;
         let chat = journal.chat();
-        ensure!(state.next_input == 0 && chat.draft.version == 0, REVIEW);
+        let typed = state.entry.hold().next_input > 0;
+        ensure!(!typed && chat.draft.version == 0, REVIEW);
         let replied = answered(&chat, &assistant.handoff(&task.agent_prompt()))?;
         Ok(match journal.checked_turn()? {
             CheckedTurn::Completed if !replied => CheckedTurn::Waiting,
@@ -259,7 +273,9 @@ impl Host {
         let queue = &pending.queue;
         let id = pending.linked.session;
         ensure!(
-            pending.started.elapsed() < Duration::from_secs(30) && !self.meeting_active(),
+            pending.started.elapsed() < Duration::from_secs(30)
+                && !self.meeting_active()
+                && self.starts_nothing().is_none(),
             REVIEW
         );
         self.require_grant(&queue.folder, queue.phone.as_ref())?;
@@ -274,11 +290,12 @@ impl Host {
             }
         }
         let state = self.sessions.get(&id).context(REVIEW)?;
+        let untouched = {
+            let hold = state.entry.hold();
+            hold.next_input == 0 && hold.owner.is_none()
+        };
         ensure!(
-            state.process.session.pid == pending.linked.pid
-                && state.next_input == 0
-                && state.owner.is_none()
-                && !state.process.ended(),
+            state.process.session.pid == pending.linked.pid && untouched && !state.process.ended(),
             REVIEW
         );
         #[cfg(feature = "reach-setup")]
@@ -305,6 +322,7 @@ impl Host {
         if roster.reading {
             return Ok(Outcome::Waiting);
         }
+        let reserve = self.control.reserve();
         let choice = roster
             .choices
             .iter()
@@ -313,7 +331,7 @@ impl Host {
         ensure!(
             !choice.busy
                 && (!pending.automatic || choice.worker.automatic)
-                && choice.worker.remaining.is_none_or(|left| left > RESERVE),
+                && choice.worker.remaining.is_none_or(|left| left > reserve),
             LIMIT
         );
         let journal = self.cli.get(&id).context(REVIEW)?;

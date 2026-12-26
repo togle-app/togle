@@ -810,10 +810,13 @@ impl Host {
                     return Err(told("A user must review the existing suggestions first."));
                 }
                 let draft = run(self, question, &input)?;
+                let part = draft.review.open;
                 question.drafts.push(draft);
-                Ok(Step::Done(json!(
+                Ok(Step::Done(json!(if part {
+                    "The review can't show all of the request, so it offers to open the session. Nothing was executed. Do not say that it was done."
+                } else {
                     "Proposed for review. Nothing was executed. Do not say that it was done."
-                )))
+                })))
             }
         }
     }

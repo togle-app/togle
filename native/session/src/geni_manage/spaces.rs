@@ -196,8 +196,8 @@ mod tests {
         assert_eq!(agent.detail(), "DESK · In Personal");
         agent.space = None;
         agent.changed = false;
-        agent.member.id = format!("{COMPUTER}tsol");
-        agent.computer = "TSOL".into();
-        assert_eq!(agent.detail(), "TSOL · Paired computer");
+        agent.member.id = format!("{COMPUTER}vega");
+        agent.computer = "VEGA".into();
+        assert_eq!(agent.detail(), "VEGA · Paired computer");
     }
 }

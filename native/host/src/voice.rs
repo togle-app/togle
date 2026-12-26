@@ -4,29 +4,35 @@ mod dictation;
 #[expect(dead_code, reason = "calls use the rest")]
 mod input;
 mod keep;
+mod offline;
+mod online;
 mod playback;
 #[cfg(feature = "geni-api")]
 mod recordings;
+mod room;
+mod shelf;
 #[expect(dead_code, reason = "calls use the rest")]
 mod sound;
 #[expect(dead_code, reason = "calls use the rest")]
 pub mod speech;
 mod store;
+mod studio;
+mod transcripts;
 
 use crate::realtime_captions::{self as realtime, capture_stopped, stop_capture};
 use anyhow::{Context, Result, ensure};
 pub use dictation::Editor;
+use shelf::{Entry, captions_path, whole};
 use std::fs::{self, File};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use store::{Key, Scope};
+use togle_session::transcripts::TranscriptPage;
 use togle_session::voice::DictationPhase;
 use togle_session::{MeetingAudio, MeetingClip};
 
-const MAX_CLIPS: u64 = 24;
 const MAX_BYTES: u64 = 23_500_000;
 
 struct Recording {
@@ -35,19 +41,43 @@ struct Recording {
     clip: Arc<AtomicU64>,
     control: Arc<AtomicU64>,
     result: Receiver<Result<()>>,
+    /// Why this computer stopped it.
+    why: Option<String>,
+    /// When it last looked for free space.
+    looked: Option<std::time::Instant>,
 }
 
-struct Transcription {
-    meeting: u64,
-    clip: u64,
-    key: Key,
-    result: Receiver<Result<String>>,
+impl Recording {
+    fn new(
+        owner: u64,
+        meeting: u64,
+        clip: Arc<AtomicU64>,
+        control: Arc<AtomicU64>,
+        result: Receiver<Result<()>>,
+    ) -> Self {
+        Self {
+            owner,
+            meeting,
+            clip,
+            control,
+            result,
+            why: None,
+            looked: None,
+        }
+    }
+
+    /// The recording that its files belong to.
+    fn id(&self) -> u64 {
+        whole(self.clip.load(Ordering::Acquire))
+    }
 }
 
 struct Playback {
     owner: u64,
     meeting: u64,
     clip: u64,
+    /// Where it is, in milliseconds.
+    heard: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     result: Receiver<Result<()>>,
 }
@@ -63,7 +93,7 @@ struct LiveCaptions {
 pub struct Voice {
     root: PathBuf,
     recording: Option<Recording>,
-    transcription: Option<Transcription>,
+    transcription: Option<online::Transcription>,
     dictation: Option<dictation::Dictation>,
     live: Option<LiveCaptions>,
     playback: Option<Playback>,
@@ -71,7 +101,12 @@ pub struct Voice {
     key: Option<Key>,
     keep: keep::Keep,
     speech: speech::Speech,
+    transcripts: transcripts::Transcripts,
     inputs: Arc<dyn input::Inputs>,
+    shelf: shelf::Shelf,
+    disk: room::Disk,
+    #[cfg(test)]
+    online: Option<online::Upload>,
 }
 
 impl Voice {
@@ -79,7 +114,12 @@ impl Voice {
         Self {
             keep: keep::Keep::new(root.clone()),
             speech: speech::Speech::new(speech::home()),
+            transcripts: transcripts::Transcripts::default(),
             inputs: Arc::new(input::Devices),
+            shelf: shelf::Shelf::default(),
+            disk: room::disk(),
+            #[cfg(test)]
+            online: None,
             root,
             recording: None,
             transcription: None,
@@ -104,33 +144,23 @@ impl Voice {
             }
             self.playback = None;
         }
-        if let Some(recording) = &self.recording
+        self.watch_room();
+        if let Some(recording) = &mut self.recording
             && let Some(result) = finished(&recording.result)
         {
-            self.notice = result
-                .err()
-                .map(|error| (recording.meeting, error.to_string()));
+            let meeting = recording.meeting;
+            let clip = recording.clip.load(Ordering::Acquire);
+            let why = recording.why.take();
             self.recording = None;
+            let error = result.err().map(|error| error.to_string());
+            let why = why.or_else(|| Some(self.said_at_end(meeting, clip, error?)));
+            self.notice = why.map(|why| (meeting, why));
+            self.recorded(meeting);
         }
         if let Some(transcription) = &self.transcription
             && let Some(result) = finished(&transcription.result)
         {
             let meeting = transcription.meeting;
-            let directory = self.directory(meeting);
-            let result = result.and_then(|text| {
-                let mut file = tempfile::NamedTempFile::new_in(&directory)?;
-                let scope = Scope {
-                    meeting,
-                    clip: transcription.clip,
-                    rate: 0,
-                };
-                transcription
-                    .key
-                    .seal(&mut file, scope, 0, text.as_bytes())?;
-                file.as_file().sync_all()?;
-                file.persist_noclobber(transcript_path(&directory, transcription.clip))?;
-                Ok(())
-            });
             self.notice = result.err().map(|error| (meeting, error.to_string()));
             self.transcription = None;
         }
@@ -138,7 +168,7 @@ impl Voice {
             && let Some(result) = finished(&live.result)
         {
             let meeting = live.meeting;
-            let text = live.captions.lock().unwrap().visible(false);
+            let text = live.captions.lock().unwrap().whole();
             let save = if text.is_empty() {
                 Ok(())
             } else {
@@ -149,10 +179,22 @@ impl Voice {
             }
             self.live = None;
         }
+        self.follow_transcripts();
     }
 
     fn save_live_text(&self, live: &LiveCaptions, text: &str) -> Result<()> {
         let directory = self.directory(live.meeting);
+        // Captions can end before the recording. What nobody wrote along then
+        // waits for a transcript, and that starts with the last file they had.
+        let running = self.recording.as_ref().filter(|recording| {
+            recording.meeting == live.meeting
+                && recording.id() == live.clip
+                && !capture_stopped(recording.control.load(Ordering::Acquire))
+        });
+        let last = match running {
+            Some(recording) => recording.clip.load(Ordering::Acquire) - 1,
+            None => live.clip + shelf::PARTS - 1,
+        };
         let mut file = tempfile::NamedTempFile::new_in(&directory)?;
         let scope = Scope {
             meeting: live.meeting,
@@ -161,7 +203,7 @@ impl Voice {
         };
         live.key.seal(&mut file, scope, 0, text.as_bytes())?;
         file.as_file().sync_all()?;
-        file.persist_noclobber(captions_path(&directory, live.clip))?;
+        file.persist_noclobber(captions_path(&directory, live.clip, last))?;
         Ok(())
     }
 
@@ -199,41 +241,30 @@ impl Voice {
         self.dictation.take_if(|running| running.owner == client);
     }
 
-    pub fn start(&mut self, client: u64, meeting: u64, live: bool) -> Result<()> {
+    pub fn start(
+        &mut self,
+        client: u64,
+        meeting: u64,
+        live: bool,
+        review: Option<&togle_session::geni_connections::CaptionReview>,
+    ) -> Result<()> {
         self.tick();
         ensure!(
             self.recording.is_none() && self.live.is_none() && self.playback.is_none(),
             "Finish recording or playback first"
         );
+        self.check_room()?;
         let key = self.key(true)?;
-        let directory = self.directory(meeting);
-        fs::create_dir_all(&directory)?;
-        let clips = (1..=MAX_CLIPS)
-            .filter_map(|clip| {
-                let path = audio_path(&directory, clip);
-                (!path.exists()).then_some((
-                    path,
-                    Scope {
-                        meeting,
-                        clip,
-                        rate: 0,
-                    },
-                ))
-            })
-            .collect::<std::collections::VecDeque<_>>();
-        let clip = clips
-            .front()
-            .context("This meeting has reached its recording limit")?
-            .1
-            .clip;
+        fs::create_dir_all(self.directory(meeting))?;
+        let clip = self.next_recording(meeting)?;
         let active_clip = Arc::new(AtomicU64::new(clip));
         let files = capture::Files {
-            clips,
+            clips: self.files(meeting, clip),
             active: Some(active_clip.clone()),
         };
         let control = Arc::new(AtomicU64::new(0));
         let feed = if live {
-            let credential = crate::geni::api::load(&self.root)?
+            let credential = crate::geni::api::load_for_captions(&self.root, review)?
                 .context("Connect an AI model in Settings to use live transcription")?;
             // Keep a bounded microphone backlog while the provider opens the session.
             let (send, audio) = mpsc::sync_channel(256);
@@ -262,25 +293,47 @@ impl Voice {
         } else {
             None
         };
+        let use_studio = self.keep.settings().studio_for_meetings;
         let worker_control = control.clone();
         let stop_after_capture = control.clone();
         let (tx, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("togle-meeting-capture".into())
             .spawn(move || {
-                let result = capture::record(files, key, worker_control, 120, feed);
+                let result = capture::record(
+                    files,
+                    key,
+                    worker_control,
+                    shelf::PART_SECONDS,
+                    feed,
+                    use_studio,
+                );
                 stop_capture(&stop_after_capture);
                 let _ = tx.send(result);
             })?;
         self.notice = None;
-        self.recording = Some(Recording {
-            owner: client,
+        self.recording = Some(Recording::new(
+            client,
             meeting,
-            clip: active_clip,
+            active_clip,
             control,
             result,
-        });
+        ));
         Ok(())
+    }
+
+    /// The files that one recording can fill, from its first one.
+    fn files(&self, meeting: u64, first: u64) -> std::collections::VecDeque<(PathBuf, Scope)> {
+        let folder = self.directory(meeting);
+        let files = (first..first + shelf::PARTS).map(|clip| {
+            let scope = Scope {
+                meeting,
+                clip,
+                rate: 0,
+            };
+            (audio_path(&folder, clip), scope)
+        });
+        files.collect()
     }
 
     /// Windows from before the voice bar dictate into one Chat with these.
@@ -336,40 +389,78 @@ impl Voice {
         Ok(())
     }
 
-    pub fn play(&mut self, client: u64, meeting: u64, clip: u64) -> Result<()> {
+    /// Plays a whole recording, or the rest of it from this second.
+    pub fn play(&mut self, client: u64, meeting: u64, clip: u64, from: u32) -> Result<()> {
         self.tick();
+        // The same window can go to another place in what it plays.
+        let own = self.playback.take_if(|playback| {
+            (playback.owner, playback.meeting, playback.clip) == (client, meeting, clip)
+        });
+        if let Some(playback) = own {
+            playback.stop.store(true, Ordering::Release);
+        }
         ensure!(
             self.recording.is_none() && !self.dictating() && self.playback.is_none(),
             "Finish recording or playback first"
         );
-        ensure!((1..=MAX_CLIPS).contains(&clip), "Unknown recording");
-        let path = audio_path(&self.directory(meeting), clip);
-        ensure!(path.is_file(), "The recording is unavailable");
-        let key = self.key(false)?;
+        let entries = self.shelf(meeting)?;
+        let entry = Self::entry(&entries, clip).context("The recording is unavailable")?;
+        let waves = self.waves(meeting, entry, from)?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
+        let heard = Arc::new(AtomicU64::new(u64::from(from) * 1_000));
+        let worker_heard = heard.clone();
         let (tx, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("togle-meeting-playback".into())
             .spawn(move || {
-                let scope = Scope {
-                    meeting,
-                    clip,
-                    rate: 0,
-                };
-                let result =
-                    wav(&path, scope, &key).and_then(|wave| playback::play(wave, worker_stop));
-                let _ = tx.send(result);
+                let _ = tx.send(playback::play(waves, worker_heard, worker_stop));
             })?;
         self.playback = Some(Playback {
             owner: client,
             meeting,
             clip,
+            heard,
             stop,
             result,
         });
         self.notice = None;
         Ok(())
+    }
+
+    /// The sound of a recording from this second on, one file after the other.
+    fn waves(
+        &mut self,
+        meeting: u64,
+        entry: &Entry,
+        from: u32,
+    ) -> Result<impl FnMut() -> Option<Result<playback::Wave>> + Send + use<>> {
+        let folder = self.directory(meeting);
+        let key = self.key(false)?;
+        let from = u64::from(from) * 1_000;
+        let mut at = 0;
+        let mut parts = entry.parts.clone().into_iter();
+        Ok(move || {
+            loop {
+                let part = parts.next()?;
+                let Some(length) = part.length else {
+                    return Some(Err(anyhow::anyhow!("Invalid recording")));
+                };
+                let began = at;
+                at += length;
+                if length == 0 || at <= from {
+                    continue;
+                }
+                let scope = Scope {
+                    meeting,
+                    clip: part.clip,
+                    rate: 0,
+                };
+                let sound = wav(&audio_path(&folder, part.clip), scope, &key);
+                let skip = from.saturating_sub(began);
+                return Some(sound.and_then(|sound| playback::Wave::new(sound, began, skip)));
+            }
+        })
     }
 
     pub fn stop_playback(&mut self, client: u64, meeting: u64) -> Result<()> {
@@ -393,71 +484,18 @@ impl Voice {
             .context("This window does not control that microphone")
     }
 
-    pub fn transcribe(&mut self, meeting: u64, clip: u64) -> Result<()> {
+    pub fn transcribe(&mut self, meeting: u64, clip: u64, local: bool) -> Result<()> {
         self.tick();
-        ensure!(
-            self.transcription.is_none(),
-            "Geni is transcribing a recording"
-        );
-        ensure!((1..=MAX_CLIPS).contains(&clip), "Unknown recording");
-        ensure!(
-            !self
-                .recording
-                .as_ref()
-                .is_some_and(|r| r.meeting == meeting && r.clip.load(Ordering::Acquire) == clip)
-                && !self
-                    .live
-                    .as_ref()
-                    .is_some_and(|r| r.meeting == meeting && r.clip == clip),
-            "Stop the recording before transcribing"
-        );
-        let directory = self.directory(meeting);
-        ensure!(
-            !transcript_path(&directory, clip).exists(),
-            "The recording already has a transcript"
-        );
-        let path = audio_path(&directory, clip);
-        let scope = Scope {
-            meeting,
-            clip,
-            rate: 0,
-        };
-        let (rate, bytes) = store::scan(
-            File::open(&path).context("Recording is unavailable")?,
-            scope,
-            None,
-        )?;
-        ensure!(
-            bytes >= u64::from(rate) * 2,
-            "Record at least one second of audio"
-        );
-        let credential =
-            crate::geni::api::load(&self.root)?.context("Connect an AI model in Settings")?;
-        let key = self.key(false)?;
-        let worker_key = key.clone();
-        let (tx, result) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("togle-meeting-transcription".into())
-            .spawn(move || {
-                let _ = tx.send(
-                    wav(&path, scope, &worker_key)
-                        .and_then(|wav| {
-                            crate::geni::api::transcribe(credential, wav, Default::default())
-                        })
-                        .and_then(|text| {
-                            ensure!(!text.is_empty(), "No speech was transcribed");
-                            Ok(text)
-                        }),
-                );
-            })?;
-        self.transcription = Some(Transcription {
-            meeting,
-            clip,
-            key,
-            result,
-        });
-        self.notice = None;
-        Ok(())
+        if local {
+            self.write_here(meeting, Some(clip))
+        } else {
+            self.write_online(meeting, clip)
+        }
+    }
+
+    /// An AI account gets the sound of the microphone at this moment.
+    pub(crate) fn captions_run(&self) -> bool {
+        self.live.is_some()
     }
 
     pub(crate) fn recording_meeting(&self) -> Option<u64> {
@@ -469,53 +507,50 @@ impl Voice {
         let active = self.recording.as_ref().filter(|r| r.meeting == meeting);
         let capturing = active.is_some();
         let paused = active.is_some_and(|r| r.control.load(Ordering::Acquire) & 1 != 0);
-        let active_clip = active.map(|r| r.clip.load(Ordering::Acquire));
         let playback = self
             .playback
             .as_ref()
-            .filter(|playback| playback.meeting == meeting)
-            .map(|playback| (playback.clip, playback.owner));
-        let mut clips = Vec::new();
-        let directory = self.directory(meeting);
-        for id in 1..=MAX_CLIPS {
-            if active_clip == Some(id) {
-                continue;
+            .filter(|playback| playback.meeting == meeting);
+        let playing = playback.map(|playback| playback.clip);
+        let playing_at =
+            playback.map(|playback| (playback.heard.load(Ordering::Acquire) / 1_000) as u32);
+        let owns = playback.is_some_and(|playback| playback.owner == client);
+        let room = self.room(meeting);
+        let local = self.local_transcripts(meeting);
+        let entries = self.shelf(meeting)?;
+        let key = match entries.iter().any(Entry::has_words) {
+            true => Some(self.key(false)?),
+            false => None,
+        };
+        let folder = self.directory(meeting);
+        let clips = entries.iter().map(|entry| {
+            let key = key.as_ref().filter(|_| entry.has_words());
+            let head = key.map(|key| entry.head(&folder, meeting, key));
+            let text = head.map(|head| head.text.clone());
+            let whole = entry.open().next().is_none();
+            let online = self.transcription.as_ref();
+            let online = online.filter(|t| t.meeting == meeting && t.recording == entry.id);
+            let live = self.live.as_ref();
+            MeetingClip {
+                id: entry.id,
+                seconds: (entry.length() / 1_000) as u32,
+                transcribing: online.is_some()
+                    || live.is_some_and(|t| t.meeting == meeting && t.clip == entry.id)
+                    // Without speech recognition it only waits for that.
+                    || local.lacks.is_none() && self.transcripts.has(meeting, entry.id),
+                transcript: text.clone().filter(|_| whole),
+                so_far: text.filter(|_| !whole),
+                pages: head.map_or(0, |head| head.pages),
+                live_caption: entry.captioned(),
+                online: online.map(online::Transcription::part),
+                size: entry.size(),
             }
-            let file = match File::open(audio_path(&directory, id)) {
-                Ok(file) => file,
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
-            };
-            let scope = Scope {
-                meeting,
-                clip: id,
-                rate: 0,
-            };
-            let Ok((rate, bytes)) = store::scan(file, scope, None) else {
-                continue;
-            };
-            let (transcript, live_caption) = match open_transcript(&directory, id)? {
-                Some((file, live)) => (Some(self.key(false)?.transcript(file, meeting, id)?), live),
-                None => (None, false),
-            };
-            clips.push(MeetingClip {
-                id,
-                seconds: (bytes / (u64::from(rate) * 2)) as u32,
-                transcribing: self
-                    .transcription
-                    .as_ref()
-                    .is_some_and(|t| t.meeting == meeting && t.clip == id)
-                    || self
-                        .live
-                        .as_ref()
-                        .is_some_and(|t| t.meeting == meeting && t.clip == id),
-                transcript: transcript
-                    .map(|text| text[..text.floor_char_boundary(12_000)].to_owned()),
-                live_caption,
-            });
-        }
+        });
+        let clips = clips.collect();
         Ok(MeetingAudio {
             available: true,
+            local_transcription: Some(local.lacks.is_none()),
+            local: Some(local),
             capturing,
             paused,
             can_control: self.controlled(client, meeting).is_ok(),
@@ -530,8 +565,10 @@ impl Voice {
                 .as_ref()
                 .filter(|live| live.meeting == meeting)
                 .map(|live| live.captions.lock().unwrap().visible(true)),
-            playing: playback.map(|(clip, _)| clip),
-            can_stop_playback: playback.is_some_and(|(_, owner)| owner == client),
+            playing,
+            playing_at,
+            can_stop_playback: owns,
+            room,
         })
     }
 
@@ -539,8 +576,30 @@ impl Voice {
         self.live
             .as_ref()
             .filter(|live| live.meeting == meeting)
-            .map(|live| live.captions.lock().unwrap().visible(false))
+            .map(|live| live.captions.lock().unwrap().whole())
             .filter(|text| !text.is_empty())
+    }
+
+    /// A recording that nobody can hear, with what was said in its files.
+    #[cfg(all(test, feature = "geni-api"))]
+    pub(crate) fn pretend_recording(&mut self, meeting: u64, said: &[String]) -> Result<u64> {
+        let key = store::fixture_key();
+        let folder = self.directory(meeting);
+        fs::create_dir_all(&folder)?;
+        let first = self.next_recording(meeting)?;
+        for (clip, text) in (first..).zip(said) {
+            let mut file = File::create(audio_path(&folder, clip))?;
+            store::header(&mut file, 8_000)?;
+            let scope = Scope {
+                meeting,
+                clip,
+                rate: 8_000,
+            };
+            key.seal(&mut file, scope, 0, &[0; 16_000])?;
+            transcripts::save_words(&folder, &key, meeting, clip, text)?;
+        }
+        self.key = Some(key);
+        Ok(first)
     }
 
     fn key(&mut self, create: bool) -> Result<Key> {
@@ -550,11 +609,33 @@ impl Voice {
         self.key.clone().context("The audio key is unavailable")
     }
 
+    /// One page of a long transcript, counted from 0.
+    pub fn transcript_page(
+        &mut self,
+        meeting: u64,
+        clip: u64,
+        page: u32,
+    ) -> Result<TranscriptPage> {
+        let entries = self.shelf(meeting)?;
+        let entry = Self::entry(&entries, clip).filter(|entry| entry.has_words());
+        let entry = entry.context("The recording has no transcript")?;
+        let key = self.key(false)?;
+        let pages = entry.pages();
+        let page = page.min(pages - 1);
+        Ok(TranscriptPage {
+            text: entry.page(&self.directory(meeting), meeting, &key, page),
+            page,
+            pages,
+        })
+    }
+
+    /// All of what was said in one recording.
     pub fn meeting_transcript(&mut self, meeting: u64, clip: u64) -> Result<String> {
-        ensure!((1..=MAX_CLIPS).contains(&clip), "Unknown recording");
-        let (file, _) = open_transcript(&self.directory(meeting), clip)?
-            .context("The recording has no transcript")?;
-        self.key(false)?.transcript(file, meeting, clip)
+        let entries = self.shelf(meeting)?;
+        let entry = Self::entry(&entries, clip).filter(|entry| entry.has_words());
+        let entry = entry.context("The recording has no transcript")?;
+        let key = self.key(false)?;
+        Ok(entry.text(&self.directory(meeting), meeting, &key))
     }
 }
 
@@ -572,24 +653,6 @@ fn audio_path(directory: &Path, clip: u64) -> PathBuf {
 
 fn transcript_path(directory: &Path, clip: u64) -> PathBuf {
     directory.join(format!("{clip}.tmt"))
-}
-
-fn captions_path(directory: &Path, clip: u64) -> PathBuf {
-    directory.join(format!("{clip}.tml"))
-}
-
-fn open_transcript(directory: &Path, clip: u64) -> Result<Option<(File, bool)>> {
-    for (path, live) in [
-        (transcript_path(directory, clip), false),
-        (captions_path(directory, clip), true),
-    ] {
-        match File::open(path) {
-            Ok(file) => return Ok(Some((file, live))),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(None)
 }
 
 fn wav(path: &Path, scope: Scope, key: &Key) -> Result<Vec<u8>> {
@@ -627,19 +690,20 @@ mod tests {
         let mut voice = Voice::new(directory.path().into());
         let control = Arc::new(AtomicU64::new(0));
         let (_recording, result) = mpsc::sync_channel(1);
-        voice.recording = Some(Recording {
-            owner: 2,
-            meeting: 5,
-            clip: Arc::new(AtomicU64::new(1)),
-            control: control.clone(),
+        voice.recording = Some(Recording::new(
+            2,
+            5,
+            Arc::new(AtomicU64::new(1)),
+            control.clone(),
             result,
-        });
+        ));
         let stop = Arc::new(AtomicBool::new(false));
         let (_playing, result) = mpsc::sync_channel(1);
         voice.playback = Some(Playback {
             owner: 2,
             meeting: 5,
             clip: 1,
+            heard: Arc::default(),
             stop: stop.clone(),
             result,
         });
@@ -692,13 +756,13 @@ mod tests {
         let mut voice = Voice::new(directory.path().into());
         let (_tx, result) = mpsc::sync_channel(1);
         let state = Arc::new(AtomicU64::new(0));
-        voice.recording = Some(Recording {
-            owner: 2,
-            meeting: 1,
-            clip: Arc::new(AtomicU64::new(1)),
-            control: state.clone(),
+        voice.recording = Some(Recording::new(
+            2,
+            1,
+            Arc::new(AtomicU64::new(1)),
+            state.clone(),
             result,
-        });
+        ));
         assert!(voice.busy());
         assert!(voice.pause(3, 1, true).is_err());
         voice.pause(2, 1, true)?;

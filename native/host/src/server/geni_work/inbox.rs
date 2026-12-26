@@ -119,9 +119,15 @@ impl Host {
                 }
             }
         }
+        let now = crate::workspace::now();
         found.sort_by_key(|row| {
             let newest = std::cmp::Reverse(row.at.checked_at);
-            (row.item.handled, !row.item.urgent, newest, row.at.index)
+            (
+                !row.item.is_open(now),
+                !row.item.urgent,
+                newest,
+                row.at.index,
+            )
         });
         found
     }
@@ -230,6 +236,7 @@ pub(super) fn line(index: usize, row: &Found) -> Value {
         "due": row.item.due,
         "urgent": row.item.urgent,
         "handled": row.item.handled,
+        "snoozed": row.item.sleeps(crate::workspace::now()),
         "next": redacted(&row.item.next, 160),
         "source": row.job.schedule.service.map(Service::label),
     })
@@ -366,9 +373,10 @@ fn todo(host: &mut Host, question: &mut Question, args: &Args<'_>) -> Result<Dra
         target: target(&row),
         command: InboxCommand::CreateTask {
             revision: discussion.revision,
+            title: None,
         },
     };
-    let note = Note::new("Updated To-do", name).at(Show::open(Place::Todo));
+    let note = Note::new("Updated Tasks", name).at(Show::open(Place::Todo));
     Ok(Draft {
         review,
         change: Change::Actions(vec![action]),

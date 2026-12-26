@@ -58,7 +58,7 @@ pub(super) fn display(
         Reply::LocalSetup(setup) => {
             // Start the first scan while the window is being built.
             found::first_look(root, Duration::ZERO);
-            for profile in &mut setup.profiles {
+            for profile in setup.profiles.iter_mut().chain(&mut setup.hidden) {
                 if let Ok(local) = local::profile_in(root, profile.provider, &profile.id) {
                     profile.name = local.name;
                 }

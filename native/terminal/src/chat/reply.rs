@@ -1,17 +1,20 @@
 //! What stands over the foot of a conversation: what the agent asks, what
 //! waits for it and the reply box.
+mod page;
+
 use super::{Asked, ChatPanel, DESKTOP, Pressed, Request, Reveal, images, provider, requests};
 use crate::clipboard::Pasting;
 use eframe::egui::{Id, Ui};
+pub(crate) use page::Echoes;
 use std::path::PathBuf;
 use togle_native_host::Client;
 use togle_native_terminal::ui::{
-    self as shared, Asks, MessageAction, MessageQueue, QueueAction, Reopen, ReplyBox, TalkKey,
-    TerminalQuestion, Turn, Waiting, chat_foot, foot_line,
-    page::{SmallStyle, Words, small_button},
+    self as shared, Asks, BannerButton, MessageAction, MessageQueue, QueueAction, Reopen, ReplyBox,
+    TalkKey, TerminalQuestion, Turn, Waiting, chat_foot, foot_note, foot_problem,
+    page::SmallStyle,
     typing::{Takes, press_talk, takes, talk},
 };
-use togle_session::{Action, Chat, Delivery, PairedQueue, Session, TurnControl};
+use togle_session::{Action, Chat, PairedQueue, Session, TurnControl};
 
 /// The most pictures that go with one message.
 const PICTURES: usize = 4;
@@ -54,10 +57,11 @@ impl Dock<'_> {
             return;
         }
         if let Some(notice) = &self.view.notice {
-            foot_line(ui, Words::Note, notice);
+            foot_note(ui, notice);
         }
         let asked = Asked {
             session: self.original.id,
+            folder: &self.original.folder,
             agent: provider(self.original),
             pending: &self.view.pending,
             reveal,
@@ -70,21 +74,21 @@ impl Dock<'_> {
         } else {
             Reopen::Offered
         };
-        if self.view.can_resume
-            && !above
-            && shared::continue_session(ui, DESKTOP, None, reopen, None)
-        {
+        if self.view.can_resume && !above && shared::continue_session(ui, None, reopen, None) {
             self.panel.resume(ui.ctx(), client, self.original);
         }
         if let Some(error) = self.panel.error.as_ref().filter(|_| !above) {
-            foot_line(ui, Words::Problem, error);
+            foot_problem(ui, error);
+        }
+        if let Some(late) = self.panel.post.late() {
+            foot_note(ui, late);
         }
         self.question(ui);
         let last = self.queue(ui);
         if self.writes {
             let answers = requests::question(&self.view.pending).is_some();
             if !self.view.disconnected && !self.view.queue.accepts && !answers {
-                foot_line(ui, Words::Note, PairedQueue::FULL);
+                foot_note(ui, PairedQueue::FULL);
             }
             self.reply(ui, id.with("reply"), last);
         }
@@ -112,7 +116,8 @@ impl Dock<'_> {
                 self.panel.focus_reply = self.panel.queue_box;
             }
             Some(Asks::Stop) => self.control(TurnControl::Stop),
-            None => {}
+            // A request that Togle knows has its card here.
+            Some(Asks::Refuse) | None => {}
         }
     }
 
@@ -122,7 +127,7 @@ impl Dock<'_> {
         let waits = view
             .queued
             .iter()
-            .filter(|row| row.state == Delivery::Queued && row.legacy_receipt.is_none())
+            .filter(|row| row.waits() && row.legacy_receipt.is_none())
             .map(|row| Waiting {
                 id: row.id,
                 text: &row.text,
@@ -256,8 +261,7 @@ impl Dock<'_> {
         if conflict {
             // The person decides which words stay.
             self.pressed.changed = false;
-            let keep = small_button(ui, DESKTOP, "Save this draft", SmallStyle::Main, connected);
-            self.pressed.keep = keep.clicked();
+            self.pressed.keep = keeps_draft(ui, connected);
         }
     }
 
@@ -279,6 +283,18 @@ impl Dock<'_> {
     }
 }
 
+/// The host has other words for this reply. Returns whether someone keeps the
+/// ones in the box.
+fn keeps_draft(ui: &mut Ui, connected: bool) -> bool {
+    let keep = BannerButton {
+        label: "Save this draft",
+        style: SmallStyle::Main,
+        enabled: connected,
+        action: (),
+    };
+    shared::offers(ui, "keep-draft", vec![keep]).is_some()
+}
+
 /// A paste without words goes into the reply, also while no field has the
 /// keyboard.
 fn pastes_here(ui: &Ui, field: Id) -> bool {
@@ -295,7 +311,7 @@ impl Dock<'_> {
         let pasted = self.pasted(ui, field, None);
         let console = &mut self.panel.console;
         if let Some(error) = &console.message {
-            foot_line(ui, Words::Problem, error);
+            foot_problem(ui, error);
         }
         let ready = console.ready() && !console.sending;
         takes(ui.ctx(), field, Takes::Words);
@@ -317,20 +333,7 @@ impl Dock<'_> {
         let result = ui
             .add_enabled_ui(!console.sending, |ui| {
                 reply.show(ui, DESKTOP, field, &mut console.draft, |ui| {
-                    if !console.files.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            for (index, path) in console.files.iter().enumerate() {
-                                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                                if ui
-                                    .small_button(format!("{name}  ×"))
-                                    .on_hover_text("Remove attachment")
-                                    .clicked()
-                                {
-                                    remove = Some(index);
-                                }
-                            }
-                        });
-                    }
+                    remove = images::taken_out(ui, &console.files);
                 })
             })
             .inner;

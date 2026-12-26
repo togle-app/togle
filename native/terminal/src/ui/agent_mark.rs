@@ -2,10 +2,8 @@
 //! letter of its name. `native/assets/licenses/agent-icons.txt` names the source
 //! of each drawing.
 use super::icon::{Icon, decode};
-use crate::theme::{bold, palette};
-use egui::{
-    Align2, Color32, Context, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2,
-};
+use crate::theme::bold;
+use egui::{Align2, Color32, Context, Rect, Stroke, StrokeKind, TextureHandle, Ui, pos2};
 use togle_session::{Provider, agent_program_id};
 
 macro_rules! drawings {
@@ -135,6 +133,15 @@ impl AgentMark {
         Some(Self::of(agent, agent))
     }
 
+    /// Claude's own orange, and the brightest neutral for everything else.
+    pub fn color(self, p: &crate::theme::Palette) -> Color32 {
+        match self.0 {
+            Shape::Icon(Icon::Claude) => Color32::from_rgb(0xff, 0x7e, 0x55),
+            _ if p.dark => Color32::from_gray(0xeb),
+            _ => Color32::BLACK,
+        }
+    }
+
     /// The picture for a button, and the color that tints it.
     pub(crate) fn image(self, ctx: &Context, ink: Color32) -> (TextureHandle, Color32) {
         match self.0 {
@@ -166,26 +173,6 @@ impl AgentMark {
         let (image, tint) = self.image(ui.ctx(), ink);
         let whole = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
         ui.painter().image(image.id(), place, whole, tint);
-    }
-
-    /// The mark in a small tile, for a list of agents.
-    pub fn tile(self, ui: &mut Ui, side: f32) {
-        let (place, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-        self.paint_tile(ui, place);
-    }
-
-    pub(crate) fn paint_tile(self, ui: &Ui, place: Rect) {
-        let colors = palette(ui.visuals());
-        let line = Stroke::new(1_f32, colors.line);
-        ui.painter()
-            .rect(place, 6, colors.surface, line, StrokeKind::Inside);
-        let inside = Rect::from_center_size(place.center(), place.size() * (14. / 22.));
-        match self.0 {
-            Shape::Letter(letter) => {
-                Self::letter(ui, place, letter, place.width() / 2., colors.muted);
-            }
-            _ => self.paint(ui, inside, colors.muted),
-        }
     }
 
     fn letter(ui: &Ui, place: Rect, letter: char, size: f32, ink: Color32) {

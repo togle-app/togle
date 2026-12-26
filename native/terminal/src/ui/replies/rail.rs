@@ -118,7 +118,13 @@ impl<'a> ThreadRail<'a> {
         let width = self.column.span();
         let above = top < ui.clip_rect().top();
         let pinned = above && self.selected.pinned == Some(id);
-        let version = id.with((card.text, card.at, card.ticks as u8, YouCard::open(ui, id)));
+        let version = id.with((
+            card.text,
+            card.sender.is_some(),
+            card.at,
+            card.ticks as u8,
+            YouCard::open(ui, id),
+        ));
         let reuse = !card.pictures
             && (pinned || card.ticks == Ticks::Taken)
             && self.selected.jump != Some(id);

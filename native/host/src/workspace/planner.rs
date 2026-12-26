@@ -18,7 +18,7 @@ const MOST_ACCOUNTS: usize = 64;
 pub(crate) const CHANGED: &str = "This meeting changed. Open the latest version.";
 
 /// The agent accounts that the person allowed for one calendar. They end with the account behind the calendar.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Access {
     binding: String,
     accounts: Vec<String>,
@@ -40,6 +40,9 @@ pub(super) fn invitation(meeting: &Meeting) -> String {
     }
     if !meeting.guests.is_empty() {
         text.push_str(&format!("Guests: {}\n", meeting.guests.join(", ")));
+    }
+    if !meeting.agenda.is_empty() {
+        text.push_str(&format!("Agenda: {}\n", meeting.agenda));
     }
     text
 }
@@ -84,6 +87,8 @@ impl Workspace {
                 minutes: Some(draft.minutes),
                 direct: link,
                 guests: draft.guests,
+                agenda: draft.agenda.unwrap_or_default(),
+                request: draft.request,
                 ..Meeting::new(records.next_meeting, draft.title, draft.start)
             };
             records.meetings.push(meeting.clone());
@@ -106,7 +111,7 @@ impl Workspace {
         );
         if meeting.title != draft.title {
             // The brief was written for another title. Paired devices don't get it until it is reviewed again.
-            meeting.share_preparation = false;
+            meeting.stop_sharing();
             meeting.device_preparation = false;
             meeting.preparation_current = false;
             records.preparation_reviews.remove(&id);
@@ -118,6 +123,8 @@ impl Workspace {
         meeting.cancelled = false;
         if link.is_some() {
             meeting.direct = link;
+        } else if let Some(agenda) = draft.agenda {
+            meeting.agenda = agenda;
         }
         meeting.version += 1;
         let saved = meeting.clone();
@@ -125,12 +132,20 @@ impl Workspace {
         Ok(saved)
     }
 
+    /// Whether a meeting on the calendar answers this request of a message.
+    pub fn answered(&self, request: &str) -> bool {
+        self.records
+            .meetings
+            .iter()
+            .any(|meeting| !meeting.cancelled && meeting.request.as_deref() == Some(request))
+    }
+
     /// Takes a meeting off the calendar. It stays under Saved when something private belongs to it.
     pub fn cancel_meeting(
         &mut self,
         id: u64,
         version: u64,
-        has_call: bool,
+        has_talk: bool,
     ) -> Result<Option<Meeting>> {
         let mut records = self.records.clone();
         let at = records
@@ -144,7 +159,7 @@ impl Workspace {
             meeting.calendar.is_none(),
             "Change this event in its original calendar."
         );
-        let kept = meeting.starts_at.is_some() || has_call || meeting.has_private();
+        let kept = meeting.starts_at.is_some() || has_talk || meeting.has_private();
         let saved = if kept {
             detach(meeting);
             Some(meeting.clone())
@@ -199,28 +214,7 @@ impl Workspace {
 
     pub fn link_meeting_task(&mut self, id: u64, task: u64, linked: bool) -> Result<Meeting> {
         let mut records = self.records.clone();
-        ensure!(
-            !linked || records.tasks.iter().any(|row| row.id == task),
-            "This task is no longer in the list."
-        );
-        let tasks: Vec<_> = records.tasks.iter().map(|row| row.id).collect();
-        let meeting = records
-            .meetings
-            .iter_mut()
-            .find(|meeting| meeting.id == id)
-            .context("This meeting no longer exists.")?;
-        meeting
-            .tasks
-            .retain(|other| *other != task && tasks.contains(other));
-        if linked {
-            ensure!(
-                meeting.tasks.len() < MOST_TASKS,
-                "Link up to 40 tasks to one meeting."
-            );
-            meeting.tasks.push(task);
-        }
-        meeting.version += 1;
-        let saved = meeting.clone();
+        let saved = set_task(&mut records, id, task, linked)?;
         self.replace(records)?;
         Ok(saved)
     }
@@ -239,12 +233,13 @@ impl Workspace {
     }
 
     /// Brings the saved meetings of a connected calendar up to date. Only a complete check shows that an event is gone.
+    /// A meeting with a call or a recording `has_talk`, and stays.
     pub fn follow_direct(
         &mut self,
         keeper: Keeper,
         events: &[DirectEvent],
         checked: Option<(i64, i64)>,
-        has_call: &dyn Fn(u64) -> bool,
+        has_talk: &dyn Fn(u64) -> bool,
     ) -> Result<()> {
         let mut records = self.records.clone();
         let mut gone = Vec::new();
@@ -279,7 +274,7 @@ impl Workspace {
             });
             if inside {
                 changed = true;
-                if meeting.has_private() || has_call(meeting.id) {
+                if meeting.has_private() || has_talk(meeting.id) {
                     detach(meeting);
                 } else {
                     gone.push(meeting.id);
@@ -299,7 +294,7 @@ impl Workspace {
     }
 
     /// The person disconnected a calendar. Its events stay there, and private preparation stays here.
-    pub fn leave_direct(&mut self, keeper: Keeper, has_call: &dyn Fn(u64) -> bool) -> Result<()> {
+    pub fn leave_direct(&mut self, keeper: Keeper, has_talk: &dyn Fn(u64) -> bool) -> Result<()> {
         let mut records = self.records.clone();
         let mut gone = Vec::new();
         for meeting in &mut records.meetings {
@@ -310,7 +305,7 @@ impl Workspace {
             {
                 continue;
             }
-            if meeting.has_private() || has_call(meeting.id) {
+            if meeting.has_private() || has_talk(meeting.id) {
                 detach(meeting);
             } else {
                 gone.push(meeting.id);
@@ -399,6 +394,37 @@ fn detach(meeting: &mut Meeting) {
     meeting.version += 1;
 }
 
+/// Links a task to a meeting, or takes it off.
+pub(super) fn set_task(
+    records: &mut super::Records,
+    id: u64,
+    task: u64,
+    linked: bool,
+) -> Result<Meeting> {
+    ensure!(
+        !linked || records.tasks.iter().any(|row| row.id == task),
+        "This task is no longer in the list."
+    );
+    let tasks: Vec<_> = records.tasks.iter().map(|row| row.id).collect();
+    let meeting = records
+        .meetings
+        .iter_mut()
+        .find(|meeting| meeting.id == id)
+        .context("This meeting no longer exists.")?;
+    meeting
+        .tasks
+        .retain(|other| *other != task && tasks.contains(other));
+    if linked {
+        ensure!(
+            meeting.tasks.len() < MOST_TASKS,
+            "Link up to 40 tasks to one meeting."
+        );
+        meeting.tasks.push(task);
+    }
+    meeting.version += 1;
+    Ok(meeting.clone())
+}
+
 fn forget(records: &mut super::Records, id: u64) {
     records.meeting_evidence.remove(&id);
     records.preparation_reviews.remove(&id);
@@ -415,7 +441,7 @@ fn forget(records: &mut super::Records, id: u64) {
         .collect();
     records.jobs.retain(|job| !jobs.contains(&job.id));
     for job in jobs {
-        records.job_history.remove(&job);
+        records.forget_runs(job);
     }
 }
 
@@ -619,6 +645,9 @@ mod tests {
             None,
             NOW,
         );
+        assert!(refused.is_err());
+        let (id, version) = (Some(meeting.id), Some(meeting.version));
+        let refused = workspace.save_meeting(id, version, "Price".into(), None, None);
         assert!(refused.is_err());
 
         let moved = event("a", "Price review", NOW + 4_000);

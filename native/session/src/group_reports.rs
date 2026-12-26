@@ -1,5 +1,9 @@
 //! Read-only summaries from one authenticated host. The transport supplies
 //! the host identity separately. A report cannot claim to be another device.
+use crate::planner::{
+    MeetingRequest,
+    phone::{PhoneCalendars, PhoneMeeting},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +31,13 @@ impl Report {
         match self {
             Self::Inbox(list) => list.valid(),
             Self::Meetings(list) => list.valid(),
+        }
+    }
+    /// How the last check of every agent went.
+    pub fn checks(&self) -> &[CheckStatus] {
+        match self {
+            Self::Inbox(list) => &list.checks,
+            Self::Meetings(list) => &list.checks,
         }
     }
 }
@@ -77,11 +88,13 @@ pub enum Request {
     Schedule(crate::schedules::remote::Request),
 }
 impl Request {
-    pub fn list(&self) -> bool {
-        matches!(
-            self,
-            Self::List(_) | Self::Schedule(crate::schedules::remote::Request::List)
-        )
+    /// It only reads, so another connection may send it again.
+    pub fn reads(&self) -> bool {
+        match self {
+            Self::List(_) => true,
+            Self::Schedule(request) => request.reads(),
+            _ => false,
+        }
     }
     pub fn page(&self) -> Option<Page> {
         Some(match self {
@@ -99,8 +112,16 @@ impl Request {
             Self::Schedule(req) => req.valid(),
             Self::Prepare(review) => review.valid(),
             Self::Inbox(request) => {
+                use crate::InboxCommand as Command;
                 valid_access(&request.access, request.access.target.update.is_some())
-                    && !matches!(request.command, crate::InboxCommand::CreateTask { .. })
+                    && match &request.command {
+                        // A task belongs to the computer that keeps it.
+                        Command::CreateTask { .. } => false,
+                        Command::Write { text, .. } => {
+                            text.chars().count() <= crate::REPLY_LIMIT && !text.contains('\0')
+                        }
+                        _ => true,
+                    }
             }
         }
     }
@@ -146,9 +167,23 @@ impl ProjectInbox {
                 .iter()
                 .all(|a| a.source.len() <= 1024 && valid_access(&a.access, false))
             && self.items.iter().all(|item| {
+                let words = [&item.sender, &item.channel, &item.due, &item.reply];
                 item.title.len() <= 2000
                     && item.source.len() <= 1024
                     && item.next.len() <= 3000
+                    && item.meeting.as_ref().is_none_or(|one| {
+                        one.id.len() <= 64
+                            && one.agenda.len() <= 8000
+                            && one.guests.len() <= 50
+                            && one.guests.iter().all(|guest| guest.len() <= 320)
+                    })
+                    && item.id.as_ref().is_none_or(|id| {
+                        id.len() <= 128 && !id.is_empty() && !id.chars().any(char::is_control)
+                    })
+                    && words.iter().all(|text| {
+                        let text = text.as_deref().unwrap_or_default();
+                        text.len() <= 1024 && !text.chars().any(char::is_control)
+                    })
                     && item
                         .access
                         .as_ref()
@@ -162,6 +197,7 @@ impl ProjectCalendar {
             && self.items.len() <= 40
             && self.today.len() <= 32
             && self.timezone.len() <= 128
+            && self.planner.as_ref().is_none_or(PhoneCalendars::valid)
             && self.items.iter().all(|e| {
                 e.title.len() <= 2000
                     && e.source.len() <= 1024
@@ -175,17 +211,21 @@ impl ProjectCalendar {
                             && !value.chars().any(char::is_control)
                     })
                     && e.calendar != Some(0)
+                    && e.change.as_ref().is_none_or(PhoneMeeting::valid)
                     && e.prepare.as_ref().is_none_or(|p| p.meeting != 0)
             })
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProjectInbox {
     #[serde(default)]
     pub checks: Vec<CheckStatus>,
     pub items: Vec<ProjectInboxItem>,
     #[serde(default)]
     pub agents: Vec<ProjectInboxAgent>,
+    /// This computer keeps notes with a letter, such as a later time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -194,18 +234,44 @@ pub struct ProjectInboxAgent {
     pub access: crate::InboxAccess,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProjectInboxItem {
+    /// The same in every report while its service names the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(default)]
     pub checked_at: Option<i64>,
     #[serde(default)]
     pub access: Option<crate::InboxAccess>,
     #[serde(default)]
     pub handled: bool,
+    /// Someone made a task of it on its computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed: Option<i64>,
+    /// How a reply that nobody sent starts. Only for a device that may open
+    /// the letter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
     pub title: String,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
     pub next: String,
     pub urgent: bool,
+    /// The meeting that the message asks for, for a phone that may invite.
+    /// Another phone that may open the message only gets its `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<MeetingRequest>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +283,9 @@ pub struct ProjectCalendar {
     pub today: String,
     #[serde(default)]
     pub timezone: String,
+    /// Where this phone may add meetings, when it was allowed to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<PhoneCalendars>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -241,6 +310,12 @@ pub struct ProjectEvent {
     pub preparation: Option<String>,
     #[serde(default)]
     pub prepare: Option<ProjectPrepare>,
+    /// How this phone may change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<PhoneMeeting>,
+    /// Its computer listens to it now. Nothing that anyone says leaves there.
+    #[serde(default)]
+    pub live: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

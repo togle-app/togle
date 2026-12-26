@@ -1,7 +1,6 @@
 //! Drive sign-in, clipboard and camera requests from the onboarding forms.
 use super::{
     ACCOUNT, Operation, PUBLIC, Phone, RELAY, clipboard, device_channel, onboarding, pairing,
-    workspace_name,
 };
 #[cfg(target_os = "android")]
 use super::{navigation, scanner};
@@ -9,7 +8,22 @@ use eframe::egui;
 #[cfg(target_os = "android")]
 use std::time::Duration;
 use togle_native_reach::Invitation;
+#[cfg(target_os = "android")]
+use togle_native_terminal::view;
 use zeroize::Zeroizing;
+
+/// Stands here until the camera covers the app, and again after it closes.
+#[cfg(target_os = "android")]
+fn opening(ui: &mut egui::Ui) {
+    let p = view::colors(ui);
+    let page = view::col()
+        .center()
+        .gap(14.)
+        .kid(view::state_mark(p, view::State::Working, 28., 0.))
+        .kid(view::small(p, "Opening the camera…"));
+    let room = ui.available_rect_before_wrap();
+    view::show::<()>(ui, room, page);
+}
 
 impl Phone {
     pub(super) fn show_onboarding(&mut self, ui: &mut egui::Ui) {
@@ -20,7 +34,7 @@ impl Phone {
         #[cfg(target_os = "android")]
         if let Some(scanner) = &self.scanner {
             let Some(result) = scanner.take() else {
-                ui.spinner();
+                opening(ui);
                 ui.ctx().request_repaint_after(Duration::from_millis(150));
                 return;
             };
@@ -44,22 +58,31 @@ impl Phone {
             }
         }
         let screen = if self.account.is_none() {
+            let configured = ACCOUNT.is_some() && PUBLIC.is_some() && RELAY.is_some();
+            let mailbox = ACCOUNT == Some("http://127.0.0.1:55431");
             onboarding::Screen::SignIn {
-                configured: ACCOUNT.is_some() && PUBLIC.is_some() && RELAY.is_some(),
+                service: if configured {
+                    onboarding::Service::Ready { mailbox }
+                } else {
+                    onboarding::Service::Missing
+                },
                 development: device_channel() == "dev",
-                local_mailbox: ACCOUNT == Some("http://127.0.0.1:55431"),
             }
         } else {
+            let email = self.account.as_deref().unwrap_or_default();
+            let plan = self.plan.follow(ui.ctx(), &self.store, email);
             onboarding::Screen::Pair {
+                note: super::plan::pairing_note(plan),
                 replacement: self.membership_saved,
-                back_to_devices: !self.devices.is_empty(),
-                local_tasks: self.devices.is_empty() && self.personal_tasks.is_some(),
+                home: match (self.devices.is_empty(), &self.personal_tasks) {
+                    (false, _) => onboarding::Home::Devices,
+                    (true, Some(_)) => onboarding::Home::Tasks,
+                    (true, None) => onboarding::Home::Nowhere,
+                },
+                signing_out: self.signing_out,
             }
         };
-        match self
-            .onboarding
-            .show(ui, workspace_name(), screen, bottom, &mut self.error)
-        {
+        match self.onboarding.show(ui, screen, bottom, &mut self.error) {
             Some(onboarding::Action::SendCode(email)) => self.run(Operation::Code(email)),
             Some(onboarding::Action::VerifyCode(email, code)) => {
                 self.run(Operation::SignIn(email, code))
@@ -97,15 +120,15 @@ impl Phone {
                     &mut self.error,
                 );
             }
-            Some(onboarding::Action::BackToDevices) => {
+            Some(onboarding::Action::Home) => {
                 self.replacing_group = false;
                 self.error = None;
+                if self.devices.is_empty() {
+                    self.open_page(super::ProjectPage::Tasks);
+                }
             }
+            Some(onboarding::Action::SignOut) => self.run(Operation::SignOut),
             Some(onboarding::Action::RetryAccount) => self.run(Operation::Status),
-            Some(onboarding::Action::OpenTasks) => {
-                self.replacing_group = false;
-                self.open_phone_tasks();
-            }
             None => {}
         }
     }

@@ -22,6 +22,7 @@ use togle_session::{
         ADDRESS_LIMIT, Check, Choice, Command, Job, MAX_CONNECTIONS, Models, NAME_LIMIT, Route,
         Row, Service, Source, State, View, host, local,
     },
+    geni_manage::MISSING,
     models::ModelOption,
 };
 
@@ -221,18 +222,40 @@ impl Book {
 
 /// OpenAI's key for transcription: the one in use, or else the first.
 #[cfg(feature = "voice")]
-pub(super) fn openai(root: &Path) -> Result<Option<Credential>> {
+pub(super) fn openai(
+    root: &Path,
+    review: Option<&togle_session::geni_connections::CaptionReview>,
+) -> Result<Option<Credential>> {
     let book = Book::load(root)?;
-    let selected = super::selection(root)?.source();
+    let selected = super::selection(root)?;
+    caption_key(&book, &selected, review)
+}
+
+/// Read and validate the same snapshot. Never reselect another key between
+/// confirming the reviewed connection and handing the credential to voice.
+#[cfg(any(feature = "voice", test))]
+fn caption_key(
+    book: &Book,
+    selection: &super::Selection,
+    review: Option<&togle_session::geni_connections::CaptionReview>,
+) -> Result<Option<Credential>> {
+    let selected = selection.source();
     let mut keys = book
         .entries()
-        .filter(|entry| entry.credential.service == Service::OpenAi);
+        .filter(|entry| entry.credential.service == Service::OpenAi)
+        .filter(|entry| review.is_none() || wire::state(&entry.credential.context).usable());
     let used = keys
         .clone()
         .find(|entry| Source::Connection(entry.id.clone()) == selected);
-    Ok(used
-        .or_else(|| keys.next())
-        .map(|entry| entry.credential.clone()))
+    let key = used.or_else(|| keys.next());
+    if let Some(review) = review {
+        ensure!(
+            review.at == digest((&book.revision, selection))?
+                && key.is_some_and(|entry| entry.id == review.connection),
+            "The caption account changed. Review the account again before starting."
+        );
+    }
+    Ok(key.map(|entry| entry.credential.clone()))
 }
 
 /// The one OpenAI key, saved without a check as the command line does.
@@ -413,8 +436,21 @@ impl Geni {
         digest((&book.revision, super::selection(&self.root)?))
     }
 
-    /// Chat and planning run on the connection that the person sees. Other work can have a model of its own.
+    /// Nothing goes to a profile that someone took off the launchers, and no other account takes its place.
     pub(super) fn engine(
+        &self,
+        job: Job,
+        active: &GeniConnection,
+        credential: Option<Credential>,
+    ) -> Result<Engine> {
+        let engine = self.engine_for(job, active, credential)?;
+        let offered = |id: &String| super::account::offered(&self.root, id);
+        ensure!(engine.profile.as_ref().is_none_or(offered), MISSING);
+        Ok(engine)
+    }
+
+    /// Chat and planning run on the connection that the person sees. Other work can have a model of its own.
+    fn engine_for(
         &self,
         job: Job,
         active: &GeniConnection,
@@ -626,7 +662,11 @@ impl Geni {
 
     fn usable(&self, book: &Book, source: &Source) -> Result<()> {
         match source {
-            Source::Profile(id) => super::account::profile(&self.root, id).map(|_| ()),
+            Source::Profile(id) => {
+                super::account::profile(&self.root, id)?;
+                ensure!(super::account::offered(&self.root, id), super::HIDDEN);
+                Ok(())
+            }
             Source::Connection(id) => {
                 let entry = book.entry(id).context(CHANGED)?;
                 ensure!(!entry.credential.model.is_empty(), NO_CHAT);

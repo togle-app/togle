@@ -47,7 +47,9 @@ const RESERVED: &[&str] = &[
     "tasks",
     "calendar",
     "scheduled",
+    "suggested",
     "help",
+    "clear",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -100,7 +102,7 @@ impl SkillCommand {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "view", rename_all = "snake_case")]
 pub enum SkillResult {
     Catalog {

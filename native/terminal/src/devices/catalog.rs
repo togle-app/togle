@@ -1,6 +1,8 @@
-//! Expiring paired session lists for the Agents sidebar. A device owns only
+//! Expiring paired session lists for the Sessions sidebar. A device owns only
 //! its own pending read, permissions and last successful response.
-use super::{Action, Client, PairedHost, PairedSessions, Reply, SharedSession};
+use super::{Action, Client, PairedHost, PairedSessions, Reach, Reply, SharedSession, away::Away};
+use crate::devices::terminal::Line;
+use crate::launcher::refresh;
 use eframe::egui;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -32,10 +34,6 @@ pub(super) struct Catalog {
 pub(super) struct Entry {
     pub host: PairedHost,
     page: u16,
-    pub folded: bool,
-    pub folds_restored: bool,
-    pub revealed: Option<String>,
-    pub folded_groups: BTreeSet<String>,
     pub places: crate::agent_group::places::Places<String>,
     pub failed: bool,
     pub update: bool,
@@ -45,6 +43,9 @@ pub(super) struct Entry {
     // The next read starts with no override, even if the status never changes.
     live_status: Option<(String, AgentStatus)>,
     snapshot: Option<Snapshot>,
+    /// What it listed before it stopped answering. It only names sessions and
+    /// opens none.
+    before: Vec<SharedSession>,
 }
 
 pub(super) struct Snapshot {
@@ -55,6 +56,8 @@ pub(super) struct Snapshot {
     pub can_usage: Option<bool>,
     pub services: Option<togle_session::group_reports::Status>,
     pub group_access: Option<togle_session::GroupAccess>,
+    /// It has Geni sessions that this computer may ask about.
+    pub geni_sessions: bool,
 }
 
 impl Entry {
@@ -62,10 +65,6 @@ impl Entry {
         Self {
             host,
             page: 0,
-            folded: false,
-            folds_restored: false,
-            revealed: None,
-            folded_groups: BTreeSet::new(),
             places: Default::default(),
             failed: false,
             update: false,
@@ -73,6 +72,31 @@ impl Entry {
             ticket: None,
             live_status: None,
             snapshot: None,
+            before: Vec::new(),
+        }
+    }
+
+    pub fn reach(&self, now: Instant) -> Reach {
+        match () {
+            () if self.current(now).is_some() => Reach::Online,
+            () if self.update => Reach::Update,
+            () if self.failed => Reach::Offline,
+            () => Reach::Connecting,
+        }
+    }
+
+    /// What it lists, or what it listed last.
+    pub fn rows(&self) -> &[SharedSession] {
+        match &self.snapshot {
+            Some(report) => &report.rows,
+            None => &self.before,
+        }
+    }
+
+    /// Its report is too old, or a newer request failed.
+    fn drop_report(&mut self) {
+        if let Some(last) = self.snapshot.take() {
+            self.before = last.rows;
         }
     }
 
@@ -129,16 +153,10 @@ impl Entry {
             .filter(|report| now.saturating_duration_since(report.at) < EXPIRY)
     }
 
-    fn retain_groups(&mut self) {
-        if !self.folded_groups.is_empty() {
-            let keys = self
-                .snapshot
-                .iter()
-                .flat_map(|report| &report.rows)
-                .map(|row| crate::agent_group::shared(row).0)
-                .collect::<BTreeSet<_>>();
-            self.folded_groups.retain(|key| keys.contains(key));
-        }
+    /// The sessions of the last report, however old it is.
+    pub fn last(&self) -> &[SharedSession] {
+        let report = self.snapshot.as_ref();
+        report.map_or(&[], |report| &report.rows)
     }
 
     fn last_failed_since(&self, at: Instant) -> bool {
@@ -170,6 +188,7 @@ impl Entry {
                 can_usage,
                 services,
                 group_access,
+                geni_sessions,
             }) => Some((
                 sessions,
                 history,
@@ -177,17 +196,19 @@ impl Entry {
                 can_usage,
                 group_access,
                 services,
+                geni_sessions,
             )),
             Some(Reply::DeviceSessions(sessions)) => {
-                Some((sessions, None, false, None, None, None))
+                Some((sessions, None, false, None, None, None, false))
             }
             error => {
                 self.update = matches!(error, Some(Reply::Error(message)) if message == togle_session::UPDATE_REQUIRED);
                 None
             }
         };
+        self.drop_report();
         self.snapshot = value.and_then(
-            |(mut rows, history, can_setup, can_usage, group_access, services)| {
+            |(mut rows, history, can_setup, can_usage, group_access, services, geni_sessions)| {
                 let at = self.requested?;
                 self.page = history.map_or(0, |window| window.page);
                 // The directory remains authoritative for membership, titles
@@ -205,13 +226,14 @@ impl Entry {
                     can_usage,
                     services,
                     group_access,
+                    geni_sessions,
                 })
             },
         );
-        self.retain_groups();
         self.failed = self.snapshot.is_none();
         if !self.failed {
             self.update = false;
+            self.before.clear();
         }
     }
 }
@@ -265,10 +287,13 @@ impl Catalog {
                 && now.saturating_duration_since(at) >= POLL
             {
                 source.ticket = Some((ticket, now));
-                source.receive(client.call(Action::DeviceRead { ticket }).ok(), now);
+                source.receive(
+                    refresh::call(client, Action::DeviceRead { ticket }).ok(),
+                    now,
+                );
             }
             if source.snapshot.is_some() && source.current(now).is_none() {
-                source.snapshot = None;
+                source.drop_report();
                 source.live_status = None;
                 source.failed = true;
             }
@@ -297,7 +322,7 @@ impl Catalog {
                 .as_ref()
                 .filter(|(device, _)| device == id)
                 .map(|(_, key)| *key);
-            match client.call(source.request(focus)) {
+            match refresh::call(client, source.request(focus)) {
                 Ok(Reply::DeviceReadTicket(ticket)) => source.ticket = Some((ticket, now)),
                 error => source.receive(error.ok(), now),
             }
@@ -377,7 +402,12 @@ impl PairedSessions {
     ) {
         let now = Instant::now();
         self.sessions = sessions;
-        self.can_setup = can_setup;
+        let geni_sessions = self
+            .device
+            .as_ref()
+            .and_then(|id| self.catalog.entries.get(id))
+            .and_then(|source| source.snapshot.as_ref())
+            .is_some_and(|report| report.geni_sessions);
         self.listed = Some(now);
         if let Some(source) = self
             .device
@@ -394,8 +424,9 @@ impl PairedSessions {
                 can_usage,
                 services,
                 group_access,
+                geni_sessions,
             });
-            source.retain_groups();
+            source.before.clear();
             if source.ticket.is_none() {
                 source.requested = Some(now);
             }
@@ -426,7 +457,7 @@ impl PairedSessions {
     pub(crate) fn usage_hosts(
         &self,
         now: Instant,
-    ) -> impl Iterator<Item = (&PairedHost, UsageAccess, bool)> {
+    ) -> impl Iterator<Item = (&PairedHost, UsageAccess)> {
         self.catalog.entries.values().map(move |entry| {
             let access = match entry.current(now).map(|view| view.can_usage) {
                 None => UsageAccess::Offline,
@@ -434,12 +465,17 @@ impl PairedSessions {
                 Some(Some(false)) => UsageAccess::Private,
                 Some(Some(true)) => UsageAccess::Shared,
             };
-            (&entry.host, access, entry.folded)
+            (&entry.host, access)
         })
     }
 
     pub fn in_use(&self) -> bool {
         self.device.is_some()
+    }
+
+    /// The terminal of the chosen session shows, not its conversation.
+    pub fn shows_terminal(&self) -> bool {
+        self.show_terminal
     }
 
     fn replace_hosts(&mut self, hosts: Vec<PairedHost>) {
@@ -485,7 +521,9 @@ impl PairedSessions {
                 source.last_failed_since(at) || now.saturating_duration_since(at) >= EXPIRY
             }) {
                 self.chat.local.discard_answers();
+                let front = self.selected.clone();
                 self.reset_view();
+                self.away = front.map(|(key, title)| Away { key, title });
                 self.notice = Some("Waiting for the device to confirm shared sessions.".into());
             }
             return;
@@ -495,14 +533,6 @@ impl PairedSessions {
         }
         self.listed = Some(snapshot.at);
         self.sessions.clone_from(&snapshot.rows);
-        self.can_setup = snapshot.can_setup;
-        if self.new_session && !self.can_setup {
-            self.setup = None;
-            self.setup_form = Default::default();
-            self.new_session = false;
-            self.ticket = None;
-            self.notice = Some("New sessions are no longer available on this device.".into());
-        }
         let Some((key, title)) = &mut self.selected else {
             return;
         };
@@ -536,7 +566,11 @@ impl PairedSessions {
 
     /// This computer's own name, as its paired devices show it.
     pub fn computer(&self) -> &str {
-        self.computer.as_deref().unwrap_or("this computer")
+        self.computer_name().unwrap_or("this computer")
+    }
+
+    pub fn computer_name(&self) -> Option<&str> {
+        self.computer.as_deref()
     }
 
     pub fn refresh_directory(&mut self, ctx: &egui::Context, client: &mut Client) {
@@ -551,31 +585,29 @@ impl PairedSessions {
             self.departing.clear();
             self.checked = None;
             self.show_local();
-            self.drafts.clear();
+            self.drafts.retain(|_, draft| draft.reconnected());
             self.kept.clear();
         }
-        let setup = match self.checked {
-            None => {
-                self.device_read.cancel();
-                Some(client.call(Action::DeviceSetup))
-            }
-            Some(at) if now.saturating_duration_since(at) >= Duration::from_secs(5) => self
-                .device_read
-                .poll(ctx, client, at, crate::launcher::refresh::Query::Devices),
-            _ => None,
-        };
+        let (last, every) = (&mut self.checked, Duration::from_secs(5));
+        let setup = self
+            .device_read
+            .renew(ctx, client, last, every, refresh::Query::Devices);
         if let Some(reply) = setup {
-            self.checked = Some(now);
             let hosts = match reply {
                 Ok(Reply::DeviceSetup(setup)) => {
                     self.computer = setup.name;
                     if setup.available && setup.paired {
+                        self.phones = setup.phones;
                         setup.hosts
                     } else {
+                        self.phones.clear();
                         Vec::new()
                     }
                 }
-                _ => Vec::new(),
+                _ => {
+                    self.phones.clear();
+                    Vec::new()
+                }
             };
             self.replace_hosts(hosts);
         }
@@ -588,8 +620,9 @@ impl PairedSessions {
         self.catalog.refresh(ctx, client, now, focused);
         self.prune_terminals(now);
         self.sync_selection(now);
+        self.come_back(client);
         self.resume_selection(client);
-        self.switch_terminal_view(client);
+        self.switch_terminal_view(&mut Line::of(client));
     }
 }
 

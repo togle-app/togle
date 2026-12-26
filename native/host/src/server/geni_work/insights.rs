@@ -11,12 +11,13 @@ use regex::Regex;
 use std::{cmp::Reverse, collections::BTreeMap, sync::LazyLock};
 use togle_session::{
     JobRun, JobState, MeetingSourceId, ScheduledJob, Service, TerminalNeed,
-    checks::RESERVE,
     geni_work::{Delegated, Insight, InsightKind, Open, Place, Show, Wish},
     goals::GoalState,
 };
 
 const DAY: i64 = 24 * 60 * 60;
+/// So much of a notice fits on a card.
+const NOTICE: usize = 400;
 /// From this share of a plan on, the rest is worth planning.
 const LOW: u16 = 20;
 
@@ -59,6 +60,8 @@ pub(super) struct Scene {
     pub computer: String,
     /// Unix time in seconds.
     pub now: i64,
+    /// The share of a plan that stays for the person, in percent.
+    pub reserve: u16,
 }
 
 impl Host {
@@ -118,6 +121,7 @@ impl Host {
             },
             computer: crate::computer::label(),
             now,
+            reserve: self.control.reserve(),
         }
     }
 }
@@ -169,11 +173,11 @@ fn state(row: &Row) -> String {
 }
 
 fn shareable(open: &Open) -> bool {
-    open.question
-        && open.free
-        && open.choices.is_empty()
-        && (20..=1_000).contains(&open.text.chars().count())
-        && !SPECIFIC.is_match(&open.text)
+    open.unseen().is_none()
+        && open.writes()
+        && open.offers().is_empty()
+        && (20..=1_000).contains(&open.words().chars().count())
+        && !SPECIFIC.is_match(open.words())
 }
 
 /// Agents that asked the same thing. Returns the rows that need no alert of
@@ -258,7 +262,7 @@ fn waiting(scene: &Scene, asked: &[String], found: &mut Vec<Insight>) {
         let mut detail = row.session.title.clone();
         let mut insight = alert(kind, priority, id, title, String::new(), &[row]);
         if let [open] = row.marks.open.as_slice() {
-            if open.question && open.free {
+            if open.writes() {
                 insight.action = "Answer".into();
                 insight.wish = Some(Wish::Reply {
                     target: row.target().clone(),
@@ -269,7 +273,7 @@ fn waiting(scene: &Scene, asked: &[String], found: &mut Vec<Insight>) {
                 insight.action = "Review request".into();
             }
             detail = format!("{detail} · {}", redacted(&open.text, 160));
-            if !open.question && DATABASE.is_match(&open.text) {
+            if says(open, &DATABASE, "database") {
                 detail.push_str(" · Confirm the target database first.");
             }
         } else if let Some(text) = said {
@@ -280,11 +284,17 @@ fn waiting(scene: &Scene, asked: &[String], found: &mut Vec<Insight>) {
     }
 }
 
+/// The warning comes from the whole command, also when only a part shows here.
+fn says(open: &Open, pattern: &Regex, warning: &str) -> bool {
+    let warns = |why: &str| why.contains(warning);
+    !open.question && (pattern.is_match(open.words()) || open.danger().is_some_and(warns))
+}
+
 /// A command that deletes files while a test or a build of another agent runs
 /// in the same project.
 fn cleanups(scene: &Scene, found: &mut Vec<Insight>) {
     for row in &scene.rows {
-        let deletes = |open: &Open| !open.question && CLEANUP.is_match(&open.text);
+        let deletes = |open: &Open| says(open, &CLEANUP, "deletes files");
         if !row.marks.open.iter().any(deletes) {
             continue;
         }
@@ -403,10 +413,11 @@ fn runs(scene: &Scene, found: &mut Vec<Insight>) {
             JobState::Skipped => {
                 let missed = runs.iter().take_while(|run| run.state == JobState::Skipped);
                 let missed = missed.count();
-                let why = run
-                    .notice
-                    .as_deref()
-                    .unwrap_or("The computer was not ready.");
+                // It can quote an error, and a phone shows it too.
+                let why = run.notice.as_deref().map_or_else(
+                    || "The computer was not ready.".to_owned(),
+                    |notice| crate::credentials::redacted(notice, NOTICE),
+                );
                 let (priority, title, detail) = if missed > 1 {
                     (
                         4,
@@ -416,7 +427,7 @@ fn runs(scene: &Scene, found: &mut Vec<Insight>) {
                         ),
                     )
                 } else {
-                    (6, format!("Skipped {name}"), why.to_owned())
+                    (6, format!("Skipped {name}"), why)
                 };
                 found.push(Insight {
                     action: "View schedule".into(),
@@ -429,12 +440,11 @@ fn runs(scene: &Scene, found: &mut Vec<Insight>) {
     }
 }
 
-/// Urgent findings of an inbox check that nobody has handled.
+/// Urgent findings of an inbox check that nobody has handled or put off.
 fn findings(scene: &Scene, found: &mut Vec<Insight>) {
-    let urgent = scene
-        .inbox
-        .iter()
-        .filter(|row| row.item.urgent && !row.item.handled && row.at.checked_at > scene.now - DAY);
+    let open = |row: &&Found| row.item.urgent && row.item.is_open(scene.now);
+    let new = |row: &&Found| row.at.checked_at > scene.now - DAY;
+    let urgent = scene.inbox.iter().filter(open).filter(new);
     for row in urgent.take(3) {
         let at = &row.at;
         let id = format!(
@@ -458,9 +468,9 @@ fn findings(scene: &Scene, found: &mut Vec<Insight>) {
 }
 
 fn allowances(scene: &Scene, found: &mut Vec<Insight>) {
-    let limit = LOW.max(RESERVE);
+    let limit = LOW.max(scene.reserve);
     for (index, worker) in scene.workers.iter().enumerate() {
-        let Some(left) = worker.remaining.filter(|left| *left <= limit) else {
+        let Some(left) = worker.left().filter(|left| *left <= limit) else {
             continue;
         };
         // One account can work in several projects.
@@ -474,24 +484,18 @@ fn allowances(scene: &Scene, found: &mut Vec<Insight>) {
             other.key != worker.key
                 && other.automatic
                 && !other.busy
-                && other.remaining.is_some_and(|left| left > limit)
+                && other.left().is_some_and(|left| left > limit)
         };
-        let better = scene.workers.iter().filter(able);
-        let better = better.max_by_key(|other| (other.server, other.remaining));
-        let detail = match better {
-            Some(other) => format!(
-                "For a release check, {} on {} reports {}% left. Choose which sessions to include.",
-                other.name,
-                other.computer,
-                other.remaining.unwrap_or_default()
-            ),
-            None => "Keep the remaining allowance for urgent work. Reuse a current result or schedule a check after the reset.".into(),
-        };
+        let better = scene.workers.iter().any(|other| able(&other));
         let id = format!("budget/{}/{}", worker.key, left / 5);
-        let title = format!("{} on {} · {left}% left", worker.name, worker.computer);
-        let priority = if left <= RESERVE { 5 } else { 7 };
+        let title = format!("{} allowance is low", worker.computer);
+        let detail = format!(
+            "{} · {left}% remaining · {}% reserve",
+            worker.name, scene.reserve
+        );
+        let priority = if left <= scene.reserve { 5 } else { 7 };
         let mut insight = alert(InsightKind::Capacity, priority, id, title, detail, &[]);
-        if better.is_some() {
+        if better {
             insight.action = "Review delegation".into();
             insight.wish = Some(Wish::Delegate {
                 kind: Delegated::Release,
@@ -541,7 +545,7 @@ fn meetings(scene: &Scene, found: &mut Vec<Insight>) {
 mod tests {
     use super::super::{agents::tests::worker, tests::row};
     use super::*;
-    use togle_session::{Repeat, Schedule};
+    use togle_session::{Repeat, Schedule, geni_work::Whole};
 
     const NOW: i64 = 1_800_000_000;
 
@@ -550,6 +554,7 @@ mod tests {
             rows,
             computer: "DESK".into(),
             now: NOW,
+            reserve: togle_session::checks::RESERVE,
             ..Scene::default()
         }
     }
@@ -561,7 +566,12 @@ mod tests {
             id: "1:q".into(),
             question: true,
             text: text.into(),
-            free: true,
+            whole: Some(Box::new(Whole {
+                text: text.into(),
+                free: true,
+                ..Whole::default()
+            })),
+            seal: Some("a".repeat(64)),
             ..Open::default()
         }];
         row
@@ -591,7 +601,7 @@ mod tests {
         let rows = vec![
             asks(row(1, "Export", "DESK", GoalState::Waiting), text),
             asks(
-                row(2, "Import", "TSOL", GoalState::Waiting),
+                row(2, "Import", "VEGA", GoalState::Waiting),
                 "Which  currency should the export use",
             ),
             asks(
@@ -627,7 +637,7 @@ mod tests {
         assert_eq!(found[0].title, "Wait before cleaning up Menu");
         assert_eq!(found[0].priority, 1);
         // The same project on another computer has its own files.
-        busy.host = "TSOL".into();
+        busy.host = "VEGA".into();
         let found = find(&scene(vec![clean, busy]));
         assert!(
             found
@@ -637,11 +647,27 @@ mod tests {
         assert_eq!(found[0].action, "Review request");
     }
 
+    /// Only its first words show here, but its computer read all of it.
+    #[test]
+    fn a_cleanup_at_the_end_of_a_long_command_waits_too() {
+        let mut busy = row(2, "Tests", "DESK", GoalState::Working);
+        busy.marks.checking = true;
+        let mut long = wants(row(1, "Tidy", "DESK", GoalState::Waiting), "echo a…");
+        assert!(
+            find(&scene(vec![long.clone(), busy.clone()]))
+                .iter()
+                .all(|insight| insight.kind != InsightKind::Overlap)
+        );
+        long.marks.open[0].warning = Some("It deletes files or folders for good.".into());
+        let found = find(&scene(vec![long, busy]));
+        assert_eq!(found[0].title, "Wait before cleaning up Menu");
+    }
+
     #[test]
     fn two_runs_of_one_task_offer_to_stop_the_later_one() {
         let task = Some("t".repeat(64));
         let mut first = row(1, "Export", "DESK", GoalState::Working);
-        let mut second = row(2, "Export", "TSOL", GoalState::Working);
+        let mut second = row(2, "Export", "VEGA", GoalState::Working);
         for row in [&mut first, &mut second] {
             row.marks.task.clone_from(&task);
             row.marks.can_stop = true;
@@ -747,30 +773,42 @@ mod tests {
                 (title, action)
             );
         }
+        // A phone shows the notice too.
+        let mut told = job(&[JobState::Skipped]);
+        told.1[0].notice = Some("Sign-in code is 123456".into());
+        let mut quiet = scene(Vec::new());
+        quiet.jobs = vec![told];
+        assert!(!find(&quiet)[0].detail.contains("123456"));
         let mut scene = scene(Vec::new());
         scene.jobs = vec![job(&[JobState::Working])];
         assert!(find(&scene).is_empty());
     }
 
     #[test]
-    fn a_low_allowance_names_a_better_agent() {
+    fn a_low_allowance_names_the_account_and_the_reserve() {
         let mut low = worker("Codex · Home", "menu", 8, false);
         low.key = "b".repeat(64);
         let mut scene = scene(Vec::new());
         scene.workers = vec![low, worker("Codex · Work", "menu", 80, true)];
         let found = find(&scene);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].title, "Codex · Home on DESK · 8% left");
-        assert!(
-            found[0]
-                .detail
-                .contains("Codex · Work on TSOL reports 80% left")
+        assert_eq!(found[0].title, "DESK allowance is low");
+        assert_eq!(
+            found[0].detail,
+            format!(
+                "Codex · Home · 8% remaining · {}% reserve",
+                togle_session::checks::RESERVE
+            )
         );
+        assert_eq!(found[0].action, "Review delegation");
         assert_eq!(found[0].priority, 5);
         scene.workers.pop();
         let found = find(&scene);
         assert_eq!(found[0].action, "Compare usage");
         assert!(found[0].wish.is_none());
+        // A phone that may not read the usage hears nothing of it.
+        scene.workers[0].private = true;
+        assert!(find(&scene).is_empty());
     }
 
     #[test]

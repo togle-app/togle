@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
-export async function testAndroidChecks({local, guest, master, shell, root, grantSetup, ask, openShortcut, tapLabel,
-  tapEditor, adb, type, until, seeSummary, seeLabel, capture, stopFixture, reloadState}) {
+export async function testAndroidChecks({local, guest, master, shell, root, grantSetup, ask, openGeni, openShortcut, tapLabel,
+  tapControl, until, seeSummary, seeLabel, seeComposer, capture, stopFixture, reloadState}) {
   const profile = (await local.call('save_profile',{provider:'claude',name:'Review'})).data
   const task = async title => (await local.call('save_task',{title,notes:'',done:false})).data
   const first = await task('Review task details')
@@ -22,38 +22,38 @@ export async function testAndroidChecks({local, guest, master, shell, root, gran
   assert.equal((await grantSetup(true)).result,'device_setup')
   await grant(true)
   try {
-    await tapLabel('Ask Geni')
+    await openGeni()
     const account=async ()=>(await local.call('geni_connection')).data
     const firstName=await account()
     assert.equal(firstName.assistant.name,'Geni')
-    await openShortcut('/settings, Assistant settings')
-    await tapEditor('Assistant name')
-    adb('shell','input','keyevent','KEYCODE_MOVE_END')
-    adb('shell','input','keyevent',...Array(4).fill('KEYCODE_DEL'))
-    type('Nora')
-    await until(()=>seeLabel('Save name') && seeSummary('Nora'),'the reviewed assistant name',18)
-    assert(reloadState().includes('TogleDevIssue=geni'))
+    // The computer keeps the name. The phone follows it and offers no editor.
+    const renamed=await local.call('rename_assistant',{context:firstName.context,change:{at:firstName.assistant.at,name:'Nora'}})
+    assert.equal(renamed.result,'geni_connection')
+    await until(()=>seeLabel('Ask Nora'),'the new name of the assistant on the phone',22)
+    await openShortcut('/settings')
+    await until(()=>seeSummary('Manage its settings there.') && seeLabel('Assistant') && seeLabel('Nora'),
+      'the name on the page about Geni',18)
+    assert(!seeSummary('Assistant name') && !seeLabel('Save name'))
     capture('android-native-assistant-name.png')
-    const desktop=await local.call('rename_assistant',{context:firstName.context,change:{at:firstName.assistant.at,name:'Alex'}})
-    assert.equal(desktop.result,'geni_connection')
-    await until(()=>seeLabel('Keep my edit') && seeLabel('Use saved name'),'a concurrent desktop rename',22)
-    capture('android-native-assistant-stale.png')
-    await tapLabel('Keep my edit')
-    await until(()=>seeLabel('Save name') && seeSummary('Nora'),'the preserved local name',15)
-    assert.equal((await account()).assistant.name,'Alex')
-    await tapLabel('Save name')
-    await until(async()=> (await account()).assistant.name==='Nora' && seeLabel('Ask Nora'),'the name saved on both clients',22)
     assert.equal((await account()).context,firstName.context)
     assert.deepEqual((await list()).filter(row=>[master,shell.id].includes(row.id)).map(row=>row.pid),original)
-    console.log('LDPlayer protected an edited assistant name from Dev reload and a concurrent desktop rename. Saving it kept the account and both original terminal PIDs.')
-    await tapLabel('Back to Ask Geni')
-    await ask('/checks','Nora')
+    await tapLabel('Close dialog')
+    await until(()=>seeComposer() && reloadState().includes('TogleDevReload=ready'),'the conversation again',12)
+    console.log('LDPlayer followed a rename of the assistant on the computer and offered no editor for it. The account and both original terminal PIDs stayed.')
+    await ask('/checks')
     await until(()=>seeLabel('Give work to an agent') && seeLabel('Daily'),'To-do checks on the selected desktop',32)
     capture('android-native-task-checks.png')
     await tapLabel('Daily')
     await tapLabel(first.title)
     await until(()=>seeLabel('Start task') && seeLabel('Run on'),'one selected task',18)
-    await tapLabel('Review · Claude Code')
+    // The list has the name of its title and of the agent that is chosen.
+    const worker='Review · Claude Code'
+    const runsOn=row=>row.includes('="Run on: ')
+    if(!seeSummary('="Run on: '+worker+'"')) {
+      await tapControl('Run on',runsOn)
+      await tapLabel(worker)
+    }
+    await until(()=>seeSummary('="Run on: '+worker+'"'),'the chosen agent',12)
     await tapLabel(second.title)
     await until(()=>seeSummary('Queued work needs a confirmed sign-in') && seeLabel('Start first and queue 1'),
       'a queue blocked by unknown allowance',20)
@@ -81,7 +81,7 @@ export async function testAndroidChecks({local, guest, master, shell, root, gran
     await until(()=>seeLabel('Save checks') && seeSummary('Started the linked agent'), 'a scoped delivery confirmation',24)
     capture('android-native-task-checks-result.png')
     await grant(false)
-    await until(()=>!seeLabel('Give work to an agent') && seeLabel('Ask Nora a question'),'withdraw the unassigned list after revocation',24)
+    await until(()=>!seeLabel('Give work to an agent') && seeComposer() && seeLabel('Ask Nora'),'withdraw the unassigned list after revocation',24)
     console.log('LDPlayer selected desktop tasks in order and waited for a confirmed allowance. Only the reviewed item reached its own master. Both original panes survived and revocation hid the list.')
   } catch(error) {
     capture('android-native-checks-missed.png')

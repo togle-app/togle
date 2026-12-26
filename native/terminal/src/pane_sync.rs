@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use togle_native_host::Client;
 use togle_session::{Action, Reply, Session};
 
-const UNCONFIRMED: &str = "Could not confirm the original agent terminal. Reopen it from Agents.";
+const UNCONFIRMED: &str = "Could not confirm the original agent terminal. Reopen it from Sessions.";
 
 /// The agent is always the primary pane. Only an explicit request for one
 /// of its still-open project shells can change the initial selection.
@@ -126,7 +126,7 @@ impl Workspace {
     pub(super) fn attach_cli(&mut self, session: &Session) -> Result<Pane> {
         ensure!(
             same_agent(&self.master, session),
-            "The selected agent changed. Reopen it from Agents."
+            "The selected agent changed. Reopen it from Sessions."
         );
         let pane = Pane::attach(&self.ghostty, &self.endpoint, session)?;
         self.master = session.clone();

@@ -191,7 +191,7 @@ mod tests {
     }
     #[test]
     fn a_destination_is_a_single_argument_and_never_a_command() {
-        for alias in ["TSOL", "runner@office-2", "_dev.example.com", "server_3"] {
+        for alias in ["VEGA", "runner@office-2", "_dev.example.com", "server_3"] {
             assert!(valid_alias(alias));
         }
         for bad in [

@@ -1,33 +1,64 @@
-//! A new schedule for this computer, or a change to one, in the page beside
-//! the list.
-use super::{Target, Workers, page::HERE};
-use eframe::egui;
+//! A new schedule for this computer, or a change to one, over the page.
+use super::{Target, Workers};
+use eframe::egui::{Context, Id};
 use std::path::PathBuf;
-use togle_native_terminal::ui::{
-    BarLead, Density, EntryIntro, Icon, PageBar,
-    page::{ButtonStyle, Field, Select, Setting, Words, actions, button},
-    schedule::{local_stamp, proposal, time_fields},
-    task_details,
-    task_list::Sign,
+use togle_native_terminal::{
+    pages::{
+        route::warning,
+        tree::form::{Fields, answers},
+    },
+    ui::{
+        AgentMark, Symbol,
+        schedule::{
+            form::{self as fields, AGENT, Time, When},
+            local_stamp, proposal,
+        },
+    },
+    view::{self, Dialog, El, Look, block, btn, icon, para, row, small, strong, text, titled},
 };
 use togle_session::{
     Action, Provider, Repeat, Schedule, ScheduledJob, ScheduledJobs,
-    schedules::agent::{self, Place},
+    schedules::{
+        INSTRUCTION_BYTES, TITLE_BYTES,
+        agent::{self, Place},
+    },
 };
-
-const DESKTOP: Density = Density::Desktop;
 
 /// Someone fills it in. It stays while they look at something else.
 pub(super) struct Editor {
     /// The job that it changes, in the version that they saw.
     pub job: Option<(u64, u64)>,
     pub draft: Schedule,
+    /// Someone wants to close it, and something would be lost.
+    leaves: bool,
 }
 
 pub(super) enum Edited {
-    Back,
     Save,
     Cancel,
+}
+
+/// How the schedule of a form stands.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stands {
+    /// The host still saves it, so nobody can change it.
+    pub saves: bool,
+    /// Another device owns the job until someone saves it here.
+    pub adopts: bool,
+    /// Something would be lost without the form.
+    pub changed: bool,
+}
+
+/// What someone pressed in the form.
+#[derive(Clone)]
+enum Press {
+    When(When),
+    Folder,
+    Save,
+    /// Closes the form without its changes.
+    Discard,
+    /// The way back, and what the cross and the Escape key mean.
+    Back,
 }
 
 impl Editor {
@@ -35,6 +66,7 @@ impl Editor {
         Self {
             job: Some((job.id, job.version)),
             draft: job.schedule.clone(),
+            leaves: false,
         }
     }
 
@@ -90,6 +122,7 @@ impl Editor {
                 service: None,
                 meeting: None,
             },
+            leaves: false,
         }
     }
 
@@ -116,119 +149,186 @@ impl Editor {
         }
     }
 
-    /// `adopts` says that another device owns the job until someone saves.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
+    /// What keeps the words from being saved, once there are some.
+    fn problem(&self) -> Option<&'static str> {
+        let long = self.draft.title.trim().len() > TITLE_BYTES
+            || self.draft.instructions.trim().len() > INSTRUCTION_BYTES;
+        long.then_some("Shorten the title or instructions before scheduling.")
+    }
+
+    fn ready(&self, workers: Workers<'_>) -> bool {
+        let words = [&self.draft.title, &self.draft.instructions];
+        workers.find(&self.draft.profile).is_some()
+            && words.iter().all(|text| !text.trim().is_empty())
+            && self.problem().is_none()
+    }
+
+    /// Draws the form over the page. Returns how someone finished it.
+    pub fn show(&mut self, ctx: &Context, workers: Workers<'_>, stands: Stands) -> Option<Edited> {
+        let form = Fields::new(ctx);
+        self.leaves &= stands.changed && !stands.saves;
+        let id = Id::new(("schedule-form", self.job.map(|(id, _)| id), self.leaves));
+        let asks = self.leaves;
+        let agents = workers.offered();
+        let at = workers.place(&self.draft.profile);
+        let dialog = match asks {
+            true => self.question(form),
+            false => self.fields(form, workers, (&agents, at), stands),
+        };
+        let seen = view::dialog(ctx, id, form.narrow, dialog);
+        if !asks && self.draft.service.is_none() {
+            view::starts_in(ctx, id, fields::title());
+        }
+        if !asks
+            && !stands.saves
+            && let Some(taken) = fields::pick(seen.answer(AGENT), &agents, at)
+            && let Some(profile) = workers.profiles.get(taken)
+        {
+            self.draft.profile = profile.schedule_key();
+            ctx.request_repaint();
+        }
+        let press = seen.actions.into_iter().next()?;
+        ctx.request_repaint();
+        self.done(press, workers, stands)
+    }
+
+    /// Does what someone pressed. Returns how that finishes the form.
+    fn done(&mut self, press: Press, workers: Workers<'_>, stands: Stands) -> Option<Edited> {
+        match press {
+            Press::When(when) => {
+                let draft = &mut self.draft;
+                let time = Time {
+                    day: &mut draft.first_day,
+                    time: &mut draft.time,
+                    zone: &draft.timezone,
+                    repeat: &mut draft.repeat,
+                };
+                time.set(when);
+            }
+            Press::Folder => {
+                let chosen = rfd::FileDialog::new()
+                    .set_directory(&self.draft.folder)
+                    .pick_folder();
+                if let Some(chosen) = chosen {
+                    self.draft.folder = chosen;
+                }
+            }
+            Press::Save => return self.ready(workers).then_some(Edited::Save),
+            Press::Discard => return Some(Edited::Cancel),
+            // What goes to the host stays as it is.
+            Press::Back if stands.saves => {}
+            Press::Back if self.leaves => self.leaves = false,
+            Press::Back if stands.changed => self.leaves = true,
+            Press::Back => return Some(Edited::Cancel),
+        }
+        None
+    }
+
+    /// Asks before the words are lost.
+    fn question(&self, form: Fields) -> Dialog<'static, Press> {
+        let (title, words) = match self.job {
+            Some(_) => ("Discard changes?", "The saved schedule stays as it is."),
+            None => (
+                "Discard schedule?",
+                "The title and instructions in this draft will be lost.",
+            ),
+        };
+        Dialog {
+            title: title.into(),
+            width: 412.,
+            body: block().kid(para(words)),
+            footer: vec![
+                btn(form.p, Look::Plain, "Keep editing").on(Press::Back),
+                btn(form.p, Look::Danger, "Discard draft").on(Press::Discard),
+            ],
+            close: Press::Back,
+        }
+    }
+
+    fn fields<'a>(
+        &'a mut self,
+        form: Fields,
         workers: Workers<'_>,
-        alone: bool,
-        adopts: bool,
-    ) -> Option<Edited> {
+        agents: (&[fields::Worker], Option<usize>),
+        stands: Stands,
+    ) -> Dialog<'a, Press> {
+        let p = form.p;
         let title = match self.job {
             Some(_) => "Edit schedule",
             None => "Schedule a task",
         };
+        let ready = self.ready(workers) && !stands.saves;
+        let problem = self.problem();
         let worker = workers.find(&self.draft.profile);
-        let account = worker.map(|_| workers.account(&self.draft.profile));
-        let bar = PageBar {
-            title,
-            alone,
-            lead: Some(BarLead::Account(HERE, account.as_deref().unwrap_or(""))),
-        };
-        let (back, ()) = bar.show(ui, |_, _| ());
-        let id = egui::Id::new(("schedule-form", self.job.map(|(id, _)| id)));
-        let answer = task_details(ui, id, |ui| {
-            let agent = self.draft.service.is_some();
-            let intro = EntryIntro {
-                title,
-                brief: agent.then_some(self.draft.title.as_str()),
-                sign: Sign::Icon(Icon::Clock),
-                state: None,
-                detail: "Runs on this computer while it is awake",
-                account: None,
-            };
-            intro.show(ui);
-            ui.add_space(5.);
-            ui.spacing_mut().item_spacing.y = 10.;
-            if !agent {
-                self.work(ui, workers);
-            }
-            let draft = &mut self.draft;
-            time_fields(
-                ui,
-                DESKTOP,
-                &mut draft.first_day,
-                &mut draft.time,
-                &draft.timezone,
-                &mut draft.repeat,
-            );
-            let worker = workers.find(&self.draft.profile);
-            if adopts {
-                Words::Note.show(ui, DESKTOP, "Saving here moves this schedule to this computer. It then keeps running after the other device loses access.");
-            }
-            if workers.profiles.is_empty() {
-                let text = "Add an agent profile in Agents to save this schedule.";
-                Words::Note.show(ui, DESKTOP, text);
-            } else if worker.is_some_and(|profile| profile.provider != Provider::Codex) {
-                Words::Note.show(ui, DESKTOP, "This profile has no verified subscription allowance. Use Run now for a manual run. Billing may apply.");
-            }
-            let words = [&self.draft.title, &self.draft.instructions];
-            let ready = worker.is_some() && words.iter().all(|text| !text.trim().is_empty());
-            actions(ui, DESKTOP, |ui| {
-                let save = button(ui, DESKTOP, "Save schedule", ButtonStyle::Primary, ready);
-                let cancel = button(ui, DESKTOP, "Cancel", ButtonStyle::Secondary, true);
-                if save.clicked() {
-                    Some(Edited::Save)
-                } else {
-                    cancel.clicked().then_some(Edited::Cancel)
-                }
-            })
-        });
-        if back { Some(Edited::Back) } else { answer }
-    }
+        let unproven = worker.is_some_and(|profile| profile.provider != Provider::Codex);
+        let mark = worker.map(|profile| AgentMark::from(profile.provider));
+        let service = self.draft.service.is_some();
+        let folder = self.draft.folder.display().to_string();
+        let mut notes = Vec::new();
+        if stands.adopts {
+            notes.push("Saving here moves this schedule to this computer. It then keeps running after the other device loses access.");
+        }
+        if workers.profiles.is_empty() {
+            notes.push("Add an agent under Settings → Agent profiles to save this schedule.");
+        } else if unproven {
+            notes.push("This profile has no verified subscription allowance. Use Run now for a manual run. Billing may apply.");
+        }
+        if stands.saves {
+            notes.push("Saving the schedule…");
+        }
+        let notes: Vec<_> = notes.into_iter().map(|words| small(p, words)).collect();
 
-    /// What to do, and who does it where. A background agent has its own.
-    fn work(&mut self, ui: &mut egui::Ui, workers: Workers<'_>) {
         let draft = &mut self.draft;
-        Field::line("Task title", "", 180).show(ui, DESKTOP, &mut draft.title);
-        let hint = "What should the agent do?";
-        let work = Field::text("Instructions", hint, 12_000, 4);
-        work.show(ui, DESKTOP, &mut draft.instructions);
-        let names = workers.accounts();
-        let mut chosen = workers.place(&draft.profile);
-        let mut choices: Vec<_> = names
-            .iter()
-            .enumerate()
-            .map(|(index, name)| (Some(index), name.as_str()))
-            .collect();
-        if chosen.is_none() {
-            choices.insert(0, (None, "Choose an agent"));
-        }
-        let select = Select {
-            label: "Agent",
-            choices: &choices,
+        let about = block()
+            .kid_if(service, || strong(p, &draft.title))
+            .kid(small(p, "Runs on this computer while it is awake"));
+        let time = Time {
+            day: &mut draft.first_day,
+            time: &mut draft.time,
+            zone: &draft.timezone,
+            repeat: &mut draft.repeat,
         };
-        if select.show(ui, DESKTOP, &mut chosen)
-            && let Some(profile) = chosen.and_then(|index| workers.profiles.get(index))
-        {
-            draft.profile = profile.schedule_key();
+        let times = fields::times(form, time, Press::When);
+        // A background agent has its own work, account and folder.
+        let mut work = Vec::new();
+        if !service {
+            let hint = "What should the agent do?";
+            let (agents, at) = agents;
+            let words = &mut draft.instructions;
+            work.extend([
+                form.line(fields::title(), "Task name", &mut draft.title, ""),
+                form.lines(fields::work(), "Instructions", words, hint),
+                fields::agents(form, agents, at, mark),
+                place(form, &folder),
+            ]);
         }
-        let folder = draft.folder.display().to_string();
-        let project = Setting {
-            title: (Words::Title, "Project folder"),
-            note: "",
-            detail: &folder,
-            value: "Change",
-            label: "Change the project folder",
-        };
-        if project.opens(ui, DESKTOP, true)
-            && let Some(chosen) = rfd::FileDialog::new()
-                .set_directory(&draft.folder)
-                .pick_folder()
-        {
-            draft.folder = chosen;
+        let rows = form
+            .rows()
+            .kid(about)
+            .kids(work)
+            .kid(times)
+            .kids(notes)
+            .maybe(problem.map(|words| warning(p, words).m(0.)));
+        Dialog {
+            title: title.into(),
+            width: 478.,
+            body: rows.when(stands.saves, |rows| rows.disabled(true)),
+            footer: answers(p, &Press::Back, "Save schedule", ready, Press::Save),
+            close: Press::Back,
         }
     }
+}
+
+/// The folder that the agent works in.
+fn place(form: Fields, folder: &str) -> El<'static, Press> {
+    let p = form.p;
+    let change = btn(p, Look::Outline, "Change").label("Change the project folder");
+    let shown = row().gap(8.).kids([
+        icon(Symbol::Folder, 17.).ink(p.muted),
+        text(folder).ellipsis().tip(folder).grow(),
+        change.on(Press::Folder),
+    ]);
+    titled(p, "Project folder", shown, None)
 }
 
 #[cfg(test)]
@@ -313,5 +413,55 @@ mod tests {
         editor.draft.time = "09:30".into();
         report.jobs.clear();
         assert!(editor.changed(Some(&report)));
+    }
+
+    #[test]
+    fn a_form_saves_what_it_shows_and_asks_before_it_drops_it() {
+        let report = report();
+        let first = profile("Review", Provider::Codex);
+        let profiles = [&first];
+        let workers = Workers {
+            profiles: &profiles,
+            folder: "project",
+        };
+        let press =
+            |editor: &mut Editor, press: Press, stands: Stands| editor.done(press, workers, stands);
+        let prompt = "Check the builds every weekday at 9".to_owned();
+        let mut editor = Editor::new(&report, workers, prompt, "Desk");
+        let stands = Stands {
+            changed: true,
+            ..Stands::default()
+        };
+        assert!(press(&mut editor, Press::Back, stands).is_none());
+        assert!(editor.leaves);
+        assert!(press(&mut editor, Press::Back, stands).is_none());
+        assert!(!editor.leaves);
+        press(
+            &mut editor,
+            Press::When(When::Repeat(Repeat::Daily)),
+            stands,
+        );
+        assert_eq!(editor.draft.repeat, Repeat::Daily);
+        assert!(matches!(
+            press(&mut editor, Press::Save, stands),
+            Some(Edited::Save)
+        ));
+        let saves = Stands {
+            saves: true,
+            ..stands
+        };
+        assert!(press(&mut editor, Press::Back, saves).is_none() && !editor.leaves);
+        editor.draft.title = "x".repeat(TITLE_BYTES + 1);
+        assert!(press(&mut editor, Press::Save, stands).is_none());
+        press(&mut editor, Press::Back, stands);
+        assert!(matches!(
+            press(&mut editor, Press::Discard, stands),
+            Some(Edited::Cancel)
+        ));
+        let mut blank = Editor::new(&report, workers, String::new(), "Desk");
+        assert!(matches!(
+            press(&mut blank, Press::Back, Stands::default()),
+            Some(Edited::Cancel)
+        ));
     }
 }

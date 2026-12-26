@@ -15,7 +15,9 @@ The host reads the records of the agent. Its [session readers](session-formats.m
 | A live approval or question | The current decision and the choices this device may use | Only the live request can be answered. Text in a transcript, a screenshot, a tool result or an earlier question cannot authorize anything. |
 | An internal record or helper thread | Nothing | Unknown blocks stay out of Chat. |
 
-A remote approval shows the device, the folder, the complete command or files, and any warning together. A request from a connected app names its tool and shows everything it sends. The host offers a request to another device only when that device can show all of it. Requests with hidden characters, credentials, a folder outside the shared project or an unknown tool are decided on the host.
+A remote approval shows the device, the folder, the complete command or files, and any warning together. A request from a connected app names its tool and shows everything it sends. The host offers a request to another device only when that device can show all of it. Requests with hidden characters, credentials, a folder outside the shared project or an unknown tool are approved on the host. For a command, the host tells the other device why, without the command itself. That device then offers **Open session**, if it has Terminal access, and **Refuse**. In a command, the sign that turns a symbol into an emoji counts as hidden. A question may hold emoji.
+
+The session on the host always takes a decision. It shows the whole text and puts a code in place of each character that nobody can see, with a warning above.
 
 **Approve once** and **Deny** carry a token for this request on this device. If the request or the access changes, the host refuses the decision. Show a confirmation only after the host replies.
 
@@ -27,13 +29,13 @@ A report brings only the newest messages. Earlier ones that the person asked for
 
 ### Copy, quotes and links
 
-**Message options** offers **Copy** and, for a person who can reply, **Quote**. Copy keeps the original Markdown. A quote holds up to 500 characters of the visible words and never a hidden link address.
+**Message options** offers **Copy** and, for a person who can reply, **Quote**. A question with answer buttons has no such menu. Copy keeps the original Markdown. A quote holds up to 500 characters of the visible words and never a hidden link address.
 
 A web link first shows its address with **Open link**, **Copy link** and **Cancel**. Reading never fetches images or opens links. Local paths, addresses with a user name or password, and schemes other than HTTP and HTTPS stay plain text.
 
 ## Reading a task
 
-**Tasks** lists saved work. A linked task opens its conversation with the task name, status, device and account. **Open agent** goes to that session's terminal in **Agents**, where model, usage, limits and session controls belong. **Open task** returns to the linked task. Keep the draft and reading position when switching tabs.
+**Tasks** lists saved work. A linked task opens its conversation with the task name, status, device and account. **Open agent** goes to that session's terminal in **Sessions**, where model, usage, limits and session controls belong. **Open task** returns to the linked task. Keep the draft and reading position when switching tabs.
 
 The desktop and the phone draw Chat from the same [shared UI](../native/terminal/src/ui).
 
@@ -44,7 +46,7 @@ The desktop and the phone draw Chat from the same [shared UI](../native/terminal
 - **Feedback.** Update a single live line near the latest reply. Honor reduced motion and pair every state color with a label. A clock tick should never start a network read.
 - **Access.** When replies are off, give the person the name of the computer and the path to change access when known. Keep the selected host through disconnects. Show the last confirmed setting and disable changes until the host can confirm them.
 
-**Ready for review** means the agent has finished its turn. Only the person's completion action moves the task to **Resolved**. The session in **Agents** keeps its own status.
+**Ready for review** means the agent has finished its turn. Only the person completes the task, with **Mark as done**. The session in **Sessions** keeps its own status.
 
 | Agent status | Meaning |
 | --- | --- |

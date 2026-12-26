@@ -1,12 +1,23 @@
 use super::{Records, Workspace};
+use crate::archive::Row;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, TimeZone, Weekday};
 use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::PoisonError;
 use std::time::{SystemTime, UNIX_EPOCH};
-use togle_session::{JobRun, JobState, Repeat, Schedule, ScheduledJob, ScheduledJobs, Service};
+use togle_session::{
+    AgentProfile, EarlierRuns, JobRun, JobState, Repeat, Schedule, ScheduledJob, ScheduledJobs,
+    Service, Task, TaskAccount,
+    reading::{Hold, hold},
+};
 
-const MAX_JOBS: usize = 40;
-const MAX_ARCHIVED_RUNS: usize = 100;
+/// So many of the latest runs stay with the schedules. The ones before them
+/// are in the archive.
+const RECENT_RUNS: usize = 100;
+/// The runs of one page of older ones.
+const RUN_PAGE: usize = 60;
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -28,6 +39,12 @@ impl Workspace {
         let today = DateTime::from_timestamp(at, 0).map_or_else(String::new, |stamp| {
             stamp.with_timezone(&zone).date_naive().to_string()
         });
+        let mut history = self.records.job_history.clone();
+        // A removed schedule keeps its last run in sight.
+        let gone = self.records.past_jobs.keys();
+        for job in gone.filter(|job| !self.records.job_history.contains_key(job)) {
+            history.extend(self.last_archived(*job).map(|run| (*job, vec![run])));
+        }
         ScheduledJobs {
             jobs: self
                 .records
@@ -39,11 +56,85 @@ impl Workspace {
             calendar_disconnect: true,
             schedule_removal: true,
             agent_removal: true,
+            ended: Some(self.records.ended_checks.iter().copied().collect()),
             past_jobs: self.records.past_jobs.clone(),
             today,
             timezone: zone.name().into(),
-            history: self.records.job_history.clone(),
+            history,
+            manual_runs: self.records.manual_runs.iter().copied().collect(),
+            run_tasks: self.run_tasks(),
+            follow_ups: true,
+            earlier: self.earlier_counts(),
+            github: self.records.github.clone(),
+            limits: true,
         }
+    }
+
+    /// The report tasks that still exist.
+    fn run_tasks(&self) -> std::collections::BTreeMap<u64, u64> {
+        if self.records.run_tasks.is_empty() {
+            return Default::default();
+        }
+        let tasks: HashSet<_> = self.records.tasks.iter().map(|row| row.id).collect();
+        let kept = |task: &u64| tasks.contains(task);
+        self.records
+            .run_tasks
+            .iter()
+            .filter(|(_, task)| kept(task))
+            .map(|(&run, &task)| (run, task))
+            .collect()
+    }
+
+    /// Drops what stays of a removed schedule.
+    pub fn forget_schedule(&mut self, id: u64) -> Result<()> {
+        ensure!(
+            !self.records.jobs.iter().any(|job| job.id == id),
+            "Remove the schedule before its history"
+        );
+        let mut records = self.records.clone();
+        records.forget_runs(id);
+        records.past_jobs.remove(&id);
+        self.replace(records)
+    }
+
+    /// A task to read the report of a run. The same run gets the same task.
+    /// `account_of` gives the account of the agent with a schedule key.
+    pub fn add_run_task(
+        &mut self,
+        run: u64,
+        account_of: impl FnOnce(&str) -> TaskAccount,
+    ) -> Result<Task> {
+        if let Some(&task) = self.run_tasks().get(&run) {
+            let task = self.tasks().into_iter().find(|row| row.id == task);
+            return task.context("Unknown task");
+        }
+        let job = self
+            .records
+            .jobs
+            .iter()
+            .find(|job| {
+                let latest = job.latest.iter();
+                let history = self.records.job_history.get(&job.id);
+                latest
+                    .chain(history.into_iter().flatten())
+                    .any(|one| one.id == run && one.state == JobState::Finished)
+                    || self
+                        .earlier_run(job.id, run)
+                        .is_some_and(|one| one.state == JobState::Finished)
+            })
+            .context("This report changed. Reopen the schedule.")?;
+        let mut title = format!("Review report · {}", job.schedule.title);
+        if let Some((end, _)) = title.char_indices().nth(480) {
+            title.truncate(end);
+        }
+        let account = account_of(&job.schedule.profile);
+        let task = self.save_task_for(None, None, title, String::new(), false, Some(account))?;
+        let mut records = self.records.clone();
+        let kept: HashSet<_> = records.tasks.iter().map(|task| task.id).collect();
+        records.run_tasks.retain(|_, task| kept.contains(task));
+        records.run_tasks.insert(run, task.id);
+        self.replace(records)?;
+        Ok(task)
     }
 
     pub fn save_job(
@@ -82,7 +173,7 @@ impl Workspace {
         );
         ensure!(
             schedule.meeting.is_none(),
-            "Manage a meeting job from Meetings"
+            "Manage a meeting job from Calendar"
         );
         validate(&mut schedule)?;
         let next_at = next(&schedule, at)?.context("Choose a schedule time in the future")?;
@@ -103,7 +194,7 @@ impl Workspace {
             );
             ensure!(
                 row.schedule.meeting == schedule.meeting,
-                "Manage a meeting job from Meetings"
+                "Manage a meeting job from Calendar"
             );
             // A local edit adopts the job. A phone edit must preserve the
             // original owner, project, worker, history and on-disk marker.
@@ -121,15 +212,16 @@ impl Workspace {
             } else if let Some(previous) = records.phone_jobs.remove(&id) {
                 row.schedule.profile = previous.profile;
             }
-            if row.schedule.folder != schedule.folder
-                || row.schedule.profile != schedule.profile
-                || row.schedule.service != schedule.service
-            {
+            let moved = row.schedule.profile != schedule.profile
+                || row.schedule.service != schedule.service;
+            let before = moved.then(|| row.schedule.clone());
+            if row.schedule.folder != schedule.folder || moved {
                 records.bindings.remove(&id);
                 records.reports.remove(&id);
                 records.inbox_marks.remove(&id);
                 records.inbox.forget(id);
                 records.job_history.remove(&id);
+                records.forgotten.push(id);
                 row.latest = None;
                 if schedule.service.is_some() {
                     row.enabled = false;
@@ -143,13 +235,12 @@ impl Workspace {
             if let Some(owner) = owner {
                 display.schedule.profile = owner.profile;
             }
+            if let Some(before) = before {
+                super::services::pause_briefing(&mut records, id, &before);
+            }
             display
         } else {
             ensure!(version.is_none(), "A new job has no previous version");
-            ensure!(
-                records.jobs.len() < MAX_JOBS,
-                "This Native Dev workspace has reached its scheduled job limit"
-            );
             records.next_job += 1;
             let row = ScheduledJob {
                 id: records.next_job,
@@ -190,12 +281,12 @@ impl Workspace {
         );
         ensure!(
             job.schedule.meeting.is_none(),
-            "Manage a meeting job from Meetings"
+            "Manage a meeting job from Calendar"
         );
         // Its meetings must let go of it first.
         ensure!(
             job.schedule.service != Some(Service::Calendar),
-            "Remove this agent in Tasks → Scheduled"
+            "Unassign this agent in Connected tools"
         );
         ensure!(
             !job.latest.as_ref().is_some_and(|run| run.state.active()),
@@ -203,14 +294,43 @@ impl Workspace {
         );
         if job.schedule.service.is_some() {
             super::services::forget_agent(&mut records, id);
+            super::services::pause_briefing(&mut records, id, &job.schedule);
             return self.replace(records);
         }
         if let Some(last) = job.latest {
             archive_run(&mut records, id, last);
         }
-        if records.job_history.contains_key(&id) {
+        if records.job_history.contains_key(&id) || self.earlier_counts().contains_key(&id) {
             records.past_jobs.insert(id, job.schedule.title);
         }
+        self.replace(records)
+    }
+
+    /// Ends the checks of a background agent. It stays connected, and its
+    /// last report, runs and chat stay too.
+    pub fn end_checks(&mut self, id: u64, version: u64) -> Result<()> {
+        let mut records = self.records.clone();
+        let job = records
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id)
+            .context("This schedule is no longer available")?;
+        ensure!(
+            job.version == version,
+            "The schedule changed in another window"
+        );
+        ensure!(
+            job.schedule.service.is_some() && job.schedule.meeting.is_none(),
+            "Only a background agent has checks"
+        );
+        ensure!(
+            !job.latest.as_ref().is_some_and(|run| run.state.active()),
+            "Wait for the current run to finish"
+        );
+        job.enabled = false;
+        job.enable_on_success = false;
+        job.version += 1;
+        records.ended_checks.insert(id);
         self.replace(records)
     }
 
@@ -233,7 +353,7 @@ impl Workspace {
         );
         ensure!(
             !enabled || job.schedule.meeting.is_none(),
-            "Prepare the meeting from Meetings"
+            "Prepare the meeting from Calendar"
         );
         if enabled && job.schedule.service.is_some() {
             ensure!(
@@ -254,6 +374,9 @@ impl Workspace {
         }
         job.enabled = enabled;
         job.enable_on_success = false;
+        if enabled {
+            records.ended_checks.remove(&id);
+        }
         if enabled && job.next_at.is_none_or(|due| due <= at) {
             job.next_at =
                 Some(next(&job.schedule, at)?.context("Edit the schedule to choose a new time")?);
@@ -273,9 +396,38 @@ impl Workspace {
             .context("Unknown scheduled job")?;
         ensure!(
             job.schedule.meeting.is_none(),
-            "Prepare the meeting from Meetings"
+            "Prepare the meeting from Calendar"
         );
         Ok(())
+    }
+
+    /// Whether the job can only read. A brief for a meeting and a check
+    /// through GitHub CLI get no tools. Any other check needs an agent that
+    /// can be held to the tools that read.
+    pub(crate) fn only_reads(&self, id: u64) -> bool {
+        let Some(job) = self.records.jobs.iter().find(|job| job.id == id) else {
+            return false;
+        };
+        let profile = self.display_job(job).schedule.profile;
+        let held = hold(AgentProfile::scheduled_provider(&profile)) == Hold::Tools;
+        job.schedule.meeting.is_some()
+            || job.schedule.service.is_some() && (held || self.records.github.contains_key(&id))
+    }
+
+    /// Where a task on a schedule works and which agent does it. None for a
+    /// check of a service and for a brief.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn work_of(&self, id: u64) -> Option<(std::path::PathBuf, String)> {
+        let job = self.records.jobs.iter().find(|job| job.id == id)?;
+        let schedule = self.display_job(job).schedule;
+        // A check that can do more than read is still no task.
+        let task = schedule.service.is_none() && schedule.meeting.is_none();
+        task.then_some((schedule.folder, schedule.profile))
+    }
+
+    pub(crate) fn job_version(&self, id: u64) -> Option<u64> {
+        let job = self.records.jobs.iter().find(|job| job.id == id)?;
+        Some(job.version)
     }
 
     pub fn due(&self, at: i64) -> Option<ScheduledJob> {
@@ -323,11 +475,23 @@ impl Workspace {
             } else {
                 next(&job.schedule, at.max(due))?
             };
-            due
+            // Check status shows the time we tried, including when the host
+            // just woke up. The last successful report has its own timestamp.
+            if job.schedule.service.is_some() {
+                at
+            } else {
+                due
+            }
         } else {
             at
         };
+        if let Some(source) = records.github.get_mut(&id) {
+            source.trouble = None;
+        }
         records.next_run += 1;
+        if !scheduled {
+            records.manual_runs.insert(records.next_run);
+        }
         let run = JobRun {
             id: records.next_run,
             at: when,
@@ -348,7 +512,7 @@ impl Workspace {
             archive_run(&mut records, id, previous);
         }
         // Reserve the occurrence and move its schedule forward before creating a provider thread.
-        self.replace(records)?;
+        crate::save::now(|| self.replace(records))?;
         Ok((schedule, run))
     }
 
@@ -379,22 +543,144 @@ fn archive_run(records: &mut Records, job: u64, mut run: JobRun) {
         notice.push('…');
     }
     records.job_history.entry(job).or_default().push(run);
-    if records.job_history.values().map(Vec::len).sum::<usize>() > MAX_ARCHIVED_RUNS
-        && let Some((&oldest, _)) = records
-            .job_history
-            .iter()
-            .filter_map(|(job, runs)| runs.first().map(|run| (job, run.id)))
-            .min_by_key(|(_, id)| *id)
-    {
-        let runs = records
-            .job_history
-            .get_mut(&oldest)
-            .expect("selected history exists");
-        runs.remove(0);
-        if runs.is_empty() {
-            records.job_history.remove(&oldest);
-            records.past_jobs.remove(&oldest);
+}
+
+/// A run in the archive.
+#[derive(Serialize, Deserialize)]
+struct Earlier {
+    run: JobRun,
+    /// Someone started it by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    manual: bool,
+}
+
+fn shelf(job: u64) -> String {
+    format!("run/{job}")
+}
+
+impl Records {
+    /// The history of a schedule goes, also the part in the archive.
+    pub(super) fn forget_runs(&mut self, job: u64) {
+        self.job_history.remove(&job);
+        self.forgotten.push(job);
+    }
+}
+
+impl Workspace {
+    /// Moves all but the latest runs into the archive. They stay when it
+    /// can't take them. Returns whether any moved.
+    pub(super) fn move_earlier_runs(&self, records: &mut Records) -> bool {
+        let count: usize = records.job_history.values().map(Vec::len).sum();
+        if count <= RECENT_RUNS {
+            return false;
         }
+        let mut ids: Vec<_> = records.job_history.values().flatten().collect();
+        ids.sort_unstable_by_key(|run| run.id);
+        let first = ids[count - RECENT_RUNS].id;
+        let mut rows = Vec::new();
+        for (&job, runs) in &records.job_history {
+            for run in runs.iter().filter(|run| run.id < first) {
+                let earlier = Earlier {
+                    run: run.clone(),
+                    manual: records.manual_runs.contains(&run.id),
+                };
+                let Ok(body) = serde_json::to_vec(&earlier) else {
+                    return false;
+                };
+                let row = Row {
+                    place: run.id.cast_signed(),
+                    id: run.id.to_string(),
+                    body,
+                };
+                rows.push((shelf(job), row));
+            }
+        }
+        let rows = rows
+            .iter()
+            .map(|(shelf, row)| (shelf.as_str(), row.clone()));
+        if self.archive.keep(rows).is_err() {
+            return false;
+        }
+        for runs in records.job_history.values_mut() {
+            runs.retain(|run| run.id >= first);
+        }
+        records.job_history.retain(|_, runs| !runs.is_empty());
+        let latest = records.jobs.iter().filter_map(|job| job.latest.as_ref());
+        let latest: HashSet<_> = latest.map(|run| run.id).collect();
+        records
+            .manual_runs
+            .retain(|run| *run >= first || latest.contains(run));
+        true
+    }
+
+    /// Called once the records no longer name these schedules' runs.
+    pub(super) fn forget_earlier_runs(&mut self, jobs: Vec<u64>, moved: bool) {
+        let changed = moved || !jobs.is_empty();
+        self.records.forgotten.extend(jobs);
+        let archive = &self.archive;
+        // What the disk refuses is tried again with the next change.
+        self.records
+            .forgotten
+            .retain(|job| archive.forget(&shelf(*job)).is_err());
+        if changed {
+            *self
+                .earlier_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    }
+
+    fn earlier_counts(&self) -> BTreeMap<u64, u64> {
+        let mut known = self
+            .earlier_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if known.is_none() {
+            let Ok(counts) = self.archive.counts("run/") else {
+                return BTreeMap::new();
+            };
+            let count = |(shelf, runs): (String, u64)| {
+                let job = shelf.strip_prefix("run/")?.parse().ok()?;
+                Some((job, runs))
+            };
+            *known = Some(counts.into_iter().filter_map(count).collect());
+        }
+        known.clone().unwrap_or_default()
+    }
+
+    fn last_archived(&self, job: u64) -> Option<JobRun> {
+        let rows = self.archive.page(&shelf(job), None, 1, usize::MAX).ok()?;
+        let last: Earlier = serde_json::from_slice(&rows.first()?.body).ok()?;
+        Some(last.run)
+    }
+
+    fn earlier_run(&self, job: u64, run: u64) -> Option<JobRun> {
+        let row = self.archive.get(&shelf(job), &run.to_string()).ok()??;
+        serde_json::from_slice::<Earlier>(&row.body)
+            .ok()
+            .map(|one| one.run)
+    }
+
+    /// A page of runs before this one, the newest first.
+    pub fn earlier_runs(&self, job: u64, before: Option<u64>) -> Result<EarlierRuns> {
+        let before = before.map(|run| (run.cast_signed(), run.to_string()));
+        let before = before.as_ref().map(|(place, id)| (*place, id.as_str()));
+        let mut rows = self
+            .archive
+            .page(&shelf(job), before, RUN_PAGE + 1, 1024 * 1024)?;
+        let mut page = EarlierRuns {
+            more: rows.len() > RUN_PAGE,
+            ..EarlierRuns::default()
+        };
+        rows.truncate(RUN_PAGE);
+        for row in rows {
+            let Earlier { run, manual } = serde_json::from_slice(&row.body)?;
+            if manual {
+                page.manual.push(run.id);
+            }
+            page.runs.push(run);
+        }
+        Ok(page)
     }
 }
 
@@ -451,9 +737,12 @@ pub(super) fn next(schedule: &Schedule, after: i64) -> Result<Option<i64>> {
         first.max(current.with_timezone(&timezone).date_naive())
     };
     for _ in 0..8 {
-        if schedule.repeat != Repeat::Weekdays
-            || !matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
-        {
+        let runs = match schedule.repeat {
+            Repeat::Weekdays => !matches!(day.weekday(), Weekday::Sat | Weekday::Sun),
+            Repeat::Weekly => day.weekday() == first.weekday(),
+            _ => true,
+        };
+        if runs {
             let wall = day.and_time(time);
             let local = timezone.from_local_datetime(&wall).earliest();
             if let Some(local) = local.filter(|local| local.timestamp() > after) {
@@ -528,12 +817,124 @@ mod tests {
         workspace.records.jobs[0].schedule.meeting = None;
         workspace.records.jobs[0].schedule.service = Some(Service::Calendar);
         assert!(workspace.remove_job(new_job.id, new_job.version).is_err());
-        for i in 0..MAX_ARCHIVED_RUNS {
+        // Many later runs move it into the archive. It stays readable there.
+        let mut records = workspace.records.clone();
+        for i in 0..RECENT_RUNS {
             run.id = (i + 2) as u64;
-            archive_run(&mut workspace.records, new_job.id, run.clone());
+            archive_run(&mut records, new_job.id, run.clone());
         }
-        assert!(!workspace.records.past_jobs.contains_key(&first.id));
+        workspace.replace(records)?;
+        let mut workspace = Workspace::open(root.path())?;
         assert!(!workspace.records.job_history.contains_key(&first.id));
+        let report = workspace.scheduled_jobs(at);
+        assert_eq!(report.past_jobs[&first.id], "Project weekly summary");
+        assert_eq!(report.earlier[&first.id], 1);
+        assert_eq!(report.history[&first.id][0].session, Some(32));
+        let page = workspace.earlier_runs(first.id, None)?;
+        assert_eq!((page.runs[0].id, page.runs[0].session), (1, Some(32)));
+        assert_eq!(page.manual, [1]);
+        // A run of a schedule that is still here can become a task.
+        assert_eq!(report.earlier.len(), 1);
+        assert!(!page.more);
+        workspace.forget_schedule(first.id)?;
+        assert!(workspace.earlier_runs(first.id, None)?.runs.is_empty());
+        assert!(workspace.scheduled_jobs(at).earlier.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_briefing_pauses_when_its_account_gets_another_agent() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut workspace = Workspace::open(root.path())?;
+        let at = now();
+        let plan = |title: &str, profile: &str, service| Schedule {
+            title: title.into(),
+            instructions: "Read it".into(),
+            profile: profile.into(),
+            folder: root.path().to_owned(),
+            first_day: "2099-01-01".into(),
+            time: "09:00".into(),
+            timezone: "UTC".into(),
+            repeat: Repeat::Daily,
+            meeting: None,
+            service,
+        };
+        let email = Some(Service::Email);
+        let save = |workspace: &mut Workspace, schedule| {
+            workspace.save_job(None, None, schedule, at).unwrap()
+        };
+        let work = save(&mut workspace, plan("Email · Work · Codex", "a", email));
+        let slack = save(
+            &mut workspace,
+            plan("Slack · Work · Codex", "a", Some(Service::Slack)),
+        );
+        let own = save(&mut workspace, plan("Email · Personal · Codex", "b", email));
+        let brief = save(&mut workspace, plan("Work morning brief", "a", None));
+        let other = save(&mut workspace, plan("Personal morning brief", "b", None));
+        let runs = |workspace: &Workspace, id| {
+            let mut jobs = workspace.records.jobs.iter();
+            jobs.find(|job| job.id == id).unwrap().enabled
+        };
+
+        // Another tool of the account changes nothing for the briefing.
+        workspace.remove_job(slack.id, slack.version)?;
+        assert!(runs(&workspace, brief.id));
+        // A new title keeps the agent.
+        let named = plan("Email · Work", "a", email);
+        let work = workspace.save_job(Some(work.id), Some(work.version), named, at)?;
+        assert!(runs(&workspace, brief.id));
+        let moved = plan("Email · Work", "c", email);
+        let work = workspace.save_job(Some(work.id), Some(work.version), moved, at)?;
+        assert!(!runs(&workspace, brief.id));
+        assert!(runs(&workspace, other.id), "The other account goes on.");
+
+        // Someone looked at it and turned it on again. A second agent for the
+        // same source keeps it going, the last one doesn't.
+        let version = |workspace: &Workspace| {
+            let mut jobs = workspace.records.jobs.iter();
+            jobs.find(|job| job.id == brief.id).unwrap().version
+        };
+        let seen = version(&workspace);
+        workspace.enable_job(brief.id, seen, true, at)?;
+        let second = save(
+            &mut workspace,
+            plan("Email · Work · Claude Code", "d", email),
+        );
+        workspace.remove_job(work.id, work.version)?;
+        assert!(runs(&workspace, brief.id));
+        workspace.remove_job(second.id, second.version)?;
+        assert!(!runs(&workspace, brief.id));
+        workspace.remove_job(own.id, own.version)?;
+        assert!(!runs(&workspace, other.id));
+        Ok(())
+    }
+
+    #[test]
+    fn a_weekly_run_is_taken_once_and_moves_a_week() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut workspace = Workspace::open(root.path())?;
+        let stamp = |value| DateTime::parse_from_rfc3339(value).unwrap().timestamp();
+        let schedule = Schedule {
+            title: "Inspect builds".into(),
+            instructions: "Inspect builds".into(),
+            profile: "work".into(),
+            folder: root.path().to_owned(),
+            // A Tuesday.
+            first_day: "2026-09-15".into(),
+            time: "09:16".into(),
+            timezone: "UTC".into(),
+            repeat: Repeat::Weekly,
+            meeting: None,
+            service: None,
+        };
+        let job = workspace.save_job(None, None, schedule, stamp("2026-09-15T09:15:00Z"))?;
+        let due = stamp("2026-09-15T09:16:00Z");
+        assert_eq!(job.next_at, Some(due));
+        assert!(workspace.due(due - 1).is_none());
+        workspace.claim(job.id, job.version, due, true, None)?;
+        assert!(workspace.due(due).is_none());
+        let next = workspace.scheduled_jobs(due).jobs[0].next_at;
+        assert_eq!(next, Some(stamp("2026-09-22T09:16:00Z")));
         Ok(())
     }
 

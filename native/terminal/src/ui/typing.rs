@@ -2,7 +2,7 @@
 //! it takes, and a page can put a microphone beside it. The voice typing of
 //! the app reads both here, so no page has to know it.
 use super::TalkKey;
-use egui::{Context, Id, Response, TextEdit, Ui, text_edit::TextEditState};
+use egui::{Context, Id, text_edit::TextEditState};
 
 /// What the place with the cursor takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,13 +20,6 @@ pub enum Takes {
 /// Says what a widget takes. A text box takes words without saying so.
 pub fn takes(ctx: &Context, id: Id, what: Takes) {
     ctx.data_mut(|data| data.insert_temp(id.with("takes"), what));
-}
-
-/// A field for a password or a code. Nobody dictates into it.
-pub fn secret(ui: &mut Ui, field: TextEdit<'_>) -> Response {
-    let response = ui.add(field.password(true));
-    takes(ui.ctx(), response.id, Takes::Nothing);
-    response
 }
 
 /// The widget with the cursor, and what it takes.
@@ -105,7 +98,8 @@ mod tests {
                     }
                     let [one, two] = &mut texts;
                     ui.add(TextEdit::singleline(one).id(words));
-                    super::secret(ui, TextEdit::singleline(two).id(secret));
+                    ui.add(TextEdit::singleline(two).password(true).id(secret));
+                    takes(ctx, secret, Takes::Nothing);
                     found = cursor(ctx);
                 });
             });

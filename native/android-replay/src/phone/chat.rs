@@ -9,6 +9,8 @@ mod history;
 mod kept;
 #[path = "chat/outbox.rs"]
 mod outbox;
+#[path = "chat/output.rs"]
+mod output;
 #[path = "chat/pictures.rs"]
 mod pictures;
 #[path = "chat/queued.rs"]
@@ -22,31 +24,49 @@ pub(super) use self::{
     history::History,
     kept::Kept,
     outbox::Outbox,
+    output::Handing,
     pictures::Pictures,
     queued::{Queue, queued_card},
 };
 use super::{
-    DeviceChat, DeviceTask, Operation, Phone, Project, agents, attachment, chat_draft,
-    session_bar::SessionBar, task_list, task_review::ReviewPane,
+    ChatDraft, DeviceChat, DeviceTask, Operation, Phone, agents, attachment, chat_draft,
+    navigation::Tab,
+    session_bar::{BarAction, SessionBar},
+    task_list,
 };
+use agents::YoloReview;
 use eframe::egui::{self, Context, Ui};
 use std::{
     borrow::Cow,
+    cell::RefCell,
     time::{Duration, Instant},
 };
 use togle_native_reach::{DeviceAction, UsageLimit, YoloToken};
+use togle_native_terminal::pages::{
+    session::{Press, Reading, Standing},
+    tasks::{Conversation, TasksAction},
+    team::{Slot, command::no_yolo},
+};
 use togle_native_terminal::ui::{
     BarTone, CLI_PERMISSIONS, Density, SessionStatus, YoloControl, YoloMode, bar_button,
-    bar_button_width, dialog,
-    page::{ButtonStyle, Words, button},
-    provider_for,
+    bar_button_width, provider_for,
     roster::DeviceLink,
-    thread::{AccountLimit, BarAction, SessionFacts, SessionReadings, at_row_end},
+    thread::{AccountLimit, SessionFacts, SessionReadings},
 };
-use view::{ChatPane, Event, Image, Upload};
-pub(super) use view::{Host, unread};
+pub(super) use view::Host;
+use view::{ChatPane, Event, Image, On, Shown, Upload, unread};
 
 const TOUCH: Density = Density::Touch;
+
+/// Draws the page of a conversation, which one of two paths reaches in a
+/// frame.
+fn once<F>(draw: &RefCell<Option<F>>, ui: &mut Ui, shown: Conversation<'_>) -> Vec<TasksAction>
+where
+    F: FnOnce(&mut Ui, Conversation<'_>) -> Vec<TasksAction>,
+{
+    let draw = draw.borrow_mut().take();
+    draw.map_or_else(Vec::new, |draw| draw(ui, shown))
+}
 /// How long a press on "Open terminal" waits for a request that still runs.
 const OPENS: Duration = Duration::from_secs(10);
 
@@ -88,6 +108,7 @@ impl Phone {
 
     pub(super) fn leave_chat(&mut self) {
         self.open_after_chat = None;
+        self.terminal_output = Handing::default();
         if let Some((host, task)) = self.contact.of() {
             self.outbox.leave(host, task);
         }
@@ -121,13 +142,12 @@ impl Phone {
         let action = row.and_then(|row| {
             task_list::session_action(ui.ctx(), self.personal_tasks.as_ref(), &host, row)
         });
-        let linked = action == Some(task_list::SessionAction::Open);
-        let label =
-            linked.then(|| task_list::link_label(self.personal_tasks.as_ref(), &host, &task));
         let bar = SessionBar {
             host: self.agents.host(&host),
             task: row,
-            linked: label.as_deref(),
+            linked: action == Some(task_list::SessionAction::Open),
+            geni: None,
+            focus: None,
         };
         // The row follows the open conversation.
         let standing = row.map(DeviceTask::standing);
@@ -143,58 +163,58 @@ impl Phone {
                 None,
             )
         };
-        let back = if matches!(self.project, Some(Project::Tasks)) {
-            "Back to Tasks"
-        } else {
-            "Back to Agents"
+        let geni = self.team.over(&host, &task).map(|geni| geni.name);
+        let back = match (self.project, &geni) {
+            (Some(page), _) => page.title(),
+            (None, Some(name)) => name,
+            (None, None) => "list",
         };
         let reachable = self.contact.is_reachable();
-        let mut terminal = false;
         let mut yolo = None;
         let presses = self.outbox.of(&host, &task);
-        let pressed = bar.show(ui, back, true, |ui| {
-            match says {
-                Some(says) => status.pill_saying(ui, TOUCH, says),
-                None => status.pill(ui, TOUCH),
-            }
-            let Some(row) = row else {
-                return;
-            };
-            let control = permissions(row, bar.host.name, reachable && chat.is_some());
+        let rights = row.map(|row| permissions(row, bar.host.name, reachable && chat.is_some()));
+        let mut control = None;
+        if let Some((row, rights)) = row.zip(rights.as_ref()) {
             let mode = YoloMode {
                 enabled: row.yolo.is_some_and(|yolo| yolo.enabled),
-                control: control.as_ref().copied().map_err(|why| why.as_ref()),
+                control: rights.as_ref().copied().map_err(|why| why.as_ref()),
             };
             let changes = presses.yolo().is_some();
             let switch = if changes { "Updating…" } else { mode.label() };
-            let open = "Open terminal";
-            const GAP: f32 = 7.;
-            let mut width = bar_button_width(ui, switch);
-            let opens = row.remote_terminal && reachable;
-            if opens {
-                width += GAP + bar_button_width(ui, open);
-            }
-            at_row_end(ui, width);
-            ui.spacing_mut().item_spacing.x = GAP;
-            if changes {
-                bar_button(ui, switch, BarTone::Plain, false);
-            } else {
-                let id = egui::Id::new(("chat-yolo", &host, &task));
+            let width = bar_button_width(ui, switch);
+            let id = egui::Id::new(("chat-yolo", &host, &task));
+            let (bar, yolo) = (&bar, &mut yolo);
+            let draw = move |ui: &mut Ui| {
+                if changes {
+                    bar_button(ui, switch, BarTone::Plain, false);
+                    return;
+                }
                 let kept = ui.data(|data| data.get_temp::<YoloControl<YoloToken>>(id));
                 let mut control = kept.unwrap_or_default();
-                let session = format!("{} · {}", bar.host.title(row), bar.host.name);
-                yolo = control.show(ui, TOUCH, mode, &session);
+                let page = || YoloReview::of(row, &bar.host, false).page;
+                *yolo = control.show(ui, TOUCH, mode, page);
                 ui.data_mut(|data| data.insert_temp(id, control));
-            }
-            terminal = opens && bar_button(ui, open, BarTone::Link, true).clicked();
-        });
+            };
+            control = Some((width, Box::new(draw) as Slot<'_>));
+        }
+        let line = Standing {
+            state: status,
+            says: says.map(str::to_owned),
+            control,
+            opens: row.is_some_and(|row| row.remote_terminal) && reachable,
+        };
+        let (pressed, terminal) = bar.show_with(ui, back, line);
         let sheet = egui::Id::new(("chat-details", &host, &task));
         let mut details = ui
             .data(|data| data.get_temp::<bool>(sheet))
             .unwrap_or_default();
-        details |= pressed == Some(BarAction::Details);
+        details |= matches!(pressed, Some(BarAction::Details));
         let ready = self.pending.is_none() || self.refresh_in_background;
-        let mut linked = action.filter(|_| ready && pressed == Some(BarAction::Task));
+        let press = match pressed {
+            Some(BarAction::Press(press)) => Some(press),
+            _ => None,
+        };
+        let mut linked = action.filter(|_| ready && press == Some(Press::Task));
         if details {
             let away = Host::of(&self.devices, &self.agents, &host).silence(&self.contact);
             let facts = SessionFacts {
@@ -204,30 +224,29 @@ impl Phone {
                 usage: chat.map(|chat| self.readings(&host, row, chat)),
             };
             let closed = bar.sheet(ui, &facts, |ui| {
-                linked = action.filter(|action| action.button(ui, ready));
+                linked = action.filter(|action| action.show(ui, ready));
                 linked.is_some()
             });
             details = !closed;
         }
-        if let Some(problem) = presses.yolo_trouble() {
-            let id = egui::Id::new("chat-yolo-problem");
-            let shown = dialog(ui.ctx(), id, TOUCH, |ui| {
-                Words::Problem.show(ui, TOUCH, problem);
-                button(ui, TOUCH, "Done", ButtonStyle::Link, true).clicked()
-            });
-            if shown.inner || shown.should_close() {
-                self.outbox.calm();
-            }
+        if let Some(problem) = presses.yolo_trouble()
+            && no_yolo(ui.ctx(), problem)
+        {
+            self.outbox.calm();
         }
-        let leaves = pressed == Some(BarAction::Back);
+        let leaves = matches!(press, Some(Press::Back | Press::Geni));
         ui.data_mut(|data| data.insert_temp(sheet, details && !leaves));
+        if press == Some(Press::Geni) {
+            self.select_tab(ui.ctx(), Tab::Geni);
+            return;
+        }
         if leaves {
             self.leave_chat();
             return;
         }
         if let Some((token, enabled)) = yolo {
             let action = DeviceAction::Yolo { enabled, token };
-            self.chat_pressed(ui.ctx(), frame, Event::Act(action), false);
+            self.chat_pressed(ui.ctx(), frame, Event::Act(action));
         }
         if let Some((action, row)) = linked.zip(row) {
             self.session_task(ui.ctx(), host, row.clone(), action);
@@ -238,7 +257,7 @@ impl Phone {
             self.open_after_chat = Some((host, task, Instant::now()));
         }
         if !self.open_waiting_terminal(ui.ctx()) {
-            self.conversation(ui, frame, None);
+            self.conversation(ui, frame);
         }
     }
 
@@ -299,17 +318,75 @@ impl Phone {
         true
     }
 
-    /// The conversation itself, with `review` below the heading of a task.
-    pub(super) fn conversation(
+    /// The conversation of the open session, below its header.
+    fn conversation(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let Some((host, task)) = self.contact.of() else {
+            return;
+        };
+        let key = format!("{host} {task}");
+        let id = egui::Id::new(("reading a session", &key));
+        let kept = ui.data(|data| data.get_temp::<Reading>(id));
+        let mut reading = kept.unwrap_or_default();
+        let draw = |ui: &mut Ui, shown: Conversation<'_>| reading.show(ui, &key, shown);
+        let pressed = self.on_page(ui, frame, On::Session, draw);
+        if pressed.is_some_and(|pressed| pressed.contains(&TasksAction::Latest)) {
+            reading.end();
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|data| data.insert_temp(id, reading));
+    }
+
+    /// The same conversation on the page of its task. `draw` puts it there and
+    /// returns what someone pressed for the task.
+    pub(super) fn task_conversation(
         &mut self,
         ui: &mut Ui,
         frame: &eframe::Frame,
-        mut review: Option<&mut ReviewPane>,
-    ) {
+        done: bool,
+        draw: impl FnOnce(&mut Ui, Conversation<'_>) -> Vec<TasksAction>,
+    ) -> Vec<TasksAction> {
+        let draw = RefCell::new(Some(draw));
+        let page = |ui: &mut Ui, shown: Conversation<'_>| once(&draw, ui, shown);
+        let pressed = self.on_page(ui, frame, On::Task { done }, page);
+        // Without an open session the page still shows its task.
+        pressed.unwrap_or_else(|| once(&draw, ui, Conversation::default()))
+    }
+
+    /// Puts the open conversation, or why nothing of it is here yet, on one of
+    /// its two pages. Returns what someone pressed for that page.
+    fn on_page(
+        &mut self,
+        ui: &mut Ui,
+        frame: &eframe::Frame,
+        on: On,
+        draw: impl FnOnce(&mut Ui, Conversation<'_>) -> Vec<TasksAction>,
+    ) -> Option<Vec<TasksAction>> {
+        let draw = RefCell::new(Some(draw));
+        self.with_pane(
+            ui,
+            frame,
+            |ui, host, contact| {
+                let shown = unread(ui.ctx(), host, contact);
+                let pressed = once(&draw, ui, shown);
+                let again = |action: &TasksAction| matches!(action, TasksAction::Choose(_));
+                (pressed.iter().any(again), pressed)
+            },
+            |ui, pane, draft| pane.on_page(ui, draft, on, |ui, shown| once(&draw, ui, shown)),
+        )
+    }
+
+    /// Gives the open conversation to `read`, or says to `unread` that nothing
+    /// of it is here yet, then does what someone pressed in it.
+    fn with_pane<R>(
+        &mut self,
+        ui: &mut Ui,
+        frame: &eframe::Frame,
+        unread: impl FnOnce(&mut Ui, Host<'_>, &Contact) -> (bool, R),
+        read: impl FnOnce(&mut Ui, &ChatPane<'_>, Option<&mut ChatDraft>) -> (Shown, R),
+    ) -> Option<R> {
         let open = self.contact.of();
-        let Some((host, task)) = open.map(|(host, task)| (host.to_owned(), task.to_owned())) else {
-            return;
-        };
+        let (host, task) = open.map(|(host, task)| (host.to_owned(), task.to_owned()))?;
+        self.hand_output(ui.ctx(), &host);
         let row = self.tasks.iter().find(|row| row.key == task);
         // Someone can leave a reply for a computer that is away, though this
         // phone has nothing of the conversation.
@@ -321,18 +398,16 @@ impl Phone {
             chat
         });
         let Some(chat) = self.chat.as_ref().or(empty.as_ref()) else {
-            if unread(
+            let (again, result) = unread(
                 ui,
                 Host::of(&self.devices, &self.agents, &host),
                 &self.contact,
-                review.as_deref_mut(),
-            ) {
+            );
+            if again {
                 self.contact.answered();
             }
-            if !review.is_some_and(|pane| pane.acted()) {
-                self.refresh_chat(ui.ctx(), &host, &task);
-            }
-            return;
+            self.refresh_chat(ui.ctx(), &host, &task);
+            return Some(result);
         };
         let key = chat.draft_key();
         let pictures = self.picture_drafts.as_ref();
@@ -360,19 +435,17 @@ impl Phone {
             queue_problem: self.queue.problem(),
         };
         let draft = chat_draft::open(&mut self.drafts, &host, &key);
-        let shown = pane.show(ui, draft, review.as_deref_mut());
+        let (shown, result) = read(ui, &pane, draft);
         if shown.edited {
             self.error = None;
             self.outbox.calm();
             self.draft_edited(ui.ctx());
         }
-        if review.as_ref().is_some_and(|pane| pane.acted()) {
-            return;
-        }
         if let Some(event) = shown.event {
-            self.chat_pressed(ui.ctx(), frame, event, review.is_some());
+            self.chat_pressed(ui.ctx(), frame, event);
         }
         self.refresh_chat(ui.ctx(), &host, &task);
+        Some(result)
     }
 
     /// Reads the conversation when it is time for that. A finger on the
@@ -424,7 +497,7 @@ fn permissions(row: &DeviceTask, host: &str, reads: bool) -> Result<YoloToken, C
     if row.native_panes.is_some() {
         return Err(CLI_PERMISSIONS.into());
     }
-    Err(format!("On the managing computer, open Settings → Devices. Select this phone and {host}, then allow Terminal and YOLO for the project folder.").into())
+    Err(format!("On the managing computer, open Settings → Devices & access. Select this phone and {host}, then turn on Allow phone terminal input and Allow YOLO on phone for the project folder.").into())
 }
 
 /// How far the picture of a reply got.

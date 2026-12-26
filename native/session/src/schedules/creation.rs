@@ -6,7 +6,7 @@ use crate::checks::{RESERVE, Worker};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub const WORKER_LIMIT: usize = 60;
+pub const WORKER_LIMIT: usize = 500;
 pub const TITLE_BYTES: usize = 180;
 pub const INSTRUCTION_BYTES: usize = 12_000;
 
@@ -88,12 +88,18 @@ impl Setup {
                 token(&worker.key, 64)
                     && keys.insert(&worker.key)
                     && plain(&worker.name, 256)
-                    && worker.remaining.is_none_or(|percent| percent <= 100)
-                    && (!worker.automatic
-                        || worker
-                            .remaining
-                            .is_some_and(|percent| percent > self.reserve))
+                    && worker.remaining.is_none_or(|percent| {
+                        percent <= 100 && (!worker.automatic || percent > self.reserve)
+                    })
             })
+    }
+
+    /// What a device sees that may not see the usage of the computer.
+    pub fn without_usage(mut self) -> Self {
+        for worker in &mut self.workers {
+            worker.remaining = None;
+        }
+        self
     }
 }
 
@@ -124,7 +130,10 @@ impl Create {
                 .instructions
                 .chars()
                 .all(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-            && matches!(self.repeat, Repeat::Once | Repeat::Weekdays | Repeat::Daily)
+            && matches!(
+                self.repeat,
+                Repeat::Once | Repeat::Weekdays | Repeat::Daily | Repeat::Weekly
+            )
             && date(&self.first_day)
             && valid_time(&self.time)
             && valid_zone(&self.timezone)
@@ -217,6 +226,14 @@ mod tests {
         setup.reading = true;
         assert_eq!(request.check(&setup), Err(Outcome::Capacity));
         setup.reading = false;
+        // A device without the usage can still choose the agent. A share below
+        // the reserve is refused whatever the offer says.
+        let private = setup.clone().without_usage();
+        assert!(private.valid() && private.workers[0].usage_private());
+        assert!(!serde_json::to_string(&private).unwrap().contains("64"));
+        assert_eq!(request.check(&private), Ok(()));
+        setup.workers[0].remaining = Some(setup.reserve);
+        assert!(!setup.valid());
         setup.workers[0].automatic = false;
         assert_eq!(request.check(&setup), Err(Outcome::Capacity));
         setup.workers[0].key = "d".repeat(64);

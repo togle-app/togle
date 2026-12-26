@@ -101,6 +101,7 @@ impl<'a> Prompt<'a> {
         ordinary.into_iter().chain(replies)
     }
 
+    #[cfg(feature = "window")]
     pub fn last_answer(&self) -> Option<(&str, &str)> {
         let (question, answer) = self.replies.as_ref()?.last()?;
         Some((question.as_str(), answer))

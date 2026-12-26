@@ -2,9 +2,11 @@
 //! from exactly one computer. A matching title is never a session identity.
 use super::{Feeds, PersonalTasks, SessionLink, Tab, TaskList, components, view_id};
 use eframe::egui;
-use togle_native_terminal::ui::{
-    Density,
-    page::{ButtonStyle, Item, Words, button},
+use togle_native_terminal::{
+    pages::choices::{About, Choice, choose},
+    theme::Palette,
+    ui::Symbol,
+    view::{self, El, Look},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,12 +16,24 @@ pub(in crate::phone) enum SessionAction {
 }
 
 impl SessionAction {
-    pub(in crate::phone) fn button(self, ui: &mut egui::Ui, enabled: bool) -> bool {
-        let label = match self {
-            Self::Open => "Open task",
-            Self::Make => "Make task",
+    /// Its button in the details of a session.
+    pub(in crate::phone) fn button(self, p: &'static Palette, enabled: bool) -> El<'static, Self> {
+        let (look, symbol, words) = match self {
+            Self::Open => (Look::Soft, Symbol::Tasks, "Open task"),
+            Self::Make => (Look::Outline, Symbol::AddTask, "Make task"),
         };
-        button(ui, Density::Touch, label, ButtonStyle::Secondary, enabled).clicked()
+        view::btn_with(p, look, symbol, words)
+            .disabled(!enabled)
+            .reach(44.)
+            .on(self)
+    }
+
+    /// The button where the next widget stands. Returns whether someone
+    /// pressed it.
+    pub(in crate::phone) fn show(self, ui: &mut egui::Ui, enabled: bool) -> bool {
+        let button = self.button(view::colors(ui), enabled);
+        let seen = view::show_flow(ui, view::row().kid(button).id("task"));
+        !seen.actions.is_empty()
     }
 }
 
@@ -54,37 +68,6 @@ pub(in crate::phone) fn session_action(
     }
 }
 
-/// The issue that a session's task names, or plain words that lead there.
-pub(in crate::phone) fn link_label(
-    personal: Option<&PersonalTasks>,
-    device: &str,
-    session: &str,
-) -> String {
-    let items = personal.into_iter().flat_map(|list| list.items());
-    let mut linked = items.filter(|item| {
-        let link = item.link.as_ref();
-        link.is_some_and(|link| link.host == device && link.session == session)
-    });
-    let issue = linked.find_map(|item| issue(&item.title));
-    issue.unwrap_or("View task").to_owned()
-}
-
-/// "SHOP-12" in "Fix the cart (SHOP-12)".
-fn issue(text: &str) -> Option<&str> {
-    let letter = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-';
-    text.split(|ch| !letter(ch)).find(|word| {
-        let Some((project, number)) = word.rsplit_once('-') else {
-            return false;
-        };
-        let mut letters = project.chars();
-        letters.next().is_some_and(|ch| ch.is_ascii_uppercase())
-            && !letters.as_str().is_empty()
-            && letters.all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
-            && !number.is_empty()
-            && number.bytes().all(|byte| byte.is_ascii_digit())
-    })
-}
-
 /// A second tap on Tasks returns to the list. Keep the list's draft, query
 /// and filters. A task edit must survive a round trip to a different tab.
 pub(in crate::phone) fn select_review(
@@ -100,10 +83,8 @@ pub(in crate::phone) fn select_review(
         if link.is_some() {
             view.tab = Tab::All;
         }
-        view.selected = None;
-        view.review_menu = false;
-        view.shared = Default::default();
-        view.options = false;
+        view.close();
+        view.managing = false;
         view.linked = link;
     });
     ctx.request_repaint();
@@ -148,27 +129,28 @@ impl TaskList {
         if feeds.checked(device) && choices.len() == 1 {
             selected = choices.pop().map(|(target, ..)| target);
         } else {
-            let dialog = components::dialog(ctx, id.with("linked-tasks"), Density::Touch, |ui| {
-                let density = Density::Touch;
-                Words::Heading.show(ui, density, "Linked tasks");
-                if !feeds.checked(device) {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        Words::Note.show(ui, density, "Checking shared tasks…");
-                    });
-                } else if choices.is_empty() {
-                    Words::Note.show(ui, density, "This agent has no available tasks.");
-                }
-                for (target, title, place) in choices {
-                    let name = format!("{title} · {place}");
-                    let row = Item::new(&title, &place).label(&name);
-                    if row.show(ui, density, true).clicked() {
-                        selected = Some(target);
-                    }
-                }
-                close = button(ui, density, "Close", ButtonStyle::Link, true).clicked();
+            let checked = feeds.checked(device);
+            let words = match (checked, choices.is_empty()) {
+                (false, _) => "Checking shared tasks…",
+                (true, true) => "This agent has no available tasks.",
+                (true, false) => "",
+            };
+            let about = About {
+                title: "Linked tasks",
+                words,
+                problem: None,
+            };
+            if !checked {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            let rows = choices.into_iter().map(|(target, title, place)| {
+                Choice::new(Symbol::Tasks, title, Some(target)).note(place)
             });
-            close |= dialog.should_close();
+            let id = id.with("linked-tasks");
+            if let Some(chosen) = choose(ctx, id, about, rows.collect(), None) {
+                close = chosen.is_none();
+                selected = chosen;
+            }
         }
         if let Some(target) = selected {
             match target {
@@ -199,13 +181,21 @@ pub(in crate::phone) struct LinkedTask {
 }
 
 impl LinkedTask {
+    /// The computer and the number of a task that a computer shares.
+    pub(in crate::phone) fn shared(&self) -> Option<(&str, u64)> {
+        match &self.source {
+            super::Review::Shared(host, id) => Some((host, *id)),
+            super::Review::Personal(_) => None,
+        }
+    }
+
     pub(in crate::phone) fn current(
         ctx: &egui::Context,
         feeds: &Feeds,
         personal: Option<&PersonalTasks>,
     ) -> Option<Self> {
         let view = ctx.data(|data| data.get_temp::<TaskList>(view_id(personal)))?;
-        if view.review_menu || view.editing() {
+        if view.editing() {
             return None;
         }
         let source = view.review_key()?;
@@ -302,7 +292,7 @@ impl LinkedTask {
                 }
             }
         }
-        let timeout = std::time::Duration::from_secs(5);
+        let timeout = togle_native_terminal::view::note_stays(true);
         ctx.data_mut(|data| {
             if undo {
                 data.remove::<(bool, std::time::Instant)>(self.undo_id);
@@ -317,45 +307,19 @@ impl LinkedTask {
         ctx.request_repaint();
     }
 
-    pub(in crate::phone) fn leave(
-        &self,
-        ctx: &egui::Context,
-        personal: Option<&PersonalTasks>,
-        menu: bool,
-    ) {
+    /// Ends the offer to take the change back.
+    pub(in crate::phone) fn keep(&self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.remove::<(bool, std::time::Instant)>(self.undo_id));
+        ctx.request_repaint();
+    }
+
+    /// Goes back to the list, unless someone chose another task meanwhile.
+    pub(in crate::phone) fn leave(&self, ctx: &egui::Context, personal: Option<&PersonalTasks>) {
         if super::current_review(ctx, personal).as_ref() != Some(&self.source) {
             return;
         }
         let id = view_id(personal);
-        ctx.data_mut(|data| {
-            let view = data.get_temp_mut_or_default::<TaskList>(id);
-            view.review_menu = menu;
-            if !menu {
-                view.selected = None;
-                view.shared.selected = None;
-            }
-        });
+        ctx.data_mut(|data| data.get_temp_mut_or_default::<TaskList>(id).close());
         ctx.request_repaint();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_task_leads_there_with_the_name_of_its_issue() {
-        assert_eq!(issue("Fix the cart (SHOP-12)"), Some("SHOP-12"));
-        assert_eq!(issue("A_B2-7: later"), Some("A_B2-7"));
-        for text in [
-            "Fix the cart",
-            "shop-12",
-            "S-12",
-            "SHOP-",
-            "SHOP-1a",
-            "3D-12",
-        ] {
-            assert_eq!(issue(text), None, "{text}");
-        }
     }
 }

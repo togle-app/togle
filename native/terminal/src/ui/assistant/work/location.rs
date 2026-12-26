@@ -46,13 +46,6 @@ impl Work {
         Some(opening.request.clone())
     }
 
-    /// Identify a reply to this explicit tap independently of goal edits.
-    pub fn locating(&self, request: &GoalCommand) -> bool {
-        self.opening
-            .as_ref()
-            .is_some_and(|o| o.issued && o.request == *request)
-    }
-
     pub fn located(&mut self, request: &GoalCommand, result: Result<GoalResult, String>) {
         let Some(opening) = self
             .opening

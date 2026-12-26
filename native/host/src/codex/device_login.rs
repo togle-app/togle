@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
-use togle_session::{CODEX_DEVICE_PAGE, DeviceSignIn, DeviceSignInState, Provider, SecretText};
+use togle_session::{
+    CODEX_DEVICE_PAGE, DeviceSignIn, DeviceSignInState, FromDevice, Provider, SecretText,
+};
 use tungstenite::{Error as WireError, Message, WebSocket};
 
 const ATTEMPT: Duration = Duration::from_secs(10 * 60);
@@ -22,11 +24,13 @@ pub struct Login {
 }
 
 impl Profiles {
+    /// `may` says whether the device still has its right. It is asked again
+    /// right before the account is kept.
     pub fn device_login(
         &mut self,
         profile: String,
-        owner: String,
-        membership: u64,
+        from: FromDevice,
+        may: impl Fn() -> bool + Send + 'static,
     ) -> Result<Login> {
         crate::local::profile(Provider::Codex, &profile)?;
         let program = crate::local::executable(Provider::Codex)
@@ -47,9 +51,10 @@ impl Profiles {
                     code,
                 };
                 let result = connect(&socket, &server).and_then(|wire| {
-                    login(wire, &account, &stop, expires, |code| {
+                    let challenge = |code| {
                         let _ = send.try_send(state(DeviceSignInState::Waiting, Some(code)));
-                    })
+                    };
+                    login(wire, &account, &stop, &may, expires, challenge)
                 });
                 #[cfg(test)]
                 if let Err(error) = &result
@@ -58,8 +63,10 @@ impl Profiles {
                     eprintln!("Anonymous device login diagnostic: {error:#}");
                 }
                 let done = match result {
+                    // It is in the profile. A cancel came too late for it.
+                    Ok(Ended::Connected) => DeviceSignInState::Connected,
+                    Ok(Ended::Refused) => DeviceSignInState::Canceled,
                     _ if stop.load(Ordering::Acquire) => DeviceSignInState::Canceled,
-                    Ok(true) => DeviceSignInState::Connected,
                     _ if Instant::now() >= expires => DeviceSignInState::Expired,
                     _ => DeviceSignInState::Failed,
                 };
@@ -72,8 +79,8 @@ impl Profiles {
         };
         Ok(Login {
             profile,
-            owner,
-            membership,
+            owner: from.device,
+            membership: from.membership,
             canceled,
             updates,
             state,
@@ -83,6 +90,27 @@ impl Profiles {
 }
 
 impl Login {
+    /// A sign-in that waits for its person, without Codex.
+    #[cfg(test)]
+    pub fn pretend(from: FromDevice) -> (Self, std::sync::mpsc::SyncSender<DeviceSignIn>) {
+        let (send, updates) = sync_channel(4);
+        let state = DeviceSignIn {
+            profile: "work".into(),
+            state: DeviceSignInState::Waiting,
+            code: Some(SecretText("MOCK-CODE".into())),
+        };
+        let login = Self {
+            profile: "work".into(),
+            owner: from.device,
+            membership: from.membership,
+            canceled: Arc::default(),
+            updates,
+            state,
+            expires: Instant::now() + ATTEMPT,
+        };
+        (login, send)
+    }
+
     pub fn active(&mut self) -> bool {
         self.tick();
         self.state.state.is_pending()
@@ -140,13 +168,25 @@ impl Drop for Login {
     }
 }
 
+/// How a sign-in ended without a problem.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// The account is in the profile.
+    Connected,
+    /// The device canceled it or has no right any more. The profile has no
+    /// account from it.
+    Refused,
+}
+
 fn login(
     mut wire: WebSocket<UnixStream>,
     owner: &crate::local::Account,
     canceled: &AtomicBool,
+    may: &dyn Fn() -> bool,
     expires: Instant,
     challenge: impl FnOnce(SecretText),
-) -> Result<bool> {
+) -> Result<Ended> {
+    let refused = || canceled.load(Ordering::Acquire) || !may();
     let setup = Instant::now() + Duration::from_secs(15);
     request(
         &mut wire,
@@ -171,8 +211,11 @@ fn login(
             binding.can_resume(),
             "This profile uses a different sign-in method"
         );
+        if refused() {
+            return Ok(Ended::Refused);
+        }
         binding.verify_profile(owner)?;
-        return Ok(true);
+        return Ok(Ended::Connected);
     }
     ensure!(!canceled.load(Ordering::Acquire), "Sign-in canceled");
     let answer = request(
@@ -204,22 +247,43 @@ fn login(
                 let binding = AccountBinding::read(&account)?
                     .filter(AccountBinding::can_resume)
                     .context("Could not verify this Codex sign-in")?;
+                if refused() {
+                    return Ok(Ended::Refused);
+                }
                 binding.verify_profile(owner)?;
-                return Ok(true);
+                return Ok(Ended::Connected);
             }
         }
-        Ok(false)
+        Ok(Ended::Refused)
     })();
-    if !matches!(result, Ok(true)) {
-        let _ = request(
-            &mut wire,
-            Instant::now() + Duration::from_secs(3),
-            5,
-            "account/login/cancel",
-            json!({"loginId": id}),
-        );
+    if matches!(result, Ok(Ended::Connected)) {
+        return result;
+    }
+    let answer = request(
+        &mut wire,
+        Instant::now() + Duration::from_secs(3),
+        5,
+        "account/login/cancel",
+        json!({"loginId": id}),
+    );
+    let stopped = answer.is_ok_and(|answer| answer["status"] == "canceled");
+    if !stopped && refused() {
+        // Codex had finished it already and keeps the account itself.
+        forget_account(&mut wire)?;
     }
     result
+}
+
+/// Takes the account of a refused sign-in out of the profile again. It had
+/// none before.
+fn forget_account(wire: &mut WebSocket<UnixStream>) -> Result<()> {
+    let soon = Instant::now() + Duration::from_secs(8);
+    let read = json!({"refreshToken": false});
+    let account = request(wire, soon, 6, "account/read", read)?;
+    if AccountBinding::read(&account)?.is_some() {
+        request(wire, soon, 7, "account/logout", Value::Null)?;
+    }
+    Ok(())
 }
 
 fn device_code(answer: &Value) -> Result<SecretText> {
@@ -314,7 +378,11 @@ mod tests {
         let profile = crate::local::save(Provider::Codex, None, "Device login fixture")?;
         let home = super::super::profile_home(&profile.id)?;
         let mut profiles = Profiles::default();
-        let mut login = profiles.device_login(profile.id, "fixture-phone".into(), 1)?;
+        let from = FromDevice {
+            device: "fixture-phone".into(),
+            membership: 1,
+        };
+        let mut login = profiles.device_login(profile.id, from, || true)?;
         let deadline = Instant::now() + Duration::from_secs(22);
         let status = loop {
             let status = login.status();
@@ -342,6 +410,148 @@ mod tests {
             "The disposable profile unexpectedly received credentials"
         );
         profiles.stop_all();
+        Ok(())
+    }
+
+    /// What a pretended Codex answers, and what it was asked then.
+    struct Codex {
+        /// "canceled", or "notFound" for a sign-in that is already complete.
+        cancel: &'static str,
+        completes: bool,
+        asked: std::sync::mpsc::Sender<String>,
+    }
+
+    impl Codex {
+        /// Answers like the real one, until the host closes the connection.
+        fn serve(self, listener: &UnixListener) -> Result<()> {
+            let (stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+            let mut wire =
+                tungstenite::accept(stream).map_err(|error| anyhow::anyhow!("{error}"))?;
+            let mut signed_in = false;
+            while let Ok(Message::Text(text)) = wire.read() {
+                let asked: Value = serde_json::from_str(&text)?;
+                let method = asked["method"].as_str().unwrap_or_default().to_owned();
+                self.asked.send(method.clone())?;
+                let account = signed_in.then(|| json!({"type": "chatgpt"}));
+                let result = match method.as_str() {
+                    "initialize" => json!({}),
+                    "account/read" => json!({"requiresOpenaiAuth": true, "account": account,
+                        "userId": "fixture-user",
+                        "workspaceRouting": {"chatgptAccountId": "fixture-workspace"}}),
+                    "account/login/start" => json!({"type": "chatgptDeviceCode",
+                        "verificationUrl": CODEX_DEVICE_PAGE, "userCode": "MOCK-CODE",
+                        "loginId": "fixture"}),
+                    "account/login/cancel" => json!({"status": self.cancel}),
+                    "account/logout" => {
+                        ensure!(asked["params"].is_null(), "It takes no parameters");
+                        signed_in = false;
+                        json!({})
+                    }
+                    _ => continue,
+                };
+                write(&mut wire, json!({"id": asked["id"], "result": result}))?;
+                if method == "account/login/start" && self.completes {
+                    signed_in = true;
+                    let done = json!({"loginId": "fixture", "success": true, "error": null});
+                    write(
+                        &mut wire,
+                        json!({"method": "account/login/completed", "params": done}),
+                    )?;
+                }
+            }
+            ensure!(!signed_in || self.cancel == "none", "The account stayed");
+            Ok(())
+        }
+    }
+
+    /// Runs one sign-in. Returns its end, what Codex was asked after the code,
+    /// and whether the profile knows the account.
+    fn signs_in(
+        cancel: &'static str,
+        completes: bool,
+        canceled: &AtomicBool,
+        may: &dyn Fn() -> bool,
+        challenge: impl FnOnce(SecretText),
+    ) -> Result<(Ended, Vec<String>, bool)> {
+        let home = tempfile::tempdir()?;
+        let socket = home.path().join("device.sock");
+        let listener = UnixListener::bind(&socket)?;
+        let (asked, heard) = std::sync::mpsc::channel();
+        let codex = Codex {
+            cancel,
+            completes,
+            asked,
+        };
+        let provider = std::thread::spawn(move || codex.serve(&listener));
+        let stream = UnixStream::connect(&socket)?;
+        let (wire, _) = tungstenite::client("ws://localhost/", stream)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let short = Some(Duration::from_millis(40));
+        wire.get_ref().set_read_timeout(short)?;
+        let account = crate::local::Account::own(Provider::Codex, home.path());
+        let expires = Instant::now() + Duration::from_secs(4);
+        let ended = login(wire, &account, canceled, may, expires, challenge)?;
+        provider.join().expect("mock Codex server")?;
+        let heard = heard.into_iter().skip(4).collect();
+        Ok((
+            ended,
+            heard,
+            home.path().join("togle-account.json").exists(),
+        ))
+    }
+
+    #[test]
+    fn a_device_with_access_signs_in() -> Result<()> {
+        let asked = std::cell::Cell::new(0);
+        let may = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        let canceled = AtomicBool::new(false);
+        let (ended, heard, saved) = signs_in("none", true, &canceled, &may, |_| {})?;
+        assert_eq!((ended, saved), (Ended::Connected, true));
+        assert_eq!(heard, ["account/read"]);
+        // It was asked once, right before the account was saved.
+        assert_eq!(asked.get(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_device_that_lost_its_right_leaves_no_account_behind() -> Result<()> {
+        let canceled = AtomicBool::new(false);
+        let (ended, heard, saved) = signs_in("notFound", true, &canceled, &|| false, |_| {})?;
+        assert_eq!((ended, saved), (Ended::Refused, false));
+        let undone = [
+            "account/read",
+            "account/login/cancel",
+            "account/read",
+            "account/logout",
+        ];
+        assert_eq!(heard, undone);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancel_that_comes_too_late_takes_the_account_out_again() -> Result<()> {
+        // The person confirms the code at the moment that the device goes.
+        let canceled = AtomicBool::new(false);
+        let gone = |_| canceled.store(true, Ordering::Release);
+        let (ended, heard, saved) = signs_in("notFound", true, &canceled, &|| true, gone)?;
+        assert_eq!((ended, saved), (Ended::Refused, false));
+        assert_eq!(
+            heard,
+            ["account/login/cancel", "account/read", "account/logout"]
+        );
+
+        // Codex stopped it in time. The profile may have another account now.
+        let canceled = AtomicBool::new(false);
+        let gone = |_| canceled.store(true, Ordering::Release);
+        let (ended, heard, _) = signs_in("canceled", false, &canceled, &|| true, gone)?;
+        assert_eq!(
+            (ended, &heard[..]),
+            (Ended::Refused, &["account/login/cancel".to_owned()][..])
+        );
         Ok(())
     }
 
@@ -386,21 +596,23 @@ mod tests {
             Ok(())
         });
         let stream = UnixStream::connect(&socket)?;
-        stream.set_read_timeout(Some(Duration::from_millis(40)))?;
         let (wire, _) = tungstenite::client("ws://localhost/", stream)
             .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let short = Some(Duration::from_millis(40));
+        wire.get_ref().set_read_timeout(short)?;
         let canceled = AtomicBool::new(false);
         let authenticated = login(
             wire,
             &crate::local::Account::own(Provider::Codex, home.path()),
             &canceled,
+            &|| true,
             Instant::now() + Duration::from_secs(4),
             |code| {
                 assert_eq!(code.0, "MOCK-CODE");
                 canceled.store(true, Ordering::Release);
             },
         )?;
-        assert!(!authenticated);
+        assert_eq!(authenticated, Ended::Refused);
         assert!(!home.path().join("togle-account.json").exists());
         provider.join().expect("mock Codex server")?;
         Ok(())

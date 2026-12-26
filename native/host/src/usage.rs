@@ -7,8 +7,10 @@ use std::{
 };
 use togle_session::{AgentProfile, AgentUsage, ProfileUsage, Provider, Usage};
 
+mod accounts;
 mod plans;
 mod transcripts;
+pub(crate) use plans::Running;
 pub(crate) use transcripts::{claude_tokens, codex_window};
 
 /// How long a count answers. The next one starts earlier and may still run
@@ -80,6 +82,11 @@ impl Reading {
                         partial,
                         limits,
                         session_costs: Vec::new(),
+                        account: match provider {
+                            Provider::Codex => accounts::codex(&home),
+                            // Claude Code says it with its limits.
+                            Provider::Claude | Provider::Hermes => None,
+                        },
                     },
                 ));
             }
@@ -100,6 +107,7 @@ impl Reading {
             let mut item = profile.clone();
             if item.provider == Provider::Claude {
                 item.limits = plans.windows(id, now);
+                item.account = plans.account(id);
             }
             item.limits
                 .retain(|window| window.resets_at.is_none_or(|at| at > now));
@@ -119,7 +127,13 @@ pub(crate) struct Allowance {
 
 impl Meter {
     #[cfg(feature = "geni-api")]
-    pub(crate) fn allowance(&self, id: &str, now: i64, signed_in: Option<i64>) -> Allowance {
+    pub(crate) fn allowance(
+        &self,
+        id: &str,
+        now: i64,
+        signed_in: Option<i64>,
+        reserve: u16,
+    ) -> Allowance {
         let Some((_, reading)) = self.ready.as_ref().filter(|_| !self.waits()) else {
             return Allowance::default();
         };
@@ -138,7 +152,7 @@ impl Meter {
         Allowance {
             // Keep the guard against a known low balance even for a single
             // manual task. Don't advertise an old positive balance as current.
-            remaining: left.filter(|&value| verified || value <= togle_session::checks::RESERVE),
+            remaining: left.filter(|&value| verified || value <= reserve),
             verified,
             can_refresh: complete && signed_in.is_some() && !confirmed,
         }

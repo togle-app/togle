@@ -101,16 +101,10 @@ pub enum GroupChange {
 
 impl AgentGroups {
     pub fn home(session: &Session) -> String {
-        let path = session.folder.to_string_lossy();
-        let root = project_folder(&path);
         if session.background_job.is_some() {
             "scheduled".into()
-        } else if root.is_empty() {
-            "everyday".into()
-        } else if cfg!(windows) {
-            format!("project:{}", root.to_lowercase().replace('/', "\\"))
         } else {
-            format!("project:{root}")
+            project_key(&session.folder.to_string_lossy())
         }
     }
 
@@ -143,6 +137,18 @@ impl AgentGroups {
             .find(|group| group.key == key)
             .map(|group| group.name.as_str())
             .or_else(|| self.names.get(key).map(String::as_str))
+    }
+}
+
+/// What the list of sessions calls the project in this folder.
+pub fn project_key(path: &str) -> String {
+    let root = project_folder(path);
+    if root.is_empty() {
+        "everyday".into()
+    } else if cfg!(windows) {
+        format!("project:{}", root.to_lowercase().replace('/', "\\"))
+    } else {
+        format!("project:{root}")
     }
 }
 

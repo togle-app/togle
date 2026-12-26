@@ -1,12 +1,15 @@
 //! What Geni writes down: reviewed changes for the Activity page, the last
 //! state that someone read about, dismissed alerts and the day's tokens.
 use super::{Host, Question, Row};
-use crate::geni::work::{Tokens, book::Book};
+use crate::geni::{
+    goals::Sessions,
+    work::{Tokens, book::Book},
+};
 use anyhow::Result;
 use std::time::{Duration, Instant};
 use togle_session::{
     geni_work::{Detail, Entry, Show},
-    goals::{GoalState, GoalTarget},
+    goals::{GoalSession, GoalState, GoalTarget},
 };
 
 /// The notes of the account that answers now, read once.
@@ -36,6 +39,8 @@ pub(super) struct Given {
 /// A report about the same sessions says the same for this long.
 const FRESH: Duration = Duration::from_secs(15 * 60);
 const GIVEN: usize = 40;
+/// So many older entries wait in memory while they can't be saved.
+const MEMORY: usize = 400;
 
 impl Note {
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
@@ -63,6 +68,20 @@ pub(super) fn now() -> u64 {
         .map_or(0, |time| time.as_millis() as u64)
 }
 
+/// "Command approved · Studio PC · Work"
+fn decision(session: GoalSession, host: &str, account: Option<String>, allow: bool) -> Note {
+    let what = match allow {
+        true => "Command approved",
+        false => "Command denied",
+    };
+    let place = [Some(what.to_owned()), Some(host.to_owned()), account];
+    let place: Vec<_> = place.into_iter().flatten().collect();
+    Note {
+        session: Some(session.target),
+        ..Note::new(session.title, place.join(" · "))
+    }
+}
+
 impl Host {
     /// Without the encrypted store the notes last as long as the host runs.
     pub(super) fn book(&mut self) -> Result<&mut Book> {
@@ -73,6 +92,11 @@ impl Host {
             log.owner = Some(owner);
         }
         Ok(&mut log.book)
+    }
+
+    pub(super) fn has_older_activity(&self) -> bool {
+        let owner = self.geni_work.log.owner.as_ref();
+        owner.is_some_and(|owner| self.geni.has_earlier_activity(owner))
     }
 
     fn keep_book(&mut self) {
@@ -129,9 +153,51 @@ impl Host {
             session: note.session,
             show: note.show,
         };
-        if let Ok(book) = self.book() {
-            book.add(entry);
-            self.keep_book();
+        let Ok(book) = self.book() else {
+            return;
+        };
+        book.add(entry);
+        let over = book.over();
+        let log = &mut self.geni_work.log;
+        if !over.is_empty()
+            && let Some(owner) = &log.owner
+            // Without the encrypted store, some of them stay in memory.
+            && (self.geni.keep_activity(owner, &over).is_ok() || over.len() > MEMORY)
+        {
+            log.book.shorten();
+        }
+        self.keep_book();
+    }
+
+    /// The commands that someone allowed or denied, here or on a phone.
+    pub(super) fn note_decisions(&mut self) {
+        let mut decided = Vec::new();
+        for (id, journal) in &self.cli {
+            let own = journal.take_decisions().into_iter();
+            decided.extend(own.map(|allow| (*id, allow)));
+        }
+        if decided.is_empty() || !self.geni.connection().is_ok_and(|now| now.connected()) {
+            return;
+        }
+        let Ok(groups) = self.groups.read() else {
+            return;
+        };
+        let sessions = Sessions {
+            journals: &self.cli,
+            groups,
+            active_jobs: Default::default(),
+        };
+        let mut notes = Vec::new();
+        for (id, allow) in decided {
+            let Ok(detail) = sessions.detail(id, false, None) else {
+                continue;
+            };
+            let cli = self.cli.get(&id).and_then(|one| one.session.cli.as_ref());
+            let account = cli.map(|cli| cli.name.clone());
+            notes.push(decision(detail.session, &detail.host, account, allow));
+        }
+        for note in notes {
+            self.note_work(note);
         }
     }
 
@@ -193,4 +259,34 @@ impl Host {
 pub(super) fn last_words(detail: &Detail) -> Option<String> {
     let agent = detail.messages.iter().rev().find(|line| !line.user);
     agent.map(|line| line.text.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use togle_session::Provider;
+
+    #[test]
+    fn a_decision_names_the_session_its_computer_and_its_account() {
+        let target = GoalTarget {
+            host: None,
+            session: 3,
+            version: "1".into(),
+        };
+        let session = GoalSession {
+            target: target.clone(),
+            title: "Write the release notes".into(),
+            project: "storefront".into(),
+            agent: Provider::Claude,
+            state: GoalState::Idle,
+            review: None,
+            can_send: true,
+        };
+        let note = decision(session.clone(), "Studio PC", Some("Work".into()), true);
+        assert_eq!(note.label, "Write the release notes");
+        assert_eq!(note.detail, "Command approved · Studio PC · Work");
+        assert_eq!(note.session, Some(target));
+        let note = decision(session, "Studio PC", None, false);
+        assert_eq!(note.detail, "Command denied · Studio PC");
+    }
 }

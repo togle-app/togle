@@ -18,6 +18,7 @@ mod lines;
 mod loading;
 mod motion;
 mod page;
+mod search;
 #[cfg(test)]
 mod tests;
 mod touch;
@@ -104,6 +105,8 @@ pub struct Scrollback {
     touch: touch::Touch,
     loading: Loading,
     pinch: Option<Pinch>,
+    /// Someone looks for words in it.
+    search: Option<search::Search>,
     /// The screen was accepting program swipes in the previous frame.
     program: bool,
     /// What the edge of the page left of a swipe, down above zero.
@@ -111,6 +114,8 @@ pub struct Scrollback {
     /// When a program got a part of a swipe last.
     sent: f64,
     moved: Option<f64>,
+    /// How far down the line with the cursor ended in the last frame.
+    prompt: Option<f32>,
 }
 
 /// Two fingers change the size of the letters.
@@ -125,24 +130,9 @@ impl Scrollback {
         self.page.is_empty()
     }
 
-    /// The live screen as it is now. Someone who reads further up stays there.
-    pub fn live(&mut self, frame: Frame, place: Option<ScreenPlace>) {
-        self.receive(frame, place, None);
-    }
-
     /// The screen last received from this terminal, without type-ahead.
     pub fn received(&self) -> Option<&Frame> {
         self.page.received()
-    }
-
-    /// Show a new host frame together with any input still in flight.
-    pub fn receive(
-        &mut self,
-        frame: Frame,
-        place: Option<ScreenPlace>,
-        input: Option<crate::ahead::Line<'_>>,
-    ) {
-        self.receive_marked(frame, place, TerminalMarks::default(), input);
     }
 
     /// Link spans and soft wraps belong to the host grid before reflow.
@@ -164,11 +154,6 @@ impl Scrollback {
     /// Typing changes one line. It does not deliver another host screen.
     pub fn preview(&mut self, input: Option<crate::ahead::Line<'_>>) {
         self.page.preview(input);
-    }
-
-    /// The lines that `Viewed::load` asked for.
-    pub fn add(&mut self, frame: Frame, place: ScreenPlace) {
-        self.add_marked(frame, place, TerminalMarks::default());
     }
 
     /// The host may send explicit links in an earlier page too.
@@ -199,6 +184,17 @@ impl Scrollback {
         self.motion.stop();
         self.left = 0.;
         self.page.go_to_end();
+    }
+
+    /// Someone reads earlier lines.
+    pub fn is_away(&self) -> bool {
+        self.page.away()
+    }
+
+    /// How far down the screen the line with the cursor ends. Nothing while
+    /// someone reads earlier lines.
+    pub fn cursor_end(&self) -> Option<f32> {
+        self.prompt.filter(|_| !self.is_away())
     }
 
     /// Nothing moves and no finger is on the page.
@@ -237,9 +233,14 @@ impl Scrollback {
             height,
         });
         self.swipe(ui, area, cell, viewer, &mut viewed);
+        self.seek(ui);
         let typing = viewer.types && !viewer.away && !self.page.away();
         let cursor = self.page.cursor();
+        self.page.look();
+        let marked = self.marked();
         let (frame, hidden) = self.page.look();
+        let frame = marked.as_ref().unwrap_or(frame);
+        let line = frame.cursor.map(|(_, y)| f32::from(y) + 1.);
         // Only a narrow screen can shrink the reflowed rows further.
         let cell = if area.width() < LEAST_COLUMNS * cell.x {
             Letters::of(ui, Density::Touch)
@@ -254,6 +255,7 @@ impl Scrollback {
             drawing.cursor = cursor;
             drawing.show(ui, super::Hands::None)
         });
+        self.prompt = line.map(|line| area.top() - hidden + line * cell.y);
         self.contact(ui, &tap, area, cell, viewer, &mut viewed);
         self.position(ui, area);
         if (viewer.away || self.page.away()) && to_end(ui, Density::Touch, area, LATEST, LATEST) {

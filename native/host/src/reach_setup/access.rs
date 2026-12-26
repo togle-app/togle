@@ -2,13 +2,15 @@
 mod assistant;
 mod checks;
 mod inherited;
+mod phone;
 mod sharing;
 use super::{
-    broker::shares_everything,
+    broker::{shared_folder, shares_everything},
     vault::{Record, Vault},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 pub(super) use sharing::recipient;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +23,10 @@ const MAX_REPLY_AGE: u64 = 24 * 60 * 60 * 1000;
 pub struct Grant {
     owner: String,
     membership: u64,
+    /// What this computer shared when someone gave it. A grant from an older
+    /// Togle gets the one of now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<Scope>,
     #[serde(default)]
     terminal: bool,
     #[serde(default)]
@@ -29,6 +35,23 @@ pub struct Grant {
     chat_epoch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     control_epoch: Option<String>,
+}
+
+/// The shared folder of this computer. With `everything` it only says where
+/// paired devices start work.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+struct Scope {
+    folder: PathBuf,
+    everything: bool,
+}
+
+impl Scope {
+    fn now() -> Option<Self> {
+        Some(Self {
+            folder: shared_folder()?,
+            everything: shares_everything(),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -67,6 +90,8 @@ struct ProjectGrant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preparation_epoch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    calendar_epoch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     group_epoch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     creation_epoch: Option<String>,
@@ -79,6 +104,24 @@ pub(crate) struct TaskAccess {
     control: Grant,
     create: String,
     group: Option<String>,
+}
+
+impl TaskAccess {
+    /// Another one whenever someone changes the right to add tasks.
+    pub(crate) fn creation(&self) -> &str {
+        &self.create
+    }
+
+    /// What a goal keeps of the right that started it. It stays the same until
+    /// someone takes that right back. YOLO is a right of its own.
+    pub(crate) fn mark(&self) -> Result<String> {
+        let control = Grant {
+            yolo: false,
+            ..self.control.clone()
+        };
+        let mark = serde_json::to_vec(&(control, &self.create))?;
+        Ok(format!("{:x}", Sha256::digest(mark)))
+    }
 }
 
 impl ProjectGrant {
@@ -141,6 +184,8 @@ pub enum Permission {
 
 pub struct Access {
     root: std::path::PathBuf,
+    /// A yes to control the shared work ends when this changes.
+    scope: Option<Scope>,
     grants: Option<BTreeMap<String, Grant>>,
     replies: Option<BTreeMap<String, u64>>,
     project: Option<BTreeMap<String, ProjectGrant>>,
@@ -154,6 +199,7 @@ impl Access {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.into(),
+            scope: Scope::now(),
             grants: None,
             replies: None,
             project: None,
@@ -167,7 +213,19 @@ impl Access {
     fn grants(&mut self) -> Result<&BTreeMap<String, Grant>> {
         if self.grants.is_none() {
             let vault = Vault::new(&self.root)?;
-            self.grants = Some(read(&vault, Record::ChatGrants)?);
+            let mut grants: BTreeMap<String, Grant> = read(&vault, Record::ChatGrants)?;
+            if self.scope.is_some() {
+                let mut older = grants.values_mut().filter(|grant| grant.scope.is_none());
+                let mut adopts = false;
+                for grant in &mut older {
+                    grant.scope.clone_from(&self.scope);
+                    adopts = true;
+                }
+                if adopts {
+                    vault.save(Record::ChatGrants, &serde_json::to_string(&grants)?)?;
+                }
+            }
+            self.grants = Some(grants);
         }
         Ok(self.grants.as_ref().expect("grants loaded"))
     }
@@ -196,6 +254,21 @@ impl Access {
         Ok(self
             .current(roster, pass)?
             .is_some_and(|grant| grant.terminal))
+    }
+
+    /// Whether this device may write to agents here now. With `joined` it has
+    /// to be the one that joined then.
+    pub fn writes(
+        &mut self,
+        roster: &Roster,
+        device: &str,
+        joined: Option<u64>,
+        at: u64,
+    ) -> Result<bool> {
+        let pass = roster
+            .trusted(device, at)
+            .filter(|pass| joined.is_none_or(|joined| pass.membership() == joined));
+        pass.map_or(Ok(false), |pass| self.terminal(roster, pass))
     }
 
     /// A phone needs its own yes for it. A computer has it with the terminal.
@@ -261,9 +334,17 @@ impl Access {
                             grant.views.contains(&WorkspaceView::Calendar)
                                 && grant.calendar_workers.is_some()
                         }
+                        WorkspaceView::CalendarChanges => {
+                            grant.views.contains(&WorkspaceView::Calendar)
+                                && grant.calendar_epoch.is_some()
+                        }
                         WorkspaceView::InboxChat => {
                             grant.views.contains(&WorkspaceView::Inbox)
                                 && grant.inbox_epoch.is_some()
+                        }
+                        WorkspaceView::BriefRequests => {
+                            grant.views.contains(&WorkspaceView::Calendar)
+                                && grant.views.contains(&view)
                         }
                         _ => grant.views.contains(&view),
                     }
@@ -406,8 +487,9 @@ impl Access {
             .and_then(|grant| grant.task_epoch.clone()))
     }
 
-    /// A meeting button is valid only during this uninterrupted pair of
-    /// grants. Allocate an opaque marker on first use, including for existing
+    /// A meeting button is valid only while the calendar is shared and the
+    /// device may ask for briefs, by itself or with the setup of agents.
+    /// Allocate an opaque marker on first use, including for existing
     /// memberships. This does not enable any permission.
     pub fn preparation_epoch(
         &mut self,
@@ -415,10 +497,11 @@ impl Access {
         pass: &Pass,
         folder: &Path,
     ) -> Result<Option<String>> {
-        for view in [WorkspaceView::Calendar, WorkspaceView::AgentSetup] {
-            if !self.project(roster, pass, folder, view)? {
-                return Ok(None);
-            }
+        let mut allows = |view| self.project(roster, pass, folder, view);
+        if !allows(WorkspaceView::Calendar)?
+            || !allows(WorkspaceView::AgentSetup)? && !allows(WorkspaceView::BriefRequests)?
+        {
+            return Ok(None);
         }
         let id = &pass.keys.device;
         let grants = self.project_grants()?;
@@ -433,6 +516,23 @@ impl Access {
         Vault::new(&self.root)?.save(Record::ProjectTaskGrants, &serde_json::to_string(&next)?)?;
         self.project = Some(next);
         Ok(Some(epoch))
+    }
+
+    /// Names the permission to see connected calendars and to change them
+    /// after a review. A new one comes with every new permission.
+    pub fn calendar_epoch(
+        &mut self,
+        roster: &Roster,
+        pass: &Pass,
+        folder: &Path,
+    ) -> Result<Option<String>> {
+        if !self.project(roster, pass, folder, WorkspaceView::CalendarChanges)? {
+            return Ok(None);
+        }
+        Ok(self
+            .project_grants()?
+            .get(&pass.keys.device)
+            .and_then(|grant| grant.calendar_epoch.clone()))
     }
 
     pub fn inbox_epoch(
@@ -511,6 +611,7 @@ impl Access {
                     github_workers: None,
                     calendar_workers: None,
                     preparation_epoch: None,
+                    calendar_epoch: None,
                     group_epoch: None,
                     creation_epoch: None,
                 });
@@ -527,6 +628,7 @@ impl Access {
                     grant.github_workers = None;
                     grant.calendar_workers = None;
                     grant.preparation_epoch = None;
+                    grant.calendar_epoch = None;
                     grant.group_epoch = None;
                     grant.creation_epoch = None;
                 }
@@ -571,6 +673,20 @@ impl Access {
                     if grant.calendar_workers.is_none() {
                         grant.calendar_workers = Some(new_grant_epoch()?);
                     }
+                } else if view == WorkspaceView::BriefRequests {
+                    ensure!(
+                        grant.views.contains(&WorkspaceView::Calendar),
+                        "Share the project calendar before enabling brief requests"
+                    );
+                    grant.views.insert(view);
+                } else if view == WorkspaceView::CalendarChanges {
+                    ensure!(
+                        grant.views.contains(&WorkspaceView::Calendar),
+                        "Share the project calendar first"
+                    );
+                    if grant.calendar_epoch.is_none() {
+                        grant.calendar_epoch = Some(new_grant_epoch()?);
+                    }
                 } else if view == WorkspaceView::InboxChat {
                     ensure!(
                         grant.views.contains(&WorkspaceView::Inbox),
@@ -604,7 +720,15 @@ impl Access {
                 }
             } else if let Some(grant) = next.get_mut(id) {
                 grant.views.remove(&view);
-                if matches!(view, WorkspaceView::AgentSetup | WorkspaceView::Calendar) {
+                if view == WorkspaceView::Calendar {
+                    grant.views.remove(&WorkspaceView::BriefRequests);
+                }
+                if matches!(
+                    view,
+                    WorkspaceView::AgentSetup
+                        | WorkspaceView::Calendar
+                        | WorkspaceView::BriefRequests
+                ) {
                     grant.preparation_epoch = None;
                 }
                 if matches!(
@@ -630,6 +754,12 @@ impl Access {
                     WorkspaceView::Calendar | WorkspaceView::CalendarAgents
                 ) {
                     grant.calendar_workers = None;
+                }
+                if matches!(
+                    view,
+                    WorkspaceView::Calendar | WorkspaceView::CalendarChanges
+                ) {
+                    grant.calendar_epoch = None;
                 }
                 if matches!(view, WorkspaceView::Inbox | WorkspaceView::InboxChat) {
                     grant.inbox_epoch = None;
@@ -786,8 +916,10 @@ impl Access {
     }
 
     fn current(&mut self, roster: &Roster, pass: &Pass) -> Result<Option<&Grant>> {
+        let scope = self.scope.clone();
         Ok(self.grants()?.get(&pass.keys.device).filter(|grant| {
             matches!(pass.role, DeviceKind::Phone | DeviceKind::Computer)
+                && grant.scope == scope
                 && grant.owner == roster.owner().device
                 && grant.membership == pass.membership()
         }))
@@ -804,12 +936,15 @@ impl Access {
         if !enabled && matches!(permission, Permission::Chat) {
             self.revoke_checks(peer)?;
         }
+        let scope = self.scope.clone();
         let mut next: BTreeMap<String, Grant> = self
             .grants()?
             .iter()
             .filter_map(|(device, old)| {
                 let pass = roster.trusted(device, at)?;
-                (old.owner == roster.owner().device && old.membership == pass.membership()
+                (old.owner == roster.owner().device
+                    && old.membership == pass.membership()
+                    && old.scope == scope
                     || inherited::is_off(old, roster, pass))
                 .then(|| (device.clone(), old.clone()))
             })
@@ -873,7 +1008,7 @@ impl Access {
                 if let std::collections::btree_map::Entry::Vacant(slot) =
                     next.entry(peer.to_owned())
                 {
-                    let mut grant = binding(roster, pass);
+                    let mut grant = binding(roster, pass, scope);
                     grant.chat_epoch = Some(new_grant_epoch()?);
                     slot.insert(grant);
                 }
@@ -881,7 +1016,7 @@ impl Access {
             Permission::Chat => {
                 next.remove(peer);
                 if let Some(pass) = member.filter(|pass| pass.paired_by.is_some()) {
-                    next.insert(peer.to_owned(), inherited::turned_off(roster, pass));
+                    next.insert(peer.to_owned(), inherited::turned_off(roster, pass, scope));
                 }
             }
         }
@@ -973,10 +1108,11 @@ fn is_computer_tasks(role: DeviceKind, view: WorkspaceView) -> bool {
     role == DeviceKind::Computer && view == WorkspaceView::Tasks
 }
 
-fn binding(roster: &Roster, pass: &Pass) -> Grant {
+fn binding(roster: &Roster, pass: &Pass, scope: Option<Scope>) -> Grant {
     Grant {
         owner: roster.owner().device.clone(),
         membership: pass.membership(),
+        scope,
         terminal: false,
         yolo: false,
         chat_epoch: None,
@@ -996,6 +1132,139 @@ mod tests {
     use super::*;
     use crate::reach_setup::broker::tests::sharing_everything;
     use togle_native_reach::BookData;
+
+    #[test]
+    fn a_phone_that_is_paired_again_starts_without_any_access() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path();
+        let vault = Vault::new(folder)?;
+        let result = (|| -> Result<()> {
+            let at = 1_797_811_200_000;
+            let draft = togle_native_reach::GroupDraft::new("dev-scope", "account", "Desk")?;
+            let (manager, mut book) = draft.preview(at)?;
+            let phone = togle_native_reach::Candidate {
+                keys: togle_native_reach::Identity::generate()?.public_keys(),
+                kind: DeviceKind::Phone,
+                name: "Phone".into(),
+                presence: None,
+            };
+            let device = phone.keys.device.clone();
+            book.roster.add_approved(&manager, phone.clone(), at)?;
+            let mut access = Access::new(folder);
+            access.set(&book.roster, &device, true, Permission::Chat, at)?;
+            access.set(&book.roster, &device, true, Permission::Terminal, at)?;
+            let pass = book.roster.trusted(&device, at).context("phone")?.clone();
+            assert!(
+                access
+                    .current(&book.roster, &pass)?
+                    .is_some_and(|own| own.terminal)
+            );
+            book.roster.remove(&manager, &device, at + 1)?;
+            assert!(book.roster.trusted(&device, at + 2).is_none());
+            assert!(!access.writes(&book.roster, &device, None, at + 2)?);
+            book.roster.add_approved(&manager, phone.clone(), at + 3)?;
+            let again = book
+                .roster
+                .trusted(&device, at + 3)
+                .context("phone")?
+                .clone();
+            assert!(access.current(&book.roster, &again)?.is_none());
+            // Its new right is no right for what it wrote before.
+            for right in [Permission::Chat, Permission::Terminal] {
+                access.set(&book.roster, &device, true, right, at + 3)?;
+            }
+            let (before, now) = (pass.membership(), again.membership());
+            assert!(!access.writes(&book.roster, &device, Some(before), at + 3)?);
+            assert!(access.writes(&book.roster, &device, Some(now), at + 3)?);
+            access.set(&book.roster, &device, false, Permission::Terminal, at + 3)?;
+            assert!(!access.writes(&book.roster, &device, Some(now), at + 3)?);
+            Ok(())
+        })();
+        result.and(vault.remove_test_key())
+    }
+
+    /// DEV-09: control of the shared work was given for one folder. A grant
+    /// from before Togle noted the folder counts for the one that is shared.
+    #[test]
+    fn another_shared_folder_ends_the_control_given_for_the_old_one() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let vault = Vault::new(root.path())?;
+        let result = (|| -> Result<()> {
+            let at = 1_797_811_200_000;
+            let draft = togle_native_reach::GroupDraft::new("dev-scope", "account", "Desk")?;
+            let (manager, mut book) = draft.preview(at)?;
+            let phone = togle_native_reach::Candidate {
+                keys: togle_native_reach::Identity::generate()?.public_keys(),
+                kind: DeviceKind::Phone,
+                name: "Phone".into(),
+                presence: None,
+            };
+            let device = phone.keys.device.clone();
+            book.roster.add_approved(&manager, phone, at)?;
+            let pass = book.roster.trusted(&device, at).context("phone")?.clone();
+            let book = &book.roster;
+            let shares = |folder: &str, everything| {
+                let mut access = Access::new(root.path());
+                access.scope = Some(Scope {
+                    folder: folder.into(),
+                    everything,
+                });
+                access
+            };
+            let mut older = Access::new(root.path());
+            older.scope = None;
+            older.set(book, &device, true, Permission::Chat, at)?;
+            older.set(book, &device, true, Permission::Terminal, at)?;
+            assert!(shares("/one", false).terminal(book, &pass)?);
+            for mut other in [shares("/two", false), shares("/one", true)] {
+                assert!(!other.allowed(book, &pass)?);
+                assert!(!other.terminal(book, &pass)?);
+            }
+            let mut two = shares("/two", false);
+            // Terminal alone does not bring the old yes back.
+            let alone = two.set(book, &device, true, Permission::Terminal, at);
+            assert!(alone.is_err());
+            two.set(book, &device, true, Permission::Chat, at)?;
+            assert!(two.allowed(book, &pass)? && !two.terminal(book, &pass)?);
+            assert!(!shares("/one", false).allowed(book, &pass)?);
+            Ok(())
+        })();
+        result.and(vault.remove_test_key())
+    }
+
+    /// Usage and what is left of an allowance reach a phone only while this
+    /// computer shares them. Reading sessions does not include them.
+    #[test]
+    fn a_phone_sees_usage_only_while_it_is_shared() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path();
+        let vault = Vault::new(folder)?;
+        let result = (|| -> Result<()> {
+            let at = 1_797_811_200_000;
+            let draft = togle_native_reach::GroupDraft::new("dev-scope", "account", "Desk")?;
+            let (manager, mut book) = draft.preview(at)?;
+            let phone = togle_native_reach::Candidate {
+                keys: togle_native_reach::Identity::generate()?.public_keys(),
+                kind: DeviceKind::Phone,
+                name: "Phone".into(),
+                presence: None,
+            };
+            let device = phone.keys.device.clone();
+            book.roster.add_approved(&manager, phone, at)?;
+            let pass = book.roster.trusted(&device, at).context("phone")?.clone();
+            let mut access = Access::new(folder);
+            let usage = WorkspaceView::AgentUsage;
+            let shared = folder.to_path_buf();
+            access.set(&book.roster, &device, true, Permission::Chat, at)?;
+            assert!(!access.project(&book.roster, &pass, folder, usage)?);
+            access.set_project(&book.roster, &device, shared.clone(), usage, true, at)?;
+            assert!(access.project(&book.roster, &pass, folder, usage)?);
+            access.set_project(&book.roster, &device, shared, usage, false, at)?;
+            assert!(!access.project(&book.roster, &pass, folder, usage)?);
+            Ok(())
+        })();
+        result.and(vault.remove_test_key())
+    }
 
     #[test]
     fn computer_tasks_require_an_explicit_current_project_grant() -> Result<()> {
@@ -1432,6 +1701,62 @@ mod tests {
             grant(&mut access, WorkspaceView::AgentSetup, false)?;
             assert!(access.task_access(&roster, phone, folder, false)?.is_none());
             grant(&mut access, WorkspaceView::Tasks, false)?;
+            Ok(())
+        })();
+        result.and(vault.remove_test_key())
+    }
+
+    #[test]
+    fn a_phone_asks_for_briefs_with_the_calendar_and_a_right_of_its_own() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path();
+        let vault = Vault::new(folder)?;
+        let result = (|| -> Result<()> {
+            let fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../reach/tests/legacy-phone-fixture.json"
+            ))?;
+            let at = fixture["now"].as_u64().unwrap();
+            let book: BookData = serde_json::from_value(fixture["membership"]["book"].clone())?;
+            let manager = book
+                .members
+                .iter()
+                .find(|pass| Some(&pass.keys.device) == book.owner.as_ref())
+                .unwrap()
+                .keys
+                .clone();
+            let roster = Roster::open(manager, book, at)?;
+            let phone = roster
+                .devices(at)
+                .find(|pass| pass.role == DeviceKind::Phone)
+                .unwrap();
+            let mut access = Access::new(folder);
+            let set = |access: &mut Access, view, enabled| {
+                let device = &phone.keys.device;
+                access.set_project(&roster, device, folder.into(), view, enabled, at)
+            };
+            let epoch = |access: &mut Access| access.preparation_epoch(&roster, phone, folder);
+            let briefs = WorkspaceView::BriefRequests;
+            assert!(set(&mut access, briefs, true).is_err());
+            set(&mut access, WorkspaceView::Calendar, true)?;
+            assert!(epoch(&mut access)?.is_none());
+            set(&mut access, briefs, true)?;
+            let first = epoch(&mut access)?.unwrap();
+            assert!(!access.project(&roster, phone, folder, WorkspaceView::AgentSetup)?);
+
+            // The calendar comes back without the briefs.
+            set(&mut access, WorkspaceView::Calendar, false)?;
+            set(&mut access, WorkspaceView::Calendar, true)?;
+            assert!(epoch(&mut access)?.is_none());
+            assert!(!access.project(&roster, phone, folder, briefs)?);
+            set(&mut access, briefs, true)?;
+            assert_ne!(epoch(&mut access)?.unwrap(), first);
+
+            // The setup of agents includes them.
+            set(&mut access, WorkspaceView::AgentSetup, true)?;
+            set(&mut access, briefs, false)?;
+            assert!(epoch(&mut access)?.is_some());
+            set(&mut access, WorkspaceView::AgentSetup, false)?;
+            assert!(epoch(&mut access)?.is_none());
             Ok(())
         })();
         result.and(vault.remove_test_key())

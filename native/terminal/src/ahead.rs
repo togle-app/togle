@@ -235,22 +235,6 @@ impl Ahead {
         }
     }
 
-    /// The screen to draw: `frame` with what was typed. None when there is
-    /// nothing to add.
-    pub fn screen(&self, frame: &Frame, now: Instant) -> Option<Frame> {
-        let line = self.line(frame, now)?;
-        let rows = frame.rows.iter().enumerate();
-        let row = |(y, row): (usize, &Vec<Cell>)| match y == line.row {
-            true => line.cells.to_vec(),
-            false => row.clone(),
-        };
-        Some(Frame {
-            rows: rows.map(row).collect(),
-            background: frame.background,
-            cursor: line.cursor,
-        })
-    }
-
     /// The same without a copy of the screen: the only row that differs.
     pub fn line(&self, frame: &Frame, now: Instant) -> Option<Line<'_>> {
         let picture = self.picture.as_ref()?;

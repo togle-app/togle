@@ -40,7 +40,7 @@ impl GeniMark {
             return;
         }
         let online = matches!(self, Self::Online { .. });
-        let atlas = atlas::get(ui.ctx(), side * ui.ctx().pixels_per_point(), online);
+        let atlas = atlas::get(ui.ctx(), side, ui.ctx().pixels_per_point(), online);
         let mut mesh = Mesh::with_texture(atlas.texture.id());
         let layers = if online { atlas.uv.len() } else { 1 };
         mesh.reserve_vertices(4 * layers);
@@ -52,23 +52,25 @@ impl GeniMark {
             } else {
                 0.
             };
-            let angle = |seconds: f64| (time / seconds).rem_euclid(1.) as f32 * TAU;
+            let part = |seconds: f64| (time / seconds).rem_euclid(1.) as f32;
+            let around = rect.expand(atlas::REACH);
+            mesh.add_rect_with_uv(around, atlas.uv[atlas::LIGHT], Color32::WHITE);
             mesh.add_rect_with_uv(rect, atlas.uv[0], Color32::WHITE);
-            // All five quads share a draw call. Only each ring's own vertices
+            // All quads share a draw call. Only each ring's own vertices
             // turn, leaving the stationary orb and the pulsing spark upright.
-            for (index, seconds) in [(1, 4.5), (2, -7.2), (3, 9.)] {
+            for (index, seconds) in [(1, 8.), (2, -6.), (3, 8.)] {
                 let start = mesh.vertices.len();
                 mesh.add_rect_with_uv(rect, atlas.uv[index], Color32::WHITE);
-                let rotation = Rot2::from_angle(angle(seconds));
+                let rotation = Rot2::from_angle(part(seconds) * TAU);
                 for vertex in &mut mesh.vertices[start..] {
                     vertex.pos = center + rotation * (vertex.pos - center);
                 }
             }
-            let dim = (1. - angle(3.).cos()) / 2.;
+            let dim = breath(part(2. * BREATH));
             mesh.add_rect_with_uv(
-                Rect::from_center_size(center, rect.size() * (1. - 0.14 * dim)),
+                Rect::from_center_size(center, rect.size() * (1. - 0.09 * dim)),
                 atlas.uv[atlas::SPARK],
-                Color32::WHITE.gamma_multiply(1. - 0.15 * dim),
+                Color32::WHITE.gamma_multiply(1. - 0.18 * dim),
             );
         } else {
             let ink = self.rest(ui, center, size);
@@ -101,6 +103,24 @@ impl GeniMark {
         ));
         ink
     }
+}
+
+/// How many seconds the spark takes to fade, and to come back.
+const BREATH: f64 = 3.;
+
+/// How far the spark has faded at this part of a round, from 0 to 1.
+fn breath(part: f32) -> f32 {
+    let way = 1. - (2. * part - 1.).abs();
+    // Slow at both ends: the curve `ease-in-out` of a browser, whose handles
+    // are at 0.42 and 0.58.
+    let mut at = way;
+    for _ in 0..4 {
+        let rest = 1. - at;
+        let x = 1.26 * rest * rest * at + 1.74 * rest * at * at + at * at * at;
+        let slope = 1.26 * rest * rest + 0.96 * rest * at + 1.26 * at * at;
+        at = (at - (x - way) / slope).clamp(0., 1.);
+    }
+    at * at * (3. - 2. * at)
 }
 
 #[cfg(test)]

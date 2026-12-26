@@ -9,7 +9,9 @@ use std::{
 };
 use togle_session::Session;
 
-const LIMIT: usize = 2000;
+pub(super) const FILE: &str = "agent-unread.json";
+/// So many agents can have an unread turn. The oldest marks go first.
+const LIMIT: usize = 20_000;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ledger {
@@ -24,7 +26,7 @@ pub(super) struct Updates {
 
 impl Updates {
     pub fn open(root: &Path) -> Self {
-        let file = root.join("agent-unread.json");
+        let file = root.join(FILE);
         let load = || -> io::Result<Ledger> {
             let read = match File::open(&file) {
                 Ok(read) => read,
@@ -33,10 +35,10 @@ impl Updates {
                 }
                 Err(error) => return Err(error),
             };
-            if read.metadata()?.len() > 128 * 1024 {
+            if read.metadata()?.len() > 1024 * 1024 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let ledger: Ledger = serde_json::from_reader(read)?;
+            let ledger: Ledger = serde_json::from_reader(io::BufReader::new(read))?;
             if ledger.by_agent.len() > LIMIT
                 || ledger
                     .by_agent
@@ -103,15 +105,10 @@ impl Updates {
         let Some(path) = self.file.as_deref() else {
             return;
         };
-        let write = || -> io::Result<()> {
-            let mut next = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            serde_json::to_writer(&mut next, &self.ledger)?;
-            next.as_file().sync_all()?;
-            next.persist(path)?;
-            Ok(())
-        };
         // Keep the in-memory view available even with a read-only volume.
-        let _ = write();
+        if let Ok(ledger) = serde_json::to_vec(&self.ledger) {
+            let _ = crate::save::bytes(path, ledger);
+        }
     }
 }
 

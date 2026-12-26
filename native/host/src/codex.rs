@@ -262,8 +262,10 @@ pub(crate) use saved::last_change;
 
 type Saved = (Session, Option<crate::cli::found::Thread>);
 
-pub(crate) fn saved_sessions() -> Result<(u64, Vec<Saved>)> {
-    saved::sessions()
+pub(crate) use saved::older as older_sessions;
+
+pub(crate) fn saved_sessions(damage: &mut crate::damaged::Damage) -> Result<(u64, Vec<Saved>)> {
+    saved::sessions(damage)
 }
 
 pub fn saved_chat(id: u64) -> Result<Chat> {

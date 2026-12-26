@@ -1,17 +1,21 @@
 //! What a paired device may decide for an agent. It sees a request whole or
 //! not at all. With each one comes a token that stands for exactly this
-//! request on exactly this device.
+//! request on exactly this device. A command that it can't see whole comes
+//! with a token that takes only a no.
 use super::{Peer, read_id};
-use crate::{cli, credentials::contains_secret};
+use crate::cli;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use togle_session::{ChatRequest, Prompt, Question, TerminalNeed};
+use togle_session::{
+    ChatRequest, Prompt, Question, SecretText, TerminalNeed,
+    whole::{self, Refusal, Unseen},
+};
 
 const CHANGED: &str = "Check the current permission request and try again.";
-pub(super) const NO_ACCESS: &str = "This host has not granted approval access to this device.";
+pub(super) const NO_ACCESS: &str = "This computer does not let this device decide approvals.";
 
 pub(super) enum Decision<'a> {
     Choice(usize),
@@ -59,6 +63,29 @@ impl Approvals {
             Some(row)
         });
         offers.collect()
+    }
+
+    /// The first request, when it is a command that this device can only
+    /// refuse. The device learns why and nothing about the command.
+    pub fn refusal(
+        &self,
+        peer: &Peer<'_>,
+        root: &Path,
+        session: u64,
+        pending: &[ChatRequest],
+    ) -> Option<Refusal> {
+        let request = pending.first()?;
+        let why = unseen(&request.prompt, root)?;
+        let token = self.refusal_token(peer, session, request.id, why)?;
+        Some(Refusal {
+            request: request.id.to_string(),
+            why,
+            token: SecretText(token),
+        })
+    }
+
+    fn refusal_token(&self, peer: &Peer<'_>, session: u64, id: u64, why: Unseen) -> Option<String> {
+        self.token(peer, session, id, &json!({"refuse": why}))
     }
 
     fn token(&self, peer: &Peer<'_>, session: u64, id: u64, shown: &Value) -> Option<String> {
@@ -118,8 +145,13 @@ impl Approvals {
             Decision::Approve(token) => (token, true),
             Decision::Refuse(token) => (token, false),
         };
-        let shown = review(request, root).context(CHANGED)?;
-        let current = self.token(peer, agent.session.id, id, &shown);
+        let session = agent.session.id;
+        let current = match review(request, root) {
+            Some(shown) => self.token(peer, session, id, &shown),
+            None if allow => None,
+            None => unseen(&request.prompt, root)
+                .and_then(|why| self.refusal_token(peer, session, id, why)),
+        };
         ensure!(current.as_deref() == Some(token), CHANGED);
         agent.decide(id, allow, false)
     }
@@ -131,22 +163,6 @@ pub(super) fn need(pending: &[ChatRequest]) -> Option<TerminalNeed> {
         Prompt::Questions { .. } => TerminalNeed::Answer,
         Prompt::Command { .. } => TerminalNeed::Approval,
     })
-}
-
-/// Every line of a command is visible, and nothing in it is hidden, masked or
-/// private. A folder and a file stand on one line.
-fn readable(text: &str, most: usize, lines: bool) -> bool {
-    let hidden = |ch: char| {
-        matches!(ch, '\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}'
-            | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}')
-            || !lines && matches!(ch, '\t' | '\n')
-    };
-    !text.trim().is_empty()
-        && text.encode_utf16().count() <= most
-        && !text.chars().any(hidden)
-        && !text.contains("••••")
-        && !contains_secret(text)
 }
 
 fn takes_text(question: &Question) -> bool {
@@ -164,61 +180,69 @@ fn question(request: &ChatRequest) -> Option<&Question> {
     let [question] = questions.as_slice() else {
         return None;
     };
-    (!question.secret
-        && readable(&question.text, 1_000, true)
-        && (!question.options.is_empty() || takes_text(question))
-        && question.options.len() <= 10
-        && question
-            .options
-            .iter()
-            .all(|answer| readable(answer, 200, false)))
-    .then_some(question)
+    let answers = !question.options.is_empty() || takes_text(question);
+    (answers && whole::question(question).is_ok()).then_some(question)
 }
 
 /// The command or the files, if a person can judge them on another device.
 fn review(request: &ChatRequest, root: &Path) -> Option<Value> {
+    shown(&request.prompt, root)
+}
+
+/// What a device can say yes to with YOLO.
+pub(in crate::reach_setup) fn sees(root: &Path) -> cli::YoloSees {
+    let root = root.to_owned();
+    Box::new(move |prompt| shown(prompt, &root).is_some())
+}
+
+/// Why a person on another device can't judge a command of this folder.
+fn unseen(prompt: &Prompt, root: &Path) -> Option<Unseen> {
     let Prompt::Command {
-        command,
-        folder,
-        approve: true,
-        deny: true,
-        details,
-    } = &request.prompt
+        folder, deny: true, ..
+    } = prompt
     else {
         return None;
     };
-    let shared = || {
-        let folder = Path::new(folder).canonicalize();
-        folder.is_ok_and(|folder| folder.starts_with(root))
+    let why = whole::command(prompt).err()?;
+    shared(folder, root).then_some(why)
+}
+
+fn shared(folder: &str, root: &Path) -> bool {
+    let folder = Path::new(folder).canonicalize();
+    folder.is_ok_and(|folder| folder.starts_with(root))
+}
+
+fn shown(prompt: &Prompt, root: &Path) -> Option<Value> {
+    whole::command(prompt).ok()?;
+    let Prompt::Command {
+        command,
+        folder,
+        details,
+        ..
+    } = prompt
+    else {
+        return None;
     };
-    if details.here_only || !readable(folder, 1_000, false) || !shared() {
+    if !shared(folder, root) {
         return None;
     }
     let mut row = if details.files.is_empty() {
-        if !readable(command, 8_000, true) {
-            return None;
-        }
         json!({"kind": "command", "command": command})
     } else {
-        let files = &details.files;
-        if files.len() > 20 || !files.iter().all(|file| readable(file, 400, false)) {
-            return None;
-        }
-        json!({"kind": "edit", "files": files})
+        json!({"kind": "edit", "files": details.files})
     };
     if let Some(tool) = &details.connector {
-        let sends = command.strip_prefix(tool.as_str())?.strip_prefix('\n')?;
-        let sends: Value = serde_json::from_str(sends).ok()?;
-        if !sends.is_object() || !readable(tool, 256, false) {
-            return None;
-        }
         row["connector"] = json!(tool);
     }
     if let Some(danger) = &details.danger {
-        if !readable(danger, 1_000, false) {
-            return None;
-        }
         row["danger"] = json!(danger);
+    }
+    if let Some(note) = &details.note {
+        row["note"] = json!(note);
+    }
+    // The device gives it back when it turns YOLO on.
+    if let Some(mark) = &details.mark {
+        row["mark"] = json!(mark);
     }
     row["folder"] = json!(folder);
     Some(row)
@@ -256,6 +280,16 @@ mod tests {
         let row = review(&asks(&inside, "rm -rf build\nls", danger), &root).unwrap();
         assert_eq!(row["command"], "rm -rf build\nls");
         assert_eq!(row["danger"], "It deletes files or folders for good.");
+        assert!(row.get("note").is_none() && row.get("mark").is_none());
+        // What sets it apart and what stands for it go along.
+        let apart = RequestDetails {
+            note: Some("Runs in the background.".into()),
+            mark: Some("ab".into()),
+            ..plain()
+        };
+        let row = review(&asks(&inside, "npm start", apart), &root).unwrap();
+        assert_eq!(row["note"], "Runs in the background.");
+        assert_eq!(row["mark"], "ab");
         let files = |count: usize| RequestDetails {
             files: (0..count).map(|index| format!("{index}.rs")).collect(),
             ..plain()
@@ -284,11 +318,50 @@ mod tests {
             asks(&inside, "0.rs", files(21)),
             asks(&inside, &"x".repeat(8_001), plain()),
             asks(&inside, "echo safe\u{202e} fdsa", plain()),
+            // An agent reads these, and no person sees them.
+            asks(&inside, "echo safe\u{e0072}\u{e006d}", plain()),
+            asks(&inside, "rm a\u{3164}b", plain()),
+            asks(&inside, "rm a\u{fe0f}b", plain()),
             asks(&inside, "deploy --token abcdef0123456789abcdef", plain()),
             asks(root.parent().unwrap(), "ls", plain()),
         ] {
             assert_eq!(review(&request, &root), None);
         }
+    }
+
+    #[test]
+    fn a_device_learns_why_it_can_only_refuse() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let plain = RequestDetails::default;
+        let why = |request: &ChatRequest| unseen(&request.prompt, &root);
+        assert_eq!(why(&asks(&root, "ls", plain())), None);
+        assert_eq!(
+            why(&asks(&root, "ls\u{200b}", plain())),
+            Some(Unseen::Hidden)
+        );
+        let long = "x".repeat(whole::COMMAND + 1);
+        assert_eq!(why(&asks(&root, &long, plain())), Some(Unseen::Long));
+        let here = RequestDetails {
+            here_only: true,
+            ..plain()
+        };
+        assert_eq!(why(&asks(&root, "NewTool\n{}", here)), Some(Unseen::Here));
+        // A folder that this device doesn't share, and an agent that takes no
+        // refusal.
+        let outside = root.parent().unwrap();
+        assert_eq!(why(&asks(outside, "ls\u{200b}", plain())), None);
+        let mut only_yes = asks(&root, "ls", plain());
+        if let Prompt::Command { deny, .. } = &mut only_yes.prompt {
+            *deny = false;
+        }
+        assert_eq!(why(&only_yes), None);
+        let questions = Vec::new();
+        let question = ChatRequest {
+            id: 7,
+            prompt: Prompt::Questions { questions },
+        };
+        assert_eq!(why(&question), None);
     }
 
     #[test]
@@ -349,6 +422,8 @@ mod tests {
             super::question(&ChatRequest { id: 1, prompt }).is_some()
         };
         assert!(ask("Which color?", &["Red", "Blue"], 1));
+        assert!(ask("⚠️ Which color?", &["Red", "Blue"], 1));
+        assert!(!ask("Which color?\u{e0041}", &["Red", "Blue"], 1));
         assert!(!ask("Which color?", &["Red", "Blue"], 2));
         assert!(!ask("Which color?", &[], 1));
         assert!(!ask(&"x".repeat(1_001), &["Red"], 1));

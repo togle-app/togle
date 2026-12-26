@@ -11,6 +11,9 @@ use togle_native_terminal::{
     ui::task_box::{LOWEST, Reach, TALLEST, WIDTH, close_lists, outline, task_box},
 };
 
+/// The corners of a dialog.
+const RADIUS: u8 = 18;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Step {
     /// Its content is not measured yet, so nobody sees it.
@@ -101,7 +104,7 @@ impl BoxWindow {
         mut parts: impl FnMut(&mut Ui, &mut Reach),
     ) -> bool {
         let builder = ViewportBuilder::default()
-            .with_title("Quick Task")
+            .with_title("Quick task")
             .with_icon(crate::app_icon::icon())
             .with_inner_size([WIDTH, LOWEST])
             .with_decorations(false)
@@ -134,7 +137,7 @@ impl BoxWindow {
         let colors = palette(&ctx.style().visuals);
         let last = self.height;
         let height = CentralPanel::default()
-            .frame(Frame::new().fill(colors.surface))
+            .frame(Frame::new().fill(colors.float))
             .show(ctx, |ui| {
                 let height = draw(ui, last, parts);
                 outline(ui, ctx.content_rect());
@@ -200,7 +203,8 @@ impl BoxWindow {
         ctx.request_repaint();
     }
 
-    /// Where the system gives one window only, it lies over the page.
+    /// Where the system gives one window only, it lies over the page and
+    /// looks like a dialog there.
     fn inside(&mut self, ctx: &Context, parts: &mut dyn FnMut(&mut Ui, &mut Reach)) -> bool {
         let colors = palette(&ctx.style().visuals);
         let width = WIDTH.min(ctx.content_rect().width() - 16.);
@@ -212,15 +216,15 @@ impl BoxWindow {
             )
             .show(ctx, |ui| {
                 ui.set_width(width);
-                let frame = Frame::new().fill(colors.surface).corner_radius(10);
+                let frame = Frame::new().fill(colors.float).corner_radius(RADIUS);
                 frame.show(ui, |ui| draw(ui, self.height, parts)).inner
             });
         self.height = shown.inner;
         let rect = shown.response.rect;
-        let line = egui::Stroke::new(1_f32, colors.line);
+        let line = egui::Stroke::new(1_f32, colors.border);
         ctx.layer_painter(shown.response.layer_id).rect_stroke(
             rect,
-            10,
+            RADIUS,
             line,
             egui::StrokeKind::Inside,
         );

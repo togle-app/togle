@@ -42,10 +42,10 @@ mod tests {
     #[test]
     fn only_an_exact_name_or_matching_role_can_offer_a_review() {
         let vps = HostPreference::new("my VPS").unwrap();
-        assert!(vps.matches("TSOL", true, false));
+        assert!(vps.matches("VEGA", true, false));
         assert!(!vps.matches("my VPS", false, true));
         let here = HostPreference::new("This computer").unwrap();
-        assert!(here.matches("TSOL", true, true));
+        assert!(here.matches("VEGA", true, true));
         assert!(!here.matches("This computer", false, false));
         let work = HostPreference::new("“Work PC”").unwrap();
         assert_eq!(work.label(), "Work PC");

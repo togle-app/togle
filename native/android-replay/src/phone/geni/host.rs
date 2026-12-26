@@ -1,17 +1,13 @@
-//! The computer that answers stays visible while the phone chooses a separate
-//! worker. This file holds the page's heading, the list of computers and what
-//! the page says while no computer can answer.
-use super::{Command, Panel, PromptDraft, Reply, Request, Vault};
+//! The computers that can answer. The page always says which one does.
+use super::{
+    Panel, Reply,
+    page::{Act, act},
+};
 use crate::phone::agents::Agents;
-use eframe::egui::{FontId, Ui};
 use togle_native_terminal::{
-    theme::{display, palette, semibold},
-    ui::{
-        Density,
-        assistant::{Computer, PageHeader, Place, computers},
-        page::{ButtonStyle, button},
-        paragraph, take_back,
-    },
+    pages::geni::{Ask, Host, Unsent, asked, hosts, unsent},
+    theme::Palette,
+    view::{Look, col, para, row},
 };
 
 pub(super) enum Availability {
@@ -44,12 +40,12 @@ impl Availability {
         }
     }
 
-    fn guidance(&self, server: bool) -> Option<&'static str> {
+    pub(super) fn guidance(&self, server: bool) -> Option<&'static str> {
         use Availability::*;
         match (self, server) {
             (Ready | Offline, _) => None,
             (Denied, false) => Some(
-                "On that computer, open Devices in Settings. Choose this phone and select Review Geni access.",
+                "On that computer, open Devices & access in Settings. Choose this phone and turn on Allow Geni on phone.",
             ),
             (NoConnection, false) => Some(
                 "In Settings on that computer, choose a signed-in profile or API model for Geni.",
@@ -67,20 +63,6 @@ impl Availability {
     }
 }
 
-fn title(ui: &mut Ui, text: &str) {
-    let ink = palette(ui.visuals()).ink;
-    paragraph(ui, text, display(20.), ink, 26.);
-}
-
-fn note(ui: &mut Ui, text: impl Into<String>) {
-    let muted = palette(ui.visuals()).muted;
-    paragraph(ui, text, FontId::proportional(13.), muted, 20.);
-}
-
-fn action(ui: &mut Ui, text: &str, enabled: bool, style: ButtonStyle) -> bool {
-    button(ui, Density::Touch, text, style, enabled).clicked()
-}
-
 impl Panel {
     /// The chosen computer, while it is still in the group.
     pub(super) fn selected(&self) -> Option<(String, String)> {
@@ -88,40 +70,15 @@ impl Panel {
         self.hosts.iter().find(|(id, _)| id == chosen).cloned()
     }
 
-    /// Returns true when the person wants to choose another computer.
-    pub(super) fn heading(
-        &self,
-        ui: &mut Ui,
-        agents: &Agents,
-        selected: Option<&(String, String)>,
-        enabled: bool,
-    ) -> bool {
-        let place = match selected {
-            Some((id, name)) if !self.picking => Place::Host {
-                name,
-                server: agents.is_server(id),
-                verified: self.verified,
-                model: self.model.as_deref(),
-                enabled,
-            },
-            Some((_, name)) => Place::Status {
-                text: name,
-                online: self.verified,
-            },
-            None => self.nobody(),
-        };
-        let name = if self.verified && !self.picking {
-            self.assistant.name()
-        } else {
-            togle_session::assistant::DEFAULT_NAME
-        };
-        PageHeader { name, place }.show(ui)
+    pub(super) fn status_of_chosen(&self) -> Option<&Availability> {
+        self.status.get(self.chosen.as_ref()?)
     }
 
-    /// What stands below the name before a computer is chosen.
-    fn nobody(&self) -> Place<'static> {
+    /// What the page says before a computer is chosen, and whether one could
+    /// answer.
+    pub(super) fn nobody(&self) -> (&'static str, bool) {
         let some = |test: fn(&Availability) -> bool| self.status.values().any(test);
-        let (text, online) = if self.hosts.is_empty() {
+        if self.hosts.is_empty() {
             ("No computer connected", false)
         } else if some(Availability::allowed) {
             ("Choose a computer", true)
@@ -131,212 +88,106 @@ impl Panel {
             ("Checking access", false)
         } else {
             ("Offline", false)
+        }
+    }
+
+    /// The list to choose from, while nobody chose a computer. `written` says
+    /// that a draft waits in the box.
+    pub(super) fn chooser<'a>(
+        &self,
+        p: &'static Palette,
+        agents: &Agents,
+        working: bool,
+        written: bool,
+    ) -> Ask<'a, Act> {
+        let some = |test: fn(&Availability) -> bool| self.status.values().any(test);
+        let denied = some(|access| matches!(access, Availability::Denied));
+        let title = match denied && !some(Availability::allowed) {
+            true => "Allow this phone to use Geni",
+            false => "Choose where Geni runs",
         };
-        Place::Status { text, online }
-    }
-
-    /// Opens the list. An unsent question stays with its own computer.
-    pub(super) fn choose_host(&mut self) {
-        self.pending_send = None;
-        self.pending_review = None;
-        self.pending_page = None;
-        self.draft.conceal();
-        self.picking = true;
-        self.reset_discovery();
-    }
-
-    /// The chosen computer did not confirm this phone's access yet.
-    pub(super) fn unavailable(
-        &mut self,
-        ui: &mut Ui,
-        agents: &Agents,
-        (desktop, name): &(String, String),
-        working: bool,
-    ) -> Option<Command> {
-        ui.add_space(12.);
-        ui.spacing_mut().item_spacing.y = 10.;
-        let status = self.status.get(desktop);
-        let offline = matches!(status, Some(Availability::Offline));
-        match status {
-            Some(Availability::Offline) => {
-                note(
-                    ui,
-                    format!("Can’t reach {name}. I’ll keep your draft here."),
-                );
-            }
-            Some(status) => {
-                let ink = palette(ui.visuals()).ink;
-                paragraph(ui, status.label(), semibold(15.), ink, 20.);
-                if let Some(help) = status.guidance(agents.is_server(desktop)) {
-                    note(ui, help);
-                }
-            }
-            None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    note(ui, "Checking access");
-                });
-            }
-        }
-        let retry = if offline { "Try again" } else { "Check again" };
-        if action(ui, retry, !working, ButtonStyle::Secondary) {
-            return Some(Command::Request(desktop.clone(), Request::Status));
-        }
-        if self.hosts.len() > 1 && action(ui, "Choose another computer", true, ButtonStyle::Link) {
-            self.choose_host();
-            ui.ctx().request_repaint();
-            return None;
-        }
-        self.unavailable_draft(ui);
-        None
-    }
-
-    pub(super) fn chooser(
-        &mut self,
-        ui: &mut Ui,
-        vault: &Vault,
-        agents: &Agents,
-        working: bool,
-    ) -> Option<Command> {
-        ui.add_space(12.);
-        ui.spacing_mut().item_spacing.y = 11.;
-        if self.switching.is_some() {
-            self.confirm_switch(ui, vault);
-            return None;
-        }
-        let selected = self.selected().is_some();
-        if selected {
-            let back = format!("Back to {}", self.assistant.name());
-            if action(ui, &back, true, ButtonStyle::Link) | take_back(ui.ctx()) {
-                self.picking = false;
-                self.last_check = None;
-                self.verified = false;
-                return None;
-            }
-        }
-        let denied = self
-            .status
-            .values()
-            .any(|access| matches!(access, Availability::Denied));
-        if denied && !self.status.values().any(Availability::allowed) {
-            title(ui, "Allow this phone to use Geni");
-        } else {
-            title(ui, "Choose where Geni runs");
-        }
-        if self.chosen.is_some() {
-            if !self.draft.is_empty() {
-                note(
-                    ui,
-                    "Changing hosts clears unsent drafts. You’ll be asked before discarding this question.",
-                );
-            }
-            note(
-                ui,
-                "Each computer and VPS has its own Geni account and history.",
-            );
-        } else {
-            note(
-                ui,
-                "Questions and actions go to the selected computer or VPS. Pages you open appear here on your phone.",
-            );
-        }
         let free = !working || self.flight == super::Flight::Refresh;
-        let rows: Vec<_> = self
-            .hosts
-            .iter()
-            .map(|(id, name)| {
-                let status = self.status.get(id);
-                Computer {
-                    name,
-                    server: agents.is_server(id),
-                    detail: status.map_or("Checking access", Availability::label),
-                    selected: self.chosen.as_ref() == Some(id),
-                    enabled: free && status.is_some_and(Availability::allowed),
-                }
-            })
-            .collect();
-        if let Some(row) = computers(ui, &rows) {
-            let host = self.hosts[row].0.clone();
-            if self.needs_discard(&host) {
-                self.switching = Some(host);
-            } else {
-                self.select(vault, host);
+        let rows = self.hosts.iter().enumerate().map(|(at, (id, name))| {
+            let status = self.status.get(id);
+            let detail = status.map_or("Checking access", Availability::label);
+            Host {
+                name: name.clone(),
+                server: agents.is_server(id),
+                detail: detail.to_owned(),
+                ready: free && status.is_some_and(Availability::allowed),
+                press: Act::Computer(at),
             }
-            return None;
-        }
-        let mut shown = Vec::new();
+        });
+        let mut help = Vec::new();
         for (device, status) in &self.status {
-            if let Some(help) = status.guidance(agents.is_server(device))
-                && !shown.contains(&help)
+            if let Some(words) = status.guidance(agents.is_server(device))
+                && !help.contains(&words)
             {
-                shown.push(help);
-                note(ui, help);
+                help.push(words);
             }
         }
-        if action(ui, "Check again", !working, ButtonStyle::Secondary) {
-            self.reset_discovery();
-            return self.discover();
-        }
-        if !selected {
-            self.unavailable_draft(ui);
-        }
-        None
-    }
-
-    fn confirm_switch(&mut self, ui: &mut Ui, vault: &Vault) {
-        let Some(id) = self.switching.clone() else {
-            return;
+        let again = act(p, Look::Outline, "Check again", Act::Again).disabled(working);
+        let draft = match () {
+            () if self.draft.needs_review() => {
+                Some(self.unsent(p, Some("Reconnect to use this draft.")))
+            }
+            () if written => Some(Ask {
+                title: "Unsent draft".to_owned(),
+                words: vec!["Your draft is still on this phone.".to_owned()],
+                warning: None,
+                own: None,
+                buttons: vec![act(p, Look::Text, "Discard draft", Act::Discard)],
+                wide: None,
+            }),
+            () => None,
         };
-        let Some((_, name)) = self
-            .hosts
-            .iter()
-            .find(|(device, _)| *device == id)
-            .filter(|_| self.status.get(&id).is_some_and(Availability::allowed))
-        else {
-            self.reset_discovery();
-            return;
-        };
-        title(ui, &format!("Switch Geni to {name}?"));
-        note(
-            ui,
-            "You have an unsent question on this phone. Switching will discard it. Nothing will be sent to either host.",
-        );
-        let keeps = action(ui, "Keep my draft", true, ButtonStyle::Primary);
-        if keeps | take_back(ui.ctx()) {
-            self.switching = None;
-            self.picking = false;
-            self.verified = false;
-            self.last_check = None;
-        } else if action(ui, "Discard draft and switch", true, ButtonStyle::Secondary) {
-            self.select(vault, id);
+        let draft = draft.map(|draft| asked(p, draft).pad((15., 0., 0., 0.)).border_t(1., p.line));
+        Ask {
+            title: title.to_owned(),
+            words: vec![
+                "Questions and actions go to the selected computer or VPS. Pages you open appear here on your phone."
+                    .to_owned(),
+            ],
+            warning: self.error.clone(),
+            own: Some(
+                col()
+                    .gap(15.)
+                    .kid(hosts(p, rows.collect()))
+                    .kids(help.into_iter().map(para))
+                    .kid(row().kid(again))
+                    .maybe(draft),
+            ),
+            buttons: Vec::new(),
+            wide: None,
         }
     }
 
-    fn unavailable_draft(&mut self, ui: &mut Ui) {
-        if self.draft.needs_review() {
-            self.draft.review(ui, super::TOUCH, false);
-        } else if !self.draft.is_empty() {
-            note(ui, "Your draft is still on this phone.");
-            if action(ui, "Discard draft", true, ButtonStyle::Link) {
-                self.draft = PromptDraft::default();
-                self.shortcuts = false;
-                self.skills.edited("");
-            }
+    /// The draft from before the access changed. `stuck` says why nobody can
+    /// go on with it now.
+    pub(super) fn unsent<'a>(&self, p: &'static Palette, stuck: Option<&str>) -> Ask<'a, Act> {
+        let text = self.draft.previous().and_then(|draft| draft.text);
+        let draft = Unsent {
+            text: text.map(str::to_owned),
+            stuck: stuck.map(str::to_owned),
+            review: Act::Review,
+            take: Act::Take,
+            discard: Act::Discard,
+        };
+        Ask {
+            warning: self.error.clone().filter(|_| stuck.is_none()),
+            ..unsent(p, draft)
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::conversation::Decision, *};
 
     #[test]
     fn the_heading_says_why_no_computer_answers_yet() {
         let mut panel = Panel::default();
-        let says = |panel: &Panel| match panel.nobody() {
-            Place::Status { text, .. } => text,
-            Place::Host { .. } => panic!("no computer is chosen"),
-        };
+        let says = |panel: &Panel| panel.nobody().0;
         assert_eq!(says(&panel), "No computer connected");
         panel.hosts = vec![("pc".into(), "PC".into()), ("vps".into(), "Cloud".into())];
         assert_eq!(says(&panel), "Checking access");
@@ -351,11 +202,42 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_list_cancels_work_that_waited_for_the_old_computer() {
+    fn only_the_chosen_computer_can_make_geni_unavailable() {
+        let computers = [
+            ("pc".to_owned(), "PC".to_owned()),
+            ("vps".to_owned(), "Cloud".to_owned()),
+        ];
+        let none = || serde_json::from_value(serde_json::json!({"tasks": []})).unwrap();
+        let mut agents = Agents::default();
+        agents.configure(&computers, &computers, true);
+        for (host, _) in &computers {
+            agents.receive(host, &none());
+        }
+        let mut panel = Panel {
+            hosts: computers.to_vec(),
+            ..Default::default()
+        };
+        agents.unavailable("vps");
+        // Nobody chose a computer yet, and the other one answers.
+        assert_eq!(panel.away(&agents), None);
+        panel.chosen = Some("pc".into());
+        assert_eq!(panel.away(&agents), None);
+        panel.chosen = Some("vps".into());
+        assert_eq!(panel.away(&agents), Some("Cloud"));
+        agents.receive("vps", &none());
+        assert_eq!(panel.away(&agents), None);
+        panel.status.insert("vps".into(), Availability::Denied);
+        assert_eq!(panel.away(&agents), Some("Cloud"));
+    }
+
+    #[test]
+    fn another_computer_waits_until_an_unsent_question_is_let_go() {
+        let hosts = vec![("pc".into(), "PC".into()), ("vps".into(), "Cloud".into())];
         let mut panel = Panel {
             open: true,
             verified: true,
             chosen: Some("pc".into()),
+            hosts,
             pending_review: Some(togle_session::AttentionId {
                 session: 7,
                 request: 1,
@@ -363,9 +245,26 @@ mod tests {
             ..Default::default()
         };
         panel.draft.text = "private".into();
-        panel.choose_host();
-        assert!(panel.picking && panel.pending_review.is_none());
-        assert!(panel.pending_page.is_none() && panel.pending_send.is_none());
+        panel.switch_to(1);
+        assert_eq!(panel.switching.as_deref(), Some("vps"));
+        // A tap that waited for the old computer is over.
+        assert!(panel.pending_review.is_none() && panel.pending_page.is_none());
+        assert!(panel.pending_send.is_none() && panel.wanted.is_none());
+        panel.decide(Decision::Keep);
+        assert!(panel.switching.is_none() && panel.wanted.is_none());
         assert_eq!(panel.draft.text, "private");
+        panel.switch_to(1);
+        panel.switch_to(0);
+        assert!(panel.switching.is_none() && panel.wanted.is_none());
+        panel.switch_to(1);
+        panel.decide(Decision::Go);
+        assert_eq!(panel.wanted.as_deref(), Some("vps"));
+
+        // Nothing to lose, so nothing to ask.
+        panel.wanted = None;
+        panel.draft.text.clear();
+        panel.switch_to(1);
+        assert!(panel.switching.is_none());
+        assert_eq!(panel.wanted.as_deref(), Some("vps"));
     }
 }

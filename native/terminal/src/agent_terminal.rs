@@ -1,15 +1,9 @@
 //! The words above the terminal of an agent without a Chat. They say where
 //! it asks, and hold the task until the person types it in.
-use crate::{Live, Workspace};
-use anyhow::{Result, bail};
+use crate::{Live, Workspace, terminal_pane::Order};
 use eframe::egui::Ui;
-use togle_native_terminal::ui::{
-    Density,
-    page::{SmallStyle, Tip, Words, small_button},
-};
-use togle_session::{Action, AgentProgram, ProgramExit, Reply};
-
-const DESK: Density = Density::Desktop;
+use togle_native_terminal::view::{self, *};
+use togle_session::{AgentProgram, ProgramExit};
 
 /// What a person can press above the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,86 +32,56 @@ fn shortened(words: &str) -> String {
     format!("{}…", start.trim_end())
 }
 
-fn show(ui: &mut Ui, program: &AgentProgram, ended: bool) -> Option<Press> {
+/// The line above the terminal. Its buttons rest while `ready` is off.
+fn show(ui: &mut Ui, program: &AgentProgram, ended: bool, ready: bool) -> Option<Press> {
+    let p = view::colors(ui);
     let name = &program.name;
-    if ended {
-        Words::Note.show(ui, DESK, ending(program));
-        return None;
-    }
-    let mut press = None;
-    let (line, action) = match &program.words {
-        Some(words) => (
-            format!(
-                "When {name} is ready, type your words in and press Enter: “{}”",
-                shortened(words)
-            ),
-            Some("Type them in"),
+    let task = program.words.as_deref().filter(|_| !ended);
+    let words = match task {
+        Some(task) => format!(
+            "When {name} is ready, type your words in and press Enter: “{}”",
+            shortened(task)
         ),
-        None => (
-            format!(
-                "{name} runs in this terminal. It asks here, and you answer here, as in any terminal."
-            ),
-            None,
+        None if ended => ending(program),
+        None => format!(
+            "{name} runs in this terminal. It asks here, and you answer here, as in any terminal."
         ),
     };
-    if action.is_some() {
-        Tip::Note.show(ui, DESK, line);
-    } else {
-        Words::Note.show(ui, DESK, line);
-    }
-    ui.horizontal(|ui| {
-        if let Some(action) = action
-            && small_button(ui, DESK, action, SmallStyle::Main, true).clicked()
-        {
-            press = Some(Press::Type);
-        }
-        if small_button(ui, DESK, "End it", SmallStyle::Plain, true)
-            .on_hover_text("Ends the agent and what it started")
-            .clicked()
-        {
-            press = Some(Press::End);
-        }
-    });
-    press
-}
-
-impl Live {
-    fn type_task(&mut self) -> Result<()> {
-        match self.client.call(Action::TypeAgentTask {
-            session: self.session,
-        })? {
-            Reply::Ok => Ok(()),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not type the task"),
-        }
-    }
+    let types = task.map(|_| btn(p, Look::Primary, "Type them in").on(Press::Type));
+    let ends = btn(p, Look::Outline, "End it")
+        .tip("Ends the agent and what it started")
+        .on(Press::End);
+    let buttons = types.into_iter().chain((!ended).then_some(ends));
+    let line = row()
+        .id("agent-terminal")
+        .wide()
+        .wrap()
+        .gaps(8., 10.)
+        .pad((9., 17.))
+        .fill(p.raised)
+        .ink(if task.is_some() { p.body } else { p.muted })
+        .px(13.)
+        .line(1.4)
+        // Below this width the buttons get a row of their own.
+        .kid(text(words).flexes(1., 1., 240.).min_w(0.))
+        .kids(buttons.map(|button| button.disabled(!ready)));
+    view::show_flow(ui, line).actions.into_iter().next()
 }
 
 impl Workspace {
     /// Returns whether the terminal should take the keyboard.
     pub(super) fn agent_terminal(&mut self, ui: &mut Ui, live: Option<&mut Live>) -> bool {
-        let Some(program) = &mut self.master.program else {
+        let Some(program) = &self.master.program else {
             return false;
         };
         let Some(live) = live else { return false };
-        let result = match show(ui, program, live.ended || self.master.ended) {
+        let ended = live.ended || self.master.ended;
+        let order = match show(ui, program, ended, live.ordered().is_none()) {
             None => return false,
-            Some(Press::End) => live.stop().map(|()| false),
-            Some(Press::Type) => live.type_task().map(|()| {
-                program.words = None;
-                true
-            }),
+            Some(Press::End) => Order::Stop,
+            Some(Press::Type) => Order::Type,
         };
-        match result {
-            Ok(focus) => {
-                self.message = None;
-                focus
-            }
-            Err(error) => {
-                self.message = Some(error.to_string());
-                false
-            }
-        }
+        self.give_order(ui.ctx(), live, order)
     }
 }
 
@@ -140,7 +104,7 @@ mod tests {
         ctx.enable_accesskit();
         let output = ctx.run(Default::default(), |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| {
-                assert_eq!(show(ui, program, ended), None);
+                assert_eq!(show(ui, program, ended, true), None);
             });
         });
         let update = output.platform_output.accesskit_update.unwrap();

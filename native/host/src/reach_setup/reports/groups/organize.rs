@@ -13,7 +13,7 @@ use togle_session::{
     SharedGroupKind, project_folder,
 };
 
-const CHANGED: &str = "The shared groups or permissions changed. Refresh Agents and try again.";
+const CHANGED: &str = "The shared groups or permissions changed. Refresh Sessions and try again.";
 const UNAVAILABLE: &str = "This group cannot be changed from this device.";
 
 pub(crate) enum Decision {

@@ -10,8 +10,6 @@ use std::ops::Range;
 pub(super) struct Style {
     pub code: bool,
     pub link: bool,
-    /// A time that leads to the transcript.
-    pub time: bool,
     pub strong: usize,
     pub emphasis: usize,
     pub strike: usize,
@@ -23,8 +21,6 @@ pub(super) struct Inline {
     pub words: String,
     pub links: Links,
     pub runs: Vec<(Range<usize>, Style)>,
-    /// The characters of each cited time, and its seconds into the call.
-    pub times: Vec<(Range<usize>, i64)>,
 }
 
 pub(super) enum Block {
@@ -96,29 +92,6 @@ impl Inline {
         }
     }
 
-    /// Takes the times out of their brackets, so each one can lead to its line.
-    fn cite(&mut self, text: &str, style: Style) {
-        let mut rest = 0;
-        for (range, times) in togle_session::calls::notes::citations(text) {
-            self.prose(&text[rest..range.start], style);
-            rest = range.end;
-            for (index, time) in times.iter().enumerate() {
-                if index > 0 {
-                    self.push(" ", style);
-                }
-                let from = self.words.chars().count();
-                let chip = Style {
-                    time: true,
-                    ..Style::default()
-                };
-                self.push(&time.label, chip);
-                let to = from + time.label.chars().count();
-                self.times.push((from..to, time.seconds));
-            }
-        }
-        self.prose(&text[rest..], style);
-    }
-
     fn is_empty(&self) -> bool {
         self.words.trim().is_empty()
     }
@@ -137,28 +110,16 @@ struct Reader<'a> {
     events: TextMergeStream<'a, Parser<'a>>,
     done: Option<bool>,
     words: String,
-    /// Whether times in brackets lead to a transcript.
-    times: bool,
 }
 
 impl Document {
     pub fn parse(input: &str) -> Self {
-        Self::read(input, false)
-    }
-
-    /// The notes of a call, whose times lead to its transcript.
-    pub fn notes(input: &str) -> Self {
-        Self::read(input, true)
-    }
-
-    fn read(input: &str, times: bool) -> Self {
         let options =
             Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
         let mut reader = Reader {
             events: TextMergeStream::new(Parser::new_ext(input, options)),
             done: None,
             words: String::new(),
-            times,
         };
         Self {
             blocks: reader.blocks(),
@@ -347,9 +308,6 @@ impl Reader<'_> {
             Event::End(TagEnd::Link) if open.pictures == 0 => {
                 open.label = false;
                 finish(text, open);
-            }
-            Event::Text(words) if self.times && !open.label && open.pictures == 0 => {
-                text.cite(&words, style);
             }
             Event::Text(words) if !open.label && open.pictures == 0 => text.prose(&words, style),
             Event::Text(words) | Event::Html(words) | Event::InlineHtml(words) => {

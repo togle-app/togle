@@ -10,6 +10,9 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
+#[cfg(feature = "geni-api")]
+mod rows;
+
 const MAX: usize = 256 * 1024;
 
 // Two requests may initialize the same empty workspace. Serialize the
@@ -143,6 +146,9 @@ impl Sealer {
 }
 
 impl Vault {
+    /// The longest text of a record.
+    pub const LIMIT: usize = MAX;
+
     /// Reading alone never creates the key.
     #[cfg(feature = "geni-api")]
     pub fn sealer(&self, create: bool) -> Result<Sealer> {
@@ -363,46 +369,6 @@ fn sealed_inside(folder: &Path) -> bool {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-    use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
-
-    type Key = Zeroizing<[u8; 32]>;
-
-    /// Unit tests never write into the credential store of the person who runs them.
-    pub fn keys() -> MutexGuard<'static, BTreeMap<String, Key>> {
-        static KEYS: LazyLock<Mutex<BTreeMap<String, Key>>> = LazyLock::new(Mutex::default);
-        KEYS.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub fn refused() -> MutexGuard<'static, BTreeMap<String, Refused>> {
-        static REFUSED: LazyLock<Mutex<BTreeMap<String, Refused>>> = LazyLock::new(Mutex::default);
-        REFUSED.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub fn key(name: &str, create: impl FnOnce() -> Result<bool>) -> Result<Key> {
-        let refused = refused().get(name).copied();
-        ensure!(
-            refused != Some(Refused::AllKeys),
-            "Could not open the device key in the system credential store"
-        );
-        let mut keys = keys();
-        if let Some(key) = keys.get(name) {
-            return Ok(key.clone());
-        }
-        if !create()? {
-            return bail_missing_key();
-        }
-        ensure!(refused.is_none(), "Could not save the device key");
-        let mut fresh = Key::new([0; 32]);
-        getrandom::fill(fresh.as_mut()).map_err(|_| anyhow!("Could not create the device key"))?;
-        keys.insert(name.into(), fresh.clone());
-        Ok(fresh)
-    }
-}
-
 #[cfg(all(windows, test))]
 #[test]
 fn concurrent_first_grants_reopen_in_the_same_workspace() -> Result<()> {
@@ -540,5 +506,45 @@ mod headless {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
         assert!(key_at(root.path(), "fixture", true).is_err());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+
+    type Key = Zeroizing<[u8; 32]>;
+
+    /// Unit tests never write into the credential store of the person who runs them.
+    pub fn keys() -> MutexGuard<'static, BTreeMap<String, Key>> {
+        static KEYS: LazyLock<Mutex<BTreeMap<String, Key>>> = LazyLock::new(Mutex::default);
+        KEYS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn refused() -> MutexGuard<'static, BTreeMap<String, Refused>> {
+        static REFUSED: LazyLock<Mutex<BTreeMap<String, Refused>>> = LazyLock::new(Mutex::default);
+        REFUSED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn key(name: &str, create: impl FnOnce() -> Result<bool>) -> Result<Key> {
+        let refused = refused().get(name).copied();
+        ensure!(
+            refused != Some(Refused::AllKeys),
+            "Could not open the device key in the system credential store"
+        );
+        let mut keys = keys();
+        if let Some(key) = keys.get(name) {
+            return Ok(key.clone());
+        }
+        if !create()? {
+            return bail_missing_key();
+        }
+        ensure!(refused.is_none(), "Could not save the device key");
+        let mut fresh = Key::new([0; 32]);
+        getrandom::fill(fresh.as_mut()).map_err(|_| anyhow!("Could not create the device key"))?;
+        keys.insert(name.into(), fresh.clone());
+        Ok(fresh)
     }
 }

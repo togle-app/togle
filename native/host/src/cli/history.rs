@@ -1,7 +1,8 @@
 //! Saved terminal work, including pre-terminal migration archives. Opening
 //! history never launches an agent or an unrelated project shell.
 use super::{prompt::Prompt, *};
-use std::io::{BufReader, BufWriter, Write};
+use crate::damaged::Damage;
+use std::io::BufReader;
 
 pub(super) fn path(root: &Path, id: u64) -> PathBuf {
     let name = format!("{id}.json");
@@ -11,7 +12,7 @@ pub(super) fn path(root: &Path, id: u64) -> PathBuf {
     let current = root.join(DIRECTORY).join(&name);
     // Discovered conversations always use the current directory. Their
     // caller already checks for a saved copy on each session-list refresh.
-    if found::is(id) || current.exists() {
+    if found::is(id) || crate::save::exists(&current).unwrap_or(false) {
         return current;
     }
     root.join(LEGACY_DIRECTORY).join(name)
@@ -27,7 +28,13 @@ pub(crate) fn last_change(root: &Path, id: u64) -> Option<std::time::SystemTime>
     } else {
         path(root, id)
     };
-    fs::metadata(file).ok()?.modified().ok()
+    match fs::metadata(&file) {
+        Ok(data) => data.modified().ok(),
+        // A new record changed just now. The disk gets it in a moment.
+        Err(_) => crate::save::exists(&file)
+            .ok()?
+            .then(std::time::SystemTime::now),
+    }
 }
 
 #[cfg(feature = "reach-setup")]
@@ -126,28 +133,20 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
     Ok(archive(root, id)?.snapshot())
 }
 
-pub(super) fn persist(path: &Path, archive: &Archive) -> Result<()> {
-    let directory = path.parent().context("Missing session directory")?;
-    let file = tempfile::NamedTempFile::new_in(directory)?;
-    write_archive(file.as_file(), archive)?;
-    file.as_file().sync_all()?;
-    file.persist(path)?;
-    Ok(())
-}
-
 // A status refresh can save a whole conversation while the host also serves
-// terminal input. Batch JSON fragments and report flush errors before syncing.
-fn write_archive(file: impl Write, archive: &Archive) -> Result<()> {
-    let mut writer = BufWriter::with_capacity(64 * 1024, file);
-    serde_json::to_writer(&mut writer, archive)?;
-    writer.flush()?;
-    Ok(())
+// terminal input. The thread that writes turns the copy into JSON.
+pub(super) fn persist(path: &Path, archive: &Archive) -> Result<()> {
+    let archive = archive.clone();
+    crate::save::file(path, move || Ok(serde_json::to_vec(&archive)?))
 }
 
 fn read_archive(path: &Path, id: u64) -> Result<Archive> {
-    // Opening earlier pages can read the same archive several times. Buffer
-    // the file so the JSON decoder's byte iterator doesn't issue a read per byte.
-    let archive: Archive = serde_json::from_reader(BufReader::new(fs::File::open(path)?))?;
+    let archive: Archive = match crate::save::waiting(path) {
+        Some(bytes) => serde_json::from_slice(&bytes?)?,
+        // Opening earlier pages can read the same archive several times. Buffer
+        // the file so the JSON decoder's byte iterator doesn't issue a read per byte.
+        None => serde_json::from_reader(BufReader::new(fs::File::open(path)?))?,
+    };
     ensure!(
         archive.session.id == id && archive.session.has_chat(),
         "This conversation record is invalid"
@@ -176,7 +175,7 @@ pub(super) fn archive(root: &Path, id: u64) -> Result<Archive> {
     if archive.copied_claude() {
         let copied_messages = archive.messages.len();
         let path = legacy_claude::checkpoint(root, id);
-        if path.try_exists()? {
+        if crate::save::exists(&path)? {
             let latest = read_archive(&path, id)?;
             ensure!(
                 latest.session.imported == archive.session.imported,
@@ -207,9 +206,25 @@ pub(super) fn archive(root: &Path, id: u64) -> Result<Archive> {
     Ok(archive)
 }
 
-/// Every saved session, with the conversation of its agent.
-pub fn saved(root: &Path) -> Result<Vec<(Session, Option<found::Thread>)>> {
-    saved_in(root, &[DIRECTORY, LEGACY_DIRECTORY, import::DIRECTORY])
+/// Every file that a session can be read from.
+pub(crate) fn records(root: &Path, id: u64) -> [PathBuf; 5] {
+    let record = |folder: &str| root.join(folder).join(format!("{id}.json"));
+    [
+        legacy_codex::path(root, id),
+        legacy_claude::checkpoint(root, id),
+        record(DIRECTORY),
+        record(LEGACY_DIRECTORY),
+        record(import::DIRECTORY),
+    ]
+}
+
+/// Every saved session, with the conversation of its agent. The host goes on
+/// without one that it can't read.
+pub fn saved(root: &Path, damage: &mut Damage) -> Result<Vec<(Session, Option<found::Thread>)>> {
+    let folders = [DIRECTORY, LEGACY_DIRECTORY, import::DIRECTORY];
+    saved_in(root, &folders, |id| {
+        damage.read(&records(root, id), || archive(root, id))
+    })
 }
 
 pub fn can_resume(root: &Path, id: u64) -> bool {
@@ -217,11 +232,15 @@ pub fn can_resume(root: &Path, id: u64) -> bool {
 }
 
 pub fn copied_sessions(root: &Path) -> Result<Vec<Session>> {
-    let copied = saved_in(root, &[import::DIRECTORY])?;
+    let copied = saved_in(root, &[import::DIRECTORY], |id| archive(root, id).map(Some))?;
     Ok(copied.into_iter().map(|(session, _)| session).collect())
 }
 
-fn saved_in(root: &Path, directories: &[&str]) -> Result<Vec<(Session, Option<found::Thread>)>> {
+fn saved_in(
+    root: &Path,
+    directories: &[&str],
+    mut read: impl FnMut(u64) -> Result<Option<Archive>>,
+) -> Result<Vec<(Session, Option<found::Thread>)>> {
     let mut sessions = Vec::new();
     for &directory in directories {
         let files = match fs::read_dir(root.join(directory)) {
@@ -241,8 +260,8 @@ fn saved_in(root: &Path, directories: &[&str]) -> Result<Vec<(Session, Option<fo
                     .and_then(|name| name.to_str())
                     .and_then(|name| name.parse().ok())
                 && (id >= import::IMPORTED_SESSION) == (directory == import::DIRECTORY)
+                && let Some(archive) = read(id)?
             {
-                let archive = archive(root, id)?;
                 let thread = archive.thread();
                 sessions.push((archive.session, thread));
             }
@@ -312,60 +331,34 @@ pub(crate) fn copied_messages(root: &Path, id: u64) -> Result<Vec<ChatMessage>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io;
-
-    #[derive(Default)]
-    struct Output {
-        bytes: Vec<u8>,
-        writes: usize,
-        fail_flush: bool,
-    }
-
-    impl Write for Output {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.writes += 1;
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            if self.fail_flush {
-                return Err(io::Error::other("disk full"));
-            }
-            Ok(())
-        }
-    }
 
     #[test]
-    fn saving_a_busy_terminal_batches_writes_and_checks_the_final_flush() -> Result<()> {
-        let mut archive: Archive = serde_json::from_value(serde_json::json!({
+    fn a_reader_sees_a_conversation_before_the_disk_has_it() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir_all(root.path().join(DIRECTORY))?;
+        let mut record: Archive = serde_json::from_value(serde_json::json!({
             "session":{"id":18,"pid":21,"folder":"test","cli":{"provider":"codex","name":"Test","id":"test"}},
             "draft":{"text":"Still typing","version":3},
             "messages":[],"queue":[],"next":0
         }))?;
-        for id in 0..512 {
-            archive.messages.push(ChatMessage {
-                meta: Default::default(),
-                id: id.to_string(),
-                user: id % 2 == 0,
-                text: "A line with a \"quote\".\n".repeat(12),
-                images: Vec::new(),
-            });
+        let file = root.path().join(DIRECTORY).join("18.json");
+        persist(&file, &record)?;
+        let scope = crate::save::Scope::open();
+        for version in 4..9 {
+            record.draft.version = version;
+            persist(&file, &record)?;
+            assert_eq!(base_archive(root.path(), 18)?.draft.version, version);
         }
-        let mut direct = Output::default();
-        serde_json::to_writer(&mut direct, &archive)?;
-        let mut saved = Output::default();
-        write_archive(&mut saved, &archive)?;
-        assert_eq!(saved.bytes, direct.bytes);
-        assert!(saved.writes <= 8);
-        eprintln!(
-            "{} bytes, {} direct writes, {} buffered writes",
-            saved.bytes.len(),
-            direct.writes,
-            saved.writes
-        );
-        saved.fail_flush = true;
-        assert!(write_archive(&mut saved, &archive).is_err());
-        Ok(())
+        scope.wait()?;
+        assert_eq!(base_archive(root.path(), 18)?.draft.version, 8);
+
+        // A session that just began has no file yet. Whoever asks for its
+        // conversation finds it all the same.
+        record.session.id = 19;
+        let scope = crate::save::Scope::open();
+        persist(&root.path().join(DIRECTORY).join("19.json"), &record)?;
+        assert_eq!(base_archive(root.path(), 19)?.draft.version, 8);
+        assert!(last_change(root.path(), 19).is_some());
+        scope.wait()
     }
 }

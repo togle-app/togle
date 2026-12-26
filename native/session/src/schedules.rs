@@ -7,7 +7,7 @@ mod management;
 pub mod remote;
 #[cfg(feature = "schedule-time")]
 pub mod timing;
-use crate::{JobState, Repeat};
+use crate::{JobRun, JobState, Repeat, geni_manage::READ_ONLY};
 pub use creation::{Create, INSTRUCTION_BYTES, Setup, TITLE_BYTES, WORKER_LIMIT};
 pub use management::{Manage, Managed, ManagedReply, Management};
 use serde::{Deserialize, Serialize};
@@ -37,22 +37,99 @@ pub struct RunSummary {
 
 pub const HISTORY_LIMIT: usize = 12;
 pub const JOB_LIMIT: usize = 24;
+/// Why a task can't start by itself: nobody knows what its agent has left.
+pub const NEEDS_READING: &str = "Automatic runs need a recent Codex subscription reading. Use a regular task for a manual start.";
+pub const MISSED: &str = "This computer missed the scheduled time.";
+pub const ACCESS_CHANGED: &str = "Access changed.";
+const LITTLE_LEFT: &str = "Wait for an allowance above the ";
+
+/// `percent` is what the computer keeps of a plan.
+pub fn below_reserve(percent: u16) -> String {
+    format!("{LITTLE_LEFT}{percent}% reserve.")
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Details {
     pub target: ScheduleRef,
     pub time: String,
+    #[serde(flatten, with = "crate::cadence")]
     pub repeat: Repeat,
     pub timezone: String,
     pub history: Vec<RunSummary>,
+    /// There are runs before these, and the host answers a `RunsQuery`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<Reason>,
 }
+
+/// Why one of the runs was skipped, for the other devices of the person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reason {
+    pub at: i64,
+    pub words: String,
+}
+
+impl Reason {
+    /// Only the sentences that every computer uses leave it. An error can name
+    /// a folder, and a meeting is private.
+    pub fn of(run: &JobRun) -> Option<Self> {
+        let words = run.notice.as_deref()?;
+        let known = [NEEDS_READING, MISSED, ACCESS_CHANGED, READ_ONLY].contains(&words)
+            || words.starts_with(LITTLE_LEFT);
+        (known && run.state == JobState::Skipped).then(|| Self {
+            at: run.at,
+            words: words.to_owned(),
+        })
+    }
+}
+
+/// Asks for a part of the runs before the ones in the details of a schedule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunsQuery {
+    pub target: ScheduleRef,
+    /// Where the last part ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+}
+
+/// A part of the runs, the newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runs {
+    pub runs: Vec<RunSummary>,
+    /// There are more, before this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
+}
+
+impl Runs {
+    pub fn valid(&self) -> bool {
+        self.runs.len() <= 256 && self.runs.iter().all(|run| run.at >= 0)
+    }
+}
+
 impl Details {
     pub fn valid(&self) -> bool {
         self.target.valid()
             && self.history.len() <= HISTORY_LIMIT
             && self.history.iter().all(|run| run.at >= 0)
+            && self.reasons.len() <= HISTORY_LIMIT
+            && self.reasons.iter().all(|reason| reason.words.len() <= 200)
             && creation::valid_zone(&self.timezone)
             && creation::valid_time(&self.time)
+    }
+
+    /// What another device says about a run of this schedule.
+    pub fn summary(&self, run: &RunSummary, computer: &str) -> String {
+        let known = self.reasons.iter().find(|reason| reason.at == run.at);
+        match (known, run.state) {
+            (Some(reason), JobState::Skipped) => reason.words.clone(),
+            (_, JobState::Skipped | JobState::Failed | JobState::Interrupted) => {
+                format!("The reason stays on {computer}.")
+            }
+            _ => format!("The report stays on {computer}."),
+        }
     }
 
     pub fn availability(&self, enabled: bool, next: Option<i64>) -> Availability {
@@ -149,6 +226,60 @@ impl Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_device_reads_why_a_run_was_skipped_and_nothing_private() {
+        let run = |at, state, words: &str| JobRun {
+            id: 1,
+            at,
+            state,
+            session: None,
+            notice: Some(words.into()),
+        };
+        let runs = [
+            run(6, JobState::Skipped, &below_reserve(20)),
+            run(5, JobState::Skipped, "A live meeting was in progress."),
+            run(4, JobState::Failed, "Could not open C:/work/shop."),
+            run(3, JobState::Skipped, MISSED),
+            run(2, JobState::Finished, MISSED),
+        ];
+        let details = Details {
+            target: ScheduleRef {
+                id: 1,
+                version: 2,
+                grant: "a".repeat(32),
+            },
+            time: "09:00".into(),
+            repeat: Repeat::Daily,
+            timezone: "UTC".into(),
+            history: Vec::new(),
+            earlier: false,
+            reasons: runs.iter().filter_map(Reason::of).collect(),
+        };
+        // It goes to the device and back.
+        let sent = serde_json::to_string(&details).unwrap();
+        assert!(!sent.contains("meeting") && !sent.contains("shop"));
+        let details: Details = serde_json::from_str(&sent).unwrap();
+        assert!(details.valid());
+        let words = runs.each_ref().map(|run| {
+            let run = RunSummary {
+                at: run.at,
+                state: run.state,
+            };
+            details.summary(&run, "Remote PC")
+        });
+        assert_eq!(
+            words,
+            [
+                "Wait for an allowance above the 20% reserve.",
+                "The reason stays on Remote PC.",
+                "The reason stays on Remote PC.",
+                MISSED,
+                "The report stays on Remote PC.",
+            ]
+        );
+    }
+
     #[test]
     fn only_the_exact_job_and_permission_can_be_requested() {
         let target = ScheduleRef {
@@ -167,6 +298,8 @@ mod tests {
             repeat: Repeat::Once,
             timezone: "Etc/GMT+2".into(),
             history: Vec::new(),
+            earlier: false,
+            reasons: Vec::new(),
         };
         assert!(d.valid());
         for invalid in ["24:00", "0:30", "12:60", "a0:18", "1:002"] {

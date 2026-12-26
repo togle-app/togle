@@ -16,7 +16,7 @@ The paths start in the home folder of the agent account.
 
 macOS has no list of locks, so Togle can't see there whether Codex has a conversation open. It checks the conversation file when someone presses **Continue**.
 
-Agents lists the newest 400 conversations of each account that a person had. It leaves out scripts such as `claude -p`, helper agents and the runs of a Hermes schedule.
+**Sessions** lists the newest 400 conversations of each account that a person had. It leaves out scripts such as `claude -p`, helper agents and the runs of a Hermes schedule.
 
 Other agent programs have no reader. They run in a terminal without Chat.
 

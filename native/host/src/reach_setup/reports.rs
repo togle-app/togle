@@ -7,12 +7,18 @@ mod pictures;
 mod project;
 // The device key of these tests stays in the credential store of Windows.
 #[cfg(all(test, target_os = "windows"))]
+mod deciding;
+#[cfg(all(test, target_os = "windows"))]
 mod repeated;
 mod scope;
 mod uploads;
+pub(super) use approvals::sees;
+#[cfg(feature = "geni-api")]
+pub(crate) use project::shared_schedules;
+#[cfg(any(feature = "geni-api", test))]
+pub(crate) use project::shared_tasks;
 pub(crate) use project::{
     ViewGrant, change_task, project_report, request_id as project_request_id, shared_schedule,
-    shared_tasks,
 };
 use scope::state;
 pub(crate) use scope::{in_scope, scope_sessions};
@@ -31,7 +37,7 @@ use std::path::Path;
 use togle_native_reach::{DeviceKind, Pass, Roster};
 use togle_session::{
     Chat, ChatMessage, ChatPage, Delivery, Outside, PairedQueue, PairedReply, Service, ServiceRows,
-    Session, TurnControl, WorkspaceView,
+    Session, WorkspaceView,
 };
 use uploads::Uploads;
 
@@ -118,7 +124,7 @@ impl Shared<'_> {
             .filter(|agent| in_scope(&agent.session, self.folder))
     }
 
-    // Chat polls more often than the Agents list. Both must be able to
+    // Chat polls more often than the Sessions list. Both must be able to
     // open a resumed master, or a surviving shell, without changing pages.
     fn available_terminals(&self, session: &Session) -> Option<&BTreeMap<u64, SessionState>> {
         self.terminals.filter(|terminals| {
@@ -260,7 +266,7 @@ pub fn response(
                         Ok(None)
                     })()
                 } else {
-                    control.dispatch(access, &shared, &peer, act)
+                    control.dispatch(access, &shared, &peer, act, at)
                 }
             } else {
                 Err(anyhow::anyhow!("This phone can only view shared sessions"))
@@ -376,6 +382,7 @@ pub fn response(
                     row["canSend"] = json!(!chat.disconnected);
                     if chat.can_interrupt {
                         row["canStop"] = json!(true);
+                        row["turn"] = json!(chat.queue.turn);
                     }
                     let need = chat.asks.or_else(|| approvals::need(&chat.pending));
                     if let Some(need) = need.filter(|_| !chat.disconnected) {
@@ -389,6 +396,11 @@ pub fn response(
                         &chat.pending,
                         false
                     ));
+                    let refusal =
+                        approvals.refusal(&peer, shared.folder, session.id, &chat.pending);
+                    if let Some(refusal) = refusal {
+                        row["nativeRefusal"] = json!(refusal);
+                    }
                 }
                 if let Some(terminals) = shared.available_terminals(session) {
                     row["remoteTerminal"] = json!(true);
@@ -431,6 +443,10 @@ pub fn response(
             }
             if badges {
                 reply["nativeBadges"] = json!(true);
+            }
+            // A computer with the chat grant may ask about Geni sessions here.
+            if cfg!(feature = "geni-api") && peer.pass.role == DeviceKind::Computer && can_act {
+                reply["nativeGeniSessions"] = json!(true);
             }
             if (badges || groups && peer.pass.role == DeviceKind::Computer) && inbox {
                 reply["nativeOpenInbox"] =
@@ -631,6 +647,10 @@ pub fn response(
             // The queue takes what the CLI cannot take right now.
             report["canSend"] = json!(can_send);
             report["canStop"] = json!(can_send && chat.can_interrupt);
+            // A device names this turn when it stops it.
+            if can_send && let Some(turn) = &chat.queue.turn {
+                report["turn"] = json!(turn);
+            }
             report["native_stopping"] = json!(can_send && chat.queue.stopping);
             report["native_holds"] = json!(chat.queue.holds);
             let need = chat.asks.or_else(|| approvals::need(&chat.pending));
@@ -667,6 +687,15 @@ pub fn response(
             } else {
                 Vec::new()
             });
+            if can_send
+                && shared.terminals.is_some()
+                && let Some(refusal) =
+                    control
+                        .approvals
+                        .refusal(&peer, shared.folder, id, &chat.pending)
+            {
+                report["native_refusal"] = json!(refusal);
+            }
             json!({"kind": "phone-report", "n": n, "report": report})
         }
     };
@@ -684,6 +713,21 @@ fn service_source(job: &togle_session::ScheduledJob) -> String {
         .service
         .map_or("Service", |service| service.label());
     redacted(&format!("{service} · {profile}"), 120)
+}
+
+/// Says of one shared event that its meeting runs now. What is said in it
+/// stays here.
+#[cfg_attr(not(feature = "voice"), allow(dead_code))]
+#[cfg(any(test, feature = "voice"))]
+pub(crate) fn mark_live(report: &mut Value, meeting: &togle_session::Meeting) {
+    let key = match &meeting.calendar {
+        Some(link) => event_key(link.job, &link.event),
+        None => togle_session::planner::phone::saved_key(meeting.id),
+    };
+    let rows = report["items"].as_array_mut().into_iter().flatten();
+    for row in rows.filter(|row| row["key"] == key.as_str()) {
+        row["live"] = json!(true);
+    }
 }
 
 /// The desktop can compare its local event with a shared occurrence without
@@ -737,8 +781,7 @@ fn calendar_view(
                                 let preparation = workspace
                                     .shared_preparation(job.id, &event.remote)
                                     .map(|text| {
-                                        redacted(text, 1_500)
-                                            .chars()
+                                        text.chars()
                                             .filter(|ch| {
                                                 !ch.is_control() || matches!(*ch, '\t' | '\n')
                                             })
@@ -771,7 +814,7 @@ fn calendar_view(
             } else {
                 Service::Calendar.label().into()
             };
-            togle_session::group_reports::CheckStatus::from_job(job, label, Some(snapshot))
+            workspace.check_status(job, label, snapshot)
         })
         .collect::<Vec<_>>();
     if !checks.is_empty() {
@@ -794,7 +837,10 @@ enum RemoteAct {
         text: String,
         quote: Option<togle_session::Quote>,
     },
-    Stop,
+    /// An earlier version names no turn.
+    Stop {
+        turn: Option<String>,
+    },
     ReplyChoice {
         choice: usize,
     },
@@ -805,7 +851,9 @@ enum RemoteAct {
     RefuseApproval {
         token: String,
     },
-    EndCommands,
+    EndCommands {
+        turn: Option<String>,
+    },
     ManageQueue {
         revision: String,
         action: QueueAct,
@@ -854,6 +902,7 @@ impl Control {
         shared: &Shared<'_>,
         peer: &Peer<'_>,
         act: Value,
+        at: u64,
     ) -> Result<Option<&'static str>> {
         let session = read_id(&act, "task").context("Unknown shared conversation")?;
         let agent = shared
@@ -894,14 +943,15 @@ impl Control {
                 text,
                 quote,
             } => (id, created_at, text, quote),
-            RemoteAct::Stop => {
-                agent.control(TurnControl::Stop)?;
+            RemoteAct::Stop { turn } => {
+                agent.stop_turn(turn.as_deref(), at)?;
                 return Ok(None);
             }
             RemoteAct::ReplyChoice { choice } => {
                 let choice = approvals::Decision::Choice(choice);
                 self.approvals
                     .decide(peer, shared.folder, agent, &act, choice)?;
+                agent.person_acts();
                 return Ok(None);
             }
             RemoteAct::ReplyText(answer) => {
@@ -920,6 +970,7 @@ impl Control {
                 let decision = approvals::Decision::Answer(&answer);
                 self.approvals
                     .decide(peer, shared.folder, agent, &act, decision)?;
+                agent.person_acts();
                 return Ok(None);
             }
             RemoteAct::AllowOnce { token } => {
@@ -934,8 +985,8 @@ impl Control {
                     .decide(peer, shared.folder, agent, &act, no)?;
                 return Ok(None);
             }
-            RemoteAct::EndCommands => {
-                agent.end_commands()?;
+            RemoteAct::EndCommands { turn } => {
+                agent.end_commands_of(turn.as_deref(), at)?;
                 return Ok(None);
             }
             RemoteAct::ManageQueue {
@@ -986,7 +1037,10 @@ impl Control {
             agent.reply(text, quote, reply, None)
         };
         match taken {
-            Ok(waits) => delivery(waits),
+            Ok(waits) => {
+                agent.person_acts();
+                delivery(waits)
+            }
             Err(error) => {
                 if !error.is::<cli::Typed>() {
                     access.release_reply(peer.pass, &origin.request)?;
@@ -1123,13 +1177,10 @@ fn reply_receipts(chat: &Chat, pass: &Pass, listed: bool) -> Vec<Value> {
     }
     for queued in &chat.queued {
         if let Some(reply) = queued.paired_reply.as_ref().filter(|reply| owns(reply)) {
-            let state = if queued.state == Delivery::Unconfirmed {
-                "unconfirmed"
-            } else {
-                "queued"
-            };
+            let stuck = queued.withheld || queued.state == Delivery::Unconfirmed;
+            let state = if stuck { "unconfirmed" } else { "queued" };
             let mut receipt = json!({"id": reply.request, "state": state});
-            if !listed || queued.state != Delivery::Queued {
+            if !listed || !queued.waits() {
                 receipt["text"] = json!(redacted(&queued.text, 2400));
             }
             receipts.push(receipt);
@@ -1208,6 +1259,9 @@ fn activity(
             && let Some(state) = message.meta.delivery
         {
             row["delivery"] = json!(state);
+        }
+        if let Some(sender) = &message.sender {
+            row["sender"] = json!(sender);
         }
         if !message.user && !message.meta.steps.is_empty() {
             row["nativeSteps"] = json!(message.meta.steps);
@@ -1313,6 +1367,7 @@ mod tests {
                     "Opening {i}\npassword=hidden\n{}\nConclusion {i}",
                     "文".repeat(19_900)
                 ),
+                sender: None,
             })
             .collect::<Vec<_>>();
         let full = Shown {
@@ -1407,6 +1462,7 @@ mod tests {
             images: Vec::new(),
             meta,
             text: String::new(),
+            sender: None,
         };
         let messages = [running];
         let shown = Shown {
@@ -1448,7 +1504,9 @@ mod tests {
 
     #[test]
     fn calendar_reports_require_explicit_sharing_of_current_preparation() -> Result<()> {
-        use togle_session::{CalendarEvent, JobState, MeetingCalendar, Repeat, Schedule};
+        use togle_session::{
+            CalendarEvent, JobState, MeetingCalendar, Repeat, Schedule, planner::EXCERPT,
+        };
         let root = tempfile::tempdir()?;
         let folder = root.path().canonicalize()?;
         let mut workspace = crate::workspace::Workspace::load(root.path())?;
@@ -1530,6 +1588,7 @@ mod tests {
                     terminal: false,
                     allowed,
                     edit_epoch: None,
+                    meetings: false,
                     schedule_epoch: None,
                 },
                 at as u64 * 1000,
@@ -1552,18 +1611,57 @@ mod tests {
         assert!(report(&workspace, true)?["items"][0]["meeting_chat"].is_null());
         assert!(
             workspace
-                .share_preparation(meeting.id, meeting.version, true)
+                .share_preparation(meeting.id, meeting.version, true, None)
                 .is_err()
         );
         let current = workspace.meeting(meeting.id)?;
-        let shared = workspace.share_preparation(current.id, current.version, true)?;
-        assert_eq!(
-            report(&workspace, true)?["items"][0]["preparation"],
-            "Decide on the timeline\n••••"
-        );
+        let shared = workspace.share_preparation(current.id, current.version, true, None)?;
+        let brief = |workspace: &crate::workspace::Workspace| -> Result<Value> {
+            Ok(report(workspace, true)?["items"][0]["preparation"].clone())
+        };
+        assert_eq!(brief(&workspace)?, "Decide on the timeline\n••••");
+        // The reviewed text takes the place of the brief, and only while its version is the current one.
+        let mut review = |version, share, text: &str| {
+            workspace.share_preparation(meeting.id, version, share, Some(text.to_owned()))
+        };
+        assert!(review(current.version, true, "Agree on Friday").is_err());
+        assert!(review(shared.version, true, "  ").is_err());
+        assert!(review(shared.version, true, &"a".repeat(EXCERPT + 1)).is_err());
+        let excerpt = review(shared.version, true, " Agree on Friday ")?;
+        assert_eq!(excerpt.shared_text.as_deref(), Some("Agree on Friday"));
+        assert_eq!(brief(&workspace)?, "Agree on Friday");
+        let private = workspace.share_preparation(meeting.id, excerpt.version, false, None)?;
+        assert!(!private.share_preparation && private.shared_text.is_none());
+        assert!(brief(&workspace)?.is_null());
+        let shared = workspace.share_preparation(
+            meeting.id,
+            private.version,
+            true,
+            Some("Agree on Friday".into()),
+        )?;
         assert!(report(&workspace, false)?.get("items").is_none());
-        prepare(&mut workspace, &folder, &shared, at)?;
-        assert!(report(&workspace, true)?["items"][0]["preparation"].is_null());
+        // BRF-05, BRF-06: a new brief takes the reviewed text back, and nobody
+        // shares the old one while an agent writes.
+        let (id, folder_now) = (shared.id, folder.clone());
+        let profile = || "project-profile".into();
+        let job = workspace.prepare_meeting(id, shared.version, profile(), folder_now)?;
+        let (_, mut run) = workspace.claim(job.id, job.version, at, false, None)?;
+        workspace.withdraw_preparation(id)?;
+        assert!(brief(&workspace)?.is_null());
+        let writing = workspace.meeting(id)?;
+        assert!(writing.shared_text.is_none() && writing.preparation.is_some());
+        let old = workspace.share_preparation(id, writing.version, true, None);
+        let old = old.unwrap_err().to_string();
+        assert!(old.starts_with("A new brief is being prepared."), "{old}");
+        run.state = JobState::Finished;
+        workspace.publish_preparation(id, run, "Agree on the new date")?;
+        assert!(brief(&workspace)?.is_null());
+        let ready = workspace.meeting(id)?;
+        let new = workspace.share_preparation(id, ready.version, true, None)?;
+        assert_eq!(brief(&workspace)?, "Agree on the new date");
+        prepare(&mut workspace, &folder, &new, at)?;
+        assert!(brief(&workspace)?.is_null());
+        assert!(workspace.meeting(meeting.id)?.shared_text.is_none());
         assert!(report(&workspace, true)?["items"][0]["prepare"].is_null());
         let current = workspace.meeting(meeting.id)?;
         let paired_preparation = workspace.allow_device_preparation(
@@ -1587,6 +1685,18 @@ mod tests {
         )?;
         assert!(!changed.device_preparation);
         assert!(report(&workspace, true)?["items"][0]["prepare"].is_null());
+        // LIV-03: a device learns that the meeting runs and nothing else.
+        let mut rows = report(&workspace, true)?;
+        let before = rows.clone();
+        mark_live(
+            &mut rows,
+            &togle_session::Meeting::new(99, "Other".into(), None),
+        );
+        assert_eq!(rows, before);
+        mark_live(&mut rows, &workspace.meeting(meeting.id)?);
+        assert_eq!(rows["items"][0]["live"], true);
+        rows["items"][0].as_object_mut().unwrap().remove("live");
+        assert_eq!(rows, before);
         workspace.add_meeting_exchange(
             meeting.id,
             "Private question".into(),
@@ -1653,7 +1763,9 @@ mod tests {
             service: None,
             meeting: None,
         };
-        workspace.save_job(None, None, schedule.clone(), 1_797_811_200)?;
+        let build = workspace.save_job(None, None, schedule.clone(), 1_797_811_200)?;
+        let missed = Some(togle_session::schedules::MISSED.to_owned());
+        workspace.claim(build.id, build.version, 1_797_811_200, false, missed)?;
         schedule.title = "Company email".into();
         schedule.service = Some(togle_session::Service::Email);
         let at = 1_797_811_200;
@@ -1672,14 +1784,17 @@ mod tests {
                     rows: ServiceRows::Inbox {
                         items: vec![togle_session::InboxItem {
                             title: title.into(),
-                            sender: None,
-                            due: None,
                             urgent: true,
                             next: "Review the summary".into(),
+                            sender: Some("Kim".into()),
+                            thread: Some("opaque".into()),
                             draft: Some("A private draft".into()),
-                            thread: None,
-                            handled: false,
-                            state_version: 0,
+                            meeting: Some(togle_session::planner::MeetingRequest {
+                                id: "asks".into(),
+                                guests: vec!["kim@example.com".into()],
+                                ..Default::default()
+                            }),
+                            ..Default::default()
                         }],
                     },
                     binding: Some("fixture-account".into()),
@@ -1700,6 +1815,7 @@ mod tests {
                 terminal: false,
                 allowed: false,
                 edit_epoch: None,
+                meetings: false,
                 schedule_epoch: None,
             },
             1000,
@@ -1716,6 +1832,7 @@ mod tests {
                 terminal: true,
                 allowed: true,
                 edit_epoch: None,
+                meetings: false,
                 schedule_epoch: None,
             },
             1000,
@@ -1738,6 +1855,7 @@ mod tests {
                 terminal: false,
                 allowed: true,
                 edit_epoch: None,
+                meetings: false,
                 schedule_epoch: Some(epoch.clone()),
             },
             1000,
@@ -1747,6 +1865,10 @@ mod tests {
         let details = &controlled["scheduled"][0]["details"];
         assert_eq!(details["target"]["grant"], epoch);
         assert!(details["target"]["version"].as_u64().is_some_and(|v| v > 0));
+        assert_eq!(details["history"][0]["state"], "skipped");
+        let reason = &details["reasons"][0];
+        assert_eq!(reason["words"], togle_session::schedules::MISSED);
+        assert_eq!(reason["at"], details["history"][0]["at"]);
         assert!(!controlled.to_string().contains("Unshared job prompt"));
         assert!(!controlled.to_string().contains("Private notes"));
         let encoded = report.to_string();
@@ -1761,6 +1883,7 @@ mod tests {
                 terminal: false,
                 allowed: false,
                 edit_epoch: None,
+                meetings: false,
                 schedule_epoch: None,
             },
             1000,
@@ -1776,6 +1899,7 @@ mod tests {
                 terminal: false,
                 allowed: true,
                 edit_epoch: None,
+                meetings: false,
                 schedule_epoch: None,
             },
             1000,
@@ -1790,6 +1914,41 @@ mod tests {
             BTreeMap::from([(1, true)])
         );
         assert!(inbox["items"][0].get("draft").is_none());
+        // A device that may open the letter also sees how its reply starts.
+        let row = &inbox["items"][0];
+        assert_eq!(row["sender"], "Kim");
+        assert_eq!(row["id"], "opaque");
+        assert_eq!(
+            (&row["seen"], &row["snoozed"]),
+            (&json!(false), &Value::Null)
+        );
+        assert!(row.get("access").is_none() && row.get("reply").is_none());
+        // Checks that nobody ended wait for someone to resume them.
+        let checks = |workspace: &crate::workspace::Workspace| {
+            let shared = inbox::Inbox::shared(workspace, &shared);
+            shared.report(workspace, json!({}), None, false)["checks"][0].clone()
+        };
+        let row = checks(&workspace);
+        let job = workspace.service_snapshots().next().unwrap().0.id;
+        assert_eq!(row["job"], job);
+        assert_ne!(
+            row["enabled"],
+            row.get("paused").cloned().unwrap_or(json!(false))
+        );
+        let opened = |workspace: &crate::workspace::Workspace, epoch| {
+            let shared = inbox::Inbox::shared(workspace, &shared);
+            shared.report(workspace, json!({}), epoch, false)["items"][0].clone()
+        };
+        // CAL-07: without the calendar it only learns that the letter asks.
+        assert!(row.get("meeting").is_none());
+        let asks = &opened(&workspace, Some("grant"))["meeting"];
+        assert_eq!(*asks, json!({"id": "asks"}));
+        let access = &opened(&workspace, Some("grant"))["access"];
+        let target = serde_json::from_value(access["target"].clone())?;
+        workspace.write_inbox_reply(target, 0, "Hi Kim,\nFriday works.".into(), at)?;
+        assert!(opened(&workspace, None).get("reply").is_none());
+        let reply = &opened(&workspace, Some("grant"))["reply"];
+        assert_eq!(reply, "Hi Kim, Friday works.");
         let current = workspace
             .scheduled_jobs(at)
             .jobs
@@ -1806,6 +1965,7 @@ mod tests {
                 terminal: false,
                 allowed: true,
                 edit_epoch: None,
+                meetings: false,
                 schedule_epoch: None,
             },
             1000,

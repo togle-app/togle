@@ -2,66 +2,217 @@
 
 A standalone product design for the Rust desktop and mobile workspaces. Open [the prototype](../../../dist-prototype/togle-astra-design.html) locally in a modern browser. It runs from a file URL. The existing Togle prototype and native apps have separate entry points.
 
-From the open-source repository root with the usual development dependencies installed, run
+From the open-source repository root with the usual development dependencies installed, build the file and run the complete set of model tests.
 
 ```sh
-node docs/prototype/astra/build.mjs
-node --test docs/prototype/astra/model.test.mjs
+cd docs/prototype/astra
+node build.mjs
+node --test
 ```
 
-The build includes the Togle and Geni artwork, two embedded fonts, CSS and one bundled script. Only the generated Astra HTML is written under the ignored dist-prototype folder. The build never replaces Togle.html.
+The build includes the Togle and Geni artwork, two embedded fonts, CSS, one bundled script and a readable copy of the case catalog. It writes only the Astra HTML under the ignored `dist-prototype` folder. It never replaces `Togle.html`.
+
+## Review product behavior
+
+Open [Cases](../../../dist-prototype/togle-astra-design.html#cases) to look up a workflow, permission, failure or unresolved question. [Decisions](../../../dist-prototype/togle-astra-design.html#cases/rules) groups the rules with their rationale and sources. Each case describes the starting conditions, steps, expected behavior and recovery. Search by title, code, source, device, review note or keyword. Filter by area, case type or review status.
+
+1. Start with [opening Geni without losing your place](../../../dist-prototype/togle-astra-design.html#cases/geni-isolation). Choose **Try case** to open an independent sample workspace. The prompt expands to show the complete case. Step arrows change the instructions. Use the actual controls to perform the actions.
+2. Switch between Desktop, Both and Phone. In Both on a narrow screen, swipe between devices. **Restart** restores that case’s original data and appearance. **Back to cases** returns to the review. The original Design workspace stays mounted, including any timers already running there.
+3. Mark a case **Reviewed** or **Needs work** and write a note. **Save HTML** downloads an interactive review copy. Open it to resume with the same notes and marks. **Export Markdown** produces a readable report. Both include the complete catalog and all review notes. Neither includes live preview state, example workspace drafts or local preferences. Edits since the last download are lost on reload. Use sample data and review notes suitable for anyone who will receive the file.
+4. Use `#cases/<id>` to open a case record and `#try/<id>` to start a playable case directly. The descriptive IDs remain stable when the catalog is reordered. With JavaScript disabled, open the HTML to read the same rules and expandable case records, including any saved notes.
+
+| Label in Decisions | How to interpret it |
+| --- | --- |
+| Product direction | A requested product choice, such as a CLI for everyday Geni and a connected AI account for live assistance. |
+| Build rule | Behavior specified by the cited native guide or implementation. The case runs against sample data. |
+| Astra proposal | A proposed interaction or product behavior that may need implementation or approval. |
+| Build reference | A native constraint, failure boundary or separate test that the preview helps explain. |
+| Pending decision | An unresolved question. A review mark records the reviewer’s assessment and never changes the product rule. |
+
+The four open decisions cover [price validation](../../../dist-prototype/togle-astra-design.html#cases/decisions-pricing), [release readiness](../../../dist-prototype/togle-astra-design.html#cases/decisions-launch), [consent and retention](../../../dist-prototype/togle-astra-design.html#cases/decisions-privacy) and [unconfirmed deliveries](../../../dist-prototype/togle-astra-design.html#cases/decisions-failure). The [native comparison](../../../dist-prototype/togle-astra-design.html#cases/platform-parity) records where the current Geni guide differs from the requested design. Calendar writes in the design assume a separate write-capable integration. Native agent calendars currently provide read-only reports.
+
+## Free and Pro
+
+Open [Compare plans](../../../dist-prototype/togle-astra-design.html#plans) or **Settings → Account & plan**. The single-computer workspace starts on Free, signed out. The paired and live assistance examples use sample Pro accounts. Joining the waitlist keeps Free. **Preview Pro** simulates membership separately. No email, payment, cloud storage or provider request leaves the file.
+
+| Try this | What to verify |
+| --- | --- |
+| [Local scheduling](../../../dist-prototype/togle-astra-design.html#try/plans-guest) | An awake computer can run a scheduled job without Togle sign-in. Provider permissions still apply. |
+| [Free follow-up](../../../dist-prototype/togle-astra-design.html#try/plans-request) | Ask “Keep checking while my laptop is closed”. Declining the offer keeps the draft and the local workspace. |
+| [One-laptop Pro](../../../dist-prototype/togle-astra-design.html#try/plans-monitor) | Approve selected sources. Check staging, production and missing evidence for the specific release revision. The simulated event never runs a sleeping CLI or sends the reply. |
+| [Free notes](../../../dist-prototype/togle-astra-design.html#try/plans-notes) and [private answers](../../../dist-prototype/togle-astra-design.html#try/plans-live) | Finish a meeting with notes or opt into Pro live support with a separate AI connection. Review consent and choose whether to include project evidence. |
+| [Recovery](../../../dist-prototype/togle-astra-design.html#try/plans-restore) | The sync example covers scheduled report history only. Restore missing reports without replacing existing records. |
+| [Cancellation](../../../dist-prototype/togle-astra-design.html#try/plans-cancel) and [outage](../../../dist-prototype/togle-astra-design.html#try/plans-outage) | Turn off renewal, undo it or simulate period end. A service interruption leaves membership intact. Keep local data, approvals and jobs. |
+
+The proposed $8 USD monthly price covers one person. There is no device-count trigger, annual offer or included AI usage. Private live help, Studio, managed remote access, hosted watches and backup are Pro features in this design. Current release availability and production enforcement are separate.
+
+## Validate a change
+
+After building the file, run the optional browser checks from this directory with Playwright and Chromium available. If Playwright is installed elsewhere, set `PLAYWRIGHT_MODULE` to the file URL of its `index.mjs` module. The default engine is Chromium. Set `PLAYWRIGHT_BROWSER` to `firefox` or `webkit` to check another installed engine.
+
+```sh
+node check-browser.mjs reader journeys 1440 1024 390 320
+node check-browser.mjs try/notices-command try/boundaries-usage
+```
+
+`reader` checks the offline archive, decision filters, restart, workspace isolation, review downloads and reopening a saved copy. `journeys` exercises representative interactions through the visible controls. Each width opens every playable case, checking the expected devices, rendering, dialog fit and browser errors. Opening a case alone does not verify each subsequent action.
+
+To add a rule or case, edit its `cases-*.js` area. Keep the case ID stable, add any starting fixture to `case-seeds.js` and drive actions through the regular workspace. Add model assertions and review the path at desktop and phone sizes. The catalog in `cases.js` supplies the interactive reader, the no-script archive and both exports.
 
 ## Try the design
 
-**Design** opens Today. The walkthrough above the workspace explains each change and suggests one action. **Research** opens a separate page with the design rationale, references, linked experiments and proposed usability tests. Returning to Design keeps the current state. Choosing an experiment in Research starts fresh.
+The desktop starts with **One computer**. Open [Devices](../../../dist-prototype/togle-astra-design.html#devices) and choose **Manage → Rename**. Use **Add device** to name another computer or pair a phone. Phone access starts off for every computer. The preview supports one phone at a time. Changing the scenario or reloading resets the sample devices.
+
+Choose **Paired devices** in the preview controls or open [Both](../../../dist-prototype/togle-astra-design.html#both) to try a connected example. Phone previews and cross-device cases can start with sample devices already paired.
+
+Choose **Manage Tasks** to work with Geni across the current task list. **Open Geni** on a task takes you to its individual coordinator. Each tab has its own selection, search and Geni draft. Choose **New task** for a to-do or include a time to schedule work.
+
+| View | What belongs here | What Geni does |
+| --- | --- | --- |
+| [All](../../../dist-prototype/togle-astra-design.html#tasks) | Open and completed tasks, including accepted suggestions and follow-ups. | Highlights work that needs your input. You decide when to delegate. |
+| [Suggested](../../../dist-prototype/togle-astra-design.html#suggested) | Ideas from messages and meetings you can access. | Explains the source. **Add to Tasks** creates one to-do in All. **Dismiss** hides the idea, with Undo. Neither action starts work or sends a reply. |
+| [Scheduled](../../../dist-prototype/togle-astra-design.html#scheduled) | Active, paused and completed schedules, including account routines. | Shows the next runs and keeps reports here. **Add follow-up** creates one linked to-do per ready report. Skipped runs stay in history. |
+
+In [Ask Geni](../../../dist-prototype/togle-astra-design.html#checks), say **Work through my to-dos**. The preview starts up to 12 eligible Work tasks on the selected computer, one at a time. Each result triggers the next task, even after closing the sidebar. Say **Stop after this task** to leave the rest untouched. A request covers the tasks present when it was sent. Personal tasks require an explicit request and phone-only notes stay private.
+
+Use **New task**, [Scheduled](../../../dist-prototype/togle-astra-design.html#scheduled) or **Ask Geni** to enter **Review builds every weekday at 9 AM**. Geni resolves the agent and project. The Scheduled list lets you pause, edit or remove work. The preview recognizes example requests in English with a time at the start or end, including tomorrow, daily, weekdays, weekly day names and time in minutes or hours. Its clock starts at 9:15 AM in Berlin on September 15, 2026. While the HTML stays open, each elapsed minute advances the sample clock. Due tasks produce simulated reports. No external agent or operating system scheduler runs.
+
+**Design** opens Today. The walkthrough above the workspace explains each change and suggests one action. **Cases** opens the product review. **Research** opens a separate page with the design rationale, references, linked experiments and proposed usability tests. Returning to Design keeps the current state. Choosing an experiment in Research starts fresh.
 
 | Fragment | What to try |
 | --- | --- |
-| #start or #setup | Type `pwd` before setup. Pick one Work agent, choose which of its Email, Slack, Jira and Calendar tools to use, then apply the plan. Or skip setup and keep using the shell. |
-| #today | Answer the welcome screen question, review the next request and prepare for the team standup. |
-| #tasks | Reply to a task, follow its agent to the original terminal and open the task again. |
-| #inbox | Filter by Slack or Jira and review a reply in its original thread or issue. Return to All sources and open “Can we ship on Friday?” Choose **When checks pass** and **Watch checks**. The last simulated TSOL check finishes in about seven seconds. Review the new draft and its sending agent. Nothing sends automatically. |
+| [#try/notices-read](../../../dist-prototype/togle-astra-design.html#try/notices-read) | In normal Geni open **Decisions** on one screen and compare the other. Seeing a question and resolving it are separate. Use **Activity** to open running work and scheduled jobs. |
+| [#try/status-manage](../../../dist-prototype/togle-astra-design.html#try/status-manage) | Choose **Work Email → Manage with Geni**. Edit the question. Check once or separately approve recurring reads. Inspect the schedule in Tasks. |
+| [#try/commands-race](../../../dist-prototype/togle-astra-design.html#try/commands-race) | Open the same command on both devices and resolve it once. Compare a one-time decision with [session YOLO](../../../dist-prototype/togle-astra-design.html#try/yolo-revoke). |
+| [#try/tasks-quote](../../../dist-prototype/togle-astra-design.html#try/tasks-quote) | Quote an agent reply. Check that only a sent excerpt appears on the other screen and the draft stays local. |
+| [Automatic tasks](../../../dist-prototype/togle-astra-design.html#try/checks-queue) | Ask Geni to work through your to-dos, close the sidebar and watch Tasks update. |
+| [One-time task](../../../dist-prototype/togle-astra-design.html#try/jobs-once) | Send “Check staging in 1 minute”. Inspect the result in Run history. |
+| [#try/devices-add](../../../dist-prototype/togle-astra-design.html#try/devices-add) | Add a computer, start a session there and rename the computer. The session and draft stay in place. |
+| [#try/devices-phone](../../../dist-prototype/togle-astra-design.html#try/devices-phone) | Pair a phone and choose which tasks and sessions to share. |
+| [#try/jobs-phone](../../../dist-prototype/togle-astra-design.html#try/jobs-phone) | Schedule a job on Remote PC from a phone using Geni on My computer. Check the time zone and confirm the instructions stay off the shared list. |
+| [#try/devices-mismatch](../../../dist-prototype/togle-astra-design.html#try/devices-mismatch) | Reject a mismatched device and then approve a new invitation. The newly paired phone starts with no shared work. |
+| [#try/studio-setup](../../../dist-prototype/togle-astra-design.html#try/studio-setup) | Simulate connecting Studio, choose the single **Togle Microphone** and disconnect. [Try dictation](../../../dist-prototype/togle-astra-design.html#try/preferences-insert) using sample text. |
+| [#try/studio-meeting](../../../dist-prototype/togle-astra-design.html#try/studio-meeting) | After opting in to Studio for meetings, start the sample call. Disconnect Studio. The call pauses until you reconnect and explicitly resume. Compare [an unavailable input at startup](../../../dist-prototype/togle-astra-design.html#try/studio-blocked). |
+| #start or #setup | Type `pwd` before setup. Ask Geni a question, try a goal or choose **Connect Inbox and Calendar**. Check the account and choose **Connect selected tools**. Expand **Connection settings** to pick the CLI and computer. Or skip setup and keep using the shell. |
+| [#coordinate](../../../dist-prototype/togle-astra-design.html#coordinate) | Open **Friday release**. Switch between **Chat** and **Terminal**, then choose **Link task**. Use **Open task** to visit the task and **Open Geni** to return. |
+| [#new-geni](../../../dist-prototype/togle-astra-design.html#new-geni) | Choose a project and a CLI. Add at least one existing or new child session. Set each child’s access. |
+| [#try/geni-mode](../../../dist-prototype/togle-astra-design.html#try/geni-mode) | Pick **Geni** in **New session**. Reuse a Work agent and create a new child on a different computer. [Try the phone flow](../../../dist-prototype/togle-astra-design.html#try/geni-mode-phone). |
+| [#try/geni-new-child](../../../dist-prototype/togle-astra-design.html#try/geni-new-child) | Convert Storefront to Geni and add children directly in the form. Cancel and try again. [Check the last-child rule](../../../dist-prototype/togle-astra-design.html#try/geni-last-child). |
+| [#sessions](../../../dist-prototype/togle-astra-design.html#sessions) | Browse **Ask Geni → Sessions**. Pin an Inbox conversation, return to the **Geni** tab and reopen it beside the current terminal. Choose **Open message** to visit its source. |
+| [#try/geni-sidebar](../../../dist-prototype/togle-astra-design.html#try/geni-sidebar) | Select Friday release in Sessions. Open a shell tab or split. Toggle linked sessions in Terminal, then try the same control in Chat. [Try it on a phone](../../../dist-prototype/togle-astra-design.html#try/geni-phone). |
+| [#try/geni-control](../../../dist-prototype/togle-astra-design.html#try/geni-control) | Open the tagged session from Inbox and review a message for Storefront. Check that only the selected agent received it. |
+| [#try/routing-manage-inbox](../../../dist-prototype/togle-astra-design.html#try/routing-manage-inbox) | Filter Inbox to Work and choose **Manage Inbox**. Open the Work agent’s controls, then ask Inbox Geni about both accounts. |
+| [#try/routing-manage-calendar](../../../dist-prototype/togle-astra-design.html#try/routing-manage-calendar) | Choose **Manage Calendar** in Week or Agenda. Check Personal appointments and plan the whole day. [Try both buttons on a phone](../../../dist-prototype/togle-astra-design.html#try/routing-manage-phone). |
+| [#try/routing-inbox](../../../dist-prototype/togle-astra-design.html#try/routing-inbox) | Ask about both accounts. Read another email, open its thread, then return to the unsent Inbox question. |
+| [#try/routing-calendar](../../../dist-prototype/togle-astra-design.html#try/routing-calendar) | Plan the day across accounts and prepare one event. [Try a disconnected account](../../../dist-prototype/togle-astra-design.html#try/routing-partial). |
+| [#try/routing-direct-inbox](../../../dist-prototype/togle-astra-design.html#try/routing-direct-inbox) | Open the account picker in the Geni panel, talk to Work directly and return to the coordinator. [Try a Calendar agent](../../../dist-prototype/togle-astra-design.html#try/routing-direct-calendar). |
+| [#try/routing-direct-control](../../../dist-prototype/togle-astra-design.html#try/routing-direct-control) | Request a pause, review one source, then resume its checks. [Try changing its assigned agent](../../../dist-prototype/togle-astra-design.html#try/routing-direct-change). |
+| [#live-setup](../../../dist-prototype/togle-astra-design.html#live-setup) | Normal chat and meeting prep work before you connect a sample AI account. Start live support on desktop, ask privately and finish the call. Compare **Private session** with the phone recap. |
+| #today | Ask Geni what needs attention, choose **Plan a goal** or **Watch checks** on Maya’s request. The watched item moves below urgent questions and returns when the staging result is ready. |
+| #goal | Review the proposed Storefront goal. Use the proposed roles or open **Customize plan** to choose an implementer and a reviewer. **Unlink** makes it a standalone goal with an editable project, account and computer. |
+| #failed | Choose **Plan a fix** and **Start plan**. Inspect the implementation and review sessions in **View plan**. After the staging recheck, review the reply and open its supporting terminal. |
+| #tasks | Choose **Open Geni** on **Fix dates in CSV exports** to see its coordinator, or **Open terminal** for Storefront. **Review the welcome screen** has an independent agent and shows **Open agent**. |
+| #inbox | Filter by Slack or Jira and review a reply in its original thread or issue. Return to All sources and open “Can we ship on Friday?” Choose **When checks pass** and **Watch checks**. The last simulated release check finishes in about seven seconds. Review the new draft and its sending account. Nothing sends automatically. |
 | #calendar | Switch between **Agenda** and **Week**, visit Tasks and come back. Each preview device remembers its choice. In Week choose **Find a time**. Compare the suggested slots, change the duration and review guests before sending a simulated invitation. |
-| #meetings | Include a task in a meeting brief. Start live support on desktop and finish with a linked follow-up. |
-| #live | On desktop, try the sample standup. Pause, ask a private question, add a note and switch to Normal. Return to Live meeting and finish. The phone can read the finished recap in Calendar. |
+| #meetings | Include a task in a meeting brief. Start notes on desktop and finish with a linked follow-up. |
+| #live | On desktop, finish the sample standup. Choose **Link to Friday release** to add a follow-up checkbox to the existing task, or **Add to Tasks** for a separate task. The phone can read the finished recap in Calendar. |
 | #settings | Search for a microphone, change the default agent profile or adjust phone access. The gear in Ask Geni opens its own section. |
 | #terminal | Start a shell in storefront, run `pwd`, then use **Link task**. Choose an existing task and a master profile. Try a split or run `npm run dev` on the same port twice. |
-| #devices | See which checks depend on each computer. Try asking Geni “What pauses if TSOL goes offline?” |
-| #both | Answer a question on the phone. Check the count on both screens. Type in Storefront from either permitted screen. Ask Geni on Studio PC and open the same conversation on the phone. |
+| #devices | Rename the computer or choose **Add device**. See which sessions, tools and scheduled tasks depend on each computer. |
+| #both | Answer a question on the phone. Check the count on both screens. Type in Storefront from either permitted screen. Ask Geni on My computer and open the same conversation on the phone. |
 | #phone | Try the same flows using the phone alone. Use the terminal icon in Today or Tasks for sessions. Ask Geni is in the header. Preview options contains the guided prompts and layout controls on a small screen. |
 | #missing or #expired | Open Storefront launch review. Repair only the Work calendar agent’s MCP connection in Claude Code. |
-| #offline | Reconnect TSOL from Devices and return to the original release session. |
+| #offline | Reconnect Remote PC from Devices and return to the original release session. |
 | #research | Review the evidence, open the linked examples and inspect the usability test plan. |
+
+## Try a goal across two devices
+
+Open the [paired example](../../../dist-prototype/togle-astra-design.html#both) and enter “Have Claude Code fix the CSV export, have Codex review it, then draft Maya an update” in Today. The proposed plan names each agent and the project. Expand **Agent instructions** to review or edit each message separately. **Start plan** creates a simulated task and terminal for the first agent. Pause from the phone, inspect the session on desktop and resume. The second agent gets its own task after the first finishes. Changes to permissions, profiles, connectivity or task links can pause the handoff. No step sends email or publishes code.
+
+For a goal without inbox or calendar access, open **First launch** and choose **Try a two-agent goal**. The original shell stays available. A standalone goal ends with **Review result** and **Mark goal done**.
+
+To test a changed result, open **Inbox**, choose **Use draft** on Maya’s Friday email and add a personal note. Choose **When checks pass**, then **Watch checks** and **Review reply**. After the last check finishes, close and reopen review. Sending stays disabled until you compare the current result and explicitly choose your wording. Refreshing an unchanged generated paragraph keeps the rest of the draft. If the paragraph itself changed, preview the replacement or return to your own text.
+
+## Workspace controls
 
 The desktop title bar keeps **Jump to** and **Ask Geni** immediately beside the Windows controls. Double-click the bar or use Maximize to hide the walkthrough and Restore down to bring it back. Minimize and Close only hide the simulated workspace. Restore or reopen it to continue with your draft.
 
 Drag the right edge of the desktop sidebar to resize it. Drag left to show just the icons and right to bring the labels back. Double-click the divider to reset the width. You can also focus the divider with Tab and use the arrow keys. The preview remembers your width on this computer.
 
-The session tree goes from computer to folder to group. Arrow keys navigate the tree. Each pinned folder has a terminal button that asks for a title and an agent button that asks for a title and a profile. Press Enter to accept the suggested title. Each opens a single tab. Use the plus beside Sessions for a different project. Phones keep Today, Tasks, Inbox and Calendar in the bottom bar and open sessions from Today or Tasks.
+[Resize the task list](../../../dist-prototype/togle-astra-design.html#try/tasks-resize) by dragging the divider beside the selected task. All, Suggested and Scheduled share the same width. With the divider focused, use Left and Right for 16-pixel steps, Home and End for the limits, or Enter to reset. Double-click also resets it. Design remembers this width separately from the sidebar and fits it to the available space when Geni opens. Phones and narrow windows keep a full-width list and detail view.
+
+The session tree goes from computer to folder to group. Arrow keys navigate the tree. Each pinned folder offers a shell or agent with a suggested title. Expand setup if you want to change the agent profile. Press Enter to accept the suggested title. Each opens a single tab. Use the plus beside Sessions for a different project. Phones keep Today, Tasks, Inbox and Calendar in the bottom bar and open sessions from Today or Tasks.
 
 A **standalone group** can start with a shell or an agent. Its tabs appear in the main panel. **Link task** selects a task on the same computer and account or creates a new one. The running agent becomes the master. If there is only a shell, choose a profile and a new master opens first. The task’s requests and replies go to that agent. Unlink after stopping or completing active work. The conversation stays with the task, and all tabs, history and drafts stay in the group. Devices with input permission can type directly and keep independent drafts.
 
-Each computer has one ongoing Geni conversation. The phone opens the selected computer’s conversation and can send requests to that computer. Changing context keeps the conversation. Switching computers on the phone keeps their histories and drafts separate. Access is managed per computer under **Devices & access**. An unavailable host never redirects input to a different one.
+## When Geni should interrupt
 
-**Live meeting** is a desktop mode. It uses sample speech, tracks elapsed time and supports private questions, notes and pause or resume. Finishing publishes a sample recap and a suggested task. Only the desktop has access to live support, its private questions and notes. Normal Geni remains available during the call.
+Start with the outcome. Goals, connections and tasks show a short review with the destination and scope. Geni suggests profiles, folders and roles. Open the details to change them. For a new task, a time in the request takes precedence over starting immediately.
 
-**Settings** has one searchable index. Device, usage, keyboard, account and Geni shortcuts open the corresponding editor. The phone shows the selected computer’s Geni information and keeps its own display and notification preferences.
+- [Capture a named task](../../../dist-prototype/togle-astra-design.html#try/requests-title) from Today. Cancel keeps the request available. A search or a phone-only filter prevents an accidental batch of hidden work.
+- [Prepare the next meeting](../../../dist-prototype/togle-astra-design.html#try/requests-next) using one authorized event. Ask the user to choose when coverage is incomplete or start times tie. Reading the calendar never starts audio.
+- [Draft a reply](../../../dist-prototype/togle-astra-design.html#try/requests-recipient) directly when there is one matching conversation. Offer matching threads if there are several. Drafting, applying and sending remain separate actions.
+- Use **Decisions** for questions, reviews and exceptions like a skipped run. Successful reports and optional meeting preparation stay in **Activity**. Resolve the underlying item to clear the decision.
+
+## How Geni sessions work
+
+| Entry point | What keeps the context | Where to return |
+| --- | --- | --- |
+| **Ask Geni** | A CLI profile on a selected computer | Ask Geni on either permitted device |
+| **New session → Geni** or **Make Geni** | An agent with at least one child session and an optional task | The tagged row under **Sessions**, **Ask Geni → Sessions → Geni** or **Open Geni** on a managed task |
+| **Ask Geni** in Inbox | One Inbox coordinator with one internal agent per authorized account, including its email, chat and issue sources | Inbox or **Sessions → Inbox → Ask about Inbox** inside Geni |
+| **Ask Geni** in Calendar | A separate Calendar coordinator with one internal agent per authorized account | Calendar or **Sessions → Calendar → Ask about Calendar** inside Geni |
+| **Manage Tasks** | The current task view and its device and search filters | All, Suggested or Scheduled in Tasks |
+| **Manage Inbox** or **Manage Calendar** | The coordinator for all connected accounts, direct chats and controls for individual account agents | The management button on the page, the account picker inside Ask Geni, or **Account agents** under the relevant tab in Geni sessions |
+| **Draft with Geni** or **Ask about thread** | One conversation per email thread, Slack thread or issue | The original message, **Ask Geni → Sessions → Inbox**, or a pin inside Geni |
+| **Prepare brief** in Calendar | One preparation conversation per event, including selected sources | The event, **Ask Geni → Sessions → Calendar**, or a pin inside Geni |
+| **Live meeting** | Free desktop notes or Pro private help with a connected meeting AI account | The active call, then **Ask Geni → Sessions → Live** on desktop |
+
+Choose **Settings → Ask Geni → Normal Geni CLI** to change the everyday profile. Each profile keeps a separate chat. The phone can switch computers from the top of Ask Geni. Sent messages follow the selected session. Unsent Geni input stays on the screen where you typed it.
+
+**Coordination.** A Geni session can read linked agent sessions across computers in the same account. The user chooses **Read only** or **Read & message** for each link. Project permissions, terminal access, a computer going offline or the global read-only setting can further restrict that link. Review messages separately or as a batch. Changes to participants, permissions or results invalidate an open review. A handoff copies just the proposed text into the recipient’s review. It runs no commands. Pausing coordination leaves the underlying agents running.
+
+**Chat and Terminal.** Chat shows the coordination conversation. Terminal opens the same session’s CLI and shell tabs. Switching views keeps each draft and the selected terminal tab. Toggle the linked session count in either view to inspect agents without changing modes. The list sits beside the terminal on wide screens and above it on narrow screens. Returning from a child terminal restores the parent’s selected view.
+
+**Finding a session.** Each project session appears once. Selecting a row opens that session in the main workspace with its terminal, tabs, splits and task link. The Geni tag adds Chat and controls for linked sessions. Enabling or removing the role keeps the original session and its drafts. **Open Geni** on a task and **Ask Geni → Sessions** let you consult the same agent in a side panel while keeping the current work in place. On a phone that panel fills the screen. The workspace and panel remember their own view and CLI tab.
+
+**Account coordination.** Inbox and Calendar keep their own history and drafts. The active account and source filters narrow the question. Changing a filter restores its matching conversation view. Browsing items leaves the active chat alone. Each account contributes its permitted results, using the verified connection for each service. A missing or failed source produces a partial result. A different account assignment cannot inherit the previous context. This design models logical agents and makes no assumption about keeping CLI processes running.
+
+**Direct access.** Choose **Manage Inbox** or **Manage Calendar** to ask the coordinator about all connected accounts. Open **All accounts** to chat with one account or review its sources. These choices preserve the page filters and selection. The account picker in Ask Geni leads to the same agents. Tools assigned to different profiles appear separately with their computer and service names. The conversation stays with that area, account, verified sources and profile. **Controls** shows source updates and schedules. **Review checks** offers the permitted actions for one source. **Connection** on desktop changes its assignment. A change invalidates the old conversation and any open check review. Returning to the coordinator restores the previous draft. Direct chats stay out of project Sessions and item history.
+
+**Item conversations.** Reading and manual replies create no Geni history. Asking about a thread, generating a reply or preparing an event creates or resumes the corresponding item context on demand. Back to Inbox or Back to Calendar restores the area conversation. Neither account agents nor item conversations appear in the project list. Pins remain inside Geni. A task created from a message keeps its source link and its own session.
+
+**Task links.** Choose **Link task** in either view to create a task or start an available task on the same computer and account. **Open task** always opens the coordinator’s own task. Each linked agent keeps its own task. From Tasks or Today, **Open Geni** opens the managing session, offers a choice when several sessions are linked, or opens the plan for work started from a Geni plan.
+
+**Creating sessions.** Choose Terminal, Agent or Geni in **New session**, including from a project shortcut. **New Geni session** opens the same form with Geni selected. A Geni session requires at least one child. Choose existing agents, use **New child** to prepare one or more new agents, or combine both. Each new child has its own name, project, computer, CLI profile and access level. Switching the parent’s project within the same account preserves child choices. Switching accounts clears them.
+
+**Saving children.** Saving validates the whole selection together. If a new child cannot start, no session is created or converted. Cancel discards all proposed children. Saving in Terminal or Agent mode starts only that session. Every child appears once in its project and keeps its own terminal and task. Reusing an agent adds a link without duplicating it. A regular agent can work with multiple coordinators. Shells and other coordinators cannot be children.
+
+**Conversion.** **Make Geni** offers the same new and existing child choices. The original agent keeps its computer, CLI, tabs, terminal history and task. It leaves its former parents on conversion. If this would leave any parent without a child, first add a replacement there or return the parent to regular agent mode. **Manage Geni session** lets you replace children in one save. Removing a link or choosing **Return to agent** leaves the child sessions intact.
+
+**Conversation identity.** The account, service, resource, computer, profile and connection version identify the context. Switching a connection cannot expose the previous conversation to its replacement. Pinned chats appear in the **Geni** tab of **Ask Geni → Sessions**. Opening one keeps the current page selected. Choose **Open message** or **Open event** to go to its source.
+
+**Live support.** Meeting prep stays in the event’s CLI conversation. Free notes do not require the live AI connection. Pro private answers use the sample AI account under **Account & plan**. The user can include the current release checks explicitly. Finish a call to publish a recap and suggested follow-up to authorized viewers of the event. Private questions and notes appear only in the desktop UI. Both devices are views of the same in-memory demo, so this preview demonstrates the intended visibility rules without providing a real privacy boundary.
+
+**Settings** has one searchable index. Device, usage, keyboard, account and Geni shortcuts open the corresponding editor. The phone shows the selected computer’s Geni information and keeps its own notification and voice preferences.
 
 Ctrl or Command K opens search outside the terminal. Ctrl or Command Shift P opens it from the terminal. Alt G toggles Ask Geni. Escape backs out of a dialog or panel. Use the preview bar for display size, theme, scenario and reset.
 
 ## Agent responsibilities
 
-Togle presents an account view across devices. Geni asks the assigned agent on its own computer to use its MCP tools. Choose one agent for an account and select the services it should handle. Settings also offers per-tool overrides. In the daily scenario one Work Codex profile handles all four tools. The offline, missing and expired scenarios assign just the sample Work calendar to TSOL before simulating the problem. It assumes a working Geni chat and example profiles. Selecting a role never creates a coding terminal.
+Togle presents an account view across devices. Geni asks the assigned agent on its own computer to use its MCP tools. Choose one agent for an account and select the services it should handle. Settings also offers per-tool overrides. In the One computer and Paired devices scenarios one Work Codex profile handles all four tools. The offline, missing and expired scenarios assign just the sample Work calendar to Remote PC before simulating the problem. It assumes a working Geni chat and example profiles. Selecting a role never creates a coding terminal.
 
 | Sample profile | Device | MCP tools |
 | --- | --- | --- |
-| Work Codex | Studio PC | Outlook Mail, Slack, Jira and Outlook Calendar |
-| Work Claude Code | TSOL | Outlook Mail, Slack, Jira and Outlook Calendar |
-| Work Codex, alternate | TSOL | Outlook Mail with read only |
-| Personal Claude Code | Studio PC | Gmail and Google Calendar |
+| Work Codex | My computer | Outlook Mail, Slack, Jira and Outlook Calendar |
+| Work Claude Code | Remote PC | Outlook Mail, Slack, Jira and Outlook Calendar |
+| Work Codex, alternate | Remote PC | Outlook Mail with read only |
+| Personal Claude Code | My computer | Gmail and Google Calendar |
 
-Click the agent on a message or an event to inspect its profile and actions. Try changing the inbox to the read-only agent during a pending reply in Both. The old approval becomes invalid. A host outage or a profile mismatch leaves that source unavailable. Changing the email or calendar assignment pauses scheduled briefings. Removing a role leaves the agent and its tool configuration alone.
+Open **Settings → Connected tools** to inspect a source’s profile and actions. Try changing the inbox to the read-only agent during a pending reply in Both. The old approval becomes invalid. A host outage or a profile mismatch leaves that source unavailable. Changing the email or calendar assignment pauses scheduled briefings. Removing a role leaves the agent and its tool configuration alone.
 
 ## Scope
 
-The two views share in-memory sample data. The clock is fixed to Tuesday, September 15, 2026 in Berlin. Geni matches a small set of requests and offers editable actions. MCP discovery and execution, agent setup, calendar writes, email, Slack replies, Jira comments, schedules, meeting recaps, terminals, account and device management, updates and operating system preferences are simulations. The prototype has no access to actual accounts, microphones, devices, file systems or agent sessions. Reloading resets demo activity. The browser stores pinned folder paths, their demo account labels and each preview device’s calendar view locally when storage is available. Use sample paths. Unpin a folder to remove its saved shortcut. External research links only open when selected.
+The two views share in-memory sample data. The sample day starts at 9:15 AM on Tuesday, September 15, 2026 in Berlin. Remote PC schedules use UTC. Meeting, approval and task timers can still advance. Background polling and scheduled runs are simulated on request. Geni understands example requests and shortcuts. Enter `/help` in normal chat to see them.
+
+The browser never launches a CLI or uses a real provider, paired device, microphone, audio driver or relay. Account changes, delivery receipts, command reviews, session permissions, dictation, app updates and operating system actions use sample state. Reloading resets that state. In Design the browser may retain pinned folder paths, demo account labels, sidebar and task list widths, and each preview device’s calendar view. Use sample paths. Unpin a folder to remove its saved shortcut. External research links open only when selected. Verify actual native behavior, migration, signed installers, hardware and provider access with the relevant builds.

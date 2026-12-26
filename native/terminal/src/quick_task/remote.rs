@@ -7,7 +7,7 @@ use togle_native_terminal::ui::{SessionNames, is_agent_report};
 use togle_session::SharedGroupChange;
 use togle_session::{
     Action, AgentProfile, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup, Reply,
-    SharedSession,
+    SharedSession, launch::Defaults,
 };
 
 mod places;
@@ -104,14 +104,13 @@ impl Remote {
 
     /// The accounts of agents that are installed there.
     pub fn profiles(&self) -> Vec<&AgentProfile> {
-        let Some(setup) = &self.setup else {
-            return Vec::new();
-        };
-        let installed = |profile: &&AgentProfile| {
-            let mut agents = setup.agents.iter();
-            agents.any(|agent| agent.provider == profile.provider && agent.installed)
-        };
-        setup.profiles.iter().filter(installed).collect()
+        let setup = self.setup.as_ref();
+        setup.map(DeviceAgentSetup::installed).unwrap_or_default()
+    }
+
+    /// What new work starts with there.
+    pub fn defaults(&self) -> Option<Defaults<'_>> {
+        self.setup.as_ref().map(DeviceAgentSetup::defaults)
     }
 
     pub fn offers(&self, choice: &Choice) -> bool {
@@ -152,9 +151,7 @@ impl Remote {
         request: Request,
     ) -> Result<(), String> {
         let ticket = match call(action) {
-            Ok(Reply::DeviceReadTicket(ticket)) if !matches!(request, Request::Sending(..)) => {
-                ticket
-            }
+            Ok(Reply::DeviceReadTicket(ticket)) => ticket,
             Ok(Reply::DeviceChatTicket { ticket, .. })
                 if matches!(request, Request::Sending(..)) =>
             {
@@ -163,7 +160,8 @@ impl Remote {
             Ok(Reply::Error(error)) => return Err(error),
             _ => {
                 return Err(
-                    "The device did not confirm the request. Check Agents before retrying.".into(),
+                    "The device did not confirm the request. Check Sessions before retrying."
+                        .into(),
                 );
             }
         };
@@ -196,6 +194,7 @@ impl Remote {
                         provider,
                         profile,
                         folder: self.places.chosen.clone().unwrap_or_default(),
+                        title: String::new(),
                     }
                 };
                 self.issue(call, self.agent(request), Request::Start)
@@ -271,7 +270,7 @@ impl Remote {
             }
             Ok(Reply::Error(error)) => return Err(error),
             Ok(reply) => reply,
-            Err(_) => return Err("The connection changed. Check Agents before retrying.".into()),
+            Err(_) => return Err("The connection changed. Check Sessions before retrying.".into()),
         };
         match (request, reply) {
             (
@@ -295,7 +294,7 @@ impl Remote {
                         });
                     if !current {
                         *choice = None;
-                        return Err("This shared project or its permissions changed. Choose the project again in Agents. Your draft is here.".into());
+                        return Err("This shared project or its permissions changed. Choose the project again in Sessions. Your draft is here.".into());
                     }
                 }
                 self.sessions = sessions;
@@ -314,7 +313,9 @@ impl Remote {
                 self.setup = Some(setup);
                 self.loaded = true;
                 if std::mem::take(&mut self.choose_profile) && choice.is_none() {
-                    *choice = self.profiles().first().map(|first| Choice::profile(first));
+                    let defaults = self.defaults();
+                    let first = defaults.and_then(|all| Some(all.instead(all.offered.first()?)));
+                    *choice = first.map(Choice::profile);
                 }
             }
             (Request::Start, Reply::DeviceAgentResult(DeviceAgentResult::Started(task))) => {
@@ -356,6 +357,10 @@ impl Remote {
                     Request::Sending(task, link_task),
                 )?;
             }
+            // This computer has the message now, and the other one gets it.
+            (request @ Request::Sending(..), Reply::DeviceChatTicket { ticket, .. }) => {
+                self.pending = Some((ticket, request));
+            }
             (Request::Sending(task, true), Reply::PairedTaskCreated { id, scope })
                 if id != 0 && !scope.is_empty() =>
             {
@@ -391,6 +396,7 @@ mod groups;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{launcher::refresh, made_up_host::Held};
     use togle_session::{PairedChat, Provider};
 
     pub(super) fn remote() -> Remote {
@@ -444,6 +450,7 @@ mod tests {
         DeviceAgentSetup {
             create_tasks: false,
             browse_folders: true,
+            plans: false,
             folder: "Project".into(),
             agents: Provider::ALL
                 .into_iter()
@@ -464,6 +471,10 @@ mod tests {
                     name: "Personal".into(),
                 })
                 .collect(),
+            hidden: Vec::new(),
+            profile_choices: false,
+            defaults: None,
+            terminals: None,
         }
     }
 
@@ -494,11 +505,13 @@ mod tests {
                                 provider,
                                 profile,
                                 folder,
+                                title,
                             },
                     } => {
                         assert_eq!(device, "peer");
                         assert_eq!((provider, profile), (Provider::Hermes, "one".into()));
                         assert_eq!(folder, "", "the shared folder itself");
+                        assert_eq!(title, "", "the task names the session");
                         Reply::DeviceReadTicket(10)
                     }
                     Action::DeviceRead { ticket: 10 } => {
@@ -572,6 +585,58 @@ mod tests {
             );
             assert_eq!(sends, 1);
             assert!(!remote.sending());
+        }
+    }
+
+    /// The words stay in the box until the other computer has them. Nothing
+    /// sends them again, also when no answer comes.
+    #[test]
+    fn a_message_goes_out_once_and_holds_no_frame() {
+        for answers in [true, false] {
+            let host = Held::start(move |action| {
+                Some(match action {
+                    Action::StartDeviceRead { .. } => Reply::DeviceReadTicket(4),
+                    Action::DeviceRead { ticket: 4 } => Reply::PairedChat(Box::new(PairedChat {
+                        can_send: true,
+                        conversation: Some("a".repeat(64)),
+                        ..Default::default()
+                    })),
+                    Action::StartPairedMessage { .. } if answers => Reply::DeviceChatTicket {
+                        ticket: 5,
+                        message_id: None,
+                    },
+                    Action::DeviceRead { ticket: 5 } => Reply::Ok,
+                    _ => return None,
+                })
+            });
+            let (mut client, _window) = host.client();
+            let mut call = |action| refresh::call(&mut client, action);
+            let mut remote = remote();
+            let to = Choice::Remote("1".into());
+            let mut choice = Some(to.clone());
+            let draft = Draft {
+                text: "Name the cities".into(),
+                ..Draft::default()
+            };
+            remote.submit(&mut call, &to).unwrap();
+            for _ in 0..20 {
+                assert!(remote.poll(&mut call, &draft, &mut choice).is_none());
+                assert!(remote.sending());
+                assert!(remote.submit(&mut call, &to).is_err());
+            }
+            host.hold(false);
+            let sent = Held::until(|| {
+                let sent = remote.poll(&mut call, &draft, &mut choice);
+                (sent.is_some() || remote.error.is_some()).then_some(sent)
+            });
+            let receipt = ("1".to_owned(), PairedReceipt::Message);
+            assert_eq!(sent, answers.then_some(receipt));
+            let problem = "The connection changed. Check Sessions before retrying.";
+            let problem = (!answers).then_some(problem);
+            assert_eq!(remote.error.as_deref(), problem);
+            let asked = host.asked();
+            let messages = asked.iter().filter(|name| *name == "StartPairedMessage");
+            assert_eq!(messages.count(), 1);
         }
     }
 

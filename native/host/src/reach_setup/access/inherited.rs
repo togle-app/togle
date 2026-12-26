@@ -1,7 +1,7 @@
 //! A device that another device added shares that device's access. It chats
 //! wherever the other one does, until someone turns that off for it by name.
 //! Terminal and YOLO always need a grant of their own.
-use super::{Access, Grant, binding};
+use super::{Access, Grant, Scope, binding};
 use anyhow::Result;
 use togle_native_reach::{DeviceKind, Pass, Roster};
 
@@ -10,10 +10,10 @@ fn off(owner: &str) -> String {
     format!("off:{owner}")
 }
 
-pub(super) fn turned_off(roster: &Roster, pass: &Pass) -> Grant {
+pub(super) fn turned_off(roster: &Roster, pass: &Pass, scope: Option<Scope>) -> Grant {
     Grant {
         owner: off(&roster.owner().device),
-        ..binding(roster, pass)
+        ..binding(roster, pass, scope)
     }
 }
 
@@ -40,7 +40,7 @@ impl Access {
                 return Ok(Some(Grant {
                     chat_epoch: grant.chat_epoch.clone(),
                     control_epoch: grant.control_epoch.clone(),
-                    ..binding(roster, pass)
+                    ..binding(roster, pass, grant.scope.clone())
                 }));
             }
             device = parent;

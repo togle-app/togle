@@ -15,6 +15,8 @@ pub(crate) struct ViewGrant {
     pub terminal: bool,
     pub edit_epoch: Option<String>,
     pub schedule_epoch: Option<String>,
+    /// The device may send invitations, so it reads what a letter asks for.
+    pub meetings: bool,
 }
 
 pub(crate) fn request_id(request: &Value, now: u64) -> Result<&str> {
@@ -37,11 +39,17 @@ pub(crate) fn shared_tasks<'a>(
     sessions: &'a [Session],
     folder: &'a Path,
 ) -> impl Iterator<Item = Task> + 'a {
+    // A phone put these into this folder, so they need no session.
+    let copied: std::collections::BTreeSet<u64> = workspace
+        .phone_tasks()
+        .filter(|(_, place)| shares(folder, Path::new(place)))
+        .map(|(id, _)| id)
+        .collect();
     workspace
         .tasks()
         .into_iter()
         .filter(move |task| {
-            !task.sessions.is_empty()
+            (copied.contains(&task.id) || !task.sessions.is_empty())
                 && task.sessions.iter().all(|id| {
                     sessions
                         .iter()
@@ -90,6 +98,23 @@ fn row(task: &Task, epoch: Option<&str>) -> Option<PairedProjectTask> {
     row.valid().then_some(row)
 }
 
+/// The shared schedules that a device gets, the newest ones when there are more
+/// than one message holds.
+pub(crate) fn shared_schedules<'a>(
+    jobs: &'a [togle_session::ScheduledJob],
+    folder: &Path,
+) -> Vec<&'a togle_session::ScheduledJob> {
+    let mut jobs: Vec<_> = jobs
+        .iter()
+        .filter(|job| shared_schedule(job, folder))
+        .collect();
+    let over = jobs
+        .len()
+        .saturating_sub(togle_session::schedules::JOB_LIMIT);
+    jobs.drain(..over);
+    jobs
+}
+
 pub(crate) fn shared_schedule(job: &togle_session::ScheduledJob, folder: &Path) -> bool {
     job.schedule.service.is_none()
         && job.schedule.meeting.is_none()
@@ -119,6 +144,8 @@ pub fn project_report(
         | WorkspaceView::InboxAgents
         | WorkspaceView::GithubAgents
         | WorkspaceView::CalendarAgents
+        | WorkspaceView::BriefRequests
+        | WorkspaceView::CalendarChanges
         | WorkspaceView::GroupChanges
         | WorkspaceView::AgentSetup
         | WorkspaceView::AgentUsage => {
@@ -130,7 +157,9 @@ pub fn project_report(
         return Ok(base);
     }
     if view == WorkspaceView::Inbox {
-        return Ok(Inbox::shared(workspace, folder).report(base, grant.edit_epoch.as_deref()));
+        let shared = Inbox::shared(workspace, folder);
+        let epoch = grant.edit_epoch.as_deref();
+        return Ok(shared.report(workspace, base, epoch, grant.meetings));
     }
     if view == WorkspaceView::Calendar {
         return Ok(calendar_view(workspace, folder, base, (now / 1000) as i64));
@@ -149,9 +178,9 @@ pub fn project_report(
             Some(result)
         })
         .collect();
-    use togle_session::schedules::{Details, HISTORY_LIMIT, JOB_LIMIT, RunSummary, ScheduleRef};
+    use togle_session::schedules::{Details, HISTORY_LIMIT, Reason, RunSummary, ScheduleRef};
     let scheduled = workspace.scheduled_jobs((now / 1000) as i64);
-    let jobs=scheduled.jobs.iter().filter(|job|shared_schedule(job,folder)).take(JOB_LIMIT)
+    let jobs=shared_schedules(&scheduled.jobs,folder).into_iter()
         .map(|job| {
             let title=redacted(&job.schedule.title,180).split_whitespace().collect::<Vec<_>>().join(" ");
             let title=title.replace(char::is_control,"");
@@ -162,9 +191,13 @@ pub fn project_report(
             if let Some(epoch)=&grant.schedule_epoch{
                 // This is deliberately a timeline, not a transcript. Session IDs,
                 // error strings and local profile paths stay on this machine.
+                // `Reason` lets the fixed words about a skipped run through.
                 let previous=scheduled.history.get(&job.id).into_iter().flatten().rev();
-                let history=job.latest.iter().chain(previous)
-                    .take(HISTORY_LIMIT).map(|run|RunSummary{at:run.at,state:run.state}).collect();
+                let mut runs=job.latest.iter().chain(previous);
+                let listed:Vec<_>=runs.by_ref().take(HISTORY_LIMIT).collect();
+                let history=listed.iter().map(|run|RunSummary{at:run.at,state:run.state}).collect();
+                let reasons=listed.iter().filter_map(|run|Reason::of(run)).collect();
+                let earlier=runs.next().is_some()||scheduled.earlier.contains_key(&job.id);
                 let details=Details{
                     target:ScheduleRef{id:job.id,version:job.version,grant:epoch.clone()},
                     time:chrono::NaiveTime::parse_from_str(&job.schedule.time,"%H:%M")
@@ -172,6 +205,8 @@ pub fn project_report(
                     repeat:job.schedule.repeat,
                     timezone:job.schedule.timezone.clone(),
                     history,
+                    earlier,
+                    reasons,
                 };
                 if details.valid(){summary["details"]=json!(details);}
             }
@@ -188,6 +223,7 @@ pub(crate) fn change_task(
     sessions: &[Session],
     folder: &Path,
     epoch: Option<&str>,
+    planned: impl Fn(u64) -> bool,
     now: u64,
     request: &Value,
 ) -> Result<Value> {
@@ -198,7 +234,7 @@ pub(crate) fn change_task(
     ) {
         (None, _) => ProjectTaskResult::Denied,
         (Some(epoch), Ok(change)) if change.valid() => {
-            save(workspace, sessions, folder, epoch, change)
+            save(workspace, sessions, folder, epoch, planned, change)
         }
         _ => ProjectTaskResult::Invalid,
     };
@@ -210,6 +246,7 @@ fn save(
     sessions: &[Session],
     folder: &Path,
     epoch: &str,
+    planned: impl Fn(u64) -> bool,
     change: ProjectTaskChange,
 ) -> ProjectTaskResult {
     if change.revision.grant != epoch {
@@ -233,6 +270,10 @@ fn save(
                 return ProjectTaskResult::Invalid;
             }
             task.title = title.into();
+        }
+        // A plan that still runs says when its task is done.
+        ProjectTaskEdit::SetDone { done } if task.done != done && planned(task.id) => {
+            return ProjectTaskResult::Changed;
         }
         ProjectTaskEdit::SetDone { done } => task.done = done,
     }

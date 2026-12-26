@@ -61,6 +61,42 @@ pub struct RequestDetails {
     /// Togle does not know this tool. Only a person at this computer decides.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub here_only: bool,
+    /// What sets the command apart from an ordinary one, in plain words: it
+    /// runs outside the sandbox of its agent, or in the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Stands for exactly this request. A decision gives it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+}
+
+/// A request that a person saw before they turned YOLO on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenRequest {
+    pub request: u64,
+    /// `RequestDetails::mark`. Absent if the host did not give one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+}
+
+/// Whether something runs in another folder than this one of its session. The
+/// same folder can be written in several ways.
+pub fn in_another_folder(asked: &str, session: &str) -> bool {
+    fn plain(path: &str) -> String {
+        let path = match path.strip_prefix(r"\\?\UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
+        };
+        let mut start = path.chars();
+        let letter = start.next().is_some_and(|ch| ch.is_ascii_alphabetic());
+        let (path, end) = if letter && start.next() == Some(':') || path.starts_with(r"\\") {
+            (path.replace('/', r"\").to_lowercase(), '\\')
+        } else {
+            (path, '/')
+        };
+        path.trim_end_matches(end).to_owned()
+    }
+    !asked.is_empty() && plain(asked) != plain(session)
 }
 
 /// "mcp__claude_ai_Slack__sendMessage" reads "Slack · Send Message".
@@ -125,6 +161,70 @@ mod tests {
                 &crate::SecretText(token.repeat(43))
             ));
         }
+    }
+
+    #[test]
+    fn a_folder_is_another_one_only_if_its_place_differs() {
+        let same = [
+            ("/work/shop", "/work/shop/"),
+            ("/", "/"),
+            (r"D:\work\shop", r"d:\Work\shop\"),
+            (r"D:\work\shop", "D:/work/shop"),
+            (r"\\?\D:\work\shop", r"D:\work\shop"),
+            (r"\\?\UNC\server\share", r"\\server\share"),
+            // Nothing says where it runs.
+            ("", "/work/shop"),
+        ];
+        for (asked, session) in same {
+            assert!(!in_another_folder(asked, session), "{asked}");
+        }
+        let other = [
+            ("/work/shop/api", "/work/shop"),
+            ("/work/Shop", "/work/shop"),
+            ("/", "/work/shop"),
+            (r"D:\work\shop\api", r"D:\work\shop"),
+            (r"C:\work\shop", r"D:\work\shop"),
+        ];
+        for (asked, session) in other {
+            assert!(in_another_folder(asked, session), "{asked}");
+        }
+    }
+
+    /// Neither an earlier window nor an earlier host knows the new fields.
+    #[test]
+    fn decisions_read_with_and_without_what_the_person_saw() {
+        use crate::Action;
+        use serde_json::{from_value, json, to_value};
+        let tag = |action: &Action| to_value(action).unwrap();
+        let old = Action::CodexDecide {
+            session: 3,
+            request: 7,
+            allow: true,
+            always: false,
+            mark: None,
+        };
+        let mut sent = tag(&old);
+        assert!(sent.get("mark").is_none());
+        sent["mark"] = json!("ab");
+        let read: Action = from_value(sent).unwrap();
+        assert!(matches!(read, Action::CodexDecide { mark: Some(mark), .. } if mark == "ab"));
+        let old = Action::SetCodexYolo {
+            session: 3,
+            enabled: true,
+            version: 9,
+            seen: None,
+        };
+        let mut sent = tag(&old);
+        assert!(sent.get("seen").is_none());
+        let read: Action = from_value(sent.clone()).unwrap();
+        assert!(matches!(read, Action::SetCodexYolo { seen: None, .. }));
+        sent["seen"] = json!([{"request": 7}, {"request": 8, "mark": "ab"}]);
+        let Action::SetCodexYolo { seen, .. } = from_value(sent).unwrap() else {
+            panic!("another action");
+        };
+        let seen = seen.unwrap();
+        assert_eq!((seen[0].request, seen[0].mark.as_deref()), (7, None));
+        assert_eq!((seen[1].request, seen[1].mark.as_deref()), (8, Some("ab")));
     }
 
     #[test]

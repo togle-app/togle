@@ -1,24 +1,57 @@
-use crate::Window;
+use crate::{
+    Window,
+    notes::{self, Tone},
+};
 use anyhow::{Result, bail};
 use eframe::egui;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_session::{Action, AgentDirectory, LocalSetup, Provider, Reply, Session};
+use togle_native_terminal::{
+    pages::tree::Filter,
+    ui::Symbol,
+    view::{self, Look, btn, col, empty, icon},
+};
+use togle_session::{Action, AgentDirectory, LocalSetup, Reply, Session};
 
+mod accounts;
+mod agent;
 mod agent_settings;
 mod agents;
+mod around;
+pub(crate) mod asked;
+mod automation;
 mod chrome;
+mod computers;
 mod desk;
 mod dev_reload;
+mod devices;
+mod focus;
 mod geni;
+mod goals;
 mod install_lines;
+mod jump;
+pub(crate) mod keys;
 mod new_session;
+mod over;
+mod person;
+mod places;
+mod plans;
 mod previous;
 pub(crate) mod refresh;
+mod services;
+mod sessions;
+mod settings;
 mod shortcuts;
 pub(crate) mod steady;
 mod task_agent;
+mod tasks;
+mod team;
+mod today;
+#[cfg(test)]
+mod tour;
+#[cfg(test)]
+pub(crate) use tour::listen;
 mod unseen;
 mod usage;
 use desk::Desk;
@@ -26,42 +59,39 @@ pub(crate) use unseen::raise_open_window;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Page {
-    Agents,
+    Today,
     Tasks,
     Inbox,
     Meetings,
+    Devices,
+    /// The terminal of an agent.
+    Agents,
+    /// The same with the list of all sessions beside it. In a narrow window
+    /// there is only the list.
+    Sessions,
+    /// The settings. They lie over the page that was open before.
     AiConnection,
 }
 
-use togle_native_terminal::ui::SessionFilter;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsSection {
-    Agents,
+    General,
     Connection,
+    Tools,
     Devices,
+    Geni,
+    Agents,
     Terminals,
+    Usage,
     Voice,
     Keys,
+    Updates,
 }
 
-fn settings_card(ui: &egui::Ui) -> egui::Frame {
-    let palette = togle_native_terminal::theme::palette(ui.visuals());
-    egui::Frame::NONE
-        .fill(palette.bg)
-        .stroke(egui::Stroke::new(1.0_f32, palette.line))
-        .corner_radius(14)
-        .inner_margin(egui::Margin {
-            left: 14,
-            right: 14,
-            top: 12,
-            bottom: 9,
-        })
-        .outer_margin(egui::Margin {
-            bottom: 10,
-            ..Default::default()
-        })
-}
+/// How often the list of sessions is read again.
+const LISTS: Duration = Duration::from_secs(2);
+const LOOKS_ONLY: &str =
+    "An agent opened this window, so it can only look. Open Togle yourself to make changes.";
 
 pub struct Launcher {
     client: Client,
@@ -70,12 +100,24 @@ pub struct Launcher {
     desk: Desk,
     /// The agent that was in front when the app closed.
     last: desk::Last,
-    filter: SessionFilter,
+    /// Which sessions the wide list shows.
+    filter: Filter,
     session_search: String,
     agents: agents::AgentList,
     usage: usage::UsagePane,
     page: Page,
-    navigation: chrome::Navigation,
+    /// The last page that was not the settings.
+    behind: Page,
+    around: around::Around,
+    /// Geni sessions, their page and their dialogs.
+    leading: team::Leading,
+    partners: sessions::Partners,
+    jump: Option<jump::Open>,
+    plans: crate::plans::Plans,
+    keys: keys::Keys,
+    /// The edge of the window that someone took hold of.
+    #[cfg(windows)]
+    edge: Option<egui::ResizeDirection>,
     tasks: crate::tasks::TaskPanel,
     previous_tasks: previous::PreviousTasks,
     host_update: crate::host_update::HostUpdate,
@@ -83,6 +125,8 @@ pub struct Launcher {
     inbox: crate::services::ServicePanel,
     meetings: crate::services::ServicePanel,
     preparation: crate::meetings::Preparation,
+    /// What an Inbox agent said before, on its way to its chat.
+    past: Option<accounts::PastRead>,
     quick_task: crate::quick_task::QuickTask,
     shortcuts: shortcuts::Shortcuts,
     devices: crate::devices::Devices,
@@ -97,32 +141,38 @@ pub struct Launcher {
     desktop_alerts: Option<crate::desktop_linux::DesktopAlerts>,
     #[cfg(target_os = "macos")]
     desktop_menu: Option<crate::desktop_macos::DesktopMenu>,
+    settings: settings::Settings,
     settings_jump: Option<SettingsSection>,
     reload_request: Option<PathBuf>,
     reload_after: Option<Instant>,
     geometry: Option<dev_reload::Geometry>,
     refreshed: Option<Instant>,
+    /// When the window asked a host that waits whether it goes on.
+    asked_host: Option<Instant>,
+    reads: refresh::Window,
     session_read: refresh::Pending,
+    /// The setup and the other agents, while one installs.
+    install_reads: (refresh::Watch, refresh::Watch),
     /// Smooths what an older host says about its agents.
     steady: steady::Steady,
     looks: task_agent::Looks,
+    today: today::TodayPage,
+    goals: goals::GoalsState,
+    /// The computer that someone came to Devices for.
+    device_in_front: Option<String>,
+    /// What the host still works on for this window.
+    asked: asked::Asked,
     /// What the window keeps while nobody sees it.
     sight: unseen::Sight,
     /// When it last looked for a request of another program.
     looked: Option<Instant>,
+    wanted: refresh::Pending,
     checked_compatibility: Option<Instant>,
     setup: LocalSetup,
     directory: AgentDirectory,
     agent_settings: agent_settings::AgentSettings,
-    local: bool,
-    provider: Option<Provider>,
-    /// The chosen agent that runs in a terminal without a Chat.
-    terminal_agent: Option<String>,
-    custom_program: bool,
     program: String,
     arguments: String,
-    profile: Option<String>,
-    edit: Option<(Option<String>, String)>,
     folder: String,
     error: Option<String>,
 }
@@ -148,12 +198,20 @@ impl Launcher {
             sessions: Vec::new(),
             desk: Desk::new(ghostty, endpoint),
             last: desk::Last::load(),
-            filter: SessionFilter::All,
+            filter: Filter::All,
             session_search: String::new(),
             agents: agents::AgentList::load(),
             usage: usage::UsagePane::default(),
-            page: Page::Tasks,
-            navigation: chrome::Navigation::load(),
+            page: Page::Today,
+            behind: Page::Today,
+            around: around::Around::load(),
+            leading: team::Leading::default(),
+            partners: sessions::Partners::default(),
+            jump: None,
+            plans: crate::plans::Plans::default(),
+            keys: keys::Keys::default(),
+            #[cfg(windows)]
+            edge: None,
             tasks: crate::tasks::TaskPanel::default(),
             previous_tasks: previous::PreviousTasks::default(),
             host_update: crate::host_update::HostUpdate::new(update_record),
@@ -161,6 +219,7 @@ impl Launcher {
             inbox: crate::services::ServicePanel::default(),
             meetings: crate::services::ServicePanel::default(),
             preparation: crate::meetings::Preparation::default(),
+            past: None,
             quick_task: crate::quick_task::QuickTask::load(),
             shortcuts: shortcuts::Shortcuts::load(),
             devices: crate::devices::Devices::default(),
@@ -175,28 +234,31 @@ impl Launcher {
             desktop_alerts: None,
             #[cfg(target_os = "macos")]
             desktop_menu: None,
+            settings: settings::Settings::default(),
             settings_jump: None,
             reload_request: dev_reload::request(),
             reload_after: None,
             geometry: None,
             refreshed: None,
+            asked_host: None,
+            reads: Default::default(),
             session_read: Default::default(),
+            install_reads: Default::default(),
             steady: steady::Steady::default(),
             looks: Default::default(),
+            today: today::TodayPage::default(),
+            goals: goals::GoalsState::default(),
+            device_in_front: None,
+            asked: Default::default(),
             sight: unseen::Sight::default(),
             looked: None,
+            wanted: Default::default(),
             checked_compatibility: None,
             setup,
             directory: AgentDirectory::default(),
             agent_settings: agent_settings::AgentSettings::default(),
-            local: true,
-            provider: None,
-            terminal_agent: None,
-            custom_program: false,
             program: String::new(),
             arguments: String::new(),
-            profile: None,
-            edit: None,
             folder: std::env::current_dir()?.display().to_string(),
             error: None,
         };
@@ -216,6 +278,7 @@ impl Launcher {
     /// Opening a new session needs a current list. An already visible
     /// terminal can keep drawing while the host scans archived sessions.
     fn poll_sessions(&mut self, ctx: &egui::Context) -> Result<()> {
+        self.follow_install();
         if let Some(last) = self.refreshed {
             let Some(result) =
                 self.session_read
@@ -228,10 +291,29 @@ impl Launcher {
         } else {
             self.refresh()?;
         }
-        if self.setup.agents.iter().any(|agent| agent.installing) {
-            self.reload_setup()?;
-        }
         Ok(())
+    }
+
+    /// While an agent installs, its progress comes with the setup.
+    pub(super) fn follow_install(&mut self) {
+        let (setup, directory) = &mut self.install_reads;
+        if !self.setup.agents.iter().any(|agent| agent.installing) {
+            setup.pause();
+            directory.pause();
+            return;
+        }
+        let every = std::time::Duration::from_secs(1);
+        if let Some(Ok(Reply::LocalSetup(latest))) =
+            setup.read(&mut self.client, every, || Action::LocalSetup)
+        {
+            self.setup = latest;
+        }
+        if self.client.supports_agent_directory()
+            && let Some(Ok(Reply::AgentDirectory(latest))) =
+                directory.read(&mut self.client, every, || Action::AgentDirectory)
+        {
+            self.directory = latest;
+        }
     }
 
     fn apply_sessions(&mut self, reply: Reply) -> Result<()> {
@@ -249,15 +331,15 @@ impl Launcher {
     }
 
     fn show_protocol_update(&mut self, ctx: &egui::Context) {
-        let retry = egui::CentralPanel::default()
-            .show(ctx, |ui| {
-                ui.heading(togle_session::UPDATE_REQUIRED);
-                ui.label(
-                    "Update Togle Native Dev so the app and host use the same session protocol.",
-                );
-                ui.button("Check again").clicked()
-            })
-            .inner;
+        let retry = view::page(ctx, |ui| {
+            let p = view::colors(ui);
+            let words = "Update Togle on this computer, then check again.";
+            let mark = icon(Symbol::Refresh, 29.);
+            let page = empty(p, mark, togle_session::UPDATE_REQUIRED, words)
+                .kid(btn(p, Look::Primary, "Check again").on(()));
+            let page = col().fill(p.paper).ink(p.body).kid(page);
+            !view::show(ui, ui.max_rect(), page).actions.is_empty()
+        });
         let interval = Duration::from_secs(2);
         ctx.request_repaint_after(interval);
         if retry
@@ -270,7 +352,8 @@ impl Launcher {
                 self.checked_compatibility = None;
                 self.desk.clear();
                 self.refreshed = None;
-                self.error = self.reload_setup().err().map(|error| error.to_string());
+                self.error = None;
+                self.reload_setup();
                 ctx.request_repaint();
             }
         }
@@ -280,27 +363,35 @@ impl Launcher {
     fn toggle_quick_task(&mut self) {
         self.quick_task.toggle();
         if self.quick_task.is_open() {
-            self.error = self.refresh().err().map(|error| error.to_string());
+            self.error = None;
+            self.reload_sessions();
         }
     }
 
     fn show_quick_task(&mut self, ctx: &egui::Context) -> Option<crate::quick_task::Destination> {
-        self.quick_task.show(
+        let done = self.quick_task.show(
             ctx,
             &mut self.client,
             &self.sessions,
             &self.agents.names,
             &mut self.setup,
             &self.folder,
-        )
+        );
+        if self.quick_task.took_setup() {
+            self.setup_is_new();
+        }
+        done
     }
 
+    /// An agent of another computer comes to the front.
     fn suspend_local(&mut self) {
+        self.leave_over();
         self.desk.suspend();
     }
 
     fn open(&mut self, requested: u64) -> Result<&mut Window> {
         crate::pane_sync::requested_pane(&self.sessions, requested)?;
+        self.leave_over();
         self.paired.show_local();
         self.desk.open(&self.sessions, requested)
     }
@@ -335,98 +426,22 @@ impl Launcher {
         Ok(())
     }
 
+    /// Reads the list again now. The last one stays until the new one is
+    /// there, so no frame waits for it.
+    fn list_again(&mut self) {
+        self.refreshed = self.refreshed.and_then(|at| at.checked_sub(LISTS));
+    }
+
     /// Keeps the sessions current behind a page that doesn't list them.
     fn refresh_sessions(&mut self, ctx: &egui::Context) {
-        let every = Duration::from_secs(2);
+        let every = LISTS;
         if self.refreshed.is_none_or(|at| at.elapsed() >= every)
-            && let Err(error) = self.refresh()
+            && let Err(error) = self.poll_sessions(ctx)
         {
             self.error = Some(error.to_string());
             self.refreshed = Some(Instant::now());
         }
         ctx.request_repaint_after(every);
-    }
-
-    fn show_settings(&mut self, ctx: &egui::Context) {
-        let jump = self.settings_jump.take();
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("settings-sections")
-                .show(ui, |ui| {
-                    if ui.available_width() >= 630.0 {
-                        ui.columns(2, |columns| {
-                            self.show_account_settings(&mut columns[0], jump);
-                            self.show_device_settings(&mut columns[1], jump);
-                        });
-                    } else {
-                        self.show_account_settings(ui, jump);
-                        self.show_device_settings(ui, jump);
-                    }
-                });
-        });
-    }
-
-    fn show_account_settings(&mut self, ui: &mut egui::Ui, jump: Option<SettingsSection>) {
-        #[cfg(target_os = "linux")]
-        if let Some(alerts) = &mut self.desktop_alerts {
-            settings_card(ui).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.heading("Keys");
-                alerts.quick_task_settings(ui);
-            });
-        }
-        let agents = settings_card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            self.host_update.show(ui, &mut self.client);
-            self.agent_settings(ui);
-        });
-        if jump == Some(SettingsSection::Agents) {
-            agents.response.scroll_to_me(Some(egui::Align::TOP));
-        }
-        settings_card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            if self.previous_tasks.show(ui, &mut self.client) {
-                self.tasks.refresh(ui.ctx(), &mut self.client);
-            }
-        });
-        let connection = settings_card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let wish = self.geni.settings(ui, &mut self.client);
-            self.agents
-                .sorting_preference(ui, &mut self.client, self.geni.sorting_connection());
-            wish
-        });
-        if let Some(wish) = connection.inner
-            && let Err(error) = self.sign_in_for_geni(wish)
-        {
-            self.geni.account_failed(error.to_string());
-        }
-        if jump == Some(SettingsSection::Connection) {
-            connection.response.scroll_to_me(Some(egui::Align::TOP));
-        }
-        self.show_voice_settings(ui, jump);
-    }
-
-    fn show_voice_settings(&mut self, ui: &mut egui::Ui, jump: Option<SettingsSection>) {
-        use crate::voice::Voice;
-        type Section = fn(&mut Voice, &mut egui::Ui);
-        let Some(voice) = &mut self.voice else {
-            return;
-        };
-        let cards: [(_, _, Section); 2] = [
-            (SettingsSection::Voice, "Voice", Voice::settings),
-            (SettingsSection::Keys, "Keys", Voice::key_settings),
-        ];
-        for (section, title, show) in cards {
-            let card = settings_card(ui).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.heading(title);
-                show(voice, ui);
-            });
-            if jump == Some(section) {
-                card.response.scroll_to_me(Some(egui::Align::TOP));
-            }
-        }
     }
 
     /// Voice typing starts with the window and does what its keys ask for.
@@ -466,80 +481,16 @@ impl Launcher {
         }
     }
 
-    /// ChatGPT signs in through Codex, in a terminal on the Agents page.
-    fn sign_in_for_geni(&mut self, wish: togle_native_terminal::ui::assistant::Wish) -> Result<()> {
-        use togle_native_terminal::ui::assistant::Wish;
-        let id = match wish {
-            Wish::SignIn(id) => id,
-            Wish::Add { name, default } => {
-                let provider = togle_session::Provider::Codex;
-                let id = None;
-                match self
-                    .client
-                    .call(Action::SaveProfile { provider, id, name })?
-                {
-                    Reply::Profile(profile) => {
-                        self.reload_setup()?;
-                        if default {
-                            self.geni.use_account(profile.id.clone());
-                        }
-                        profile.id
-                    }
-                    Reply::Error(error) => bail!("{error}"),
-                    _ => bail!("Unexpected response from the local host"),
-                }
-            }
-        };
-        self.request(Action::SignInCodex {
-            id,
-            device_code: false,
-        })?;
-        self.page = Page::Agents;
-        Ok(())
-    }
-
-    fn show_device_settings(&mut self, ui: &mut egui::Ui, jump: Option<SettingsSection>) {
-        let devices = settings_card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            self.devices
-                .show(ui, &mut self.client, jump == Some(SettingsSection::Devices));
-        });
-        if jump == Some(SettingsSection::Devices) {
-            devices.response.scroll_to_me(Some(egui::Align::TOP));
-        }
-        settings_card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            togle_native_terminal::theme::show_appearance(ui);
-            self.shortcuts.settings(ui);
-        });
-        let show_program = jump == Some(SettingsSection::Terminals);
-        let terminals = settings_card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            self.local_terminals(ui, show_program);
-            if let Some(selection) = self.paired.standalone_terminals(ui) {
-                self.paired.enter(ui.ctx(), &mut self.client, selection);
-                if self.paired.in_use() {
-                    self.suspend_local();
-                    self.page = Page::Agents;
-                    ui.ctx().request_repaint();
-                }
-            }
-        });
-        if show_program {
-            terminals.response.scroll_to_me(Some(egui::Align::TOP));
-        }
-    }
-
-    /// A fresh interactive launch can acquire its own keyboard once.
-    /// A reply to an existing conversation must leave its writer alone.
-    fn show_delivered(&mut self, id: u64, pid: u32, focus_cli: bool) -> Result<()> {
-        self.refresh()?;
+    /// Opens a session that the list has now. A fresh interactive launch can
+    /// acquire its own keyboard once. A reply to an existing conversation must
+    /// leave its writer alone.
+    fn show_listed(&mut self, id: u64, pid: u32, focus_cli: bool) -> Result<()> {
         if !self
             .sessions
             .iter()
             .any(|row| row.id == id && row.pid == pid && row.parent.is_none())
         {
-            bail!("The session changed. Check Agents before opening it again.")
+            bail!("The session changed. Check Sessions before opening it again.")
         }
         let window = self.open(id)?;
         if focus_cli && window.master_process() == Some((pid, false)) {
@@ -547,36 +498,6 @@ impl Launcher {
         }
         self.last.keep(self.desk.shown());
         Ok(())
-    }
-
-    fn request(&mut self, action: Action) -> Result<()> {
-        match self.client.call(action)? {
-            Reply::Started(session) => {
-                let focus = session.cli.is_some() || session.program.is_some();
-                self.show_delivered(session.id, session.pid, focus)?;
-            }
-            Reply::Profile(profile) => {
-                self.profile = Some(profile.id);
-                self.edit = None;
-                self.reload_setup()?;
-            }
-            Reply::Ok => self.reload_setup()?,
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Unexpected response from the local host"),
-        }
-        Ok(())
-    }
-
-    fn reload_setup(&mut self) -> Result<()> {
-        match self.client.call(Action::LocalSetup)? {
-            Reply::LocalSetup(setup) => {
-                self.setup = setup;
-                self.reload_directory();
-                Ok(())
-            }
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not read local agents and profiles"),
-        }
     }
 
     /// The other agents of this computer. An older host doesn't know them.
@@ -594,36 +515,61 @@ impl eframe::App for Launcher {
         if let Some(voice) = &mut self.voice {
             voice.hook(ctx, input);
         }
+        #[cfg(windows)]
+        if let Some(edge) = chrome::take_edge(input) {
+            self.edge = Some(edge);
+        }
+        self.keys.watch(ctx, input);
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.draw(ctx, frame);
+        #[cfg(windows)]
+        chrome::edge_cursor(ctx);
+    }
+}
+
+impl Launcher {
+    fn draw(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.reads.prepare(ctx, &self.client);
         if let Some(geometry) = self.geometry.take() {
             geometry.apply(ctx);
         }
+        #[cfg(windows)]
+        if let Some(edge) = self.edge.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(edge));
+        }
+        if self.page != Page::AiConnection {
+            self.behind = self.page;
+            self.settings.open = false;
+        }
+        let quick = self.quick_task.is_open();
+        self.settings.general.tell_windows(ctx, quick);
         self.desk.next_frame(ctx);
         self.paired.next_frame();
         self.looks.next_frame();
         #[cfg(any(windows, target_os = "macos"))]
         crate::desktop_motion::refresh(ctx);
-        #[cfg(windows)]
-        chrome::window_resize(ctx);
         let unseen = self.is_unseen(ctx, frame);
-        let terminal_page = self.page == Page::Agents && !self.covered();
-        if !self.client.update_required() && (!terminal_page || unseen) {
-            self.geni.refresh(ctx, &mut self.client, terminal_page);
-            if !terminal_page {
+        let terminal = self.in_view().has_terminal() && !self.covered();
+        if !self.client.update_required() {
+            self.geni.refresh(ctx, &mut self.client);
+            if !terminal {
                 self.paired
                     .finish_pending(ctx, &mut self.client, &self.desk.ghostty);
             }
         }
         // An answer that waits must not depend on the page that shows.
         self.preparation.collect(ctx, &mut self.client);
-        self.meetings.settle(&self.client);
-        self.inbox.settle(&self.client);
+        self.meetings.settle(ctx, &mut self.client);
+        self.inbox.settle(ctx, &mut self.client);
+        self.settle_asked(ctx);
         if !unseen && self.reload_when_clean(ctx) {
             return;
         }
         self.update_voice(ctx, frame);
+        #[cfg(not(windows))]
+        let tray_available = false;
         #[cfg(windows)]
         let (review, quick, tray_available) = {
             if self.tray.is_none() {
@@ -635,7 +581,11 @@ impl eframe::App for Launcher {
                 .tray
                 .as_mut()
                 .map_or_else(crate::tray::Events::default, |tray| {
-                    tray.poll(ctx, self.geni.unread())
+                    let general = &self.settings.general;
+                    let about = general
+                        .previews()
+                        .then(|| self.geni.first_unread(&self.agents.names));
+                    tray.poll(ctx, general.alerts(self.geni.unread()), about.flatten())
                 });
             let capture = self.preparation.is_recording();
             if let Some(tray) = &mut self.tray {
@@ -652,6 +602,10 @@ impl eframe::App for Launcher {
                         .sessions
                         .iter()
                         .any(|session| session.working && !session.ended),
+                saving: match leaving {
+                    true => self.saving(),
+                    false => Vec::new(),
+                },
             };
             let closing = self
                 .window_lifecycle
@@ -675,8 +629,7 @@ impl eframe::App for Launcher {
             (events.review, events.quick, tray_available)
         };
         if self.client.update_required() {
-            #[cfg(windows)]
-            chrome::titlebar(ctx, None, 0, tray_available, |_| {});
+            self.show_bare_bar(ctx, tray_available);
             self.show_protocol_update(ctx);
             return;
         }
@@ -685,15 +638,17 @@ impl eframe::App for Launcher {
             self.desk.clear();
             self.refreshed = None;
             self.agents.reconnected();
+            self.partners = sessions::Partners::default();
             self.host_update.reset();
             self.geni.host_reconnected();
-            self.error = self.reload_setup().err().map(|error| error.to_string());
+            self.error = None;
+            self.reload_setup();
         }
         #[cfg(target_os = "linux")]
         let (review, quick) = self
             .desktop_alerts
             .get_or_insert_with(|| crate::desktop_linux::DesktopAlerts::new(ctx.clone()))
-            .poll(ctx, self.geni.unread());
+            .poll(ctx, self.settings.general.alerts(self.geni.unread()));
         #[cfg(target_os = "macos")]
         let (review, quick) = {
             if self.desktop_menu.is_none() {
@@ -722,21 +677,24 @@ impl eframe::App for Launcher {
             self.toggle_quick_task();
         }
         self.take_requests(ctx);
+        self.agents
+            .poll_groups(ctx, &mut self.client, &self.sessions);
         if let Some(destination) = self.show_quick_task(ctx) {
             self.geni.reveal_destination(ctx);
             self.page = Page::Agents;
+            self.error = None;
             match destination {
                 crate::quick_task::Destination::Created { id, pid, task } => {
-                    self.error = self
-                        .open_created_task(id, pid, task)
-                        .err()
-                        .map(|error| error.to_string());
+                    self.open_created_task(ctx, id, pid, task);
                 }
                 crate::quick_task::Destination::Local { id, pid, launched } => {
-                    self.error = self
-                        .show_delivered(id, pid, launched)
-                        .err()
-                        .map(|error| error.to_string());
+                    let visit = asked::Visit {
+                        id,
+                        pid,
+                        focus: launched,
+                        chat: None,
+                    };
+                    self.visit(ctx, visit);
                 }
                 crate::quick_task::Destination::Paired {
                     device,
@@ -746,384 +704,11 @@ impl eframe::App for Launcher {
             }
             ctx.request_repaint();
         }
-        if unseen {
-            return;
-        }
-        let previous = self.page;
-        if chrome::titlebar(
-            ctx,
-            (!self.geni.open).then(|| self.geni.mark()),
-            self.geni.unread(),
-            #[cfg(windows)]
-            tray_available,
-            |ui| self.preparation.recording_indicator(ui, &mut self.client),
-        ) {
-            self.geni.open = true;
-        }
-        if self.covered() {
-            self.tasks.refresh(ctx, &mut self.client);
-        } else if self.page == Page::Agents {
-            self.tasks.refresh_terminal(ctx, &mut self.client);
-        }
-        let mut waiting_tasks = 0;
-        let mut waiting_agents = 0;
-        for session in self.sessions.iter().filter(|session| {
-            session.waiting > 0 && session.parent.is_none() && session.background_job.is_none()
-        }) {
-            if self.tasks.has_open_linked_task(session.id) {
-                waiting_tasks += 1;
-            } else {
-                waiting_agents += 1;
+        if !unseen {
+            if self.client.looks_only() {
+                notes::below(ctx, "looks-only", Tone::Warn, LOOKS_ONLY, notes::NONE);
             }
-        }
-        self.paired.refresh_directory(ctx, &mut self.client);
-        let shared_updates = self.inbox.group_unread(&self.paired);
-        let inbox_updates = self
-            .inbox
-            .unread_count(ctx, &mut self.client)
-            .saturating_add(shared_updates);
-        let chosen = chrome::navigation(
-            ctx,
-            &mut self.navigation,
-            &mut self.page,
-            waiting_tasks,
-            waiting_agents,
-            inbox_updates,
-            self.preparation.is_recording(),
-        );
-        if self.page != previous {
-            self.geni.reveal_destination(ctx);
-            match self.page {
-                Page::Agents => self.show_agents(),
-                _ => self.turned_page(),
-            }
-        }
-        self.show_geni(ctx, chosen);
-        self.tasks.sync_schedules(
-            ctx,
-            &mut self.client,
-            &self.paired,
-            self.page == Page::Tasks,
-        );
-        self.inbox.sync_group(
-            ctx,
-            &mut self.client,
-            &self.paired,
-            togle_session::group_reports::Page::Inbox,
-            self.page == Page::Inbox,
-        );
-        self.meetings.sync_group(
-            ctx,
-            &mut self.client,
-            &self.paired,
-            togle_session::group_reports::Page::Meetings,
-            self.page == Page::Meetings,
-        );
-        let covered = self.covered();
-        if covered {
-            self.show_geni_page(ctx);
-            return;
-        }
-        if self.page == Page::AiConnection {
-            self.refresh_sessions(ctx);
-            self.show_settings(ctx);
-            return;
-        }
-        if matches!(self.page, Page::Inbox | Page::Meetings) {
-            let workers = self.setup.background_profiles();
-            let calendar = self.page == Page::Meetings;
-            let destination = if calendar {
-                let destination = self
-                    .preparation
-                    .header(ctx, &mut self.client, &mut self.meetings)
-                    .then(|| {
-                        self.preparation
-                            .show(ctx, &mut self.client, &workers, &self.folder)
-                    })
-                    .flatten()
-                    .map(crate::services::ServiceDestination::Run);
-                self.meetings
-                    .show_calendar_settings(ctx, &mut self.client, &workers, &self.folder)
-                    .or(destination)
-            } else {
-                self.inbox
-                    .show_inbox(ctx, &mut self.client, &workers, &self.folder)
-            };
-            match destination {
-                Some(crate::services::ServiceDestination::AskGeni(suggestion)) => {
-                    self.geni.suggest_service(suggestion);
-                    ctx.request_repaint();
-                }
-                Some(crate::services::ServiceDestination::Profiles) => {
-                    self.page = Page::Agents;
-                    self.desk.put_back();
-                    self.local = true;
-                    self.paired.show_local();
-                }
-                Some(crate::services::ServiceDestination::Task(id)) => {
-                    self.page = Page::Tasks;
-                    self.tasks.open_task(id);
-                }
-                Some(crate::services::ServiceDestination::Schedule(id)) => {
-                    self.page = Page::Tasks;
-                    self.tasks.reveal_schedule(id);
-                }
-                Some(crate::services::ServiceDestination::Run(id)) => {
-                    self.page = Page::Agents;
-                    self.error = self
-                        .refresh()
-                        .and_then(|()| self.open(id).map(drop))
-                        .err()
-                        .map(|error| error.to_string());
-                }
-                None => {}
-            }
-            return;
-        }
-        if self.page == Page::Tasks {
-            if self
-                .refreshed
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
-            {
-                self.error = self.refresh().err().map(|error| error.to_string());
-            }
-            let before = self
-                .desk
-                .window()
-                .and_then(|window| window.master_process());
-            let target = self.tasks.show(
-                ctx,
-                &mut self.client,
-                &self.setup.background_profiles(),
-                &self.folder,
-                crate::tasks::SessionSources {
-                    local: &self.sessions,
-                    names: &self.agents.names,
-                    paired: &mut self.paired,
-                },
-                self.geni.attention(),
-                &mut task_agent::TaskAgent {
-                    desk: &mut self.desk,
-                    sessions: &self.sessions,
-                },
-            );
-            let reads = self.tasks.in_sight().and_then(|id| {
-                let row = self.sessions.iter().find(|row| row.id == id)?;
-                Some((id, row.pid))
-            });
-            self.mark_seen(ctx, self.in_sight().or(reads));
-            self.follow_process(ctx, before);
-            if let Some(target) = target {
-                self.geni.reveal_destination(ctx);
-                self.error = match target {
-                    crate::tasks::AgentTarget::NewTask(prompt) => {
-                        self.quick_task.open_from_tasks(prompt, &self.setup);
-                        ctx.request_repaint();
-                        return;
-                    }
-                    crate::tasks::AgentTarget::Scheduled(link) => self
-                        .open_scheduled_session(link)
-                        .err()
-                        .map(|error| error.to_string()),
-                    crate::tasks::AgentTarget::Local(id) => self
-                        .open_task_terminal(ctx, id)
-                        .err()
-                        .map(|error| error.to_string()),
-                    crate::tasks::AgentTarget::Shared(selection) => {
-                        self.suspend_local();
-                        self.paired
-                            .open_task_agent(ctx, &mut self.client, selection);
-                        None
-                    }
-                };
-                self.page = Page::Agents;
-            }
-            if let Some(meeting) = self.tasks.take_suggested_meeting() {
-                self.preparation.select(meeting);
-                self.page = Page::Meetings;
-                ctx.request_repaint();
-            }
-            return;
-        }
-        // Reading agent notices can scan the same journals as the session list.
-        if !self.client.update_required() {
-            self.geni.refresh(ctx, &mut self.client, true);
-        }
-        let interval = Duration::from_secs(1);
-        if self.refreshed.is_none_or(|last| last.elapsed() >= interval)
-            && let Err(error) = self.poll_sessions(ctx)
-        {
-            self.error = Some(error.to_string());
-            self.refreshed = Some(Instant::now());
-        }
-        self.agents
-            .poll_groups(ctx, &mut self.client, &self.sessions);
-        ctx.request_repaint_after(interval);
-        let session_list_max = (ctx.available_rect().width() - 320.0).clamp(140.0, 560.0);
-        let palette = togle_native_terminal::theme::palette(&ctx.style().visuals);
-        let mut review_update = false;
-        let panel = egui::SidePanel::left("native-sessions")
-            .default_width(256.0_f32.min(session_list_max))
-            .width_range(256.0_f32.min(session_list_max)..=session_list_max)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(palette.surface)
-                    .inner_margin(egui::Margin::symmetric(16, 18)),
-            )
-            .show(ctx, |ui| {
-                review_update = self.host_update.indicator(ui);
-                self.agents.show(
-                    ui,
-                    &mut self.client,
-                    agents::View {
-                        rows: &self.sessions,
-                        can_start: !self.setup.background_profiles().is_empty(),
-                        paired: &mut self.paired,
-                        active: self.desk.shown(),
-                        filter: &mut self.filter,
-                        search: &mut self.session_search,
-                        usage: &mut self.usage,
-                    },
-                )
-            });
-        let divider = ctx.layer_painter(panel.response.layer_id);
-        divider.vline(
-            panel.response.rect.right() - 0.5,
-            panel.response.rect.y_range(),
-            egui::Stroke::new(1.0_f32, palette.line),
-        );
-        divider.rect_filled(
-            egui::Rect::from_center_size(panel.response.rect.right_center(), egui::vec2(4., 36.)),
-            2.,
-            palette.muted.gamma_multiply(0.55),
-        );
-        if review_update {
-            self.geni.reveal_destination(ctx);
-            self.page = Page::AiConnection;
-            self.settings_jump = Some(SettingsSection::Agents);
-            ctx.request_repaint();
-            return;
-        }
-        if let Some(next) = panel.inner {
-            use agents::Destination;
-            self.geni.reveal_destination(ctx);
-            ctx.request_repaint();
-            match next {
-                Destination::Settings => {
-                    self.page = Page::AiConnection;
-                    self.settings_jump = Some(SettingsSection::Devices);
-                    return;
-                }
-                Destination::Paired(selection) => {
-                    self.paired.enter(ctx, &mut self.client, selection);
-                    if self.paired.in_use() {
-                        self.suspend_local();
-                    }
-                }
-                Destination::New => {
-                    self.paired.show_local();
-                    self.desk.put_back();
-                    self.last.keep(None);
-                    self.local = true;
-                    self.error = None;
-                }
-                Destination::Group(picker) => self.quick_task.open_group(picker, &self.setup),
-                Destination::PairedGroup(target) => self.quick_task.open_paired_group(target),
-                Destination::QuickTask => {
-                    self.quick_task.open_from_tasks(String::new(), &self.setup);
-                }
-                Destination::Session(id) => {
-                    self.error = self.enter(ctx, id).err().map(|e| e.to_string());
-                }
-                Destination::TakeOver(id) => {
-                    let opened = self.open(id).map(|window| {
-                        if let Some(chat) = window.chat() {
-                            chat.ask_take_over();
-                        }
-                    });
-                    self.error = opened.err().map(|e| e.to_string());
-                }
-            }
-        }
-        if let Some(error) = &self.error {
-            egui::TopBottomPanel::bottom("native-error").show(ctx, |ui| {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            });
-        } else if self.session_read.stale() {
-            egui::TopBottomPanel::bottom("stale-sessions").show(ctx, |ui| {
-                ui.weak("Reconnecting to the host. Showing the last session list.");
-            });
-        }
-        match self.paired.show(
-            ctx,
-            &mut self.client,
-            &self.desk.ghostty,
-            self.tasks.paired_tasks(),
-        ) {
-            crate::devices::PairedPage::Local => {}
-            crate::devices::PairedPage::Shared => return,
-            crate::devices::PairedPage::Task(host, id) => {
-                self.tasks.open_shared_task(host, id);
-                self.page = Page::Tasks;
-                ctx.request_repaint();
-                return;
-            }
-        }
-        // The agent that was open when the app closed comes back as it was.
-        if self.desk.active.is_none()
-            && !self.sessions.is_empty()
-            && let Some(id) = self.last.take()
-            && self
-                .sessions
-                .iter()
-                .any(|row| row.id == id && row.agent_item())
-        {
-            self.error = self.enter(ctx, id).err().map(|error| error.to_string());
-        }
-        self.desk.stay();
-        self.desk.draw();
-        self.mark_seen(ctx, self.in_sight());
-        if let Some((_, window)) = &mut self.desk.active {
-            if let Some(workspace) = &mut window.workspace
-                && let Some(session) = self
-                    .sessions
-                    .iter()
-                    .find(|session| session.id == workspace.master.id)
-            {
-                workspace.heading = self.agents.heading(session);
-                workspace.heading.tasks = self.tasks.linked_to(session.id);
-            }
-            let before = window.master_process();
-            window.update(ctx, frame);
-            if let Some(workspace) = &mut window.workspace
-                && let Some(archived) = workspace.archive_session.take()
-            {
-                self.agents
-                    .set_archived(&mut self.client, workspace.master.id, archived);
-                self.refreshed = None;
-                ctx.request_repaint();
-            }
-            if let Some(task) = window
-                .workspace
-                .as_mut()
-                .and_then(|workspace| workspace.open_task.take())
-            {
-                self.tasks.open_task(task);
-                self.page = Page::Tasks;
-                ctx.request_repaint();
-            }
-            self.follow_process(ctx, before);
-        } else if let Some(action) = egui::CentralPanel::default()
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .show(ui, |ui| self.form(ui))
-                    .inner
-            })
-            .inner
-        {
-            self.geni.reveal_destination(ctx);
-            self.error = self.request(action).err().map(|error| error.to_string());
+            self.show_window(ctx, tray_available);
         }
     }
 }

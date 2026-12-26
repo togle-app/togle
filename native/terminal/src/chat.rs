@@ -1,44 +1,71 @@
-//! An agent's conversation, in the Agents window and under a task. The agent
+//! An agent's conversation, in the Sessions window and under a task. The agent
 //! runs in its own terminal, and this panel reads and answers it.
 mod images;
+mod output;
 mod outside;
-mod refresh;
+pub(crate) mod post;
+pub(crate) mod refresh;
 mod reply;
 mod requests;
+mod sending;
 #[cfg(test)]
 mod tests;
 mod thread;
 mod usage;
 
-use crate::{launcher::steady::Working, pane_sync::Opening, tasks::ReviewPane};
+use crate::{
+    launcher::steady::Working,
+    notes::{self, Tone},
+    pane_sync::Opening,
+};
 use eframe::egui::{self, Ui};
+pub(crate) use output::{Handed, Place, READS};
 use outside::Banner;
 pub(crate) use outside::{Go, Vacancy, opening};
+use post::{Back, Event, Line, Order, Picture, Post, Words as Said};
+pub(crate) use reply::Echoes;
 use requests::{Asked, Requests, Reveal};
+use sending::Sending;
 use std::{path::PathBuf, time::Instant};
 use thread::Thread;
 use togle_native_host::Client;
-use togle_native_terminal::ui::{self as shared, Density, Earlier, ReplyDock, page::Words};
-use togle_session::{Action, Chat, ChatPage, Draft, Provider, Quote, Reply, Session, keep_older};
+#[cfg(windows)]
+use togle_native_terminal::view;
+use togle_native_terminal::{
+    pages::team::command,
+    ui::{self as shared, Density, Earlier, ReplyDock},
+};
+use togle_session::{
+    Action, Chat, ChatPage, Prompt, Provider, Quote, Reply, SeenRequest, Session,
+    in_another_folder, keep_older,
+};
 
 const DESKTOP: Density = Density::Desktop;
+const QUOTE: &str = "Update Togle on this computer to keep this quote.";
+/// Where a person decides what YOLO leaves alone.
+const HERE: &str = "this computer";
 
 /// The reply in the box. The host keeps a copy for the next window.
 #[derive(Default)]
 struct LocalDraft {
     text: String,
     quote: Option<Quote>,
-    version: u64,
     /// The copy changed in another window. These words stay here until a
     /// person saves them.
     conflict: bool,
 }
 
 impl LocalDraft {
-    fn load(&mut self, saved: &Draft) {
-        self.text.clone_from(&saved.text);
-        self.quote.clone_from(&saved.quote);
-        self.version = saved.version;
+    fn put(&mut self, words: Said) {
+        self.text = words.text;
+        self.quote = words.quote;
+    }
+
+    fn words(&self) -> Said {
+        Said {
+            text: self.text.clone(),
+            quote: self.quote.clone(),
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -57,10 +84,23 @@ pub struct ChatPanel {
     /// The last request for them brought nothing.
     history_failed: bool,
     draft: LocalDraft,
+    /// Everything that changes something goes through it.
+    post: Post,
+    /// What left the box and is not in `view` yet.
+    sending: Vec<Sending>,
+    /// So many messages left the box.
+    sent: u64,
+    /// The host took one of them since the page of the task looked.
+    arrived: bool,
+    /// The one with the output of a shell.
+    handed: Option<output::Message>,
     requests: Requests,
+    above: Above,
     /// Ask Geni can point to a request that arrived after the last snapshot.
     review_after_read: Option<u64>,
     yolo: shared::YoloControl<(u64, u32, u64)>,
+    /// Why YOLO did not change.
+    yolo_problem: Option<String>,
     reads: refresh::Reader,
     /// Smooths what an older host says about the agent.
     steady: Option<Working>,
@@ -93,9 +133,26 @@ enum Request {
     },
     /// The words in the box answer this request of the agent.
     Answer(u64),
+    /// One of the listed answers, with its words for the conversation.
+    Choose(Box<Action>, String),
     /// Puts a queued message back into the empty box.
     Edit(u64),
     RemoveImage(u64),
+}
+
+/// What the line above a terminal says about its agent. It leads to the
+/// answers, so the requests of that kind have no card below it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Above {
+    #[default]
+    Nothing,
+    Command,
+    Question,
+}
+
+/// Whether the agent waits for words or a choice and does nothing meanwhile.
+pub(crate) fn asks(view: &Chat) -> bool {
+    requests::question(&view.pending).is_some()
 }
 
 /// What a person did in one frame.
@@ -105,6 +162,8 @@ struct Pressed {
     /// Asks for the turns before this message.
     earlier: Option<String>,
     quote: Option<Quote>,
+    /// Takes the quote out of the reply.
+    unquote: bool,
     /// The words or the quote changed.
     changed: bool,
     /// Saves the words of this window over the ones of another.
@@ -121,6 +180,9 @@ impl Pressed {
 struct UnfinishedReply {
     draft: LocalDraft,
     error: Option<String>,
+    post: Post,
+    sending: Vec<Sending>,
+    sent: u64,
 }
 
 pub struct UnfinishedChatInput {
@@ -130,16 +192,21 @@ pub struct UnfinishedChatInput {
     console: Option<crate::local_console::LocalConsole>,
 }
 
-impl ChatPanel {
-    pub(crate) fn task_progress(&self) -> Option<&str> {
-        self.view
-            .as_ref()
-            .filter(|view| view.working)?
-            .progress
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
+impl UnfinishedChatInput {
+    /// Only this window has something in it. An order that the host carried
+    /// out in the meantime left nothing.
+    pub fn stays(&self) -> bool {
+        #[cfg(windows)]
+        if self.console.is_some() {
+            return true;
+        }
+        let reply = self.reply.as_ref();
+        reply.is_some_and(|reply| reply.draft.conflict || reply.post.open())
+            || self.requests.answering()
     }
+}
 
+impl ChatPanel {
     pub fn new(terminal_history: bool) -> Self {
         Self {
             terminal_history,
@@ -173,9 +240,12 @@ impl ChatPanel {
 
     pub fn take_unfinished_input(mut self) -> Option<UnfinishedChatInput> {
         self.requests.forget_empty();
-        let reply = self.draft.conflict.then_some(UnfinishedReply {
+        let reply = (self.draft.conflict || self.post.open()).then_some(UnfinishedReply {
             draft: self.draft,
             error: self.error,
+            post: self.post,
+            sending: self.sending,
+            sent: self.sent,
         });
         let keep = reply.is_some() || self.requests.answering();
         #[cfg(windows)]
@@ -196,9 +266,12 @@ impl ChatPanel {
             self.console = console;
         }
         self.requests = input.requests;
-        if let Some(UnfinishedReply { draft, error }) = input.reply {
-            self.draft = draft;
-            self.error = error;
+        if let Some(reply) = input.reply {
+            self.draft = reply.draft;
+            self.error = reply.error;
+            self.post = reply.post;
+            self.sending = reply.sending;
+            self.sent = reply.sent;
         }
     }
 
@@ -208,6 +281,7 @@ impl ChatPanel {
             return true;
         }
         self.draft.conflict
+            || self.post.open()
             || self.yolo.is_open()
             || self.screenshot.has_unfinished_input()
             || self.requests.answering()
@@ -226,26 +300,29 @@ impl ChatPanel {
         master: &Session,
     ) -> Option<String> {
         if master.elsewhere() {
-            ui.add_enabled(
-                false,
-                egui::Button::new(egui::RichText::new("YOLO").size(11.5)),
-            )
-            .on_disabled_hover_text("The original app manages this agent’s YOLO setting.");
+            shared::no_yolo_here(ui, "The original app manages this agent’s YOLO setting.");
             return None;
         }
-        let mode = yolo_mode(master, self.view.as_ref());
-        let title = master.label.as_deref().unwrap_or("Agent session");
-        let ((session, _, version), enabled) = self.yolo.show(ui, DESKTOP, mode, title)?;
-        self.reads.invalidate();
-        match client.call(Action::SetCodexYolo {
-            session,
-            enabled,
-            version,
-        }) {
-            Ok(Reply::Ok) => None,
-            Ok(Reply::Error(error)) => Some(error),
-            _ => Some("Check the session before trying again.".into()),
+        let view = self.view.as_ref();
+        let mode = yolo_mode(master, view);
+        let waiting = view.map(|view| waiting(master, view)).unwrap_or_default();
+        let page = || yolo_page(master, &waiting);
+        let changed = self.yolo.show(ui, DESKTOP, mode, page);
+        if let Some(((session, _, version), enabled)) = changed {
+            let action = Action::SetCodexYolo {
+                session,
+                enabled,
+                version,
+                seen: enabled.then_some(waiting.seen),
+            };
+            let line = Line {
+                ctx: ui.ctx(),
+                endpoint: client.endpoint(),
+                session: master.id,
+            };
+            self.order(line, client, Order::Yolo(Box::new(action)));
         }
+        self.yolo_problem.take()
     }
 
     /// The line with what the conversation used. It always has the same
@@ -258,22 +335,27 @@ impl ChatPanel {
         self.figures.model()
     }
 
-    /// The approvals that the agent shows on its own screen, over its
+    /// The requests that need more than the agent's own screen, over its
     /// terminal.
     pub fn show_approvals(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) {
         let agent = provider(original);
-        let shows = |view: &Chat| !view.pending.is_empty() && !view.disconnected;
-        if agent == Provider::Claude || !self.view.as_ref().is_some_and(shows) {
+        let above = std::mem::take(&mut self.above);
+        let shows = |view: &Chat| {
+            !view.disconnected && !requests::over_terminal(agent, &view.pending, above).is_empty()
+        };
+        if !self.view.as_ref().is_some_and(shows) {
             return;
         }
         let Some(view) = self.view.take() else {
             return;
         };
         let mut pressed = Pressed::default();
+        let pending = requests::over_terminal(agent, &view.pending, above);
         let asked = Asked {
             session: original.id,
+            folder: &original.folder,
             agent,
-            pending: &view.pending,
+            pending: &pending,
             reveal: self.requests.reveal(&view.pending),
         };
         egui::ScrollArea::vertical()
@@ -285,11 +367,16 @@ impl ChatPanel {
                 self.requests.show(ui, asked, &mut pressed);
             });
         if let Some(error) = &self.error {
-            shared::foot_line(ui, Words::Problem, error);
+            shared::foot_problem(ui, error);
         }
-        let saved = view.draft.version;
+        drop(pending);
         self.view = Some(view);
-        self.apply(client, original.id, saved, pressed);
+        self.apply(ui.ctx(), client, original.id, pressed);
+    }
+
+    /// The line stands above the terminal in this frame.
+    pub fn says_above(&mut self, above: Above) {
+        self.above = above;
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context, client: &Client, session: &Session) {
@@ -330,7 +417,13 @@ impl ChatPanel {
         self.steady = (!terminal && !client.knows_agent_states())
             .then(|| self.steady.take().unwrap_or_default());
         self.reads.terminal(terminal);
-        if let Some(snapshot) = self.reads.poll(ctx, self.draft.version) {
+        let line = Line {
+            ctx,
+            endpoint: client.endpoint(),
+            session: session.id,
+        };
+        self.collect(line, client);
+        if let Some(snapshot) = self.reads.poll(ctx, self.post.version()) {
             self.snapshot(snapshot);
         }
         self.figures.follow(session, self.view.as_ref());
@@ -350,10 +443,19 @@ impl ChatPanel {
                 if let Some(request) = self.review_after_read.take() {
                     self.requests.review(request);
                 }
-                if (self.view.is_none() || self.draft.version != view.draft.version)
+                self.sending.retain(|sending| !sending.taken);
+                // Its pictures left the box with it.
+                if self.sending.iter().any(|sending| !sending.answer) {
+                    view.draft.images.clear();
+                }
+                // While an order is open, the box is newer than this.
+                if (self.view.is_none() || self.post.version() != view.draft.version)
                     && !self.draft.conflict
+                    && !self.post.open()
                 {
-                    self.draft.load(&view.draft);
+                    self.draft.text.clone_from(&view.draft.text);
+                    self.draft.quote.clone_from(&view.draft.quote);
+                    self.post.follow(view.draft.version);
                 }
                 if view.asks.is_none() {
                     self.queue_box = false;
@@ -386,43 +488,19 @@ impl ChatPanel {
         }
     }
 
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        client: &mut Client,
-        original: &Session,
-        review: Option<&mut ReviewPane<'_>>,
-    ) {
+    pub fn show(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) {
         self.poll_screenshot(ui, client, original.id);
         self.poll_opening();
         let Some(view) = self.view.take() else {
-            self.connecting(ui, review);
-            return;
-        };
-        let pressed = self.draw(ui, client, original, &view, review);
-        let saved = view.draft.version;
-        self.view = Some(view);
-        self.apply(client, original.id, saved, pressed);
-    }
-
-    fn connecting(&self, ui: &mut Ui, review: Option<&mut ReviewPane<'_>>) {
-        let words = |ui: &mut Ui| match &self.error {
-            Some(error) => Words::Problem.show(ui, DESKTOP, error),
-            None => Words::Note.show(ui, DESKTOP, "Reading the conversation…"),
-        };
-        let Some(pane) = review else {
-            words(ui);
-            return;
-        };
-        let page = shared::TaskPage::of(ui.available_width());
-        shared::task_details(ui, ui.id().with("connecting"), |ui| {
-            pane.heading(ui, page, None);
-            words(ui);
-            if pane.decides() {
-                ui.add_space(13.);
-                pane.actions(ui);
+            match &self.error {
+                Some(error) => shared::foot_problem(ui, error),
+                None => shared::foot_note(ui, "Reading the conversation…"),
             }
-        });
+            return;
+        };
+        let pressed = self.draw(ui, client, original, &view);
+        self.view = Some(view);
+        self.apply(ui.ctx(), client, original.id, pressed);
     }
 
     fn draw(
@@ -431,36 +509,29 @@ impl ChatPanel {
         client: &mut Client,
         original: &Session,
         view: &Chat,
-        review: Option<&mut ReviewPane<'_>>,
     ) -> Pressed {
         let mut pressed = Pressed::default();
-        let task = review.is_some();
-        #[cfg(windows)]
-        if task {
-            self.console.update(ui.ctx(), client, original, false);
-        }
-        let id = ui.id().with(("session-chat", original.id, task));
+        let id = ui.id().with(("session-chat", original.id));
         let reveal = self.requests.reveal(&view.pending);
         if reveal == Reveal::Expired && !view.disconnected {
             self.error = Some("That request is no longer pending.".into());
         }
-        let resolved = review.as_ref().is_some_and(|pane| pane.resolved());
-        let writes = self.writes(view, resolved);
-        if !task {
-            self.outside(ui, client, original, view.can_resume);
-            let known = view.can_resume || view.notice.is_some() || original.outside.is_some();
-            if view.disconnected && !known {
-                ui.weak("Disconnected");
-            }
-            self.figures.show(ui);
-            shared::chat_band(ui);
+        let writes = self.writes(view, false);
+        self.outside(ui, client, original, view.can_resume);
+        let known = view.can_resume || view.notice.is_some() || original.outside.is_some();
+        if view.disconnected && !known {
+            notes::line(ui, Tone::Quiet, "Disconnected", notes::NONE);
         }
+        self.figures.show(ui);
+        shared::chat_band(ui);
         // The next frame knows the height.
         let estimate = 60. + if self.draft.quote.is_some() { 50. } else { 0. };
-        let continues = view.can_resume && (task || original.outside.is_none());
+        let continues = view.can_resume && original.outside.is_none();
         let dock = ReplyDock::new(ui, id, estimate + if continues { 40. } else { 0. });
         let history = self.history.as_ref();
+        let sending = sending::unseen(&self.sending, view);
         let thread = Thread {
+            sending: &sending,
             session: original,
             view,
             loaded: history.map_or(&[], |page| page.messages.as_slice()),
@@ -481,7 +552,7 @@ impl ChatPanel {
             client.generation(),
             original.id,
         );
-        let opens = thread.show(ui, id, &dock, review, &mut pressed, &mut self.pictures);
+        let opens = thread.show(ui, id, &dock, &mut pressed, &mut self.pictures);
         self.pictures.finish(ui.ctx(), id);
         self.open_terminal |= opens;
         dock.show(ui, |ui| {
@@ -489,7 +560,7 @@ impl ChatPanel {
                 panel: self,
                 original,
                 view,
-                task,
+                task: false,
                 writes,
                 pressed: &mut pressed,
             };
@@ -506,7 +577,9 @@ impl ChatPanel {
         }
         #[cfg(windows)]
         if original.elsewhere() && self.console.released {
-            if ui.button("Open original terminal").clicked() {
+            let open = [(view::Look::Text, "Open original terminal", ())];
+            let words = "The original terminal has this session.";
+            if notes::line(ui, Tone::Quiet, words, open).is_some() {
                 self.console.released = false;
                 ui.ctx().request_repaint();
             }
@@ -606,173 +679,232 @@ impl ChatPanel {
             || !resolved && !view.disconnected && (view.asks.is_none() || self.queue_box)
     }
 
-    fn apply(&mut self, client: &mut Client, session: u64, saved: u64, pressed: Pressed) {
+    fn apply(&mut self, ctx: &egui::Context, client: &Client, session: u64, pressed: Pressed) {
+        let line = Line {
+            ctx,
+            endpoint: client.endpoint(),
+            session,
+        };
         if let Some(before) = pressed.earlier {
-            self.read_earlier(client, session, before);
+            self.order(line, client, Order::Earlier(before));
         }
-        if pressed.changed || pressed.keep {
-            let version = if pressed.keep {
-                saved
-            } else {
-                self.draft.version
-            };
-            if !self.save_draft(client, session, version) {
-                return;
-            }
+        if pressed.keep || pressed.changed {
+            self.error = None;
+        }
+        if pressed.keep {
+            self.draft.conflict = false;
+            let over = self.view.as_ref().map(|view| view.draft.version);
+            self.save(line, client, over);
+        } else if pressed.changed {
+            self.save(line, client, None);
+        }
+        if self.draft.conflict && (pressed.keep || pressed.changed) {
+            return;
         }
         if !pressed.files.is_empty() && !self.draft.conflict {
-            self.attach(client, session, pressed.files);
+            for file in pressed.files {
+                self.order(line, client, Order::Attach(Picture::File(file)));
+            }
             return;
         }
         if let Some(request) = pressed.request {
-            self.request(client, session, request);
+            self.request(line, client, request);
         }
     }
 
-    fn read_earlier(&mut self, client: &mut Client, session: u64, before: String) {
-        self.reads.invalidate();
-        match client.call(Action::EarlierChat { session, before }) {
-            Ok(Reply::EarlierChat(mut page)) => {
-                if let Some(loaded) = self.history.take() {
-                    page.messages.extend(loaded.messages);
-                }
-                self.history = Some(page);
-                self.history_failed = false;
-            }
-            _ => self.history_failed = true,
+    /// Hands something over that does not need the words in the box.
+    fn order(&mut self, line: Line<'_>, client: &Client, mut order: Order) {
+        while let Err(back) = self.post.push(line, order) {
+            self.collect(line, client);
+            order = back;
         }
     }
 
-    /// Returns whether the host has these words now.
-    fn save_draft(&mut self, client: &mut Client, session: u64, version: u64) -> bool {
-        let quotes = self.draft.quote.is_none() || client.supports_chat_quotes();
-        let error = if quotes {
-            match client.call(Action::CodexDraft {
-                session,
-                text: self.draft.text.clone(),
-                quote: self.draft.quote.clone(),
-                version,
-            }) {
-                Ok(Reply::Draft(saved)) => {
-                    self.draft.version = saved.version;
-                    self.draft.conflict = false;
-                    self.error = None;
-                    return true;
-                }
-                Ok(Reply::Error(error)) => {
-                    self.reads.invalidate();
-                    error
-                }
-                _ => "Could not save this draft.".into(),
+    /// Gives the host the words in the box. `over` is the version of other
+    /// words that they replace.
+    fn save(&mut self, line: Line<'_>, client: &Client, over: Option<u64>) {
+        loop {
+            if self.draft.quote.is_some() && !client.supports_chat_quotes() {
+                self.error = Some(QUOTE.into());
+                self.draft.conflict = true;
+                return;
             }
-        } else {
-            "Reconnect to the updated host to keep this quote.".into()
-        };
-        self.error = Some(error);
-        self.draft.conflict = true;
-        false
-    }
-
-    fn attach(&mut self, client: &mut Client, session: u64, files: Vec<PathBuf>) {
-        for source in files {
-            match client.call(Action::AddCodexImage {
-                session,
-                source,
-                version: self.draft.version,
-            }) {
-                Ok(Reply::Draft(saved)) => {
-                    self.draft.version = saved.version;
-                    self.error = None;
-                }
-                Ok(Reply::Error(error)) => {
-                    self.error = Some(error);
-                    break;
-                }
-                _ => {
-                    self.error = Some("Could not attach the image.".into());
-                    break;
-                }
+            let order = Order::Save(self.draft.words(), over);
+            if self.post.push(line, order).is_ok() {
+                return;
+            }
+            self.collect(line, client);
+            if self.draft.conflict {
+                return;
             }
         }
-        self.reads.invalidate();
     }
 
-    fn request(&mut self, client: &mut Client, session: u64, request: Request) {
-        let sends = matches!(request, Request::Send { .. });
-        let answers = matches!(request, Request::Answer(_));
-        let edits = matches!(request, Request::Edit(_));
-        let text = || self.draft.text.clone();
-        let quote = || self.draft.quote.clone();
-        let action = match request {
-            Request::Act(action) => *action,
-            Request::Send { interrupt: false } => Action::CodexSend {
-                session,
-                text: text(),
-                quote: quote(),
-                draft_version: Some(self.draft.version),
-            },
-            Request::Send { interrupt: true } => Action::InterruptAndSend {
-                session,
-                text: text(),
-                quote: quote(),
-                draft_version: Some(self.draft.version),
-            },
+    /// Returns the row of a message that is on its way.
+    fn request(&mut self, line: Line<'_>, client: &Client, request: Request) -> Option<u64> {
+        let order = match request {
+            Request::Act(action) => Order::Act(action),
+            Request::Edit(message) => Order::Edit(message),
+            Request::RemoveImage(image) => Order::RemoveImage(image),
+            Request::Send { interrupt } => {
+                let words = self.draft.words();
+                return self.send(line, client, words.clone(), false, |row| Order::Send {
+                    row,
+                    words,
+                    interrupt,
+                });
+            }
             Request::Answer(request) => {
                 let pending = self.view.as_ref().map_or(&[][..], |view| &view.pending);
-                let words = &self.draft.text;
-                let Some(answers) = self.requests.answered_by(pending, request, words) else {
-                    return;
-                };
-                Action::CodexAnswer {
-                    session,
+                let words = self.draft.words();
+                let answers = self.requests.answered_by(pending, request, &words.text)?;
+                let action = Box::new(Action::CodexAnswer {
+                    session: line.session,
                     request,
                     answers,
+                });
+                return self.send(line, client, words.clone(), true, |row| Order::Answer {
+                    row,
+                    words,
+                    action,
+                });
+            }
+            Request::Choose(action, text) => {
+                let words = Said { text, quote: None };
+                let row = self.next_row();
+                let view = self.view.as_ref();
+                self.sending.push(Sending::new(row, &words, true, view));
+                Order::Answer {
+                    row,
+                    words: Said::default(),
+                    action,
                 }
             }
-            Request::Edit(message) => Action::ControlTurn {
-                session,
-                control: togle_session::TurnControl::Edit { message },
-            },
-            Request::RemoveImage(image) => Action::RemoveCodexImage {
-                session,
-                image,
-                version: self.draft.version,
-            },
         };
-        self.reads.invalidate();
-        match client.call(action) {
-            Ok(Reply::Queued | Reply::Ok) => {
-                if sends || answers {
-                    self.draft.text.clear();
-                    self.draft.quote = None;
-                    self.queue_box = false;
+        self.order(line, client, order);
+        None
+    }
+
+    /// The host counts its own messages from one.
+    fn next_row(&mut self) -> u64 {
+        self.sent += 1;
+        1 << 63 | self.sent
+    }
+
+    /// The words leave the box and show in the conversation at once.
+    fn send(
+        &mut self,
+        line: Line<'_>,
+        client: &Client,
+        words: Said,
+        answer: bool,
+        order: impl FnOnce(u64) -> Order,
+    ) -> Option<u64> {
+        let row = self.next_row();
+        if self.post.push(line, order(row)).is_err() {
+            // An earlier message came back in this moment. The person reads
+            // both before anything goes out.
+            self.requests.refused();
+            self.collect(line, client);
+            return None;
+        }
+        let view = self.view.as_mut();
+        let sending = Sending::new(row, &words, answer, view.as_deref());
+        self.sending.push(sending);
+        if let Some(view) = view.filter(|_| !answer) {
+            view.draft.images.clear();
+        }
+        self.draft.put(Said::default());
+        self.queue_box = false;
+        self.error = None;
+        Some(row)
+    }
+
+    /// Follows what the host answered since the last frame.
+    fn collect(&mut self, line: Line<'_>, client: &Client) {
+        if self.post.open() {
+            self.requests.hold();
+        }
+        let mut save = false;
+        for event in self.post.take() {
+            if !matches!(event, Event::Saved) {
+                // What was read before is out of date, also in the lists.
+                self.reads.invalidate();
+                client.changed();
+            }
+            match event {
+                Event::Saved => {}
+                Event::Done => self.error = None,
+                Event::Sent(row) => {
+                    self.told(&[row], &Handed::Taken);
+                    let row = self
+                        .sending
+                        .iter_mut()
+                        .find(|sending| sending.row.id == row);
+                    if let Some(sending) = row {
+                        sending.taken = true;
+                    }
+                    self.arrived = true;
+                    self.error = None;
                 }
-                // The host still has the words that were an answer.
-                if answers && !self.save_draft(client, session, self.draft.version) {
-                    return;
+                Event::Failed(error) => {
+                    self.requests.refused();
+                    self.error = Some(error);
                 }
-            }
-            Ok(Reply::Draft(saved)) if edits => {
-                self.draft.load(&saved);
-                self.focus_reply = true;
-            }
-            Ok(Reply::Draft(saved)) => self.draft.version = saved.version,
-            Ok(Reply::Error(error)) => {
-                self.requests.refused();
-                self.error = Some(error);
-                return;
-            }
-            _ => {
-                self.requests.refused();
-                self.error = Some("The agent did not confirm receipt.".into());
-                return;
+                Event::Back(back) => save |= self.take_back(back),
+                Event::Earlier(before, page) => self.earlier(&before, page),
+                Event::Yolo(problem) => self.yolo_problem = problem,
             }
         }
-        self.error = None;
+        if save && !self.draft.conflict {
+            self.save(line, client, None);
+        }
+    }
+
+    /// Puts words back into the box, before those that are there now. Returns
+    /// whether the host lacks the result.
+    fn take_back(&mut self, back: Back) -> bool {
+        self.sending
+            .retain(|sending| !back.rows.contains(&sending.row.id));
+        self.requests.refused();
+        let why = back.error.clone().unwrap_or_default();
+        self.told(&back.rows, &Handed::Refused(why));
+        self.error = back.error;
+        self.draft.conflict |= back.conflict;
+        if back.words.is_empty() {
+            return back.unsaved;
+        }
+        let newer = self.draft.words();
+        let unsaved = back.unsaved || !newer.is_empty();
+        self.draft.put(back.words.and(newer));
+        // The words need their box while the agent asks something.
+        self.queue_box = true;
+        // Someone asked for these.
+        self.focus_reply |= self.error.is_none();
+        unsaved
+    }
+
+    fn earlier(&mut self, before: &str, page: Option<ChatPage>) {
+        let Some(mut page) = page else {
+            self.history_failed = true;
+            return;
+        };
+        self.history_failed = false;
+        let loaded = self.history.as_ref().map(|page| &page.messages);
+        let shown = self.view.as_ref().map(|view| &view.messages);
+        let first = loaded.into_iter().chain(shown).flatten().next();
+        // The conversation can start somewhere else by now.
+        if first.is_none_or(|row| row.id != before) {
+            return;
+        }
+        if let Some(loaded) = self.history.take() {
+            page.messages.extend(loaded.messages);
+        }
+        self.history = Some(page);
     }
 
     /// F8 takes a picture of the screen for the reply.
-    fn poll_screenshot(&mut self, ui: &Ui, client: &mut Client, session: u64) {
+    fn poll_screenshot(&mut self, ui: &Ui, client: &Client, session: u64) {
         if ui.input(|input| input.focused && input.key_pressed(egui::Key::F8))
             && self.view.as_ref().is_some_and(|view| !view.disconnected)
             && let Err(error) = self.screenshot.start()
@@ -783,7 +915,14 @@ impl ChatPanel {
             Ok(Some(_)) if self.draft.conflict => {
                 self.error = Some("Save the current draft before attaching a screenshot.".into())
             }
-            Ok(Some(file)) => self.attach(client, session, vec![file.to_path_buf()]),
+            Ok(Some(file)) => {
+                let line = Line {
+                    ctx: ui.ctx(),
+                    endpoint: client.endpoint(),
+                    session,
+                };
+                self.order(line, client, Order::Attach(Picture::Capture(file)));
+            }
             Ok(None) => {}
             Err(error) => self.error = Some(error.to_string()),
         }
@@ -795,6 +934,72 @@ pub(crate) fn provider(session: &Session) -> Provider {
     let cli = session.cli.as_ref().map(|cli| cli.provider);
     let copy = session.imported.as_ref().map(|source| source.provider);
     cli.or(copy).unwrap_or(Provider::Codex)
+}
+
+/// What this session waits with when someone reads about YOLO.
+#[derive(Debug, Default, PartialEq)]
+struct Waiting {
+    /// YOLO approves these at once.
+    included: Vec<command::Included>,
+    /// The same ones for the host.
+    seen: Vec<SeenRequest>,
+    /// YOLO leaves another one to a person.
+    person: bool,
+}
+
+fn waiting(master: &Session, view: &Chat) -> Waiting {
+    let mut waiting = Waiting::default();
+    let session = master.folder.display().to_string();
+    for request in &view.pending {
+        let Prompt::Command {
+            command,
+            folder,
+            details,
+            ..
+        } = &request.prompt
+        else {
+            continue;
+        };
+        if details.here_only {
+            waiting.person = true;
+            continue;
+        }
+        let other = in_another_folder(folder, &session).then_some(folder);
+        let about = [other, details.note.as_ref(), details.reason.as_ref()];
+        waiting.included.push(command::Included {
+            request: request.id,
+            edits: false,
+            command: command.clone(),
+            about: about.into_iter().flatten().cloned().collect(),
+        });
+        waiting.seen.push(SeenRequest {
+            request: request.id,
+            mark: details.mark.clone(),
+        });
+    }
+    waiting
+}
+
+/// What someone reads before the agent of this session stops to ask.
+fn yolo_page(master: &Session, waiting: &Waiting) -> command::Yolo {
+    let agent = master.cli.as_ref();
+    command::Yolo {
+        session: master.id,
+        place: "This computer".to_owned(),
+        title: master
+            .label
+            .clone()
+            .unwrap_or_else(|| "Agent session".to_owned()),
+        mark: agent.map(|agent| shared::AgentMark::from(agent.provider)),
+        agent: agent.map_or_else(String::new, |agent| {
+            format!("{} · {}", agent.provider.label(), agent.name)
+        }),
+        folder: master.folder.display().to_string(),
+        claude: agent.is_some_and(|agent| agent.provider == Provider::Claude),
+        pending: waiting.included.clone(),
+        decides: waiting.person.then(|| HERE.to_owned()),
+        ends: false,
+    }
 }
 
 /// How YOLO stands for this session, and whether someone can switch it.

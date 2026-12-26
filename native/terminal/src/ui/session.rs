@@ -1,10 +1,7 @@
 //! Session filters and status pills shared by the desktop and phone.
-use super::{Density, agent_row::status_icon, lines::Passage};
+use super::lines::Passage;
 use crate::theme::{palette, semibold};
-use egui::{
-    Color32, FontId, Response, RichText, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType,
-    pos2, vec2,
-};
+use egui::{Color32, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
 use togle_session::AgentStatus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,17 +32,6 @@ impl From<AgentStatus> for SessionStatus {
 }
 
 impl SessionStatus {
-    pub const ORDER: [Self; 8] = [
-        Self::Waiting,
-        Self::Failed,
-        Self::Working,
-        Self::Watching,
-        Self::Ready,
-        Self::Idle,
-        Self::Stopped,
-        Self::Offline,
-    ];
-
     pub fn from_report(state: &str, pending: bool) -> Self {
         AgentStatus::from_report(state, pending).into()
     }
@@ -66,120 +52,6 @@ impl SessionStatus {
             Self::Idle => "Idle",
             Self::Stopped => "Stopped",
             Self::Offline => "Offline",
-        }
-    }
-
-    pub(super) fn colors(self, ui: &Ui) -> (egui::Color32, egui::Color32) {
-        let colors = palette(ui.visuals());
-        match self {
-            Self::Waiting => (colors.wait, colors.wait_soft),
-            Self::Failed => (colors.danger, colors.danger_soft),
-            Self::Working | Self::Watching => (colors.accent, colors.accent_soft),
-            Self::Ready => (colors.ok, colors.ok_soft),
-            Self::Idle | Self::Stopped | Self::Offline => (colors.muted, colors.raised),
-        }
-    }
-    pub(super) fn short(self) -> &'static str {
-        if self == Self::Waiting {
-            "Waiting"
-        } else {
-            self.heading()
-        }
-    }
-
-    /// The word of a pill. A phone names a state in full.
-    pub(super) fn word(self, density: Density) -> &'static str {
-        match (density, self) {
-            (Density::Desktop, _) => self.short(),
-            (Density::Touch, Self::Failed) => "Failed",
-            (Density::Touch, _) => self.heading(),
-        }
-    }
-
-    /// The width of a pill that says this.
-    pub(super) fn width_of(self, ui: &Ui, density: Density, says: &str) -> f32 {
-        let look = Pill::of(density);
-        look.before + self.words(ui, &look, says).width().ceil() + AFTER
-    }
-
-    fn words(self, ui: &Ui, look: &Pill, says: &str) -> Passage {
-        let (ink, _) = self.colors(ui);
-        let font = look.font.clone();
-        Passage::new(ui, says, font, ink, look.line, f32::INFINITY)
-    }
-
-    /// Its mark and its word in a rounded box.
-    pub fn pill(self, ui: &mut Ui, density: Density) {
-        self.pill_saying(ui, density, self.word(density));
-    }
-
-    /// Preserve space for the session title and controls in narrow headers.
-    /// The state remains available to screen readers when only its mark fits.
-    pub fn pill_fitting(self, ui: &mut Ui, density: Density, max_width: f32) {
-        self.pill_saying_fitting(ui, density, self.word(density), max_width);
-    }
-
-    /// Its mark with more exact words, such as "Question for you".
-    pub fn pill_saying(self, ui: &mut Ui, density: Density, says: &str) {
-        self.pill_saying_fitting(ui, density, says, f32::INFINITY);
-    }
-
-    /// A custom status also keeps its exact description when space is tight.
-    pub fn pill_saying_fitting(self, ui: &mut Ui, density: Density, says: &str, max_width: f32) {
-        let look = Pill::of(density);
-        let (_, fill) = self.colors(ui);
-        let words = self.words(ui, &look, says);
-        let width = look.before + words.width().ceil() + AFTER;
-        let height = look.line + 2. * look.above;
-        if width > max_width {
-            let size = vec2(height.min(max_width.max(0.)), height);
-            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-            response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, says));
-            if rect.width() >= 14. {
-                status_icon(ui, response.id, rect.center(), self);
-            }
-            response.on_hover_text(says);
-            return;
-        }
-        let size = vec2(width, height);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        ui.painter().rect_filled(rect, 12, fill);
-        let start = rect.min + vec2(look.before, look.above);
-        words.show(ui, start, response.id.with("words"));
-        let mark = pos2(rect.left() + look.mark, rect.center().y);
-        status_icon(ui, response.id, mark, self);
-    }
-}
-
-/// The room after the word.
-const AFTER: f32 = 8.;
-
-struct Pill {
-    font: FontId,
-    line: f32,
-    above: f32,
-    /// The middle of the mark, and where the word starts.
-    mark: f32,
-    before: f32,
-}
-
-impl Pill {
-    fn of(density: Density) -> Self {
-        match density {
-            Density::Desktop => Self {
-                font: semibold(11.),
-                line: 14.,
-                above: 4.,
-                mark: 12.,
-                before: 24.,
-            },
-            Density::Touch => Self {
-                font: semibold(11.),
-                line: 16.,
-                above: 3.,
-                mark: 14.,
-                before: 25.,
-            },
         }
     }
 }
@@ -223,10 +95,10 @@ pub fn bar_button(ui: &mut Ui, label: &str, tone: BarTone, enabled: bool) -> Res
     let response = ui.interact(rect.expand2(vec2(0., 5.)), id, sense);
     let works = enabled && ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, works, label));
-    let fill = if works && response.is_pointer_button_down_on() {
-        colors.raised
-    } else {
-        colors.surface
+    let fill = match tone {
+        _ if works && response.is_pointer_button_down_on() => colors.raised,
+        BarTone::Alarm => colors.danger_soft,
+        BarTone::Plain | BarTone::Link => colors.surface,
     };
     let edge = if response.has_focus() {
         colors.accent
@@ -250,17 +122,6 @@ pub enum SessionFilter {
 }
 
 impl SessionFilter {
-    pub const ALL: [Self; 4] = [Self::All, Self::Waiting, Self::Working, Self::Recent];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Waiting => "Waiting",
-            Self::Working => "Working",
-            Self::Recent => "Recent",
-        }
-    }
-
     pub fn matches(self, status: SessionStatus, updated: u64, now: u64) -> bool {
         match self {
             Self::All => true,
@@ -272,67 +133,6 @@ impl SessionFilter {
                     && now.saturating_sub(updated) < 86_400_000
             }
         }
-    }
-}
-
-impl SessionFilter {
-    pub fn count(counts: &mut [usize; 4], status: SessionStatus, updated: u64, now: u64) {
-        for (index, filter) in Self::ALL.into_iter().enumerate() {
-            counts[index] += usize::from(filter.matches(status, updated, now));
-        }
-    }
-
-    /// Keep the order, time window and counts identical on mobile and desktop.
-    pub fn show(&mut self, ui: &mut Ui, density: Density, counts: [usize; 4]) {
-        let colors = palette(ui.visuals());
-        let touch = density == Density::Touch;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = if touch { 2.0 } else { 4.0 };
-            if !touch {
-                ui.spacing_mut().button_padding.x = 4.;
-            }
-            for (index, filter) in Self::ALL.into_iter().enumerate() {
-                let selected = *self == filter;
-                let label = if index == 0 {
-                    "All".to_string()
-                } else {
-                    format!("{} {}", filter.label(), counts[index])
-                };
-                let style = RichText::new(label)
-                    .font(semibold(if touch { 12.0 } else { 11.0 }))
-                    .color(if selected {
-                        colors.accent
-                    } else if touch {
-                        colors.ink
-                    } else {
-                        colors.muted
-                    });
-                let button = egui::Button::selectable(selected, style)
-                    .frame_when_inactive(!touch)
-                    .min_size(if touch {
-                        egui::vec2(43.0, 38.0)
-                    } else {
-                        egui::vec2(24.0, 26.0)
-                    })
-                    .corner_radius(if touch { 18 } else { 7 })
-                    .fill(if selected {
-                        colors.accent_soft
-                    } else {
-                        colors.surface
-                    })
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        if selected { colors.accent } else { colors.line },
-                    ));
-                let response = ui.add(button);
-                if response.clicked() {
-                    *self = filter;
-                }
-                if filter == Self::Recent {
-                    response.on_hover_text("Updated in the last 24 hours");
-                }
-            }
-        });
     }
 }
 

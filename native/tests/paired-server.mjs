@@ -434,7 +434,7 @@ export async function reviewServer(options) {
         const nodes = app.labels()
         return nodes.length > 0 && !seeTerminalText('Original thread resumed', nodes) &&
           !seeTerminalText('STATUS PROBE COMPLETE', nodes) &&
-          !nodes.some(node => ['Paste', 'Add terminal', 'Terminal 2', 'Terminal 3'].some(label => app.named(node, label)))
+          !nodes.some(node => ['Paste', 'New shell tab', 'Terminal 2', 'Terminal 3'].some(label => app.named(node, label)))
       }, 'the open server lease and its visible screen are revoked')
       await permission(phoneId,'chat',false)
       console.log('LDPlayer continued the same server item with independent access. Windows could not replay its old offer and the phone lost the terminal on revocation.')

@@ -36,7 +36,7 @@ impl Host {
         );
         let offer = self
             .schedule_offer(folder, peer)?
-            .context("Open Devices in Settings to allow this phone to create schedules.")?;
+            .context("To let this phone create schedules, turn on Schedule new tasks for it under Settings → Devices & access.")?;
         let grant = grant.context("Check scheduling permission and ask again.")?;
         ensure!(
             offer.setup.grant == grant,

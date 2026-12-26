@@ -1,15 +1,16 @@
 //! The keys that work from every app: how they are written, which ones can be
 //! used, and the rows in Settings that change them.
-use super::{
-    Density,
-    page::{SmallStyle, Words, small_button},
+use super::Density;
+use crate::{
+    theme::palette,
+    view::{Look, block, btn, colors, flex, show_flow, small, strong},
 };
-use crate::theme::palette;
 use egui::{
-    Align, Event, EventFilter, FontFamily, FontId, Id, Key, Layout, Modifiers, Response, Sense,
-    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
+    Event, EventFilter, FontId, Id, Key, Modifiers, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo, WidgetType, vec2,
 };
 use std::fmt;
+use taffy::prelude::{AlignItems, JustifyContent};
 
 /// What a key does, whichever app is in front.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +31,24 @@ impl Hotkey {
             Self::Talk => "Talk",
             Self::Show => "Show",
             Self::Task => "Task",
+        }
+    }
+
+    /// Its name in Settings.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Talk => "Dictate",
+            Self::Show => "Show and talk",
+            Self::Task => "Quick task",
+        }
+    }
+
+    /// What the keys do, for Settings.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Talk => "Speak, and the words go where the cursor is.",
+            Self::Show => "Draw on a part of the screen while you speak.",
+            Self::Task => "Start a task from any app.",
         }
     }
 
@@ -284,70 +303,107 @@ impl KeyEditor {
         self.recording.take().map(|_| KeyChange::Stop)
     }
 
-    pub fn show(&mut self, ui: &mut Ui, density: Density, rows: &[KeyRow]) -> Option<KeyChange> {
+    pub fn show(&mut self, ui: &mut Ui, _: Density, rows: &[KeyRow]) -> Option<KeyChange> {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut change = None;
         for (at, row) in rows.iter().enumerate() {
-            if at > 0 {
-                let line = palette(ui.visuals()).line;
-                let edge = ui.cursor().top();
-                ui.painter()
-                    .hline(ui.max_rect().x_range(), edge, Stroke::new(1_f32, line));
-                ui.add_space(1.);
-            }
-            change = self.row(ui, density, row).or(change);
+            let ends = (at == 0, at + 1 == rows.len());
+            let salt = ("hotkey", row.what.label());
+            let next = ui.push_id(salt, |ui| self.row(ui, row, ends)).inner;
+            change = next.or(change);
+        }
+        if let Some(KeyChange::Set(what, Some(keys))) = &change
+            && rows
+                .iter()
+                .any(|row| row.what != *what && row.keys.as_ref() == Some(keys))
+        {
+            self.refuse(*what, "Already assigned to another action.");
+            return Some(KeyChange::Stop);
         }
         change
     }
 
-    fn row(&mut self, ui: &mut Ui, density: Density, row: &KeyRow) -> Option<KeyChange> {
-        let label = row.what.label();
+    fn row(&mut self, ui: &mut Ui, row: &KeyRow, (first, last): (bool, bool)) -> Option<KeyChange> {
         let recording = self.recording == Some(row.what);
         let mut change = None;
-        ui.add_space(4.8);
-        let place = ui.available_rect_before_wrap();
-        let place = place.with_max_y(place.top() + 24.);
-        let mut line = ui.new_child(
-            UiBuilder::new()
-                .id_salt(("hotkey", label))
-                .max_rect(place)
-                .layout(Layout::left_to_right(Align::Center)),
+        if recording {
+            change = self.listen(ui, row.what);
+        }
+        let label = row.what.title();
+        let keys = row.keys.as_ref().map(Keys::to_string);
+        let text = match (recording, &keys) {
+            (true, _) if self.held.is_empty() => "Press keys…",
+            (true, _) => &self.held,
+            (false, Some(keys)) => keys,
+            (false, None) => "Off",
+        }
+        .to_owned();
+        let p = colors(ui);
+        let button = |look, words: &str| btn(p, look, words).px(12.5).min_h(30.).pad((4., 6.));
+        let words = block().grow().kids([
+            strong(p, label).px(13.5).line_px(21.06),
+            small(p, row.what.about()).line(1.55).mt(3.),
+        ]);
+        let reset = !recording && row.keys.as_ref() != Some(&row.default);
+        let line = flex()
+            .align(AlignItems::CENTER)
+            .justify(JustifyContent::SPACE_BETWEEN)
+            .gap(9.)
+            .min_h(37.)
+            .kid(words)
+            .kid_if(reset, || {
+                button(Look::Text, "Reset")
+                    .label(format!("Reset {label}"))
+                    .on(true)
+            })
+            .kid(
+                button(Look::Outline, &text)
+                    .label(format!("Change {label}: {text}"))
+                    .tip(if recording {
+                        "Press the keys (Esc: as it was, Backspace: off)"
+                    } else {
+                        "Click, then press other keys"
+                    })
+                    .id("keys")
+                    .on(false),
+            );
+        let reason = self.reason(ui, row);
+        let padding = (
+            if first { 0. } else { 12. },
+            0.,
+            if last { 0. } else { 12. },
+            0.,
         );
-        Words::Body.show(&mut line, density, label);
-        line.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            if recording {
-                change = self.listen(ui, row.what);
+        let seen = show_flow(
+            ui,
+            block()
+                .pad(padding)
+                .when(!first, |el| el.border_t(1., p.line))
+                .kid(line)
+                .maybe(reason.map(|reason| small(p, reason).ink(p.bad).mt(3.))),
+        );
+        let cap = seen.answer("keys").expect("the row has its keys");
+        if recording {
+            keep_keys(ui, cap.id);
+            let left = cap.lost_focus() || !cap.has_focus() && !cap.gained_focus();
+            if change.is_none() && (cap.clicked() || left) {
+                self.recording = None;
+                change = Some(KeyChange::Stop);
             }
-            let keys = row.keys.as_ref().map(Keys::to_string);
-            let text = match (recording, &keys) {
-                (true, _) if self.held.is_empty() => "Press keys…",
-                (true, _) => &self.held,
-                (false, Some(keys)) => keys,
-                (false, None) => "Off",
-            };
-            let cap = key_cap(ui, label, text, recording, keys.is_some());
-            if recording {
-                keep_keys(ui, cap.id);
-                let left = cap.lost_focus() || !cap.has_focus() && !cap.gained_focus();
-                if change.is_none() && (cap.clicked() || left) {
-                    self.recording = None;
-                    change = Some(KeyChange::Stop);
-                }
-            } else if cap.clicked() {
-                cap.request_focus();
-                self.recording = Some(row.what);
-                self.held.clear();
-                self.problem = None;
-                change = Some(KeyChange::Listen);
-            }
-            if !recording
-                && row.keys.as_ref() != Some(&row.default)
-                && small_button(ui, density, "Reset", SmallStyle::Quiet, true).clicked()
-            {
-                change = Some(KeyChange::Set(row.what, Some(row.default.clone())));
-            }
-        });
-        ui.advance_cursor_after_rect(place);
+        } else if seen.actions.contains(&false) {
+            cap.request_focus();
+            self.recording = Some(row.what);
+            self.held.clear();
+            self.problem = None;
+            change = Some(KeyChange::Listen);
+        } else if seen.actions.contains(&true) {
+            change = Some(KeyChange::Set(row.what, Some(row.default.clone())));
+        }
+        change
+    }
+
+    /// Why the keys of this row don't work, or why new ones were not taken.
+    fn reason(&mut self, ui: &Ui, row: &KeyRow) -> Option<String> {
         let now = ui.input(|input| input.time);
         if let Some((_, _, since)) = &mut self.problem {
             let since = *since.get_or_insert(now);
@@ -360,14 +416,9 @@ impl KeyEditor {
             }
         }
         let own = self.problem.as_ref().filter(|(what, ..)| *what == row.what);
-        if let Some((_, reason, _)) = own {
-            Words::Problem.show(ui, density, reason);
-        } else if let Some(keys) = row.keys.as_ref().filter(|_| row.taken) {
-            let reason = format!("Another app has {keys}: pick other keys.");
-            Words::Problem.show(ui, density, reason);
-        }
-        ui.add_space(4.8);
-        change
+        let taken = row.keys.as_ref().filter(|_| row.taken);
+        own.map(|(_, reason, _)| reason.clone())
+            .or_else(|| taken.map(|keys| format!("Another app has {keys}: pick other keys.")))
     }
 
     /// Takes the keys that are pressed now, before anything else acts on them.
@@ -426,50 +477,6 @@ fn keep_keys(ui: &Ui, button: Id) {
     ui.memory_mut(|memory| memory.set_focus_lock_filter(button, filter));
 }
 
-/// The keys as they look on a keyboard.
-fn key_cap(ui: &mut Ui, label: &str, text: &str, recording: bool, on: bool) -> Response {
-    let colors = palette(ui.visuals());
-    let ink = match (recording, on) {
-        (true, _) => colors.accent,
-        (false, true) => colors.ink,
-        (false, false) => colors.muted,
-    };
-    let edge = if recording {
-        colors.accent
-    } else {
-        colors.line
-    };
-    let font = FontId::new(11., FontFamily::Monospace);
-    let words = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
-    let size = vec2((words.size().x + 12.).round(), 20.);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let name = format!("{label} shortcut");
-    response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), &name);
-        info.current_text_value = Some(text.to_owned());
-        info
-    });
-    let edge = if response.has_focus() {
-        colors.accent
-    } else {
-        edge
-    };
-    let painter = ui.painter();
-    let border = Stroke::new(1_f32, edge);
-    painter.rect(rect, 6, colors.surface, border, StrokeKind::Inside);
-    // The lower edge is twice as thick.
-    let below = rect.bottom() - 1.5;
-    let line = rect.left() + 5.0..=rect.right() - 5.;
-    painter.hline(line, below, border);
-    let corner = rect.center() - words.size() / 2.;
-    painter.galley(pos2(corner.x, corner.y - 0.5), words, ink);
-    response.on_hover_text(if recording {
-        "Press the keys (Esc: as it was, Backspace: off)"
-    } else {
-        "Click, then press other keys"
-    })
-}
-
 /// Keys inside a sentence: "Hold F9 to speak".
 pub fn key_words(ui: &mut Ui, text: &str, size: f32, most: f32) -> Response {
     let colors = palette(ui.visuals());
@@ -492,11 +499,6 @@ pub fn key_words(ui: &mut Ui, text: &str, size: f32, most: f32) -> Response {
     ui.painter().galley(corner, words, colors.ink);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
     response
-}
-
-/// Where one row's button is, for a test or a link that opens it.
-pub fn key_row_id(ui: &Ui, what: Hotkey) -> Id {
-    ui.id().with(("hotkey", what.label()))
 }
 
 #[cfg(test)]
@@ -620,7 +622,7 @@ mod tests {
             let nodes = output.platform_output.accesskit_update.unwrap().nodes;
             let (target, _) = nodes
                 .iter()
-                .find(|(_, node)| node.label() == Some(label))
+                .find(|(_, node)| node.label().is_some_and(|name| name.starts_with(label)))
                 .unwrap_or_else(|| panic!("no {label}"));
             let request = egui::accesskit::ActionRequest {
                 target: *target,
@@ -655,7 +657,7 @@ mod tests {
         );
         assert!(!words.contains("Reset"));
 
-        assert_eq!(stage.press("Talk shortcut"), Some(KeyChange::Listen));
+        assert_eq!(stage.press("Change Dictate"), Some(KeyChange::Listen));
         assert!(stage.editor.recording());
         assert!(
             stage
@@ -685,18 +687,33 @@ mod tests {
         stage.rows[0].keys = Some(wanted);
         assert!(stage.frame(Vec::new(), Modifiers::NONE).1.contains("Reset"));
         let reset = KeyChange::Set(Hotkey::Talk, Some(Keys::parse("F9")));
-        assert_eq!(stage.press("Reset"), Some(reset));
+        assert_eq!(stage.press("Reset Dictate"), Some(reset));
 
-        stage.press("Task shortcut");
+        stage.press("Change Quick task");
         let (off, _) = stage.frame(key(Key::Backspace, Modifiers::NONE), Modifiers::NONE);
         assert_eq!(off, Some(KeyChange::Set(Hotkey::Task, None)));
-        stage.press("Task shortcut");
+        stage.press("Change Quick task");
         let (stop, _) = stage.frame(key(Key::Escape, Modifiers::NONE), Modifiers::NONE);
         assert_eq!(stop, Some(KeyChange::Stop));
         // Leaving the page must not leave the keys dead.
-        stage.press("Task shortcut");
+        stage.press("Change Quick task");
         assert_eq!(stage.editor.leave(), Some(KeyChange::Stop));
         assert_eq!(stage.editor.leave(), None);
+    }
+
+    #[test]
+    fn keys_of_another_action_are_refused_at_once() {
+        let mut stage = Stage::new();
+        stage.press("Change Dictate");
+        let (stop, _) = stage.frame(key(Key::F10, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!(stop, Some(KeyChange::Stop));
+        assert!(!stage.editor.recording());
+        let (_, words) = stage.frame(Vec::new(), Modifiers::NONE);
+        assert!(
+            words.contains("Already assigned to another action."),
+            "{words}"
+        );
+        assert!(words.contains("|F9|"), "{words}");
     }
 
     #[test]

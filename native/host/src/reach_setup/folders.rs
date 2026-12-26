@@ -115,7 +115,7 @@ pub(crate) fn create(root: &Path, parent: &str, name: &str) -> Result<String> {
             resolve(root, &folder)
                 .map_err(|_| anyhow!("This name is already in use in that folder."))?;
         }
-        Err(_) => bail!("The host could not create a folder here."),
+        Err(_) => bail!("Togle could not create a folder here."),
     }
     Ok(folder)
 }

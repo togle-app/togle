@@ -13,6 +13,8 @@ const MAX_BLOCK: usize = 393_216;
 const TAG: usize = 16;
 const HEADER: usize = 8;
 const FRAME: usize = 16;
+/// What sealing adds to a text.
+pub const SEALED: u64 = (FRAME + TAG) as u64;
 
 /// Files sealed with the audio key, besides the recordings.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,6 +208,48 @@ pub fn header(file: &mut impl Write, rate: u32) -> Result<()> {
     file.write_all(b"TMA1")?;
     file.write_all(&rate.to_le_bytes())?;
     Ok(())
+}
+
+/// How much sound a recording has, without reading all of its blocks. The
+/// recorder writes every block with the same size, and only the last one can
+/// be shorter.
+pub fn length(mut file: File, scope: Scope) -> Result<(u32, u64)> {
+    let size = file.metadata()?.len();
+    let mut header = [0; HEADER];
+    file.read_exact(&mut header)?;
+    let rate = u32::from_le_bytes(header[4..].try_into()?);
+    let mut at = |offset: u64| -> Result<u64> {
+        file.seek(SeekFrom::Start(offset))?;
+        Ok(frame(&mut file)?.0 as u64 + FRAME as u64)
+    };
+    let regular = |at: &mut dyn FnMut(u64) -> Result<u64>| -> Result<Option<u64>> {
+        let start = HEADER as u64;
+        if size < start + FRAME as u64 {
+            return Ok(None);
+        }
+        let block = at(start)?;
+        let (blocks, rest) = ((size - start) / block, (size - start) % block);
+        if blocks == 0 || at(start + (blocks - 1) * block)? != block {
+            return Ok(None);
+        }
+        let mut sound = blocks * (block - SEALED);
+        if rest >= FRAME as u64 {
+            let last = at(start + blocks * block)?;
+            if last < rest {
+                return Ok(None);
+            }
+            // A crash can leave a block without its end.
+            sound += if last == rest { last - SEALED } else { 0 };
+        }
+        let whole = blocks + u64::from(rest > 0) <= 121 && sound <= MAX_BYTES;
+        Ok((whole && sound.is_multiple_of(2)).then_some(sound))
+    };
+    let known = &header[..4] == b"TMA1" && (8_000..=192_000).contains(&rate);
+    if known && let Ok(Some(sound)) = regular(&mut at) {
+        return Ok((rate, sound));
+    }
+    file.seek(SeekFrom::Start(0))?;
+    scan(file, scope, None)
 }
 
 pub fn scan(

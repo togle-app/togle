@@ -1,6 +1,6 @@
 //! The `togle` command: starts a task from a terminal, or opens Togle's task
 //! box for one, and lists the tasks. The host does the work, so a task
-//! started this way shows in Agents like any other. It needs no window and
+//! started this way shows in Sessions like any other. It needs no window and
 //! works the same on a server.
 use crate::Client;
 use std::fmt::Write as _;
@@ -177,6 +177,7 @@ fn start(wanted: Run, text: String, io: &mut impl Io) -> Result<(), String> {
         pictures: Vec::new(),
         task: None,
         asks: false,
+        account: None,
     };
     let started = match io.ask(Action::StartAgentTask {
         start: Box::new(start),
@@ -184,7 +185,7 @@ fn start(wanted: Run, text: String, io: &mut impl Io) -> Result<(), String> {
         Ok(Reply::AgentStarted(started)) => started,
         Err(Silent::Lost) => {
             return Err(
-                "Togle did not answer. Look in Agents before you start this task again.\n".into(),
+                "Togle did not answer. Look in Sessions before you start this task again.\n".into(),
             );
         }
         other => return Err(refused(other)),
@@ -196,7 +197,7 @@ fn start(wanted: Run, text: String, io: &mut impl Io) -> Result<(), String> {
         ));
     }
     io.out(&format!(
-        "Started in Togle: {} ({agent}, {}). It asks as its own settings say. Answer it in Togle, under Agents.\n",
+        "Started in Togle: {} ({agent}, {}). It asks as its own settings say. Answer it in Togle, under Sessions.\n",
         started.title,
         wanted.folder.display()
     ));
@@ -389,6 +390,9 @@ fn why(error: io::Error) -> Silent {
 /// Runs the command against the host at `endpoint` and returns the exit code.
 pub fn main(endpoint: PathBuf, args: impl Iterator<Item = std::ffi::OsString>) -> u8 {
     let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if args == ["mcp"] {
+        return mcp::main(&endpoint);
+    }
     let mut io = Terminal {
         endpoint,
         client: None,
@@ -474,5 +478,6 @@ fn script(
     ("togle", Some(text))
 }
 
+mod mcp;
 #[cfg(test)]
 mod tests;

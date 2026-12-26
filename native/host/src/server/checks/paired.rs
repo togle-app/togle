@@ -3,7 +3,9 @@ use crate::reach_setup::Peer;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::path::Path;
-use togle_session::{DeviceGeniRequest, DeviceGeniResult as Reply, checks::CheckCommand};
+use togle_session::{
+    DeviceGeniRequest, DeviceGeniResult as Reply, WorkspaceView, checks::CheckCommand,
+};
 
 impl Host {
     pub(in crate::server) fn device_checks(
@@ -17,7 +19,7 @@ impl Host {
             grant,
             command,
         } = serde_json::from_value(note["request"].clone())
-            .context("Invalid To-do checks request.")?
+            .context("Invalid automatic tasks request.")?
         else {
             return Ok(Reply::Denied);
         };
@@ -30,15 +32,21 @@ impl Host {
         let at = note["at"].as_u64().context("Missing request time")?;
         ensure!(
             peer.now.saturating_sub(at) <= 35_000 && at <= peer.now.saturating_add(10_000),
-            "The To-do checks request expired."
+            "The request for automatic tasks expired."
         );
-        if matches!(command, CheckCommand::Save { .. }) {
+        if matches!(
+            command,
+            CheckCommand::Save { .. }
+                | CheckCommand::Work { .. }
+                | CheckCommand::WorkPersonal
+                | CheckCommand::StopWork { .. }
+        ) {
             let id = note["n"].as_str().context("Missing request ID")?;
             ensure!(
                 self.reach_setup
                     .access
                     .reserve_reply(peer.pass, id, at, peer.now)?,
-                "The To-do checks request was already received."
+                "The request for automatic tasks was already received."
             );
         }
         let owner = Phone {
@@ -51,6 +59,19 @@ impl Host {
             Some(owner),
             command,
         )?;
+        let data = match self.shares_usage(folder, peer) {
+            true => data,
+            false => data.without_usage(),
+        };
         Ok(Reply::Checks { data })
+    }
+
+    /// The other device may see how much of their plans the agents of this
+    /// project have left. Only the computer applies the reserve.
+    pub(in crate::server) fn shares_usage(&mut self, folder: &Path, peer: &Peer<'_>) -> bool {
+        let access = &mut self.reach_setup.access;
+        access
+            .project(peer.book, peer.pass, folder, WorkspaceView::AgentUsage)
+            .unwrap_or(false)
     }
 }

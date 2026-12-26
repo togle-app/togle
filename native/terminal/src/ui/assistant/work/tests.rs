@@ -327,14 +327,6 @@ fn narrow_touch_and_desktop_review_pages_stay_within_the_window() {
             detail: Box::new(detail),
         });
         show(&mut work);
-        work.open(Place::Sessions);
-        work.sessions = Some(vec![SessionUpdate {
-            updated_at: 12,
-            session: session(),
-            detail: None,
-            marks: None,
-        }]);
-        show(&mut work);
         assert!(!work.writing());
     }
 }
@@ -457,4 +449,259 @@ fn touch_and_desktop_buttons_require_one_explicit_tap_and_respect_cancel() {
         draw(&mut work, Vec::new());
         assert_eq!(work.take_request(PAGE), None);
     }
+}
+
+/// A command that does not fit has no "Allow once" anywhere.
+#[cfg(feature = "window")]
+#[test]
+fn a_request_in_part_offers_its_session_and_a_refusal() {
+    use egui::{
+        CentralPanel, Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2,
+    };
+    use togle_session::{
+        geni_work::{Marks, Open as Waits, Whole},
+        whole::Unseen,
+    };
+    for density in [Density::Touch, Density::Desktop] {
+        let ctx = Context::default();
+        crate::theme::register_fonts(&ctx);
+        ctx.enable_accesskit();
+        let draw = |work: &mut Work, events| {
+            let mut go = None;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(375., 900.))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let gone = work.show(ui, density, ("Geni", "Desktop"));
+                    go = go.take().or(gone);
+                });
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            (nodes, go)
+        };
+        let labels = |work: &mut Work| {
+            draw(work, Vec::new());
+            let (nodes, _) = draw(work, Vec::new());
+            let words = nodes.iter().map(|(_, node)| node.label().or(node.value()));
+            words.flatten().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let tap = |work: &mut Work, label: &str| {
+            draw(work, Vec::new());
+            let (nodes, _) = draw(work, Vec::new());
+            let (_, node) = nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label) && !node.is_disabled())
+                .expect(label);
+            let rect = node.bounds().unwrap();
+            let pos = egui::pos2(
+                (rect.x0 + rect.x1) as f32 * 0.5,
+                (rect.y0 + rect.y1) as f32 * 0.5,
+            );
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            draw(work, vec![Event::PointerMoved(pos), press(true)]);
+            draw(work, vec![press(false)]).1
+        };
+        let mut part = review();
+        part.sessions.push(session());
+        part.quote = Some("npm run clean…".into());
+        part.caution = Some(Unseen::Long.words().into());
+        part.open = true;
+        part.confirm = "Refuse".into();
+
+        let mut work = host_work();
+        work.review(part.clone());
+        assert!(!labels(&mut work).iter().any(|label| label == "Cancel"));
+        assert_eq!(
+            tap(&mut work, "Open session"),
+            Some(Go::Session(target())),
+            "{density:?}"
+        );
+        assert!(!work.writing());
+        tap(&mut work, "Refuse");
+        assert!(work.writing());
+        // YOLO has no refusal.
+        let mut work = host_work();
+        part.confirm = String::new();
+        work.review(part);
+        work.press(Press::Apply(Decision::default()));
+        assert!(!work.writing());
+
+        // The page of the session follows the same rule.
+        let whole = Waits {
+            id: "2".into(),
+            text: "npm run clean".into(),
+            refuse: true,
+            whole: Some(Box::new(Whole {
+                text: "npm run clean".into(),
+                folder: Some("/work/shop".into()),
+                ..Whole::default()
+            })),
+            seal: Some("a".repeat(64)),
+            ..Waits::default()
+        };
+        let cut = Waits {
+            whole: None,
+            unseen: Some(Unseen::Long),
+            // An earlier computer still sets this.
+            approve: true,
+            ..whole.clone()
+        };
+        for (open, allows) in [(whole, true), (cut, false)] {
+            let mut work = host_work();
+            work.session(target());
+            work.take_request(PAGE);
+            work.receive(Response::Session {
+                detail: Box::new(Detail {
+                    session: session(),
+                    host: "Studio".into(),
+                    updated_at: 0,
+                    marks: Marks {
+                        open: vec![open],
+                        ..Default::default()
+                    },
+                    messages: Vec::new(),
+                    queue: Vec::new(),
+                    earlier: None,
+                    context: None,
+                }),
+            });
+            let labels = labels(&mut work);
+            let has = |words: &str| labels.iter().any(|label| label == words);
+            assert_eq!(has("Review approval"), allows, "{labels:?}");
+            assert_eq!(has(Unseen::Long.words()), !allows, "{labels:?}");
+            assert!(has("Review refusal"));
+        }
+    }
+}
+
+fn insight(id: &str, kind: InsightKind, priority: u8) -> Insight {
+    Insight {
+        id: id.into(),
+        kind,
+        priority,
+        title: "Two agents have the same task".into(),
+        detail: "Check the export".into(),
+        action: "Compare sessions".into(),
+        sources: vec![session(), session()],
+        wish: None,
+        show: None,
+        later: None,
+        unread: true,
+    }
+}
+
+#[test]
+fn an_alert_opens_with_all_that_someone_can_do_about_it() {
+    let mut work = host_work();
+    let wish = Wish::Stop {
+        target: target(),
+        keep: None,
+    };
+    work.overview = Some(Box::new(Overview {
+        insights: vec![
+            Insight {
+                wish: Some(wish.clone()),
+                ..insight("same", InsightKind::Duplicate, 3)
+            },
+            insight("low", InsightKind::Capacity, 7),
+        ],
+        ..Default::default()
+    }));
+    let waits: Vec<_> = work.notices(|_| false);
+    assert_eq!(waits.len(), 1);
+    let later: Vec<_> = work.suggestions().map(|row| row.id.as_str()).collect();
+    assert_eq!(later, ["low"]);
+
+    // Reading about it prepares nothing.
+    work.finding("same");
+    assert!(work.shown());
+    assert!(work.take_request(PAGE).is_none());
+    work.press(Press::Wish(wish.clone()));
+    assert_eq!(work.take_request(PAGE), Some(Request::Prepare { wish }));
+    work.receive(Response::Review {
+        review: Box::new(review()),
+    });
+    work.back();
+    assert!(matches!(
+        work.take_request(PAGE),
+        Some(Request::Discard { .. })
+    ));
+    work.receive(Response::Done {
+        text: String::new(),
+        show: None,
+        setting: None,
+    });
+
+    // It goes from the list at once, and its page closes.
+    work.press(Press::Dismiss("same".into()));
+    assert!(!work.shown() && work.notices(|_| false).is_empty());
+    let insight = "same".to_owned();
+    assert_eq!(work.take_request(PAGE), Some(Request::Dismiss { insight }));
+}
+
+#[test]
+fn earlier_activity_is_asked_for_once_at_a_time() {
+    let mut work = host_work();
+    work.overview = Some(Box::new(Overview {
+        earlier: true,
+        ..Default::default()
+    }));
+    work.earlier();
+    work.earlier();
+    let before = String::new();
+    assert_eq!(work.take_request(PAGE), Some(Request::Activity { before }));
+    assert!(work.reads_earlier());
+    work.earlier();
+    work.receive(Response::Activity {
+        entries: Vec::new(),
+        next: Some("4".into()),
+    });
+    assert!(!work.reads_earlier());
+    assert!(work.take_request(PAGE).is_none());
+    work.earlier();
+    let before = "4".to_owned();
+    assert_eq!(work.take_request(PAGE), Some(Request::Activity { before }));
+}
+
+/// What goes out is what the review shows at the moment of the press.
+#[test]
+fn nothing_in_a_review_changes_after_its_yes() {
+    let mut work = host_work();
+    let mut several = review();
+    several.sessions = vec![session(), session()];
+    several.choose = true;
+    several.picks = vec![togle_session::geni_work::Pick {
+        label: "Account".into(),
+        options: vec!["Work".into(), "Home".into()],
+        picked: 0,
+        computers: Vec::new(),
+    }];
+    work.review(several);
+    work.press(Press::Skip(1));
+    work.press(Press::Choose { pick: 0, option: 1 });
+    // There is no such option and no such session.
+    work.press(Press::Choose { pick: 0, option: 2 });
+    work.press(Press::Skip(2));
+    let decision = Decision {
+        words: None,
+        picks: vec![1],
+        skip: vec![1],
+    };
+    work.press(Press::Apply(Decision::default()));
+    assert!(!work.writing(), "it is not what the review shows");
+    work.press(Press::Apply(decision.clone()));
+    work.press(Press::Skip(0));
+    let ticket = review().ticket;
+    assert_eq!(
+        work.take_request(PAGE),
+        Some(Request::Apply { ticket, decision })
+    );
 }

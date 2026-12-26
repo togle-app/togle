@@ -271,6 +271,69 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_member_cannot_change_a_device_that_is_in_the_group() -> Result<()> {
+        let mut group = group()?;
+        let inviter = group.phone.public_keys().device;
+        let laptop = Candidate {
+            keys: Identity::generate()?.public_keys(),
+            kind: DeviceKind::Computer,
+            name: "Laptop".into(),
+            presence: None,
+        };
+        let id = laptop.keys.device.clone();
+        let roster = &mut group.book.roster;
+        roster.add_approved(&group.manager, laptop.clone(), NOW)?;
+        let before = roster.trusted(&id, NOW).context("No laptop")?.clone();
+        for name in ["Desk 2", "Laptop"] {
+            let renamed = Candidate {
+                name: name.into(),
+                ..laptop.clone()
+            };
+            let answer = group
+                .book
+                .admit_invited(&group.manager, &inviter, renamed, NOW + 1);
+            assert_eq!(
+                answer.unwrap_err().to_string(),
+                "This device is in your group already. Change it on your managing computer."
+            );
+        }
+        let after = group.book.roster.trusted(&id, NOW + 1);
+        let after = after.context("No laptop")?;
+        assert_eq!((&after.name, after.issued_at), (&before.name, NOW));
+        Ok(())
+    }
+
+    #[test]
+    fn a_device_that_a_member_adds_has_a_name_of_its_own() -> Result<()> {
+        let mut group = group()?;
+        let inviter = group.phone.public_keys().device;
+        let mut guest = Candidate {
+            keys: Identity::generate()?.public_keys(),
+            kind: DeviceKind::Computer,
+            name: " desk ".into(),
+            presence: None,
+        };
+        let answer = group
+            .book
+            .admit_invited(&group.manager, &inviter, guest.clone(), NOW);
+        assert_eq!(
+            answer.unwrap_err().to_string(),
+            "Another device is called \u{201c}desk\u{201d}. Give the new device its own name, \
+             then invite it again."
+        );
+        let id = guest.keys.device.clone();
+        assert!(group.book.roster.trusted(&id, NOW).is_none());
+        guest.name = " Laptop ".into();
+        group
+            .book
+            .admit_invited(&group.manager, &inviter, guest, NOW)?;
+        let pass = group.book.roster.trusted(&id, NOW).context("No laptop")?;
+        assert_eq!(pass.name, "Laptop");
+        assert_eq!(pass.paired_by.as_deref(), Some(inviter.as_str()));
+        Ok(())
+    }
+
     /// The decision travels on the connection that both devices already have.
     #[test]
     fn the_decision_arrives_before_the_new_book_replaces_the_connection() -> Result<()> {

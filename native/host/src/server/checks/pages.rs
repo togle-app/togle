@@ -96,6 +96,7 @@ mod tests {
                 })
                 .collect(),
             more: None,
+            automatic: None,
         };
         let mut cursor = None;
         let mut tasks = Vec::new();

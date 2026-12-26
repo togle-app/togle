@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use togle_native_reach::DeviceKind;
 use togle_session::{
-    PairedReply,
+    FromDevice, PairedReply,
     checks::Worker,
     geni_work::Detail,
     goals::{CHANGED, GoalSession, GoalTarget, MAX_SOURCES, SessionUpdate},
@@ -31,6 +31,15 @@ pub(crate) struct Viewer {
     pub membership: u64,
 }
 
+impl Viewer {
+    pub fn sender(&self) -> FromDevice {
+        FromDevice {
+            device: self.device.clone(),
+            membership: self.membership,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
@@ -41,6 +50,14 @@ pub(crate) struct Selection {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Query {
+    /// Geni sessions of the other computer.
+    Team {
+        request: Box<togle_session::team::Request>,
+    },
+    /// A session of the asking computer works with one here.
+    Partners {
+        ask: Box<togle_session::collab::Far>,
+    },
     Updates {
         only: Option<u64>,
     },
@@ -132,6 +149,8 @@ impl Query {
                 | Self::Workers
                 | Self::Start { .. }
                 | Self::Plan { .. }
+                | Self::Team { .. }
+                | Self::Partners { .. }
         )
     }
 }
@@ -175,6 +194,14 @@ pub(crate) struct Entry {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Report {
+    /// What became of a request about Geni sessions there.
+    Team {
+        response: Box<togle_session::team::Response>,
+    },
+    /// What this computer lets a session of the asking one know or do.
+    Partners {
+        says: Box<togle_session::collab::FarSays>,
+    },
     Denied,
     Updates {
         terminal: bool,
@@ -404,7 +431,9 @@ impl Sessions<'_> {
             | Query::Act { .. }
             | Query::Workers
             | Query::Start { .. }
-            | Query::Plan { .. } => anyhow::bail!(CHANGED),
+            | Query::Plan { .. }
+            | Query::Team { .. }
+            | Query::Partners { .. } => anyhow::bail!(CHANGED),
         };
         let mut ids = BTreeSet::new();
         ensure!(
@@ -493,6 +522,8 @@ impl std::fmt::Debug for Report {
                 .finish(),
             Self::Started { .. } => f.write_str("Agent started"),
             Self::Planned => f.write_str("Schedule saved"),
+            Self::Team { .. } => f.write_str("Geni sessions"),
+            Self::Partners { .. } => f.write_str("Partner sessions"),
             Self::Refused { .. } => f.write_str("Change refused"),
         }
     }

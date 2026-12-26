@@ -18,7 +18,6 @@ use std::{
 };
 use togle_session::{
     Action, AgentProfile, Reply, Schedule,
-    checks::RESERVE,
     geni_work::{CHANGED, Delegated, Fact, Pick, Place, Response, Show, TEXT_LIMIT, Words},
     goals::GoalTarget,
 };
@@ -104,18 +103,36 @@ pub(super) struct Worker {
     pub server: bool,
     /// What a job of this computer keeps. No model sees it.
     pub profile: Option<String>,
+    /// The phone that asks may not read the allowances of this computer.
+    pub private: bool,
 }
 
 impl Worker {
+    /// The allowance that may be said.
+    pub fn left(&self) -> Option<u16> {
+        self.remaining.filter(|_| !self.private)
+    }
+
     fn label(&self) -> String {
         let mut label = format!("{} on {} in {}", self.name, self.computer, self.folder);
-        if let Some(left) = self.remaining {
+        if self.private {
+            label.push_str(" · Usage private");
+        } else if let Some(left) = self.remaining {
             label.push_str(&format!(" · {left}% left"));
         }
         if self.busy {
             label.push_str(" · in use");
         }
         label
+    }
+}
+
+/// Leaves out how much each agent has left, for a device that may not see the
+/// usage. The one with the most comes first, so Togle picks the same one.
+fn keep_usage(crew: &mut [Worker]) {
+    crew.sort_by_key(|worker| Reverse(worker.remaining));
+    for worker in crew {
+        worker.remaining = None;
     }
 }
 
@@ -306,6 +323,7 @@ impl Host {
                     busy: choice.busy,
                     server: std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some(),
                     profile: Some(choice.profile.schedule_key()),
+                    private: !question.rights.allow(Need::Usage),
                 });
                 known.push(choice.worker);
             }
@@ -327,9 +345,13 @@ impl Host {
                 busy: false,
                 server: team.server,
                 profile: None,
+                private: false,
             }));
         }
         crew.truncate(MOST);
+        if !question.rights.allow(Need::Usage) {
+            keep_usage(&mut crew);
+        }
         crew
     }
 
@@ -384,6 +406,7 @@ impl Host {
             delegation,
             named.is_none(),
             best.is_some(),
+            self.control.reserve(),
         ))
     }
 
@@ -494,7 +517,7 @@ impl Host {
             .is_err()
         {
             return Err(told(
-                "The agent started but did not take the message. Open it in Agents.",
+                "The agent started but did not take the message. Open it in Sessions.",
             ));
         }
         let groups = self.groups.read()?;
@@ -535,7 +558,13 @@ impl Host {
 }
 
 /// The card for work that an agent will do.
-fn review(question: &Question, work: Delegation, automatic: bool, able: bool) -> Draft {
+fn review(
+    question: &Question,
+    work: Delegation,
+    automatic: bool,
+    able: bool,
+    reserve: u16,
+) -> Draft {
     let worker = work.worker().clone();
     let (title, button, confirm) = match (work.kind, &work.when) {
         (_, Some(_)) => ("Schedule a job", "Review schedule", "Schedule job"),
@@ -576,12 +605,12 @@ fn review(question: &Question, work: Delegation, automatic: bool, able: bool) ->
     if automatic && able {
         review.notes.push(if worker.server {
             format!(
-                "{} picked {} because it stays on. The allowance is above {RESERVE}%.",
+                "{} picked {} because it stays on. The allowance is above {reserve}%.",
                 question.name, worker.computer
             )
         } else {
             format!(
-                "{} picks the most remaining allowance above {RESERVE}%.",
+                "{} picks the most remaining allowance above {reserve}%.",
                 question.name
             )
         });
@@ -592,13 +621,13 @@ fn review(question: &Question, work: Delegation, automatic: bool, able: bool) ->
             "The job runs without this computer. Edit it in Scheduled jobs.".into()
         }
         Some(_) => format!(
-            "{} needs to be awake with Togle running. Missed calls are skipped.",
+            "{} needs to be awake with Togle running. Missed runs are skipped.",
             worker.computer
         ),
     });
     if !able {
         review.caution = Some(NO_ALLOWANCE.into());
-    } else if worker.remaining.is_none() {
+    } else if worker.remaining.is_none() && !worker.automatic {
         review.caution = Some(UNKNOWN_LIMIT.into());
     }
     Draft {
@@ -629,7 +658,8 @@ pub(super) fn roster(question: &Question) -> Vec<Value> {
         .map(|(index, worker)| {
             json!({"id": format!("W{}", index + 1), "agent": worker.name,
                 "computer": worker.computer, "project": worker.folder,
-                "left": worker.remaining.map(|left| format!("{left}%")),
+                "left": worker.left().map(|left| format!("{left}%")),
+                "usagePrivate": worker.private,
                 "aboveReserve": worker.automatic, "busy": worker.busy, "vps": worker.server})
         })
         .collect()
@@ -667,7 +697,7 @@ fn usage(host: &mut Host, _: &mut Question, _: &Args<'_>) -> Result<Step<Value>>
         .collect();
     Ok(Step::Done(json!({
         "computer": crate::computer::label(),
-        "reservePercent": RESERVE,
+        "reservePercent": host.control.reserve(),
         "accounts": accounts,
     })))
 }
@@ -705,14 +735,26 @@ pub(super) mod tests {
             key: "a".repeat(64),
             name: name.into(),
             host: server.then(|| "vps".into()),
-            computer: if server { "TSOL" } else { "DESK" }.into(),
+            computer: if server { "VEGA" } else { "DESK" }.into(),
             folder: folder.into(),
             remaining: Some(left),
-            automatic: left > RESERVE,
+            automatic: left > togle_session::checks::RESERVE,
             busy: false,
             server,
             profile: None,
+            private: false,
         }
+    }
+
+    #[test]
+    fn a_private_allowance_is_left_out_of_the_words() {
+        let mut crew = worker("Codex · Work", "menu", 43, false);
+        assert!(crew.label().ends_with("in menu · 43% left"));
+        crew.private = true;
+        assert_eq!(crew.label(), "Codex · Work on DESK in menu · Usage private");
+        assert_eq!(crew.left(), None);
+        // The limits still decide who takes the work.
+        assert_eq!(best(&[crew], "menu", false), Some(0));
     }
 
     #[test]
@@ -737,6 +779,24 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_device_without_the_usage_gets_the_same_agent_and_no_share() {
+        let mut crew = vec![
+            worker("Codex · Low", "menu", 9, false),
+            worker("Codex · Home", "menu", 42, false),
+            worker("Codex · Work", "menu", 77, false),
+        ];
+        let picked = best(&crew, "menu", false).map(|index| crew[index].name.clone());
+        keep_usage(&mut crew);
+        let still = best(&crew, "menu", false).map(|index| crew[index].name.clone());
+        assert_eq!(picked, still);
+        assert_eq!(still.as_deref(), Some("Codex · Work"));
+        let labels: Vec<_> = crew.iter().map(Worker::label).collect();
+        assert!(!labels.join(" ").contains('%'), "{labels:?}");
+        // The one below the reserve still can't start work.
+        assert!(!crew[2].automatic);
+    }
+
+    #[test]
     fn an_agent_gets_the_reviewed_words_and_the_named_sessions() {
         let mut work = Delegation {
             kind: Delegated::Custom,
@@ -757,7 +817,7 @@ pub(super) mod tests {
             work.prompt(),
             "Check the export.\nList what is missing.\n\nSessions:\n[1] Export · Finished its turn"
         );
-        assert_eq!(work.done(), "Codex started on TSOL.");
+        assert_eq!(work.done(), "Codex started on VEGA.");
         work.pick(&[1]).unwrap();
         assert_eq!(work.done(), "Codex started on DESK.");
         assert!(work.pick(&[2]).is_err());

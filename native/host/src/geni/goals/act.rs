@@ -24,13 +24,22 @@ pub(crate) enum Act {
     Answer {
         request: String,
         text: String,
+        /// The seal of the request that the review showed. An earlier version
+        /// sends none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seal: Option<String>,
     },
     Decide {
         request: String,
         allow: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seal: Option<String>,
     },
     Yolo {
         enabled: bool,
+        /// The commands that wait and would run at once.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        seals: Vec<String>,
     },
 }
 
@@ -46,8 +55,8 @@ impl Act {
             Self::Answer { .. } => "Answered a question",
             Self::Decide { allow: true, .. } => "Allowed a request once",
             Self::Decide { allow: false, .. } => "Refused a request",
-            Self::Yolo { enabled: true } => "Turned YOLO on",
-            Self::Yolo { enabled: false } => "Turned YOLO off",
+            Self::Yolo { enabled: true, .. } => "Turned YOLO on",
+            Self::Yolo { enabled: false, .. } => "Turned YOLO off",
         }
     }
 
@@ -64,5 +73,31 @@ impl Act {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// An earlier version refuses a field that it does not know, and it gets
+    /// one only after it sent a seal itself.
+    #[test]
+    fn an_order_for_an_earlier_version_has_no_new_field() {
+        let refuse = Act::Decide {
+            request: "2".into(),
+            allow: false,
+            seal: None,
+        };
+        let sent = serde_json::to_value(&refuse).unwrap();
+        assert_eq!(
+            sent,
+            json!({"act": "decide", "request": "2", "allow": false})
+        );
+        assert_eq!(serde_json::from_value::<Act>(sent).unwrap(), refuse);
+        let answer = json!({"act": "answer", "request": "2:0", "text": "Red"});
+        let read: Act = serde_json::from_value(answer.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), answer);
     }
 }

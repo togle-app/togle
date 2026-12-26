@@ -1,28 +1,31 @@
 //! A task can name a conversation, but it cannot grant access to Chat.
 //! Rejoin the task and session lists on every frame. Use the same chat state
-//! as Agents so switching screens never duplicates a send or a draft.
-use super::{Instant, PairedTasks, ProjectTaskEdit, ProjectTaskEditor, Source};
-use crate::devices::{PairedSelection, PairedSessions};
-use eframe::egui;
-use togle_native_host::Client;
-use togle_native_terminal::ui::{
-    self, Density, ReviewAction, TaskIntro, TaskPage, TaskStatus, ToolbarIcon, page::Words,
-    review_actions, task_column,
+//! as Sessions so switching screens never duplicates a send or a draft.
+use super::{Instant, PairedTasks, ProjectTaskEdit, ProjectTaskEditor};
+use crate::{
+    devices::{PairedSelection, PairedSessions},
+    tasks::{About, Answered},
 };
-use togle_session::{PairedProjectTask, ProjectTaskChange, SharedSession};
+use eframe::egui::{self, Id};
+use togle_native_host::Client;
+use togle_native_terminal::{
+    pages::tasks::{Conversation, TasksAction, Turn},
+    ui::{self, TaskStatus},
+};
+use togle_session::{PairedProjectTask, SharedSession};
 
-pub(crate) struct Conversation<'a> {
-    source: &'a mut Source,
-    device: &'a str,
-    task: PairedProjectTask,
-    account: String,
-    status: TaskStatus,
-    /// The page took the place of the list.
-    alone: bool,
-    rename: bool,
-    name_change: Option<ProjectTaskChange>,
-    updated_at: u64,
-    toggle: bool,
+/// What someone can do with a shared task now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Can {
+    /// Mark it as done, or open it again.
+    pub mark: bool,
+    pub rename: bool,
+    /// Its computer shares it only for reading.
+    pub reads: bool,
+    /// A change of it is on its way.
+    pub saves: bool,
+    /// The agents that work on it, each with its key and its name.
+    pub agents: Vec<(String, String)>,
 }
 
 fn linked_agent<'a>(
@@ -105,181 +108,159 @@ impl PairedTasks {
         Some((row.key.parse().ok()?, account(row)))
     }
 
-    pub(crate) fn conversation<'a>(
-        &'a mut self,
-        device: &'a str,
-        id: u64,
-        directory: &PairedSessions,
-        alone: bool,
-    ) -> Option<Conversation<'a>> {
-        let source = self.sources.get_mut(device)?;
+    /// None until its computer has sent it again.
+    pub(crate) fn can(&self, device: &str, id: u64, directory: &PairedSessions) -> Option<Can> {
+        let source = self.sources.get(device)?;
         let now = Instant::now();
-        let task = source
-            .fresh(now)?
-            .iter()
-            .find(|task| task.id == id && task.valid())?
-            .clone();
-        let row = linked_agent(directory, device, &source.scope, &task, now)?;
-        row.key.parse::<u64>().ok()?;
-        let status = status(&task, Some(row));
-        let account = account(row);
-        Some(Conversation {
-            source,
-            device,
-            task,
-            account,
-            status,
-            alone,
-            rename: false,
-            name_change: None,
-            updated_at: row.updated_at,
-            toggle: false,
+        let task = source.fresh(now)?.iter().find(|task| task.id == id)?;
+        let saving = source.saving.as_ref();
+        let editor = source.editors.get(&id);
+        let mark = saving.is_none()
+            && task.revision.is_some()
+            && !editor.is_some_and(ProjectTaskEditor::editing);
+        // The task names its agents. Only the list of its computer can open
+        // one of them.
+        let entry = directory.catalog.entries.get(device);
+        let entry =
+            entry.filter(|entry| entry.host.project_task_scope.as_ref() == Some(&source.scope));
+        let report = entry.and_then(|entry| entry.current(now));
+        let rows = report.map_or(&[][..], |report| &report.rows);
+        let agents = task.agents.iter().filter_map(|key| {
+            let row = rows.iter().find(|row| {
+                row.key == *key
+                    && (row.can_read || row.terminal)
+                    && ui::is_agent_report(&row.agent, row.can_read)
+            })?;
+            Some((key.clone(), row.title.clone()))
+        });
+        Some(Can {
+            mark,
+            rename: mark && task.revision.as_ref().is_some_and(|r| r.can_rename),
+            reads: task.revision.is_none(),
+            saves: saving.is_some_and(|(_, change)| change.id == id),
+            agents: agents.collect(),
         })
+    }
+
+    /// Marks a task as done, or opens it again.
+    pub(crate) fn toggle(&mut self, client: &mut Client, device: &str, id: u64) {
+        let Some(source) = self.sources.get_mut(device) else {
+            return;
+        };
+        let rows = source.fresh(Instant::now()).unwrap_or_default();
+        let task = rows.iter().find(|task| task.id == id);
+        let change = task.and_then(|task| {
+            let done = !task.done;
+            task.change(ProjectTaskEdit::SetDone { done })
+        });
+        if let Some(change) = change {
+            source.save(device, client, change);
+        }
+    }
+
+    /// Someone gives a task another name.
+    pub(crate) fn begin_rename(&mut self, device: &str, id: u64) {
+        if let Some((task, editor, _)) = self.editor(device, id) {
+            editor.begin_rename(device, &task);
+        }
+    }
+
+    /// The name that someone writes, and whether the task changed since then.
+    pub(crate) fn name(&mut self, device: &str, id: u64) -> Option<(&mut String, bool)> {
+        let (task, editor, _) = self.editor(device, id)?;
+        editor.name(&task)
+    }
+
+    /// Someone confirms the name. A task that changed since then takes one
+    /// more look first.
+    pub(crate) fn rename(&mut self, client: &mut Client, device: &str, id: u64) {
+        let Some((task, editor, saves)) = self.editor(device, id) else {
+            return;
+        };
+        if saves {
+            return;
+        }
+        let change = editor.confirm(&task);
+        if let Some((change, source)) = change.zip(self.sources.get_mut(device)) {
+            source.save(device, client, change);
+        }
+    }
+
+    pub(crate) fn drop_name(&mut self, device: &str, id: u64) {
+        if let Some((_, editor, _)) = self.editor(device, id) {
+            editor.clear();
+        }
+    }
+
+    /// The task, who writes its name, and whether its computer still saves
+    /// another change.
+    fn editor(
+        &mut self,
+        device: &str,
+        id: u64,
+    ) -> Option<(PairedProjectTask, &mut ProjectTaskEditor, bool)> {
+        let source = self.sources.get_mut(device)?;
+        let mut rows = source.fresh(Instant::now())?.iter();
+        let task = rows.find(|task| task.id == id)?.clone();
+        let saves = source.saving.is_some();
+        Some((task, source.editors.entry(id).or_default(), saves))
     }
 }
 
-impl Conversation<'_> {
-    pub(crate) fn can_open(&self, directory: &PairedSessions) -> bool {
-        directory.matches_selection(self.device, &self.task.agents[0])
-            || (!directory.setup_in_progress() && !directory.finishing_input())
-    }
-
-    pub(crate) fn can_mark(&self) -> bool {
-        self.source.saving.is_none()
-            && self.task.revision.is_some()
-            && !self
-                .source
-                .editors
-                .get(&self.task.id)
-                .is_some_and(ProjectTaskEditor::editing)
-    }
-
-    pub(crate) fn toggle(&mut self, ui: &egui::Ui, client: &mut Client) {
-        if self.can_mark()
-            && let Some(change) = self.task.change(ProjectTaskEdit::SetDone {
-                done: !self.task.done,
-            })
-        {
-            self.source.save(self.device, client, change);
-            ui.ctx().request_repaint();
-        }
-    }
-
-    /// Returns whether someone asked for the agent's own screen.
-    pub(crate) fn show(
-        mut self,
-        ui: &mut egui::Ui,
-        client: &mut Client,
-        directory: &mut PairedSessions,
-    ) -> bool {
-        let key = &self.task.agents[0];
-        if !directory.matches_selection(self.device, key) {
-            if directory.setup_in_progress() {
-                let text = "Finish setting up the agent in Agents to open this conversation.";
-                self.alone_with(ui, text);
-                return false;
-            }
-            if directory.finishing_input() {
-                self.alone_with(ui, "Finishing the previous request…");
-                return false;
-            }
-            directory.visit(
-                client,
-                PairedSelection::Open(self.device.into(), key.clone()),
-            );
-        }
-        if !directory.matches_selection(self.device, key) {
-            self.alone_with(ui, "Refreshing the linked agent…");
-            return false;
-        }
-        directory.refresh_chat(ui.ctx(), client);
-        let opens = directory.chat_body(ui, client, Some(&mut self));
-        if let Some(change) = self.name_change.take() {
-            self.source.save(self.device, client, change);
-            ui.ctx().request_repaint();
-        } else if self.rename && self.can_mark() {
-            self.source
-                .editors
-                .entry(self.task.id)
-                .or_default()
-                .begin_rename(self.device, &self.task);
-            ui.ctx().request_repaint();
-        } else if self.toggle {
-            self.toggle(ui, client);
-        }
-        opens
-    }
-
-    /// The page before its conversation can show.
-    fn alone_with(&mut self, ui: &mut egui::Ui, text: &str) {
-        let pane = ui.available_width();
-        task_column(ui, |ui| {
-            ui.add_space(23.);
-            self.heading(ui, TaskPage::of(pane), None);
-            Words::Note.show(ui, Density::Desktop, text);
-        });
-    }
-
-    /// `brief` is the opening request, when it is short and plain.
-    pub(in crate::devices) fn heading(
+impl PairedSessions {
+    /// Hands the conversation with the agent of a task to `draw`, which puts
+    /// it on the page of that task and returns what someone pressed there.
+    pub(crate) fn on_page(
         &mut self,
         ui: &mut egui::Ui,
-        page: TaskPage,
-        brief: Option<&str>,
-    ) {
-        let saving = self.source.saving.as_ref();
-        let saves = saving.is_some_and(|(_, change)| change.id == self.task.id);
-        let age = crate::tasks::task_age(Some((self.updated_at / 1000) as i64));
-        let intro = TaskIntro {
-            title: &self.task.title,
-            brief,
-            status: self.status,
-            age: age.as_deref(),
-            note: if saves {
-                Some("Saving changes…")
-            } else {
-                self.task.revision.is_none().then_some("Read only")
-            },
-            account: (self.alone || page != TaskPage::Wide)
-                .then_some((&self.source.name, &self.account)),
-        };
-        let renames = self.task.revision.as_ref().is_some_and(|r| r.can_rename);
-        if let Some(editor) = self
-            .source
-            .editors
-            .get_mut(&self.task.id)
-            .filter(|editor| editor.editing() && saving.is_none())
-        {
-            self.name_change = intro.edit(ui, page, |ui| {
-                editor.rename_field(ui, Density::Desktop, self.device, &self.task)
+        client: &mut Client,
+        (device, key): (&str, &str),
+        about: About<'_>,
+        draw: impl FnOnce(&mut egui::Ui, Conversation<'_>) -> Vec<TasksAction>,
+    ) -> Answered {
+        let notes = about.notes;
+        let mut draw = Some(draw);
+        let waits = self.reach(client, device, key);
+        if waits.is_none() {
+            let field = Id::new(("reply to a shared task", device, key));
+            self.refresh_chat(ui.ctx(), client);
+            let shown = self.talk(ui, client, |ui, pane| {
+                let (pressed, answered) = pane.on_page(ui, field, about, |ui, talk| {
+                    draw.take().map_or_else(Vec::new, |draw| draw(ui, talk))
+                });
+                (pressed, answered)
             });
-            return;
-        }
-        let can_rename = renames && self.can_mark();
-        intro.show(ui, page, |ui| {
-            if can_rename {
-                self.rename = ToolbarIcon::Edit
-                    .show(ui, Density::Desktop, false, "Edit task")
-                    .clicked();
+            if let Some((_, answered)) = shown {
+                return answered;
             }
-        });
+        }
+        let words = waits.unwrap_or("Refreshing the linked agent…");
+        let empty = Conversation {
+            text: notes.trim().to_owned(),
+            turns: vec![Turn::Note(words.to_owned())],
+            ..Conversation::default()
+        };
+        Answered {
+            actions: draw.map_or_else(Vec::new, |draw| draw(ui, empty)),
+            ..Answered::default()
+        }
     }
 
-    pub(in crate::devices) fn resolved(&self) -> bool {
-        self.task.done
+    /// Goes to the agent of a task. Says why that has to wait.
+    fn reach(&mut self, client: &mut Client, device: &str, key: &str) -> Option<&'static str> {
+        if self.matches_selection(device, key) {
+            return None;
+        }
+        if self.finishing_input() {
+            return Some("Finishing the previous request…");
+        }
+        self.visit(client, PairedSelection::of(device, key));
+        let there = self.matches_selection(device, key);
+        (!there).then_some("Refreshing the linked agent…")
     }
 
-    /// An agent that works or waits needs an answer, not a decision.
-    pub(in crate::devices) fn decides(&self) -> bool {
-        self.task.revision.is_some()
-            && !matches!(self.status, TaskStatus::Working | TaskStatus::NeedsInput)
-    }
-
-    pub(in crate::devices) fn actions(&mut self, ui: &mut egui::Ui) {
-        let toggle = ReviewAction::toggle(self.task.done);
-        let enabled = self.can_mark();
-        self.toggle = review_actions(ui, |ui| {
-            toggle.button(ui, Density::Desktop, enabled).clicked()
-        });
+    /// Whether the agent of a task can open now.
+    pub(crate) fn can_open(&self, device: &str, key: &str) -> bool {
+        self.matches_selection(device, key) || !self.finishing_input()
     }
 }

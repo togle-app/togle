@@ -1,16 +1,17 @@
 //! Review the destination before opening a master terminal. A host or profile
 //! switch can't silently direct the draft to another agent.
-use super::{
-    super::task_feeds::Edit,
-    Feeds, Navigation, Report,
-    form::{button, heading, label, notice},
+use super::{super::task_feeds::Edit, Feeds, Navigation, Report};
+use eframe::egui::{self, Id};
+use togle_native_terminal::{
+    pages::{
+        choices::option,
+        route::warning,
+        tree::form::{Choices, Fields, Took},
+    },
+    ui::{AgentMark, Symbol},
+    view::{self, *},
 };
-use eframe::egui::{self, Ui};
-use togle_native_terminal::ui::{self, page::ButtonStyle};
-use togle_session::{
-    quote::REPLY_LIMIT,
-    task_launch::{Linked, Offer, Start, valid_prompt},
-};
+use togle_session::task_launch::{Linked, Offer, Start, valid_prompt};
 
 #[derive(Default, Clone)]
 pub(super) struct Launch(Option<Draft>);
@@ -27,16 +28,25 @@ struct Draft {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Page {
     Choose,
-    Agent,
     Review,
     Pending,
     Unconfirmed,
     Discard,
 }
-enum Action {
-    Stay,
-    Cancel,
-    Submit(Navigation),
+/// What someone pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Press {
+    Computer(String, String),
+    Start,
+    /// Leaves the page, and asks first when the words changed.
+    Back,
+    Discard,
+}
+
+const AGENT: &str = "task-launch-agent";
+
+fn prompt() -> Id {
+    Id::new("task-launch-prompt")
 }
 
 impl Draft {
@@ -92,7 +102,6 @@ impl Draft {
     fn back(&mut self) -> bool {
         match self.page {
             Page::Pending => return false,
-            Page::Agent => self.page = Page::Review,
             Page::Discard => self.page = self.return_to,
             _ if self.text.trim() == self.seed.trim() => return true,
             _ => {
@@ -102,157 +111,163 @@ impl Draft {
         }
         false
     }
-    fn fields(&mut self, ui: &mut Ui) {
-        let field = label(ui, "Task instructions");
-        ui.add_space(4.);
-        ui.add(
-            egui::TextEdit::multiline(&mut self.text)
-                .id_salt("task-launch-prompt")
-                .hint_text("What should this agent do?")
-                .margin(egui::Margin::symmetric(9, 7))
-                .desired_width(f32::INFINITY)
-                .desired_rows(3)
-                .char_limit(REPLY_LIMIT),
-        )
-        .labelled_by(field.id);
-        ui.add_space(6.);
+    fn words<'a>(&'a mut self, form: Fields) -> El<'a, Press> {
+        let hint = "What should this agent do?";
+        form.lines(prompt(), "Task instructions", &mut self.text, hint)
     }
-    fn show(&mut self, ui: &mut Ui, reports: &[&Report<'_>], feeds: &Feeds) -> Action {
-        if self.page == Page::Pending {
-            if feeds.saving() {
-                heading(ui, "Starting agent…");
-                ui.spinner();
-                return Action::Stay;
+
+    /// The agents of the chosen computer.
+    fn agents(&self, offer: &Offer) -> Choices {
+        let chosen = self.selected.as_ref().map(|(_, start)| &start.profile);
+        let mut keys = offer.profiles.iter().map(|profile| &profile.key);
+        let at = keys.position(|key| Some(key) == chosen);
+        Choices::new(offer.profiles.iter().map(|profile| &profile.name), at)
+    }
+
+    fn dialog<'a>(
+        &'a mut self,
+        form: Fields,
+        reports: &[&Report<'_>],
+        feeds: &Feeds,
+    ) -> Dialog<'a, Press> {
+        let p = form.p;
+        let close = |words: &str| vec![btn(p, Look::Plain, words).on(Press::Back)];
+        let (title, body, footer) = match self.page {
+            Page::Discard => (
+                "Discard changes to this task?",
+                block().kid(para("Your original text stays in Tasks.")),
+                vec![
+                    btn(p, Look::Plain, "Keep editing").on(Press::Back),
+                    btn(p, Look::Danger, "Discard changes").on(Press::Discard),
+                ],
+            ),
+            Page::Unconfirmed => {
+                let lost =
+                    "The task wasn't confirmed. Check the agent terminal before trying again.";
+                let lost = feeds.error.as_deref().unwrap_or(lost);
+                let rows = form.rows().kids([
+                    warning(p, lost).m(0.),
+                    para("Your instructions will not be sent again."),
+                    self.words(form),
+                ]);
+                ("Check Sessions and Tasks", rows, close("Close"))
             }
-            self.page = Page::Unconfirmed;
-        }
-        if self.page == Page::Discard {
-            heading(ui, "Discard changes to this task?");
-            ui.label("Your original text stays in Tasks.");
-            if button(ui, "Discard changes", ButtonStyle::Primary, true) {
-                return Action::Cancel;
-            }
-            if button(ui, "Keep editing", ButtonStyle::Link, true) {
-                self.back();
-            }
-            return Action::Stay;
-        }
-        if self.page == Page::Unconfirmed {
-            heading(ui, "Check Agents and Tasks");
-            notice(
-                ui,
-                feeds.error.as_deref().unwrap_or(
-                    "The task wasn't confirmed. Check the agent terminal before trying again.",
-                ),
-            );
-            ui.label("Your instructions will not be sent again.");
-            self.fields(ui);
-        } else if self.page == Page::Choose {
-            heading(ui, "Choose a computer");
-            let mut found = false;
-            for report in reports {
-                if let Some(offer) = &report.tasks.task_start
-                    && self.accepts(offer)
-                {
-                    found = true;
-                    let title = format!("{} · {}", report.name, offer.folder);
-                    if ui::sheet_choice(ui, (report.device, &offer.grant), &title, false).clicked()
-                    {
-                        self.select(report.device, offer);
-                        return Action::Stay;
-                    }
-                }
-            }
-            if !found {
-                ui.label("Waiting for a computer that allows new tasks.");
-                ui.weak("In Devices under Settings on the computer, allow Chat, Terminal, agent setup, shared Tasks and new tasks for this phone.");
-                if self.personal.is_some() {
-                    ui.weak("Linking a saved task also needs a current version of Togle on the computer.");
-                }
-            }
-        } else if let Some((name, offer)) = self.current(reports) {
-            if self.page == Page::Agent {
-                heading(ui, "Choose an agent");
-                let (_, start) = self
-                    .selected
-                    .as_mut()
-                    .expect("current offer requires a selection");
-                for profile in &offer.profiles {
-                    if ui::sheet_choice(
-                        ui,
-                        &profile.key,
-                        &profile.name,
-                        start.profile == profile.key,
-                    )
-                    .clicked()
-                    {
-                        start.profile.clone_from(&profile.key);
-                        self.page = Page::Review;
-                        return Action::Stay;
-                    }
-                }
-            } else {
-                heading(ui, "Start with an agent");
-                label(ui, &format!("{name} · {}", offer.folder));
-                let agent = self
-                    .selected
-                    .as_ref()
-                    .and_then(|(_, start)| offer.profiles.iter().find(|p| p.key == start.profile));
-                ui.add_space(6.);
-                if button(
-                    ui,
-                    agent.map_or("Choose an agent", |p| p.name.as_str()),
-                    ButtonStyle::Secondary,
-                    !offer.profiles.is_empty(),
-                ) {
-                    self.page = Page::Agent;
-                    return Action::Stay;
-                }
-                if offer.profiles.is_empty() {
-                    notice(ui, "No agent is available on this computer.");
-                }
-                ui.add_space(10.);
-                self.fields(ui);
-                ui.weak(if self.personal.is_some(){
+            Page::Choose => (
+                "Choose a computer",
+                self.computers(form, reports),
+                close("Cancel"),
+            ),
+            Page::Pending | Page::Review => {
+                let Some((name, offer)) = self.current(reports) else {
+                    let gone = "The original computer or permission is unavailable. Your draft stays on this phone.";
+                    let rows = form.rows().kids([warning(p, gone).m(0.), self.words(form)]);
+                    return Dialog {
+                        title: "Start with an agent".to_owned(),
+                        width: 478.,
+                        body: rows,
+                        footer: close("Cancel"),
+                        close: Press::Back,
+                    };
+                };
+                let waits = self.page == Page::Pending || feeds.saving();
+                let words = self.text.trim();
+                let valid = valid_prompt(words);
+                let agents = self.agents(offer);
+                let mark = agents.at.and_then(|at| offer.profiles.get(at));
+                let mark = mark.and_then(|one| AgentMark::reported(&one.agent));
+                let ready = agents.at.is_some() && valid && !waits;
+                let bills = if self.personal.is_some() {
                     "Only these instructions go to the new agent. Your task stays on this phone. Usage may be billed to this profile."
-                }else{
+                } else {
                     "Opens a new agent terminal. The first line names a shared task. Usage may be billed to this profile."
-                });
-                let valid = valid_prompt(self.text.trim());
-                if !valid && !self.text.trim().is_empty() {
-                    notice(
-                        ui,
-                        "Use a message of up to 4,000 characters without slash commands or control codes.",
-                    );
-                }
-                ui.add_space(10.);
-                if button(
-                    ui,
-                    "Start task",
-                    ButtonStyle::Primary,
-                    agent.is_some() && valid && !feeds.saving(),
-                ) && let Some(action) = self.submit(offer)
-                {
-                    return Action::Submit(action);
-                }
+                };
+                let wrong = !valid && !words.is_empty();
+                let start = if waits { "Starting…" } else { "Start task" };
+                let rows = form
+                    .rows()
+                    .kid(small(p, format!("{name} · {}", offer.folder)))
+                    .kid(match agents.options.is_empty() {
+                        true => warning(p, "No agent is available on this computer.").m(0.),
+                        false => form.agent(AGENT, "Agent", &agents, mark),
+                    })
+                    .kid(self.words(form))
+                    .kid_if(wrong, || {
+                        warning(p, "Use a message of up to 4,000 characters without slash commands or control codes.").m(0.)
+                    })
+                    .kid(small(p, bills));
+                let footer = vec![
+                    btn(p, Look::Plain, "Cancel")
+                        .disabled(waits)
+                        .on(Press::Back),
+                    btn(p, Look::Primary, start)
+                        .disabled(!ready)
+                        .on(Press::Start),
+                ];
+                ("Start with an agent", rows, footer)
             }
-        } else {
-            heading(ui, "Start with an agent");
-            notice(
-                ui,
-                "The original computer or permission is unavailable. Your draft stays on this phone.",
+        };
+        Dialog {
+            title: title.to_owned(),
+            width: 478.,
+            body,
+            footer,
+            close: Press::Back,
+        }
+    }
+
+    fn computers<'a>(&self, form: Fields, reports: &[&Report<'_>]) -> El<'a, Press> {
+        let p = form.p;
+        let rows: Vec<_> = reports
+            .iter()
+            .filter_map(|report| {
+                let offer = report.tasks.task_start.as_ref()?;
+                self.accepts(offer).then(|| {
+                    let words = format!("{} · {}", report.name, offer.folder);
+                    let press = Press::Computer(report.device.to_owned(), offer.grant.clone());
+                    option(p, Symbol::Monitor, text(&words))
+                        .mb(8.)
+                        .label(words)
+                        .on(press)
+                })
+            })
+            .collect();
+        if !rows.is_empty() {
+            return block().kids(rows);
+        }
+        let mut words = vec![
+            "Waiting for a computer that allows new tasks.",
+            "On the computer, open Settings → Devices & access. For this phone, turn on Reply in Chat, Allow phone terminal input, Set up agents, Share project tasks and Add tasks with a new agent.",
+        ];
+        if self.personal.is_some() {
+            words.push(
+                "Linking a saved task also needs a current version of Togle on the computer.",
             );
-            self.fields(ui);
         }
-        if button(ui, "Cancel", ButtonStyle::Link, true) && self.back() {
-            return Action::Cancel;
-        }
-        Action::Stay
+        form.rows().kids(words.into_iter().map(para))
     }
 }
+
 impl Launch {
-    pub(super) fn open(&mut self, seed: &str) {
-        self.0.get_or_insert_with(|| Draft::new(seed));
+    /// Starts an agent that someone chose in another form. When nothing goes
+    /// out, the review opens with the words.
+    pub(super) fn start(
+        &mut self,
+        text: &str,
+        device: &str,
+        offer: &Offer,
+        profile: &str,
+    ) -> Option<Navigation> {
+        let target = Start {
+            grant: offer.grant.clone(),
+            personal: false,
+            profile: profile.into(),
+        };
+        let draft = self.0.insert(Draft {
+            selected: Some((device.into(), target)),
+            page: Page::Review,
+            ..Draft::new(text)
+        });
+        draft.submit(offer)
     }
     pub(super) fn open_personal(&mut self, id: u64, title: &str) {
         self.0.get_or_insert_with(|| Draft {
@@ -311,30 +326,46 @@ impl Launch {
                 draft.select(device, offer);
             }
         }
-        let before = draft.page;
-        let response = ui::touch_sheet(
-            ctx,
-            id.with((
-                "phone-task-launch",
-                draft
-                    .selected
-                    .as_ref()
-                    .map(|(device, start)| (device, &start.grant)),
-                before,
-            )),
-            |ui| draft.show(ui, reports, feeds),
-        );
-        if draft.page != before {
+        if draft.page == Page::Pending && !feeds.saving() {
+            draft.page = Page::Unconfirmed;
+        }
+        let form = Fields::new(ctx);
+        let agents = draft.current(reports).map(|(_, offer)| {
+            let keys = offer.profiles.iter().map(|profile| profile.key.clone());
+            (draft.agents(offer), keys.collect::<Vec<_>>())
+        });
+        let grant = draft.selected.as_ref();
+        let grant = grant.map(|(device, start)| (device.clone(), start.grant.clone()));
+        let id = id.with(("phone-task-launch", grant, draft.page));
+        let seen = view::dialog(ctx, id, form.narrow, draft.dialog(form, reports, feeds));
+        if let Some((agents, keys)) = agents
+            && draft.page == Page::Review
+            && let Some(Took::One(at)) = agents.pick(seen.answer(AGENT))
+            && let (Some(key), Some((_, start))) = (keys.get(at), &mut draft.selected)
+        {
+            start.profile.clone_from(key);
             ctx.request_repaint();
         }
-        if response.should_close() && draft.page == before && draft.back() {
-            self.0 = None;
-            return None;
-        }
-        match response.inner {
-            Action::Submit(nav) => return Some(nav),
-            Action::Cancel => self.0 = None,
-            Action::Stay => {}
+        let press = seen.actions.into_iter().next()?;
+        ctx.request_repaint();
+        match press {
+            Press::Computer(device, grant) => {
+                let mut offers = reports.iter().filter(|report| report.device == device);
+                let offer = offers.find_map(|report| report.tasks.task_start.as_ref())?;
+                if offer.grant == grant {
+                    draft.select(&device, offer);
+                }
+            }
+            Press::Start => {
+                let (_, offer) = draft.current(reports)?;
+                return draft.submit(offer);
+            }
+            Press::Back => {
+                if draft.back() {
+                    self.0 = None;
+                }
+            }
+            Press::Discard => self.0 = None,
         }
         None
     }
@@ -352,6 +383,7 @@ mod tests {
             profiles: vec![Profile {
                 key: "b".repeat(64),
                 name: "Release".into(),
+                agent: String::new(),
             }],
         }
     }
@@ -360,7 +392,7 @@ mod tests {
         let mut offer = offer();
         let mut editor = Launch::default();
         let mut composer = String::from(" Check builds ");
-        editor.open(&composer);
+        editor.0 = Some(Draft::new(&composer));
         let draft = editor.0.as_mut().unwrap();
         draft.select("original", &offer);
         offer.grant = "c".repeat(64);
@@ -438,8 +470,7 @@ mod tests {
     fn a_lost_send_receipt_leaves_the_prompt_for_review_and_never_retries() {
         let offer = offer();
         let mut composer = "Check builds".to_string();
-        let mut editor = Launch::default();
-        editor.open(&composer);
+        let mut editor = Launch(Some(Draft::new(&composer)));
         let draft = editor.0.as_mut().unwrap();
         draft.select("primary", &offer);
         draft.text = "Edited".into();

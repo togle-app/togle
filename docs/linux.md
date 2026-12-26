@@ -4,7 +4,7 @@ This page covers the Rust version of Togle. It has a desktop app for X11 and Way
 
 ## Desktop
 
-You need Node 24, Rust 1.92 or later, C and C++ build tools, `pkg-config` and the OpenSSL development headers. A voice build also needs the ALSA development headers. On Ubuntu these are `libssl-dev` and `libasound2-dev`.
+You need Node 24, Rust 1.92 or later, C and C++ build tools, `pkg-config` and the OpenSSL development headers. A voice build also needs ALSA and the PulseAudio client library. On Ubuntu install `libssl-dev`, `libasound2-dev` and `libpulse-dev`. The Studio meeting option works with PulseAudio or PipeWire-Pulse and stops recording if Togle Microphone disappears.
 
 Togle draws its terminals with Ghostty 1.1.0, which it loads as `libghostty-vt.so`. This script downloads the sources and builds the library on an x86-64 computer.
 
@@ -22,9 +22,9 @@ npm run dev
 
 ## What works differently from Windows
 
-- **Keys.** The [keys](../README.md#keys) work while the Togle window is in front. **Enable system quick-task shortcut** in Settings asks the desktop to register a shortcut for the task box. The desktop needs the Global Shortcuts portal for that.
+- **Keys.** The [keys](../README.md#keys) work while the Togle window is in front. **Enable** beside **System quick-task shortcut** in Settings asks the desktop to register a shortcut for the task box. The desktop needs the Global Shortcuts portal for that.
 - **Notifications.** Waiting agents send one grouped notification through the Notification portal. It opens Ask Geni.
-- **Dictation.** One press starts it and the next one ends it. **Settings → Voice** can change that to holding the key. The words go into fields of the Togle window.
+- **Dictation.** One press starts it and the next one ends it. **Togle listens** under **Settings → Voice & meetings** can change that to holding the key. The words go into fields of the Togle window.
 - **Screenshots.** F8 in Chat asks for a picture through the Screenshot portal. You can crop it before you attach it.
 - **Saved keys.** The host keeps the key for its encrypted records in the Secret Service, for example GNOME Keyring.
 

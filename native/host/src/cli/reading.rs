@@ -1,0 +1,372 @@
+//! Holds an agent to reading while nobody watches it. Text from outside can
+//! ask for anything, so the command line takes away what a check never needs,
+//! whatever the settings of the profile allow. When the settings can’t be
+//! read, nothing starts.
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{ErrorKind, Read},
+    path::{Path, PathBuf},
+};
+use togle_session::Provider;
+
+/// What an agent may do in a run that nobody watches.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Rights {
+    /// What the profile allows. The person wrote the task.
+    Profile,
+    /// Only these tools of its MCP connections.
+    Reading(&'static [&'static str]),
+}
+
+const UNREADABLE: &str =
+    "Togle can’t read the settings of this profile, so it can’t limit the check to reading.";
+/// More servers than a person connects. The command line stays short enough.
+const SERVERS: usize = 40;
+const SETTINGS: u64 = 32 * 1024 * 1024;
+
+/// The part of the command line that limits this agent. It stands between the
+/// command and the place for the prompt.
+pub(super) fn arguments(
+    provider: Provider,
+    home: &Path,
+    folder: &Path,
+    tools: &[&str],
+) -> Result<Vec<String>> {
+    match provider {
+        Provider::Codex => {
+            let files = [Some(home.join("config.toml")), codex_of_computer()];
+            codex(files.into_iter().flatten(), tools)
+        }
+        Provider::Claude => claude(home, folder, tools),
+        Provider::Hermes => hermes(&home.join("config.yaml"), tools),
+    }
+}
+
+/// Codex takes more settings from the project, and those can start programs.
+/// It needs nothing of the project to read a service.
+pub(super) fn folder(provider: Provider, project: &Path) -> Result<PathBuf> {
+    if provider != Provider::Codex {
+        return Ok(project.to_owned());
+    }
+    let empty = crate::codex::dev_home()?.join("reading");
+    std::fs::create_dir_all(&empty)?;
+    Ok(empty)
+}
+
+/// Whether the agent refused to start because it doesn’t know one of the
+/// limits.
+pub(super) fn too_old(complaint: &str) -> bool {
+    let complaint = complaint.to_ascii_lowercase();
+    [
+        "unknown option",
+        "unexpected argument",
+        "unknown feature flag",
+        "unrecognized arguments",
+    ]
+    .iter()
+    .any(|words| complaint.contains(words))
+}
+
+fn text(file: &Path) -> Result<Option<String>> {
+    let file = match File::open(file) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => bail!(UNREADABLE),
+    };
+    let mut text = String::new();
+    file.take(SETTINGS + 1)
+        .read_to_string(&mut text)
+        .context(UNREADABLE)?;
+    ensure!(text.len() as u64 <= SETTINGS, UNREADABLE);
+    Ok(Some(text))
+}
+
+/// The settings that count for every profile of this computer.
+fn codex_of_computer() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let folder = PathBuf::from(std::env::var_os("ProgramData")?).join(r"OpenAI\Codex");
+    #[cfg(unix)]
+    let folder = PathBuf::from("/etc/codex");
+    Some(folder.join("config.toml"))
+}
+
+fn codex(files: impl Iterator<Item = PathBuf>, tools: &[&str]) -> Result<Vec<String>> {
+    // Each server with the tools that the person already limits it to.
+    let mut servers = BTreeMap::<String, Option<BTreeSet<String>>>::new();
+    // A named part of the settings outranks the rest of them, also what stands
+    // on the command line, so it gets the same limits.
+    let mut parts = BTreeSet::from([String::new()]);
+    for file in files {
+        let Some(text) = text(&file)? else {
+            continue;
+        };
+        let settings: toml_edit::DocumentMut = text.parse().ok().context(UNREADABLE)?;
+        if let Some(name) = settings.get("profile") {
+            let name = name.as_str().filter(|name| plain(name));
+            parts.insert(format!("profiles.{}.", name.context(UNREADABLE)?));
+        }
+        let Some(listed) = settings.get("mcp_servers") else {
+            continue;
+        };
+        for (name, server) in listed.as_table_like().context(UNREADABLE)?.iter() {
+            let own = match server.get("enabled_tools") {
+                None => None,
+                Some(tools) => {
+                    let tools = tools.as_array().context(UNREADABLE)?.iter();
+                    let tools = tools.map(|tool| tool.as_str().map(str::to_owned));
+                    Some(tools.collect::<Option<BTreeSet<_>>>().context(UNREADABLE)?)
+                }
+            };
+            let kept = servers.entry(name.to_owned()).or_default();
+            *kept = match (kept.take(), own) {
+                (Some(one), Some(other)) => Some(one.intersection(&other).cloned().collect()),
+                (one, other) => one.or(other),
+            };
+        }
+    }
+    ensure!(servers.len() <= SERVERS, UNREADABLE);
+    let mut line: Vec<String> = [
+        "--sandbox",
+        "read-only",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--ignore-rules",
+        // A version without this name has another way to run commands, so it
+        // must not start.
+        "--disable",
+        "shell_tool",
+    ]
+    .map(str::to_owned)
+    .into();
+    let mut set = |setting: String| line.extend(["-c".to_owned(), setting]);
+    set("notify=[]".into());
+    set("agents.enabled=false".into());
+    // A version ignores a name that it doesn’t have.
+    let features = [
+        "unified_exec",
+        "code_mode",
+        "js_repl",
+        "hooks",
+        "plugins",
+        "apps",
+        "multi_agent",
+        "multi_agent_v2",
+        "browser_use",
+        "in_app_browser",
+        "computer_use",
+        "image_generation",
+        "view_image",
+        "memories",
+        "goals",
+        "tool_suggest",
+        "skill_mcp_dependency_install",
+        "request_permissions_tool",
+        "exec_permission_approvals",
+    ];
+    for part in &parts {
+        set(format!(r#"{part}approval_policy="never""#));
+        set(format!(r#"{part}web_search="disabled""#));
+        // The switch above names the shell for the rest of the settings.
+        if !part.is_empty() {
+            set(format!("{part}features.shell_tool=false"));
+        }
+        for feature in features {
+            set(format!("{part}features.{feature}=false"));
+        }
+    }
+    for (name, own) in servers {
+        // Codex accepts no other names, and one with a dot would leave the
+        // server without a limit.
+        ensure!(plain(&name), UNREADABLE);
+        let allowed: Vec<_> = tools
+            .iter()
+            .filter(|tool| own.as_ref().is_none_or(|own| own.contains(**tool)))
+            .collect();
+        if allowed.is_empty() {
+            set(format!("mcp_servers.{name}.enabled=false"));
+        } else {
+            let allowed = serde_json::to_string(&allowed)?;
+            set(format!("mcp_servers.{name}.enabled_tools={allowed}"));
+        }
+    }
+    Ok(line)
+}
+
+/// Whether a Codex profile has an MCP server for this, by its name or its
+/// address. Unreadable settings count as none, because the check itself says
+/// what is wrong with them.
+#[cfg(feature = "geni-api")]
+pub(crate) fn has_server(home: &Path, word: &str) -> bool {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    files.into_iter().flatten().any(|file| {
+        let settings = text(&file).ok().flatten();
+        let settings = settings.and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
+        let servers = settings.as_ref().and_then(|all| all.get("mcp_servers"));
+        let servers = servers.and_then(toml_edit::Item::as_table_like);
+        let has = |text: &str| text.to_ascii_lowercase().contains(word);
+        servers.is_some_and(|servers| {
+            servers.iter().any(|(name, server)| {
+                let on = server.get("enabled").and_then(toml_edit::Item::as_bool) != Some(false);
+                let place = ["url", "command"].map(|key| server.get(key).and_then(|v| v.as_str()));
+                let words = server.get("args").and_then(toml_edit::Item::as_array);
+                let words = words.into_iter().flatten().filter_map(|word| word.as_str());
+                on && (has(name) || place.into_iter().flatten().chain(words).any(has))
+            })
+        })
+    })
+}
+
+fn plain(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Connections of a Claude account. Claude Code gets them from the account
+/// and not from a file.
+const CONNECTORS: [&str; 8] = [
+    "claude_ai_Gmail",
+    "claude_ai_Google_Calendar",
+    "claude_ai_Microsoft_365",
+    "claude_ai_Slack",
+    "claude_ai_Atlassian",
+    "claude_ai_Atlassian_Rovo",
+    "claude_ai_GitHub",
+    "claude_ai_github",
+];
+
+fn claude(home: &Path, folder: &Path, tools: &[&str]) -> Result<Vec<String>> {
+    let mut line: Vec<String> = [
+        "--restricted",
+        "--tools",
+        "",
+        "--permission-mode",
+        "dontAsk",
+        "--no-chrome",
+        "--disable-slash-commands",
+    ]
+    .map(str::to_owned)
+    .into();
+    if tools.is_empty() {
+        line.push("--strict-mcp-config".into());
+        line.push("--disallowedTools=mcp__*".into());
+        return Ok(line);
+    }
+    let mut servers: BTreeSet<String> = CONNECTORS.map(str::to_owned).into();
+    // The ordinary account keeps the file beside its folder.
+    let beside = home
+        .file_name()
+        .is_some_and(|name| name == ".claude")
+        .then(|| home.with_file_name(".claude.json"));
+    for file in [Some(home.join(".claude.json")), beside]
+        .into_iter()
+        .flatten()
+    {
+        let Some(text) = text(&file)? else {
+            continue;
+        };
+        let settings: Value = serde_json::from_str(&text).ok().context(UNREADABLE)?;
+        let mut add = |listed: &Value| {
+            let names = listed.as_object().into_iter().flat_map(|all| all.keys());
+            servers.extend(names.map(|name| rule_name(name)));
+        };
+        add(&settings["mcpServers"]);
+        for (project, settings) in settings["projects"].as_object().into_iter().flatten() {
+            if same_folder(project, folder) {
+                add(&settings["mcpServers"]);
+            }
+        }
+    }
+    ensure!(servers.len() <= SERVERS + CONNECTORS.len(), UNREADABLE);
+    let rules: Vec<_> = servers
+        .iter()
+        .flat_map(|server| {
+            tools
+                .iter()
+                .map(move |tool| format!("mcp__{server}__{tool}"))
+        })
+        .collect();
+    line.push(format!("--allowedTools={}", rules.join(",")));
+    Ok(line)
+}
+
+/// Claude Code writes a server like this in its rules.
+fn rule_name(server: &str) -> String {
+    let letter = |c: char| match c {
+        c if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') => c,
+        _ => '_',
+    };
+    server.chars().map(letter).collect()
+}
+
+fn same_folder(written: &str, folder: &Path) -> bool {
+    let plain = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.strip_prefix("//?/").unwrap_or(&path);
+        let path = path.trim_end_matches('/');
+        match cfg!(windows) {
+            true => path.to_lowercase(),
+            false => path.to_owned(),
+        }
+    };
+    plain(written) == plain(&folder.to_string_lossy())
+}
+
+/// Hermes can leave out its own tools and keep single servers. The tools of a
+/// server follow the profile.
+fn hermes(file: &Path, tools: &[&str]) -> Result<Vec<String>> {
+    let servers = match text(file)? {
+        Some(text) if !tools.is_empty() => hermes_servers(&text)?,
+        _ => Vec::new(),
+    };
+    ensure!(servers.len() <= SERVERS, UNREADABLE);
+    // Its own list of steps is the one toolset that touches nothing.
+    let mut sets = vec!["todo".to_owned()];
+    sets.extend(servers.iter().map(|name| format!("mcp-{name}")));
+    Ok(vec!["--toolsets".into(), sets.join(",")])
+}
+
+/// The names below `mcp_servers:`, in the form in which Hermes writes them.
+fn hermes_servers(text: &str) -> Result<Vec<String>> {
+    let mut lines = text.lines().skip_while(|line| {
+        line.split_once(':')
+            .is_none_or(|(key, _)| key != "mcp_servers")
+    });
+    let Some(first) = lines.next() else {
+        return Ok(Vec::new());
+    };
+    let rest = first.split_once(':').map_or("", |(_, rest)| rest).trim();
+    if matches!(rest, "{}" | "null" | "~") {
+        return Ok(Vec::new());
+    }
+    ensure!(rest.is_empty() || rest.starts_with('#'), UNREADABLE);
+    let mut names = Vec::new();
+    let mut deep = None;
+    for line in lines {
+        let start = line.trim_start();
+        if start.is_empty() || start.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - start.len();
+        if indent == 0 {
+            break;
+        }
+        ensure!(!line[..indent].contains('\t'), UNREADABLE);
+        if indent > *deep.get_or_insert(indent) {
+            continue;
+        }
+        ensure!(Some(indent) == deep, UNREADABLE);
+        let name = start.split_once(':').context(UNREADABLE)?.0.trim();
+        let name = name.trim_matches(['"', '\'']);
+        ensure!(plain(name), UNREADABLE);
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+#[cfg(test)]
+mod tests;

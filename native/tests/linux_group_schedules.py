@@ -2,7 +2,7 @@
 from pathlib import Path
 import time
 
-from linux_ui import activate, ask_geni, open_geni, rpc, runs_on, starting, until, visible
+from linux_ui import activate, ask_geni, editor, open_geni, pressable, rpc, runs_on, starting, until, visible
 
 
 def setup_model(model, work, env):
@@ -91,30 +91,36 @@ def check_schedules(relay, press, model):
     lab, office = [p.services.schedules for p in relay.pairs.values()]
     press("Tasks")
     press("Scheduled")
-    lab_row, office_row = "Options for Lab builds", "Options for Office builds"
-    until(lambda: visible(lab_row) and visible(office_row), "two paired jobs with equal numeric IDs")
-    press("Filter schedules")
-    press("Office")
-    until(lambda: visible(office_row) and not visible(lab_row), "only Office schedules")
-    press("Filter schedules")
-    press("This computer")
-    until(lambda: not visible(office_row) and not visible(lab_row), "local schedules only")
-    press("Filter schedules")
-    press("All devices")
-    until(lambda: visible(office_row) and visible(lab_row), "restore both paired sources")
-    press(office_row)
+    # The heading of the open page has the words of its row, and takes no press.
+    lab_row, office_row = (lambda: pressable("Lab builds")), (lambda: pressable("Office builds"))
+
+    def limit(device):
+        activate(until(lambda: starting("Filter by device: "), "the choice of a device")[0])
+        # A computer has the same name in the sidebar. The menu comes last.
+        press(device, at=-1)
+        until(lambda: visible("Filter by device: " + device), "schedules of " + device)
+
+    until(lambda: lab_row() and office_row(), "two paired jobs with equal numeric IDs")
+    limit("Office")
+    until(lambda: office_row() and not lab_row(), "only Office schedules")
+    limit("This computer")
+    until(lambda: not office_row() and not lab_row() and visible("No matching schedules"), "local schedules only")
+    limit("All devices")
+    until(lambda: office_row() and lab_row(), "restore both paired sources")
+    activate(office_row()[0])
+    until(lambda: visible("No runs yet.") and visible("Next run") and visible("Pause"), "the page of the remote job")
     press("Pause")
-    until(lambda: office.changes == ["pause"] and visible(office_row), "only Office was paused")
-    press(office_row)
+    until(lambda: office.changes == ["pause"] and visible("Paused") and visible("Resume"), "only Office was paused")
     press("Resume")
-    until(lambda: office.changes == ["pause", "resume"] and visible(office_row), "resume the newer job")
+    until(lambda: office.changes == ["pause", "resume"] and visible("Next run") and visible("Pause"),
+          "resume the newer job")
     assert not lab.changes
     assert lab.reviews == office.reviews == 0
-    activate(until(lambda: starting("Office builds, "), "the Office schedule in the list")[0])
-    until(lambda: visible("No runs yet.") and visible("Schedule options"), "the remote job's page")
+    # Only a job that this computer made can change here.
+    assert not visible("Edit") and not visible("Remove")
     with relay.lock:
         office.allowed = False
-    until(lambda: not visible(office_row) and not visible("Schedule options") and visible(lab_row),
+    until(lambda: not visible("Office builds") and lab_row(),
           "retire the withdrawn schedule and its open page", 20)
     assert not relay.errors, relay.errors
     print("Desktop group schedules kept identical IDs separate and closed a revoked page.", flush=True)
@@ -122,7 +128,7 @@ def check_schedules(relay, press, model):
         return
     with relay.lock:
         office.allowed = True
-    until(lambda: visible(office_row), "the second computer returns", 20)
+    until(office_row, "the second computer returns", 20)
     old = rpc(relay.host, "scheduled_jobs")["data"]["jobs"]
     profile = rpc(relay.host, "save_profile", provider="codex", name="Review fixture")["data"]["id"]
     assert rpc(relay.host, "use_geni_profile", profile=profile)["result"] == "geni_connection"
@@ -132,38 +138,54 @@ def check_schedules(relay, press, model):
         until(lambda: runs_on("Codex · ChatGPT account"), "the selected local Geni provider", 24)
         ask_geni(prompt, 15)
 
-    ask("Review changes every weekday at 9 AM")
-    first, second = "Lab · Builds", "Office · Builds"
-    until(lambda: visible(first) and visible(second) and visible("This computer"), "device selection after AI", 20)
-    until(lambda: visible("Recommended · VPS · UTC"), "the active form checks the idle VPS", 20)
+    # The command opens the steps to a schedule. It asks no model.
+    ask("/schedule-agent Review changes every weekday at 9 AM")
+    first, second = "Lab · Builds · ", "Office · Builds · "
+    until(lambda: starting(first) and starting(second) and starting("This computer · Local · "),
+          "the choice of a computer", 20)
+    until(lambda: visible(first + "Recommended · VPS · UTC"), "the active form checks the idle VPS", 20)
     assert lab.reviews == 1 and not office.reviews
-    assert visible(first)[0].queryComponent().getExtents(0).y < visible(second)[0].queryComponent().getExtents(0).y
-    press(first)
+    assert starting(first)[0].queryComponent().getExtents(0).y < starting(second)[0].queryComponent().getExtents(0).y
+    activate(starting(first)[0])
     until(lambda: visible("Run on Lab · Builds") and visible("Geni runs on this computer"), "separate Geni and worker labels")
     press("Review what the agent receives")
     until(lambda: visible("Weekdays at 9:00 AM") and visible("Schedule on Lab · Builds"), "the proposed timing")
     assert not lab.changes and not visible("Save schedule")
     press("Schedule job")
-    job = "Options for Review changes"
-    until(lambda: lab.changes == ["create"] and visible(job), "exactly one request to Lab", 20)
-    press(job)
-    press("Edit schedule")
-    until(lambda: visible("Run on Lab · Builds") and visible("Edit schedule"), "reopen a private schedule")
+    job, words = (lambda: pressable("Review changes")), "Change what or when"
+    until(lambda: lab.changes == ["create"] and job(), "exactly one request to Lab", 20)
+
+    def remove():
+        activate(job()[0])
+        press("Remove")
+        until(lambda: visible("Remove this schedule and its history?")
+              and visible("Future runs stop. Lab keeps earlier results."), "the removal review")
+        press("Remove schedule")
+
+    activate(job()[0])
+    press("Edit")
+    until(lambda: editor(words) and editor(words).queryText().getText(0, -1) == "Review changes every weekday at 09:00",
+          "what Lab keeps of the private schedule")
     press("Cancel")
-    press(job)
-    press("Remove schedule")
-    until(lambda: visible("Remove this schedule?"), "the removal review")
-    press("Remove schedule")
-    until(lambda: lab.changes == ["create", "remove"] and not visible(job), "remove the reviewed job")
+    until(lambda: not editor(words) and visible("Edit"), "the unchanged schedule")
+    remove()
+    until(lambda: lab.changes == ["create", "remove"] and not job(), "remove the reviewed job")
+    # Words with a time need no steps. The first server takes them.
+    ask("Review changes every weekday at 9 AM")
+    until(lambda: lab.changes == ["create", "remove", "create"] and visible("Sent to its computer") and job(),
+          "exactly one more request to Lab", 20)
+    assert not starting(first) and not starting(second)
+    remove()
+    until(lambda: lab.changes == ["create", "remove"] * 2 and not job(), "remove the second job")
     with relay.lock:
         office.idle = True
-    ask("Review changes daily at 3 PM on Missing server")
-    until(lambda: visible("Requested host · Missing server") and visible("Cancel"),
+    ask("/schedule-agent Review changes daily at 3 PM on Missing server")
+    until(lambda: visible("Requested computer · Missing server") and visible("Cancel"),
           "a missing destination stays unavailable", 20)
-    assert not visible(first) and not visible(second) and not visible("Schedule job")
+    assert not starting(first) and not starting(second) and not visible("Schedule job")
     press("Cancel")
-    until(lambda: not visible("Requested host · Missing server"), "cancel without retargeting")
-    ask("Review changes daily at 3 PM on Lab")
+    until(lambda: not visible("Requested computer · Missing server"), "cancel without retargeting")
+    ask("/schedule-agent Review changes daily at 3 PM on Lab")
     until(lambda: visible("Run on Lab · Builds") and visible("Geni runs on this computer"),
           "the named worker and the Geni host", 24)
     assert not visible("Run on Office · Builds")
@@ -174,10 +196,10 @@ def check_schedules(relay, press, model):
     press("Cancel")
     press("Discard draft")
     until(lambda: not visible("Discard draft"), "the named review closes without a job")
-    assert lab.changes == ["create", "remove"]
+    assert lab.changes == ["create", "remove"] * 2
     assert lab.reviews == 1 and not office.reviews
-    assert len((model / "workspace-requests.jsonl").read_text().splitlines()) == 3
+    assert not (model / "workspace-requests.jsonl").exists()
     assert office.changes == ["pause", "resume"]
     assert old == rpc(relay.host, "scheduled_jobs")["data"]["jobs"]
     assert not relay.errors, relay.errors
-    print("Desktop group Geni preferred the available VPS, preserved the time and sent no duplicate local action.", flush=True)
+    print("Desktop group Geni asked no model, preferred the available VPS, preserved the time and sent no duplicate local action.", flush=True)

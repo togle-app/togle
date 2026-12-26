@@ -8,15 +8,25 @@ pub mod agent_setup;
 #[cfg(feature = "canvas")]
 pub mod ahead;
 #[cfg(feature = "canvas")]
+pub mod areas;
+#[cfg(feature = "canvas")]
 pub mod canvas;
 #[cfg(feature = "canvas")]
 pub mod keyboard;
+#[cfg(feature = "canvas")]
+pub mod new_session;
+#[cfg(feature = "canvas")]
+pub mod pages;
+#[cfg(feature = "canvas")]
+pub mod port_help;
 #[cfg(feature = "canvas")]
 pub mod terminal_look;
 #[cfg(feature = "canvas")]
 pub mod theme;
 #[cfg(feature = "canvas")]
 pub mod ui;
+#[cfg(feature = "canvas")]
+pub mod view;
 
 #[derive(Deserialize)]
 pub struct Recording {

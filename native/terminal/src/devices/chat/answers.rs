@@ -2,9 +2,7 @@
 use eframe::egui::{Context, Id, Ui, text_edit::TextEditState};
 use std::collections::BTreeMap;
 use togle_native_terminal::ui::{
-    Density,
-    answer::edit_answer,
-    page::{SmallStyle, small_button},
+    BannerButton, Density, answer::edit_answer, offers, page::SmallStyle,
 };
 use togle_session::{PairedChat, PairedChatPrompt, QuestionAnswer, SecretText};
 
@@ -105,16 +103,13 @@ impl Answers {
             draft.forget_editor();
             draft.editor = Some((ui.ctx().clone(), editor));
         }
-        if !draft.words.0.is_empty()
-            && small_button(
-                ui,
-                Density::Desktop,
-                "Discard answer",
-                SmallStyle::Quiet,
-                enabled,
-            )
-            .clicked()
-        {
+        let discard = BannerButton {
+            label: "Discard answer",
+            style: SmallStyle::Quiet,
+            enabled,
+            action: (),
+        };
+        if !draft.words.0.is_empty() && offers(ui, "discard-answer", vec![discard]).is_some() {
             self.0.remove(request);
             return None;
         }

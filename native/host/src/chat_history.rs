@@ -65,6 +65,7 @@ mod tests {
                 user: index % 2 == 0,
                 text: "Long conversation with a request and reply.\n".repeat(60),
                 images: Vec::new(),
+                sender: None,
             })
             .collect::<Vec<_>>();
         let hidden = recent_visible(&messages[0..4], |message| message.user);

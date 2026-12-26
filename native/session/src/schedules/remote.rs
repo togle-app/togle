@@ -1,6 +1,9 @@
 //! A paired desktop uses the same task, schedule-control and creation
 //! grants as a phone. A listing never contains the private instructions.
-use super::{Change, Create, Details, JOB_LIMIT, Manage, ManagedReply, Management, Outcome, Setup};
+use super::{
+    Change, Create, Details, JOB_LIMIT, Manage, ManagedReply, Management, Outcome, Runs, RunsQuery,
+    Setup,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -67,6 +70,8 @@ pub enum Request {
     Create(Box<Create>),
     Change(Change),
     Manage(Box<Manage>),
+    /// A part of the runs before the ones in the report.
+    Earlier(RunsQuery),
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "result", content = "data")]
@@ -74,14 +79,21 @@ pub enum Response {
     Report(Option<Report>),
     Changed(Outcome),
     Managed(ManagedReply),
+    /// None when this device may no longer read them.
+    Earlier(Option<Runs>),
 }
 impl Request {
+    /// It only reads, so another connection may send it again.
+    pub fn reads(&self) -> bool {
+        matches!(self, Self::List | Self::Earlier(_))
+    }
     pub fn valid(&self) -> bool {
         match self {
             Self::List => true,
             Self::Review { grant } => super::creation::token(grant, 32),
             Self::Create(draft) => draft.validate().is_ok(),
             Self::Change(change) => change.target.valid(),
+            Self::Earlier(query) => query.target.valid(),
             Self::Manage(req) => {
                 req.job.target.valid()
                     && super::creation::token(&req.job.grant, 32)
@@ -104,6 +116,10 @@ impl Request {
                 Self::Create(draft) => setup.is_some_and(|offer| draft.check(offer).is_ok()),
                 Self::Manage(cmd) => setup.is_some_and(|offer| cmd.check(offer).is_ok()),
                 Self::Change(change) => change.current(rows),
+                Self::Earlier(query) => rows.iter().any(|job| {
+                    let details = job.details.as_ref();
+                    details.is_some_and(|details| details.target == query.target)
+                }),
             }
     }
     pub fn accepts(&self, response: &Response) -> bool {
@@ -126,6 +142,7 @@ impl Request {
                 *outcome != Outcome::Started
                     && (!matches!(req.action, Management::Inspect) || *outcome != Outcome::Saved)
             }
+            (Self::Earlier(_), Response::Earlier(runs)) => runs.as_ref().is_none_or(Runs::valid),
             _ => false,
         }
     }
@@ -147,7 +164,37 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedules::{Action, ScheduleRef};
+    use crate::{
+        JobState,
+        schedules::{Action, RunSummary, ScheduleRef},
+    };
+
+    #[test]
+    fn earlier_runs_are_only_read_and_need_an_answer_of_their_own() {
+        let request = Request::Earlier(RunsQuery {
+            target: ScheduleRef {
+                id: 1,
+                version: 1,
+                grant: "f".repeat(32),
+            },
+            before: Some(9),
+        });
+        assert!(request.valid() && request.reads() && !request.current(&[], None));
+        let part = |at| {
+            Response::Earlier(Some(Runs {
+                runs: vec![RunSummary {
+                    at,
+                    state: JobState::Finished,
+                }],
+                next: None,
+            }))
+        };
+        assert!(request.accepts(&part(4)) && request.accepts(&Response::Earlier(None)));
+        assert!(!request.accepts(&part(-4)));
+        assert!(!request.accepts(&Response::Changed(Outcome::Saved)));
+        assert!(!Request::List.accepts(&part(4)));
+    }
+
     #[test]
     fn a_reply_cannot_report_a_launch_for_a_pause_or_inspection() {
         let change = Request::Change(Change {

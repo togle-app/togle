@@ -1,7 +1,7 @@
 //! Drafts are saved before any PTY input is attempted. Never retry a paste
 //! automatically after an ambiguous write or a host restart.
 use super::*;
-use togle_session::PairedQueue;
+use togle_session::{FromDevice, PairedQueue};
 
 /// The terminal changed before anything was typed. It is safe to try again.
 #[derive(Debug)]
@@ -19,6 +19,13 @@ impl std::error::Error for Changed {}
 /// It says why. Only a person who looked at the terminal may send it again.
 #[derive(Debug)]
 pub(crate) struct Typed(String);
+
+#[cfg(test)]
+impl From<&str> for Typed {
+    fn from(why: &str) -> Self {
+        Self(why.into())
+    }
+}
 
 impl std::fmt::Display for Typed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -47,19 +54,30 @@ struct Reply {
     /// The draft this message comes from, if a window sends its own draft.
     version: Option<u64>,
     origin: Option<PairedReply>,
+    /// They need their right until the agent has it.
+    devices: Vec<FromDevice>,
+    /// Another session wrote it.
+    sender: Option<Box<togle_session::collab::Party>>,
     asset: Option<(String, String)>,
 }
 
-impl Journal {
-    pub(super) fn answer_codex(&self, state: &mut State, request: u64, text: String) -> Result<()> {
-        let reply = Reply {
+impl Reply {
+    fn new(text: String) -> Self {
+        Self {
             text,
             quote: None,
             version: None,
             origin: None,
+            devices: Vec::new(),
+            sender: None,
             asset: None,
-        };
-        self.submit(state, reply, When::Question(request))
+        }
+    }
+}
+
+impl Journal {
+    pub(super) fn answer_codex(&self, state: &mut State, request: u64, text: String) -> Result<()> {
+        self.submit(state, Reply::new(text), When::Question(request))
             .map(|_| ())
     }
 
@@ -132,12 +150,28 @@ impl Journal {
         interrupt: bool,
     ) -> Result<()> {
         let reply = Reply {
-            text,
             quote,
             version,
-            origin: None,
-            asset: None,
+            ..Reply::new(text)
         };
+        self.send_later(reply, interrupt)
+    }
+
+    /// The same for paired devices. They need their right until it goes in.
+    pub(crate) fn send_for(
+        &self,
+        devices: Vec<FromDevice>,
+        text: String,
+        interrupt: bool,
+    ) -> Result<()> {
+        let reply = Reply {
+            devices,
+            ..Reply::new(text)
+        };
+        self.send_later(reply, interrupt)
+    }
+
+    fn send_later(&self, reply: Reply, interrupt: bool) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let interrupt = interrupt && !state.status(&self.port).1.rests();
         let how = if interrupt {
@@ -169,20 +203,19 @@ impl Journal {
 
     /// Whether a reply from another device waits for the agent. `None` when
     /// this agent has no record of it, or only an uncertain one.
-    #[cfg(feature = "reach-setup")]
+    #[cfg(any(feature = "geni-api", feature = "reach-setup"))]
     pub(crate) fn waits(&self, origin: &PairedReply) -> Option<bool> {
         let state = self.state.lock().unwrap();
         let archive = &state.archive;
         let mut queue = archive.queue.iter();
-        let waits = queue
-            .any(|row| row.state == Delivery::Queued && row.paired_reply.as_ref() == Some(origin));
+        let waits = queue.any(|row| row.waits() && row.paired_reply.as_ref() == Some(origin));
         let mut delivered = archive.delivered_replies.iter();
         let has = waits || delivered.any(|reply| reply.origin == *origin);
         has.then_some(waits)
     }
 
     /// A reply from another device. True if it waits for the agent.
-    #[cfg(feature = "reach-setup")]
+    #[cfg(any(feature = "geni-api", feature = "reach-setup"))]
     pub(crate) fn reply(
         &self,
         text: String,
@@ -190,16 +223,71 @@ impl Journal {
         origin: PairedReply,
         asset: Option<(String, String)>,
     ) -> Result<bool> {
-        let reply = Reply {
-            text,
+        self.take_from_elsewhere(Reply {
             quote,
-            version: None,
             origin: Some(origin),
             asset,
-        };
+            ..Reply::new(text)
+        })
+    }
+
+    /// The same for everyone behind it. They need their right until the agent
+    /// has it.
+    #[cfg(any(feature = "geni-api", feature = "reach-setup"))]
+    pub(super) fn reply_for(
+        &self,
+        devices: Vec<FromDevice>,
+        text: String,
+        origin: PairedReply,
+    ) -> Result<bool> {
+        self.take_from_elsewhere(Reply {
+            origin: Some(origin),
+            devices,
+            ..Reply::new(text)
+        })
+    }
+
+    /// A message that another session wrote. True if it waits for the agent.
+    /// The computer of that session needs its right until the agent has it.
+    #[cfg(any(feature = "geni-api", feature = "reach-setup"))]
+    pub(crate) fn take_from_session(
+        &self,
+        devices: Vec<FromDevice>,
+        text: String,
+        origin: PairedReply,
+        sender: togle_session::collab::Party,
+    ) -> Result<bool> {
+        self.take_from_elsewhere(Reply {
+            origin: Some(origin),
+            devices,
+            sender: Some(Box::new(sender)),
+            ..Reply::new(text)
+        })
+    }
+
+    #[cfg(any(feature = "geni-api", feature = "reach-setup"))]
+    fn take_from_elsewhere(&self, reply: Reply) -> Result<bool> {
         let mut state = self.state.lock().unwrap();
         self.submit(&mut state, reply, When::Possible)
             .map(|waits| waits.is_some())
+    }
+
+    /// The first words of a session. `sender` is the one whose agent started
+    /// it, and the devices behind it need their right until they go in.
+    pub(crate) fn begin(
+        &self,
+        devices: Vec<FromDevice>,
+        text: String,
+        version: Option<u64>,
+        sender: Option<togle_session::collab::Party>,
+    ) -> Result<()> {
+        let reply = Reply {
+            version,
+            devices,
+            sender: sender.map(Box::new),
+            ..Reply::new(text)
+        };
+        self.send_later(reply, false)
     }
 
     pub(super) fn send_from(
@@ -212,11 +300,11 @@ impl Journal {
     ) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let reply = Reply {
-            text,
             quote,
             version,
             origin,
             asset,
+            ..Reply::new(text)
         };
         self.submit(&mut state, reply, When::Now).map(|_| ())
     }
@@ -228,6 +316,8 @@ impl Journal {
             quote,
             version,
             origin,
+            devices,
+            sender,
             asset,
         } = reply;
         ensure!(
@@ -274,7 +364,12 @@ impl Journal {
         self.compose(&next, &text, &images)?;
         next.next = next.next.checked_add(1).context("Message limit reached")?;
         let id = next.next;
+        let by_session = origin
+            .as_ref()
+            .is_some_and(|origin| origin.device == togle_session::collab::SENDER);
+        let stopped = by_session && (state.hold.paused() || state.was_stopped());
         let goes = match when {
+            _ if stopped => false,
             When::Now | When::Question(_) => true,
             // A message never overtakes the ones that already wait.
             When::Possible => state.waiting().next().is_none() && state.takes(&text, &images),
@@ -286,6 +381,9 @@ impl Journal {
             state: Delivery::Queued,
             legacy_receipt: None,
             paired_reply: origin,
+            sender,
+            devices,
+            withheld: false,
             images,
         });
         if goes {
@@ -311,7 +409,11 @@ impl Journal {
         }
         ensure!(state.waiting().count() < queue::MOST, PairedQueue::FULL);
         state.replace(next)?;
-        state.hold.resume(self.port.interrupts());
+        if stopped {
+            state.hold.wait_for_person();
+        } else {
+            state.hold.resume(self.port.interrupts());
+        }
         Ok(Some(id))
     }
 
@@ -357,7 +459,8 @@ impl Journal {
                 row.state = Delivery::Unconfirmed;
             }
         }
-        state.replace(next.clone())?;
+        // On the disk before a key is typed. A restart cannot send it twice.
+        crate::save::now(|| state.replace(next.clone()))?;
         let sending: Vec<_> = next
             .queue
             .extract_if(.., |row| rows.contains(&row.id))
@@ -373,6 +476,10 @@ impl Journal {
             .collect();
         let sent = transcript::now();
         let input = self.compose(&next, &text, &images)?;
+        // That save can take seconds, and a device can lose its access then.
+        if !self.have_access(&sending) {
+            return Err(Changed.into());
+        }
         let (observed, status) = state.status(&self.port);
         // An asynchronous card changes what the person sees, while Codex
         // continues to take ordinary steering messages in its editor.
@@ -404,8 +511,12 @@ impl Journal {
             "terminal-{}",
             sending.first().context("Choose a message to send")?.id
         );
-        for origin in sending.into_iter().filter_map(|row| row.paired_reply) {
-            DeliveredReply::record(&mut next.delivered_replies, origin, message_id.clone());
+        let mut sender = None;
+        for row in sending {
+            sender = sender.or(row.sender);
+            if let Some(origin) = row.paired_reply {
+                DeliveredReply::record(&mut next.delivered_replies, origin, message_id.clone());
+            }
         }
         if joins {
             next.progress.joined(message_id.clone(), sent);
@@ -419,6 +530,7 @@ impl Journal {
             user: true,
             text,
             images,
+            sender,
         });
         // PTY accepted the write. Preserve the unconfirmed record if committing
         // its receipt fails. A retry could execute the same instruction twice.

@@ -13,6 +13,10 @@ fn press(action: DeviceAction) -> Press {
     Press::new("pc".into(), &report(json!({})), Job::Act(action), 4)
 }
 
+fn stop() -> DeviceAction {
+    report(json!({"canStop": true, "turn": "2"})).stop(None)
+}
+
 fn message(id: &str) -> Press {
     press(DeviceAction::Send {
         id: id.into(),
@@ -39,7 +43,7 @@ fn sent(outbox: &mut Outbox, press: Press, problem: Option<&str>) {
 fn presses_go_in_their_order_and_only_to_their_conversation() {
     let mut outbox = Outbox::default();
     outbox.add(message("a"));
-    outbox.add(press(DeviceAction::Stop));
+    outbox.add(press(stop()));
     let (open, moved) = (report(json!({})), report(json!({"conversation": "two"})));
     let next = outbox.next().unwrap();
     assert_eq!(next.message(), Some("a"));
@@ -53,7 +57,104 @@ fn presses_go_in_their_order_and_only_to_their_conversation() {
     assert_eq!(outbox.answered(None), Some(("a".into(), None)));
     assert!(!outbox.sends("a"));
     let next = outbox.next().unwrap();
-    assert!(matches!(next.job, Job::Act(DeviceAction::Stop)));
+    assert!(matches!(next.job, Job::Act(DeviceAction::Stop { .. })));
+}
+
+fn asks(task: &str, request: &str) -> DeviceTask {
+    serde_json::from_value(json!({"key": task, "agent": "claude", "title": "Export", "folder": "",
+        "state": "waiting", "pending": [{"id": request, "kind": "question", "question": "Which?"}]}))
+    .unwrap()
+}
+
+/// An answer from a page that lists what the agents ask, once its computer
+/// took it.
+fn answered_on_a_list(outbox: &mut Outbox) {
+    let action = DeviceAction::Choice {
+        request: "7".into(),
+        index: 0,
+    };
+    sent(
+        outbox,
+        Press::listed("pc".into(), "1".into(), action, 4),
+        None,
+    );
+}
+
+#[test]
+fn an_answer_from_a_list_goes_to_its_request_in_whatever_conversation() {
+    let action = DeviceAction::Choice {
+        request: "7".into(),
+        index: 0,
+    };
+    let press = Press::listed("pc".into(), "1".into(), action, 4);
+    let open = report(json!({"conversation": "two"}));
+    assert_eq!(press.may_go(Some(&open), true, 4), Go::Now);
+    assert_eq!(press.may_go(None, true, 4), Go::Now);
+    assert_eq!(press.may_go(None, true, 6), Go::Never(NOT_SENT));
+}
+
+#[test]
+fn a_list_shows_whether_the_agent_took_the_answer() {
+    let mut outbox = Outbox::default();
+    answered_on_a_list(&mut outbox);
+    let rows = [asks("1", "7")];
+    // Right after the answer the list can still have the question.
+    outbox.listed("pc", &rows, None);
+    outbox.listed("vps", &[], None);
+    assert!(outbox.answers("pc", "1", "7") && !outbox.answers("pc", "1", "8"));
+    outbox.listed("pc", &[asks("1", "8")], None);
+    assert!(!outbox.answers("pc", "1", "7"));
+    assert!(outbox.trouble_in("pc", "1", Some("7")).is_none());
+
+    answered_on_a_list(&mut outbox);
+    let State::Taken(at) = &mut outbox.presses[0].state else {
+        panic!("the computer took it");
+    };
+    *at = at.checked_sub(SETTLES).unwrap();
+    // The open conversation says itself what became of it.
+    outbox.listed("pc", &rows, Some("1"));
+    assert!(outbox.answers("pc", "1", "7"));
+    outbox.listed("pc", &rows, None);
+    assert!(!outbox.answers("pc", "1", "7"));
+    assert_eq!(outbox.trouble_in("pc", "1", Some("7")), Some(STILL_ASKS));
+    assert!(outbox.trouble_in("pc", "1", None).is_none());
+}
+
+/// The list and the conversation name only the request. Its command shows on
+/// the computer.
+#[test]
+fn a_refused_command_that_shows_only_there_stays_until_the_agent_goes_on() {
+    let refusal = json!({"request": "7", "why": "hidden", "token": "t".repeat(43)});
+    let mut row = asks("1", "7");
+    row.pending.clear();
+    row.refusal = serde_json::from_value(refusal.clone()).unwrap();
+    let refuse = || DeviceAction::Decide {
+        request: "7".into(),
+        approval: "t".repeat(43),
+        allow: false,
+    };
+    let mut outbox = Outbox::default();
+    sent(
+        &mut outbox,
+        Press::listed("pc".into(), "1".into(), refuse(), 4),
+        None,
+    );
+    outbox.listed("pc", std::slice::from_ref(&row), None);
+    assert_eq!(outbox.of("pc", "1").decision("7"), Some((false, true)));
+    let still = report(json!({"state": "waiting", "pending": [], "native_refusal": refusal}));
+    outbox.follow("pc", &still);
+    assert_eq!(outbox.of("pc", "1").decision("7"), Some((false, true)));
+    outbox.follow("pc", &report(json!({"state": "working", "pending": []})));
+    assert!(outbox.of("pc", "1").decision("7").is_none());
+
+    sent(
+        &mut outbox,
+        Press::listed("pc".into(), "1".into(), refuse(), 4),
+        None,
+    );
+    row.refusal = None;
+    outbox.listed("pc", &[row], None);
+    assert!(outbox.of("pc", "1").decision("7").is_none());
 }
 
 #[test]
@@ -63,7 +164,7 @@ fn only_a_message_waits_longer_than_the_person() {
         press
     };
     assert_eq!(old(message("a")).may_go(None, true, 4), Go::Now);
-    let stop = old(press(DeviceAction::Stop));
+    let stop = old(press(stop()));
     assert_eq!(stop.may_go(None, true, 4), Go::Never(LATE));
 }
 
@@ -140,7 +241,7 @@ fn a_lost_computer_never_gets_a_press_later() {
     assert_eq!(outbox.lost("pc"), problems);
     assert!(outbox.next().is_none() && !outbox.is_busy());
     let here = outbox.of("pc", "1");
-    let text = "The host did not confirm the decision.";
+    let text = "The computer did not confirm the decision.";
     assert_eq!(here.trouble(Some("ask")), Some(text));
     assert!(here.trouble(None).is_none() && here.answer("ask").is_none());
     assert!(outbox.of("vps", "1").trouble(Some("ask")).is_none());
@@ -182,11 +283,7 @@ fn a_kept_reply_goes_to_its_session_without_an_open_page() {
 #[test]
 fn a_refusal_shows_the_words_of_the_computer() {
     let mut outbox = Outbox::default();
-    sent(
-        &mut outbox,
-        press(DeviceAction::Stop),
-        Some("Nothing runs."),
-    );
+    sent(&mut outbox, press(stop()), Some("Nothing runs."));
     let here = outbox.of("pc", "1");
     assert_eq!(here.trouble(None), Some("Nothing runs."));
     assert!(!here.stopping());
@@ -207,7 +304,7 @@ fn a_taken_press_shows_until_a_report_has_its_effect() {
         index: 2,
     };
     sent(&mut outbox, press(remove), None);
-    sent(&mut outbox, press(DeviceAction::Stop), None);
+    sent(&mut outbox, press(stop()), None);
     let here = outbox.of("pc", "1");
     assert_eq!(here.answer("ask"), Some((1, true)));
     assert_eq!(here.queue(), Some(("r", Some(2))));
@@ -282,9 +379,9 @@ fn yolo_changes_until_the_list_of_sessions_shows_it() {
     // The conversation says nothing about it.
     outbox.follow(&host, &report(json!({})));
     assert_eq!(outbox.of(&host, &task).yolo(), Some(true));
-    outbox.listed("other");
+    outbox.listed("other", &[], None);
     assert_eq!(outbox.of(&host, &task).yolo(), Some(true));
-    outbox.listed(&host);
+    outbox.listed(&host, &[], None);
     assert_eq!(outbox.of(&host, &task).yolo(), None);
     // A refusal has a sheet of its own.
     outbox.add(change());

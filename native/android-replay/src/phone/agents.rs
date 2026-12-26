@@ -1,30 +1,31 @@
 //! Per-device session reports. A tap refers to both the host and the session
 //! and is checked against a fresh report before opening Chat or Terminal.
-use super::{DeviceTask, DeviceTasks, Operation, Phone, Project, chat::Kept, device_channel};
+use super::{
+    DeviceTask, DeviceTasks, Operation, Phone, ProjectPage, chat::Kept, navigation::Tab,
+    settings::Whose,
+};
 use eframe::egui;
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-#[cfg(target_os = "android")]
-use togle_native_terminal::ui::SessionFilter;
 use togle_native_terminal::{
-    agent_setup::{AgentSetup, DeviceAgentRequest},
     canvas::KeptScreens,
-    ui::{
-        is_agent_report,
-        roster::{DeviceLink, Roster, UpdateHelp},
-    },
+    pages::settings::Section,
+    ui::{UsageReading, is_agent_report, roster::DeviceLink},
 };
 
 #[path = "agents/device.rs"]
 mod device;
 #[path = "agents/list.rs"]
 mod list;
+#[path = "agents/yolo.rs"]
+mod yolo;
 pub(super) use device::SessionHost;
 use device::{Device, owns_pane};
-pub(super) use list::program;
+pub(super) use list::{Found, program};
 use list::{Page, PageAction};
+pub(super) use yolo::YoloReview;
 #[cfg(test)]
 #[path = "agents/tests.rs"]
 mod tests;
@@ -35,16 +36,13 @@ const RECONNECT: Duration = Duration::from_secs(6);
 /// A device that runs another version is asked less often.
 const OUTDATED: Duration = Duration::from_secs(30);
 const BETWEEN: Duration = Duration::from_millis(350);
-pub(super) const CHANGED: &str =
-    "This session or permission changed. Refresh agents and try again.";
+pub(super) const CHANGED: &str = "This session or permission changed. Open it again from the list.";
 
 enum Open {
     Chat(String),
     Terminal(String),
     Master { key: String, terminal: bool },
     Review(togle_session::AttentionId),
-    New,
-    Select,
 }
 
 struct Selection {
@@ -56,7 +54,7 @@ impl Selection {
     fn session(&self) -> Option<&str> {
         match &self.open {
             Open::Chat(key) | Open::Terminal(key) | Open::Master { key, .. } => Some(key),
-            Open::Review(_) | Open::New | Open::Select => None,
+            Open::Review(_) => None,
         }
     }
 }
@@ -70,13 +68,12 @@ pub(super) struct Agents {
     during_read: BTreeMap<String, togle_session::AgentStatus>,
     last: Option<Instant>,
     queued: Option<Selection>,
-    pub(super) roster: Roster,
     /// The conversations that this phone showed last.
     pub(super) kept: Kept,
     /// The last screens of the terminals that it showed.
     pub(super) screens: KeptScreens,
-    /// The sheet with the commands for all devices is open.
-    choosing: bool,
+    /// What someone looks at on the Sessions page.
+    look: list::Look,
     error: Option<String>,
 }
 
@@ -93,7 +90,6 @@ impl Agents {
         let listed = |host: &str| devices.iter().any(|(id, _)| id == host);
         before.screens.forget(|key| !same || !listed(&key.host));
         if same {
-            self.roster = before.roster;
             self.kept = before.kept;
             self.kept.only(devices);
             self.screens = before.screens;
@@ -107,6 +103,11 @@ impl Agents {
             device.ask_again();
             self.hosts.insert(id.clone(), device);
         }
+    }
+
+    /// The page shows the sessions of one computer.
+    pub(super) fn show_only(&mut self, device: String) {
+        self.look.which = Some(device);
     }
 
     /// It did not answer the last time.
@@ -125,6 +126,44 @@ impl Agents {
             Duration::ZERO
         };
         Some((RECONNECT + extra).as_secs())
+    }
+
+    /// The computers that let this phone start an agent now.
+    pub(super) fn starting(&self, now: Instant) -> Vec<(String, String)> {
+        let ready = self.hosts.iter();
+        let ready = ready.filter(|(_, host)| host.fresh(now).is_some_and(|list| list.agent_setup));
+        ready
+            .map(|(id, host)| (id.clone(), host.name.clone()))
+            .collect()
+    }
+
+    /// Why this phone can't start an agent on the device now, when it knows.
+    pub(super) fn closed(&self, device: &str, now: Instant) -> Option<String> {
+        let Some(host) = self.hosts.get(device) else {
+            return Some("This computer is not paired with this phone any more.".into());
+        };
+        if host.is_silent() {
+            return Some(host.silence());
+        }
+        let list = host.fresh(now)?;
+        let words = "does not let this phone start an agent now.";
+        (!list.agent_setup).then(|| format!("{} {words}", host.name))
+    }
+
+    /// What the agents of this device used.
+    pub(super) fn usage_of(&self, device: &str, now: Instant) -> UsageReading<'_> {
+        let host = self.hosts.get(device);
+        host.map_or(UsageReading::Offline, |host| list::reading(host, now))
+    }
+
+    /// What the sessions of this device are called.
+    pub(super) fn titles(&self, device: &str) -> Vec<String> {
+        let host = self.hosts.get(device);
+        let rows = host.into_iter().flat_map(|host| {
+            let rows = host.report.iter().flat_map(|report| &report.tasks);
+            rows.map(|row| host.title(row).to_owned())
+        });
+        rows.collect()
     }
 
     pub(super) fn is_server(&self, device: &str) -> bool {
@@ -154,16 +193,6 @@ impl Agents {
     }
 
     #[cfg(target_os = "android")]
-    pub(super) fn dev_view(&self) -> (SessionFilter, bool) {
-        (self.roster.filter, self.roster.priority)
-    }
-
-    #[cfg(target_os = "android")]
-    pub(super) fn restore_view(&mut self, view: (SessionFilter, bool)) {
-        (self.roster.filter, self.roster.priority) = view;
-    }
-
-    #[cfg(target_os = "android")]
     pub(super) fn pane_choices(&self, device: &str) -> BTreeMap<String, String> {
         self.hosts
             .get(device)
@@ -181,17 +210,11 @@ impl Agents {
 
     #[cfg(target_os = "android")]
     pub(super) fn busy(&self) -> bool {
-        self.queued.is_some() || self.choosing
+        self.queued.is_some()
     }
 
     pub(super) fn reading(&self) -> bool {
         self.reading.is_some()
-    }
-
-    pub(super) fn fresh_reports(&self, now: Instant) -> impl Iterator<Item = (&str, &DeviceTasks)> {
-        self.hosts
-            .iter()
-            .filter_map(move |(id, host)| Some((id.as_str(), host.fresh(now)?)))
     }
 
     pub(super) fn report(&self, device: &str, now: Instant) -> Option<&DeviceTasks> {
@@ -208,7 +231,7 @@ impl Agents {
         terminal: bool,
     ) -> Option<String> {
         if self.reading.is_some() || !self.hosts.contains_key(&device) {
-            self.error = Some("Refresh agents and open the session again.".into());
+            self.error = Some("Open the session again in a moment.".into());
             return None;
         }
         self.reading = Some(device.clone());
@@ -220,6 +243,19 @@ impl Agents {
             },
         });
         self.reading.clone()
+    }
+
+    /// The desktop computer, when there is just one.
+    pub(super) fn only_computer(&self) -> Option<&str> {
+        let mut computers = self.hosts.iter().filter(|(_, host)| !host.server);
+        let first = computers.next().filter(|_| computers.next().is_none());
+        first.map(|(id, _)| id.as_str())
+    }
+
+    /// The sessions that are Geni sessions, by their computer.
+    pub(super) fn tag<'a>(&mut self, sessions: impl Iterator<Item = (&'a str, u64)>) {
+        let keys = sessions.map(|(device, session)| list::key_of(device, &session.to_string()));
+        self.look.tagged = keys.collect();
     }
 
     pub(super) fn review(&mut self, device: String, id: togle_session::AttentionId) {
@@ -258,6 +294,15 @@ impl Agents {
     /// device again.
     pub(super) fn last_report(&self, device: &str) -> Option<&DeviceTasks> {
         self.hosts.get(device)?.report.as_ref()
+    }
+
+    /// The agents that ask something, with their devices.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = (&str, &DeviceTask)> {
+        self.hosts.iter().flat_map(|(id, host)| {
+            let rows = host.report.iter().flat_map(|report| &report.tasks);
+            rows.filter(|row| !row.pending.is_empty() || row.refusal.is_some())
+                .map(|row| (id.as_str(), row))
+        })
     }
 
     /// Forward only the page and the currently open session of this device.
@@ -339,9 +384,43 @@ impl Agents {
         true
     }
 
+    /// How this phone shows a session: its terminal, or else its conversation.
+    /// Only the conversation can be read while its computer does not answer.
+    fn way_into(&self, device: &str, key: &str) -> Option<Open> {
+        let host = self.hosts.get(device)?;
+        let row = host.session(key)?;
+        match () {
+            () if row.remote_terminal && !(host.is_silent() && row.can_read) => {
+                Some(Open::Terminal(key.to_owned()))
+            }
+            () if row.can_read => Some(Open::Chat(key.to_owned())),
+            () => None,
+        }
+    }
+
+    /// Opens any session of the list, also a terminal without an agent. The
+    /// row names the agent, so its own tab opens and not the last one.
+    pub(super) fn open_session(&mut self, device: String, key: &str) -> bool {
+        let Some(open) = self.way_into(&device, key) else {
+            return false;
+        };
+        let row = self.hosts.get(&device).and_then(|host| host.session(key));
+        let agent = row.is_some_and(|row| {
+            row.mine && row.can_read && is_agent_report(&row.agent, row.can_read)
+        });
+        let open = match open {
+            Open::Terminal(key) if agent => Open::Master {
+                key,
+                terminal: true,
+            },
+            open => open,
+        };
+        self.queued = Some(Selection { device, open });
+        true
+    }
+
     pub(super) fn leave(&mut self) {
         self.queued = None;
-        self.choosing = false;
     }
 
     /// Someone chose something that did not open yet.
@@ -403,7 +482,7 @@ impl Agents {
         if let Some(pane) = pane.filter(|id| owns_pane(task, id)) {
             host.selected_panes.insert(task.key.clone(), pane);
         }
-        // The terminal stream can have a fresher list than the Agents screen.
+        // The terminal stream can have a fresher list than the Sessions screen.
         // Never extend the report's lifetime or grant access from this copy.
         if let Some(row) = host.report.as_mut().and_then(|report| {
             report
@@ -572,8 +651,6 @@ impl Agents {
             return None;
         }
         let allowed = match &selection.open {
-            Open::Select => true,
-            Open::New => report.agent_setup,
             Open::Master { key, terminal } => report.tasks.iter().any(|task| {
                 task.key == *key
                     && task.can_read
@@ -614,14 +691,10 @@ impl Agents {
             self.error = None;
             return Some((selection.device, report, open));
         }
-        let name = &host.name;
-        self.error = Some(if host.is_outdated() {
-            let help = UpdateHelp::of(device_channel());
-            help.text(host.server).to_owned()
-        } else if key.is_some() {
-            format!("Reconnect to {name} to see this terminal.")
+        self.error = Some(if key.is_some() && !host.is_outdated() {
+            format!("Reconnect to {} to see this terminal.", host.name)
         } else {
-            format!("{name} is offline.")
+            host.silence()
         });
         None
     }
@@ -629,53 +702,41 @@ impl Agents {
 
 impl Phone {
     pub(super) fn select_device(&mut self, device: String, report: DeviceTasks) {
-        if self.active.as_ref() != Some(&device) {
-            self.agent_setup = None;
-            self.setup_form = AgentSetup::default();
-            self.project = None;
-            self.inbox.close();
-            self.meetings = Default::default();
-        }
         self.active = Some(device);
         self.apply_sessions(report);
     }
 
     pub(super) fn show_agents(&mut self, ui: &mut egui::Ui) {
-        if self.new_session && self.agent_setup_allowed {
-            use togle_native_terminal::ui::{Density, ToolbarIcon};
-            if ToolbarIcon::Back
-                .show(ui, Density::Touch, false, "Back to agents")
-                .clicked()
-            {
-                self.new_session = false;
-                self.agent_setup = None;
-                self.setup_form = AgentSetup::default();
-                return;
-            }
-            if let Some(setup) = &self.agent_setup
-                && let Some(request) = egui::ScrollArea::vertical()
-                    .id_salt("paired-profile-form")
-                    .show(ui, |ui| self.setup_form.show_at(ui, setup, Density::Touch))
-                    .inner
-                && let Some(host) = self.active.clone()
-            {
-                self.run(Operation::Agent(host, request));
-            }
-            return;
-        }
         ui.ctx().request_repaint_after(BETWEEN);
         match self.agents_page(ui) {
-            Some(PageAction::Replace) => {
-                self.replacing_group = true;
+            Some(PageAction::Devices) => {
+                self.agents.leave();
+                self.agents.ask_again();
+                self.open_device(None);
                 return;
             }
-            Some(PageAction::AddDevice) => {
-                self.add_device();
-                return;
+            Some(PageAction::Access(device)) => self.open_access(Whose::Computer(device)),
+            Some(PageAction::Profiles) => {
+                self.settings.open(Section::Profiles);
+                self.account_open = true;
             }
             Some(PageAction::Unqueue(id)) => self.remove_queued(&id),
+            Some(PageAction::Usage) => {
+                self.open_usage();
+                return;
+            }
+            Some(PageAction::Geni) => {
+                self.select_tab(ui.ctx(), Tab::Geni);
+                return;
+            }
+            Some(PageAction::Team(session)) => {
+                self.team.open(session);
+                return;
+            }
+            Some(PageAction::New(device)) => self.start_session(device),
             None => {}
         }
+        self.show_new_session(ui.ctx());
         if ui.is_enabled() {
             self.open_chosen(ui.ctx());
         }
@@ -686,15 +747,12 @@ impl Phone {
     pub(super) fn open_chosen(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         let busy = self.pending.is_some();
-        // A terminal that someone opened from Tasks leads back there.
-        let tasks = matches!(self.project, Some(Project::Tasks));
         let Some((device, report, open)) = self.agents.resolve(now, busy) else {
             if !self.awaits_terminal()
                 && let Some((device, task, pane)) = self.agents.chosen_terminal()
                 && let Some(report) = self.agents.last_report(&device).cloned()
             {
                 self.select_device(device.clone(), report);
-                self.project = tasks.then_some(Project::Tasks);
                 self.await_terminal(ctx, &device, &task, pane);
             }
             if busy {
@@ -707,27 +765,22 @@ impl Phone {
             return;
         };
         self.select_device(device.clone(), report);
-        self.project = None;
         let row = |found: &dyn Fn(&DeviceTask) -> bool| {
             let mut rows = self.tasks.iter();
             rows.find(|row| found(row)).cloned()
         };
         let (task, pane) = match open {
-            Open::New => {
-                self.new_session = true;
-                self.run(Operation::Agent(device, DeviceAgentRequest::Inventory));
-                return;
-            }
             Open::Chat(key)
             | Open::Master {
                 key,
                 terminal: false,
             } => {
+                // Tasks shows the conversation of a task in its own page.
+                self.project.take_if(|page| *page == ProjectPage::Tasks);
                 self.open_conversation(&device, &key);
                 ctx.request_repaint();
                 return;
             }
-            Open::Select => return,
             Open::Review(id) => {
                 let noticed = |row: &DeviceTask| row.notice.is_some_and(|notice| notice.id == id);
                 (row(&noticed), None)
@@ -742,7 +795,6 @@ impl Phone {
             }
         };
         if let Some(task) = task {
-            self.project = tasks.then_some(Project::Tasks);
             self.open_terminal(ctx, device, task, pane);
         }
     }
@@ -753,7 +805,7 @@ impl Phone {
         let queued: Vec<_> = queued.collect();
         let page = Page {
             active: self.active.as_deref(),
-            adds: self.invite.is_none() && !self.agents.hosts.is_empty(),
+            geni: true,
             problem: self.error.as_deref(),
             queued: &queued,
             queue_problem: self.queue.problem(),

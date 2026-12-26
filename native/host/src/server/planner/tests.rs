@@ -213,6 +213,111 @@ fn a_calendars_owner_decides_whose_agents_supply_sources() -> Result<()> {
     )
 }
 
+/// The window asks once and gets one answer, however long the meeting was.
+#[cfg(feature = "voice")]
+#[test]
+fn a_recap_of_a_whole_day_reads_all_of_it() -> Result<()> {
+    use std::sync::{Arc, Mutex};
+    use togle_session::Action;
+    isolated("a_recap_of_a_whole_day_reads_all_of_it", |root| {
+        let home = root.join("codex").join("work");
+        std::fs::create_dir_all(&home)?;
+        let profile = json!({"provider": "codex", "id": "work", "name": "work"});
+        std::fs::write(home.join("togle-profile.json"), profile.to_string())?;
+        let mut host = Host::new(Workspace::open(root)?, root.to_owned())?;
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = heard.clone();
+        host.geni.pretend = Some(Arc::new(move |turn: &mut crate::geni::work::Turn<'_>| {
+            let texts: Vec<_> = turn.messages.iter().map(|one| one.text.as_str()).collect();
+            let mut all = seen.lock().unwrap();
+            all.push(texts.join("\n"));
+            Ok(format!("Answer {}.", all.len()))
+        }));
+        host.geni.use_profile("work".into())?;
+        let meeting = host
+            .workspace
+            .save_meeting(None, None, "Workshop".into(), None, None)?;
+        // Six hours of a hundred phrases for each file, and nothing in one.
+        let said: Vec<_> = (0..180)
+            .map(|file| match file {
+                90 => String::new(),
+                _ => (0..100)
+                    .map(|line| format!("Phrase {file}-{line} is here.\n"))
+                    .collect(),
+            })
+            .collect();
+        let clip = host.voice.pretend_recording(meeting.id, &said)?;
+        let ask = |text: &str, apart: bool, said_after, transcript| Action::AskMeetingGeni {
+            id: meeting.id,
+            text: text.into(),
+            include_sources: false,
+            transcript,
+            live_transcript: false,
+            result: None,
+            apart,
+            said_after,
+        };
+        let ticket = |host: &mut Host, action| match host.request(WINDOW, action)? {
+            Reply::GeniTicket(ticket) => Ok(ticket),
+            other => anyhow::bail!("no ticket: {other:?}"),
+        };
+        let wait = |host: &mut Host, ticket| loop {
+            match host.request(WINDOW, Action::GeniAnswer { ticket })? {
+                Reply::GeniPending => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Reply::GeniAnswer(answer) => return Ok::<_, anyhow::Error>(answer.text),
+                other => anyhow::bail!("no answer: {other:?}"),
+            }
+        };
+
+        let recap = ticket(&mut host, ask("Write a recap", true, Some(0), None))?;
+        // One meeting has one question at a time, also between two steps.
+        assert!(ticket(&mut host, ask("And now?", false, Some(0), None)).is_err());
+        let answer = wait(&mut host, recap)?;
+        let steps = std::mem::take(&mut *heard.lock().unwrap());
+        assert_eq!(answer, format!("Answer {}.", steps.len()));
+        let (last, parts) = steps.split_last().unwrap();
+        assert!(parts.len() > 3 && last.contains("Write a recap"));
+        assert!((1..=parts.len()).all(|nth| last.contains(&format!("Answer {nth}."))));
+        let all = parts.join("\n");
+        let phrases = all.lines().filter(|line| line.starts_with("Phrase"));
+        let whole = said.iter().flat_map(|text| text.lines());
+        assert!(phrases.eq(whole), "every phrase once, in its order");
+        let kept = host.workspace.meeting(meeting.id)?;
+        assert_eq!(kept.geni_history.len(), 2);
+        assert_eq!(kept.geni_history[1].text, answer);
+
+        // Another question about it says what it had to leave out.
+        let question = ticket(&mut host, ask("Who checks?", false, None, Some(clip)))?;
+        let answer = wait(&mut host, question)?;
+        assert!(answer.starts_with("This meeting is too long for one question. The first "));
+        assert!(answer.ends_with("isn’t part of this answer.\n\nAnswer 1."));
+        let asked = std::mem::take(&mut *heard.lock().unwrap());
+        assert!(asked[0].contains("Phrase 179-99 is here.") && !asked[0].contains("Phrase 0-0 "));
+
+        // Someone stops in the middle. Nothing is asked after that.
+        let recap = ticket(&mut host, ask("Write a recap", true, Some(0), None))?;
+        while heard.lock().unwrap().len() < 2 {
+            host.request(WINDOW, Action::GeniAnswer { ticket: recap })?;
+        }
+        host.request(WINDOW, Action::GeniCancel { ticket: recap })?;
+        assert!(
+            host.request(WINDOW, Action::GeniAnswer { ticket: recap })
+                .is_err()
+        );
+        assert!(host.meeting_questions.is_empty());
+        // The question that was on its way may still arrive, and no other one.
+        let asked = heard.lock().unwrap().len();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let after = heard.lock().unwrap().len();
+        assert!(
+            after <= asked + 1 && after < steps.len(),
+            "{asked}, {after}"
+        );
+        assert_eq!(host.workspace.meeting(meeting.id)?.geni_history.len(), 4);
+        Ok(())
+    })
+}
+
 #[test]
 fn a_connected_calendar_confirms_each_change_before_togle_keeps_it() -> Result<()> {
     isolated(
@@ -235,6 +340,7 @@ fn a_connected_calendar_confirms_each_change_before_togle_keeps_it() -> Result<(
                 start: Some(start + 7_200),
                 minutes: 45,
                 guests: guests.iter().map(|&guest| guest.to_owned()).collect(),
+                ..Draft::default()
             };
             let create = |notify| PlannerCommand::Change {
                 change: Change::Create {
@@ -320,6 +426,155 @@ fn a_connected_calendar_confirms_each_change_before_togle_keeps_it() -> Result<(
     )
 }
 
+/// Someone recorded a meeting and wrote nothing down. The recording is
+/// reached through the meeting alone.
+#[test]
+fn a_recorded_meeting_stays_when_its_calendar_lets_go_of_it() -> Result<()> {
+    isolated(
+        "a_recorded_meeting_stays_when_its_calendar_lets_go_of_it",
+        |root| {
+            let pretend = Pretend::start();
+            let events = ["gone", "gone and recorded", "left", "left and recorded"];
+            let event = |id: &&str| event(Keeper::Google, id, id, soon(), &[]);
+            pretend.service(Keeper::Google).events = events.iter().map(event).collect();
+            let mut host = Host::new(Workspace::open(root)?, root.to_owned())?;
+            host.planning.calendars = Calendars::fixture(root, &pretend.base);
+            host.planning.calendars.sign_in(Keeper::Google);
+            let PlannerResult::Calendars(view) = take(&mut host, PlannerCommand::Calendars)? else {
+                anyhow::bail!("no calendars");
+            };
+            assert_eq!(view.events.len(), events.len());
+            for event in view.events {
+                let recorded = event.title.ends_with("recorded");
+                let event = DirectLink {
+                    keeper: Keeper::Google,
+                    event: event.id,
+                };
+                let record = meeting(take(&mut host, PlannerCommand::Open { event })?);
+                if recorded {
+                    let folder = root.join("meeting-audio").join(record.id.to_string());
+                    std::fs::create_dir_all(&folder)?;
+                    std::fs::write(folder.join("1.tma"), "sound")?;
+                }
+            }
+            let titles = |host: &Host| {
+                let mut titles: Vec<_> = host
+                    .workspace
+                    .meetings()
+                    .into_iter()
+                    .map(|row| (row.title, row.cancelled))
+                    .collect();
+                titles.sort();
+                titles
+            };
+            let row = |title: &str, cancelled| (title.to_owned(), cancelled);
+
+            // The organizer deletes two of them.
+            pretend.service(Keeper::Google).events.drain(..2);
+            let sync = DirectCommand::Sync {
+                keeper: Keeper::Google,
+            };
+            take(&mut host, PlannerCommand::Direct(sync))?;
+            let until = Instant::now() + Duration::from_secs(20);
+            while titles(&host).len() == events.len() {
+                ensure!(Instant::now() < until, "the calendar never answered");
+                std::thread::sleep(Duration::from_millis(5));
+                host.tick_planning();
+            }
+            let stay = [
+                row("gone and recorded", true),
+                row("left", false),
+                row("left and recorded", false),
+            ];
+            assert_eq!(titles(&host), stay);
+
+            let disconnect = DirectCommand::Disconnect {
+                keeper: Keeper::Google,
+            };
+            take(&mut host, PlannerCommand::Direct(disconnect))?;
+            let stay = [
+                row("gone and recorded", true),
+                row("left and recorded", true),
+            ];
+            assert_eq!(titles(&host), stay);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_message_gets_one_meeting_whichever_way_it_is_answered() -> Result<()> {
+    isolated(
+        "a_message_gets_one_meeting_whichever_way_it_is_answered",
+        |root| {
+            let pretend = Pretend::start();
+            let start = soon() + 7_200;
+            let mut host = Host::new(Workspace::open(root)?, root.to_owned())?;
+            host.planning.calendars = Calendars::fixture(root, &pretend.base);
+            host.planning.calendars.sign_in(Keeper::Google);
+            let create = |keeper| PlannerCommand::Change {
+                change: Change::Create {
+                    draft: Draft {
+                        title: "Kick-off".into(),
+                        keeper,
+                        start: Some(start),
+                        minutes: 30,
+                        agenda: Some("Bring the numbers".into()),
+                        request: Some("message-1".into()),
+                        ..Draft::default()
+                    },
+                },
+                notify: true,
+            };
+            let asked = take(&mut host, create(Keeper::Google))?;
+            // Not even while the calendar is still asked.
+            let refused = take(&mut host, create(Keeper::Togle));
+            assert!(words(refused.unwrap_err()).contains("has a meeting already"));
+            let made = meeting(outcome(&mut host, asked)?);
+            assert_eq!(made.agenda, "Bring the numbers");
+            assert_eq!(made.request.as_deref(), Some("message-1"));
+            let sent = pretend.asked(Keeper::Google, "POST").pop().unwrap();
+            assert_eq!(sent.body["description"], "Bring the numbers");
+            assert!(take(&mut host, create(Keeper::Google)).is_err());
+
+            // A change that says nothing about them keeps both.
+            let edit = PlannerCommand::Change {
+                change: Change::Edit {
+                    id: made.id,
+                    version: made.version,
+                    draft: Draft {
+                        title: "Start".into(),
+                        agenda: None,
+                        request: None,
+                        ..made.draft()
+                    },
+                },
+                notify: false,
+            };
+            let asked = take(&mut host, edit)?;
+            let edited = meeting(outcome(&mut host, asked)?);
+            assert_eq!(edited.agenda, "Bring the numbers");
+            assert_eq!(edited.request.as_deref(), Some("message-1"));
+            let sent = pretend.asked(Keeper::Google, "PATCH").pop().unwrap();
+            assert!(sent.body.get("description").is_none());
+
+            // Off the calendar, the message can have another.
+            let cancel = PlannerCommand::Change {
+                change: Change::Cancel {
+                    id: made.id,
+                    version: edited.version,
+                },
+                notify: false,
+            };
+            let asked = take(&mut host, cancel)?;
+            outcome(&mut host, asked)?;
+            let again = meeting(take(&mut host, create(Keeper::Togle))?);
+            assert_eq!(again.agenda, "Bring the numbers");
+            Ok(())
+        },
+    )
+}
+
 #[test]
 fn a_deleted_meeting_takes_its_recordings_along() -> Result<()> {
     isolated("a_deleted_meeting_takes_its_recordings_along", |root| {
@@ -346,6 +601,8 @@ fn a_deleted_meeting_takes_its_recordings_along() -> Result<()> {
                 text: BRIEF.into(),
                 connection: "key".into(),
                 after: false,
+                left_out: None,
+                steps: None,
                 brief: Some(made.version),
             },
         );
@@ -379,6 +636,120 @@ fn a_deleted_meeting_takes_its_recordings_along() -> Result<()> {
 }
 
 #[test]
+fn a_private_question_gets_the_shared_result_as_it_is_now() -> Result<()> {
+    isolated(
+        "a_private_question_gets_the_shared_result_as_it_is_now",
+        |root| {
+            let [work, home] = ["Work", "Home"]
+                .map(|name| crate::local::save(Provider::Codex, None, name).unwrap());
+            let project = root.join("Project");
+            std::fs::create_dir(&project)?;
+            std::fs::write(
+                root.join("workspace.json"),
+                json!({"format": 1, "next_task": 0, "tasks": [], "next_job": 1, "jobs": [
+                    job(1, "Calendar", &work.schedule_key(), "calendar", &project)],
+                    "reports": {"1": planned(1, "event", "Release review", soon())}})
+                .to_string(),
+            )?;
+            let says = |words: &str| {
+                let folder = root.join("terminal-sessions");
+                std::fs::create_dir_all(&folder).unwrap();
+                let record = json!({
+                    "session": {"id": 7, "pid": 0, "folder": project, "label": "Friday release",
+                        "cli": {"provider": "codex", "id": work.id, "name": "Work"}},
+                    "draft": {"text": "", "version": 0},
+                    "messages": [
+                        {"id": "1", "user": true, "text": "Run the release checks."},
+                        {"id": "2", "user": false, "text": words}],
+                    "queue": [], "next": 3});
+                std::fs::write(folder.join("7.json"), record.to_string()).unwrap();
+            };
+            says("47 of 48 checks passed.");
+            let mut host = Host::new(Workspace::open(root)?, root.to_owned())?;
+            let invited = host.workspace.save_meeting(
+                None,
+                None,
+                String::new(),
+                None,
+                Some(MeetingCalendar {
+                    job: 1,
+                    event: "event".into(),
+                }),
+            )?;
+            let source = MeetingSourceId::Agent(7);
+            let ask = |host: &mut Host| -> Result<Vec<String>> {
+                let question = "Can we ship?".to_owned();
+                let mut messages = host.workspace.meeting_question(
+                    invited.id,
+                    question,
+                    false,
+                    None,
+                    Vec::new(),
+                )?;
+                host.include_result(invited.id, &source, &mut messages)?;
+                Ok(messages.into_iter().map(|message| message.text).collect())
+            };
+            let allow = |host: &mut Host, account: String| -> Result<()> {
+                let PlannerResult::Access(rows) = take(host, PlannerCommand::Access)? else {
+                    anyhow::bail!("no access");
+                };
+                take(
+                    host,
+                    PlannerCommand::Allow {
+                        calendar: CalendarScope::Agent(1),
+                        revision: rows[0].revision.clone(),
+                        accounts: vec![account],
+                    },
+                )?;
+                Ok(())
+            };
+            let result = |asked: &[String]| asked[asked.len() - 2].clone();
+
+            // Nobody allowed this account for the calendar.
+            let refused = ask(&mut host)?;
+            assert!(result(&refused).contains("access to it changed"));
+            assert!(!refused.iter().any(|text| text.contains("47 of 48")));
+
+            allow(&mut host, work.schedule_key())?;
+            let asked = ask(&mut host)?;
+            assert_eq!(asked.last().unwrap(), "Can we ship?");
+            assert!(result(&asked).contains("“Friday release”"));
+            assert!(result(&asked).contains("47 of 48 checks passed."));
+
+            // Each question reads it again, and the saved meeting keeps none of it.
+            says("All 48 checks passed.");
+            assert!(result(&ask(&mut host)?).contains("All 48 checks passed."));
+            let saved = serde_json::to_string(&host.workspace.meeting(invited.id)?)?;
+            assert!(!saved.contains("checks passed"));
+
+            allow(&mut host, home.schedule_key())?;
+            let gone = ask(&mut host)?;
+            assert!(!gone.iter().any(|text| text.contains("checks passed")));
+
+            // A recap that others read leaves the private questions out.
+            let (question, answer) = ("Is it safe?", "One check is open.");
+            host.workspace.add_meeting_exchange(
+                invited.id,
+                question.into(),
+                answer.into(),
+                "key".into(),
+                false,
+            )?;
+            let with = |earlier: Option<&str>| {
+                let words = "Write a recap.".to_owned();
+                let asked =
+                    host.workspace
+                        .meeting_question(invited.id, words, false, earlier, Vec::new());
+                let asked = asked.unwrap().into_iter();
+                asked.filter(|message| message.text == answer).count()
+            };
+            assert_eq!((with(Some("key")), with(None)), (1, 0));
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn after_the_call_geni_gets_the_notes_and_marks_what_was_asked_then() -> Result<()> {
     isolated(
         "after_the_call_geni_gets_the_notes_and_marks_what_was_asked_then",
@@ -398,9 +769,13 @@ fn after_the_call_geni_gets_the_notes_and_marks_what_was_asked_then() -> Result<
             let ask = |host: &mut Host, text: &str| -> Result<Vec<String>> {
                 let closing = host.closing_words(made.id)?;
                 let after = !closing.is_empty();
-                let asked =
-                    host.workspace
-                        .meeting_question(made.id, text.into(), false, "key", closing)?;
+                let asked = host.workspace.meeting_question(
+                    made.id,
+                    text.into(),
+                    false,
+                    Some("key"),
+                    closing,
+                )?;
                 host.workspace.add_meeting_exchange(
                     made.id,
                     text.into(),
@@ -462,9 +837,9 @@ fn after_the_call_geni_gets_the_notes_and_marks_what_was_asked_then() -> Result<
             for turn in 0..7 {
                 assert!(ask(&mut host, &format!("Question {turn}"))?.len() <= 12);
             }
-            // The oldest questions leave, and the mark moves with them.
+            // All questions stay, and an answer reads the last ones only.
             let saved = host.workspace.meeting(made.id)?;
-            assert_eq!((saved.geni_history.len(), saved.geni_after), (16, Some(0)));
+            assert_eq!((saved.geni_history.len(), saved.geni_after), (18, Some(2)));
             Ok(())
         },
     )

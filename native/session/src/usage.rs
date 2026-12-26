@@ -21,13 +21,21 @@ pub struct ProfileUsage {
     pub limits: Vec<LimitWindow>,
     /// Session costs are not an account total and are never added to token readings.
     pub session_costs: Vec<SessionCost>,
+    /// The same mark on every computer that is signed in with this account.
+    /// It says nothing else about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 impl AgentUsage {
     pub fn valid(&self) -> bool {
         self.profiles.len() <= 128
             && self.profiles.iter().all(|profile| {
+                let mark = |mark: &String| {
+                    mark.len() <= 64 && mark.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                };
                 profile.name.len() <= 256
+                    && profile.account.as_ref().is_none_or(mark)
                     && !profile.name.chars().any(char::is_control)
                     && profile.limits.len() <= 2
                     && profile

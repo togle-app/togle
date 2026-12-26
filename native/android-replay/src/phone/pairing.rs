@@ -55,7 +55,7 @@ impl Request {
         self,
         vault: &Vault,
         account: &Account,
-        mut signed_in: AccountSession,
+        signed_in: AccountSession,
         scope: &str,
         relay: &RelayEndpoint,
     ) -> Result<AccountSession> {
@@ -70,12 +70,8 @@ impl Request {
                 "This phone does not have an existing device group"
             }
         );
-        if signed_in.access(now()?).is_none() {
-            signed_in = account
-                .refresh(&signed_in, now()?)?
-                .context("Sign in to Togle again")?;
-            vault.save(Record::Account, &signed_in.store_payload()?)?;
-        }
+        let signed_in = super::connection::current(vault, account, signed_in, now()?)?
+            .context("Sign in to Togle again")?;
         self.attempt.check()?;
         let identity = Identity::generate()?;
         let access = signed_in

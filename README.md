@@ -2,7 +2,7 @@
 
 Togle runs your coding agents, keeps your tasks and types what you say. It lists the Claude Code, Codex and Hermes sessions on your computers and shows which ones wait for you. You can answer them there, from another computer or from your phone.
 
-Togle is open source under the [MIT license](LICENSE). Work on one computer needs no Togle account. Connecting devices does.
+Togle is open source under the [MIT license](LICENSE). Work on one computer needs no Togle account. Connecting devices does. [Free and Pro](#free-and-pro)
 
 ## Two versions
 
@@ -44,53 +44,78 @@ npm run dev
 
 ## What the Rust version does
 
-### Agents
+The navigation has **Today**, **Tasks**, **Inbox**, **Calendar** and **Devices**. The sidebar lists your **Sessions** below them. **Ctrl+K** searches them, on a Mac **Cmd+K**.
 
-An item in **Agents** is one session of an installed CLI. Togle starts Claude Code, Codex or Hermes in a terminal that keeps running after you close the window. **Terminal** shows the CLI itself. **Chat** shows the same conversation as messages. Up to five more shells can sit beside the agent.
+### Sessions
 
-Sessions that wait for you come first. In Chat you can allow or deny a command, answer a question, attach a picture and write while the agent works. A message that the agent can’t take yet waits in a queue. **YOLO** approves eligible actions in one running session, while sign-ins and questions still need you.
+An item in **Sessions** is one session of an installed CLI. Togle starts Claude Code, Codex or Hermes in a terminal that keeps running after you close the window. Choose a session to open its terminal. A linked task in **Tasks** shows the same conversation as messages, and so does **Chat** on the phone. Up to five more shells can sit beside the agent.
+
+In the conversation you can allow or deny a command, answer a question, attach a picture and write while the agent works. A message that the agent can’t take yet waits in a queue. **YOLO** approves eligible actions in one running session without showing them first, while sign-ins and questions still need you.
 
 Togle also lists sessions that you started in another terminal. You can read them, continue them in Togle, or take one over. Other terminal agents such as Gemini CLI, OpenCode and Aider run in a terminal of Togle’s own. [Coding agents on this computer](docs/agents-on-this-computer.md)
 
+Two sessions can work together. Under **Works with…** in the menu of a session you choose whether its agent may read another session or also send messages to it. Claude Code and Codex get the tools for this from Togle when it starts them. [Let two sessions work together](docs/geni.md#let-two-sessions-work-together)
+
 ### Tasks
 
-**Tasks** holds your list and the agents that work on it. Hand an item to a new or running agent, or open the task box with the Task key and describe the work. **Scheduled** shows jobs with their next run and their history. A paired computer can share the tasks of a project.
+**Tasks** holds your list and the agents that work on it. Hand an item to a new or running agent, or press **F10** and describe the work. **Scheduled** shows jobs with their next run and their history. The computer that runs a job has to be awake with Togle’s host running. A paired computer can share the tasks of a project.
 
 ### Ask Geni
 
-Geni is Togle’s assistant. Ask it what your agents are doing, have it start one, or plan a job for every weekday at 9 AM. It reads at once and asks you to confirm each change. [Ask Geni](docs/geni.md)
+Geni is Togle’s assistant. Open it with **Alt+G** and ask what your agents are doing, have it start one, or plan a job for every weekday at 9 AM. It answers at once and saves a job with a time without asking. It asks you to confirm every other change. [Ask Geni](docs/geni.md)
 
-### Inbox and Meetings
+### Inbox and Calendar
 
-An agent with access to your email, Slack, Jira or GitHub can check it on a schedule. **Inbox** shows what it found and lets you ask about it or draft a reply. **Mark handled** changes only the list in Togle.
+An agent with access to your email, Slack, Jira or GitHub can check it on a schedule. **Inbox** shows what it found and lets you ask about it or draft a reply. **Mark handled** changes only the list in Togle. Checks pause while their computer sleeps. When it wakes up, Togle tries each overdue check once.
 
-**Meetings** shows the events that an agent reads from your calendar, next to meetings that you add in Togle. Geni can prepare a meeting from the sources that you choose.
+**Calendar** shows the events that an agent reads from your calendar, next to meetings that you add in Togle. An agent can prepare a meeting from the sources that you choose.
 
 ### Voice
 
-Voice is an optional part of a desktop build. Hold the Talk key and speak, and Togle types the words into the field that you were in. Speech is recognized on your computer, or by OpenAI if you choose that. The Rust app reads the speech files of an installed released Togle and cannot download them itself. [Voice and dictation](docs/dictation-insertion.md)
+Voice is an optional part of a desktop build. Hold **F9** and speak, and Togle types the words into the field that you were in. Speech is recognized on your computer, or by OpenAI if you choose that. Togle downloads the speech files for your computer after you press **Download** in **Settings → Voice & meetings**. [Voice and dictation](docs/dictation-insertion.md)
 
-A voice build can also record your microphone during a meeting and show live captions through OpenAI. It does not record the other side of a call. Tell people before you record. In some places everyone has to agree.
+A voice build can also record your microphone during a meeting. It does not record the other side of a call. After the meeting your computer can write the transcript, and the recording stays there. Live captions and **Transcribe with OpenAI** send the sound to OpenAI. Tell people before you record. In some places everyone has to agree.
 
 ### Devices
 
-Connect computers, servers and phones under **Settings → Devices**. You decide what each device may see and do. Devices encrypt what they send to each other, and the relay cannot read it. [Connect your devices](docs/reach.md)
+Connect computers, servers and phones under **Settings → Devices & access**. You decide what each device may see and do. Devices encrypt what they send to each other, and the relay cannot read it. [Connect your devices](docs/reach.md)
+
+## Free and Pro
+
+Togle Free covers the work on your own computers and servers: sessions with Chat and terminal, sessions that work together, Geni, schedules, Inbox, Calendar, meeting preparation, transcripts and recaps. Only connecting devices needs an account. Your agents and AI services keep their own prices.
+
+Nobody can buy Togle Pro yet. **Settings → Account & plan** has its waitlist. The functions below are meant for Pro.
+
+| Function | State |
+| --- | --- |
+| Reach your online devices through Togle’s relay | Works for accounts with Pro, a trial or an invitation. |
+| Private live answers during a meeting | In the voice build for accounts that include it. They also need a connected OpenAI account. |
+| Microphone cleanup with Togle Studio | A separate app that is still in testing. |
+| Backup and sync of scheduled reports | Planned. The reports stay on the computer that wrote them. |
 
 ## Keys
 
 | Key | What it does |
 | --- | --- |
-| F9 | Talk. Hold it while you speak on Windows. Press it to start and again to stop on macOS and Linux. |
-| F8 | Show. A voice build on Windows freezes the screen so you can draw on it while you speak. Other builds take a screenshot for the open Chat. |
-| F10 | Task. It opens the box that starts a task. |
+| F9 | **Dictate**. Hold it while you speak on Windows. Press it to start and again to stop on macOS and Linux. |
+| F8 | **Show and talk**. A voice build on Windows freezes the screen so you can draw on it while you speak. Other builds take a screenshot for the open Chat. |
+| F10 | **Quick task**. It opens the box that starts a task. |
 
-Togle Native Dev uses **Ctrl+Shift** with these keys, so an installed Togle can keep the plain ones. A voice build also takes the plain keys inside its own window, except in a terminal. On Windows the keys work from any app. On macOS and Linux they need the Togle window in front, and Linux can add a system shortcut for the task box. F9 needs a voice build.
+Togle Native Dev uses **Ctrl+Shift** with these keys, so an installed Togle can keep the plain ones. A voice build also takes the plain keys inside its own window, except in a terminal. On Windows the keys work from any app. On macOS and Linux they need the Togle window in front, and Linux can add a system shortcut for the task box. F9 needs a voice build. A build with voice lets you change the keys under **Settings → Keyboard shortcuts**.
+
+In a terminal, **Ctrl+Shift+F** finds words in its output, **Ctrl+Shift+D** adds a pane beside it and **Ctrl+Shift+E** adds one below. On macOS, press **Cmd+Shift** with the same letters.
 
 ## AI services
 
-Geni needs an AI service. Under **Settings → Accounts** you can use your ChatGPT plan through a Codex profile, or save a key for Claude, OpenAI, Gemini, Grok, Kimi or another OpenAI-compatible service. A model on your own computer works too. Keys are encrypted on this computer with a key from the system’s credential store.
+Geni needs an AI service. Under **Settings → Account & plan** you can use your ChatGPT plan through a Codex profile, or save a key for Claude, OpenAI, Gemini, Grok, Kimi or another OpenAI-compatible service. A model on your own computer works too. Keys are encrypted on this computer with a key from the system’s credential store.
 
 Your agents keep their own sign-ins and their own billing.
+
+## Your data
+
+Tasks, conversations, recordings and settings are files on your computer. The Rust version keeps them apart from an installed Togle. [Where the data is](docs/product-architecture.md#where-the-data-is)
+
+When a version that stores its data in another way starts for the first time, it first copies your data into a folder `data-before-update-` with the date. It never deletes this copy. If the disk has no room for it, Togle does not start, says how much space it needs and leaves your data unchanged. [What the copy contains](docs/product-architecture.md#a-copy-before-an-update)
 
 ## Project layout
 
@@ -111,7 +136,7 @@ build/                  app icon
 docs/                   guides and design notes
 ```
 
-[Architecture](docs/product-architecture.md) explains how these parts work together. The [Rust migration plan](docs/native-rust-plan.md) records the design decisions and what was tested.
+[Architecture](docs/product-architecture.md) explains how these parts work together. The [design decisions](docs/native-rust-plan.md) of the Rust version have a page of their own.
 
 ## Tests
 

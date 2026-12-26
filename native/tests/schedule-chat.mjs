@@ -187,7 +187,7 @@ export async function testDesktopScheduleChat({local,ipc,root,folder,other,until
   console.log('Desktop Geni made '+count+' verified model calls. Disconnected and failed turns made no changes. Reviews required the same window, folder, account and current version, with one use only.')
 }
 
-export async function testPhoneScheduleChat({local,guest,folder,root,context,until,ask,tapLabel,seeLabel,labels,named,capture}) {
+export async function testPhoneScheduleChat({local,guest,folder,root,context,nativeComputer,until,ask,openGeni,composer,seeComposer,tapLabel,labels,named,capture}) {
   // A submitted button label can also be visible in the transcript.
   const button = (label,nodes=labels()) => nodes.some(row=>named(row,label)&&row.includes('class="android.widget.Button"')&&row.includes('clickable="true"'))
   // Use one accessibility snapshot per assertion. A transient empty dump
@@ -197,7 +197,7 @@ export async function testPhoneScheduleChat({local,guest,folder,root,context,unt
     return nodes.length>0 && exact.every(label=>nodes.some(a=>named(a,label))) &&
       parts.every(text=>nodes.some(a=>a.includes(text))) && check(nodes)
   }
-  const received = async message => until(()=>screen(['Ask Geni a question'],[message]),'reply from desktop Geni with '+message,35)
+  const received = async message => until(()=>screen([composer],[message]),'reply from desktop Geni with '+message,35)
   const report = async () => (await local.call('scheduled_jobs')).data
   const job = async () => (await report()).jobs.find(row=>row.schedule.title===title)
   const work = async () => (await local.call('list')).data.map(row=>[row.id,row.pid])
@@ -211,28 +211,26 @@ export async function testPhoneScheduleChat({local,guest,folder,root,context,unt
   const {profile,home} = await seedScheduleProfile({local,root,folder})
   await grant('schedule_control',true)
   await grant('schedule_creation',true)
-  await tapLabel('Ask Geni')
-  await until(()=>seeLabel('Choose skill'),'phone assistant')
+  await openGeni()
+  await until(seeComposer,'phone assistant',35)
   await ready(local,until,['Project planner'])
+  // Work with a time is one step. No model reads it.
   await ask(create)
-  await until(()=>screen(['Schedule on Native fixture computer'],
-    ['Geni runs on Native fixture computer','09:00','Project planner'],nodes=>button('Schedule',nodes)),
-    'the schedule, Geni host, execution host and selected profile',35)
-  assert.deepEqual((await report()).jobs,before)
+  const first = await until(job,'one job from the sentence',45)
+  await until(()=>screen([title],[' at 09:00 ',nativeComputer],nodes=>button('View schedule',nodes)),
+    'when and where the new schedule runs',35)
   capture('android-native-schedule-ask.png')
-  await tapLabel('Schedule')
-  const first = await until(job,'one confirmed job')
   assert.equal(first.schedule.profile,profile.data.id)
   assert.equal(first.schedule.instructions,title)
   assert.equal(first.schedule.repeat,'weekdays')
   assert.equal(first.schedule.time,'09:00')
   assert.deepEqual((await report()).phone_jobs,[first.id])
-  await received('Scheduled the task on')
+  assert.deepEqual(await workspaceLogs(root),[])
   const differentOwner=await workspaceAnswer({client:local,context,folder,until,text:remove})
   assert.equal(differentOwner.result,'geni_workspace',JSON.stringify(differentOwner))
   assert.match(differentOwner.data.schedule.note,/phone schedule|one matching schedule/,'The desktop chat cannot claim a phone job')
   await ask(move)
-  await until(()=>screen([],['10:30'],nodes=>button('Save changes',nodes)),'Move review from desktop Geni',35)
+  await until(()=>screen(['Schedule on '+nativeComputer],['10:30'],nodes=>button('Save changes',nodes)),'Move review from desktop Geni',35)
   const pause = await local.call('set_schedule_enabled',{id:first.id,version:first.version,enabled:false})
   assert.equal(pause.result,'scheduled_job')
   await tapLabel('Save changes')
@@ -264,16 +262,23 @@ export async function testPhoneScheduleChat({local,guest,folder,root,context,unt
   await received('Removed')
   assert.deepEqual((await report()).jobs,before)
   await ask(create)
-  await until(()=>screen([],['AI checked your request.'],nodes=>button('Schedule',nodes)),'a pending approval',35)
+  const second = await until(job,'the same schedule once more',45)
+  await ask(remove)
+  await until(()=>screen([],['AI checked your request.'],nodes=>button('Remove',nodes)),'a pending approval',35)
   const calls=await workspaceLogs(root)
-  assert.equal(calls.filter(row=>row.view==='paired project').length,11)
+  assert.equal(calls.filter(row=>row.view==='paired project').length,9)
   assert.equal(calls.filter(row=>row.view==='desktop').length,1)
   assert(calls.every(row=>row.model===calls[0].model))
   await grant('schedule_creation',false)
-  await until(()=>screen(['Ask Geni a question'],[],nodes=>!button('Schedule',nodes)),'revocation invalidated the open proposal',42)
+  await until(()=>screen([composer],[],nodes=>!button('Remove',nodes)),'revocation invalidated the open proposal',42)
   await grant('schedule_control',false)
+  const kept=await job()
+  assert.equal(kept.id,second.id)
+  assert.equal(kept.enabled,false,'a schedule of the phone pauses with its permission')
+  const removed=await local.call('remove_scheduled_job',{id:kept.id,version:kept.version})
+  assert.notEqual(removed.result,'error',JSON.stringify(removed))
   assert.deepEqual((await report()).jobs,before)
   assert.deepEqual(await work(),prior)
   assert(!(await readdir(home)).some(name=>/^fixture-\d+\.txt$/.test(name)))
-  console.log('LDPlayer Ask Geni confirmed, paused, moved, cancelled and removed a phone schedule. Revocation closed a fresh proposal, leaving every other job and terminal intact.')
+  console.log('LDPlayer Ask Geni scheduled a sentence in one step, then moved, kept and removed that schedule after a review. Revocation closed a fresh proposal, leaving every other job and terminal intact.')
 }

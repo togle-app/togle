@@ -5,12 +5,15 @@ use super::{
     device_scope, now, read_project, task_list,
 };
 use anyhow::{Context, Result, ensure};
-use std::{path::PathBuf, time::Duration};
-use togle_native_reach::{
-    Account, DeviceChat, DeviceKind, DeviceReader, DeviceUpdateRequired, GaveWay, JoinedDevice,
-    NotShared, Patience, PictureReply, Refused, RelayEndpoint,
+use std::{
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
 };
-use zeroize::Zeroizing;
+use togle_native_reach::{
+    Account, AccountSession, DeviceChat, DeviceKind, DeviceReader, DeviceUpdateRequired, GaveWay,
+    JoinedDevice, NotShared, Patience, PictureReply, Refused, RelayEndpoint,
+};
 
 pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
     let origin = ACCOUNT.context("This build has no account endpoint")?;
@@ -33,27 +36,18 @@ pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         Operation::SignIn(email, code) => {
             let at = now()?;
             let verified = account.verify(&email, code.trim(), at)?;
+            let _one = account_change();
             vault.save(Record::Account, &verified.store_payload()?)?;
             recovery_failed = vault.recover_expo_pairing(&verified, &scope, at).is_err();
             session = Some(verified);
         }
         Operation::SignOut => {
-            if let Some(previous) = session.take() {
-                let at = now()?;
-                let current = if previous.access(at).is_some() {
-                    Some(previous)
-                } else {
-                    let renewed = account.refresh(&previous, at)?;
-                    if let Some(renewed) = &renewed {
-                        vault.save(Record::Account, &renewed.store_payload()?)?;
-                    }
-                    renewed
-                };
-                if let Some(current) = current {
-                    account.sign_out(&current)?;
-                }
+            let _one = account_change();
+            if let Some(previous) = session.take()
+                && let Some(left) = leave(&vault, &account, previous.user())?
+            {
+                tell(&account, left, now()?);
             }
-            vault.forget_account()?;
         }
         Operation::Pair(request) => {
             let signed_in = session
@@ -69,13 +63,17 @@ pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         | Operation::TaskFeed(..)
         | Operation::TaskChange(..)
         | Operation::Agent(..)
+        | Operation::Plans(..)
+        | Operation::PlanSetup(..)
         | Operation::PrepareMeeting(..)
+        | Operation::ChangeMeeting(..)
         | Operation::GeniDiscover(..)
         | Operation::Geni(..)
         | Operation::GeniPage(..)
         | Operation::ServiceSetup(..)
         | Operation::Chat(..)
         | Operation::EarlierChat(..)
+        | Operation::EarlierRuns(..)
         | Operation::Picture(..)
         | Operation::Act(..)
         | Operation::Resume(..) => {
@@ -83,6 +81,17 @@ pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         }
         Operation::Status => {}
     }
+    kept(&vault, root, session, scope, recovery_failed)
+}
+
+/// What this phone has on its own disk.
+fn kept(
+    vault: &Vault,
+    root: PathBuf,
+    session: Option<AccountSession>,
+    scope: String,
+    recovery_failed: bool,
+) -> Result<Update> {
     let mut drafts = None;
     let mut computers = Vec::new();
     let membership = vault.read(Record::Membership)?;
@@ -98,13 +107,7 @@ pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
                 joined.roster.owner().device.clone(),
                 identity.public_keys().device,
             ];
-            drafts = Some(
-                vault
-                    .read(Record::Drafts)?
-                    .and_then(|data| serde_json::from_str::<Drafts>(&data).ok())
-                    .filter(|drafts| drafts.scope == draft_scope)
-                    .unwrap_or_else(|| Drafts::empty(draft_scope)),
-            );
+            drafts = Some(Drafts::open(vault, draft_scope));
             let names = joined.roster.display_names(time);
             joined
                 .roster
@@ -129,7 +132,7 @@ pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
     };
     let personal_tasks = session.as_ref().map(|account| {
         let mut tasks = task_list::PersonalTasks::new(scope.clone(), account.user().into());
-        restore_personal_tasks(&vault, &mut tasks);
+        restore_personal_tasks(vault, &mut tasks);
         tasks
     });
     Ok(Update::Status {
@@ -144,6 +147,73 @@ pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         membership_saved: membership.is_some(),
         recovery_failed,
     })
+}
+
+/// Opening the account page and reconnecting devices can happen together.
+/// Only one background reader may rotate a refresh token at a time.
+fn account_change() -> MutexGuard<'static, ()> {
+    static CHANGE: Mutex<()> = Mutex::new(());
+    CHANGE.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// With the account lock held, re-read before renewing. Another background
+/// operation may already have renewed this session or signed out.
+fn renew(
+    vault: &Vault,
+    account: &Account,
+    expected: &str,
+    at: u64,
+) -> Result<Option<AccountSession>> {
+    let Some(saved) = vault.read(Record::Account)? else {
+        return Ok(None);
+    };
+    let latest = account.restore(&saved)?;
+    ensure!(latest.user() == expected, "The Togle account changed");
+    if latest.access(at).is_some() {
+        return Ok(Some(latest));
+    }
+    let renewed = account.refresh(&latest, at)?;
+    if let Some(session) = &renewed {
+        vault.save(Record::Account, &session.store_payload()?)?;
+    }
+    Ok(renewed)
+}
+
+/// Signs out on this phone. This works without the account service, so an
+/// outage keeps nobody signed in. Returns the session that it can be told
+/// about.
+fn leave(vault: &Vault, account: &Account, expected: &str) -> Result<Option<AccountSession>> {
+    let Some(saved) = vault.read(Record::Account)? else {
+        return Ok(None);
+    };
+    let latest = account.restore(&saved)?;
+    ensure!(latest.user() == expected, "The Togle account changed");
+    vault.forget_account()?;
+    Ok(Some(latest))
+}
+
+/// Ends the session in the account service too, if that answers.
+fn tell(account: &Account, left: AccountSession, at: u64) {
+    let current = match left.access(at) {
+        Some(_) => Some(left),
+        None => account.refresh(&left, at).ok().flatten(),
+    };
+    if let Some(current) = current {
+        let _ = account.sign_out(&current);
+    }
+}
+
+pub(super) fn current(
+    vault: &Vault,
+    account: &Account,
+    saved: AccountSession,
+    at: u64,
+) -> Result<Option<AccountSession>> {
+    if saved.access(at).is_some() {
+        return Ok(Some(saved));
+    }
+    let _one = account_change();
+    renew(vault, account, saved.user(), at)
 }
 
 pub(super) fn restore_personal_tasks(vault: &Vault, tasks: &mut task_list::PersonalTasks) {
@@ -200,7 +270,9 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
                     Ok(items) => Some(
                         items
                             .into_iter()
-                            .filter(|item| !item.handled && !item.next.trim().is_empty())
+                            .filter(|item| {
+                                !item.handled && !item.added && !item.next.trim().is_empty()
+                            })
                             .collect(),
                     ),
                     Err(error) if error.is::<DeviceUpdateRequired>() || error.is::<GaveWay>() => {
@@ -217,6 +289,10 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
             use super::task_feeds::Edit;
             let edited = matches!(&change, Edit::Create(_) | Edit::Manage(..));
             match change {
+                Edit::Add(add) => {
+                    let result = reader.add_project_task(&add)?;
+                    return Ok(Update::TaskAdded(host, add, result));
+                }
                 Edit::Start { target, text } => {
                     return Ok(Update::TaskStarted(
                         host,
@@ -246,12 +322,24 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
             let response = reader.agent_setup(serde_json::to_value(operation)?)?;
             Ok(Update::Agent(serde_json::from_value(response)?))
         }
+        Operation::Plans(host, command) => {
+            Ok(Update::Plans(host, Box::new(reader.plans(&command)?)))
+        }
+        Operation::PlanSetup(host) => {
+            let request = togle_session::DeviceAgentRequest::Inventory;
+            let response = reader.agent_setup(serde_json::to_value(request)?)?;
+            Ok(Update::PlanSetup(host, serde_json::from_value(response)?))
+        }
         Operation::PrepareMeeting(host, meeting) => {
             let response = reader.prepare_meeting(meeting)?;
             Ok(Update::MeetingPreparation(
                 host,
                 serde_json::from_value(response)?,
             ))
+        }
+        Operation::ChangeMeeting(host, change) => {
+            let result = reader.change_meeting(&change)?;
+            Ok(Update::MeetingChange(host, result))
         }
         Operation::ServiceSetup(query) => {
             let reply = reader.service_agent(&query.request)?;
@@ -272,6 +360,10 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
             Some(chat) => Update::Chat(host, chat.into()),
             None => Update::ChatUnshared(host, task),
         }),
+        Operation::EarlierRuns(host, query) => {
+            let runs = reader.earlier_runs(&query)?;
+            Ok(Update::EarlierRuns(host, query.target.id, runs))
+        }
         Operation::EarlierChat(host, task, cursor) => {
             Ok(match shared(reader.earlier_chat(&task, &cursor))? {
                 Some(page) => Update::EarlierChat(host, page.into()),
@@ -401,18 +493,13 @@ pub(super) fn connect_device_by(
     let data = vault
         .read(Record::Account)?
         .context("Sign in to Togle first")?;
-    let mut signed_in = account.restore(&data)?;
+    let signed_in = account.restore(&data)?;
     let data = vault
         .read(Record::Membership)?
         .context("Pair this phone first")?;
     let at = now()?;
     let (identity, joined) = JoinedDevice::restore(&data, &scope, at)?;
-    if signed_in.access(at).is_none() {
-        signed_in = account
-            .refresh(&signed_in, at)?
-            .context("Sign in to Togle again")?;
-        vault.save(Record::Account, &signed_in.store_payload()?)?;
-    }
+    let signed_in = current(&vault, &account, signed_in, at)?.context("Sign in to Togle again")?;
     ensure!(
         signed_in.user() == joined.relay_pass.account_id(),
         "Sign in with the account that paired this phone"
@@ -428,8 +515,12 @@ pub(super) fn connect_device_by(
         move |identity, joined, at| {
             let payload = joined
                 .store_payload(identity, &scope, at)
-                .unwrap_or_else(|_| Zeroizing::new("pairing-refresh-required".into()));
+                .or_else(|_| joined.ended_payload(&scope))?;
             Vault::new(root.clone()).save(Record::Membership, &payload)
         },
     )
 }
+
+#[cfg(test)]
+#[path = "connection/tests.rs"]
+mod tests;

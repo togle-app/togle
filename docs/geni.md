@@ -1,19 +1,19 @@
 # Ask Geni
 
-Geni is Togle’s assistant. Open **Ask Geni** in the title bar of the desktop window or in the tab bar of the phone. Ask in plain words, or type `/` to see the commands and your own skills. Geni opens the matching part of Tasks, Agents, Inbox, Meetings or Settings.
+Geni is Togle’s assistant. Open **Ask Geni** in the desktop window, with **Alt+G**, or at the top of a page on the phone. Ask in plain words, or type `/` to see the commands and your own skills. Geni opens the matching part of Tasks, Sessions, Inbox, Calendar or Settings.
 
 Geni needs an AI model. Your coding agents keep their own sign-ins and work without Geni.
 
 ## Connect an AI model
 
-Open **Settings → Accounts** on the computer where Geni should run.
+Open **Settings → Account & plan** on the computer where Geni should run.
 
 - **Sign in with ChatGPT** uses the plan of a named Codex profile.
 - **Use a key** takes a key for Claude, OpenAI, Gemini, Grok, Kimi or another OpenAI-compatible service, such as OpenRouter. A model on this computer works without a key.
 
-Togle saves a key after the service has listed a model with it. **Manage AI connections** holds more accounts. Type `/models` to choose the model for chat and planning, or **Automatic** to follow the connection. Your agents keep their own models.
+Togle saves a key after the service has listed a model with it. You can connect more than one account. Type `/models` to choose the account and the model for chat and planning, or **Automatic** to use the usual model of the account. The same list is under **Models by task**. Your agents keep their own models.
 
-Live captions, transcripts of recordings and online dictation need an OpenAI key.
+Live captions, online transcription and online dictation need an OpenAI key. Your computer can transcribe a meeting recording without an AI account.
 
 ## Choose where Geni runs
 
@@ -21,11 +21,11 @@ On the phone, open **Ask Geni**. When only one computer or server allows Geni, T
 
 If that computer is offline or its model can’t answer, your question stays in the message box. Togle doesn’t send it to another computer. When you switch, **Keep my draft** takes you back to the first computer. **Discard draft and switch** removes the question.
 
-If the phone shows **Phone access is off**, open **Settings → Devices** on that computer, select the phone and choose **Review Geni access**. For a server, open **Share a VPS project** on the managing computer, select the phone and choose **Ask Geni on this VPS**. The [host commands](../native/README.md#device-enrollment) do the same without a window.
+If the phone shows **Phone access is off**, open **Settings → Devices & access** on that computer, select the phone and turn on **Allow Geni on phone**. For a server, open **Share a VPS project** on the managing computer, select the phone and choose **Ask Geni on this VPS**. The [host commands](../native/README.md#device-enrollment) do the same without a window.
 
 With **Share Ask Geni history**, the phone can read, add to and clear the saved conversation. Without it, the computer remembers the last six exchanges with this phone for twenty minutes.
 
-Inbox and Meetings on the phone open the [group view](device-group.md). Each computer shares only what the phone may see.
+Inbox and Calendar on the phone open the [group view](device-group.md). Each computer shares only what the phone may see.
 
 ## Ask and review
 
@@ -37,12 +37,14 @@ Geni can read your sessions, to-dos, schedules, meetings, inbox, paired computer
 | “What did the export agent finish?” | Reads the last messages of that session, or lets you choose when several match |
 | “Tell the tests agent to look at the login first” | Prepares a message to that session |
 | “Start Codex on the failing import” | Prepares a new session with this task |
-| “Review the builds every weekday at 9 AM on TSOL” | Prepares a schedule on the computer TSOL |
+| “Review the builds every weekday at 9 AM on Studio server” | Saves a schedule on the computer with that name |
 | “Where do I connect my API account?” | Opens the page |
 
-Every change is a review first. It names the computer and shows what will happen. Nothing changes until you confirm it. A review works once and for a short time, and it expires when something in it changes. A busy agent gets a message after its turn.
+Togle saves a schedule from such a sentence at once, and you can change or remove it in **Tasks → Scheduled**. Every other change is a review first. It names the computer and shows what will happen. Nothing changes until you confirm it. A review works once and for a short time, and it expires when something in it changes. A busy agent gets a message after its turn.
 
-**Decisions** lists the questions and commands that wait for you. **Activity** lists the changes that you confirmed and the latest runs.
+A review offers **Allow once** only when it shows the whole command, its folder and any warning. A command that is too long, holds a password or hidden characters, or belongs to an earlier version of Togle on another computer gets **Open session** and **Refuse**. The review says why. The same rule covers plans and YOLO. If the agent asks for something else before you confirm, Togle refuses the decision and asks you to review it again.
+
+**Decisions** lists the questions and commands that wait for you. **Activity** lists the changes that you confirmed and the latest runs. Press **Show earlier activity** to read further back. A row that Geni found itself has a cross that takes it off the list.
 
 Geni can turn on YOLO for a session on its own computer. It then ends with the turn or after ten minutes.
 
@@ -70,39 +72,71 @@ A notice counts as read once you have seen it. It stays until the matter is sett
 | --- | --- |
 | `/activity` | Tells you which agents work and what is scheduled |
 | `/updates pricing` | Lists the live agents, filtered by title, project, computer, status or agent |
-| `/goal <outcome>` | Coordinates several sessions |
-| `/checks` | Opens the To-do checks. Add `hourly`, `daily` or `off` |
+| `/goal <outcome>` | Plans work for two agents |
+| `/checks` | Opens the automatic tasks. Add `hourly`, `daily` or `off` |
 | `/scheduled` and `/schedule-agent <work>` | Opens the scheduled jobs or prepares a new one |
-| `/tasks`, `/agents`, `/inbox`, `/meetings` | Opens the page |
-| `/model` and `/models` | Shows the model or lets you choose another one |
-| `/memory` and `/remember <preference>` | Opens your preferences or adds one |
-| `/skills` and `/create` | Opens your skills or adds one |
+| `/suggested` | Opens the suggested tasks |
+| `/tasks`, `/agents`, `/inbox`, `/meetings` | Opens Tasks, Sessions, Inbox or Calendar |
+| `/models` | Opens the models for chat and planning |
+| `/memory` and `/remember <preference>` | Opens your preferences in the settings or adds one |
+| `/skills` and `/create` | Opens your skills in the settings or adds one |
 | `/connect-profile` | Adds an agent sign-in on this computer. The phone has no such command |
 | `/setup-vps` | Shows how to add a server to your devices |
 | `/email-agent`, `/slack-agent`, `/jira-agent`, `/github-agent`, `/calendar` | Sets up a background check |
-| `/settings` | Opens the name, the preferences and the saved chat |
+| `/clear` | Clears the conversation after you confirm |
+| `/settings` | Opens the settings of Geni |
 | `/help` | Shows what you can ask |
 
 Plain sentences do the same, such as “open inbox” or “check my to-dos daily”.
 
-## Coordinate several agents
+## Let two sessions work together
 
-1. Type `/goal Ship the pricing page by Friday`. Geni suggests sessions for it. Select up to 12. **Show agents on other computers** adds paired computers that share Chat.
-2. **Save goal** follows the sessions on this computer without a model. **Save & plan** or **Plan next steps** sends the goal and up to two recent messages of each session to the model.
-3. Read the suggested messages, up to five. **Send to agent** delivers one message to one session.
-4. **Review blocker** opens a session that waits. **Edit goal** changes the outcome or the sessions, and also clears the goal. The agents keep running.
+Start Claude Code or Codex from Togle. In **Sessions**, right-click the agent that needs access or focus it and press **Shift+F10**. Choose **Works with… → Add session** and select a running agent. Selecting the agent opens its permissions.
 
-An idle agent doesn’t prove that the goal is reached. Check the results in the sessions.
+- **Read progress** lets the first agent read recent conversation updates in the other session.
+- **Read and send** also lets it send messages. The recipient can reply to a delivered message. To let the other agent start a new exchange, set the reverse direction separately.
+- **No access** revokes that direction. Messages already delivered remain part of the conversation.
+
+Two sessions on paired computers work the same way. The computer that receives a message or a reply also has to allow terminal input from the other computer. When you turn that off, a message that still waits leaves the queue and never goes in later. If your computer doesn’t allow it, an agent here can’t ask a session there, because the answer couldn’t arrive. The tool then names the switch. An agent that already waits for an answer sees the reason with **check_messages**.
+
+For a Geni session, choose **Manage linked sessions** to change its children. Geni messages wait for review. **Send once** releases a single message. **Dismiss** leaves it unsent. **Works with…** shows receipts and messages that need review.
+
+A session can send eight messages to another one. After that, a message waits until you do something in one of the two or let it go on. A session can also send at most 20 messages in ten minutes. In a chat, a message from another agent has the name of its session above it. Togle refuses a message with characters that you could not see in the review.
+
+One session can work with up to 24 others. All sessions of one paired computer together can have up to 64 rights on yours, so they leave room for the other computers and for your own sessions.
+
+Togle supplies its [tools](agents-on-this-computer.md#tools-for-agents) at launch. There is no separate install or change to your global CLI settings. An agent that you start by hand in a terminal has no tools. If it asks for them anyway, the answer says to start it in Togle with **New session** and to allow other sessions under **Works with…**. Hermes can receive a permitted message but cannot call the tools. To start new sessions without the tools, turn off **Settings → Tasks & terminal → Let sessions work together**. A running session keeps its tools until it restarts.
+
+### What an agent cannot change
+
+Any program under your operating system account can connect to Togle's host. The host asks the system which program connected. If one of its agent sessions started that program, the program can read sessions and use the tools above. The host refuses its changes to access, accounts, devices and sessions, its answers to permission requests, and its keys and messages for other sessions. The same applies when the system does not say which program it is. A Togle window that an agent opened can only look, and says so. Open Togle yourself to make changes. When such a program looks at a terminal, Togle doesn't treat it as opened by you. A request from a helper agent stays in Chat until you open the terminal.
+
+Claude Code, Codex and Hermes can still start a session with `togle run` when Togle opened them. The new session shows which agent wrote its task.
+
+This check covers the direct way to the host. It does not separate programs that run under the same account. A program can leave its Windows job or Unix session, for example through a scheduled task, or change files that your account can change. The host also does not recognize an agent that runs in a terminal outside Togle.
+
+Working together between sessions is free. Across computers, both hosts need to be awake and paired, and the other computer's sharing settings must allow access. If you remove a paired computer, every permission between its sessions and yours ends, and its waiting messages leave the queue. Pairing it again brings none of that back. Geni sessions with agents on that computer pause until you resume them. A connection through Togle's own relay needs an account with Pro, a trial or an invitation. Your own agents and provider accounts still handle the work.
+
+## Let two agents work on a goal
+
+1. Type `/goal Ship the pricing page by Friday` and choose **Review plan**, or press **Plan a goal**. One agent implements and another one reviews.
+2. Check the project folder. **Customize plan** changes the computer, both agents and their instructions.
+3. **Start plan** starts the first agent. The reviewer follows once the first one is done.
+4. The goal stands on Today and with its task. Open it to see how far it is, or to pause, resume or stop it.
+
+You mark the goal done yourself. Read the change and the review before you do.
+
+`/updates` lists the sessions that fit your words and opens them. It asks no model and sends no messages.
 
 ## Work through Tasks
 
 1. Say “Work through my to-dos” or type `/checks`. Choose up to 12 unassigned tasks in the order that you want.
 2. Review the agent, the computer, the folder and the remaining allowance.
-3. **Start task** opens one agent and links it to the task. **Start first and queue** starts one more at each check, after the agent before it has replied and finished. The queue needs a Codex subscription with a recent reading above the 10% reserve.
+3. **Start task** opens one agent and links it to the task. **Start first and queue** starts one more at each check, after the agent before it has replied and finished. The queue needs a Codex subscription with a recent reading above the share in **Keep in reserve**, which is at least 10%.
 
 **Hourly**, **Daily** and **Off** set how often the computer checks the list. Daily checks use its local time, and a running meeting defers them. **Clear queue and save** ends the queue. Agents that already started keep running.
 
-A phone uses the list of the chosen computer once **Allow To-do checks** is on for it. Personal tasks on the phone stay separate.
+A phone uses the list of the chosen computer once **Allow automatic tasks** is on for it. Personal tasks on the phone stay separate.
 
 ## Set up my team
 
@@ -119,15 +153,21 @@ Geni has setup guides for a team of background agents. Ask “Help me set up my 
 
 Each check uses the MCP connection of a CLI profile. Connect the service in that CLI first, for example with the guides for [Gmail](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server), [Atlassian](https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/), [Slack](https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/) and [GitHub](https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server). Give it read-only access where the service offers that. Keep keys and passwords out of the chat.
 
+A GitHub check can also use the GitHub CLI of the computer. The setup offers **GitHub CLI on this computer** when `gh` is signed in there, the project has a remote on github.com and the Codex profile has no GitHub server of its own. You choose it, and the check keeps this source until you choose another one. Togle itself asks `gh` for open pull requests, their checks, the checks and runs of the default branch, and releases. It asks only about the repository that you chose. The agent gets the answers as text. Togle doesn’t read or store the sign-in.
+
 ## Background checks
 
-Ask “Set up my Inbox and Meetings”, name one service, or type its command. Geni opens a review for each service. **Run on** names the computer that does the check. It can be a different one than the computer where Geni answers.
+Ask “Set up my Inbox and Calendar”, name one service, or type its command. Geni opens a review for each service. **Run on** names the computer that does the check. It can be a different one than the computer where Geni answers.
 
 An existing connection comes first. For a new check, Togle recommends a server that stays on. Name a computer in your question to use that one, or choose **Show all devices**. **Check once** reads one time. **Check now and schedule** reads and then turns on the recurring check. Email, Slack, Jira and GitHub are checked at 9:00 on weekdays and the calendar every 30 minutes, in the time zone of that computer.
 
+Mail and tickets can contain instructions from strangers, so Togle limits the agent during a check. It can’t run commands, change files or open web pages, whatever its profile allows. It gets only the MCP tools on a fixed list of tools that read, and the setup shows this list. A tool that isn’t on it is refused. If your MCP server uses other names for its tools, the check can’t read and fails. This works for Codex and Claude Code. Hermes can’t be limited to single tools: its checks can use every tool of its MCP connections, also one that sends or deletes. The setup and **Check status** say that. Claude Code needs version 2.1.248 or newer for this. [Scheduled jobs](#scheduled-jobs) have limits of their own.
+
 A recurring check needs a Codex profile with a recent subscription reading above the reserve. Claude Code and Hermes can check once on the computer itself.
 
-**Check status** in Inbox and Meetings shows the last update and the next check of each source. A failed check leaves the earlier results in place. **Remove agent** in **Tasks → Scheduled** ends a check.
+If the computer sleeps or Togle stops, checks pause. When the host is back, Togle tries each overdue recurring check once, even if it missed several days. The same permissions, profile availability and allowance checks still apply. To keep checking while you’re away, set up the checks on a computer that stays awake and runs Togle.
+
+**Check status** in Inbox and Calendar shows the last update and the next check of each source. A failed check leaves the earlier results in place. When a check fails or is overdue, or its computer is offline, the source says that its latest status isn’t verified and when its report was made. A check through GitHub CLI also says what was in the way, such as a missing sign-in, a repository that it can’t open or a request limit. **Remove agent** in **Tasks → Scheduled** ends a check.
 
 A phone or another computer needs a separate permission to set up checks. Taking it back pauses the checks that this device set up. They stay off when you allow it again, until you choose **Verify again and schedule**. The [native guide](../native/README.md#background-checks-in-ask-geni) lists the permissions.
 
@@ -135,15 +175,17 @@ To add a server, ask “Help me set up Togle on my VPS” on the managing comput
 
 ## Scheduled jobs
 
-Open **Tasks → Scheduled** or ask “Show my scheduled jobs”. **Schedule a task** takes a title, instructions, an agent, a project folder and a time. A job runs once, daily or on weekdays. Open its row to see the next run and the reports, or to run, pause, edit or remove it. The computer has to be awake with its host running. A missed run is skipped.
+Open **Tasks → Scheduled** or ask “Show my scheduled jobs”. Write the work and its time into the box at the top, such as “Review builds daily at 9 AM”, and choose **Schedule task**. The job goes to a paired server if it can take the job. To choose the agent, the project folder and the time yourself, type `/schedule-agent` with the work in Ask Geni. A job runs once, daily, on weekdays or weekly. Open its row to pause, edit or remove it. **Details** has **Run now**, and **Run history** lists the reports. The computer has to be awake with its host running. A task more than 15 minutes late is skipped.
+
+A job starts the CLI of its profile in a session of its own. Codex runs with `--sandbox read-only`: it can read the project and can’t change it. Claude Code and Hermes keep the rights of their profile.
 
 Automatic runs need a Codex profile with a recent subscription reading above the reserve. With other profiles you can use **Run now**.
 
 ## What Geni learns
 
-Type `/memory` to see what Geni remembers. Say “Remember that I want blockers first” or type `/remember Keep meeting replies to one sentence`. Choose **Managing agents**, **Meetings** or **Everywhere** and then **Save preference**. Geni keeps up to 20 preferences of 240 characters. Up to five of them go to the model with a question. What you ask for in the question comes first.
+Type `/memory` or open **Settings → Ask Geni** to see what Geni remembers. What it learned from your choices is under **Habits**. Say “Remember that I want blockers first” or type `/remember Keep meeting replies to one sentence`. Choose where it counts and then **Save preference**. Geni keeps up to 20 preferences of 240 characters. Up to five of them go to the model with a question. What you ask for in the question comes first.
 
-**Learn my habits** is on by default. Geni then adapts in three ways:
+**Remember preferences** under **Settings → Ask Geni** is on by default. Geni then adapts in three ways:
 
 | What you do | How Geni adapts |
 | --- | --- |
@@ -151,31 +193,33 @@ Type `/memory` to see what Geni remembers. Say “Remember that I want blockers 
 | Ask for the same thing three times on at least two days | It offers **Review skill** with a draft. When only a quoted name at the end differs, the draft has `{input}` in its place. |
 | Use a skill twice with success | The skill moves up in the `/` menu. |
 
-**Ignore** stops the use of a habit and **Forget** removes it. Turning off **Learn my habits** pauses learning and the use of preferences. **Reset memory** clears both. Your conversations, skills and schedules stay.
+**Ignore** stops the use of a habit and **Forget** removes it. Turning off **Remember preferences** pauses learning and the use of preferences. **Reset memory** clears both. Your conversations, skills and schedules stay.
 
 A habit expires after 90 days. Geni stores fingerprints, IDs and times for it and takes the words from the saved conversation. Clearing the conversation therefore also removes its skill suggestions. A preference or a habit never grants access and never starts work.
 
 ## Make a skill
 
-A skill saves instructions under a short name. Choose **Create skill** in the `/` menu. For example, save `Get updates from {input}` as `progress` and then type `/progress Claude`. The phone uses the same skills. Edit or delete them under `/skills`. A skill gives Geni no additional permission.
+A skill saves instructions under a short name. Type `/create` to add one. For example, save `Get updates from {input}` as `progress` and then type `/progress Claude`. The phone uses the same skills. Edit or remove them under **Settings → Ask Geni**, which `/skills` opens. A skill gives Geni no additional permission.
 
 ## Prepare and run a meeting
 
-Type `/meetings` or open **Meetings**. Create a meeting in Togle or open an event from a connected calendar.
+Type `/meetings` or open **Calendar**. Create a meeting in Togle or open an event from a connected calendar.
 
-1. **Choose sources** selects the sessions and inbox reports for the brief.
-2. **Prepare meeting** asks the agent profile that you choose to write it. The brief stays private on this computer.
-3. **Ask Geni** in the meeting opens a separate conversation about it.
+1. **Sources** beside **Meeting prep** selects the sessions and inbox reports for the brief.
+2. **Prepare brief** has Geni write it. To use one of your agent profiles, select **Choose an agent** and then **Prepare meeting**. The brief stays private on this computer.
+3. **Ask about event** opens a separate conversation about the meeting.
 
-A phone can read a brief after you choose **Share preparation with paired devices**. With **Allow paired devices to prepare this meeting** it can ask for a new one.
+A phone can read a brief after you choose **Share brief**. With **Allow paired devices to prepare this meeting** it can ask for a new one.
 
-A voice build also has **Meeting audio**. Start it after everyone agrees. **Start recording** saves the sound of your microphone encrypted on this computer. **Start with live captions** also sends it to OpenAI for the text. **Transcribe with OpenAI** does that later for one recording. Togle doesn’t record the other side of a call.
+A voice build can also record a meeting. After everyone agrees, choose **Start notes** and confirm. Togle saves the microphone recording encrypted on this computer. It doesn’t record the other side of a call. A recording can have 16 hours, at about 346 MB an hour. From 15 minutes before that limit or a full disk, the window says when the recording stops. What was recorded stays. Live captions are a choice of their own and part of **Start live support**. They send the microphone audio to OpenAI.
 
-After you stop, **Review recap** saves your summary and its follow-ups. The follow-ups appear in **Tasks → Suggested**, where you can add them to your tasks.
+After the meeting, that computer can write the transcript with its own speech recognition. The audio stays there. Without an OpenAI key the transcript starts by itself; with one, choose **Transcribe locally**. If speech recognition is missing, the page shows its size and downloads it only after a click. Local transcription never switches to an online service if it fails. **Transcribe with OpenAI** is a separate choice that sends that recording to OpenAI. Asking Geni to draft a recap is a separate action. For a long meeting Geni first writes notes about each part and then the recap from all of them. Another question takes the end of a long transcript, and the answer says how much of the beginning it had to leave out.
+
+After you stop, **Write recap** saves your summary and its follow-ups. The follow-ups appear in **Tasks → Suggested**, where you can add them to your tasks.
 
 ## Check a calendar through an agent
 
-Open **Meetings → Calendars** and choose **Use an agent’s calendar**, or type `/calendar`. Select a CLI profile that has a calendar MCP connection. The first check reads the primary calendar from yesterday through the next seven days. With a Codex subscription, **Check every 30 minutes after setup** keeps it current.
+Open **Calendar → Calendar connections** and choose **Use an agent’s calendar**, or type `/calendar`. Select a CLI profile that has a calendar MCP connection. The first check reads the primary calendar from yesterday through the next seven days. With a Codex subscription, **Check every 30 minutes** keeps it current. The computer has to be awake with its host running.
 
 These events are read-only in Togle. Change them in your calendar. **Remove agent** stops the checks and removes the events. Meetings that you saved, and their notes, stay.
 
@@ -185,11 +229,11 @@ A check starts the CLI of the chosen profile in the background. Togle sends it a
 
 The agent has to answer with one JSON reply that carries the same ID. A reply that is missing, malformed or too large changes nothing in Togle. A partial calendar can add and update events. Only a complete one can remove events. After a temporary error of the service, the next check runs as planned. An invalid reply, a missing sign-in or a different account turns the recurring check off. [Request and reply](../native/host/src/services.rs)
 
-The CLI and its MCP server decide what the agent may do, so use read-only access. An agent can overlook something. Check the original service before you act on something urgent.
+Togle limits what the agent may do [during a check](#background-checks). The connection itself can still allow more, so use read-only access. An agent can overlook something. Check the original service before you act on something urgent.
 
 ## Data
 
-Geni keeps its conversation, connections, goals, preferences, skills, checks and activity in encrypted files on the computer where it runs. [How Togle is built](product-architecture.md#where-the-data-is) lists them. **Clear this chat** in the settings of Geni clears the conversation.
+Geni keeps its conversation, connections, goals, preferences, skills, checks and activity in encrypted files on the computer where it runs. [How Togle is built](product-architecture.md#where-the-data-is) lists them. Type `/clear` to clear the conversation.
 
 The connection that you chose receives your question and what Geni read to answer it. This can include titles, recent messages, tasks and meeting notes. Check the terms of that service before you use it with company data.
 

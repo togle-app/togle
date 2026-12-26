@@ -2,6 +2,7 @@ use super::*;
 use eframe::egui::{self, accesskit};
 use togle_session::{
     PairedChatPrompt, PairedChatReceipt, PairedChatRequest, PairedQueue, SecretText, TerminalNeed,
+    whole,
 };
 
 fn window() -> egui::Context {
@@ -55,7 +56,8 @@ impl Desk {
     fn frame(&mut self, report: Report<'_>, events: Vec<egui::Event>) -> Screen {
         let (chat, terminal, run_by) = (&mut self.chat, self.terminal, self.run_by);
         let mut pressed = view::Pressed::default();
-        let size = egui::vec2(640., 560.);
+        // Only what is in view gets announced, so a whole request has to fit.
+        let size = egui::vec2(640., 760.);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
@@ -73,7 +75,11 @@ impl Desk {
                     quotes: true,
                     run_by,
                 };
-                pressed = pane.show(ui, None);
+                let now = pane.show(ui);
+                // Only the first pass of a frame has its events.
+                if ui.ctx().current_pass_index() == 0 {
+                    pressed = now;
+                }
             });
         });
         let update = output.platform_output.accesskit_update.unwrap();
@@ -248,6 +254,7 @@ fn working() -> PairedChat {
     PairedChat {
         can_send: true,
         can_stop: true,
+        turn: Some("2".into()),
         working: true,
         ..PairedChat::default()
     }
@@ -257,7 +264,10 @@ fn working() -> PairedChat {
 fn a_working_agent_can_be_stopped_once_until_the_next_report() {
     let mut desk = Desk::new(working(), true);
     let request = desk.press("Stop").action.expect("a request");
-    assert!(matches!(request, PairedChatAction::Stop));
+    assert!(
+        matches!(&request, PairedChatAction::Stop { turn } if turn.as_deref() == Some("2")),
+        "it names the turn on the page"
+    );
     desk.chat.started(&request, None);
     assert!(desk.look().has("Stopping"));
     desk.chat.finished(None);
@@ -277,7 +287,7 @@ fn a_working_agent_can_be_stopped_once_until_the_next_report() {
     assert!(!screen.has("Stop") && screen.has("Send"));
 
     desk.chat.confirm(working());
-    desk.chat.started(&PairedChatAction::Stop, None);
+    desk.chat.started(&request, None);
     desk.chat
         .finished(Some("The device did not answer.".into()));
     assert!(desk.look().has("The device did not answer."));
@@ -342,7 +352,7 @@ fn a_question_on_the_agents_screen_takes_the_place_of_the_reply_box() {
     assert!(desk.press("Open agent").terminal);
     assert!(matches!(
         desk.press("Stop").action,
-        Some(PairedChatAction::Stop)
+        Some(PairedChatAction::Stop { .. })
     ));
     desk.press("Queue for later");
     let screen = desk.look();
@@ -355,7 +365,49 @@ fn a_question_on_the_agents_screen_takes_the_place_of_the_reply_box() {
     let mut desk = Desk::new(asks(), false);
     let screen = desk.look();
     assert!(!screen.has("Open agent"));
-    assert!(screen.has("Continue on Fixture VPS or enable Terminal access there."));
+    assert!(screen.has("A command decision is pending on Fixture VPS."));
+}
+
+/// That computer says why the command shows only there. This one can still say
+/// no.
+#[test]
+fn a_command_that_stays_on_its_device_is_refused_from_here() {
+    let asks = || PairedChat {
+        asks: Some(TerminalNeed::Approval),
+        refusal: Some(whole::Refusal {
+            request: "8".into(),
+            why: whole::Unseen::Hidden,
+            token: SecretText("t".repeat(43)),
+        }),
+        state: Some("waiting".into()),
+        ..working()
+    };
+    let mut desk = Desk::new(asks(), true);
+    let why = whole::Unseen::Hidden.words();
+    let text = format!("Claude Code needs approval in Terminal. {why}");
+    let screen = desk.look();
+    assert!(screen.has(&text) && screen.has("Refuse"));
+    assert!(!screen.has("Approve once") && !screen.has("Open agent"));
+    assert!(desk.press("Open session").terminal);
+    let action = desk.press("Refuse").action.expect("a refusal");
+    let PairedChatAction::Decide {
+        request,
+        approval,
+        allow: false,
+    } = &action
+    else {
+        panic!("{action:?}");
+    };
+    assert_eq!((&**request, approval.0.len()), ("8", 43));
+    desk.chat.started(&action, None);
+    assert!(desk.press("Refusing…").action.is_none());
+    desk.chat.finished(None);
+    assert!(!desk.look().has("Refuse"));
+
+    // Without Terminal access the way there is on that computer.
+    let mut desk = Desk::new(asks(), false);
+    let screen = desk.look();
+    assert!(!screen.has("Open session") && screen.has("Refuse"));
 }
 
 #[test]
@@ -433,7 +485,7 @@ fn quote_only_edits_survive_navigation_and_conflicts_but_never_cross_pairings() 
     assert!(chat.local.changed_scope);
     assert_eq!(chat.local.quote, quote);
     let saved = chat.local.saved.as_ref().unwrap().clone();
-    chat.use_snapshot(saved, true);
+    chat.local.follow(saved, true);
     assert!(chat.local.quote.is_none() && !chat.local.unsaved());
 }
 
@@ -482,6 +534,7 @@ fn paired_chat_renders_clickable_send_and_review_controls() {
                     approval: SecretText("x".repeat(43)),
                     danger: None,
                     connector: None,
+                    note: None,
                 },
             }],
             ..PairedChat::default()
@@ -512,7 +565,7 @@ fn paired_chat_renders_clickable_send_and_review_controls() {
                         quotes: true,
                         run_by: RunBy::Togle,
                     };
-                    request = pane.show(ui, None).action;
+                    request = pane.show(ui).action;
                 });
             },
         );
@@ -600,6 +653,7 @@ fn said(id: &str) -> togle_session::PairedChatMessage {
         user: true,
         text: format!("Question {id}"),
         cursor: Some(id.into()),
+        sender: None,
     }
 }
 
@@ -627,10 +681,10 @@ fn earlier_turns_of_a_device_show_on_request_and_lead_up_to_its_report() {
     let mut desk = Desk::new(PairedChat::default(), true);
     desk.chat.confirm(report(6..9));
     assert_eq!(desk.chat.earlier_than(), Some("6"));
-    assert!(desk.press("Show earlier").earlier);
+    assert!(desk.press("Show earlier messages").earlier);
     desk.chat.earlier_asked(Some(4));
     let reading = desk.look();
-    assert!(reading.has("Reading earlier messages…") && !reading.has("Show earlier"));
+    assert!(reading.has("Reading earlier messages…") && !reading.has("Show earlier messages"));
     // The device answers after the next report moved on.
     desk.chat.confirm(report(7..10));
     assert_eq!(desk.chat.earlier_ticket(), Some(4));
@@ -638,7 +692,7 @@ fn earlier_turns_of_a_device_show_on_request_and_lead_up_to_its_report() {
     desk.chat.earlier_asked(None);
     let screen = desk.look();
     assert!(screen.has("Earlier messages are unavailable. Try again."));
-    assert!(screen.has("Show earlier"));
+    assert!(screen.has("Show earlier messages"));
 }
 
 #[test]
@@ -845,6 +899,7 @@ fn a_request_of_another_device_names_it_and_takes_one_answer() {
         approval: token(),
         danger: Some("It deletes files".into()),
         connector: None,
+        note: Some("Runs outside Claude’s sandbox.".into()),
     };
     for (label, waits, allows) in [
         ("Approve once", "Approving…", true),
@@ -859,6 +914,7 @@ fn a_request_of_another_device_names_it_and_takes_one_answer() {
             "rm -rf build",
             "Dangerous",
             "It deletes files",
+            "Runs outside Claude’s sandbox.",
         ] {
             assert!(seen.has(words), "{words}");
         }
@@ -891,6 +947,7 @@ fn changes_and_connected_apps_say_what_a_device_would_do() {
         approval: token(),
         danger: None,
         connector: Some(tool.into()),
+        note: None,
     });
     let seen = desk.look();
     assert!(seen.has("Slack · Send Message") && seen.has("{\"text\":\"Hi\"}"));

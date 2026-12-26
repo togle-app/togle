@@ -1,12 +1,10 @@
 //! Replies that wait on this phone until their computer is back.
-use super::{
-    Density,
-    lines::Passage,
-    page::{ButtonStyle, Face, Words},
-    phone_page::tight,
+use super::banner::place;
+use crate::{
+    theme::Palette,
+    view::{self, *},
 };
-use crate::theme::{display, palette};
-use egui::{FontId, Frame, Rect, Stroke, Ui, pos2, vec2};
+use egui::Ui;
 
 /// Where a reply on this phone stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,78 +31,50 @@ pub fn queued_replies(
     if replies.is_empty() {
         return None;
     }
-    let colors = palette(ui.visuals());
-    let line = Stroke::new(1_f32, colors.line);
-    let mut pressed = None;
-    Frame::NONE
-        .stroke(line)
-        .corner_radius(8)
-        .inner_margin(10)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.;
-            let width = ui.available_width();
-            ui.set_min_width(width);
-            let title = tight(ui, "Queued on this phone", display(16.), (19., -0.4), width);
-            let (id, place) = ui.allocate_space(vec2(width, title.height()));
-            title.show(ui, place.min, id);
-            for (index, reply) in replies.iter().enumerate() {
-                if remove(ui, reply, index) {
-                    pressed = Some(index);
-                }
-            }
-            if let Some(problem) = problem {
-                Words::Problem.show(ui, Density::Touch, problem);
-            }
-        });
-    pressed
+    let p = view::colors(ui);
+    let rows = replies.iter().enumerate();
+    let card = block()
+        .pad((12., 14.))
+        .radius(13.)
+        .border(1., p.line)
+        .fill(p.paper)
+        .kid(strong(p, "Queued on this phone").px(14.).mb(4.))
+        .kids(rows.map(|(index, reply)| row_of(p, reply, index)))
+        .maybe(problem.map(|words| small(p, words).ink(p.danger).mt(6.)));
+    place(ui, "queued-replies", card)
 }
 
-fn remove(ui: &mut Ui, reply: &QueuedReply<'_>, index: usize) -> bool {
-    let colors = palette(ui.visuals());
-    let width = ui.available_width();
-    let button = Face::action(ui, Density::Touch, "Remove", ButtonStyle::Link)
-        .named(format!("Remove queued reply {}", index + 1));
-    let room = width - button.size.x - 8.;
-    let quiet = FontId::proportional(13.);
-    let quote = reply.quote.map(|quote| {
-        let quote = format!("“{quote}”");
-        Passage::clamped(ui, quote, quiet.clone(), colors.muted, 20., room, 2)
-    });
-    let words = FontId::proportional(14.);
-    let words = Passage::new(ui, reply.text, words, colors.ink, 22., room);
-    let state = match reply.state {
-        QueuedState::Waiting(device) => format!("Waiting for {device}"),
-        QueuedState::Sending => "Sending…".into(),
-        QueuedState::Failed("") => "Delivery unconfirmed.".into(),
-        QueuedState::Failed(problem) => problem.into(),
+fn row_of<'a>(p: &'static Palette, reply: &QueuedReply<'_>, index: usize) -> El<'a, usize> {
+    let (state, ink) = match reply.state {
+        QueuedState::Waiting(device) => (format!("Waiting for {device}"), p.muted),
+        QueuedState::Sending => ("Sending…".into(), p.muted),
+        QueuedState::Failed("") => ("Delivery unconfirmed.".into(), p.warn),
+        QueuedState::Failed(problem) => (problem.into(), p.warn),
     };
-    let state = Passage::new(ui, state, quiet, colors.muted, 20., room);
-    let parts = [quote, Some(words), Some(state)];
-    let text: f32 = parts.iter().flatten().map(Passage::height).sum();
-    let height = text.max(button.size.y);
-    let (id, place) = ui.allocate_space(vec2(width, 5. + height));
-    let rule = Stroke::new(1_f32, colors.line);
-    ui.painter().hline(place.x_range(), place.top() + 0.5, rule);
-    let middle = place.bottom() - height / 2.;
-    let mut top = middle - text / 2.;
-    for (part, words) in parts.into_iter().flatten().enumerate() {
-        let next = top + words.height();
-        words.show(ui, pos2(place.left(), top), id.with(part));
-        top = next;
-    }
-    let corner = pos2(place.right() - button.size.x, middle - button.size.y / 2.);
-    let place = Rect::from_min_size(corner, button.size);
-    let enabled = reply.state != QueuedState::Sending;
-    let response = button.place(ui, id.with("remove"), place, enabled);
-    response.clicked()
+    let quote = reply
+        .quote
+        .map(|quote| small(p, format!("“{quote}”")).words(Wrap::Lines(2)).mb(2.));
+    let words = text(reply.text).px(14.).line(1.5).ink(p.ink).selectable();
+    let said = block()
+        .grow()
+        .maybe(quote)
+        .kid(words)
+        .kid(small(p, state).ink(ink));
+    let remove = btn(p, Look::Text, "Remove")
+        .min_h(44.)
+        .label(format!("Remove queued reply {}", index + 1))
+        .disabled(reply.state == QueuedState::Sending)
+        .on(index);
+    row().gap(8.).pad((3., 0.)).kids([said, remove])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{
-        Context, Event, Pos2, RawInput,
+        Context, Event, Pos2, RawInput, Rect,
         accesskit::{Action, ActionRequest, NodeId},
+        vec2,
     };
 
     fn draw(

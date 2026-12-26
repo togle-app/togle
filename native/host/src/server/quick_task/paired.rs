@@ -132,7 +132,7 @@ impl Host {
                 // The phone owns the original checklist entry. Acknowledge
                 // only the verified master, never create a shared copy.
                 reply["linkedPersonal"] = json!(row.id.to_string());
-            } else if let Ok(task) = self.link_new_task(row, title) {
+            } else if let Ok(task) = self.link_new_task(row, title, None) {
                 reply["linkedTask"] = json!(task.id);
             }
         }
@@ -209,6 +209,7 @@ mod tests {
                 provider: Provider::Claude,
                 profile: "personal".into(),
                 folder: outside.into(),
+                title: String::new(),
             };
             let problem = ask(&mut host, &start).err().unwrap().to_string();
             assert!(problem.contains("shared"), "{outside}: {problem}");

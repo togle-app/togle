@@ -5,6 +5,14 @@
 .geni>header{padding:13px 15px;gap:4px;min-height:61px;border-bottom:1px solid var(--line)}
 .geni h2{font-size:19px}
 .geni>header h2{margin-left:4px}
+.geni>.task-manager-head{container:managerHead / inline-size}
+@container managerHead (max-width:334px){
+ .geni>.task-manager-head .browse-geni span{display:none}
+ .geni>.task-manager-head .btn.browse-geni{padding:0;width:32px}
+ .geni>.task-manager-head h2{font-size:17px}
+}
+.phone-history{display:flex;align-items:flex-start;gap:7px;padding:7px 14px 8px;color:var(--muted);font-size:12px;line-height:1.45;border-bottom:1px solid var(--hair)}
+.phone-history svg{margin-top:2px;flex:none}
 .sizer{position:absolute;inset:0 auto 0 -5px;width:9px;cursor:ew-resize;touch-action:none;z-index:1}
 .sizer:after{content:"";position:absolute;top:calc(50% - 23px);left:3px;width:3px;height:46px;background:var(--border);border-radius:4px}
 .sizer:hover:after,.sizer.resizing:after{background:var(--accent)}
@@ -12,9 +20,17 @@
 .geni-context{padding:11px 18px;color:var(--muted);font-size:12px;gap:7px;border-bottom:1px solid var(--hair)}
 .context-toggle{color:var(--accent);font-size:12px;white-space:nowrap;padding:4px;flex-shrink:0}
 .g-chat{position:relative;padding:18px 18px 23px;overflow-anchor:none}
-.g-welcome{padding-top:clamp(14px,6vh,90px);text-align:center;color:var(--muted);font-size:13px;line-height:1.55}
-.g-welcome h2{font-size:23px;margin:16px 0 8px}
-.g-welcome p{margin:0 auto 24px;max-width:245px}
+.g-welcome{padding-top:clamp(10px,4vh,45px);text-align:center;color:var(--muted);font-size:13px;line-height:1.55}
+.g-welcome h2{font-size:21px;margin:8px 0;overflow-wrap:anywhere}
+.g-welcome p{margin:0 auto 18px;max-width:255px}
+.tasks-geni .g-welcome{padding-top:12px}
+.g-welcome .g-option{padding:11px 12px}
+@media(max-height:810px){
+ .g-chat .g-welcome{padding-top:0}
+ .g-welcome .g-option{padding-block:9px;margin-bottom:7px}
+ .g-welcome h2{margin-top:0}
+ .g-welcome p{margin-bottom:12px}
+}
 .g-option{width:100%;display:flex;padding:13px;border-radius:11px;border:1px solid var(--line);background:var(--paper);margin-bottom:9px;text-align:left;gap:11px;justify-content:flex-start}
 .g-option svg{color:var(--accent)}
 .g-option svg:last-child{color:var(--muted)}
@@ -45,10 +61,23 @@
 .mini .suggest-action{gap:3px}
 .mini .suggest-action .btn{font-size:12px;padding-inline:7px}
 .g-compose{padding:9px 14px 12px;flex:none}
+.notice-links{gap:13px;margin:0 0 5px 3px}
+.notice-links button{display:flex;align-items:center;gap:6px;min-height:27px;color:var(--muted);font-size:12px}
+.notice-links b{min-width:19px;border-radius:6px;font-size:11px;padding:1px 4px;background:var(--hair)}
+.notice-links .new-items,.notice-links button:hover,.notice-list button[data-unread]>svg:first-child{color:var(--accent)}
+.geni-overview .modalbody>p{color:var(--muted);font-size:13px;margin:13px 0 6px}
+.notice-list{margin-bottom:12px}
+.notice-list button{width:100%;display:flex;align-items:center;gap:10px;padding:13px 4px;text-align:left;border-bottom:1px solid var(--hair)}
+.notice-list button:hover{background:var(--hair)}
+.notice-list button>svg{flex:none;color:var(--muted)}
+.notice-list b{display:block;overflow-wrap:anywhere;font-size:14px;line-height:1.4}
+.notice-list small{margin-top:3px;overflow-wrap:anywhere}
+.notice-action{color:var(--accent);font-size:12px;max-width:26%}
 .g-input{border:1px solid var(--border);border-radius:15px;padding:7px 9px 9px;background:var(--paper)}
 .g-input:focus-within{border-color:var(--accent)}
 .g-input textarea{border:none;resize:none;outline:0;background:transparent;font-size:14px;padding:5px}
-.g-input .row{margin-top:4px}
+.g-input .row{margin-top:4px;gap:3px;flex-wrap:wrap}
+.g-input .row .btn.quiet{padding-inline:6px;font-size:12px}
 .g-compose>small{text-align:center;font-size:10.5px;margin-top:7px}
 .ms-logo{display:inline-grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:1.5px;flex:none}
 .ms-logo i{background:#f35c34}.ms-logo i:nth-child(2){background:#86bd15}.ms-logo i:nth-child(3){background:#05a8e0}.ms-logo i:last-child{background:#fdbd07}
@@ -134,14 +163,10 @@ button.setting-row{border-radius:0;padding-inline:5px}
 .research a:hover{text-decoration:underline}
 @keyframes appear{from{opacity:0;translate:0 3px}}
 
-.agent-via,.via-line,.route-row,.g-route button,.agent-pair,.agent-pair>span{display:flex;align-items:center;gap:7px}
-.agent-via{display:inline-flex;font-size:12px;font-weight:510;line-height:1.35;padding:4px 6px;color:var(--muted);white-space:nowrap}
-.agent-via:hover,.route-row:hover,.g-route button:hover{background:var(--tint);color:var(--accent)}
+.via-line,.route-row,.g-route button,.agent-pair,.agent-pair>span{display:flex;align-items:center;gap:7px}
+.route-row:hover,.g-route button:hover{background:var(--tint);color:var(--accent)}
 .subject{column-gap:9px;row-gap:5px}
-.subject .agent-via{margin-left:-4px}
 .suggestion-header{flex-wrap:wrap;row-gap:0}
-.suggestion-header .agent-via{font-size:12px;color:var(--muted);padding-inline:3px}
-.letter .suggestion-header .agent-via{margin-left:auto}
 .agent-pair{gap:5px 14px;flex-wrap:wrap;margin-top:8px}
 .agent-pair>span{font-size:12px;color:var(--body);font-weight:510}
 .starter-account{padding:14px 17px}
@@ -168,7 +193,5 @@ button.setting-row{border-radius:0;padding-inline:5px}
 @container (max-width:480px){
  .route-row{gap:8px}
  .agent-pair{gap:5px 11px}
- .subject .agent-via{font-size:11px}
  .source-info{gap:8px 12px}
- .suggestion-header:has(.agent-via) .hint,.suggestion-header:has(.agent-via) .suggestion-line{display:none}
 }

@@ -5,8 +5,12 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::path::Path;
-use togle_native_reach::{DeviceKind, Roster};
+use togle_native_reach::{DeviceKind, JoinedDevice, Roster};
 use togle_session::{PairedChatDraft, PairedChatReceipt, PairedDraftReply, PairedReplyState};
+
+const FULL: &str = "Drafts for paired devices have no space left on this computer. Send or clear a draft in another conversation, then try again.";
+/// How far apart the clocks of two devices can be.
+const CLOCKS: u64 = 5 * 60 * 1000;
 
 #[derive(Clone, Eq, PartialEq, Serialize)]
 pub(super) struct PeerBinding {
@@ -60,6 +64,99 @@ impl PeerBinding {
     }
 }
 
+/// One conversation with a paired device.
+pub(super) struct Talk {
+    pub binding: PeerBinding,
+    pub task: String,
+    pub runner: String,
+    pub conversation: String,
+}
+
+impl Talk {
+    pub fn scope(&self) -> Result<String> {
+        self.binding
+            .scope(&self.task, &self.runner, &self.conversation)
+    }
+
+    fn place(&self, written: u64) -> Place {
+        Place {
+            account: self.binding.account.clone(),
+            owner: self.binding.owner.clone(),
+            device: self.binding.remote.clone(),
+            task: self.task.clone(),
+            runner: self.runner.clone(),
+            conversation: self.conversation.clone(),
+            written,
+        }
+    }
+
+    fn snapshot(self, scope: String, entry: Entry) -> PairedChatDraft {
+        PairedChatDraft {
+            scope,
+            runner: self.runner,
+            conversation: self.conversation,
+            version: entry.version,
+            text: entry.text,
+            quote: entry.quote,
+            pending: entry.pending,
+        }
+    }
+}
+
+/// Where a draft belongs. A computer names its conversations with a secret of
+/// its own, which it keeps when it is paired again and gets new device keys.
+/// So a device that names the same conversation is the same computer.
+#[derive(Clone, Deserialize, Serialize)]
+struct Place {
+    account: String,
+    /// The computer that manages the group of both.
+    owner: String,
+    device: String,
+    task: String,
+    runner: String,
+    conversation: String,
+    /// When it was changed last, in milliseconds.
+    written: u64,
+}
+
+impl Place {
+    fn is_of(&self, talk: &Talk) -> bool {
+        self.account == talk.binding.account
+            && self.task == talk.task
+            && self.runner == talk.runner
+            && self.conversation == talk.conversation
+    }
+}
+
+/// The devices that belong to this computer's group now.
+pub(super) struct Group {
+    pub joined: JoinedDevice,
+    /// This computer.
+    pub own: String,
+    pub at: u64,
+}
+
+impl Group {
+    fn has(&self, device: &str) -> bool {
+        self.joined.roster.trusted(device, self.at).is_some()
+    }
+
+    /// Whether no device can ask for this draft any more, because the owner
+    /// removed the one that it was for. One whose pass ran out can come back.
+    /// A computer that joined after the draft was written can be the removed
+    /// one with new keys, until someone opens the conversation there.
+    fn has_lost(&self, place: &Place) -> bool {
+        let roster = &self.joined.roster;
+        let later = |joined: u64| joined.saturating_add(CLOCKS) > place.written;
+        self.joined.relay_pass.account_id() == place.account
+            && roster.owner().device == place.owner
+            && roster.was_removed(&place.device)
+            && !roster.devices(self.at).any(|pass| {
+                pass.role.can_host() && pass.keys.device != self.own && later(pass.membership())
+            })
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct Store {
     format: u16,
@@ -74,6 +171,9 @@ pub(super) struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<togle_session::Quote>,
     pub pending: Option<PairedDraftReply>,
+    /// Drafts of older versions have none until someone opens them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<Place>,
 }
 
 impl Store {
@@ -99,53 +199,94 @@ impl Store {
         }
         Ok(next)
     }
-}
 
-impl Entry {
-    fn snapshot(self, scope: String, runner: String, conversation: String) -> PairedChatDraft {
-        PairedChatDraft {
-            scope,
-            runner,
-            conversation,
-            version: self.version,
-            text: self.text,
-            quote: self.quote,
-            pending: self.pending,
+    /// The draft of this conversation from before one of both computers was
+    /// paired again. While its first device is still in the group, nobody else
+    /// gets it.
+    fn before(&self, talk: &Talk, group: impl FnOnce() -> Result<Group>) -> Result<Option<String>> {
+        let known = |entry: &Entry| entry.place.as_ref().is_some_and(|place| place.is_of(talk));
+        let old = self.entries.iter().filter(|(_, entry)| known(entry));
+        let Some((scope, entry)) = old.max_by_key(|(_, entry)| entry.version) else {
+            return Ok(None);
+        };
+        let device = entry.place.as_ref().map(|place| place.device.as_str());
+        let same = device == Some(talk.binding.remote.as_str());
+        let moves = same || !group()?.has(device.unwrap_or_default());
+        Ok(moves.then(|| scope.clone()))
+    }
+
+    /// The text to save. Without enough space, the drafts that belong to no
+    /// device any more go first, from the oldest on.
+    fn text(
+        &mut self,
+        group: impl FnOnce() -> Result<Group>,
+    ) -> Result<zeroize::Zeroizing<String>> {
+        let write = |store: &Self| -> Result<_> {
+            Ok(zeroize::Zeroizing::new(serde_json::to_string(store)?))
+        };
+        let text: zeroize::Zeroizing<String> = write(self)?;
+        if text.len() <= Vault::LIMIT {
+            return Ok(text);
         }
+        let group = group().context(FULL)?;
+        let lost = |entry: &Entry| entry.place.as_ref().is_some_and(|at| group.has_lost(at));
+        let lost = self.entries.iter().filter(|(_, entry)| lost(entry));
+        let mut lost: Vec<_> = lost
+            .map(|(id, entry)| (entry.version, id.clone()))
+            .collect();
+        lost.sort_unstable();
+        for (_, id) in lost {
+            self.entries.remove(&id);
+            let text: zeroize::Zeroizing<String> = write(self)?;
+            if text.len() <= Vault::LIMIT {
+                return Ok(text);
+            }
+        }
+        anyhow::bail!(FULL)
     }
 }
 
 pub(super) fn edit(
     root: &Path,
-    scope: String,
-    runner: String,
-    conversation: String,
+    talk: Talk,
     version: u64,
+    group: impl FnOnce() -> Result<Group>,
     change: impl FnOnce(&mut Entry) -> Result<()>,
 ) -> Result<PairedChatDraft> {
-    with_store(root, &scope, |store, mut entry| {
+    let scope = talk.scope()?;
+    let entry = with_store(root, |store| {
+        let mut entry = store.entries.get(&scope).cloned().unwrap_or_default();
         ensure!(
             entry.version == version,
             "This draft changed in another window. Check it and save again."
         );
         change(&mut entry)?;
-        Ok((
-            store
-                .write(&scope, entry)?
-                .snapshot(scope.clone(), runner, conversation),
-            true,
-        ))
-    })
+        entry.place = Some(talk.place(super::now()?));
+        let entry = store.write(&scope, entry)?;
+        Ok((entry, Some(store.text(group)?)))
+    })?;
+    Ok(talk.snapshot(scope, entry))
 }
 
 pub(super) fn reconcile(
     root: &Path,
-    scope: String,
-    runner: String,
-    conversation: String,
+    talk: Talk,
     receipts: &[PairedChatReceipt],
+    group: impl FnOnce() -> Result<Group>,
 ) -> Result<PairedChatDraft> {
-    with_store(root, &scope, |store, mut entry| {
+    let scope = talk.scope()?;
+    let entry = with_store(root, |store| {
+        let mut changed = false;
+        if !store.entries.contains_key(&scope)
+            && let Some(old) = store.before(&talk, group)?
+            && let Some(mut entry) = store.entries.remove(&old)
+        {
+            let written = entry.place.as_ref().map(|place| place.written);
+            entry.place = Some(talk.place(written.unwrap_or_default()));
+            store.entries.insert(scope.clone(), entry);
+            changed = true;
+        }
+        let mut entry = store.entries.get(&scope).cloned().unwrap_or_default();
         let confirmed = entry.pending.as_ref().is_some_and(|pending| {
             receipts.iter().any(|receipt| {
                 receipt.id == pending.id
@@ -158,18 +299,25 @@ pub(super) fn reconcile(
         if confirmed {
             entry.pending = None;
             entry = store.write(&scope, entry)?;
+            changed = true;
         }
-        Ok((
-            entry.snapshot(scope.clone(), runner, conversation),
-            confirmed,
-        ))
-    })
+        if entry.version != 0 && entry.place.is_none() {
+            entry.place = Some(talk.place(super::now()?));
+            store.entries.insert(scope.clone(), entry.clone());
+            changed = true;
+        }
+        // A full store must not hide the draft that someone wants to clear.
+        let keep = || anyhow::bail!(FULL);
+        let text = changed.then(|| store.text(keep).ok()).flatten();
+        Ok((entry, text))
+    })?;
+    Ok(talk.snapshot(scope, entry))
 }
 
+/// Changes the store, which is saved if there is a new text for it.
 fn with_store<T>(
     root: &Path,
-    scope: &str,
-    change: impl FnOnce(&mut Store, Entry) -> Result<(T, bool)>,
+    change: impl FnOnce(&mut Store) -> Result<(T, Option<zeroize::Zeroizing<String>>)>,
 ) -> Result<T> {
     let lock = OpenOptions::new()
         .read(true)
@@ -188,13 +336,9 @@ fn with_store<T>(
         store.format == 1,
         "This version cannot open the saved paired drafts"
     );
-    let entry = store.entries.get(scope).cloned().unwrap_or_default();
-    let (result, changed) = change(&mut store, entry)?;
-    if changed {
-        vault.save(
-            Record::PairedChatDrafts,
-            &zeroize::Zeroizing::new(serde_json::to_string(&store)?),
-        )?;
+    let (result, text) = change(&mut store)?;
+    if let Some(text) = text {
+        vault.save(Record::PairedChatDrafts, &text)?;
         #[cfg(target_os = "linux")]
         std::fs::File::open(root)?.sync_all()?;
     }
@@ -202,93 +346,4 @@ fn with_store<T>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scope_changes_with_the_agent_session_and_both_memberships() {
-        let binding = PeerBinding {
-            account: "fixture-account".into(),
-            owner: "fixture-owner".into(),
-            local: "local-device".into(),
-            local_membership: 1,
-            remote: "first-remote".into(),
-            remote_membership: 2,
-        };
-        let thread = "f".repeat(64);
-        let scope = binding.scope("41", "codex", &thread).unwrap();
-        assert_ne!(scope, binding.scope("42", "codex", &thread).unwrap());
-        assert_ne!(scope, binding.scope("41", "acp", &thread).unwrap());
-        assert_ne!(
-            scope,
-            binding.scope("41", "codex", &"e".repeat(64)).unwrap()
-        );
-        for different in [
-            PeerBinding {
-                local_membership: 4,
-                ..binding.clone()
-            },
-            PeerBinding {
-                remote_membership: 4,
-                ..binding.clone()
-            },
-            PeerBinding {
-                remote: "second-remote".into(),
-                ..binding.clone()
-            },
-            PeerBinding {
-                owner: "new-owner".into(),
-                ..binding.clone()
-            },
-            PeerBinding {
-                account: "new-account".into(),
-                ..binding.clone()
-            },
-        ] {
-            assert_ne!(scope, different.scope("41", "codex", &thread).unwrap());
-        }
-    }
-
-    #[test]
-    fn a_quote_is_a_draft_even_before_typing_and_survives_a_restart() {
-        let mut store = Store::new();
-        let quote = togle_session::Quote::from_visible_text("A visible line").unwrap();
-        let entry = store
-            .write(
-                "scope",
-                Entry {
-                    quote: Some(quote.clone()),
-                    ..Entry::default()
-                },
-            )
-            .unwrap();
-        assert_ne!(entry.version, 0);
-        let mut reopened: Store =
-            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
-        assert_eq!(reopened.entries["scope"].quote.as_ref(), Some(&quote));
-        assert_eq!(
-            reopened.write("scope", Entry::default()).unwrap().version,
-            0
-        );
-        assert!(reopened.entries.is_empty());
-        let old: Entry =
-            serde_json::from_str(r#"{"version":12,"text":"legacy","pending":null}"#).unwrap();
-        assert!(old.quote.is_none());
-    }
-
-    #[test]
-    fn different_drafts_have_independent_revisions_and_a_recreated_row_is_new() {
-        let mut store = Store::new();
-        let entry = || Entry {
-            text: "fixture".into(),
-            ..Entry::default()
-        };
-        let first = store.write("one", entry()).unwrap();
-        let second = store.write("two", entry()).unwrap();
-        assert_ne!(first.version, second.version);
-        assert_eq!(store.entries["one"].version, first.version);
-        assert_eq!(store.write("one", Entry::default()).unwrap().version, 0);
-        assert_ne!(store.write("one", entry()).unwrap().version, first.version);
-        assert_eq!(store.entries["two"].version, second.version);
-    }
-}
+mod tests;

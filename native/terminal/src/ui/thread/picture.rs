@@ -1,6 +1,5 @@
 //! The pictures of a conversation on a phone: a small one with its message,
 //! and a large one over the whole page.
-use super::reply::press;
 use crate::{
     theme::palette,
     ui::{
@@ -11,8 +10,8 @@ use crate::{
     },
 };
 use egui::{
-    Align2, Color32, Context, FontId, Frame, Id, Margin, Modal, Rect, Sense, Spinner, Stroke,
-    StrokeKind, TextureId, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, Context, FontId, Frame, Id, Margin, Modal, Rect, Response, Sense, Spinner,
+    Stroke, StrokeKind, TextureId, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 const TOUCH: Density = Density::Touch;
@@ -119,6 +118,26 @@ fn loading(ui: &Ui, place: Rect) {
     let kind = WidgetType::ProgressIndicator;
     response.widget_info(|| WidgetInfo::labeled(kind, true, "Loading picture"));
     Spinner::new().paint_at(ui, spot);
+}
+
+/// A place that someone can press. It shows a frame while it has the keys.
+fn press(ui: &mut Ui, id: Id, place: Rect, label: &str) -> Response {
+    let colors = palette(ui.visuals());
+    let response = ui.interact(place, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    let fill = if response.is_pointer_button_down_on() {
+        colors.raised
+    } else {
+        Color32::TRANSPARENT
+    };
+    let edge = if response.has_focus() {
+        colors.accent
+    } else {
+        Color32::TRANSPARENT
+    };
+    let line = Stroke::new(1_f32, edge);
+    ui.painter().rect(place, 8, fill, line, StrokeKind::Inside);
+    response
 }
 
 #[cfg(all(test, feature = "terminal-accessibility"))]

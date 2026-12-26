@@ -213,17 +213,18 @@ impl Roster {
         ensure!(
             self.trusted(&candidate.keys.device, now)
                 .is_none_or(|pass| pass.paired_by.is_none()),
-            "Remove the old membership before pairing this device again"
+            "Remove this device before you pair it again"
         );
         self.admit(manager, candidate, None, now)
     }
 
     /// Adds a device that another member invited. It leaves the group together
-    /// with that member.
+    /// with that member. A device that is in the group already stays as it is,
+    /// because every member knows its keys and could name it anew with them.
     pub(crate) fn add_invited(
         &mut self,
         manager: &Identity,
-        candidate: Candidate,
+        mut candidate: Candidate,
         inviter: &str,
         now: u64,
     ) -> Result<Pass> {
@@ -236,11 +237,55 @@ impl Roster {
                 .is_some_and(|pass| pass.role != DeviceKind::Server),
             "Invite devices from one of your devices."
         );
-        let parent = match self.trusted(&candidate.keys.device, now) {
-            Some(pass) => pass.paired_by.clone(),
-            None => Some(inviter.to_owned()),
-        };
-        self.admit(manager, candidate, parent, now)
+        ensure!(
+            self.trusted(&candidate.keys.device, now).is_none(),
+            "This device is in your group already. Change it on your managing computer."
+        );
+        let name = candidate.name.trim().to_owned();
+        let same = |pass: &Pass| pass.name.trim().to_lowercase() == name.to_lowercase();
+        ensure!(
+            !self.devices(now).any(same),
+            "Another device is called \u{201c}{name}\u{201d}. Give the new device its own name, \
+             then invite it again."
+        );
+        candidate.name = name;
+        self.admit(manager, candidate, Some(inviter.to_owned()), now)
+    }
+
+    /// Gives a member another name. Its membership, and with it everything
+    /// that was granted to it, stays the same.
+    pub fn rename(&mut self, manager: &Identity, device: &str, name: &str, now: u64) -> Result<()> {
+        ensure!(
+            manager.public_keys() == self.owner && self.trusted(&self.owner.device, now).is_some(),
+            "Rename devices on the managing computer"
+        );
+        let others = self.devices(now).filter(|pass| pass.keys.device != device);
+        let others = others.map(|pass| pass.name.as_str());
+        if let Some(problem) = togle_session::device_name_problem(name, others) {
+            anyhow::bail!(problem);
+        }
+        let mut pass = self
+            .trusted(device, now)
+            .context("This device is no longer paired")?
+            .clone();
+        pass.name = name.trim().into();
+        // Members take a pass only when it is newer than the one they have.
+        pass.issued_at = now.max(pass.issued_at.saturating_add(1));
+        pass.expires_at = pass
+            .issued_at
+            .checked_add(WEEK)
+            .context("The membership time is invalid")?;
+        pass.signature = manager.sign_text(&unsigned_text("togle-reach-pass", &pass)?);
+        let mut book = self.snapshot();
+        book.members.retain(|old| old.keys.device != device);
+        book.members.push(pass.clone());
+        self.merge(book, now)?;
+        ensure!(
+            self.trusted(device, now)
+                .is_some_and(|saved| saved.name == pass.name),
+            "The new name could not be saved"
+        );
+        Ok(())
     }
 
     fn admit(
@@ -262,7 +307,7 @@ impl Roster {
         let joined = if let Some(pass) = self.trusted(id, now) {
             ensure!(
                 pass.keys == candidate.keys && pass.role == candidate.kind,
-                "Remove the old membership before pairing this device again"
+                "Remove this device before you pair it again"
             );
             pass.membership()
         } else {
@@ -515,6 +560,15 @@ impl Roster {
             self.members.insert(id.clone(), pass);
             changed = true;
         }
+        // Others refuse a book with more. The passes of the oldest ones are
+        // the first that ended by themselves.
+        while self.removed.len() > MAX_MEMBERS {
+            let oldest = self.removed.values().min_by_key(|one| one.at);
+            let Some(oldest) = oldest.map(|one| one.device.clone()) else {
+                break;
+            };
+            self.removed.remove(&oldest);
+        }
         if changed {
             self.revision = self
                 .revision
@@ -687,6 +741,58 @@ pub(crate) mod tests {
             recovered_from: None,
         };
         Roster::open(keys, data, at)
+    }
+
+    #[test]
+    fn a_group_takes_any_number_of_removals() -> Result<()> {
+        let owner = Identity::fixture(7);
+        let mut roster = fixture(&owner, &Identity::fixture(9))?;
+        let mut last = String::new();
+        for (index, number) in (20..=u8::MAX).enumerate().take(MAX_MEMBERS + 5) {
+            let at = 1_000 + 10 * index as u64;
+            let keys = Identity::fixture(number).public_keys();
+            last.clone_from(&keys.device);
+            let pass = signed_pass(&owner, keys, DeviceKind::Phone, None, at)?;
+            let mut book = roster.snapshot();
+            (book.members, book.removed) = (vec![pass], Vec::new());
+            roster.merge(book, at)?;
+            roster.remove(&owner, &last, at + 1)?;
+        }
+        let book = roster.snapshot();
+        assert_eq!(book.removed.len(), MAX_MEMBERS);
+        assert!(roster.was_removed(&last));
+        // Another computer of the group still takes it.
+        Roster::open(owner.public_keys(), book, 10_000)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_name_keeps_the_membership() -> Result<()> {
+        let owner = Identity::fixture(7);
+        let phone = Identity::fixture(9);
+        let mut roster = fixture(&owner, &phone)?;
+        let id = phone.public_keys().device;
+        let before = roster.trusted(&id, 100).context("Fixture")?.clone();
+        let old = roster.snapshot();
+        roster.rename(&owner, &id, " Personal phone ", 100)?;
+        let after = roster.trusted(&id, 101).context("Still paired")?;
+        assert_eq!(after.name, "Personal phone");
+        assert_eq!(after.membership(), before.membership());
+        assert!(after.issued_at > before.issued_at);
+        // An older book can't bring the old name back.
+        roster.merge(old, 102)?;
+        assert_eq!(
+            roster.trusted(&id, 102).context("Still paired")?.name,
+            "Personal phone"
+        );
+        let refused = |roster: &mut Roster, manager: &Identity, name: &str| {
+            roster.rename(manager, &id, name, 103).is_err()
+        };
+        assert!(refused(&mut roster, &owner, "  "));
+        assert!(refused(&mut roster, &owner, &"x".repeat(37)));
+        assert!(refused(&mut roster, &owner, "fixture"));
+        assert!(refused(&mut roster, &phone, "Phone"));
+        Ok(())
     }
 
     #[test]

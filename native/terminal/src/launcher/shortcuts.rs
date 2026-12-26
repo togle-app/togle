@@ -1,13 +1,16 @@
 //! Task shortcuts follow the user's choice. Direct Agent, Task, and Geni
 //! controls always keep their explicit destinations.
-use super::{Launcher, Page};
+use super::{
+    Launcher, Page,
+    asked::{Review, Visit},
+};
 use anyhow::{Result, bail};
 use eframe::egui;
 use std::path::Path;
 use togle_native_terminal::theme;
-use togle_session::{Action, Reply, Task};
 #[cfg(any(windows, target_os = "linux", test))]
 use togle_session::{Attention, AttentionId};
+use togle_session::{Reply, Task};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum View {
@@ -60,26 +63,22 @@ impl Shortcuts {
         }
     }
 
-    pub(super) fn settings(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Task shortcuts open in");
-            for (view, label) in [(View::Chat, "Chat"), (View::Terminal, "Terminal")] {
-                if ui.selectable_label(self.view == view, label).clicked() && self.view != view {
-                    self.save_error =
-                        !preference_file().is_some_and(|path| view.save(&path).is_ok());
-                    if !self.save_error {
-                        self.view = view;
-                    }
-                }
-            }
-        });
-        ui.weak("Open task shortcuts in Chat under Tasks or in Terminal under Agents.");
-        if self.save_error {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                "Could not save the task shortcut setting.",
-            );
+    /// Whether they open the Chat of a task, and not its terminal.
+    pub(super) fn open_chat(&self) -> bool {
+        self.view == View::Chat
+    }
+
+    /// They keep opening what they opened when the choice can't be saved.
+    pub(super) fn set_open_chat(&mut self, chat: bool) {
+        let view = if chat { View::Chat } else { View::Terminal };
+        self.save_error = !preference_file().is_some_and(|path| view.save(&path).is_ok());
+        if !self.save_error {
+            self.view = view;
         }
+    }
+
+    pub(super) fn unsaved(&self) -> bool {
+        self.save_error
     }
 }
 
@@ -121,12 +120,14 @@ fn linked_task(tasks: &[Task], session: u64, expected: Option<u64>) -> Option<u6
 }
 
 impl Launcher {
-    fn open_task_chat(&mut self, session: u64, expected: Option<u64>) -> Result<()> {
-        let Reply::Tasks(tasks) = self.client.call(Action::Tasks)? else {
-            bail!("Could not refresh tasks.")
-        };
+    fn open_task_chat(
+        &mut self,
+        session: u64,
+        expected: Option<u64>,
+        tasks: Vec<Task>,
+    ) -> Result<()> {
         let Some(id) = linked_task(&tasks, session, expected) else {
-            bail!("Check the task link in Agents.")
+            bail!("Check the task link in Sessions.")
         };
         self.suspend_local();
         self.tasks.open_agent_task(tasks, id, session);
@@ -157,25 +158,36 @@ impl Launcher {
         }
     }
 
-    pub(super) fn open_created_task(&mut self, id: u64, pid: u32, task: Option<u64>) -> Result<()> {
-        let Some(task) = task else {
-            let _ = self.show_delivered(id, pid, true);
-            bail!(
-                "Message queued. Could not save the new task link. Check Agents before sending again."
+    pub(super) fn open_created_task(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        pid: u32,
+        task: Option<u64>,
+    ) {
+        if task.is_none() {
+            self.error = Some(
+                "Message queued. Could not save the new task link. Check Sessions before sending again."
+                    .into(),
             );
-        };
-        if self.shortcuts.view == View::Terminal {
-            return self.show_delivered(id, pid, true);
         }
-        self.refresh()?;
-        if !self
-            .sessions
-            .iter()
-            .any(|row| row.id == id && row.pid == pid && row.agent_item() && row.cli.is_some())
-        {
+        let visit = Visit {
+            id,
+            pid,
+            focus: true,
+            chat: task.filter(|_| self.shortcuts.view == View::Chat),
+        };
+        self.visit(ctx, visit);
+    }
+
+    /// The chat of a session that the list has now.
+    pub(super) fn show_listed_chat(&mut self, visit: &Visit, tasks: Vec<Task>) -> Result<()> {
+        if !self.sessions.iter().any(|row| {
+            row.id == visit.id && row.pid == visit.pid && row.agent_item() && row.cli.is_some()
+        }) {
             bail!("The agent changed. Check Tasks for the queued message.");
         }
-        self.open_task_chat(id, Some(task))
+        self.open_task_chat(visit.id, visit.chat, tasks)
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -186,35 +198,49 @@ impl Launcher {
             return;
         }
         // Ambiguous, stale and unlinked notices still open the full list.
-        if let Some(review) = target
-            && previous == Some(review)
+        if let Some(id) = target
+            && previous == Some(id)
             && self.reload_blocker(ctx).is_none()
-            && self.waiting_task(review).is_ok()
         {
-            self.geni.reveal_destination(ctx);
+            let chat = self.shortcuts.view == View::Chat;
+            self.visit_request(ctx, Review { id, notice: true }, chat);
         } else {
             self.geni.open = true;
         }
         ctx.request_repaint();
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
-    fn waiting_task(&mut self, review: AttentionId) -> Result<()> {
-        self.refresh()?;
-        if !self.sessions.iter().any(|row| {
-            row.id == review.session && row.agent_item() && row.cli.is_some() && !row.ended
-        }) || !matches!(self.client.call(Action::Attention)?,Reply::Attention(alerts) if alerts.iter().filter(|a|a.unread).map(|a|a.id).eq([review]))
-        {
-            bail!("This request changed.");
+    /// Shows the request that someone chose, if it is among those that wait
+    /// now. `tasks` are there when its task opens instead of its terminal.
+    pub(super) fn show_request(
+        &mut self,
+        ctx: &egui::Context,
+        review: Review,
+        alerts: Option<std::io::Result<Reply>>,
+        tasks: Option<Vec<Task>>,
+    ) -> Result<()> {
+        let alerts = match alerts.transpose()? {
+            Some(Reply::Attention(alerts)) => alerts,
+            _ => Vec::new(),
+        };
+        if !review.waits(&alerts) || !self.reviews(review.id.session, review.notice) {
+            bail!("This request is no longer waiting. Refresh Ask Geni.")
         }
-        match self.shortcuts.view {
-            View::Chat => self.open_task_chat(review.session, None),
-            View::Terminal => {
-                self.open_geni_review(review)?;
+        // Someone can have begun something since the click.
+        if review.notice && self.reload_blocker(ctx).is_some() {
+            bail!("Finish what is open first.")
+        }
+        match tasks {
+            Some(tasks) => self.open_task_chat(review.id.session, None, tasks)?,
+            None => {
+                self.open_request(review.id)?;
                 self.page = Page::Agents;
-                Ok(())
             }
         }
+        if review.notice {
+            self.geni.reveal_destination(ctx);
+        }
+        Ok(())
     }
 }
 
@@ -267,6 +293,7 @@ mod tests {
             updated_at: None,
             sessions,
             links_version: Some(1),
+            account: Default::default(),
         };
         let tasks = [
             task(1, vec![89], true),

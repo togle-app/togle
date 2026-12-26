@@ -2698,6 +2698,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libpulse-binding"
+version = "2.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "909eb3049e16e373680fe65afe6e2a722ace06b671250cc4849557bc57d6a397"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "libpulse-sys",
+ "num-derive",
+ "num-traits",
+ "winapi",
+]
+
+[[package]]
+name = "libpulse-sys"
+version = "1.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d74371848b22e989f829cc1621d2ebd74960711557d8b45cfe740f60d0a05e61"
+dependencies = [
+ "libc",
+ "num-derive",
+ "num-traits",
+ "pkg-config",
+ "winapi",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4831,6 +4858,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "taffy"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53d148f24fdaab91dc43a46c92c0f7e5723ed36d5a6b1f3c7bda93203420a574"
+dependencies = [
+ "rustc-hash 2.1.5",
+ "serde",
+ "slotmap",
+ "smallvec",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5008,6 +5047,7 @@ dependencies = [
  "keyring",
  "libc",
  "libloading",
+ "libpulse-binding",
  "portable-pty",
  "regex",
  "rsa",
@@ -5019,6 +5059,7 @@ dependencies = [
  "togle-native-ghostty",
  "togle-native-reach",
  "togle-session",
+ "toml_edit",
  "tungstenite",
  "uds_windows",
  "unicode-normalization",
@@ -5036,6 +5077,7 @@ dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
  "base64",
+ "chrono",
  "curve25519-dalek 4.1.3",
  "ed25519-dalek",
  "flate2",
@@ -5073,7 +5115,9 @@ dependencies = [
  "eframe",
  "egui",
  "futures-lite",
+ "iana-time-zone",
  "image",
+ "interprocess",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -5086,10 +5130,12 @@ dependencies = [
  "rqrr",
  "serde",
  "serde_json",
+ "taffy",
  "tempfile",
  "togle-native-ghostty",
  "togle-native-host",
  "togle-session",
+ "ttf-parser",
  "unicode-normalization",
  "unicode-width",
  "url",

@@ -2,16 +2,15 @@
 //! connection, so it goes on while someone sends the code from another app.
 use super::{Operation, Phone, now, share};
 use anyhow::Result;
-use eframe::egui::{Context, Id, Ui};
+use eframe::egui::{Context, Id};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use togle_native_reach::{DeviceInvite, DeviceReader, DeviceUpdateRequired, InviteStep};
-use togle_native_terminal::ui::{
-    Density, dialog,
-    page::{ButtonStyle, Words, button},
+use togle_native_terminal::{
+    pages::{route::warning, tree::form::Fields},
+    view::{self, Dialog, Look},
 };
 use zeroize::Zeroizing;
 
-const TOUCH: Density = Density::Touch;
 const AGAIN: &str = "Try creating a new invitation.";
 
 /// How far the invitation got. It holds the code, so it is never logged.
@@ -201,61 +200,54 @@ enum Press {
     Close,
 }
 
-fn content(ui: &mut Ui, stage: &Stage, problem: Option<&str>) -> Option<Press> {
-    let title = match stage {
-        Stage::Added(_) => "Device added",
-        _ => "Add device",
+/// The dialog of this step. `problem` is what went wrong meanwhile.
+fn dialog(form: Fields, stage: &Stage, problem: Option<&str>) -> Dialog<'static, Press> {
+    let p = form.p;
+    let button = |look, words: &str, press| view::btn(p, look, words).reach(44.).on(press);
+    let main = |words: &str, press| button(Look::Primary, words, press);
+    let cancel = || button(Look::Outline, "Cancel invitation", Press::Close);
+    let done = || button(Look::Soft, "Done", Press::Close);
+    let asks = |name: &str| {
+        let shares = "It will share this phone’s access to your devices.";
+        vec![format!("Add {name}?"), shares.to_owned()]
     };
-    Words::Heading.show(ui, TOUCH, title);
-    let text = |ui: &mut Ui, text: &str| {
-        Words::Body.show(ui, TOUCH, text);
+    let (words, footer) = match stage {
+        Stage::Creating => (vec!["Creating an invitation…".to_owned()], vec![cancel()]),
+        Stage::Open { .. } => (
+            vec!["Open Togle on the other device and paste this invitation.".to_owned()],
+            vec![cancel(), main("Share invitation", Press::Share)],
+        ),
+        Stage::Checking => (vec!["Checking the new device…".to_owned()], vec![cancel()]),
+        Stage::Review(name) => (asks(name), vec![cancel(), main("Add device", Press::Add)]),
+        // The managing computer decides now.
+        Stage::Adding(name) => (
+            asks(name),
+            vec![
+                cancel().disabled(true),
+                main("Adding…", Press::Add).disabled(true),
+            ],
+        ),
+        Stage::Added(name) => (vec![format!("{name} was added.")], vec![done()]),
+        Stage::Failed(_) => (Vec::new(), vec![done()]),
     };
-    let pressed = |ui: &mut Ui, label: &str, style: ButtonStyle, enabled: bool| {
-        button(ui, TOUCH, label, style, enabled).clicked()
-    };
-    let mut press = None;
-    let mut leave = Some(("Cancel invitation", true));
-    match stage {
-        Stage::Creating => text(ui, "Creating an invitation…"),
-        Stage::Open { .. } => {
-            text(
-                ui,
-                "Open Togle on the other device and paste this invitation.",
-            );
-            if pressed(ui, "Share invitation", ButtonStyle::Primary, true) {
-                press = Some(Press::Share);
-            }
-        }
-        Stage::Checking => text(ui, "Checking the new device…"),
-        Stage::Review(name) | Stage::Adding(name) => {
-            let adding = matches!(stage, Stage::Adding(_));
-            text(ui, &format!("Add {name}?"));
-            text(ui, "It will share this phone’s access to your devices.");
-            let label = if adding { "Adding…" } else { "Add device" };
-            if pressed(ui, label, ButtonStyle::Primary, !adding) {
-                press = Some(Press::Add);
-            }
-            leave = Some(("Cancel invitation", !adding));
-        }
-        Stage::Added(name) => {
-            text(ui, &format!("{name} was added."));
-            leave = Some(("Done", true));
-        }
-        Stage::Failed(_) => leave = Some(("Done", true)),
-    }
-    if let Some((label, enabled)) = leave
-        && pressed(ui, label, ButtonStyle::Secondary, enabled)
-    {
-        press = Some(Press::Close);
-    }
     let failed = match stage {
         Stage::Failed(why) => Some(why.as_str()),
         _ => problem,
     };
-    if let Some(why) = failed {
-        Words::Problem.show(ui, TOUCH, why);
+    let title = match stage {
+        Stage::Added(_) => "Device added",
+        _ => "Add device",
+    };
+    Dialog {
+        title: title.to_owned(),
+        width: 478.,
+        body: form
+            .rows()
+            .kids(words.into_iter().map(view::para))
+            .maybe(failed.map(|why| warning(p, why).m(0.).alert())),
+        footer,
+        close: Press::Close,
     }
-    press
 }
 
 impl Phone {
@@ -294,13 +286,10 @@ impl Phone {
             let progress = invite.progress();
             (progress.stage.clone(), progress.problem.clone())
         };
-        let sheet = dialog(ctx, Id::new("add-device"), TOUCH, |ui| {
-            content(ui, &stage, problem.as_deref())
-        });
-        let mut press = sheet.inner;
-        if sheet.should_close() {
-            press = Some(Press::Close);
-        }
+        let form = Fields::new(ctx);
+        let shown = dialog(form, &stage, problem.as_deref());
+        let seen = view::dialog(ctx, Id::new("add-device"), form.narrow, shown);
+        let press = seen.actions.into_iter().next();
         match press {
             Some(Press::Add) => invite.add(),
             Some(Press::Share) => {

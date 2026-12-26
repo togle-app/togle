@@ -1,5 +1,11 @@
-import {geniHost,geniAccess} from './host-geni'
-import {hosts} from './model'
+import {setMeetingAI} from './live.js'
+import {AccountPlan} from './plans.jsx'
+import {hasPro} from './plans.js'
+import {microphoneChoices,connectStudio,signIn} from './access.js'
+import {validSkill} from './assistant-commands.js'
+import {Vocabulary,SpeechPreview} from './speech.jsx'
+import {geniHost,geniAccess,selectAssistant,assistantProfile} from './host-geni'
+import {accounts} from './model'
 import React,{useState} from 'react'
 import {useDesk,Btn,Toggle,Seg,Avatar,Field,Orb,I,keyName} from './ui'
 
@@ -36,7 +42,7 @@ function Confirm({name,action,onClick}){
 }
 
 export function General(){
- const {theme,setTheme,device}=useDesk()
+ const {s,theme,setTheme,device}=useDesk()
  const {local,save}=usePreferences()
  return <div className="settings-rows">
  <Group name="Appearance">
@@ -47,39 +53,48 @@ export function General(){
  </div></Group>
  <Group name="Privacy & notifications">
  <Pref title="Hide Togle in screen captures" id="capture" note="Also hides task details in new alerts. Preview only."/>
- <Pref title="Task notifications" note={device==='phone'?'On Pixel 9':'On Studio PC'} id="alerts"/>
+ <Pref title="Task notifications" note={'On '+s.devices[device==='phone'?'phone':'pc'].name} id="alerts"/>
  <Switch title="Show task details" note={local.capture?'Hidden while capture protection is on.':'Include a short preview in alerts.'} value={!local.capture&&local.alerts&&local.preview} disabled={local.capture||!local.alerts} set={v=>save('preview',v)}/>
  </Group>
  </div>
 }
 
-export function Account(){
- const {shared,saveShared}=usePreferences()
- const [adding,set]=useState(false)
- const [provider,select]=useState('OpenAI')
- const sources=['ChatGPT',...(shared.sources||[])]
+export function Account({open}){
+ const {shared}=usePreferences()
+ const {s,device,change,show}=useDesk()
  return <div className="settings-rows">
  <div className="block"><Row title="Alex Morgan" mark={<Avatar who="alex" size={36}/>} note={shared.signedIn?'alex@northstar.example · Togle account':'Signed out in preview'}>
- {shared.signedIn?<Confirm name="Sign out" action="Sign out here" onClick={()=>saveShared('signedIn',false)}/>:<Btn kind="soft" onClick={()=>saveShared('signedIn',true)}>Sign in</Btn>}</Row></div>
- <Group name="AI for Togle">
- <Pref shared title="Plan or connection" id="ai" options={sources}/>
- <Pref shared title="Model" id="model" options={['Automatic','Fast','Reasoning']}/>
- <Row title="AI connections" note="Use a plan or a provider key.">
- <Btn kind="text" onClick={()=>set(!adding)}>{adding?'Cancel':'Add connection'}</Btn></Row>
- {(shared.sources||[]).map(name=><Row key={name} title={name} note="Sample key · •••• 2418"><Btn kind="text" onClick={()=>{saveShared('sources',shared.sources.filter(n=>n!==name));if(shared.ai===name)saveShared('ai','ChatGPT')}}>Remove</Btn></Row>)}
- {adding&&<div className="reviewbox rows">
- <Pick title="Provider" value={provider} options={['OpenAI','Anthropic','OpenRouter','Other']} set={select}/>
- <small>Try adding a sample key. No credentials are collected.</small>
- <Btn kind="soft" disabled={sources.includes(provider)} onClick={()=>{saveShared('sources',[...(shared.sources||[]),provider]);saveShared('ai',provider);set(false)}}>{sources.includes(provider)?'Already connected':'Use sample key'}</Btn></div>}
+ {device==='desk'&&(shared.signedIn?<Confirm name="Sign out" action="Sign out of device group" onClick={()=>change(d=>signIn(d,device,false))}/>:<Btn kind="soft" onClick={()=>change(d=>signIn(d,device,true))}>Sign in</Btn>)}</Row>
+ {device==='desk'&&<small>{hasPro(s)?'Signing out stops remote access and hosted watches. Local work stays here.':'Your sessions, schedules and history work without signing in.'}</small>}</div>
+ <AccountPlan/>
+ <Group name="Live meeting AI">
+ {device==='desk'?<>
+ <Row mark={<I n="mic" s={19}/>} title={s.liveAI?s.liveAI.name+' · '+s.liveAI.label:'No AI account connected'} note={s.call?'Finish live support to change this connection.':s.liveAI?'Sample connection for live transcription and private answers.':'Try OpenAI for live support. No credentials are collected.'}>
+ {!s.call&&(s.liveAI?<Confirm name="Disconnect" action="Disconnect live AI" onClick={()=>change(d=>setMeetingAI(d,device,false))}/>:<Btn kind="soft" onClick={()=>change(d=>setMeetingAI(d,device,true))}>Use sample account</Btn>)}
+ </Row>
+ <Row title="Everyday Geni" note="Chat, coordination, replies and meeting prep use CLI profiles."><Btn kind="text" onClick={()=>open('geni')}>Geni settings</Btn></Row>
+ </>:<Row title="On your desktop" note="Manage live support and its AI account on your computer. Your phone can see shared recaps."/>}
  </Group>
  <Group name="Togle Studio">
- <Pref shared title="Connect Togle Studio" id="studio"/>
- <Pref shared title="Mention Togle Studio" id="studioTips" note="Suggest Studio when it could improve microphone sound."/></Group></div>
+ {device==='desk'?<>
+ {!hasPro(s)?<Row title="Togle Microphone" note="Clean up your microphone in Togle and call apps."><Btn kind="text" onClick={()=>show('plan',{feature:'studio'})}>Explore Studio</Btn></Row>:<>
+ <Switch title="Connect Togle Studio" note="Use one cleaned microphone in Togle and call apps." value={shared.studio}
+   disabled={!shared.studio&&(!s.studioReady||!s.live.pc)} set={value=>change(d=>connectStudio(d,device,value))}/>
+  <Row title={s.studioReady&&s.live.pc?'Togle Microphone'+(shared.studio?' · Ready':' · Available'):'Togle Microphone unavailable'} mark={<I n="mic" s={19}/>}
+   note={!s.live.pc?'Reconnect your computer to check the microphone.':!s.studioReady?'Check the signed Togle Audio driver in Studio. Use a physical microphone in the meantime.':shared.studio?'Choose a physical mic in Studio. Select Togle Microphone as the input in your call app.':'Connect Studio to add its input to Voice & meetings. Speakers stay unchanged.'}>
+   <Btn kind="text" onClick={()=>open('voice')}>Voice & meetings</Btn>
+  </Row>
+  <Pref shared title="Mention Togle Studio" id="studioTips" note="Suggest Studio when it could improve microphone sound."/>
+  </>}
+  <small>Simulated setup · No audio devices or drivers are installed.</small>
+ </>:<Row title="Desktop microphone" note="Manage Togle Studio on the computer that handles your calls."/>}</Group></div>
 }
 
 export function Assistant({open}){
  const {s,device,change}=useDesk()
  const host=geniHost(s,device)
+ const profile=assistantProfile(s,host)
+ const options=s.profiles.filter(p=>p.host===host&&!p.hidden).map(p=>[p.id,p.tool+' · '+accounts[p.account].name])
  const shared=s.assistants[host]
  const saveShared=(key,value)=>change(d=>{d.assistants[host][key]=value})
  const [key,setKey]=useState(''),[text,setText]=useState('')
@@ -87,27 +102,34 @@ export function Assistant({open}){
   const access=geniAccess(s,device)
   return <div className="settings-rows">
    <div className="block">
-    <Row mark={<I n={hosts[host].icon} s={19}/>} title={hosts[host].name} note={access==='online'?'Connected to Geni':access==='offline'?'Computer offline':'Access off'}/>
+    <Row mark={<I n={s.devices[host].icon} s={19}/>} title={s.devices[host].name} note={access==='online'?'Connected to Geni':access==='offline'?'Computer offline':'Access off'}/>
     {access==='online'&&<>
      <Row title="Assistant" note={shared.name||'Geni'}/>
+     <Row title="Normal Geni CLI" note={profile?.tool}/>
      <Row title="AI suggestions" note={shared.suggestions?'On':'Off'}/>
      <Row title="Skills" note={shared.skills.map(skill=>'/'+skill.name).join(', ')||'None'}/>
     </>}
    </div>
-   <p>Geni runs on {hosts[host].name}. Manage its settings there. Choose another computer from the top of Ask Geni.</p>
+   <p>Geni runs on {s.devices[host].name}. Manage its settings there. Choose another computer from the top of Ask Geni.</p>
    <Btn kind="soft" icon="both" onClick={()=>open('devices',host)}>Device access</Btn>
   </div>
  }
- const valid=/^[a-z0-9-]+$/i.test(key)&&text.trim()&&!shared.skills.some(s=>s.name===key)
+ const valid=validSkill(key,shared.skills)&&text.trim()
  return <div className="settings-rows">
  <div className="block">
  <Row mark={<Orb s={27}/>} title="Assistant name" note="Used in your conversation."><input aria-label="Assistant name" className="short-input" maxLength={26} value={shared.name} onChange={e=>saveShared('name',e.target.value)} onBlur={()=>saveShared('name',shared.name.trim()||'Geni')}/></Row>
+ <Pick title="Normal Geni CLI" note="Each profile keeps its own chat history on this computer." value={shared.profile} options={profile?options:[[shared.profile,'Unavailable'],...options]} set={id=>change(d=>selectAssistant(d,host,id))}/>
  <Switch title="Geni on this desktop" note="Also controls availability on linked phones." value={shared.enabled} set={v=>saveShared('enabled',v)}/>
  <Switch title="AI suggestions" note="Show suggestions in normal conversations." value={shared.suggestions} set={v=>saveShared('suggestions',v)}/>
  <Switch title="Remember preferences" value={shared.memory} set={v=>saveShared('memory',v)}/>
- {shared.memory&&shared.memories.map(m=><Row key={m} title={m}><Btn kind="text" onClick={()=>saveShared('memories',shared.memories.filter(x=>x!==m))}>Forget</Btn></Row>)}
+ {shared.memory&&shared.memories.map(m=><Row key={m} title={m} note={shared.scopes?.[m]||'Everywhere'}><Btn kind="text" onClick={()=>change(d=>{
+  const owner=d.assistants[host]
+  owner.memories=owner.memories.filter(x=>x!==m)
+  if(owner.scopes)delete owner.scopes[m]
+ })}>Forget</Btn></Row>)}
  </div>
  <Group name="Live meeting">
+ <Row title="Live meeting AI" note={s.liveAI?s.liveAI.name+' · '+s.liveAI.label:'No connection'}><Btn kind="text" onClick={()=>open('account')}>Manage</Btn></Row>
  <Pref title="Show live suggestions" id="liveHints" note="Offer a question based on the current discussion."/>
  <Pref title="Show speaker names" id="speakerNames"/>
  <Row title="Microphone, transcription & calls"><Btn kind="text" onClick={()=>open('voice')}>Voice & meetings</Btn></Row>
@@ -117,6 +139,7 @@ export function Assistant({open}){
  <details className="pref-more"><summary>New skill</summary><div className="rows">
  <Field title="Shortcut"><input placeholder="brief" value={key} maxLength={35} onChange={e=>setKey(e.target.value.toLowerCase().replace(/^\//,''))}/></Field>
  <Field title="Request"><textarea rows="2" value={text} onChange={e=>setText(e.target.value)}/></Field>
+ {key&&!validSkill(key,shared.skills)&&<small role="status">Choose a unique shortcut. Built-in commands are reserved.</small>}
  <Btn kind="soft" disabled={!valid} onClick={()=>{saveShared('skills',[...shared.skills,{name:key,text:text.trim()}]);setKey('');setText('')}}>Save skill</Btn></div></details>
  </Group>
  <Group name="Workspaces & access">
@@ -141,31 +164,38 @@ export function TerminalSettings(){
 }
 
 export function Voice(){
- const {device}=useDesk()
+ const {device,s}=useDesk()
  const {local,save}=usePreferences()
- const [term,set]=useState(''),[phrase,expand]=useState('')
- const remove=(id,name)=>save(id,local[id].filter(n=>n!==name))
+ const [recent,keep]=useState([]),[consent,ask]=useState(false)
+ const desktop=device==='desk'
  return <div className="settings-rows">
  <Group name="Voice & dictation">
- <Pref title="Microphone" id="microphone" options={['System default','Built-in microphone','Headset']}/>
+ <Pref title="Microphone" id="microphone" options={microphoneChoices(s,device)}/>
+ {desktop&&<Pref title="Use Togle Studio for meetings" id="studioMeetings" disabled={!!s.call||!local.studioMeetings&&!s.prefs.shared.studio}
+  note={s.call?'Finish the current call before changing its input.':!s.prefs.shared.studio?'Connect Studio in Account & plan. Meetings using Studio pause if the input is lost.':'Open Togle Microphone for meetings. Replay stays off. Other apps keep their own settings.'}/>}
  <Pref title="Language" id="language" options={['Detect automatically','English','German','French','Spanish','Korean','Japanese','Mandarin']}/>
- <Pref title="Clean up what I say" id="polish"/>
- <Pref title="Keep recent dictations" id="keepRecent" note="Up to 50 recent entries for seven days."/>
- <details className="pref-more"><summary>Names and terms · {local.names.length}</summary>
- {local.names.map(n=><Row key={n} title={n}><Btn icon="smallX" label={'Remove '+n} onClick={()=>remove('names',n)}/></Row>)}
- <div className="rows">
- <Field title="Name or spoken phrase"><input value={term} onChange={e=>set(e.target.value)}/></Field>
- <Field title="Write as"><input value={phrase} onChange={e=>expand(e.target.value)}/></Field>
- <Btn kind="soft" disabled={!term.trim()} onClick={()=>{const item=term.trim()+(phrase.trim()?' → '+phrase.trim():'');save('names',[...new Set([...local.names,item])]);set('');expand('')}}>Add term</Btn></div></details>
- <details className="pref-more"><summary>Local speech models</summary>
- {['English','Multilingual'].map(m=><Row title={m} note={local.models.includes(m)?'Installed in preview':'Available'} key={m}><Btn kind="text" onClick={()=>local.models.includes(m)?remove('models',m):save('models',[...local.models,m])}>{local.models.includes(m)?'Remove':'Try download'}</Btn></Row>)}</details>
+ <Row title={desktop?'Speech is heard on this computer':'Local preview'} note={desktop?'Audio stays local by default. Live meeting AI never enables online dictation here.':'Use sample text on this device. Desktop speech files and call settings stay on your computer.'}/>
+ <Pref title="Clean up what I say" id="polish" note={local.polish?'Without a cleanup model or after eight seconds, keep the original words. This preview skips cleanup.':'Keep the original words and apply saved spellings and snippets.'}/>
+ <Switch title="Keep recent dictations" value={local.keepRecent} set={on=>{save('keepRecent',on);if(!on)keep([])}} note="In this preview, keep up to 10 samples until you leave Voice settings."/>
+ <Vocabulary {...{local,save}} group="names"/>
+ <Vocabulary {...{local,save}} group="snippets"/>
+ <SpeechPreview {...{local,desktop,recent,keep}}/>
+ {desktop&&<details className="pref-more"><summary>Local speech models</summary>
+ <Row title="Voice-enabled desktop" note="Parakeet recognizes 25 European languages. Whisper checks uncertain passages and handles other languages. The Rust app reads existing files. Install missing files under Settings → Voice in the released Togle app."/>
+ <Row title="Online recognition is a separate choice" note="The native OpenAI option sends audio and bills your saved key. Astra reserves its connected AI account for live meetings."/>
+ <Row title="Optional text cleanup" note="In the native app a connected model can receive words for punctuation and corrections. Audio and snippet contents stay out of cleanup."/>
+ <Row title="Inserting text" note="Windows can type in other apps. macOS and Linux use fields inside Togle. The native tray holds the last 10 dictations until you quit."/>
+ </details>}
  </Group>
- {device==='desk'&&<><Group name="When a call starts">
+ {desktop&&<><Group name="When a call starts">
  {Object.keys(local.calls).map(app=><Pick key={app} title={app} value={local.calls[app]} set={v=>save('calls',{...local.calls,[app]:v})} options={['Ask me','Never']}/>)}
+ <small>A prompt never starts recording. Ask everyone before starting live support.</small>
  </Group>
  <Group name="Remembered voices">
- <Pref title="Remember the voices I name" note="Ask for consent before saving a voice." id="remember"/>
- {local.speakers.map(name=><Row title={name} key={name}><Btn kind="text" onClick={()=>remove('speakers',name)}>Forget</Btn></Row>)}</Group></>}
+ <Switch title="Remember the voices I name" note="Ask each person before saving their voice." value={local.remember} set={on=>on?ask(true):save('remember',false)}/>
+ {consent&&<Row title="Do you have permission?" note="Permission to record a meeting does not include remembering a voice.">
+ <div className="row"><Btn kind="text" onClick={()=>ask(false)}>Cancel</Btn><Btn kind="soft" onClick={()=>{save('remember',true);ask(false)}}>I have consent</Btn></div></Row>}
+ {local.speakers.map(name=><Row title={name} key={name}><Btn kind="text" onClick={()=>save('speakers',local.speakers.filter(n=>n!==name))}>Forget</Btn></Row>)}</Group></>}
  <small>Sample devices only. This preview uses no microphone or audio files.</small></div>
 }
 

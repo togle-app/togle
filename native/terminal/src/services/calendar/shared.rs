@@ -1,17 +1,14 @@
 //! A shared event has no local meeting ID, recording controls or editable
 //! private sources. Only the present host grant can authorize preparation.
-use super::{DESKTOP, ServicePanel};
-use chrono::TimeZone;
-use chrono_tz::Tz;
-use eframe::egui;
-use std::{collections::BTreeMap, time::Instant};
+use super::ServicePanel;
+use std::time::Instant;
 use togle_native_host::Client;
-use togle_native_terminal::ui::{
-    group::{Calendar, EventKey, prepare_event},
-    meetings::{CallButton, MeetingEvent, MeetingHead, Tint, meeting_column},
-    page::Words,
+use togle_native_terminal::pages::accounts::account;
+use togle_native_terminal::ui::group::{Calendar, EventKey};
+use togle_session::{
+    Service,
+    group_reports::{ProjectEvent, Report, Request},
 };
-use togle_session::group_reports::Request;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SharedEvent {
@@ -22,8 +19,14 @@ pub(crate) struct SharedEvent {
 pub(crate) struct SharedRow {
     pub(crate) event: SharedEvent,
     pub(crate) title: String,
+    /// The calendar and its computer, and the words for its time when it has
+    /// no start.
     pub(crate) label: String,
-    pub(crate) calendar: Option<(u64, u64)>,
+    /// The calendar and its computer, as beside each of its meetings.
+    pub(crate) account: String,
+    /// The computer that shares it.
+    pub(crate) host: String,
+    pub(crate) calendar: Option<u64>,
     pub(crate) start: Option<i64>,
     pub(crate) minutes: Option<i64>,
     pub(crate) ready: bool,
@@ -31,17 +34,62 @@ pub(crate) struct SharedRow {
     pub(crate) occurrence: Option<String>,
 }
 
+/// One event as far as its computer shares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SharedMeeting {
+    pub title: String,
+    pub account: String,
+    pub host: String,
+    pub start: Option<i64>,
+    pub minutes: Option<u32>,
+    /// The words for its time when it has no start.
+    pub when: String,
+    pub preparation: Option<String>,
+    pub step: SharedStep,
+    /// Its computer listens to it now.
+    pub live: bool,
+}
+
+/// What its computer can do for it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SharedStep {
+    /// It takes no requests from here.
+    Nothing,
+    /// It would prepare the meeting.
+    Able,
+    /// A brief waits there for its owner.
+    Review,
+    Failed,
+    Working,
+    /// The request is on its way.
+    Asking,
+}
+
+impl SharedStep {
+    fn of(event: &ProjectEvent, able: bool) -> Self {
+        let offer = event.prepare.as_ref().filter(|_| able);
+        match offer.filter(|offer| offer.target().is_some()) {
+            None => Self::Nothing,
+            Some(offer) if offer.working => Self::Working,
+            Some(offer) if offer.failed => Self::Failed,
+            Some(offer) if offer.ready_for_review => Self::Review,
+            Some(_) => Self::Able,
+        }
+    }
+}
+
 impl SharedEvent {
     pub(super) fn scope(&self) -> &str {
         &self.scope
     }
 
+    /// Its name in a saved conversation.
+    pub(crate) fn name(&self) -> String {
+        format!("{}/{}", self.scope, self.key.name())
+    }
+
     #[cfg(test)]
-    pub(crate) fn sample(
-        host: &str,
-        scope: &str,
-        event: &togle_session::group_reports::ProjectEvent,
-    ) -> Self {
+    pub(crate) fn sample(host: &str, scope: &str, event: &ProjectEvent) -> Self {
         Self {
             key: Box::new(EventKey::for_event(host, event)),
             scope: scope.into(),
@@ -49,10 +97,24 @@ impl SharedEvent {
     }
 }
 
+/// "Work · VEGA"
+fn named(source: &str, host: &str) -> String {
+    format!("{} · {host}", account(source, Some(Service::Calendar)))
+}
+
 impl ServicePanel {
+    /// What the paired computers said last. Whoever asks one of them for
+    /// something needs a fresh report.
+    pub(super) fn shared_reports(&self) -> Calendar<'_> {
+        let reports = self.group.feed.last();
+        Calendar::collect(reports.filter_map(|(host, report)| match report {
+            Report::Meetings(list) => Some((host, list)),
+            _ => None,
+        }))
+    }
+
     pub(super) fn shared_rows(&self) -> Vec<SharedRow> {
-        let report = Calendar::collect(self.group.feed.calendars(Instant::now()));
-        report
+        self.shared_reports()
             .items
             .iter()
             .filter_map(|row| {
@@ -75,9 +137,9 @@ impl ServicePanel {
                     occurrence: item.key.clone().filter(|key| !key.is_empty()),
                     title: item.title.clone(),
                     label,
-                    calendar: row
-                        .calendar()
-                        .map(|calendar| (calendar.id, calendar.color_id())),
+                    account: named(&item.source, row.host.name),
+                    host: row.host.name.to_owned(),
+                    calendar: item.calendar,
                     start: item.start,
                     minutes: item.minutes.and_then(|n| i64::try_from(n).ok()),
                     ready: item.preparation.is_some(),
@@ -86,25 +148,12 @@ impl ServicePanel {
             .collect()
     }
 
-    pub(super) fn shared_sources(&self) -> BTreeMap<(String, u64), (u64, String)> {
-        let mut sources = BTreeMap::new();
-        for row in self.shared_rows() {
-            if let Some((id, color)) = row.calendar {
-                sources
-                    .entry((row.event.scope, id))
-                    .or_insert((color, row.label));
-            }
-        }
-        sources
-    }
-
+    /// It is still there, its computer still shares it, and its calendar shows.
     pub fn current_shared(&self, selection: &SharedEvent) -> bool {
         self.group.scope(selection.key.device()) == Some(selection.scope.as_str())
             && selection
                 .key
-                .resolve(&Calendar::collect(
-                    self.group.feed.calendars(Instant::now()),
-                ))
+                .resolve(&self.shared_reports())
                 .is_some_and(|row| {
                     let hidden = self
                         .calendar
@@ -117,73 +166,62 @@ impl ServicePanel {
                 })
     }
 
-    /// Fills the pane beside the list. Returns whether someone goes back.
-    pub fn shared_detail(
-        &mut self,
-        ui: &mut egui::Ui,
-        client: &mut Client,
-        selection: &SharedEvent,
-        alone: bool,
-    ) -> bool {
-        let report = Calendar::collect(self.group.feed.calendars(Instant::now()));
-        let Some(row) = selection
-            .key
-            .resolve(&report)
-            .filter(|_| self.group.scope(selection.key.device()) == Some(selection.scope.as_str()))
-        else {
-            return false;
+    pub(crate) fn shared_meeting(&self, selection: &SharedEvent) -> Option<SharedMeeting> {
+        let report = self.shared_reports();
+        let row = self
+            .group
+            .scope(selection.key.device())
+            .filter(|scope| *scope == selection.scope)
+            .and_then(|_| selection.key.resolve(&report))?;
+        let (item, host) = (&row.data, row.host.name);
+        let step = if self.group.ready() {
+            SharedStep::of(item, row.host.preparation)
+        } else {
+            SharedStep::Asking
         };
-        let mut send = None;
-        let item = &row.data;
-        let zone = self
-            .jobs
-            .as_ref()
-            .and_then(|jobs| jobs.timezone.parse::<Tz>().ok())
-            .unwrap_or(chrono_tz::UTC);
-        let when = item
-            .start
-            .and_then(|start| zone.timestamp_opt(start, 0).single())
-            .map(|day| day.format("%b %-d, %Y · %-I:%M %p %Z").to_string())
-            .unwrap_or_else(|| item.when.clone());
-        let head = MeetingHead::<()> {
-            title: &item.title,
-            detail: &format!("{when} · {} · {}", item.source, row.host.name),
-            tint: Tint::Agent,
-            alone,
-            can_edit: false,
-            call: CallButton::Nothing,
-            choices: &[],
+        Some(SharedMeeting {
+            title: item.title.clone(),
+            account: named(&item.source, host),
+            host: host.to_owned(),
+            start: item.start,
+            minutes: item.minutes.and_then(|n| u32::try_from(n).ok()),
+            when: item.when.clone(),
+            preparation: item.preparation.clone(),
+            step,
+            live: item.live,
+        })
+    }
+
+    /// Asks its computer to prepare it, with the grant that it gives now.
+    pub(crate) fn prepare_shared(&mut self, client: &mut Client, selection: &SharedEvent) {
+        let request = {
+            let report = Calendar::collect(self.group.feed.calendars(Instant::now()));
+            let current = self.group.scope(selection.key.device()) == Some(&selection.scope);
+            let row = selection.key.resolve(&report).filter(|_| current);
+            row.filter(|row| row.host.preparation).and_then(|row| {
+                let offer = row.data.prepare.as_ref()?;
+                let target = offer.target().filter(|_| !offer.working)?;
+                Some((row.host.id.to_owned(), Request::Prepare(target)))
+            })
         };
-        let back = matches!(head.show(ui), Some(MeetingEvent::Back));
-        meeting_column(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt(("shared-brief", selection))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.;
-                    if let Some(text) = &item.preparation {
-                        Words::Title.show(ui, DESKTOP, "Preparation");
-                        Words::Body.show(ui, DESKTOP, text);
-                    } else {
-                        let text = "No preparation has been shared for this meeting.";
-                        Words::Note.show(ui, DESKTOP, text);
-                    }
-                    if let Some(error) = &self.group.error {
-                        Words::Problem.show(ui, DESKTOP, error);
-                    }
-                    let ready = self.group.ready();
-                    if row.host.preparation
-                        && let Some(target) =
-                            prepare_event(ui, DESKTOP, row.host.name, item, ready, false)
-                    {
-                        send = Some((row.host.id.to_owned(), Request::Prepare(target)));
-                    }
-                });
-        });
-        if let Some((device, request)) = send {
-            self.group.submit(client, &device, request);
-            ui.ctx().request_repaint();
+        if !self.group.ready() {
+            return;
         }
-        back
+        if let Some((device, request)) = request {
+            self.group.submit(client, &device, request);
+        } else {
+            self.group.feed.refresh(Some(selection.key.device()));
+            self.group.error =
+                Some("Its computer hasn’t answered for a while. Checking again…".into());
+        }
+    }
+
+    /// What went wrong with the last request to a paired computer.
+    pub(crate) fn shared_problem(&self) -> Option<&str> {
+        self.group.error.as_deref()
+    }
+
+    pub(crate) fn forget_shared_problem(&mut self) {
+        self.group.error = None;
     }
 }

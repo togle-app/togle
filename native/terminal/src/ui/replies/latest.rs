@@ -6,6 +6,7 @@ use crate::{
 use egui::{FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 
 /// Stands at the foot of a conversation while its end is out of view.
+#[cfg(feature = "window")]
 pub(in crate::ui) fn latest(ui: &mut Ui, density: Density, pane: Rect) -> bool {
     to_end(ui, density, pane, "Latest", "Go to the latest")
 }

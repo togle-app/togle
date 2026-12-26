@@ -1,9 +1,7 @@
 //! An unsent question belongs to the connection that was active while it
 //! was typed. After a change of account or permission, the previous text
 //! stays in this window and out of the new editor until explicitly reviewed.
-use super::Density;
-use crate::ui::page::{self, ButtonStyle, Words, button};
-use egui::{Id, ScrollArea, Ui};
+use egui::Id;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use togle_session::SecretText;
 
@@ -12,6 +10,12 @@ pub struct PromptDraft {
     previous: Option<SecretText>,
     revealed: bool,
     editor: Id,
+}
+
+/// A draft that was written for another connection.
+pub struct Previous<'a> {
+    /// None until someone asks for it.
+    pub text: Option<&'a str>,
 }
 
 impl Default for PromptDraft {
@@ -32,6 +36,14 @@ fn fresh_editor() -> Id {
     Id::new(("ask-geni-question", NEXT.fetch_add(1, Ordering::Relaxed)))
 }
 
+/// Both texts, with a line between them.
+fn after(words: &str, later: &str) -> String {
+    match later.is_empty() {
+        true => words.to_owned(),
+        false => format!("{}\n\n{later}", words.trim_end()),
+    }
+}
+
 impl PromptDraft {
     pub fn editor(&self) -> Id {
         self.editor
@@ -49,86 +61,93 @@ impl PromptDraft {
         self.editor = fresh_editor();
         self.revealed = false;
         if !self.text.is_empty() {
-            self.previous = Some(SecretText(std::mem::take(&mut self.text)));
+            let text = std::mem::take(&mut self.text);
+            self.previous = Some(SecretText(match self.previous.take() {
+                Some(earlier) => after(&earlier.0, &text),
+                None => text,
+            }));
         }
+    }
+
+    /// Words that someone sent come back. They stand before what someone writes
+    /// already.
+    pub fn put_before(&mut self, words: &str) {
+        self.text = after(words, &self.text);
+    }
+
+    /// The same for words that went to another connection. Someone has to
+    /// review them here.
+    pub fn put_before_review(&mut self, words: &str) {
+        self.editor = fresh_editor();
+        self.revealed = false;
+        let later = self.previous.take();
+        let later = later.as_ref().map_or("", |later| later.0.as_str());
+        self.previous = Some(SecretText(after(words, later)));
     }
 
     pub fn conceal(&mut self) {
         self.revealed = false;
     }
 
-    fn restore(&mut self) {
+    /// The draft of the last connection. Nobody sees its words before
+    /// someone asks for them.
+    pub fn previous(&self) -> Option<Previous<'_>> {
+        self.previous.as_ref().map(|text| Previous {
+            text: self.revealed.then_some(text.0.as_str()),
+        })
+    }
+
+    pub fn reveal(&mut self) {
+        self.revealed = true;
+    }
+
+    /// What someone wrote here since then stays.
+    pub fn discard(&mut self) {
+        self.previous = None;
+        self.revealed = false;
+        self.editor = fresh_editor();
+    }
+
+    /// Writes with it here, after it was shown.
+    pub fn restore(&mut self) {
         if self.revealed
-            && let Some(mut previous) = self.previous.take()
+            && let Some(previous) = self.previous.take()
         {
-            self.text = std::mem::take(&mut previous.0);
+            self.text = after(&previous.0, &self.text);
             self.revealed = false;
             self.editor = fresh_editor();
         }
     }
-
-    /// Render instead of the composer. No action here sends a message.
-    pub fn review(&mut self, ui: &mut Ui, density: Density, connected: bool) {
-        let Some(previous) = &self.previous else {
-            return;
-        };
-        let mut choice = None;
-        ui.push_id((self.editor, self.revealed, connected), |ui| {
-            ScrollArea::vertical().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 10.;
-                ui.add_space(4.);
-                page::heading(ui, density, "Unsent draft", None);
-                Words::Note.show(
-                    ui,
-                    density,
-                    "Your connection or access changed. Your draft is still on this device.",
-                );
-                if self.revealed {
-                    ScrollArea::vertical()
-                        .id_salt("local-draft")
-                        .max_height((ui.available_height() - 155.).clamp(72., 240.))
-                        .show(ui, |ui| Words::Body.show(ui, density, previous.0.as_str()));
-                    let next = if connected {
-                        "Review the current connection before using this draft."
-                    } else {
-                        "Reconnect to use this draft."
-                    };
-                    Words::Note.show(ui, density, next);
-                }
-                let step = match (self.revealed, connected) {
-                    (false, _) => Some(("Review draft", ButtonStyle::Secondary, Choice::Reveal)),
-                    (true, true) => Some(("Use draft here", ButtonStyle::Primary, Choice::Use)),
-                    (true, false) => None,
-                };
-                if let Some((label, style, step)) = step
-                    && button(ui, density, label, style, true).clicked()
-                {
-                    choice = Some(step);
-                }
-                if button(ui, density, "Discard draft", ButtonStyle::Link, true).clicked() {
-                    choice = Some(Choice::Discard);
-                }
-            });
-        });
-        match choice {
-            Some(Choice::Reveal) => self.revealed = true,
-            Some(Choice::Use) => self.restore(),
-            Some(Choice::Discard) => *self = Self::default(),
-            None => {}
-        }
-    }
-}
-
-enum Choice {
-    Reveal,
-    Use,
-    Discard,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_that_come_back_lose_nothing_and_wait_for_a_review() {
+        let mut draft = PromptDraft::default();
+        draft.put_before("First ");
+        assert_eq!(draft.text, "First ");
+        draft.put_before("Before it\n");
+        assert_eq!(draft.text, "Before it\n\nFirst ");
+
+        // The answer for the last connection fails after the change.
+        draft.text = "Second".into();
+        draft.connection_changed();
+        draft.put_before_review("First");
+        draft.text = "Third".into();
+        draft.connection_changed();
+        assert!(draft.needs_review() && draft.text.is_empty());
+        draft.reveal();
+        draft.restore();
+        assert_eq!(draft.text, "First\n\nSecond\n\nThird");
+
+        draft.put_before_review("Old");
+        draft.discard();
+        assert!(!draft.needs_review());
+        assert_eq!(draft.text, "First\n\nSecond\n\nThird");
+    }
 
     #[test]
     fn old_text_and_undo_cannot_enter_a_new_connection_without_review() {

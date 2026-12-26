@@ -260,7 +260,7 @@ if ($Workspace -or $releaseBuild) {
     $xml.Load($manifest)
     $androidNs = "http://schemas.android.com/apk/res/android"
     $app = $xml.DocumentElement.SelectSingleNode("application")
-    foreach ($permission in @("INTERNET", "CAMERA")) {
+    foreach ($permission in @("INTERNET", "ACCESS_NETWORK_STATE", "CAMERA")) {
         $element = $xml.CreateElement("uses-permission")
         [void]$element.SetAttribute("name", $androidNs, "android.permission.$permission")
         [void]$xml.DocumentElement.InsertBefore($element, $app)

@@ -25,7 +25,7 @@ npm run dev
 
 - **Keys.** The [keys](../README.md#keys) work while the Togle window is in front. A build without voice opens the task box with **Cmd+Shift+F10**.
 - **Menu bar.** The **Togle** item opens the window, Ask Geni and the task box. It shows how many notices are unread. Togle sends no system notifications on a Mac.
-- **Dictation.** One press starts it and the next one ends it. **Settings → Voice** can change that to holding the key. The words go into fields of the Togle window.
+- **Dictation.** One press starts it and the next one ends it. **Togle listens** under **Settings → Voice & meetings** can change that to holding the key. The words go into fields of the Togle window.
 - **Screenshots.** F8 in Chat opens the screenshot tool of macOS. You can crop the picture before you attach it.
 - **Microphone.** The app bundle asks for access when you start dictation or meeting audio. You can change your answer in System Settings under **Privacy & Security → Microphone**.
 - **Saved keys.** The host keeps the key for its encrypted records in the Keychain.
@@ -36,7 +36,7 @@ The [native README](../native/README.md#open-native-dev) has the commands for a 
 
 ## Checks
 
-Run this on an Apple Silicon Mac. It replays the recorded terminals, packages the app and reopens a live terminal after a restart. The logs go into the folder that you name.
+Nobody has worked with the Rust version on a Mac yet. This script checks what a machine can check. Run it on an Apple Silicon Mac. The script replays the recorded terminals, packages the app and reopens a live terminal after a restart. The logs go into the folder that you name.
 
 ```sh
 bash native/tests/apple-runtime.sh macos <folder>

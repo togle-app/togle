@@ -3,40 +3,55 @@ mod broker;
 mod drafts;
 mod files;
 pub(crate) mod folders;
+mod links;
 mod manager;
 mod paired_geni;
+mod plan;
 mod reads;
 mod reports;
+mod sign_out;
+pub(crate) mod standing;
 mod terminal;
 pub(crate) mod vault;
 pub(crate) use access::{Permission, TaskAccess};
-pub(crate) use broker::{Broker, News, Service, shares, shares_everything};
+pub(crate) use broker::{Answers, Broker, News, Service, shares, shares_everything};
+pub(crate) use links::Links;
 pub(crate) use paired_geni::{Assistant, PairedGeni};
 #[cfg(feature = "geni-api")]
 pub(crate) use reads::goals::{Computer as GoalComputer, GoalRead};
 pub use reports::event_key as shared_calendar_event_key;
+#[cfg(feature = "voice")]
+pub(crate) use reports::mark_live;
+#[cfg(feature = "geni-api")]
+pub(crate) use reports::shared_schedules;
+#[cfg(any(feature = "geni-api", test))]
+pub(crate) use reports::shared_tasks;
 pub(crate) use reports::{
     Caller, Control, GroupDecision, Peer, Shared, ViewGrant, authorize as authorize_group,
     change_task, in_scope, project_report, project_request_id, read_id, redacted, response,
-    scope_sessions, shared_schedule, shared_tasks,
+    scope_sessions, shared_schedule,
 };
-pub(crate) use terminal::{PaneEdit, TerminalAccess, Terminals, View, pane_key};
+pub(crate) use terminal::{PaneEdit, ShellQuestion, TerminalAccess, Terminals, View, pane_key};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use togle_native_reach::{
-    Account, DeviceKind, GroupDraft, Identity, Invitation, JoinExchange, JoinProgress,
-    JoinedDevice, RelayEndpoint, Waker,
+    Account, AccountRefused, AccountSession, DeviceKind, GroupDraft, Identity, Invitation,
+    JoinExchange, JoinProgress, JoinedDevice, NoAnswer, RelayEndpoint, Waker,
 };
+use togle_session::account_plan::{PlanRequest, PlanState};
 use togle_session::{
-    DeviceSetup, ManageDevices, PairedDraftEdit, PairedDraftReply, PairedDraftRequest, PairedHost,
-    PairedPhone, PairedTerminalRequest, Reply, SecretText, WorkspaceView,
+    DeviceSetup, ManageDevices, PairedHost, PairedPhone, SecretText, WorkspaceView,
 };
 use vault::{Record, Vault};
+
+/// A device whose membership no longer opens. Nothing renews it from afar.
+const PAIR_AGAIN: &str = "This device needs to pair again. On the managing computer, remove it if it’s still listed, choose Add device, then use the new invitation here.";
 
 struct Connection {
     account_origin: String,
@@ -124,6 +139,7 @@ pub enum Operation {
         email: String,
         code: SecretText,
     },
+    SignOut,
     Join {
         invitation: SecretText,
         name: String,
@@ -136,6 +152,9 @@ pub enum Operation {
     },
 }
 
+/// How long a refusal counts when no later attempt reaches the relay.
+const REFUSED: Duration = Duration::from_secs(60);
+
 /// Ends the wait of the device connection. There is something to send.
 #[derive(Clone, Default)]
 pub(crate) struct Signal(Arc<Called>);
@@ -144,6 +163,12 @@ pub(crate) struct Signal(Arc<Called>);
 struct Called {
     connection: Mutex<Option<Waker>>,
     screens: AtomicBool,
+    left: AtomicBool,
+    /// The relay turned the account away the last time, and when.
+    refused: Mutex<Option<(AccountRefused, Instant)>>,
+    /// The devices of the group that the relay reaches. Nothing without a
+    /// connection.
+    present: Mutex<Option<BTreeSet<String>>>,
 }
 
 impl Signal {
@@ -164,7 +189,57 @@ impl Signal {
     }
 
     fn attach(&self, connection: Option<Waker>) {
+        if connection.is_none() {
+            *self.0.present.lock().unwrap() = None;
+        }
         *self.0.connection.lock().unwrap() = connection;
+    }
+
+    fn connected(&self) -> bool {
+        self.0.connection.lock().unwrap().is_some()
+    }
+
+    fn refuse(&self, refused: Option<AccountRefused>) {
+        *self.0.refused.lock().unwrap() = refused.map(|why| (why, Instant::now()));
+    }
+
+    /// An attempt ended without a word of the relay about the account. What it
+    /// said before counts a while longer, since the first group asks only once
+    /// and the person still reads why that failed.
+    fn unheard(&self) {
+        let mut refused = self.0.refused.lock().unwrap();
+        refused.take_if(|(_, at)| at.elapsed() >= REFUSED);
+    }
+
+    /// Drops this refusal, unless a newer one came.
+    fn forgive(&self, why: Option<AccountRefused>) {
+        let mut refused = self.0.refused.lock().unwrap();
+        refused.take_if(|(last, _)| Some(*last) == why);
+    }
+
+    fn refused(&self) -> Option<AccountRefused> {
+        self.0.refused.lock().unwrap().map(|(why, _)| why)
+    }
+
+    /// The person left the account. The connection ends.
+    fn leave(&self) {
+        self.refuse(None);
+        self.0.left.store(true, Ordering::Release);
+        self.raise();
+    }
+
+    fn take_left(&self) -> bool {
+        self.0.left.swap(false, Ordering::AcqRel)
+    }
+
+    fn meet(&self, devices: BTreeSet<String>) {
+        *self.0.present.lock().unwrap() = Some(devices);
+    }
+
+    /// Whether a device is online, as long as this computer is.
+    fn present(&self, device: &str) -> Option<bool> {
+        let present = self.0.present.lock().unwrap();
+        present.as_ref().map(|devices| devices.contains(device))
     }
 }
 
@@ -174,8 +249,9 @@ pub struct Setup {
     worker: Option<Receiver<Result<String>>>,
     notice: Option<String>,
     pub access: access::Access,
-    pub reads: reads::Reads,
+    pub links: Arc<Links>,
     pub manager: Arc<Mutex<manager::Manager>>,
+    plans: plan::Plans,
 }
 
 pub(crate) fn schedule_creation_available() -> bool {
@@ -197,13 +273,22 @@ impl Setup {
         let signal = Signal::default();
         Self {
             access: access::Access::new(&root),
-            reads: reads::Reads::new(signal.clone()),
+            links: Arc::new(Links::new(&root, signal.clone())),
             signal,
             root,
             worker: None,
             notice: None,
             manager: Arc::default(),
+            plans: plan::Plans::default(),
         }
+    }
+
+    pub fn reads(&self) -> MutexGuard<'_, reads::Reads> {
+        self.links.reads()
+    }
+
+    fn membership(&self) -> Result<(Identity, JoinedDevice, u64)> {
+        self.links.membership()
     }
 
     /// The terminals of this host that paired devices show.
@@ -226,6 +311,27 @@ impl Setup {
             }
         }
         self.worker.is_some() || self.manager.lock().unwrap().applying()
+    }
+
+    /// The plan of the account and its place on the waitlist.
+    pub fn plan(&self, request: PlanRequest) -> Result<PlanState> {
+        match Connection::configured() {
+            Some(connection) => self.plan_at(connection, request),
+            None => Ok(PlanState::default()),
+        }
+    }
+
+    fn plan_at(&self, connection: Connection, request: PlanRequest) -> Result<PlanState> {
+        let account = Account::new(&connection.account_origin, &connection.public_key)?;
+        let vault = Vault::new(&self.root)?;
+        let Some(data) = vault.read(Record::Account)? else {
+            self.plans.forget();
+            return Ok(PlanState::default());
+        };
+        let session = account.restore(&data)?;
+        let (user, signal) = (session.user(), &self.signal);
+        self.plans
+            .answer(&self.root, connection, user, request, signal)
     }
 
     pub fn status(&mut self) -> Result<DeviceSetup> {
@@ -412,148 +518,24 @@ impl Setup {
                             .devices(at)
                             .filter(|pass| pass.role == DeviceKind::Phone)
                         {
+                            let rights = self.access.phone(
+                                &members.roster,
+                                local_computer,
+                                member,
+                                folder,
+                            )?;
                             phones.push(PairedPhone {
-                                device: member.keys.device.clone(),
                                 name: names.display(&member.keys.device, &member.name).to_owned(),
-                                chat: self.access.allowed(&members.roster, member)?,
-                                terminal: self.access.terminal(&members.roster, member)?,
-                                yolo: self.access.yolo(&members.roster, member)?,
-                                project_tasks: self.access.project(
-                                    &members.roster,
-                                    member,
-                                    folder,
-                                    WorkspaceView::Tasks,
-                                )?,
-                                task_creation: if cfg!(feature = "geni-api") {
-                                    Some(self.access.project(
-                                        &members.roster,
-                                        member,
-                                        folder,
-                                        WorkspaceView::TaskCreation,
-                                    )?)
-                                } else {
-                                    None
-                                },
-                                schedule_creation: if schedule_creation_available() {
-                                    Some(self.access.project(
-                                        &members.roster,
-                                        member,
-                                        folder,
-                                        WorkspaceView::ScheduleCreation,
-                                    )?)
-                                } else {
-                                    None
-                                },
-                                schedule_control: Some(self.access.project(
-                                    &members.roster,
-                                    member,
-                                    folder,
-                                    WorkspaceView::ScheduleControl,
-                                )?),
-                                task_changes: self.access.project(
-                                    &members.roster,
-                                    member,
-                                    folder,
-                                    WorkspaceView::TaskChanges,
-                                )?,
-                                inbox: self.access.project(
-                                    &members.roster,
-                                    member,
-                                    folder,
-                                    WorkspaceView::Inbox,
-                                )?,
-                                inbox_agents: local_computer
-                                    .map(|_| {
-                                        self.access.project(
-                                            &members.roster,
-                                            member,
-                                            folder,
-                                            WorkspaceView::InboxAgents,
-                                        )
-                                    })
-                                    .transpose()?,
-                                github_agents: local_computer
-                                    .map(|_| {
-                                        self.access.project(
-                                            &members.roster,
-                                            member,
-                                            folder,
-                                            WorkspaceView::GithubAgents,
-                                        )
-                                    })
-                                    .transpose()?,
-                                calendar_agents: local_computer
-                                    .map(|_| {
-                                        self.access.project(
-                                            &members.roster,
-                                            member,
-                                            folder,
-                                            WorkspaceView::CalendarAgents,
-                                        )
-                                    })
-                                    .transpose()?,
-                                inbox_chat: Some(self.access.project(
-                                    &members.roster,
-                                    member,
-                                    folder,
-                                    WorkspaceView::InboxChat,
-                                )?),
-                                agent_usage: Some(self.access.project(
-                                    &members.roster,
-                                    member,
-                                    folder,
-                                    WorkspaceView::AgentUsage,
-                                )?),
-                                calendar: self.access.project(
-                                    &members.roster,
-                                    member,
-                                    folder,
-                                    WorkspaceView::Calendar,
-                                )?,
-                                task_checks: match local_computer {
-                                    Some(host) => Some(
-                                        self.access
-                                            .checks_epoch(&members.roster, host, member, folder)?
-                                            .is_some(),
-                                    ),
-                                    None => None,
-                                },
-                                assistant_history: match local_computer {
-                                    Some(host) => match self.access.geni_epoch(
-                                        &members.roster,
-                                        host,
-                                        member,
-                                        folder,
-                                    )? {
-                                        Some(epoch) => Some(
-                                            self.access
-                                                .history_allowed(&member.keys.device, &epoch)?,
-                                        ),
-                                        None => None,
-                                    },
-                                    None => None,
-                                },
-                                geni: match local_computer {
-                                    Some(host) => Some(
-                                        self.access
-                                            .geni_epoch(&members.roster, host, member, folder)?
-                                            .is_some(),
-                                    ),
-                                    None => None,
-                                },
-                                can_start_here: self.access.project(
-                                    &members.roster,
-                                    member,
-                                    folder,
-                                    WorkspaceView::AgentSetup,
-                                )?,
+                                online: self.signal.present(&member.keys.device),
+                                ..rights
                             });
                         }
                     }
                 }
                 Err(_) => {
-                    notice =
-                        Some("This pairing needs to be renewed by the managing computer.".into());
+                    // It ran out or was taken back. Only a new invitation of
+                    // the managing computer brings this device back.
+                    notice = Some(PAIR_AGAIN.into());
                 }
             }
         }
@@ -580,7 +562,42 @@ impl Setup {
     }
 
     pub fn manage(&self, request: ManageDevices) -> Result<()> {
-        self.manager.lock().unwrap().queue(request)
+        // A computer in no group keeps its new name itself.
+        if let ManageDevices::Rename { device: None, name } = &request
+            && (Connection::configured().is_none()
+                || Vault::new(&self.root)?.read(Record::Membership)?.is_none())
+        {
+            if let Some(problem) = togle_session::device_name_problem(name, []) {
+                anyhow::bail!(problem);
+            }
+            return crate::computer::rename(name.trim());
+        }
+        let mut manager = self.manager.lock().unwrap();
+        // Taking a device back or naming it needs no relay, which may refuse
+        // the account. A new connection waits for this lock and reads the
+        // group again.
+        if !manager.status.online
+            && let ManageDevices::Remove { .. } | ManageDevices::Rename { .. } = &request
+        {
+            ensure!(
+                self.signal.refused() != Some(AccountRefused::GroupChanged),
+                "Another computer manages this group now. Make this change there."
+            );
+            let connection = Connection::configured().context("Pair this computer first")?;
+            let (vault, scope) = (Vault::new(&self.root)?, connection.scope());
+            match &request {
+                ManageDevices::Rename { device, name } => {
+                    manager::rename_offline(&vault, &scope, device.as_deref(), name, now()?)?;
+                }
+                ManageDevices::Remove { device } => {
+                    manager::remove_offline(&vault, &scope, device, now()?)?;
+                    manager.notice = Some("Device removed".into());
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        manager.queue(request)
     }
 
     pub fn inviting(&self) -> bool {
@@ -726,7 +743,7 @@ impl Setup {
         }
         ensure!(
             cfg!(feature = "geni-api"),
-            "This host cannot share To-do checks."
+            "This host cannot share automatic tasks."
         );
         let folder = broker::shared_folder().context("Share a project first.")?;
         let (identity, joined, at) = self.membership()?;
@@ -798,6 +815,27 @@ impl Setup {
         self.access.geni_epoch(peer.book, host, peer.pass, folder)
     }
 
+    /// What this phone may do here, for its own page about the devices. It is
+    /// only shown there. Every request asks for its right again.
+    pub fn phone_rights(&mut self, folder: &Path, peer: &Peer<'_>) -> Result<PairedPhone> {
+        ensure!(peer.pass.role == DeviceKind::Phone, "This is not a phone");
+        let (identity, joined, _) = self.membership()?;
+        ensure!(
+            joined.roster.owner() == peer.book.owner(),
+            "This phone belongs to another group"
+        );
+        let host = peer
+            .book
+            .trusted(&identity.public_keys().device, peer.now)
+            .filter(|host| cfg!(feature = "geni-api") && service_host(host.role));
+        let names = peer.book.display_names(peer.now);
+        let device = &peer.pass.keys.device;
+        Ok(PairedPhone {
+            name: names.display(device, &peer.pass.name).to_owned(),
+            ..self.access.phone(peer.book, host, peer.pass, folder)?
+        })
+    }
+
     /// A paired phone as it is right now. Its question goes on while the
     /// phone itself is not connected, so every step asks again.
     #[cfg(feature = "geni-api")]
@@ -821,310 +859,24 @@ impl Setup {
         run(self, &peer)
     }
 
-    fn membership(&self) -> Result<(Identity, JoinedDevice, u64)> {
-        let connection = Connection::configured().context("Device connections are unavailable")?;
-        let data = Vault::new(&self.root)?
-            .read(Record::Membership)?
-            .context("Pair this computer first")?;
-        let at = now()?;
-        let (identity, joined) = JoinedDevice::restore(&data, &connection.scope(), at)?;
-        Ok((identity, joined, at))
-    }
-
-    fn paired_peer(&self, host: &str) -> Result<drafts::PeerBinding> {
-        ensure!(
-            std::env::var_os("TOGLE_NATIVE_HEADLESS").is_none(),
-            "Only a desktop can open paired conversations"
-        );
-        let (identity, joined, at) = self.membership()?;
-        let local = identity.public_keys().device;
-        let local_pass = joined
-            .roster
-            .trusted(&local, at)
-            .filter(|pass| pass.role == DeviceKind::Computer)
-            .context("This computer is no longer paired")?;
-        let remote = joined
-            .roster
-            .trusted(host, at)
-            .filter(|pass| matches!(pass.role, DeviceKind::Computer | DeviceKind::Server))
-            .context("The other computer is no longer paired")?;
-        Ok(drafts::PeerBinding {
-            account: joined.relay_pass.account_id().into(),
-            owner: joined.roster.owner().device.clone(),
-            local,
-            local_membership: local_pass.membership(),
-            remote: host.into(),
-            remote_membership: remote.membership(),
-        })
-    }
-
-    pub fn start_read(
-        &mut self,
-        client: u64,
-        device: String,
-        task: Option<String>,
-        include_setup: bool,
-        rich_chat: bool,
-    ) -> Result<Reply> {
-        let binding = (rich_chat && (task.is_some() || include_setup))
-            .then(|| self.paired_peer(&device))
-            .transpose()?;
-        Ok(Reply::DeviceReadTicket(self.reads.start(
-            client,
-            device,
-            task,
-            include_setup,
-            rich_chat,
-            binding,
-        )?))
-    }
-
-    pub fn start_history(
-        &mut self,
-        client: u64,
-        host: &str,
-        window: togle_session::SessionWindow,
-    ) -> Result<Reply> {
-        let binding = self.paired_peer(host)?;
-        let ticket = self.reads.history(client, binding, window)?;
-        Ok(Reply::DeviceReadTicket(ticket))
-    }
-
-    pub fn start_earlier_chat(
-        &mut self,
-        client: u64,
-        host: &str,
-        task: String,
-        before: String,
-    ) -> Result<Reply> {
-        let binding = self.paired_peer(host)?;
-        let ticket = self.reads.earlier_chat(client, binding, task, before)?;
-        Ok(Reply::DeviceReadTicket(ticket))
-    }
-
-    pub fn start_message(
-        &mut self,
-        client: u64,
-        host: &str,
-        message: togle_session::PairedMessage,
-    ) -> Result<Reply> {
-        let binding = self.paired_peer(host)?;
-        ensure!(
-            !message.link_task || message.conversation.is_some(),
-            "Review the agent before creating a task."
-        );
-        self.reads.message(client, binding, message)
-    }
-
-    pub fn start_agent_usage(&mut self, client: u64, host: &str) -> Result<Reply> {
-        let binding = self.paired_peer(host)?;
-        Ok(Reply::DeviceReadTicket(
-            self.reads.agent_usage(client, binding)?,
-        ))
-    }
-
-    pub fn start_service(
-        &mut self,
-        client: u64,
-        host: &str,
-        scope: &str,
-        request: togle_session::group_reports::Request,
-    ) -> Result<Reply> {
-        let binding = self.paired_peer(host)?;
-        ensure!(
-            binding.project_tasks_scope()? == scope,
-            "Pairing changed. Refresh this view before continuing."
-        );
-        ensure!(request.valid(), "Invalid service request");
-        Ok(Reply::DeviceReadTicket(
-            self.reads.service(client, binding, request)?,
-        ))
-    }
-
-    pub fn start_project_tasks(&mut self, client: u64, host: &str) -> Result<Reply> {
-        let binding = self.paired_peer(host)?;
-        Ok(Reply::DeviceReadTicket(
-            self.reads.project_tasks(client, binding)?,
-        ))
-    }
-
-    pub fn start_task_change(
-        &mut self,
-        client: u64,
-        host: &str,
-        scope: &str,
-        change: togle_session::ProjectTaskChange,
-    ) -> Result<Reply> {
-        let binding = self.paired_peer(host)?;
-        ensure!(
-            binding.project_tasks_scope()? == scope,
-            "Pairing changed. Reopen Tasks."
-        );
-        ensure!(change.valid(), "Invalid task change");
-        Ok(Reply::DeviceReadTicket(
-            self.reads.task_change(client, binding, change)?,
-        ))
-    }
-
-    pub fn read_result(&mut self, client: u64, ticket: u64) -> Result<Reply> {
-        let (mut reply, metadata) = self.reads.result(client, ticket)?;
-        if let Reply::PairedTerminal(view) = &reply {
-            self.check_terminal_binding(client, view.handle)?;
-        }
-        if let Some(reads::ReadContext::Workspace(binding)) = &metadata {
-            ensure!(
-                *binding == self.paired_peer(&binding.remote)?,
-                "Pairing changed. Refresh this device to load its shared data."
-            );
-        }
-        if let (Reply::PairedChat(view), Some(reads::ReadContext::Draft(binding, task))) =
-            (&mut reply, metadata)
-        {
-            ensure!(
-                binding == self.paired_peer(&binding.remote)?,
-                "Pairing changed. Reopen this conversation."
-            );
-            let Some(conversation) = view.conversation.clone() else {
-                return Ok(reply);
-            };
-            let draft = (|| {
-                let runner = view
-                    .runner
-                    .clone()
-                    .context("The paired host did not identify this agent")?;
-                let scope = binding.scope(&task, &runner, &conversation)?;
-                drafts::reconcile(&self.root, scope, runner, conversation, &view.receipts)
-            })();
-            match draft {
-                Ok(draft) => view.draft = Some(draft),
-                Err(error) => {
-                    view.can_send = false;
-                    view.draft_error = Some(error.to_string());
-                }
-            }
-        }
-        Ok(reply)
-    }
-
-    pub fn open_terminal(
-        &mut self,
-        client: u64,
-        device: String,
-        task: String,
-        pane: Option<String>,
-        live: bool,
-    ) -> Result<Reply> {
-        let binding = self.paired_peer(&device)?;
-        self.reads.open_terminal(client, binding, task, pane, live)
-    }
-
-    pub fn terminal(
-        &mut self,
-        client: u64,
-        handle: u64,
-        request: PairedTerminalRequest,
-    ) -> Result<Reply> {
-        let known = match request {
-            PairedTerminalRequest::Close => true,
-            // A window asks for these many times in a second. The device
-            // connection checks the pairing with every message as well.
-            PairedTerminalRequest::Follow { .. } | PairedTerminalRequest::Input { .. } => {
-                self.reads.checked_lately(handle)
-            }
-            _ => false,
-        };
-        if !known {
-            self.check_terminal_binding(client, handle)?;
-        }
-        self.reads.terminal(client, handle, request)
-    }
-
-    fn check_terminal_binding(&mut self, client: u64, handle: u64) -> Result<()> {
-        let binding = self.reads.terminal_binding(client, handle)?;
-        if self
-            .paired_peer(&binding.remote)
-            .is_ok_and(|current| *binding == current)
-        {
-            return Ok(());
-        }
-        let _ = self
-            .reads
-            .terminal(client, handle, PairedTerminalRequest::Close);
-        anyhow::bail!("Pairing changed. Reopen Terminal.")
-    }
-
-    pub fn edit_draft(&mut self, client: u64, request: PairedDraftRequest) -> Result<Reply> {
-        let PairedDraftRequest {
-            device,
-            task,
-            runner,
-            conversation,
-            scope,
-            version,
-            edit,
-        } = request;
-        let binding = self.paired_peer(&device)?;
-        ensure!(
-            scope == binding.scope(&task, &runner, &conversation)?,
-            "Pairing or agent changed. Reopen this conversation."
-        );
-        let draft = drafts::edit(&self.root, scope, runner, conversation, version, |row| {
-            match &edit {
-                PairedDraftEdit::Save { text, quote } => {
-                    ensure!(text.len() <= 16_000, "Drafts can be up to 16 KB");
-                    row.text.clone_from(text);
-                    row.quote.clone_from(quote);
-                }
-                PairedDraftEdit::Clear { id } => {
-                    ensure!(
-                        row.pending
-                            .as_ref()
-                            .is_some_and(|pending| pending.id == *id),
-                        "The saved reply no longer matches"
-                    );
-                    row.pending = None;
-                }
-                PairedDraftEdit::Send => {
-                    ensure!(
-                        row.pending.is_none(),
-                        "Check the earlier reply before sending another"
-                    );
-                    reads::validate_reply(&row.text)?;
-                    row.pending = Some(PairedDraftReply {
-                        id: reads::request_id()?,
-                        text: std::mem::take(&mut row.text),
-                        quote: row.quote.take(),
-                    });
-                }
-            }
-            Ok(())
-        })?;
-        if matches!(edit, PairedDraftEdit::Send) {
-            let dispatch = self.reads.durable_reply(client, binding, task, &draft);
-            let (ticket, notice) = match dispatch {
-                Ok(ticket) => (Some(ticket), None),
-                Err(error) => (None, Some(error.to_string())),
-            };
-            Ok(Reply::PairedChatDraftTicket {
-                draft,
-                ticket,
-                notice,
-            })
-        } else {
-            Ok(Reply::PairedChatDraft(draft))
-        }
+    /// Whether a paired device may write to agents here at this moment. An
+    /// error says that nobody can tell now.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn writes(&mut self, device: &str, joined: Option<u64>) -> Result<bool> {
+        self.standing()?.writes(&mut self.access, device, joined)
     }
 
     pub fn run(&mut self, operation: Operation) -> Result<()> {
         ensure!(!self.busy(), "Finish the current device setup first");
         let connection = Connection::configured()
-            .context("The account and relay are unavailable in this Dev host")?;
+            .context("This build of Togle can’t sign in or connect devices")?;
         let root = self.root.clone();
+        let signal = self.signal.clone();
         let (tx, rx) = sync_channel(1);
         std::thread::Builder::new()
             .name("togle-device-setup".into())
             .spawn(move || {
-                let result = execute(&root, connection, operation);
+                let result = execute(&root, connection, operation, &signal);
                 let _ = tx.send(result);
             })?;
         self.worker = Some(rx);
@@ -1133,7 +885,12 @@ impl Setup {
     }
 }
 
-fn execute(root: &std::path::Path, connection: Connection, operation: Operation) -> Result<String> {
+fn execute(
+    root: &std::path::Path,
+    connection: Connection,
+    operation: Operation,
+    signal: &Signal,
+) -> Result<String> {
     let account = Account::new(&connection.account_origin, &connection.public_key)?;
     let vault = Vault::new(root)?;
     match operation {
@@ -1142,24 +899,62 @@ fn execute(root: &std::path::Path, connection: Connection, operation: Operation)
             Ok(togle_session::server_setup::SENT_NOTICE.into())
         }
         Operation::Verify { email, code } => {
+            let group = current_group(&vault, &connection)?;
             ensure!(
-                !current_group(&vault, &connection)?,
+                group.is_none() || vault.read(Record::Account)?.is_none(),
                 "This device already belongs to a group"
             );
             let session = account.verify(email.trim(), code.0.trim(), now()?)?;
+            // The devices of the group know this computer by its account.
+            if group.is_some_and(|owner| owner != session.user()) {
+                let _ = account.sign_out(&session);
+                anyhow::bail!("Sign in with the account that paired this computer");
+            }
+            let _one = SIGN_IN.lock().unwrap_or_else(|error| error.into_inner());
             vault.save(Record::Account, &session.store_payload()?)?;
+            RENEWALS.fetch_add(1, Ordering::AcqRel);
+            signal.refuse(None);
             Ok("Signed in to your Togle account".into())
         }
+        Operation::SignOut => sign_out::run(&vault, &account, signal),
         Operation::Join {
             invitation,
             name,
             replace,
         } => join(&vault, &account, connection, invitation, &name, replace),
-        Operation::Create(name) => start_group(&vault, &account, connection, &name, None),
+        Operation::Create(name) => start_group(&vault, &account, connection, &name, None, signal),
         Operation::Recover { name, key } => {
-            start_group(&vault, &account, connection, &name, Some(key))
+            start_group(&vault, &account, connection, &name, Some(key), signal)
         }
     }
+}
+
+/// One change of the saved sign-in at a time. The account service takes each
+/// refresh token once, and a renewed sign-in must not undo a sign-out.
+static SIGN_IN: Mutex<()> = Mutex::new(());
+
+/// How often this host renewed the sign-in. What the account includes is asked
+/// again after each.
+static RENEWALS: AtomicU64 = AtomicU64::new(0);
+
+fn renewals() -> u64 {
+    RENEWALS.load(Ordering::Acquire)
+}
+
+/// The saved sign-in, renewed when it ran out.
+fn signed_in(vault: &Vault, account: &Account, at: u64) -> Result<AccountSession> {
+    let _one = SIGN_IN.lock().unwrap_or_else(|error| error.into_inner());
+    let data = vault
+        .read(Record::Account)?
+        .context("Sign in to your Togle account first")?;
+    let session = account.restore(&data)?;
+    if session.access(at).is_some() {
+        return Ok(session);
+    }
+    let renewed = account.refresh(&session, at)?.ok_or(NoAnswer::SignIn)?;
+    vault.save(Record::Account, &renewed.store_payload()?)?;
+    RENEWALS.fetch_add(1, Ordering::AcqRel);
+    Ok(renewed)
 }
 
 fn start_group(
@@ -1168,6 +963,7 @@ fn start_group(
     connection: Connection,
     name: &str,
     recovery: Option<SecretText>,
+    signal: &Signal,
 ) -> Result<String> {
     ensure!(
         std::env::var_os("TOGLE_NATIVE_HEADLESS").is_none(),
@@ -1177,17 +973,8 @@ fn start_group(
         vault.read(Record::Membership)?.is_none(),
         "This device already has pairing records"
     );
-    let data = vault
-        .read(Record::Account)?
-        .context("Sign in to your Togle account first")?;
-    let mut session = account.restore(&data)?;
     let at = now()?;
-    if session.access(at).is_none() {
-        session = account
-            .refresh(&session, at)?
-            .context("Sign in to the Togle account again")?;
-        vault.save(Record::Account, &session.store_payload()?)?;
-    }
+    let session = signed_in(vault, account, at)?;
     let scope = connection.scope();
     let draft = match vault.read(Record::GroupDraft)? {
         Some(value) => GroupDraft::restore(&value, &scope, session.user())?,
@@ -1199,10 +986,14 @@ fn start_group(
     };
     let relay = RelayEndpoint::parse(&connection.relay)?;
     let access = session.access(at).context("The Togle sign-in expired")?;
-    let (identity, group) = match &recovery {
-        Some(key) => draft.recover(&relay, access, &key.0, at)?,
-        None => draft.create(&relay, access, at)?,
+    let opened = match &recovery {
+        Some(key) => draft.recover(&relay, access, &key.0, at),
+        None => draft.create(&relay, access, at),
     };
+    if let Err(error) = &opened {
+        signal.refuse(error.downcast_ref::<AccountRefused>().copied());
+    }
+    let (identity, group) = opened?;
     vault.save(
         Record::Membership,
         &group.store_payload(&identity, &scope, at)?,
@@ -1232,17 +1023,8 @@ fn join(
             "This device does not have an existing device group"
         }
     );
-    let data = vault
-        .read(Record::Account)?
-        .context("Sign in to your Togle account first")?;
-    let mut session = account.restore(&data)?;
     let at = now()?;
-    if session.access(at).is_none() {
-        session = account
-            .refresh(&session, at)?
-            .context("Sign in to your Togle account again")?;
-        vault.save(Record::Account, &session.store_payload()?)?;
-    }
+    let session = signed_in(vault, account, at)?;
     let access = session.access(at).context("The Togle sign-in expired")?;
     let identity = Identity::generate()?;
     let invite = Invitation::parse(&code.0)?;
@@ -1281,11 +1063,12 @@ fn join(
     Ok("Device paired".into())
 }
 
-fn current_group(vault: &Vault, connection: &Connection) -> Result<bool> {
+/// The account that the group of this device belongs to.
+fn current_group(vault: &Vault, connection: &Connection) -> Result<Option<String>> {
     let at = now()?;
-    Ok(vault
-        .read(Record::Membership)?
-        .is_some_and(|data| JoinedDevice::restore(&data, &connection.scope(), at).is_ok()))
+    let saved = vault.read(Record::Membership)?;
+    let group = saved.and_then(|data| JoinedDevice::restore(&data, &connection.scope(), at).ok());
+    Ok(group.map(|(_, joined)| joined.relay_pass.account_id().to_owned()))
 }
 
 pub(crate) fn now() -> Result<u64> {

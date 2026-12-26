@@ -40,15 +40,23 @@ pub(crate) mod pending_questions;
 #[cfg(feature = "reach-setup")]
 pub(crate) use messages::Typed;
 #[cfg(feature = "reach-setup")]
-pub(crate) use requests::Lease as YoloLease;
+pub(crate) use requests::{Lease as YoloLease, Sees as YoloSees};
+#[cfg(feature = "geni-api")]
+pub(crate) mod partner;
 mod profile;
 pub(crate) mod prompt;
 mod queue;
+pub(crate) mod reading;
 mod requests;
 mod resume;
 #[cfg(test)]
 pub(crate) mod scripted;
+#[cfg(feature = "geni-api")]
+pub(crate) mod sealed;
 mod status;
+#[cfg(feature = "geni-api")]
+pub(crate) mod team;
+pub(crate) mod tools;
 mod transcript;
 mod turns;
 #[cfg(feature = "geni-api")]
@@ -56,7 +64,7 @@ pub(crate) use transcript::review::Turn as CheckedTurn;
 
 pub(crate) use history::{
     CopiedCodex, can_resume, copied_codex, copied_messages, copied_sessions, earlier_saved_chat,
-    older_saved, saved, saved_chat,
+    older_saved, records, saved, saved_chat,
 };
 use history::{archive, base_archive, persist};
 #[cfg(feature = "reach-setup")]
@@ -67,6 +75,9 @@ pub(crate) use legacy_claude::stage as stage_legacy_claude;
 pub(crate) use profile::replace_generation;
 #[cfg(feature = "geni-api")]
 pub(crate) use profile::{assistant_generation, worker_binding};
+#[cfg(feature = "reach-setup")]
+pub(crate) use queue::Senders;
+pub(crate) use requests::Seen;
 pub(crate) use transcript::Older;
 
 const DIRECTORY: &str = "terminal-sessions";
@@ -295,6 +306,17 @@ pub(crate) struct BoundJournal {
     /// Where Claude Code asks for permission.
     address: Option<requests::Address>,
     sending: Mutex<Option<Sending>>,
+    /// How its agent works with other sessions.
+    tools: OnceLock<tools::Tools>,
+    /// Whether the paired devices that wrote to it still may.
+    senders: OnceLock<queue::Senders>,
+    /// Messages of other sessions whose right ended. They never go in, also
+    /// when the same right is there again.
+    #[cfg_attr(not(feature = "geni-api"), allow(dead_code))]
+    kept_back: Mutex<Vec<PairedReply>>,
+    /// A test says that the agent takes something in.
+    #[cfg(test)]
+    pub(crate) busy: std::sync::atomic::AtomicBool,
 }
 
 impl std::ops::Deref for Journal {
@@ -347,6 +369,19 @@ impl Outgoing {
         interrupt: bool,
     ) -> Result<()> {
         self.journal.send_or_wait(text, version, quote, interrupt)
+    }
+
+    /// Sends what waited for the agent, unless it does something else by now.
+    pub(crate) fn release(self) {
+        let mut state = self.journal.state.lock().unwrap();
+        if state.takes_batch() {
+            // A failure stays with the queue, where the person sees it.
+            let _ = self.journal.release(&mut state);
+        }
+    }
+
+    pub(crate) fn control(self, control: togle_session::TurnControl) -> Result<Option<Draft>> {
+        self.journal.control(control)
     }
 }
 
@@ -438,6 +473,12 @@ impl State {
         self.stopped.watch(working, presses, asked);
         let said = self.evidence.commands_since().is_some();
         self.status.rests() && (said || self.stopped.left(agent))
+    }
+
+    /// Someone ended the last turn. An agent does not start the next one.
+    fn was_stopped(&self) -> bool {
+        let report = self.evidence.report(self.archive.progress.report());
+        report.is_some_and(|report| report.event == status::Event::Interrupted)
     }
 
     fn can_resume(&self) -> bool {
@@ -579,6 +620,12 @@ fn thread_id() -> Result<String> {
 }
 
 impl Journal {
+    fn keep_tools(&self, tools: Option<tools::Tools>) {
+        if let Some(tools) = tools {
+            let _ = self.tools.set(tools);
+        }
+    }
+
     pub fn launch(
         root: &Path,
         id: u64,
@@ -621,9 +668,14 @@ impl Journal {
                 ))
             })
             .transpose()?;
+        let handed = tools::Tools::open(root, provider);
+        if let Some(handed) = &handed {
+            tools::join(provider, &mut args, &handed.arguments);
+        }
         args.extend(hearing.arguments());
-        let agent = Some((provider, account.home.as_path()));
-        let mut process = Process::spawn_in(id, program, args, folder, agent)?;
+        let agent = (provider, account.home.as_path());
+        let key = handed.as_ref().map(|handed| &handed.key);
+        let mut process = Process::spawn_agent(id, program, args, folder, agent, key)?;
         process.session.label = Some(profile.label());
         process.session.cli = Some(profile);
         process.session.updated_at = process.updated_millis();
@@ -645,8 +697,12 @@ impl Journal {
             binding: Some(thread_id()?),
         };
         let path = root.join(DIRECTORY).join(format!("{id}.json"));
-        ensure!(!path.try_exists()?, "The session ID already exists");
+        ensure!(
+            !crate::save::exists(&path)?,
+            "The session ID already exists"
+        );
         let (process, journal) = Self::attach(process, path, record, hearing)?;
+        journal.keep_tools(handed.map(|handed| handed.tools));
         journal.state.lock().unwrap().launch = launch;
         Ok((process, journal))
     }
@@ -755,6 +811,11 @@ impl Journal {
                 requests,
                 address,
                 sending: Mutex::default(),
+                tools: OnceLock::new(),
+                senders: OnceLock::new(),
+                kept_back: Mutex::default(),
+                #[cfg(test)]
+                busy: Default::default(),
             }),
         }
     }
@@ -862,7 +923,8 @@ impl Journal {
             "Wait for the agent to finish and return to an empty prompt"
         );
         ensure!(
-            state.archive.queue.is_empty() && state.archive.progress.queued().is_empty(),
+            state.archive.queue.iter().all(|row| row.withheld)
+                && state.archive.progress.queued().is_empty(),
             "The agent still has queued messages"
         );
         let draft = &state.archive.draft;
@@ -882,8 +944,21 @@ impl Journal {
 
     /// Ends what an earlier turn left running, and says how many commands.
     pub fn end_commands(&self) -> Result<usize> {
-        anyhow::ensure!(!self.port.ended(), "This session ended.");
+        self.end_left(&mut self.state.lock().unwrap())
+    }
+
+    /// The same for another device. It means what the turn that it saw left
+    /// running, so a later turn keeps its commands.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn end_commands_of(&self, turn: Option<&str>, asked: u64) -> Result<usize> {
         let mut state = self.state.lock().unwrap();
+        state.status(&self.port);
+        state.turns.meant(turn, asked)?;
+        self.end_left(&mut state)
+    }
+
+    fn end_left(&self, state: &mut State) -> Result<usize> {
+        anyhow::ensure!(!self.port.ended(), "This session ended.");
         let since = state.evidence.commands_since();
         Ok(state.stopped.end(self.session.pid, since))
     }
@@ -919,7 +994,8 @@ impl Journal {
             return None;
         }
         let first = record.messages.iter().find(|row| row.user)?;
-        (first.meta.delivery == Some(togle_session::ChatDelivery::Delivered)
+        (first.by_person()
+            && first.meta.delivery == Some(togle_session::ChatDelivery::Delivered)
             && first.images.is_empty()
             && !first.text.starts_with("[Image]")
             && (!first.id.starts_with("terminal-") || first.id == "terminal-1"))
@@ -1143,14 +1219,22 @@ impl Ready {
             };
             (record.session.folder.clone(), path)
         };
-        let agent = Some((provider, account.home.as_path()));
+        let agent = (provider, account.home.as_path());
+        // A screen of an agent that already runs takes no new options.
+        let handed = (!attaching)
+            .then(|| tools::Tools::open(root, provider))
+            .flatten();
+        if let Some(handed) = &handed {
+            tools::join(provider, &mut args, &handed.arguments);
+        }
         let hearing = if attaching {
             requests::Hearing::terminal_only(record.next_review)
         } else {
             requests::Hearing::open(root, provider, &folder, record.next_review)
         };
         args.extend(hearing.arguments());
-        let mut process = Process::spawn_in(id, program, args, folder, agent)?;
+        let key = handed.as_ref().map(|handed| &handed.key);
+        let mut process = Process::spawn_agent(id, program, args, folder, agent, key)?;
         process.session.imported = record.session.imported.clone();
         process.session.label = record
             .session
@@ -1162,7 +1246,9 @@ impl Ready {
         process.session.updated_at = process.updated_millis();
         record.session = process.session.clone();
         record.progress.forget_queue();
-        Journal::attach(process, path, record, hearing)
+        let (process, journal) = Journal::attach(process, path, record, hearing)?;
+        journal.keep_tools(handed.map(|handed| handed.tools));
+        Ok((process, journal))
     }
 
     /// `job` runs in the background already: Togle only opens its screen.

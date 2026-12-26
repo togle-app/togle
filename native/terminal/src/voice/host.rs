@@ -131,7 +131,7 @@ pub fn run(link: &mut dyn Link, orders: &Receiver<VoiceCommand>, say: &dyn Fn(Sa
             Err(Problem::Gone(reason)) => {
                 if dictation.take().is_some() || about_dictation {
                     say(Said::Lost(
-                        "Togle's host stopped answering. Try dictation again.".into(),
+                        "Togle stopped answering. Try dictation again.".into(),
                     ));
                 } else {
                     say(Said::Refused(reason));

@@ -30,6 +30,7 @@ fn view() -> CheckView {
         }],
         reading_usage: false,
         meeting: false,
+        automatic: None,
     }
 }
 
@@ -104,6 +105,35 @@ fn leaving_the_panel_cancels_an_unsent_start_and_never_replays_a_sent_one() {
         checks.receive(view());
         assert!(checks.take_request().is_none() && !checks.writing());
     }
+}
+
+#[test]
+fn a_change_waits_for_no_list_and_a_list_for_no_folder() {
+    let mut checks = Checks::default();
+    checks.open(None);
+    checks.take_request();
+    checks.receive(view());
+    let save = checks.draft.save(&view()).unwrap();
+    checks.queued = Some(Request::Open);
+    checks.take_request();
+    checks.hurry();
+    assert!(checks.waits(), "nothing else has to go out");
+    checks.queued = Some(save);
+    checks.hurry();
+    assert!(!checks.waits());
+    assert!(matches!(checks.take_request(), Some(Request::Save { .. })));
+    checks.hurry();
+    assert!(checks.waits(), "a change that is out stays");
+
+    let mut checks = Checks::default();
+    checks.open(None);
+    checks.take_request();
+    checks.moved();
+    // The list of the folder from before comes too late.
+    assert!(!checks.waits());
+    checks.receive(view());
+    assert!(checks.view.is_none());
+    assert!(matches!(checks.take_request(), Some(Request::Open)));
 }
 
 #[test]
@@ -190,6 +220,13 @@ fn every_worker_fits_the_page_and_can_be_chosen_by_name() {
         panel.take_request();
         panel.receive(initial.clone());
         panel.draft.toggle(&initial.items[0].at);
+        let list = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)]| {
+            let list = nodes.iter().find(|(_, node)| {
+                let label = node.label().unwrap_or_default();
+                label.starts_with("Run on: ") && node.supports_action(Action::Click)
+            });
+            list.expect("the list of workers").0
+        };
         let mut draw = |target| {
             let mut input = RawInput {
                 screen_rect: Some(screen),
@@ -212,20 +249,10 @@ fn every_worker_fits_the_page_and_can_be_chosen_by_name() {
             frame.platform_output.accesskit_update.unwrap().nodes
         };
         draw(None);
-        let mut nodes = draw(None);
-        // The phone shows every worker. The desktop lists them on a press.
-        if density == Density::Desktop {
-            let list = nodes
-                .iter()
-                .find(|(_, node)| {
-                    node.label() == Some("Run on") && node.supports_action(Action::Click)
-                })
-                .expect("the list of workers");
-            let list = list.0;
-            draw(Some(list));
-            draw(None);
-            nodes = draw(None);
-        }
+        let nodes = draw(None);
+        draw(Some(list(&nodes)));
+        draw(None);
+        let nodes = draw(None);
         let mut target = None;
         for row in &initial.workers {
             let (id, node) = nodes
@@ -237,10 +264,8 @@ fn every_worker_fits_the_page_and_can_be_chosen_by_name() {
                 bounds.x0 >= 0. && bounds.x1 <= f64::from(width) && bounds.width() > 90.,
                 "{density:?} {bounds:?}"
             );
-            if density == Density::Touch {
-                // A long name continues on the next line.
-                assert!(bounds.height() >= 40.9, "{bounds:?}");
-            }
+            // A long name continues on the next line.
+            assert!(bounds.height() >= 33.9, "{bounds:?}");
             if row.key == "2" {
                 target = Some(*id);
             }
@@ -248,4 +273,38 @@ fn every_worker_fits_the_page_and_can_be_chosen_by_name() {
         draw(Some(target.unwrap()));
         assert_eq!(panel.draft.worker.as_deref(), Some("2"));
     }
+}
+
+/// What goes to the computer is what the page showed at the press.
+#[test]
+fn a_press_changes_the_choice_and_only_the_last_one_sends_it() {
+    let mut checks = Checks::default();
+    checks.open(None);
+    checks.take_request();
+    checks.receive(view());
+    let item = view().items[1].at.clone();
+    assert_eq!(checks.press(Press::Every(Frequency::Daily)), None);
+    checks.press(Press::Toggle(item.clone()));
+    checks.press(Press::Agent("checked".into()));
+    assert!(checks.dirty() && checks.take_request().is_none());
+    assert_eq!(checks.press(Press::Folder), Some(Leads::Folder));
+
+    // Another folder has other agents.
+    checks.moved();
+    assert!(matches!(checks.take_request(), Some(Request::Open)));
+    checks.receive(view());
+    let save = checks.draft.save(&view()).unwrap();
+    checks.press(Press::Send(save));
+    let Some(Request::Save {
+        frequency: Frequency::Daily,
+        batch: Some(batch),
+        ..
+    }) = checks.take_request()
+    else {
+        panic!("nothing went out")
+    };
+    assert_eq!(batch.items, [item]);
+
+    assert_eq!(checks.press(Press::Tasks), Some(Leads::Tasks));
+    assert!(!checks.shown());
 }

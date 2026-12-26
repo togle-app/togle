@@ -34,6 +34,10 @@ pub(crate) struct Script {
     pub blind: bool,
     /// Escape does not end the turn.
     pub stubborn: bool,
+    /// Paired devices without access.
+    pub lost: Vec<String>,
+    /// Nobody can tell who has access.
+    pub unsure: bool,
 }
 
 /// The program itself: what it draws, and what someone typed into it.
@@ -93,13 +97,26 @@ impl Journal {
 
     /// The host looks at what waits, now and some seconds later.
     pub(crate) fn later(&self, seconds: u64) {
-        self.advance();
+        if let Some(waiting) = self.due_after(seconds) {
+            waiting.release();
+        }
+    }
+
+    /// What goes in some seconds later, before it does.
+    pub(crate) fn due_after(&self, seconds: u64) -> Option<Outgoing> {
+        self.pass_on();
         let by = Duration::from_secs(seconds);
         let mut state = self.state.lock().unwrap();
         state.hold.age(by);
         state.idle = state.idle.and_then(|at| at.checked_sub(by));
         drop(state);
-        self.advance();
+        self.advance()
+    }
+
+    pub(crate) fn pass_on(&self) {
+        if let Some(waiting) = self.advance() {
+            waiting.release();
+        }
     }
 }
 
@@ -124,6 +141,15 @@ impl Cli {
 
     pub fn stays(&self) {
         self.journal.stays();
+    }
+
+    /// Paired devices have the rights that `senders` finds.
+    #[cfg(feature = "reach-setup")]
+    pub fn for_devices(mode: Mode, senders: super::Senders) -> Self {
+        let mut cli = Self::new(mode);
+        let bound = Arc::get_mut(&mut cli.journal.bound).unwrap();
+        bound.senders = OnceLock::from(senders);
+        cli
     }
 
     fn with(root: tempfile::TempDir, archive: Archive, mode: Mode) -> Self {
@@ -153,6 +179,16 @@ impl Cli {
             requests.clone(),
             None,
         );
+        let known = script.clone();
+        journal.asks_first(Box::new(move |rows| {
+            let script = known.lock().unwrap();
+            ensure!(!script.unsure, "The list of devices is not readable");
+            let lost = |row: &&&QueuedMessage| {
+                row.asked_by()
+                    .any(|(device, _)| script.lost.iter().any(|gone| gone == device))
+            };
+            Ok(rows.iter().filter(lost).map(|row| row.id).collect())
+        }));
         // A turn that Togle never saw is not one that it can stop.
         journal.chat();
         let program = Program {
@@ -200,6 +236,16 @@ impl Cli {
 
     pub fn fail(&self, code: u32) {
         self.program.stage.fail(code);
+    }
+
+    /// The program's own record shows what it was sent.
+    pub fn recorded(&self) {
+        let mut state = self.journal.state.lock().unwrap();
+        for row in &mut state.archive.messages {
+            if row.user {
+                row.meta.delivery = Some(togle_session::ChatDelivery::Delivered);
+            }
+        }
     }
 
     pub fn queued(&self) -> Vec<String> {

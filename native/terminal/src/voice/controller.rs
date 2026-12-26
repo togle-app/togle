@@ -989,6 +989,7 @@ mod tests {
                 speech: SpeechState::Asleep,
                 online: None,
                 editor: None,
+                setup: None,
             });
             Self {
                 controller,

@@ -1,14 +1,14 @@
-//! The phone terminal's alternate bottom bar. Tapping a key keeps the
-//! editor focused. Changing pane or leaving Terminal releases every modifier.
-use super::{ABOVE_KEYS, LiveTerminal, MAX_TERMINAL_WRITE};
+//! The keys in the place of the line below the terminal. Tapping a key keeps
+//! the editor focused. Changing pane or leaving Terminal releases every
+//! modifier.
+use super::{LiveTerminal, MAX_TERMINAL_WRITE};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use togle_native_terminal::{
     keyboard::{self, Held},
+    pages::terminal::{BESIDE_KEYS, FOOT, FootPress, beside_keys},
     theme::palette,
-    ui::{
-        Answer, Answers, Density, Edges, ToolbarIcon, dialog,
-        page::{ButtonStyle, Words},
-    },
+    ui::Edges,
+    view::{self, Look},
 };
 
 #[derive(Default)]
@@ -108,7 +108,7 @@ fn key(ui: &mut Ui, label: &str, name: &str, held: bool) -> egui::Response {
     let arrow = matches!(label, "↑" | "↓" | "←" | "→");
     let font = egui::FontId::monospace(if arrow { 21. } else { 14. });
     let width = (label.chars().count() as f32 * 9. + 14.).max(39.);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, FOOT), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), held, name)
     });
@@ -129,73 +129,75 @@ fn key(ui: &mut Ui, label: &str, name: &str, held: bool) -> egui::Response {
 
 fn row(ui: &mut Ui, keys: &mut Keyboard, free: bool) -> Option<Action> {
     let mut result = None;
-    ui.add_space(ABOVE_KEYS);
-    let width = (ui.available_width() - 46.).max(50.);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.;
-        egui::ScrollArea::horizontal()
-            .id_salt("terminal-keys")
-            .max_width(width)
-            .max_height(46.)
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (name, label, action) in [
-                        ("Escape", "Esc", Action::Key(Key::Escape, Modifiers::NONE)),
-                        ("Tab", "Tab", Action::Key(Key::Tab, Modifiers::NONE)),
-                        ("Shift Tab", "⇧Tab", Action::Key(Key::Tab, Modifiers::SHIFT)),
-                        ("Up", "↑", Action::Key(Key::ArrowUp, Modifiers::NONE)),
-                        ("Down", "↓", Action::Key(Key::ArrowDown, Modifiers::NONE)),
-                        ("Control", "Ctrl", Action::Ctrl),
-                        ("Control C", "^C", Action::Key(Key::C, Modifiers::CTRL)),
-                        ("Alt", "Alt", Action::Alt),
-                        ("Left", "←", Action::Key(Key::ArrowLeft, Modifiers::NONE)),
-                        ("Right", "→", Action::Key(Key::ArrowRight, Modifiers::NONE)),
-                        ("Home", "Home", Action::Key(Key::Home, Modifiers::NONE)),
-                        ("End", "End", Action::Key(Key::End, Modifiers::NONE)),
-                        ("Page up", "PgUp", Action::Key(Key::PageUp, Modifiers::NONE)),
-                        (
-                            "Page down",
-                            "PgDn",
-                            Action::Key(Key::PageDown, Modifiers::NONE),
-                        ),
-                        ("Delete", "Del", Action::Key(Key::Delete, Modifiers::NONE)),
-                    ] {
-                        let selected = match action {
-                            Action::Ctrl => keys.held.ctrl,
-                            Action::Alt => keys.held.alt,
-                            _ => false,
-                        };
-                        let button = key(ui, label, name, selected);
-                        let pressed = match action {
-                            Action::Key(
-                                direction @ (Key::ArrowUp
-                                | Key::ArrowDown
-                                | Key::ArrowLeft
-                                | Key::ArrowRight),
-                                _,
-                            ) => keys.arrow(&button, direction, free),
-                            _ => button.clicked(),
-                        };
-                        if pressed {
-                            result = Some(action);
-                        }
+    let p = palette(ui.visuals());
+    let (_, place) = ui.allocate_space(egui::vec2(ui.available_width(), FOOT));
+    ui.painter().rect_filled(place, 0, p.list);
+    let line = egui::Stroke::new(1_f32, p.line);
+    ui.painter().hline(place.x_range(), place.top() + 0.5, line);
+    let beside = egui::pos2(place.right() - BESIDE_KEYS, place.top());
+    let beside = egui::Rect::from_min_max(beside, place.max);
+    let mut line = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    line.spacing_mut().item_spacing.x = 0.;
+    egui::ScrollArea::horizontal()
+        .id_salt("terminal-keys")
+        .max_width((beside.left() - place.left()).max(50.))
+        .max_height(FOOT)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(&mut line, |ui| {
+            ui.horizontal(|ui| {
+                for (name, label, action) in [
+                    ("Escape", "Esc", Action::Key(Key::Escape, Modifiers::NONE)),
+                    ("Tab", "Tab", Action::Key(Key::Tab, Modifiers::NONE)),
+                    ("Shift Tab", "⇧Tab", Action::Key(Key::Tab, Modifiers::SHIFT)),
+                    ("Up", "↑", Action::Key(Key::ArrowUp, Modifiers::NONE)),
+                    ("Down", "↓", Action::Key(Key::ArrowDown, Modifiers::NONE)),
+                    ("Control", "Ctrl", Action::Ctrl),
+                    ("Control C", "^C", Action::Key(Key::C, Modifiers::CTRL)),
+                    ("Alt", "Alt", Action::Alt),
+                    ("Left", "←", Action::Key(Key::ArrowLeft, Modifiers::NONE)),
+                    ("Right", "→", Action::Key(Key::ArrowRight, Modifiers::NONE)),
+                    ("Home", "Home", Action::Key(Key::Home, Modifiers::NONE)),
+                    ("End", "End", Action::Key(Key::End, Modifiers::NONE)),
+                    ("Page up", "PgUp", Action::Key(Key::PageUp, Modifiers::NONE)),
+                    (
+                        "Page down",
+                        "PgDn",
+                        Action::Key(Key::PageDown, Modifiers::NONE),
+                    ),
+                    ("Delete", "Del", Action::Key(Key::Delete, Modifiers::NONE)),
+                ] {
+                    let selected = match action {
+                        Action::Ctrl => keys.held.ctrl,
+                        Action::Alt => keys.held.alt,
+                        _ => false,
+                    };
+                    let button = key(ui, label, name, selected);
+                    let pressed = match action {
+                        Action::Key(
+                            direction @ (Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::ArrowLeft
+                            | Key::ArrowRight),
+                            _,
+                        ) => keys.arrow(&button, direction, free),
+                        _ => button.clicked(),
+                    };
+                    if pressed {
+                        result = Some(action);
                     }
-                    for text in ["|", "/", "-", "~", "_", "\u{60}", "'", "\""] {
-                        if key(ui, text, text, false).clicked() {
-                            result = Some(Action::Text(text));
-                        }
+                }
+                for text in ["|", "/", "-", "~", "_", "\u{60}", "'", "\""] {
+                    if key(ui, text, text, false).clicked() {
+                        result = Some(Action::Text(text));
                     }
-                });
+                }
             });
-        if ToolbarIcon::StopTyping
-            .show(ui, Density::Touch, false, "Stop typing")
-            .clicked()
-        {
-            result = Some(Action::Done);
-        }
-    });
-    result
+        });
+    match view::show(ui, beside, beside_keys(p)).actions.first() {
+        Some(FootPress::Paste) => Some(Action::Paste),
+        Some(FootPress::Rest) => Some(Action::Done),
+        _ => result,
+    }
 }
 
 impl LiveTerminal {
@@ -215,12 +217,13 @@ impl LiveTerminal {
         ui.data_mut(|data| data.remove::<eframe::RawControlKeys>(id));
     }
 
+    /// Returns whether the keys took the place of the line below the terminal.
     pub(super) fn keyboard(
         &mut self,
         ui: &mut Ui,
         paste: bool,
         clipboard: impl FnOnce() -> anyhow::Result<String>,
-    ) {
+    ) -> bool {
         if !self.writable()
             || self.details
             || self.marking.is_some()
@@ -232,8 +235,7 @@ impl LiveTerminal {
                     || ui.memory(|memory| memory.top_modal_layer().is_some())))
         {
             self.stop_typing(ui);
-            self.tabs(ui);
-            return;
+            return false;
         }
         let activate = std::mem::take(&mut self.wants_keys);
         #[cfg(target_os = "android")]
@@ -247,17 +249,15 @@ impl LiveTerminal {
             })
         {
             self.stop_typing(ui);
-            self.tabs(ui);
-            return;
+            return false;
         }
         self.keys.active |= activate || paste;
         if !self.keys.active {
-            self.tabs(ui);
             #[cfg(target_os = "android")]
             if !self.editing && self.requested_pane.is_none() {
                 self.hardware_keyboard(ui);
             }
-            return;
+            return false;
         }
         // The grid already paints the cursor. Anchor the system keyboard at
         // its bottom edge without a second text editor or a second copy of
@@ -295,7 +295,7 @@ impl LiveTerminal {
             match action {
                 Action::Done => {
                     self.stop_typing(ui);
-                    return;
+                    return true;
                 }
                 Action::Ctrl => self.keys.held.ctrl = !self.keys.held.ctrl,
                 Action::Alt => self.keys.held.alt = !self.keys.held.alt,
@@ -339,9 +339,10 @@ impl LiveTerminal {
         } else {
             response.surrender_focus();
         }
+        true
     }
 
-    /// Physical keys go to the live pane even while the tab row is visible.
+    /// Physical keys go to the live pane also while the line shows below it.
     /// Keep the key lock for arrows, Tab and Ctrl+C without asking Android to
     /// show its on-screen keyboard. A tap still opens the ordinary touch row.
     #[cfg(target_os = "android")]
@@ -362,24 +363,28 @@ impl LiveTerminal {
     }
 
     fn confirm_paste(&mut self, ui: &mut Ui) {
-        let density = Density::Touch;
+        let p = palette(ui.visuals());
+        let answer =
+            |look, words: &str, pastes: bool| view::btn(p, look, words).reach(44.).on(pastes);
+        let question = view::Dialog {
+            title: "Paste several lines?".to_owned(),
+            width: 478.,
+            body: view::para("The terminal may run each line as a command."),
+            footer: vec![
+                answer(Look::Plain, "Cancel", false),
+                answer(Look::Primary, "Paste", true),
+            ],
+            close: false,
+        };
         let id = egui::Id::new("terminal-paste");
-        let modal = dialog(ui.ctx(), id, density, |ui| {
-            Words::Heading.show(ui, density, "Paste several lines?");
-            let risk = "The terminal may run each line as a command.";
-            Words::Body.show(ui, density, risk);
-            let answer = Answers::new("Paste", ButtonStyle::Secondary).show(ui, density);
-            // The user's decision applies only to the reviewed clipboard
-            // value. Never read a possibly changed clipboard again here.
-            if let Some(answer) = answer
-                && let Some(text) = self.keys.paste.take()
-                && answer == Answer::Confirm
-            {
-                self.queue_input(&text.replace("\r\n", "\r").replace('\n', "\r"));
-            }
-        });
-        if modal.should_close() {
-            self.keys.paste = None;
+        let seen = view::dialog(ui.ctx(), id, true, question);
+        // The user's decision applies only to the reviewed clipboard value.
+        // Never read a possibly changed clipboard again here.
+        if let Some(pastes) = seen.actions.into_iter().next()
+            && let Some(text) = self.keys.paste.take()
+            && pastes
+        {
+            self.queue_input(&text.replace("\r\n", "\r").replace('\n', "\r"));
         }
     }
 }

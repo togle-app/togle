@@ -146,7 +146,10 @@ impl Terminals {
                     child.process.session.shell_of(&master.process.session),
                     STALE
                 );
-                ensure!(child.owner.is_none(), "This terminal is in use on the host");
+                ensure!(
+                    child.entry.hold().owner.is_none(),
+                    "This terminal is in use on its computer"
+                );
                 Edit::Close(id)
             }
         };

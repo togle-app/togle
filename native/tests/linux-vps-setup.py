@@ -62,6 +62,11 @@ def press(label):
     activate(until(lambda: visible(label), label, timeout=22)[0])
 
 
+def turn(label):
+    """Press a switch. The words of its row come first and have its name."""
+    activate(until(lambda: visible(label), label, timeout=22)[-1])
+
+
 def type_in(label, text):
     """Type into a field of the private form. Its title has the same name and
     stands above it."""
@@ -98,10 +103,10 @@ def exercise(relay, data):
     press("Phone · Test Android")
     until(lambda: visible("Shared project · Reports"), "the phone's private access review")
     assert visible("Device ID · my-phone")
-    press("Read Inbox updates")
-    press("Set up, run and pause Email, Slack and Jira checks")
-    press("Set up, run and pause GitHub checks")
-    press("Read calendar and meeting briefs")
+    turn("Read Inbox updates")
+    turn("Set up, run and pause Email, Slack and Jira checks")
+    turn("Set up, run and pause GitHub checks")
+    turn("Read calendar and meeting briefs")
     press("Review permission changes")
     until(lambda: visible("Allow · Read Inbox updates"), "the precise access summary")
     assert visible("Allow · Set up, run and pause Email, Slack and Jira checks")
@@ -143,7 +148,7 @@ def exercise(relay, data):
     assert visible("Device ID · manager")
     assert not visible("Ask Geni on this VPS")
     assert not visible("VPS confirmed these permissions")
-    press("Read project tasks")
+    turn("Read project tasks")
     press("Discard changes and choose another device")
     press("Back to Ask Geni")
     until(lambda: not visible("Back to Ask Geni"), "the closed setup page")

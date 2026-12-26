@@ -3,7 +3,7 @@
 //! baseline of the others.
 use egui::{
     Align, Color32, FontId, Galley, Id, Label, Pos2, Rangef, Rect, Response, Sense, Stroke, Ui,
-    Vec2, WidgetInfo, WidgetType,
+    WidgetInfo, WidgetType,
     emath::GuiRounding as _,
     epaint::text::Row,
     text::{LayoutJob, TextFormat},
@@ -150,6 +150,7 @@ impl Passage {
     }
 
     /// The color of words that were laid out with `Color32::PLACEHOLDER`.
+    #[cfg(feature = "window")]
     pub fn tinted(self, color: Color32) -> Self {
         Self { color, ..self }
     }
@@ -160,14 +161,6 @@ impl Passage {
 
     pub fn height(&self) -> f32 {
         self.galley.size().y
-    }
-
-    /// Where the last line ends, at the middle of its height.
-    pub fn end(&self) -> Vec2 {
-        self.galley.rows.last().map_or(Vec2::ZERO, |row| {
-            let place = row.rect();
-            vec2(place.right(), place.center().y)
-        })
     }
 
     pub fn paint(self, ui: &Ui, pos: Pos2) {

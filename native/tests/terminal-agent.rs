@@ -5,6 +5,16 @@
 //! `trust` asks a question, `exit` ends the program, and
 //! `__fixture_progress__` starts a turn. In a turn it shows its own box, takes
 //! words, and stops at Escape (Ctrl+C for Hermes) or `__fixture_finished__`.
+//! `tool <name> <arguments>` calls a tool that Togle gave this start, and
+//! writes the answer down. `key` records the test session key. `ask <host>
+//! <request>` starts a program that opens the pipe of the host itself, as any
+//! program that an agent runs could, and writes down what came back. `asks
+//! <host> <file>` does the same with each line of a file, over one connection,
+//! and writes the start of each answer into `<file>.answers`. With a file
+//! `fixture-answers` it answers each message of another agent by itself.
+//!
+//! That program is this one with `--ask <host> <request> <file>`. The answer
+//! goes into the file. With a fourth word it lets that program ask instead.
 //!
 //! It runs with an account that Togle made, or with one of a made-up person
 //! (`host/examples/made-up-home.rs`). There it goes on with a conversation as
@@ -14,8 +24,9 @@
 use std::{
     collections::VecDeque,
     env, fs,
-    io::{self, BufRead, IsTerminal, Read, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::mpsc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -24,6 +35,21 @@ const QUESTION: &str = "Do you trust this folder? Enter to confirm";
 
 fn main() -> io::Result<()> {
     let mut args: Vec<_> = env::args().skip(1).collect();
+    if let [ask, host, request, file, through @ ..] = args.as_slice()
+        && ask == "--ask"
+    {
+        let Some(program) = through.first() else {
+            return fs::write(file, ask_host(host, request)?);
+        };
+        let status = Command::new(program).args(&args[..4]).status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    if let [asks, host, file] = args.as_slice()
+        && asks == "--asks"
+    {
+        return ask_all(host, Path::new(file));
+    }
     let account = Account::find()?;
     let Account {
         name, home, notes, ..
@@ -51,6 +77,7 @@ fn main() -> io::Result<()> {
         assert!(settings.contains("http://127.0.0.1:"));
         args.truncate(args.len() - 2);
     }
+    let mut tools = Tools::taken(&mut args)?;
     let id = std::process::id();
     let log = notes.join(format!("fixture-{id}.txt"));
     let mut record = fs::File::create_new(&log)?;
@@ -185,6 +212,61 @@ fn main() -> io::Result<()> {
             }
             return Ok(());
         }
+        if value == "key" {
+            writeln!(
+                agent.record,
+                "key {}",
+                env::var(Tools::KEY).unwrap_or_default()
+            )?;
+            continue;
+        }
+        if let Some((host, request)) = value
+            .strip_prefix("ask ")
+            .and_then(|rest| rest.split_once(' '))
+        {
+            let program = env::current_exe()?;
+            let file = program.with_file_name(format!("fixture-ask-{id}"));
+            let status = Command::new(&program)
+                .args(["--ask", host, request])
+                .arg(&file)
+                .status()?;
+            assert!(status.success());
+            writeln!(agent.record, "host {}", fs::read_to_string(&file)?)?;
+            continue;
+        }
+        if let Some((host, file)) = value
+            .strip_prefix("asks ")
+            .and_then(|rest| rest.split_once(' '))
+        {
+            let status = Command::new(env::current_exe()?)
+                .args(["--asks", host, file])
+                .status()?;
+            assert!(status.success());
+            writeln!(agent.record, "asked all of {file}")?;
+            continue;
+        }
+        if let Some(call) = value.strip_prefix("tool ") {
+            let tools = tools.as_mut().expect("The tools");
+            let starts = tools.running.is_none();
+            let answer = tools.line(call)?;
+            if starts && let Some((server, _)) = &tools.running {
+                writeln!(agent.record, "server {}", server.id())?;
+            }
+            writeln!(agent.record, "answer {answer}")?;
+            println!("\rTool answered");
+            continue;
+        }
+        if let Some(message) = message(value)
+            && let Ok(words) = fs::read_to_string(notes.join("fixture-answers"))
+        {
+            let tools = tools.as_mut().expect("The tools");
+            let own = tools.calls + 1;
+            let answer = tools.line(&format!(
+                r#"reply {{"message":"{message}","text":{},"id":"auto-{own}"}}"#,
+                quoted(words.trim())
+            ))?;
+            writeln!(agent.record, "answer {answer}")?;
+        }
         if value == "trust" {
             if !agent.question("idle")? {
                 return Ok(());
@@ -198,6 +280,202 @@ fn main() -> io::Result<()> {
             println!("\rCLI received {value}");
         }
     }
+}
+
+#[cfg(windows)]
+type Pipe = fs::File;
+#[cfg(unix)]
+type Pipe = std::os::unix::net::UnixStream;
+
+/// The host without the tools.
+fn open_host(host: &str) -> io::Result<Pipe> {
+    #[cfg(windows)]
+    return fs::File::options()
+        .read(true)
+        .write(true)
+        .open(format!(r"\\.\pipe\{host}"));
+    #[cfg(unix)]
+    return std::os::unix::net::UnixStream::connect(host);
+}
+
+fn ask_host(host: &str, request: &str) -> io::Result<String> {
+    ask(&mut open_host(host)?, request)
+}
+
+fn ask_all(host: &str, file: &Path) -> io::Result<()> {
+    let mut pipe = open_host(host)?;
+    let mut answers = fs::File::create(file.with_added_extension("answers"))?;
+    for request in fs::read_to_string(file)?.lines() {
+        let answer = ask(&mut pipe, request).or_else(|error| {
+            // The host closed it. The next request still gets its answer.
+            pipe = open_host(host)?;
+            io::Result::Ok(format!("no answer: {error}"))
+        })?;
+        let start: String = answer.chars().take(300).collect();
+        writeln!(answers, "{start}")?;
+    }
+    Ok(())
+}
+
+/// One request and its answer, in the frames of the pipe.
+fn ask(pipe: &mut Pipe, request: &str) -> io::Result<String> {
+    pipe.write_all(&(request.len() as u32).to_le_bytes())?;
+    pipe.write_all(request.as_bytes())?;
+    let mut size = [0; 4];
+    pipe.read_exact(&mut size)?;
+    let mut answer = vec![0; u32::from_le_bytes(size) as usize];
+    pipe.read_exact(&mut answer)?;
+    Ok(String::from_utf8_lossy(&answer).into_owned())
+}
+
+/// The id of a message that another agent wrote.
+fn message(value: &str) -> Option<&str> {
+    let rest = value.split_once("Togle · Message ")?.1;
+    let id = rest.split(' ').next()?;
+    id.starts_with("m-").then_some(id)
+}
+
+/// The tool server that Togle named in the options of this start. It runs from
+/// the first call on, as a child of this program, like with the real ones.
+struct Tools {
+    server: Command,
+    running: Option<(Child, BufReader<ChildStdout>)>,
+    calls: u32,
+}
+
+impl Tools {
+    const KEY: &str = "TOGLE_SESSION_KEY";
+
+    /// Takes the options out, so the rest reads like a start without them.
+    fn taken(args: &mut Vec<String>) -> io::Result<Option<Self>> {
+        let mut named = Vec::new();
+        let (command, words, variable) =
+            if let Some(at) = args.iter().position(|arg| arg.starts_with("--mcp-config=")) {
+                let file = args.remove(at);
+                assert_eq!(args.remove(at), "--allowedTools=mcp__togle");
+                let file = file.split_once('=').expect("A file").1;
+                let text = fs::read_to_string(file)?;
+                assert!(text.starts_with(r#"{"mcpServers":{"togle":{"#));
+                let after = |name: &str| {
+                    let rest = text.split_once(&format!("\"{name}\":")).expect(name).1;
+                    rest.to_owned()
+                };
+                let variable = "TOGLE_SESSION_KEY_COPY";
+                assert_eq!(strings(&after(variable), 1), ["${TOGLE_SESSION_KEY}"]);
+                (
+                    strings(&after("command"), 1),
+                    strings(&after("args"), 3),
+                    variable,
+                )
+            } else {
+                let own = |arg: &String| arg.starts_with("mcp_servers.togle.");
+                while let Some(at) = args.iter().position(own) {
+                    named.push(args.remove(at));
+                    assert_eq!(args.remove(at - 1), "-c");
+                }
+                if named.is_empty() {
+                    assert!(env::var_os(Self::KEY).is_none());
+                    return Ok(None);
+                }
+                let after = |name: &str| {
+                    let start = format!("mcp_servers.togle.{name}=");
+                    let row = named.iter().find_map(|row| row.strip_prefix(&start));
+                    row.expect(name).to_owned()
+                };
+                assert_eq!(strings(&after("env_vars"), 1), [Self::KEY]);
+                assert_eq!(
+                    strings(&after("default_tools_approval_mode"), 1),
+                    ["approve"]
+                );
+                (
+                    strings(&after("command"), 1),
+                    strings(&after("args"), 3),
+                    Self::KEY,
+                )
+            };
+        let key = env::var(Self::KEY).expect("The key of this session");
+        let mut server = Command::new(&command[0]);
+        // The server gets just what the options name.
+        server
+            .args(words)
+            .env_remove(Self::KEY)
+            .env(variable, key)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        Ok(Some(Self {
+            server,
+            running: None,
+            calls: 0,
+        }))
+    }
+
+    /// `<tool> <arguments>`
+    fn line(&mut self, line: &str) -> io::Result<String> {
+        if self.running.is_none() {
+            let mut child = self.server.spawn()?;
+            let output = BufReader::new(child.stdout.take().expect("Its answers"));
+            self.running = Some((child, output));
+            let hello = r#"{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}"#;
+            let answer = self.ask("initialize", hello)?;
+            assert!(answer.contains("serverInfo"), "{answer}");
+            self.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?;
+            let listed = self.ask("tools/list", "{}")?;
+            assert!(listed.contains("inputSchema"), "{listed}");
+        }
+        let (name, words) = line.split_once(' ').unwrap_or((line, "{}"));
+        self.ask(
+            "tools/call",
+            &format!(r#"{{"name":"{name}","arguments":{words}}}"#),
+        )
+    }
+
+    fn write(&mut self, line: &str) -> io::Result<()> {
+        let (child, _) = self.running.as_mut().expect("The server");
+        let input = child.stdin.as_mut().expect("Its requests");
+        writeln!(input, "{line}")?;
+        input.flush()
+    }
+
+    fn ask(&mut self, method: &str, params: &str) -> io::Result<String> {
+        self.calls += 1;
+        let id = self.calls;
+        self.write(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#
+        ))?;
+        let (_, output) = self.running.as_mut().expect("The server");
+        let mut answer = String::new();
+        assert!(output.read_line(&mut answer)? > 0, "The tools ended");
+        Ok(answer.trim_end().to_owned())
+    }
+}
+
+impl Drop for Tools {
+    fn drop(&mut self) {
+        if let Some((mut child, _)) = self.running.take() {
+            // Its input ends, so it ends too.
+            drop(child.stdin.take());
+            let _ = child.wait();
+        }
+    }
+}
+
+/// The first strings of a piece of JSON.
+fn strings(text: &str, count: usize) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut letters = text.chars();
+    while found.len() < count && letters.any(|letter| letter == '"') {
+        let mut word = String::new();
+        loop {
+            match letters.next().expect("The end of a string") {
+                '"' => break,
+                '\\' => word.push(letters.next().expect("A letter")),
+                letter => word.push(letter),
+            }
+        }
+        found.push(word);
+    }
+    found
 }
 
 /// The account that this run uses, and where the test reads about the run.

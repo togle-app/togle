@@ -175,6 +175,12 @@ impl<'a> MenuItem<'a> {
         self
     }
 
+    /// What a screen reader says in place of the label.
+    pub fn label_for(mut self, words: &'a str) -> Self {
+        self.label_for = Some(words);
+        self
+    }
+
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
@@ -182,12 +188,6 @@ impl<'a> MenuItem<'a> {
 
     pub fn danger(mut self) -> Self {
         self.danger = true;
-        self
-    }
-
-    /// What a screen reader says instead of the short words.
-    pub fn named(mut self, name: &'a str) -> Self {
-        self.label_for = Some(name);
         self
     }
 

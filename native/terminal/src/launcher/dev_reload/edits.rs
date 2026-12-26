@@ -2,9 +2,13 @@
 //! or approve work on the user's behalf. Keep draft contents out of the text.
 use super::super::{Launcher, Page, SettingsSection};
 use super::selected_project;
-use crate::tasks::PendingEdit;
+use crate::{
+    notes::{self, Tone},
+    tasks::PendingEdit,
+};
 use eframe::egui;
 use std::path::Path;
+use togle_native_terminal::view::Look;
 
 pub(in crate::launcher) enum Blocker {
     Chat,
@@ -16,9 +20,9 @@ pub(in crate::launcher) enum Blocker {
     Paired,
     Meetings,
     Inbox,
-    AgentProfile,
     AgentCommand,
     Devices,
+    Assistant,
     Program,
     Folder,
     Voice,
@@ -29,7 +33,7 @@ impl Blocker {
     fn reason(&self) -> &'static str {
         match self {
             Self::Chat => "Finish the draft in the open Chat",
-            Self::Agents => "Save or cancel the edit in Agents",
+            Self::Agents => "Save or cancel the edit in Sessions",
             Self::Tasks(PendingEdit::New) => "Finish or clear the new task in Tasks",
             Self::Tasks(PendingEdit::Schedule) => "Save or cancel the edit in Scheduled",
             Self::Tasks(PendingEdit::Chat(_)) => "Finish the reply in the linked task",
@@ -38,35 +42,23 @@ impl Blocker {
             Self::Geni(reason) | Self::Connection(reason) | Self::Wait(reason) => reason,
             Self::Quick => "Finish the quick task",
             Self::Paired => "Finish the input on the paired device",
-            Self::Meetings => "Finish the edit or request in Meetings",
+            Self::Meetings => "Finish the edit or request in Calendar",
             Self::Inbox => "Finish the edit in Inbox",
-            Self::AgentProfile => "Save or cancel the agent profile",
             Self::AgentCommand => "Save or cancel the agent in Settings",
             Self::Devices => "Finish device setup in Settings",
-            Self::Program => "Finish or clear Other program under Local terminals in Settings",
-            Self::Folder => "Select an existing project folder in New session",
-            Self::Voice => "Save or cancel the edit under Voice in Settings",
+            Self::Assistant => "Save or cancel the edit under Ask Geni in Settings",
+            Self::Program => "Finish or clear the program under Tasks & terminal in Settings",
+            Self::Folder => "Select an existing project folder under Tasks & terminal in Settings",
+            Self::Voice => "Save or cancel the edit under Voice & meetings in Settings",
         }
     }
 
     pub(super) fn show(self, launcher: &mut Launcher, ctx: &egui::Context) {
-        let background = togle_native_terminal::theme::palette(&ctx.style().visuals).raised;
-        let reveal = egui::TopBottomPanel::bottom("dev-update")
-            .frame(
-                egui::Frame::NONE
-                    .fill(background)
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Dev update ready · {} to reload", self.reason()));
-                    !matches!(self, Self::Wait(_))
-                        && !launcher.client.update_required()
-                        && ui.button("Show edit").clicked()
-                })
-                .inner
-            })
-            .inner;
+        let words = format!("Dev update ready · {} to reload", self.reason());
+        let shows = !matches!(self, Self::Wait(_)) && !launcher.client.update_required();
+        let show = [(Look::Text, "Show edit", ())];
+        let show = show.into_iter().filter(|_| shows);
+        let reveal = notes::below(ctx, "dev-update", Tone::Quiet, &words, show).is_some();
         if reveal {
             launcher.reveal_blocker(self, ctx);
             ctx.request_repaint();
@@ -88,9 +80,12 @@ impl Launcher {
         if let Some(edit) = self.tasks.pending_edit() {
             return Some(Blocker::Tasks(edit));
         }
+        if self.settings.assistant.edited() {
+            return Some(Blocker::Assistant);
+        }
         if self.geni.key_edited() {
             return Some(Blocker::Connection(
-                "Save or clear the API key under Accounts in Settings",
+                "Save or clear the API key under Account & plan in Settings",
             ));
         }
         if let Some(reason) = self.geni.reload_reason() {
@@ -99,7 +94,23 @@ impl Launcher {
         if self.quick_task.has_unfinished_input() {
             return Some(Blocker::Quick);
         }
+        if self.inbox.writes() {
+            return Some(Blocker::Inbox);
+        }
         None
+    }
+
+    /// What someone changed that is not saved yet, in the words of the quit
+    /// question. A slow computer can need longer for it than the program waits
+    /// when it ends.
+    pub(in crate::launcher) fn saving(&self) -> Vec<&'static str> {
+        let areas = [
+            (self.tasks.saving(), "your tasks"),
+            (self.agents.changing(), "the session list"),
+            (self.inbox.saving(), "your messages"),
+        ];
+        let areas = areas.into_iter().filter(|(waits, _)| *waits);
+        areas.map(|(_, name)| name).collect()
     }
 
     pub(in crate::launcher) fn reload_blocker(&self, ctx: &egui::Context) -> Option<Blocker> {
@@ -116,6 +127,12 @@ impl Launcher {
         {
             return Some(Blocker::Voice);
         }
+        if !self.asked.idle() || self.agents.dialogs.waits() {
+            return Some(Blocker::Wait("Wait for the host"));
+        }
+        if self.leading.changes_elsewhere() {
+            return Some(Blocker::Wait("Wait for the other computer"));
+        }
         if let Some(edit) = self.unfinished_area() {
             return Some(edit);
         }
@@ -125,8 +142,8 @@ impl Launcher {
         if self.inbox.has_unfinished_input() {
             return Some(Blocker::Inbox);
         }
-        if self.edit.is_some() {
-            return Some(Blocker::AgentProfile);
+        if !self.saving().is_empty() {
+            return Some(Blocker::Wait("Let Togle save your last changes"));
         }
         if self.agent_settings.has_unfinished_input() {
             return Some(Blocker::AgentCommand);
@@ -136,14 +153,13 @@ impl Launcher {
         }
         if self.geni.settings_edited() {
             return Some(Blocker::Connection(
-                "Finish the edit under Accounts in Settings",
+                "Finish the edit under Account & plan in Settings",
             ));
         }
         if !self.program.is_empty() || !self.arguments.is_empty() {
             return Some(Blocker::Program);
         }
-        if self.local
-            && !self.paired.in_use()
+        if !self.paired.in_use()
             && self.desk.active.is_none()
             && selected_project(Path::new(&self.folder)).is_none()
         {
@@ -171,31 +187,25 @@ impl Launcher {
             }
             Meetings => self.page = Page::Meetings,
             Inbox => self.page = Page::Inbox,
-            Devices | Connection(_) | Program | AgentCommand | Voice => {
-                self.page = Page::AiConnection;
-                self.settings_jump = Some(match edit {
+            Devices | Assistant | Connection(_) | Program | Folder | AgentCommand | Voice => {
+                let section = match edit {
                     Devices => SettingsSection::Devices,
+                    Assistant => SettingsSection::Geni,
                     AgentCommand => SettingsSection::Agents,
-                    Program => {
-                        self.custom_program = true;
-                        SettingsSection::Terminals
-                    }
+                    Program | Folder => SettingsSection::Terminals,
                     Voice => SettingsSection::Voice,
-                    _ => {
-                        self.geni.list_accounts();
-                        SettingsSection::Connection
-                    }
-                });
-            }
-            Agents | AgentProfile | Folder | Paired | Chat => {
-                self.page = Page::Agents;
-                self.usage.active = false;
+                    _ => SettingsSection::Connection,
+                };
+                self.open_settings(ctx, section);
                 match edit {
-                    AgentProfile | Folder => {
-                        self.paired.show_local();
-                        self.desk.put_back();
-                        self.local = true;
-                    }
+                    Program => self.reveal_program(),
+                    Assistant => self.settings.assistant.reveal_edit(),
+                    _ => {}
+                }
+            }
+            Agents | Paired | Chat => {
+                self.page = Page::Agents;
+                match edit {
                     Paired => {
                         self.paired.reveal_edit(&mut self.client);
                         if self.paired.in_use() {

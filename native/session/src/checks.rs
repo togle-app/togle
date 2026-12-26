@@ -3,11 +3,11 @@
 use serde::{Deserialize, Serialize};
 
 pub const MAX_ITEMS: usize = 12;
-/// What Geni leaves of a plan until someone chooses another share.
+/// The share of a plan that work which starts by itself always leaves.
 pub const RESERVE: u16 = crate::geni_manage::RESERVE as u16;
 /// The smallest share that can be chosen.
 pub const LEAST_RESERVE: u16 = crate::geni_manage::RESERVES[0] as u16;
-pub const CHANGED: &str = "To-do checks changed. Refresh before saving.";
+pub const CHANGED: &str = "Automatic tasks changed. Refresh before saving.";
 pub const TASK_CHANGED: &str = "A selected task changed. Review the list again.";
 pub const ALLOWANCE: &str =
     "Queued work needs a confirmed sign-in and a recent subscription allowance above reserve.";
@@ -50,8 +50,19 @@ pub struct Item {
 pub struct Worker {
     pub key: String,
     pub name: String,
+    /// The share of its plan that is left, in percent. None while it is not
+    /// known, or for a device that may not see the usage of the computer.
     pub remaining: Option<u16>,
+    /// Work can start by itself: its sign-in is confirmed and more than the
+    /// reserve is left.
     pub automatic: bool,
+}
+
+impl Worker {
+    /// The computer says that work can start, and not how much is left.
+    pub fn usage_private(&self) -> bool {
+        self.automatic && self.remaining.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,7 +92,7 @@ impl Batch {
             if frequency == Frequency::Off {
                 return Err("Choose a check interval for queued work.");
             }
-            if !worker.automatic || worker.remaining.is_none() {
+            if !worker.automatic {
                 return Err(ALLOWANCE);
             }
         }
@@ -109,6 +120,40 @@ pub enum CheckCommand {
         frequency: Frequency,
         batch: Option<Batch>,
     },
+    /// Geni starts the eligible tasks one at a time, each next one after the
+    /// reply to the one before.
+    /// Takes the Work tasks, or only the named task in its own account.
+    Work {
+        /// Only this task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<u64>,
+    },
+    /// As `Work`, for the Personal tasks.
+    WorkPersonal,
+    /// No further task starts for this request. The running one goes on.
+    StopWork {
+        request: String,
+    },
+    /// How the last request stands, without reading agents and tasks again.
+    Progress,
+}
+
+/// What became of the last request to work through the to-dos.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Automatic {
+    pub request: String,
+    /// The task that started last.
+    pub last: u64,
+    pub started: u16,
+    /// Eligible tasks beyond the limit of one request.
+    pub extra: u16,
+    /// Some tasks still wait for their turn.
+    pub more: bool,
+    /// Why no further task starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -129,6 +174,18 @@ pub struct CheckView {
     pub workers: Vec<Worker>,
     pub reading_usage: bool,
     pub meeting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<Automatic>,
+}
+
+impl CheckView {
+    /// What a device sees that may not see the usage of the computer.
+    pub fn without_usage(mut self) -> Self {
+        for worker in &mut self.workers {
+            worker.remaining = None;
+        }
+        self
+    }
 }
 
 impl crate::Task {

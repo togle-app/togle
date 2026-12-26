@@ -1,33 +1,34 @@
 //! Private workspace turns and verified controls stay out of shared history.
 //! The host returns either a complete snapshot or an unchanged revision.
-use super::{
-    Density, question, question_font, sides,
-    work::{Below, Pick},
-};
-use crate::ui::{
-    Icon,
-    markdown::{self, Prose},
-    message::{copy_chip, copy_link},
-    page::{self, ButtonStyle, Confirm, Words},
-    replies::Pin,
-};
+use super::{Known, TodoAnswer, work::Below};
+use crate::ui::markdown::{self, Prose};
 #[path = "schedule_chat.rs"]
 mod scheduling;
-use crate::theme;
-use egui::{
-    Align, Frame, Id, Label, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, vec2,
-};
+use egui::{Id, Ui};
+pub use scheduling::ScheduleReview;
 use std::time::{Duration, Instant};
-use togle_session::geni_history::{self as wire, Command, Receipt, View};
+use togle_session::{
+    geni_history::{self as wire, Command, Receipt, View},
+    geni_work::Outcome,
+};
+
+/// The turns that a window has at once, unless someone reads back.
+const MOST: usize = 200;
 
 #[derive(Default)]
 struct History {
     enabled: bool,
     revision: Option<String>,
     checked: Option<Instant>,
-    confirm: Option<String>,
+    /// Someone wants to clear the turns of this revision.
     clear: Option<String>,
     problem: Option<String>,
+    /// The computer has turns from before the first one here.
+    earlier: bool,
+    /// The computer answers a request for them.
+    pages: bool,
+    /// Someone wants to see them.
+    wanted: bool,
 }
 
 impl Conversation {
@@ -44,14 +45,8 @@ impl Conversation {
 
     pub fn suspend(&mut self) {
         self.cancel_schedule();
-        self.keep();
-        self.history.checked = None;
-    }
-
-    /// Drops the question whether to clear this conversation.
-    pub fn keep(&mut self) {
-        self.history.confirm = None;
         self.history.clear = None;
+        self.history.checked = None;
     }
 
     pub fn revision(&self) -> Result<Option<String>, &'static str> {
@@ -77,9 +72,12 @@ impl Conversation {
         if let Some(at) = h.clear.take() {
             return Some(Command::Clear { at });
         }
-        if h.confirm.is_some()
-            || h.checked
-                .is_some_and(|time| time.elapsed() < Duration::from_secs(10))
+        if std::mem::take(&mut h.wanted) {
+            let first = self.turns.iter().find_map(|turn| turn.id.clone());
+            return first.map(|before| Command::Earlier { before });
+        }
+        if h.checked
+            .is_some_and(|time| time.elapsed() < Duration::from_secs(10))
         {
             return None;
         }
@@ -89,15 +87,56 @@ impl Conversation {
         })
     }
 
+    /// Whether the computer has turns from before the ones here.
+    pub fn has_earlier(&self) -> bool {
+        self.history.enabled && self.history.earlier
+    }
+
+    /// The next request reads some of them.
+    pub fn want_earlier(&mut self) {
+        self.history.wanted = self.has_earlier();
+    }
+
+    /// Puts older turns before the ones here.
+    pub fn receive_earlier(&mut self, view: View) {
+        let known: std::collections::BTreeSet<_> = self
+            .turns
+            .iter()
+            .filter_map(|turn| turn.id.clone())
+            .collect();
+        let older = view.turns.unwrap_or_default().into_iter();
+        let older = older.filter(|entry| !known.contains(&entry.id));
+        let older: Vec<_> = older.map(Turn::saved).collect();
+        self.turns.splice(..0, older);
+        self.history.earlier = view.earlier;
+    }
+
     pub fn receive(&mut self, view: View, cleared: bool) {
         if !self.history.enabled {
             return;
+        }
+        if cleared {
+            // A second press meant the same turns.
+            self.history.clear = None;
+            // The turns that no computer keeps go with the others.
+            self.cancel_schedule();
+            self.turns.clear();
         }
         if let Some(saved) = view.turns {
             self.cancel_schedule();
             // Keep local operations beside the turn they followed if that
             // turn still exists. Never carry a stale answer over a clear.
-            let old = std::mem::take(&mut self.turns);
+            let mut old = std::mem::take(&mut self.turns);
+            // What someone read from before stays above the turns that it
+            // leads to.
+            let first = saved.first().map(|entry| entry.id.as_str());
+            let place = old.iter().position(|turn| turn.id.as_deref() == first);
+            let above = place.filter(|_| first.is_some() && !cleared).unwrap_or(0);
+            let above: Vec<_> = old.drain(..above).collect();
+            if above.is_empty() {
+                self.history.earlier = view.earlier;
+            }
+            self.history.pages |= view.earlier;
             let mut offers = std::collections::BTreeMap::new();
             let mut locals = std::collections::BTreeMap::<Option<String>, Vec<Turn>>::new();
             let mut anchor = None;
@@ -117,16 +156,13 @@ impl Conversation {
             {
                 self.turns = locals.remove(&None).unwrap_or_default();
             }
+            self.turns.splice(..0, above);
             for entry in saved {
-                let id = Some(entry.id);
+                let id = Some(entry.id.clone());
                 let after = locals.remove(&id);
                 self.push(Turn {
                     below: id.as_ref().and_then(|id| offers.remove(id)),
-                    id,
-                    question: entry.question,
-                    answer: entry.answer,
-                    model: model_label(entry.model),
-                    status: None,
+                    ..Turn::saved(entry)
                 });
                 for local in after.into_iter().flatten() {
                     self.push(local);
@@ -138,13 +174,11 @@ impl Conversation {
         }
         self.history.checked = Some(Instant::now());
         self.history.revision = Some(view.at);
-        self.history.confirm = None;
         self.history.problem = None;
     }
 
     pub fn failed(&mut self, message: String) {
         self.history.checked = (message != wire::CHANGED).then(Instant::now);
-        self.history.confirm = None;
         self.history.problem = Some(message);
     }
 
@@ -154,17 +188,16 @@ impl Conversation {
         answer: String,
         model: Option<String>,
         receipt: Option<Receipt>,
-        work: Option<Box<togle_session::geni_work::Outcome>>,
+        work: Option<Box<Outcome>>,
     ) {
         let below = work.and_then(|answer| Below::new(*answer));
         if !self.history.enabled {
             self.push(Turn {
                 below,
-                id: None,
                 question,
                 answer,
                 model: model_label(model),
-                status: None,
+                ..Turn::default()
             });
             return;
         }
@@ -175,7 +208,7 @@ impl Conversation {
                 question,
                 answer,
                 model: model_label(model),
-                status: None,
+                ..Turn::default()
             });
             self.history.checked = saved.revision.is_some().then(Instant::now);
             self.history.revision = saved.revision;
@@ -184,85 +217,72 @@ impl Conversation {
             // A failed or superseded write must not enter later model context.
             self.push(Turn {
                 below,
-                id: None,
                 question,
                 answer,
                 model: model_label(model),
-                status: None,
+                ..Turn::default()
             });
             self.history.problem = Some(wire::NOT_SAVED.to_owned());
             self.history.checked = None;
         }
     }
-
-    /// The part of the settings page that clears this conversation.
-    pub(super) fn controls(&mut self, ui: &mut Ui, density: Density, host: &str, active: bool) {
-        if self.is_empty() && self.history.problem.is_none() {
-            return;
-        }
-        let touch = density == Density::Touch;
-        if !touch {
-            page::section(ui, density, "Conversation", None);
-        }
-        if let Some(problem) = &self.history.problem {
-            Words::Note.show(ui, density, problem);
-        }
-        let Some(at) = self.history.confirm.clone() else {
-            let (label, style) = if touch {
-                ("Clear this conversation", ButtonStyle::Danger)
-            } else {
-                ("Clear this chat", ButtonStyle::Secondary)
-            };
-            if let Ok(at) = self.revision()
-                && page::button(ui, density, label, style, active).clicked()
-            {
-                self.history.confirm = Some(at.unwrap_or_default());
-            }
-            return;
-        };
-        let text = match (self.history.enabled, touch) {
-            (false, _) => {
-                "Clear this chat on this device? Your agents and sessions stay as they are.".into()
-            }
-            (true, true) => {
-                format!("Remove this conversation from {host} and its connected phones?")
-            }
-            (true, false) => format!(
-                "Clear this conversation on {host} and connected phones? Your agents and sessions stay as they are."
-            ),
-        };
-        let ask = Confirm {
-            title: "",
-            text: &text,
-            yes: if touch { "Confirm clear" } else { "Clear chat" },
-            no: if touch { "Keep" } else { "Cancel" },
-        };
-        let Some(yes) = ask.show(ui, density, active) else {
-            return;
-        };
-        self.history.confirm = None;
-        if yes && self.history.enabled {
-            self.history.clear = Some(at);
-        } else if yes {
-            self.clear();
-        }
-    }
 }
+
 #[derive(Default)]
 pub struct Conversation {
     schedule: Option<scheduling::Pending>,
     turns: Vec<Turn>,
     history: History,
+    /// How many turns this client added.
+    added: u64,
 }
 
+#[derive(Default)]
 struct Turn {
     /// These stay in the client that received the answer and expire with it.
     below: Option<Box<Below>>,
     id: Option<String>,
+    /// Counts the turns that no computer saved.
+    own: u64,
     question: String,
     answer: String,
     model: String,
     status: Option<String>,
+    /// The client answers it from what it knows now.
+    known: Option<Known>,
+    /// The task that a phone can open below this answer about the to-dos,
+    /// and whether it can stop the next one.
+    todo: Option<(Option<u64>, bool)>,
+}
+
+impl Turn {
+    fn saved(entry: wire::Entry) -> Self {
+        Self {
+            id: Some(entry.id),
+            question: entry.question,
+            answer: entry.answer,
+            model: model_label(entry.model),
+            ..Self::default()
+        }
+    }
+}
+
+/// A turn, for a page that draws the conversation itself.
+pub struct Past<'a> {
+    /// It stays the same while other turns come and go.
+    pub key: Id,
+    pub question: &'a str,
+    pub answer: &'a str,
+    pub model: &'a str,
+    /// What the host confirmed about a schedule.
+    pub status: Option<&'a str>,
+    /// The answer is not saved, because it changes with what it tells.
+    pub known: Option<&'a Known>,
+    /// The task that a phone can open below this answer about the to-dos, and
+    /// whether it can stop the next one.
+    pub todo: Option<(Option<u64>, bool)>,
+    /// What came with the answer, and whether its reviews can still be used.
+    pub outcome: Option<(&'a Outcome, bool)>,
 }
 
 impl Conversation {
@@ -277,6 +297,86 @@ impl Conversation {
         self.clear();
     }
 
+    /// Names the turns that are there now. Another turn changes it, and so
+    /// does a clear on another device.
+    pub fn seen(&self) -> Option<String> {
+        let last = self.turns.last()?;
+        let (saved, count) = (self.history.revision.as_deref(), self.turns.len());
+        let id = last.id.as_deref().unwrap_or_default();
+        let saved = saved.unwrap_or_default();
+        Some(format!("{saved}/{count}/{id}/{}", last.own))
+    }
+
+    /// Whether a computer keeps the turns, for other devices too.
+    pub fn is_saved(&self) -> bool {
+        self.history.enabled
+    }
+
+    /// Clears the turns that someone saw in this state. When a computer keeps
+    /// them, the next request asks it to.
+    pub fn clear_seen(&mut self, seen: &str) -> bool {
+        if self.seen().as_deref() != Some(seen) {
+            return false;
+        }
+        if self.history.enabled {
+            let revision = self.history.revision.clone();
+            self.history.clear = Some(revision.unwrap_or_default());
+        } else {
+            self.clear();
+        }
+        true
+    }
+
+    /// The turns, the oldest one first.
+    pub fn past(&self) -> impl DoubleEndedIterator<Item = Past<'_>> + ExactSizeIterator {
+        self.turns.iter().map(|turn| Past {
+            key: match &turn.id {
+                Some(id) => Id::new(id),
+                None => Id::new(("own", turn.own)),
+            },
+            question: &turn.question,
+            answer: &turn.answer,
+            model: &turn.model,
+            status: turn.status.as_deref(),
+            known: turn.known.as_ref(),
+            todo: turn.todo,
+            outcome: turn.below.as_ref().map(|below| below.outcome()),
+        })
+    }
+
+    /// Forgets all but the last turns.
+    pub fn keep_last(&mut self, count: usize) {
+        let extra = self.turns.len().saturating_sub(count);
+        self.turns.drain(..extra);
+    }
+
+    /// Why the saved conversation can't be read or continued.
+    pub fn problem(&self) -> Option<&str> {
+        self.history.problem.as_deref()
+    }
+
+    /// Adds a question that this client answers by itself.
+    pub fn known(&mut self, question: String, known: Known) {
+        self.push(Turn {
+            question,
+            known: Some(known),
+            ..Turn::default()
+        });
+    }
+
+    /// Writes what became of the request about the to-dos with this number.
+    pub fn todos(&mut self, ask: u32, answer: &TodoAnswer) {
+        let turn = self
+            .turns
+            .iter_mut()
+            .rev()
+            .find(|turn| matches!(turn.known, Some(Known::Todos { ask: at, .. }) if at == ask));
+        if let Some(turn) = turn {
+            turn.answer = answer.lines.join("\n\n");
+            turn.todo = Some((answer.open, answer.stops));
+        }
+    }
+
     pub(super) fn workspace_turn(
         &mut self,
         question: String,
@@ -285,32 +385,12 @@ impl Conversation {
         status: Option<String>,
     ) {
         self.push(Turn {
-            below: None,
-            id: None,
             question,
             answer,
             model: model_label(model),
             status,
+            ..Turn::default()
         });
-    }
-
-    pub fn answered(&mut self, question: String, answer: String, model: Option<String>) {
-        self.workspace_turn(question, answer, model, None);
-    }
-
-    /// A display-only turn. An old answer may predate model labels.
-    #[cfg(windows)]
-    pub fn archived(question: String, answer: String, model: Option<String>) -> Self {
-        let mut conversation = Self::default();
-        conversation.push(Turn {
-            below: None,
-            id: None,
-            question,
-            answer,
-            model: model.unwrap_or_default(),
-            status: None,
-        });
-        conversation
     }
 
     /// Even an interrupted change must never be offered for a second tap.
@@ -330,203 +410,80 @@ impl Conversation {
         }
     }
 
-    fn push(&mut self, turn: Turn) {
+    fn push(&mut self, mut turn: Turn) {
         self.cancel_schedule();
-        if self.turns.len() >= 50 {
-            self.turns.remove(0);
+        if self.turns.len() >= MOST {
+            // The computer still has a saved one.
+            let first = self.turns.remove(0);
+            self.history.earlier |= self.history.pages && first.id.is_some();
+        }
+        if turn.id.is_none() && turn.own == 0 {
+            self.added += 1;
+            turn.own = self.added;
         }
         self.turns.push(turn);
     }
-
-    /// Draws every turn. The questions go into `asked` with their places.
-    pub fn show<'a>(
-        &'a self,
-        ui: &mut Ui,
-        density: Density,
-        name: &str,
-        asked: &mut Vec<(Rect, &'a str)>,
-    ) {
-        self.show_with_offers(ui, density, name, asked, "", false);
-    }
-
-    pub fn show_with_offers<'a>(
-        &'a self,
-        ui: &mut Ui,
-        density: Density,
-        name: &str,
-        asked: &mut Vec<(Rect, &'a str)>,
-        host: &str,
-        active: bool,
-    ) -> Option<Pick> {
-        let mut picked = None;
-        if let Some(problem) = &self.history.problem {
-            ui.weak(problem);
-        }
-        let gap = turn_gap(density);
-        for (index, turn) in self.turns.iter().enumerate() {
-            let id = turn.id.as_ref().map_or(Id::new(index), Id::new);
-            ui.push_id(id, |ui| {
-                let place = question(ui, density, &turn.question);
-                asked.push((place, turn.question.as_str()));
-                ui.add_space(gap);
-                match density {
-                    Density::Desktop => turn.panel(ui, name),
-                    Density::Touch => turn.card(ui, name),
-                }
-                if let Some(below) = &turn.below {
-                    ui.add_space(6.);
-                    let last = index + 1 == self.turns.len();
-                    picked = below
-                        .show(ui, density, host, active, last)
-                        .or(picked.take());
-                }
-                ui.add_space(gap);
-            });
-        }
-        picked
-    }
 }
 
-/// The space between a question and its answer, and between turns.
-pub fn turn_gap(density: Density) -> f32 {
-    match density {
-        Density::Desktop => 16.,
-        Density::Touch => 11.,
-    }
-}
-
-/// The scrolling part of the conversation. A long answer keeps its question
-/// at the top until the next one arrives.
-pub fn transcript<'a, R>(
-    ui: &mut Ui,
-    density: Density,
-    id: Id,
-    contents: impl FnOnce(&mut Ui, &mut Vec<(Rect, &'a str)>) -> R,
-) -> R {
-    let side = sides(ui, density)[0] as i8;
-    let (top, bottom) = match density {
-        Density::Desktop => (14, 4),
-        Density::Touch => (1, 5),
-    };
-    let margin = Margin {
-        left: side,
-        right: side,
-        top,
-        bottom,
-    };
-    let mut asked = Vec::new();
-    let output = ScrollArea::vertical()
-        .id_salt(id)
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            Frame::new()
-                .inner_margin(margin)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    contents(ui, &mut asked)
-                })
-                .inner
-        });
-    let view = output.inner_rect.shrink2(vec2(f32::from(margin.left), 0.));
-    let (font, line) = question_font(density);
-    Pin {
-        author: "",
-        font,
-        line,
-        inset: 15.,
-        plain: true,
-    }
-    .show(ui, view, &asked);
-    output.inner
-}
-
-impl Turn {
-    /// The name, the model and Copy, then the answer without a card.
-    fn panel(&self, ui: &mut Ui, name: &str) {
-        let colors = theme::palette(ui.visuals());
-        let last = ui.make_persistent_id("answer");
-        let shown = ui
-            .data(|data| data.get_temp::<Rect>(last))
-            .is_some_and(|place| ui.rect_contains_pointer(place));
-        let place = ui
-            .scope(|ui| {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(23.);
-                    ui.spacing_mut().item_spacing.x = 8.;
-                    let author = RichText::new(name).font(theme::semibold(13.));
-                    ui.add(Label::new(author.color(colors.accent)));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        copy_link(ui, &self.answer, shown);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let model = RichText::new(&self.model).size(11.).color(colors.muted);
-                            ui.add(Label::new(model).truncate());
-                        });
-                    });
-                });
-                ui.add_space(3.);
-                markdown::show(ui, Prose::Panel, self.answer.trim());
-                self.status(ui, 7.);
-            })
-            .response
-            .rect;
-        ui.data_mut(|data| data.insert_temp(last, place));
-    }
-
-    fn card(&self, ui: &mut Ui, name: &str) {
-        let colors = theme::palette(ui.visuals());
-        Frame::new()
-            .fill(colors.surface)
-            .stroke(Stroke::new(1_f32, colors.line))
-            .corner_radius(14)
-            .inner_margin(14)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 9.;
-                    let (mark, _) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
-                    Icon::Sparkle.paint(ui, mark, colors.accent);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        copy_chip(ui, &self.answer);
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.;
-                            let author = RichText::new(name).font(theme::semibold(15.));
-                            ui.add(Label::new(author).truncate());
-                            let model = RichText::new(&self.model).size(12.).color(colors.muted);
-                            ui.add(Label::new(model).truncate());
-                        });
-                    });
-                });
-                if !self.answer.trim().is_empty() {
-                    ui.add_space(10.);
-                    markdown::show(ui, Prose::Phone, self.answer.trim());
-                }
-                self.status(ui, 10.);
-            });
-    }
-
-    /// What the host confirmed about a scheduled job.
-    fn status(&self, ui: &mut Ui, gap: f32) {
-        let Some(status) = &self.status else {
-            return;
-        };
-        ui.add_space(gap);
-        Frame::new()
-            .fill(theme::palette(ui.visuals()).accent_soft)
-            .corner_radius(10)
-            .inner_margin(10)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Scheduled tasks").font(theme::semibold(13.)));
-                ui.add_space(2.);
-                ui.label(status);
-            });
-    }
+/// The words of an answer, for a page that draws the conversation itself.
+pub fn answer(ui: &mut Ui, text: &str) {
+    markdown::show(ui, Prose::Geni, text.trim());
 }
 
 fn model_label(model: Option<String>) -> String {
     model
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| "Connected model".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(at: &str, ids: std::ops::Range<u32>, earlier: bool) -> View {
+        let turns = ids.map(|id| wire::Entry {
+            id: id.to_string(),
+            at: id.into(),
+            question: format!("Question {id}"),
+            answer: format!("Answer {id}"),
+            model: None,
+        });
+        View {
+            at: at.into(),
+            turns: Some(turns.collect()),
+            earlier,
+        }
+    }
+
+    fn ids(conversation: &Conversation) -> Vec<u32> {
+        let ids = conversation
+            .turns
+            .iter()
+            .filter_map(|turn| turn.id.as_ref());
+        ids.map(|id| id.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn earlier_messages_come_when_someone_asks_and_stay_above_new_ones() {
+        let mut conversation = Conversation::default();
+        conversation.configure(true);
+        conversation.receive(part("a", 40..60, true), false);
+        assert!(conversation.has_earlier());
+
+        conversation.want_earlier();
+        let asked = conversation.take_request();
+        assert!(matches!(asked, Some(Command::Earlier { before }) if before == "40"));
+        conversation.receive_earlier(part("a", 20..41, true));
+        assert_eq!(ids(&conversation), (20..60).collect::<Vec<_>>());
+
+        // A new message brings the newest part again.
+        conversation.receive(part("b", 41..61, true), false);
+        assert_eq!(ids(&conversation), (20..61).collect::<Vec<_>>());
+        conversation.receive_earlier(part("b", 0..20, false));
+        assert_eq!(ids(&conversation), (0..61).collect::<Vec<_>>());
+        assert!(!conversation.has_earlier());
+
+        conversation.receive(part("c", 0..0, false), true);
+        assert!(ids(&conversation).is_empty() && !conversation.has_earlier());
+    }
 }

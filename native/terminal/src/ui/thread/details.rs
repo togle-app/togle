@@ -236,6 +236,7 @@ mod tests {
                 resets_at: Some(90),
             }],
             session_costs: Vec::new(),
+            account: None,
         };
         let mut usage = AgentUsage {
             profiles: vec![

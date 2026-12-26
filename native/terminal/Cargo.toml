@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 chrono-tz = { version = "0.10.4", optional = true }
 chrono = { version = "0.4.46", default-features = false, features = ["std","clock"], optional = true }
+# chrono already brings it. It names the time zone of this device.
+iana-time-zone = { version = "0.1", optional = true }
 anyhow = "1"
 togle-native-ghostty = { path = "../ghostty" }
 togle-session = { path = "../session", optional = true }
@@ -19,11 +21,14 @@ unicode-width = { version = "0.2", optional = true }
 unicode-normalization = { version = "0.1", optional = true }
 url = { version = "2.5", optional = true }
 pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
+taffy = { version = "=0.17.0", default-features = false, features = ["std", "taffy_tree", "block_layout", "flexbox", "grid", "content_size"], optional = true }
+# egui already brings it. It reads the letter widths that a layout needs.
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"], optional = true }
 
 image = { version = "=0.25.10", default-features = false, features = ["png"], optional = true }
 
 [features]
-canvas = ["dep:chrono", "dep:chrono-tz", "dep:image", "dep:egui", "dep:unicode-width", "dep:unicode-normalization", "dep:pulldown-cmark", "dep:togle-session", "togle-session/schedule-time", "dep:url"]
+canvas = ["dep:taffy", "dep:ttf-parser", "dep:chrono", "dep:chrono-tz", "dep:iana-time-zone", "dep:image", "dep:egui", "dep:unicode-width", "dep:unicode-normalization", "dep:pulldown-cmark", "dep:togle-session", "togle-session/schedule-time", "dep:url"]
 terminal-accessibility = ["canvas", "egui/accesskit"]
 voice = ["window", "togle-native-host/voice"]
 ui-preview = ["window"]
@@ -44,7 +49,7 @@ raw-window-handle = { version = "0.6.2", optional = true }
 wgpu = { version = "27.0.1", default-features = false, features = ["dx12", "vulkan"], optional = true }
 # UI Automation finds the field that has the cursor. windows-sys has no COM interfaces.
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"], optional = true }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_NetManagement", "Win32_Security", "Win32_Security_Authentication_Identity", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.14.3", default-features = false, features = ["async-io", "global_shortcuts", "notification", "screenshot", "settings"], optional = true }
@@ -68,8 +73,10 @@ name = "togle-native-ui-preview"
 required-features = ["ui-preview"]
 
 [[example]]
-name = "gallery"
+name = "astra"
 required-features = ["window"]
 
 [dev-dependencies]
+# The made-up host of the tour listens like the real one.
+interprocess = "=2.4.11"
 rqrr = { version = "0.11.0", default-features = false }

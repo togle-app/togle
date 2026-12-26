@@ -11,7 +11,7 @@ use togle_session::{
     goals::{GoalSession, GoalState, GoalTarget, SessionUpdate},
 };
 
-/// An older one is found in Agents. As evidence it says little about now.
+/// An older one is found in Sessions. As evidence it says little about now.
 const RECENT: u64 = 14 * 24 * 60 * 60 * 1000;
 const MOST: usize = 60;
 

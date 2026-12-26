@@ -1,3 +1,4 @@
+mod archive;
 #[cfg(unix)]
 pub mod bundle_update;
 #[cfg(feature = "geni-api")]
@@ -8,10 +9,15 @@ mod chat_history;
 mod codex;
 mod commands;
 mod computer;
+mod control;
 mod credentials;
+mod damaged;
+mod earlier_data;
 #[cfg(windows)]
 mod earlier_geni;
 mod geni;
+#[cfg_attr(not(feature = "geni-api"), allow(dead_code))]
+mod github;
 #[cfg(feature = "agent-install")]
 mod install;
 mod local;
@@ -27,8 +33,10 @@ mod reach_setup;
 mod realtime_captions;
 mod release;
 mod renderer;
+mod save;
 mod server;
 mod services;
+mod shell;
 mod terminal_ansi;
 #[cfg(any(feature = "geni-api", feature = "reach-setup"))]
 mod vault;
@@ -46,16 +54,21 @@ use interprocess::local_socket::GenericNamespaced;
 use interprocess::local_socket::{Name, Stream, prelude::*};
 use std::io;
 use std::path::{Path, PathBuf};
-use togle_session::{Action, Reply, Request, UPDATE_REQUIRED, VERSION, read_frame, write_frame};
+use std::sync::atomic::{AtomicU64, Ordering};
+use togle_session::{
+    Action, DamagedFile, Reply, Request, UPDATE_REQUIRED, VERSION, read_frame, write_frame,
+};
 
 pub use codex::{dev_home, profile_home};
+pub use earlier_data::copies_data;
 #[cfg(windows)]
 pub use earlier_geni::{archive_from_stdin, earlier_geni};
 #[cfg(feature = "reach-setup")]
 pub use reach_setup::shared_calendar_event_key;
 pub use release::verify_update;
-pub use server::serve;
+pub use server::{an_agent_may, serve};
 pub use workspace::FORMAT as STORE_FORMAT;
+pub use workspace::zone as time_zone;
 
 /// The hidden arguments that turn this program into a speech engine.
 pub fn speech_worker(
@@ -219,14 +232,20 @@ pub struct Client {
     endpoint: PathBuf,
     stream: Option<Stream>,
     generation: u64,
+    changes: AtomicU64,
     compatible: bool,
     update_required: bool,
     #[cfg(windows)]
     pending_desktop: Option<PathBuf>,
+    damaged: Vec<DamagedFile>,
+    /// An update still checks the host, so it can say more later.
+    staged: bool,
     task_removal: bool,
     inbox_handling: bool,
     inbox_discussion: bool,
+    inbox_notes: bool,
     meeting_followups: bool,
+    letter_suggestions: bool,
     paired_project_tasks: bool,
     paired_services: bool,
     paired_schedules: bool,
@@ -240,18 +259,36 @@ pub struct Client {
     geni_skills: bool,
     geni_goals: bool,
     geni_checks: bool,
+    automatic_tasks: bool,
+    task_accounts: bool,
+    task_changes: bool,
+    weekly_schedules: bool,
     geni_workspace: bool,
     geni_work: bool,
+    geni_sessions: bool,
+    session_tools: bool,
+    looks_only: bool,
+    geni_threads: bool,
     geni_setup: u8,
     chat_quotes: bool,
     agent_directory: bool,
+    shell_output: bool,
     session_safe_updates: bool,
     codex_async_questions: bool,
     agent_start: bool,
+    plans: bool,
     saved_calls: bool,
     meeting_planner: bool,
+    meeting_reviews: bool,
+    meeting_requests: bool,
+    meeting_results: bool,
     voice: bool,
     take_over: bool,
+    profile_choices: bool,
+    geni_control: bool,
+    sign_out: bool,
+    device_names: bool,
+    account_plan: bool,
 }
 
 impl Client {
@@ -260,14 +297,19 @@ impl Client {
             endpoint: path.to_path_buf(),
             stream: Some(connect_stream(path)?),
             generation: 0,
+            changes: AtomicU64::new(0),
             compatible: false,
             update_required: false,
             #[cfg(windows)]
             pending_desktop: None,
+            damaged: Vec::new(),
+            staged: false,
             task_removal: false,
             inbox_handling: false,
             inbox_discussion: false,
+            inbox_notes: false,
             meeting_followups: false,
+            letter_suggestions: false,
             paired_project_tasks: false,
             paired_services: false,
             paired_schedules: false,
@@ -281,18 +323,36 @@ impl Client {
             geni_skills: false,
             geni_goals: false,
             geni_checks: false,
+            automatic_tasks: false,
+            task_accounts: false,
+            task_changes: false,
+            weekly_schedules: false,
             geni_workspace: false,
             geni_work: false,
+            geni_sessions: false,
+            session_tools: false,
+            looks_only: false,
+            geni_threads: false,
             geni_setup: 0,
             chat_quotes: false,
             agent_directory: false,
+            shell_output: false,
             session_safe_updates: false,
             codex_async_questions: false,
             agent_start: false,
+            plans: false,
             saved_calls: false,
             meeting_planner: false,
+            meeting_reviews: false,
+            meeting_requests: false,
+            meeting_results: false,
             voice: false,
             take_over: false,
+            profile_choices: false,
+            geni_control: false,
+            sign_out: false,
+            device_names: false,
+            account_plan: false,
         })
     }
 
@@ -340,6 +400,9 @@ impl Client {
     pub fn call(&mut self, action: Action) -> io::Result<Reply> {
         if matches!(action, Action::HostInfo) {
             return self.host_info();
+        }
+        if !action.only_looks() {
+            self.changed();
         }
         if !self.compatible {
             if self.update_required && self.stream.is_some() {
@@ -410,8 +473,19 @@ impl Client {
         self.compatible && self.inbox_discussion
     }
 
+    /// Whether it keeps a reply, a later time and what someone opened with
+    /// each letter.
+    pub fn supports_inbox_notes(&self) -> bool {
+        self.compatible && self.inbox_notes
+    }
+
     pub fn supports_task_suggestions(&self) -> bool {
         self.compatible && self.meeting_followups
+    }
+
+    /// Whether it suggests the next steps of letters as tasks.
+    pub fn supports_letter_suggestions(&self) -> bool {
+        self.compatible && self.letter_suggestions
     }
 
     pub fn supports_service_agents(&self) -> bool {
@@ -443,6 +517,37 @@ impl Client {
         self.compatible && self.agent_directory
     }
 
+    /// Whether the host reads the last output of a shell and knows when a
+    /// command found its port taken.
+    pub fn supports_shell_output(&self) -> bool {
+        self.compatible && self.shell_output
+    }
+
+    /// Whether the host keeps a default profile for each agent and hides others.
+    pub fn supports_profile_choices(&self) -> bool {
+        self.compatible && self.profile_choices
+    }
+
+    /// Whether the person can leave the Togle account here.
+    pub fn supports_sign_out(&self) -> bool {
+        self.compatible && self.sign_out
+    }
+
+    /// Whether devices can get other names.
+    pub fn supports_device_names(&self) -> bool {
+        self.compatible && self.device_names
+    }
+
+    /// Whether the host asks the account service for the plan and the waitlist.
+    pub fn supports_account_plan(&self) -> bool {
+        self.compatible && self.account_plan
+    }
+
+    /// It keeps a reserve, and Geni can be turned off.
+    pub fn supports_geni_control(&self) -> bool {
+        self.compatible && self.geni_control
+    }
+
     pub fn supports_session_safe_updates(&self) -> bool {
         self.compatible && self.session_safe_updates
     }
@@ -451,6 +556,11 @@ impl Client {
     /// requests to the open window.
     pub fn supports_agent_start(&self) -> bool {
         self.compatible && self.agent_start
+    }
+
+    /// The host keeps goals that two agents work on, and starts the second.
+    pub fn supports_plans(&self) -> bool {
+        self.compatible && self.plans
     }
 
     pub fn supports_voice(&self) -> bool {
@@ -470,12 +580,134 @@ impl Client {
         self.compatible && self.geni_work
     }
 
+    /// Sessions can work together through tools.
+    pub fn supports_session_tools(&self) -> bool {
+        self.compatible && self.session_tools
+    }
+
+    /// The saved files that the host started without, until someone has read
+    /// about them.
+    pub fn damaged(&self) -> &[DamagedFile] {
+        &self.damaged
+    }
+
+    pub fn seen_damage(&mut self) -> io::Result<()> {
+        match self.call(Action::SeenDamage)? {
+            Reply::Ok => {
+                self.damaged.clear();
+                Ok(())
+            }
+            Reply::Error(error) => Err(io::Error::other(error)),
+            _ => Err(io::Error::other("The host gave another answer")),
+        }
+    }
+
+    /// The host does not change anything yet. Ask for its `HostInfo` again.
+    pub fn waits(&self) -> bool {
+        self.staged
+    }
+
+    /// Takes what this host said over another connection since an update
+    /// checks it. The rest of its `HostInfo` stays the same.
+    pub fn hear(&mut self, info: &Reply) {
+        if let Reply::HostInfo {
+            protocol: VERSION,
+            damaged,
+            staged,
+            ..
+        } = info
+            && self.staged
+        {
+            self.damaged.clone_from(damaged);
+            self.staged = *staged;
+        }
+    }
+
+    /// An agent opened this program, so the host refuses its changes.
+    pub fn looks_only(&self) -> bool {
+        self.looks_only
+    }
+
+    /// An agent session can lead others.
+    pub fn supports_geni_sessions(&self) -> bool {
+        self.compatible && self.geni_sessions
+    }
+
+    /// Letters and events have saved conversations of their own.
+    pub fn supports_geni_threads(&self) -> bool {
+        self.compatible && self.geni_threads
+    }
+
     pub fn supports_geni_connections(&self) -> bool {
         self.compatible && self.geni_setup >= 1
     }
 
     pub fn supports_geni_checks(&self) -> bool {
         self.compatible && self.geni_checks
+    }
+
+    /// Geni works through the to-dos there, one task after each reply.
+    pub fn supports_automatic_tasks(&self) -> bool {
+        self.compatible && self.automatic_tasks
+    }
+
+    /// Tasks there are for work or private, and Geni takes one account only.
+    pub fn supports_task_accounts(&self) -> bool {
+        self.compatible && self.task_accounts
+    }
+
+    pub fn supports_task_changes(&self) -> bool {
+        self.compatible && self.task_changes
+    }
+
+    /// Reads the tasks into this list. The second time only what changed goes
+    /// over. Returns whether anything is different.
+    pub fn read_tasks(
+        &mut self,
+        mark: &mut Option<togle_session::TaskMark>,
+        tasks: &mut Vec<togle_session::Task>,
+    ) -> io::Result<Result<bool, String>> {
+        let unexpected = || Ok(Err("Could not read Tasks.".into()));
+        if !self.supports_task_changes() {
+            return match self.call(Action::Tasks)? {
+                Reply::Tasks(read) => {
+                    *mark = None;
+                    let changed = *tasks != read;
+                    *tasks = read;
+                    Ok(Ok(changed))
+                }
+                Reply::Error(error) => Ok(Err(error)),
+                _ => unexpected(),
+            };
+        }
+        let mut changed = false;
+        loop {
+            match self.call(Action::TaskChanges { since: *mark })? {
+                Reply::TaskChanges(part) => {
+                    let more = part.more;
+                    changed |= part.apply(mark, tasks);
+                    if !more {
+                        return Ok(Ok(changed));
+                    }
+                }
+                Reply::Error(error) => return Ok(Err(error)),
+                _ => return unexpected(),
+            }
+        }
+    }
+
+    /// Every task, also when they don't fit into one message.
+    pub fn all_tasks(&mut self) -> Result<Vec<togle_session::Task>, String> {
+        let mut tasks = Vec::new();
+        match self.read_tasks(&mut None, &mut tasks) {
+            Ok(read) => read.map(|_| tasks),
+            Err(_) => Err("Could not read Tasks.".into()),
+        }
+    }
+
+    /// Schedules there can repeat on one day of each week.
+    pub fn supports_weekly_schedules(&self) -> bool {
+        self.compatible && self.weekly_schedules
     }
 
     pub fn supports_geni_goals(&self) -> bool {
@@ -489,6 +721,22 @@ impl Client {
 
     pub fn supports_meeting_planner(&self) -> bool {
         self.compatible && self.meeting_planner
+    }
+
+    /// Paired devices read the reviewed text of a brief, and a follow-up can go to a task that is there already. An older
+    /// host shares the start of the whole brief.
+    pub fn supports_meeting_reviews(&self) -> bool {
+        self.compatible && self.meeting_reviews
+    }
+
+    /// The inbox check finds meeting requests, and a meeting keeps an agenda.
+    pub fn supports_meeting_requests(&self) -> bool {
+        self.compatible && self.meeting_requests
+    }
+
+    /// A question about a meeting can take the latest result of a coding session along.
+    pub fn supports_meeting_results(&self) -> bool {
+        self.compatible && self.meeting_results
     }
 
     pub fn supports_geni_cancel(&self) -> bool {
@@ -524,10 +772,14 @@ impl Client {
         match &reply {
             Reply::HostInfo {
                 protocol,
+                damaged,
+                staged,
                 task_removal,
                 inbox_handling,
                 inbox_discussion,
+                inbox_notes,
                 meeting_followups,
+                letter_suggestions,
                 paired_project_tasks,
                 paired_services,
                 paired_schedules,
@@ -541,26 +793,48 @@ impl Client {
                 geni_skills,
                 geni_goals,
                 geni_checks,
+                automatic_tasks,
+                task_accounts,
+                task_changes,
+                weekly_schedules,
                 geni_workspace,
                 geni_work,
+                geni_sessions,
+                session_tools,
+                looks_only,
+                geni_threads,
                 geni_setup,
                 chat_quotes,
                 agent_directory,
+                shell_output,
                 session_safe_updates,
                 codex_async_questions,
                 agent_start,
+                plans,
                 saved_calls,
                 meeting_planner,
+                meeting_reviews,
+                meeting_requests,
+                meeting_results,
                 voice,
                 take_over,
+                profile_choices,
+                geni_control,
+                sign_out,
+                device_names,
+                account_plan,
                 ..
             } => {
                 self.compatible = *protocol == VERSION;
                 self.update_required = !self.compatible;
+                self.damaged.clone_from(damaged);
+                self.staged = *staged;
                 self.task_removal = *task_removal;
                 self.inbox_handling = *inbox_handling;
                 self.inbox_discussion = *inbox_discussion;
+                self.inbox_notes = *inbox_notes;
                 self.meeting_followups = *meeting_followups;
+                self.letter_suggestions = *letter_suggestions;
                 self.paired_project_tasks = *paired_project_tasks;
                 self.paired_services = *paired_services;
                 self.paired_schedules = *paired_schedules;
@@ -574,18 +848,36 @@ impl Client {
                 self.geni_skills = *geni_skills;
                 self.geni_goals = *geni_goals;
                 self.geni_checks = *geni_checks;
+                self.automatic_tasks = *automatic_tasks;
+                self.task_accounts = *task_accounts;
+                self.task_changes = *task_changes;
+                self.weekly_schedules = *weekly_schedules;
                 self.geni_workspace = *geni_workspace;
                 self.geni_work = *geni_work;
+                self.geni_sessions = *geni_sessions;
+                self.session_tools = *session_tools;
+                self.looks_only = *looks_only;
+                self.geni_threads = *geni_threads;
                 self.geni_setup = *geni_setup;
                 self.chat_quotes = *chat_quotes;
                 self.agent_directory = *agent_directory;
+                self.shell_output = *shell_output;
                 self.session_safe_updates = *session_safe_updates;
                 self.codex_async_questions = *codex_async_questions;
                 self.agent_start = *agent_start;
+                self.plans = *plans;
                 self.saved_calls = *saved_calls;
                 self.meeting_planner = *meeting_planner;
+                self.meeting_reviews = *meeting_reviews;
+                self.meeting_requests = *meeting_requests;
+                self.meeting_results = *meeting_results;
                 self.voice = *voice;
                 self.take_over = *take_over;
+                self.profile_choices = *profile_choices;
+                self.geni_control = *geni_control;
+                self.sign_out = *sign_out;
+                self.device_names = *device_names;
+                self.account_plan = *account_plan;
                 #[cfg(windows)]
                 {
                     self.pending_desktop = pending_desktop::root(&self.endpoint, &reply);
@@ -637,6 +929,17 @@ impl Client {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Goes up with every request that can change something. What another
+    /// connection read before that is out of date.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    /// Another connection of this window changed something.
+    pub fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
     }
 }
 

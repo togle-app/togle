@@ -1,76 +1,147 @@
-//! The Agents sidebar is independent of terminal ownership and drawing.
-//! A failed preference edit cannot detach an existing terminal or stop a CLI.
-mod cards;
+//! The sessions in the sidebar and in the wide list, with the groups of this
+//! computer and what someone closed, pinned and searched for. A change that
+//! fails detaches no terminal and stops no agent.
+mod changes;
 mod drag;
 mod editor;
 mod folds;
-mod model;
+pub(super) mod menu;
 mod paired;
+pub(super) mod pins;
+pub(super) mod plan;
 mod subjects;
+pub(super) use subjects::Sorting;
 
-use super::{chrome, refresh, usage::UsagePane};
-use crate::agent_group::places::{self, Places, Report};
-use crate::devices::{FilteredFolds, Scope};
-use editor::{Dismiss, Editor, Subject};
-use eframe::egui::{self, Align, Layout, RichText, Ui};
-use model::Directory;
+use super::{computers::Place, refresh};
+use crate::{
+    agent_group::{
+        paired::Target as Shared,
+        places::{self, Places, Report},
+    },
+    devices::PairedSessions,
+    quick_task::GroupPicker,
+    tasks::{TaskPanel, TaskTarget},
+};
+use changes::Basis;
+use editor::{Dismiss, Editor};
+use eframe::egui::{Context, Ui};
+use menu::About;
+use plan::{Facts, Group, Plan, Shown, Target, Which};
 use std::{
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     time::{Instant, SystemTime},
 };
 use togle_native_host::Client;
 use togle_native_terminal::{
-    theme::{palette, semibold},
-    ui::{self, Density, SessionFilter, ToolbarIcon},
+    pages::tree::{Filter, TreeAction, start::Kind},
+    ui::{SessionNames, SessionStatus},
+    view::Seen,
 };
 use togle_session::{Action, AgentGroups, GroupChange, Reply, Session};
 
 #[derive(Default)]
 pub(super) struct AgentList {
-    groups: AgentGroups,
+    pub(super) groups: AgentGroups,
     groups_read: Option<(Instant, refresh::Pending)>,
-    pub(super) names: ui::SessionNames,
+    changes: changes::Changes,
+    pub(super) names: SessionNames,
     known: bool,
     editor: Option<Editor>,
     pending: Option<paired::Pending>,
+    /// It stays until someone read it, also when a newer list comes.
     remote_problem: Option<String>,
     problem: Option<String>,
     folds: folds::Folds,
     saved: folds::Folds,
     file: Option<PathBuf>,
-    last_selected: Option<u64>,
+    pub(super) pins: pins::Pins,
+    /// The dialogs of the folders and of task links.
+    pub(super) dialogs: super::sessions::Dialogs,
+    /// The computers in the wide list.
+    pub(super) which: Which,
+    sifted: Sifted,
+    /// The session that was in front in the last frame, and the row of the
+    /// part around it, which opened for it.
+    front: Option<Place>,
+    revealed: Option<String>,
     places: Places<u64>,
     drag: drag::Drag,
-    filtered: FilteredFolds,
 }
 
+/// What someone closed while a search or a filter is on. The next search opens
+/// everything again, and the full list keeps its own arrangement.
+#[derive(Default)]
+struct Sifted {
+    search: String,
+    filter: Filter,
+    closed: BTreeSet<String>,
+}
+
+impl Sifted {
+    fn follow(&mut self, search: &str, filter: Filter) {
+        if self.search != search || self.filter != filter {
+            *self = Self {
+                search: search.to_owned(),
+                filter,
+                closed: BTreeSet::new(),
+            };
+        }
+    }
+}
+
+/// What the list gets from the rest of the window.
 pub(super) struct View<'a> {
+    /// The name of this computer.
+    pub computer: &'a str,
     pub rows: &'a [Session],
-    pub active: Option<u64>,
-    pub can_start: bool,
-    pub paired: &'a mut crate::devices::PairedSessions,
-    pub filter: &'a mut SessionFilter,
-    pub search: &'a mut String,
-    pub usage: &'a mut UsagePane,
+    pub tasks: &'a TaskPanel,
+    pub paired: &'a mut PairedSessions,
+    /// The Geni sessions, which have a place of their own.
+    pub leads: &'a HashMap<Place, String>,
+    /// The session in front.
+    pub front: Option<Place>,
 }
 
+/// Where new work starts. Without a path someone chooses the folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Spot {
+    /// None is this computer.
+    pub device: Option<String>,
+    pub path: Option<String>,
+    pub account: Option<String>,
+    /// The group of a paired computer that takes what starts. Its computer
+    /// knows the folder.
+    pub group: Option<Shared>,
+}
+
+/// What someone wants that reaches beyond the list.
+#[derive(Debug)]
 pub(super) enum Destination {
-    Session(u64),
-    Paired(crate::devices::PairedSelection),
-    PairedGroup(crate::agent_group::paired::Target),
+    Session(Place),
     /// Opens it with the question whether to end it in its terminal.
     TakeOver(u64),
-    Settings,
-    New,
-    Group(crate::quick_task::GroupPicker),
-    QuickTask,
+    New(Spot, Kind),
+    Task(GroupPicker),
+    PairedTask(Shared),
+    /// The folders of a computer, with this one in front.
+    Folders(Spot),
+    Link(Place),
+    Unlink(Place),
+    /// Makes the session a Geni session, or opens the settings of one.
+    Geni(Place),
+    /// The sessions this agent can work with.
+    Partners(u64),
+    OpenTask(TaskTarget),
+    /// The settings of the computers.
+    Computer,
 }
 
 /// What decides where the row of this agent stands.
 fn standing(session: &Session) -> Report<u64> {
     Report {
         key: session.id,
-        status: ui::SessionStatus::from_local(session),
+        status: SessionStatus::from_local(session),
         answer: session.new_turn,
         updated: session.updated_at,
     }
@@ -82,16 +153,38 @@ impl AgentList {
         if self.known && self.editor.is_none() && session.agent_item() {
             heading.archived = Some(self.groups.archived.contains(&session.id));
         }
+        heading.links = true;
+        heading.makes = self.known && session.agent_item() && session.cli.is_some();
         heading
+    }
+
+    pub(super) fn is_archived(&self, session: u64) -> bool {
+        self.groups.archived.contains(&session)
+    }
+
+    /// What someone calls a session, also when no agent runs in it.
+    pub(super) fn title(&self, session: &Session) -> String {
+        self.groups.title(session)
     }
 
     pub(super) fn set_archived(&mut self, client: &mut Client, session: u64, archived: bool) {
         if self.known && self.editor.is_none() {
-            self.save(
-                client,
-                self.groups.version,
-                GroupChange::Archive { session, archived },
-            );
+            self.save(client, GroupChange::Archive { session, archived });
+        }
+    }
+
+    /// The groups from after a session that just started got its name.
+    pub(super) fn named(&mut self, reply: std::io::Result<Reply>) {
+        match reply {
+            Ok(Reply::AgentGroups(groups)) => {
+                if !self.known || groups.version > self.version() {
+                    self.groups_read = None;
+                    self.have(groups);
+                    self.known = true;
+                    self.problem = None;
+                }
+            }
+            fail => self.problem = Some(error(fail)),
         }
     }
 
@@ -102,38 +195,40 @@ impl AgentList {
     pub(super) fn reconnected(&mut self) {
         self.groups_read = None;
         self.known = false;
+        self.lose_changes();
         self.groups = AgentGroups::default();
         self.drag = drag::Drag::default();
         if self.pending.take().is_some() && self.editor.is_none() {
             self.remote_problem =
                 Some("The connection changed. Check the remote groups before retrying.".into());
         }
-        self.names = ui::SessionNames::default();
+        self.names = SessionNames::default();
         if let Some(editor) = &mut self.editor {
-            editor.error =
-                Some("The host reconnected. Review the list before saving changes.".into());
+            editor.error = Some("Togle reconnected. Review the list before saving changes.".into());
         }
     }
 
     pub(super) fn refresh(&mut self, client: &mut Client, rows: &[Session]) {
         self.refresh_groups(client);
-        self.names = ui::SessionNames::local(rows, &self.groups);
+        self.names = SessionNames::local(rows, &self.groups);
     }
 
     /// Publish fresh session status immediately. Even if the next list arrives
     /// first, let the outstanding group read finish and use the newest rows.
     pub(super) fn observe(&mut self, rows: &[Session]) {
-        self.names = ui::SessionNames::local(rows, &self.groups);
+        self.names = SessionNames::local(rows, &self.groups);
         self.groups_read
             .get_or_insert_with(|| (Instant::now(), refresh::Pending::default()));
     }
 
-    pub(super) fn poll_groups(
-        &mut self,
-        ctx: &egui::Context,
-        client: &mut Client,
-        rows: &[Session],
-    ) {
+    pub(super) fn poll_groups(&mut self, ctx: &Context, client: &mut Client, rows: &[Session]) {
+        if self.settle_changes(client) {
+            self.names = SessionNames::local(rows, &self.groups);
+        }
+        // What the computer says before it has every change is old.
+        if self.changing() {
+            return;
+        }
         let Some((started, pending)) = &mut self.groups_read else {
             return;
         };
@@ -150,7 +245,7 @@ impl AgentList {
         let updated = matches!(&reply, Ok(Reply::AgentGroups(_)));
         self.apply_groups(reply);
         if updated {
-            self.names = ui::SessionNames::local(rows, &self.groups);
+            self.names = SessionNames::local(rows, &self.groups);
         }
     }
 
@@ -161,7 +256,7 @@ impl AgentList {
             return;
         }
         self.apply_groups(client.call(Action::AgentGroups {
-            known: self.known.then_some(self.groups.version),
+            known: self.known.then_some(self.version()),
         }));
     }
 
@@ -169,7 +264,7 @@ impl AgentList {
         match reply {
             Ok(Reply::Ok) if self.known => {}
             Ok(Reply::AgentGroups(groups)) => {
-                self.groups = groups;
+                self.have(groups);
                 self.known = true;
                 self.problem = None;
             }
@@ -180,275 +275,227 @@ impl AgentList {
         }
     }
 
-    fn save(&mut self, client: &mut Client, version: u64, change: GroupChange) {
-        self.groups_read = None;
-        let setting = matches!(change, GroupChange::SortSubjects { .. });
-        match client.call(Action::ChangeAgentGroups { version, change }) {
-            Ok(Reply::AgentGroups(groups)) => {
-                self.groups = groups;
-                self.known = true;
-                self.problem = None;
-                if !setting {
-                    self.editor = None;
-                    self.folds.local = false;
-                }
-            }
-            fail => {
-                let message = error(fail);
-                self.refresh_groups(client);
-                if !setting && let Some(editor) = &mut self.editor {
-                    editor.error = Some(message);
-                    editor.version = self.groups.version;
-                } else {
-                    self.problem = Some(message);
-                }
-            }
-        }
-    }
-
-    pub(super) fn show(
+    /// Arranges what the computers report. The wide list has a search and a
+    /// filter. The sidebar shows everything.
+    pub(super) fn arrange(
         &mut self,
-        ui: &mut Ui,
-        client: &mut Client,
+        ui: &Ui,
         view: View<'_>,
-    ) -> Option<Destination> {
-        let filtering = *view.filter != SessionFilter::All || !view.search.trim().is_empty();
-        view.usage.refresh(ui.ctx(), client, view.paired, filtering);
-        if view.usage.show(ui, client) {
-            return None;
-        }
-        let p = palette(ui.visuals());
-        let mut destination = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Agents").font(semibold(14.)));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if chrome::manage_devices(ui).clicked() {
-                    destination = Some(Destination::Settings);
-                }
-                if client.supports_agent_usage()
-                    && ToolbarIcon::Usage
-                        .show(ui, Density::Desktop, false, "Agent usage")
-                        .clicked()
-                {
-                    view.usage.active = true;
-                }
-            });
-        });
-        ui.add_space(11.);
-        ui.separator();
-        ui.add_space(9.);
-        let button_width = (ui.available_width() - 8.) * 0.5;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.;
-            ui.spacing_mut().button_padding.x = 5.;
-            let first = if self.known {
-                "New group"
-            } else {
-                "New session"
-            };
-            if crate::agent_group::list::new_button(ui, button_width, first, false).clicked()
-                && self.pending.is_none()
-            {
-                if self.known {
-                    self.editor = Some(Editor::new(
-                        Subject::New,
-                        String::new(),
-                        self.groups.version,
-                    ));
-                } else {
-                    destination = Some(Destination::New);
-                }
-            }
-            if crate::agent_group::list::new_button(ui, button_width, "New task", true).clicked() {
-                destination = Some(Destination::QuickTask);
-            }
-        });
-        ui.add_space(4.);
-        ui::search_field(
-            ui,
-            Density::Desktop,
-            egui::TextEdit::singleline(view.search),
-            "Search agents and sessions",
-        );
-        ui.add_space(4.);
+        wide: Option<(&str, Filter)>,
+    ) -> Plan {
+        // The groups that someone drags an agent over stay as they were, while
+        // the host goes on sorting others.
+        let held = self.drag.begin_frame(ui.ctx());
+        let still = places::aims(ui);
+        self.places.follow(view.rows.iter().map(standing), still);
+        let paired = view.paired.listed(still);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        if self.pending.is_some() && self.editor.is_none() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.weak("Moving session…");
-            });
-        }
-        if let Some(message) = &self.remote_problem {
-            ui.colored_label(p.danger, message);
-            if ui.link("Dismiss").clicked() {
-                self.remote_problem = None;
-            }
-        }
-        if let Some(problem) = self.problem.clone() {
-            ui.colored_label(p.danger, problem);
-            if ui.button("Refresh groups").clicked() {
-                self.refresh(client, view.rows);
-            }
-        }
-        // Keep the original layout under the pointer while the host can
-        // continue sorting other projects. Validate against fresh data on drop.
-        let held = self.drag.begin_frame(ui.ctx());
-        let groups = held.as_deref().unwrap_or(&self.groups);
-        let version = groups.version;
-        let agents = view.rows.iter().map(standing);
-        self.places.follow(agents, places::aims(ui));
-        let directory = Directory::build(
-            view.rows,
-            groups,
-            &self.names,
-            &self.places,
-            *view.filter,
-            view.search,
+        let mut facts = Facts {
+            computer: view.computer,
+            rows: view.rows,
+            groups: held.as_deref().unwrap_or(&self.groups),
+            names: &self.names,
+            places: &self.places,
+            tasks: view.tasks,
+            paired: &paired,
+            pins: self.pins.all(),
+            leads: view.leads,
+            front: view.front,
+            seek: false,
+            revealed: None,
+            held: self.drag.held(),
+            aimed: self.drag.aimed(),
+            entered: self.drag.entered(),
             now,
-        );
-        let active = view.active.filter(|_| !view.paired.in_use());
-        if !filtering {
-            if let Some(id) = active
-                && active != self.last_selected
-            {
-                self.folds.reveal(&directory, id);
-            }
-            self.last_selected = active;
-        }
-        let mut counts = directory.counts;
-        view.paired.counts(&mut counts, view.search, now);
-        view.filter.show(ui, Density::Desktop, counts);
-        self.filtered.follow(view.search, *view.filter);
-        ui.add_space(9.);
-        ui.separator();
-        ui.add_space(5.);
-        let mut change = None;
-        let mut intent = None;
-        let mut list = cards::List {
-            drag: &mut self.drag,
-            groups,
-            directory: &directory,
-            active,
-            now,
-            editable: self.known && self.pending.is_none(),
-            can_start: view.can_start,
-            can_take_over: client.supports_take_over(),
-            folded: &mut self.folds.groups,
-            editor: &mut self.editor,
-            destination: &mut destination,
-            change: &mut change,
         };
-        let width = ui.available_width();
-        egui::ScrollArea::vertical()
-            .id_salt(("native-agent-cards", directory.filtering))
-            .auto_shrink([false, false])
-            .show(&mut super::usage::beside_bar(ui), |ui| {
-                ui.set_max_width(width);
-                if directory.filtering {
-                    if !directory.matches.is_empty() {
-                        if list.device(ui, &mut self.filtered.local) {
-                            for row in &directory.matches {
-                                list.session(ui, row);
-                            }
-                        }
-                    } else if counts[*view.filter as usize] == 0 {
-                        ui.weak("No matching sessions.");
-                    }
-                } else if list.device(ui, &mut self.folds.local) {
-                    view.usage.local(ui, client);
-                    if directory.cards.is_empty() {
-                        ui.weak("No sessions yet. Start a task to see it here.");
-                    }
-                    for card in &directory.cards {
-                        if !card.recent.is_empty() || card.key.starts_with("made:") {
-                            list.card(ui, card, false);
-                        }
-                    }
-                    let earlier = directory
-                        .cards
-                        .iter()
-                        .map(|c| c.earlier.len())
-                        .sum::<usize>();
-                    if earlier > 0 {
-                        ui.add_space(8.);
-                        let unit = if earlier == 1 { "task" } else { "tasks" };
-                        let label = RichText::new(format!("Earlier · {earlier} {unit}"))
-                            .size(12.)
-                            .color(p.muted);
-                        if ui.link(label).clicked() {
-                            self.folds.earlier = !self.folds.earlier;
-                        }
-                        if self.folds.earlier {
-                            for card in &directory.cards {
-                                if !card.earlier.is_empty() {
-                                    list.card(ui, card, true);
-                                }
-                            }
-                        }
-                    }
-                    if !directory.archived.is_empty() {
-                        if ui
-                            .link(format!("Archived · {}", directory.archived.len()))
-                            .clicked()
-                        {
-                            self.folds.archived = !self.folds.archived;
-                        }
-                        if self.folds.archived {
-                            for row in &directory.archived {
-                                list.session(ui, row);
-                            }
-                        }
-                    }
-                }
-                if let Some(selection) = view.paired.directory(
-                    ui,
-                    Scope {
-                        search: view.search,
-                        filter: *view.filter,
-                        folds: &mut self.filtered,
-                    },
-                    now,
-                    &mut intent,
-                    &mut self.folds.devices,
-                    |ui, id| view.usage.paired(ui, id, now),
-                ) {
-                    *list.destination = Some(Destination::Paired(selection));
-                }
-            });
-        if let Some(action) = intent {
-            destination = self.receive_group_action(client, action);
+        if facts.front.is_none() {
+            self.front = None;
+        } else if facts.front != self.front
+            && let Some(home) = facts.home()
+        {
+            self.revealed = self.folds.reveal(home);
+            self.front.clone_from(&facts.front);
+            facts.seek = true;
         }
-        if let Some(change) = change {
-            if let Some(observed) = held {
-                self.refresh_groups(client);
-                if self.known && drag::compatible(&observed, &self.groups, view.rows, &change) {
-                    self.save(client, self.groups.version, change);
-                } else if self.known {
-                    self.problem = Some(
-                        "The agent or destination changed. Check the list and drag again.".into(),
-                    );
-                }
-            } else {
-                self.save(client, version, change);
+        facts.revealed = self.revealed.as_deref();
+        let (search, filter) = wide.unwrap_or_default();
+        let search = search.trim().to_lowercase();
+        self.sifted.follow(&search, filter);
+        let all = Which::All;
+        let shown = Shown {
+            which: if wide.is_some() { &self.which } else { &all },
+            search: &search,
+            filter,
+            folds: &self.folds,
+            closed: &self.sifted.closed,
+        };
+        Plan::build(&facts, &shown)
+    }
+
+    /// Opens or closes a row.
+    pub(super) fn fold(&mut self, client: &mut Client, plan: &Plan, key: &str) {
+        if self.sifting() {
+            if !self.sifted.closed.remove(key) {
+                self.sifted.closed.insert(key.to_owned());
             }
+            return;
         }
-        if let Some(editor) = &mut self.editor {
-            let version = editor.version;
-            match editor.show(ui.ctx(), self.pending.is_some()) {
-                Some(Dismiss::Remote(target, change)) => self.edit_remote(client, target, change),
-                Some(Dismiss::Save(change)) => self.save(client, version, change),
-                Some(Dismiss::Cancel) => self.editor = None,
-                None => {}
+        let revealed = self.revealed.take_if(|revealed| revealed == key);
+        match plan.targets.get(key) {
+            // The computer keeps the parts of its groups.
+            Some(Target::Group(Group {
+                device: None,
+                key: group,
+                earlier,
+                subject: Some(subject),
+                ..
+            })) => {
+                let folded = plan.open.contains(key);
+                let closed = self.groups.subjects.folded(group, subject, *earlier);
+                // It was only open for the session in front.
+                if revealed.is_some() && closed || !self.known {
+                    return;
+                }
+                let change = GroupChange::FoldSubject {
+                    group: group.clone(),
+                    subject: subject.clone(),
+                    earlier: *earlier,
+                    folded,
+                };
+                self.save(client, change);
             }
-        }
-        if self.groups.version != version {
-            self.names = ui::SessionNames::local(view.rows, &self.groups);
+            Some(target) => self.folds.turn(target),
+            None => {}
         }
         self.remember_folds();
-        destination
+    }
+
+    /// The wide list has a search or a filter on.
+    fn sifting(&self) -> bool {
+        !self.sifted.search.is_empty() || self.sifted.filter != Filter::All
+    }
+
+    /// What someone does with the rows besides pressing them: their menus and
+    /// dragging an agent into another group.
+    pub(super) fn follow(
+        &mut self,
+        ui: &mut Ui,
+        client: &mut Client,
+        seen: &Seen<TreeAction>,
+        plan: &Plan,
+        mut about: About<'_>,
+    ) -> Option<Destination> {
+        let version = self.groups.version;
+        let next = self.menus(client, seen, plan, &mut about);
+        self.follow_drag(ui, client, seen, plan, about.rows);
+        if self.groups.version != version {
+            self.names = SessionNames::local(about.rows, &self.groups);
+        }
+        next
+    }
+
+    fn follow_drag(
+        &mut self,
+        ui: &Ui,
+        client: &mut Client,
+        seen: &Seen<TreeAction>,
+        plan: &Plan,
+        rows: &[Session],
+    ) {
+        let ctx = ui.ctx();
+        if self.known && !self.editing() && self.drag.held().is_none() {
+            let taken = plan.targets.iter().find_map(|(key, target)| {
+                let Target::Session(Place::Local(id)) = target else {
+                    return None;
+                };
+                let answer = seen.answer(key.as_str())?;
+                let row = rows.iter().find(|row| row.id == *id)?;
+                let mine = row.agent_item() && !self.groups.archived.contains(id);
+                let starts = answer.drag_started_by(eframe::egui::PointerButton::Primary);
+                (mine && starts).then_some(row)
+            });
+            if let Some(row) = taken {
+                self.drag.take(ctx, row, &self.groups);
+            }
+        }
+        let Some(observed) = self.drag.observed() else {
+            return;
+        };
+        let at = ctx.pointer_latest_pos();
+        let below = at.and_then(|at| plan.below(seen, at));
+        let change = self.drag.over(ctx, below, rows, &observed);
+        if !ctx.input(|input| input.pointer.primary_released()) {
+            return;
+        }
+        self.drag.end(ctx);
+        ctx.request_repaint();
+        let Some(change) = change else { return };
+        if self.known && drag::compatible(&observed, &self.groups, rows, &change) {
+            let basis = Basis::Drag(observed, rows.to_vec());
+            self.send(client, basis, change, None);
+        } else if self.known {
+            self.problem = Some(changes::MOVED.into());
+        }
+    }
+
+    /// The dialog for a name, over everything else.
+    pub(super) fn show_editor(&mut self, ctx: &Context, client: &mut Client, rows: &[Session]) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        match editor.show(ctx, self.pending.is_some()) {
+            Some(Dismiss::Remote(target, change)) => self.edit_remote(client, target, change),
+            Some(Dismiss::Save(change)) => {
+                self.save_edit(client, change);
+                self.names = SessionNames::local(rows, &self.groups);
+            }
+            Some(Dismiss::Cancel) => self.editor = None,
+            None => {}
+        }
+    }
+
+    /// Where work starts that someone wants in this group.
+    pub(super) fn spot(&self, group: &Group) -> Spot {
+        let device = group.device.clone();
+        let own = |path: &String| self.pins.find(device.as_deref(), path);
+        let pin = group.path.as_ref().and_then(own);
+        let shared = group.shared.as_ref();
+        Spot {
+            account: pin.and_then(|pin| pin.account.clone()),
+            path: group.path.clone(),
+            group: shared.filter(|shared| shared.start).cloned(),
+            device,
+        }
+    }
+
+    /// What went wrong with the groups, or what still happens then.
+    pub(super) fn news(&self) -> Option<(&str, bool)> {
+        if self.pending.is_some() && self.editor.is_none() {
+            return Some(("Moving the session…", true));
+        }
+        let problem = self.remote_problem.as_ref().or(self.problem.as_ref());
+        problem.map(|problem| (problem.as_str(), false))
+    }
+
+    /// The names of the folders that are pinned on this computer, or on a
+    /// paired one.
+    pub(super) fn pinned_folders(&self, device: Option<&str>) -> Vec<String> {
+        let name = |path: &str| {
+            let folder = path.trim_end_matches(['/', '\\']);
+            let last = folder.rsplit(['/', '\\']).next().unwrap_or_default();
+            if last.is_empty() { path } else { last }.to_owned()
+        };
+        self.pins.on(device).map(|pin| name(&pin.path)).collect()
+    }
+
+    /// Someone read it.
+    pub(super) fn dismiss_news(&mut self) {
+        if self.remote_problem.take().is_none() {
+            self.problem = None;
+        }
     }
 }
 

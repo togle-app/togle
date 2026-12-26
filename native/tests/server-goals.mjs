@@ -140,7 +140,7 @@ export async function checkServerGoal({
   console.log('The same session number on two hosts stayed distinct. One reviewed proposal reached the selected VPS master once. Its draft, shells and local namesake were untouched.')
   return {
     async phone(app,phoneId) {
-      const {tapTab,tapLabel,tapEditor,type,seeLabel,seeSummary,seeTerminalText,capture} = app
+      const {tapControl,tapLabel,type,labels,openGeni,onTab,seeLabel,seeSummary,seeTerminalText,capture} = app
       const grant = async (what,enabled) => {
         const changed = await owner.call('set_device_'+what,{device:phoneId,enabled})
         assert.equal(changed.result,'device_setup')
@@ -152,74 +152,73 @@ export async function checkServerGoal({
       const current = await read()
       const row = current.sessions.find(item=>item.target.host===device)
       assert.deepEqual(current.linked,[row.target])
-      // The page names the agent below the title.
-      const openLabel = 'Open session ' + row.title.replace(/ · (Claude Code|Codex|Hermes)$/, '')
+      // A row of an answer says the title, the computer and then the program.
+      const start = `="${row.title.replace(/ · (Claude Code|Codex|Hermes)$/, '')} Fixture VPS · `
+      const isMaster = item => item.includes(start)
+      const isComposer = item => item.includes('class="android.widget.EditText"') && item.includes('="Ask on ')
+      // Everything that waits for a person is in one dialog.
+      const waits = item => /="(?:Review command|Answer) · /.test(item)
       const original = (await list()).map(item=>[item.id,item.pid])
       await grant('chat',true)
       await grant('terminal',true)
       await grant('geni',true)
       const shell = async () => {
         await tapLabel('Terminal 3')
-        await until(() => seeLabel('Close terminal') && !seeTerminalText('Original thread resumed'),
+        await until(() => onTab('Terminal 3') && !seeTerminalText('Original thread resumed'),
           'the independently selected server shell',16)
+      }
+      const updates = async () => {
+        await openGeni()
+        await until(() => labels().some(isComposer), 'the approved manager composer',30)
+        await tapControl('the Geni composer', isComposer, false)
+        type('/updates Fixture VPS')
+        await until(() => seeLabel('/updates Fixture VPS'), 'the local updates command')
+        await tapLabel('Send to Geni')
+      }
+      const overShell = async () => {
+        await tapControl('the VPS master', isMaster)
+        await until(() => seeTerminalText('Original thread resumed') && seeLabel('Terminal 3') && !onTab('Terminal 3'),
+          'the original VPS master instead of its previously selected shell',32)
       }
       try {
         await shell()
-        await tapTab('Ask Geni')
-        await until(() => seeSummary(active.title) && seeLabel('1 session'), 'the shared goal after a VPS continuation',36)
-        await tapLabel('1 session')
-        await until(() => seeLabel('Linked sessions') && seeLabel(openLabel), 'the exact server item in linked sessions',22)
+        await updates()
+        await until(() => labels().filter(isMaster).length === 1,
+          'the VPS master in the answer without two ordinary terminals',36)
         assert(!seeSummary(draft.data.text))
-        capture('android-native-server-links.png')
-        await tapLabel(openLabel)
-        await until(() => seeTerminalText('Original thread resumed') && seeLabel('Terminal 3') && !seeLabel('Close terminal'),
-          'the original VPS master instead of its previously selected shell',30)
-        await shell()
-        await tapTab('Ask Geni')
-        await until(() => seeLabel('Ask Geni a question'), 'the approved manager composer',30)
-        await tapEditor('Ask Geni a question')
-        type('/updates')
-        await until(() => seeLabel('/updates'), 'the local updates command')
-        await tapLabel('Send to Geni')
-        await until(() => seeLabel('Latest updates') && seeLabel(openLabel) && seeLabel('Recent · 1'),
-          'the VPS master in updates without two ordinary terminals',32)
-        assert(!seeSummary(draft.data.text))
+        assert(!seeSummary(active.title),'A goal of the managing window stays there')
         capture('android-native-server-updates.png')
-        await tapLabel(openLabel)
-        await until(() => seeTerminalText('Original thread resumed') && seeLabel('Terminal 3') && !seeLabel('Close terminal'),
-          'the same VPS master from Latest updates over the previously selected shell',32)
+        await overShell()
         assert.deepEqual((await list()).map(item=>[item.id,item.pid]),original)
         await shell()
         await terminalInput(server,session,'question')
         await until(async () => (await master()).waiting,'a decision on the original VPS agent')
-        await tapTab('Ask Geni')
-        await until(() => seeLabel('Review blocker') && seeSummary('needs a decision'), 'the remote decision on the shared goal',24)
+        await openGeni()
+        await tapLabel('Decisions')
+        await until(() => seeLabel('Geni overview') && labels().some(waits), 'the remote decision in Geni',24)
         capture('android-native-server-blocker.png')
-        await tapLabel('Review blocker')
-        await until(() => seeTerminalText('Fixture VPS decision') && seeLabel('Terminal 2') && !seeLabel('Close terminal'),
+        await tapControl('the waiting VPS agent', waits)
+        await until(() => seeTerminalText('Fixture VPS decision') && seeLabel('Terminal 2') && !onTab('Terminal 3'),
           'the master still waiting for the person to answer',32)
         capture('android-native-server-reopen.png')
-        assert((await master()).waiting,'Opening the blocker cannot answer it')
+        assert((await master()).waiting,'Opening the decision cannot answer it')
         await terminalInput(server,session,'later')
         await until(() => seeTerminalText('Server question deferred'), 'the human answer on the same VPS terminal')
-        await tapTab('Ask Geni')
-        await until(() => seeSummary(active.title), 'the goal on return to Ask Geni',24)
+        await openGeni()
+        await until(() => labels().some(isMaster), 'the answer on return to Ask Geni',24)
         await permission(phoneId,'chat',false)
-        await until(() => !seeSummary(active.title) && seeLabel('Refresh goal'), 'the mixed goal hidden after direct access is revoked',26)
-        assert(!seeLabel('Edit goal') && !seeLabel('Plan next steps') && !seeLabel('1 session'))
+        await until(() => seeSummary('No matching sessions.') && !labels().some(isMaster),
+          'the VPS master hidden after direct access is revoked',26)
         assert.equal((await read()).title,active.title)
         capture('android-native-server-goal-revoked.png')
         await permission(phoneId,'chat',true)
         await permission(phoneId,'terminal',true)
-        await tapLabel('Refresh goal')
-        await until(() => seeSummary(active.title) && seeLabel('1 session'), 'fresh permission on both computers',32)
-        await tapLabel('1 session')
-        await until(() => seeLabel(openLabel),'reopened list of sessions')
-        await tapLabel(openLabel)
+        await until(() => labels().some(isMaster), 'fresh permission on both computers',32)
+        await tapControl('the VPS master', isMaster)
         await until(() => seeLabel('Terminal 3') && seeLabel('Paste'), 'the newly authorized VPS master',32)
         assert.deepEqual((await list()).map(item=>[item.id,item.pid]),original)
         assert.deepEqual((await chat()).draft,draft.data)
-        console.log('The phone followed the verified VPS continuation, reopened its master over a selected shell and left the decision to the person. Losing direct Chat access hid the goal.')
+        console.log('The phone followed the verified VPS continuation, reopened its master over a selected shell and left the decision to the person. Losing direct Chat access hid the session.')
       } catch (error) {
         capture('android-native-server-goal-missed.png')
         throw error

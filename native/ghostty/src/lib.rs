@@ -1,5 +1,6 @@
 //! Owns a terminal through the libghostty-vt 1.1.0 C interface.
 
+mod begun;
 mod cursor;
 mod marks;
 mod passed;
@@ -11,6 +12,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 
+pub use begun::Begun;
 pub use togle_session::{Cell, Frame, Rgb, ScreenView};
 
 type Raw = *mut c_void;
@@ -137,6 +139,7 @@ impl Engine {
 
 pub struct Terminal {
     passed: passed::Passed,
+    begun: begun::Followed,
     cells: Handle,
     rows: Handle,
     state: Handle,
@@ -253,6 +256,7 @@ impl Terminal {
         )?;
         Ok(Self {
             passed: Default::default(),
+            begun: Default::default(),
             cells,
             rows,
             state,

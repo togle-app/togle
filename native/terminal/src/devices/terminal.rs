@@ -1,3 +1,4 @@
+use crate::shell_help::ShellHelp;
 use crate::terminal_layout::PaneId;
 use crate::terminal_pane::{Files, Look, Screen, latest, piece};
 use eframe::egui;
@@ -7,19 +8,27 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use togle_native_host::Client;
-use togle_native_terminal::{Frame, ahead::Ahead, canvas};
+use togle_native_terminal::{
+    Frame,
+    ahead::Ahead,
+    canvas,
+    pages::{session::Waits, terminal::Connection},
+    ui::SessionStatus,
+};
 use togle_session::{
     Action, AgentStatus, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Provider,
     Reply, ScreenView, Wheel,
 };
 
 mod decode;
+mod help;
 mod history;
+mod line;
 mod live;
 mod panes;
 mod restore;
 mod typed;
+pub(super) use line::Line;
 pub(super) use restore::PaneLayout;
 
 const REFRESH: Duration = Duration::from_millis(550);
@@ -52,14 +61,20 @@ fn interrupted_input() -> egui::Id {
 pub(super) trait TerminalClient {
     fn generation(&self) -> u64;
     fn call(&mut self, action: Action) -> std::io::Result<Reply>;
-}
-
-impl TerminalClient for Client {
-    fn generation(&self) -> u64 {
-        Client::generation(self)
+    /// The window to draw again when something comes.
+    fn wakes(&mut self, _ctx: &egui::Context) {}
+    /// Something came that no pane has taken yet.
+    fn arrived(&self, _handle: u64) -> bool {
+        false
     }
-    fn call(&mut self, action: Action) -> std::io::Result<Reply> {
-        Client::call(self, action)
+    /// Keys of this terminal are still on their way to the host.
+    fn sending(&self, _handle: u64) -> bool {
+        false
+    }
+    /// After a loss, the keys that the host never took, or why nobody may
+    /// send them again.
+    fn unsent(&mut self, _handle: u64) -> Result<String, String> {
+        Ok(String::new())
     }
 }
 
@@ -74,6 +89,17 @@ struct Session<'a> {
 pub(super) struct Terminals {
     /// The agent whose terminals these are.
     pub(super) agent: Option<Provider>,
+    /// The computer they run on, and what it calls their agent.
+    pub(super) computer: String,
+    pub(super) program: String,
+    /// What stands beside the shells.
+    pub(super) help: ShellHelp,
+    /// Someone wants the output of the shell with this number for the agent.
+    pub(super) asked: Option<u64>,
+    /// What the agent waits for, above all of them.
+    pub(super) waits: Option<Waits>,
+    /// Someone pressed the button there.
+    pub(super) answers: bool,
     layout: panes::Layout,
     restore: Option<PaneLayout>,
     panes: BTreeMap<Option<String>, Pane>,
@@ -101,12 +127,17 @@ struct Pane {
     /// How often it looked for the echo of the last keys.
     echo: Option<usize>,
     screen: Screen,
+    /// The picture came over an earlier connection. It only stands there
+    /// until the next one is ready.
+    earlier: bool,
     /// The columns and rows that fill the pane.
     size: Option<(u16, u16)>,
     next_poll: Option<Instant>,
     history: u32,
     /// How many lines the program had printed when these rows were counted.
     printed: u64,
+    /// The rows of the last request, counted at that time.
+    asked_rows: u32,
     /// How many rows above the live screen can be read.
     above: u64,
     /// The position requested by the outstanding history ticket, relative
@@ -122,6 +153,12 @@ struct Pane {
     writing: bool,
     /// The other device takes files for its programs.
     takes_files: bool,
+    /// This is a shell, and the other device answers questions about it.
+    helps: bool,
+    /// The questions that it has not answered yet.
+    asks: Vec<help::Asking>,
+    /// How many pictures of the terminal came.
+    drawn: u64,
     /// Files that wait for the way there.
     files: Option<Files>,
     /// Files on their way. If input is revoked we still collect the
@@ -140,6 +177,7 @@ impl Terminals {
     pub fn input_pending(&self) -> bool {
         self.panes.values().any(|pane| {
             pane.writing
+                || pane.live.sending
                 || pane.edit.is_some()
                 || pane.screen.busy()
                 || !pane.input.is_empty()
@@ -182,7 +220,7 @@ impl Terminals {
             visible: false,
         };
         for (key, pane) in &mut self.panes {
-            let sending = pane.writing || !pane.input.is_empty();
+            let sending = pane.writing || pane.live.sending || !pane.input.is_empty();
             if pane.needs_drain() && (pane.handle.is_some() || pane.ticket.is_some()) {
                 pane.scroll = None;
                 if !pane.input.is_empty() {
@@ -229,6 +267,8 @@ impl Terminals {
 
     pub fn close(&mut self, client: &mut impl TerminalClient) {
         self.restore = None;
+        self.help = ShellHelp::default();
+        self.asked = None;
         self.layout = panes::Layout::default();
         for (_, mut pane) in std::mem::take(&mut self.panes) {
             pane.close(client);
@@ -311,6 +351,7 @@ impl Terminals {
 impl Pane {
     fn needs_drain(&self) -> bool {
         self.writing
+            || self.live.sending
             || self.edit.is_some()
             || !self.input.is_empty()
             || self.files.is_some()
@@ -346,6 +387,8 @@ impl Pane {
         self.ahead = Ahead::default();
         self.told = 0;
         self.files = None;
+        self.helps = false;
+        self.asks.clear();
         if self.upload.take().is_some() {
             self.screen.note(
                 ATTACH,
@@ -393,6 +436,7 @@ impl Pane {
             self.follow(ctx, client, session)
         } else {
             self.upload(ctx, client);
+            self.answer(ctx, client);
             None
         };
         if let Some(ticket) = self.ticket {
@@ -445,15 +489,21 @@ impl Pane {
             let request = if let Some(edit) = self.edit.take() {
                 self.writing = true;
                 edit
-            } else if let Some(rows) = self.scroll.take() {
+            } else if let Some(rows) = self.scroll.take()
+                && !(self.live.on && rows > 0 && rows == self.history)
+            {
                 self.back(rows)
             } else if self.live.on {
                 let later = self.next_poll.is_some_and(|at| at > Instant::now());
-                if self.history == 0 || !self.live.stale || later {
+                if self.history > 0 && self.live.stale && !later {
+                    self.live.stale = false;
+                    self.back(self.history)
+                } else if let Some(rows) = self.further() {
+                    self.live.further = true;
+                    self.page(rows)
+                } else {
                     return found;
                 }
-                self.live.stale = false;
-                self.back(self.history)
             } else if !self.read_only && self.history == 0 && !self.input.is_empty() {
                 self.foresee();
                 let end = piece(&self.input);
@@ -497,7 +547,10 @@ impl Pane {
                 ctx.request_repaint_after(SOON);
             }
             Ok(Reply::Error(error)) => self.fail(client, error),
-            _ => self.fail(client, "The paired host could not open Terminal.".into()),
+            _ => self.fail(
+                client,
+                "The other computer could not open the terminal.".into(),
+            ),
         }
         found
     }
@@ -517,6 +570,7 @@ impl Pane {
             .or_else(|| self.decoder.target())
             .unwrap_or(self.history);
         self.scroll = (rows != current).then_some(rows);
+        self.live.up = rows > current || rows == current && self.live.up;
         self.show_known(rows);
     }
 
@@ -528,6 +582,10 @@ impl Pane {
     /// lines since then pushed them further.
     fn back(&mut self, rows: u32) -> PairedTerminalRequest {
         self.seeking = Some(rows);
+        self.page(rows)
+    }
+
+    fn page(&mut self, rows: u32) -> PairedTerminalRequest {
         let shown = self.screen.view.scrolled;
         let newest = self.live.newest.as_ref().map(|screen| screen.scrolled);
         self.printed = newest.unwrap_or(shown).max(shown);
@@ -536,7 +594,11 @@ impl Pane {
             0 => 0,
             rows => u64::from(rows).saturating_add(more).min(BACK) as u32,
         };
-        PairedTerminalRequest::History { rows }
+        self.asked_rows = rows;
+        PairedTerminalRequest::History {
+            rows,
+            printed: (rows > 0).then_some(self.printed),
+        }
     }
 
     /// `pushed` says that the other device sent it without being asked.
@@ -551,6 +613,13 @@ impl Pane {
             self.handle.is_none_or(|handle| handle == view.handle),
             "The terminal connection changed. Reopen Terminal."
         );
+        if !pushed && std::mem::take(&mut self.live.further) {
+            if let Some(screen) = view.screen {
+                self.decoder
+                    .submit_further(ctx, ghostty, Arc::new(screen))?;
+            }
+            return Ok(None);
+        }
         // The first screen is the newest one. Someone reads further back.
         let opens = self.handle.is_none();
         let returns =
@@ -559,10 +628,12 @@ impl Pane {
             self.live.on = view.live;
             self.ahead = Ahead::default();
             self.told = 0;
+            self.forget_old_words();
             if !returns {
                 // A retained prompt belonged to the previous lease. It
-                // cannot authorize preview or clicks on this connection.
-                self.screen.frame = None;
+                // cannot authorize preview or clicks on this connection. It
+                // stays in sight, and with it the keyboard.
+                self.earlier = self.screen.frame.is_some();
             }
             if self.upload.is_none() {
                 self.screen.progress_over();
@@ -576,7 +647,15 @@ impl Pane {
         // A continued agent has a new handle. A pre-exit edit or page on
         // this handle cannot restore the old input lease or pane controls.
         let before_exit = self.read_only && view.panes.is_some() && !view.master_ended;
-        let skip = (!pushed && (std::mem::take(&mut self.live.skip) || redirected))
+        // A page on the way to that target still shows that the wheel works.
+        let target = self.scroll.unwrap_or(self.history);
+        let passes = redirected
+            && self.decoder.target().is_none()
+            && view.screen.as_ref().is_some_and(|screen| {
+                let (from, to) = (self.history.min(target), self.history.max(target));
+                target > 0 && screen.history > from && screen.history < to
+            });
+        let skip = (!pushed && (std::mem::take(&mut self.live.skip) || redirected && !passes))
             || (before_exit && !page);
         if redirected
             && self.scroll == Some(0)
@@ -592,6 +671,7 @@ impl Pane {
         if controls {
             self.takes_files = view.files;
         }
+        self.helps |= view.shell_help;
         if view.panes.is_some() && view.master_ended {
             self.read_only = true;
         }
@@ -653,12 +733,16 @@ impl Pane {
             let screen = Arc::new(screen);
             if pushed && self.position() > 0 {
                 // Someone reads further back. The rows there stay in place.
-                self.live.pages.clear();
+                let size = (usize::from(screen.cols), usize::from(screen.rows));
+                self.live.pages.pushed(size, screen.scrolled);
                 self.above = screen.kept.unwrap_or(screen.scrolled);
                 self.live.stale = true;
             } else if !returns {
                 let more = screen.scrolled.saturating_sub(self.printed);
                 let reads = (self.history > 0 || self.live.on) && screen.history > 0;
+                // A host that counts them itself already sent the right rows.
+                let exact = u64::from(self.asked_rows).saturating_add(more).min(BACK);
+                let reads = reads && !(page && u64::from(screen.history) == exact);
                 if reads && self.screen.frame.is_some() && more > 0 {
                     // New lines push the ones a person reads further back.
                     let back = u64::from(screen.history).saturating_add(more);
@@ -711,6 +795,8 @@ impl Pane {
             self.live.pages.clear();
         }
         self.screen.set(frame, view);
+        self.drawn += 1;
+        self.earlier = false;
         self.history = screen.history;
         self.printed = screen.scrolled;
         self.above = screen.kept.unwrap_or(screen.scrolled);
@@ -721,10 +807,10 @@ impl Pane {
     fn show(&mut self, ui: &mut egui::Ui, quiet: bool, keys_taken: &mut bool) -> bool {
         let pane = ui.available_rect_before_wrap();
         if let Some(fault) = &self.fault {
-            if self
-                .screen
-                .notes(ui, pane, Some((fault, Some("Reconnect Terminal"))))
-            {
+            // The line above the terminals says it for the agent.
+            let own = self.number.is_some();
+            let banner = own.then_some((fault.as_str(), Some("Reconnect Terminal")));
+            if self.screen.notes(ui, pane, banner) {
                 self.fault = None;
                 self.next_poll = None;
                 ui.ctx().request_repaint();
@@ -743,19 +829,14 @@ impl Pane {
             title: &self.title,
             fit: true,
             follows: true,
-            writable: !self.read_only && self.handle.is_some(),
+            writable: !self.read_only && (self.handle.is_some() || self.returns()),
             back: self.position(),
+            shown: self.history,
             above: Some(self.above).filter(|rows| *rows > 0),
             focus: std::mem::take(&mut self.focus),
             quiet,
             keys_taken: *keys_taken,
-            files: Some(
-                self.takes_files
-                    && live
-                    && self.handle.is_some()
-                    && !self.read_only
-                    && self.upload.is_none(),
-            ),
+            files: Some(self.attaches()),
             away: true,
         };
         let (mut row, changes) = self.ahead();
@@ -763,7 +844,7 @@ impl Pane {
         // A predicted row is only for display. It can't place a program
         // click until the host has confirmed the cells under the pointer.
         let pointer = screen.pointer;
-        screen.pointer &= row.is_none() && live && self.handle.is_some();
+        screen.pointer &= row.is_none() && live && self.handle.is_some() && !self.earlier;
         row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
         let touched = screen.show_with_preview(ui, &look, row.as_ref().map(|row| row.place));
         row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
@@ -797,6 +878,32 @@ impl Pane {
             ui.ctx().request_repaint();
         }
         response.has_focus()
+    }
+
+    /// Files can go to the program now.
+    fn attaches(&self) -> bool {
+        // An earlier row is only a picture of what the program printed.
+        let live = self.history == 0 && self.position() == 0;
+        self.takes_files
+            && live
+            && self.handle.is_some()
+            && !self.read_only
+            && self.upload.is_none()
+    }
+
+    /// How it is, for the line below its screen.
+    fn connection(&self) -> Connection {
+        if self.fault.is_some() {
+            return Connection::Offline;
+        }
+        if self.screen.frame.is_none() || self.earlier {
+            return Connection::Opens;
+        }
+        Connection::Live {
+            state: SessionStatus::Idle,
+            says: None,
+            reads: self.read_only,
+        }
     }
 
     fn attach(&mut self, files: Files) {
@@ -866,7 +973,7 @@ impl Pane {
 
     /// Words wait here for the way to the other device.
     fn write(&mut self, ctx: &egui::Context, words: &str) {
-        if words.is_empty() || self.read_only || self.handle.is_none() {
+        if words.is_empty() || self.read_only || (self.handle.is_none() && !self.returns()) {
             return;
         }
         if self.input.len() + words.len() <= PASTE {
@@ -920,14 +1027,12 @@ mod tests {
             pane
         };
         let mut group = Terminals {
-            agent: None,
-            layout: Default::default(),
-            restore: None,
             panes: BTreeMap::from([
                 (None, pane("Primary", "p")),
                 (Some("first".into()), pane("First split", "q")),
                 (Some("second".into()), pane("Second split", "r")),
             ]),
+            ..Terminals::default()
         };
         group.arrange(None);
         let first_id = Some("first".to_owned());
@@ -937,6 +1042,7 @@ mod tests {
             screen.view.wheel = Wheel::Mouse;
         }
         let ctx = egui::Context::default();
+        togle_native_terminal::theme::apply_desktop(&ctx);
         let mut draw = |events| {
             ctx.run(
                 egui::RawInput {

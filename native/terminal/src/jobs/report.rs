@@ -1,11 +1,13 @@
 //! A run is a report. Reading it must never allocate a PTY, switch the
 //! selected agent, or send input to a process with a recycled title.
+use crate::launcher::refresh::Watch;
 use eframe::egui;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use togle_native_host::Client;
-use togle_native_terminal::ui::{
-    Density, entry_text,
-    page::{SmallStyle, Words, small_button},
+use togle_native_terminal::{
+    pages::settings::{Button, Line, Part, Word, show_parts},
+    ui::entry_text,
+    view::Look,
 };
 use togle_session::{Action, ChatMessage, JobRun, JobState, Reply, Session};
 
@@ -28,11 +30,20 @@ impl RunSession {
 pub(super) struct Report {
     run: u64,
     source: RunSession,
-    fetched: Option<(Instant, JobState)>,
+    /// The state of the run when the answer was read.
+    state: Option<JobState>,
+    reads: Watch,
     body: Result<Option<String>, ()>,
 }
 
-fn last_answer(messages: Vec<ChatMessage>) -> Option<String> {
+#[derive(Clone, Copy)]
+enum Asks {
+    Again,
+    Session,
+}
+
+/// What the agent said after the last thing that it was asked.
+pub(super) fn last_answer(messages: Vec<ChatMessage>) -> Option<String> {
     messages
         .into_iter()
         .rev()
@@ -49,7 +60,8 @@ impl Report {
                 job,
                 session: run.session?,
             },
-            fetched: None,
+            state: None,
+            reads: Watch::default(),
             body: Ok(None),
         })
     }
@@ -66,47 +78,60 @@ impl Report {
         sessions: &[Session],
         client: &mut Client,
     ) -> Option<RunSession> {
-        let density = Density::Desktop;
+        let note = |text: &str| Part::Small(vec![Word::Plain(text.to_owned())]);
         let row = sessions.iter().find(|row| row.id == self.source.session);
         if row.is_some_and(|row| !self.source.matches(row)) {
-            Words::Note.show(ui, density, "This run is no longer available.");
+            show_parts::<Asks>(ui, "run", vec![note("This run is no longer available.")]);
             return None;
         }
-        let refresh = self.fetched.is_none_or(|(at, state)| {
-            run.state != state || (state.active() && at.elapsed() >= Duration::from_secs(1))
-        });
-        if refresh {
-            // Older reports also have a saved Chat after the live process
-            // disappears from List. Read only the original session ID.
-            self.body = match client.call(Action::CodexChat {
-                session: self.source.session,
-            }) {
+        if self.state != Some(run.state) {
+            self.state = Some(run.state);
+            self.reads.again();
+        }
+        let every = match run.state.active() {
+            true => Duration::from_secs(1),
+            false => Duration::MAX,
+        };
+        // Older reports also have a saved Chat after the live process
+        // disappears from List. Read only the original session ID.
+        let session = self.source.session;
+        let ask = || Action::CodexChat { session };
+        if let Some(reply) = self.reads.read(client, every, ask) {
+            self.body = match reply {
                 Ok(Reply::Chat(chat)) => Ok(last_answer(chat.messages)),
                 _ => Err(()),
             };
-            self.fetched = Some((Instant::now(), run.state));
         }
-        let note = |ui: &mut egui::Ui, text: &str| {
-            Words::Note.show(ui, density, text);
-        };
-        let small = |ui: &mut egui::Ui, label: &str| {
-            ui.add_space(8.);
-            small_button(ui, density, label, SmallStyle::Plain, true).clicked()
-        };
+        let mut parts = Vec::new();
+        let mut buttons = Vec::new();
         match &self.body {
-            Ok(Some(text)) => entry_text(ui, text),
-            Ok(None) if run.state.active() => {
-                note(ui, "This page will update when the agent finishes.");
+            Ok(Some(text)) => {
+                entry_text(ui, text);
+                ui.add_space(8.);
             }
-            Ok(None) => note(ui, "No report available."),
+            Ok(None) | Err(()) if self.reads.first() => parts.push(note("Reading the report…")),
+            Ok(None) if run.state.active() => {
+                parts.push(note("This page will update when the agent finishes."));
+            }
+            Ok(None) => parts.push(note("No report available.")),
             Err(()) => {
-                note(ui, "Could not read this result.");
-                if small(ui, "Try again") {
-                    self.fetched = None;
-                }
+                parts.push(note("Could not read this result."));
+                buttons.push(Button::new(Look::Outline, "Try again", Asks::Again));
             }
         }
-        (row.is_some() && small(ui, "Open session")).then_some(self.source)
+        if row.is_some() {
+            buttons.push(Button::new(Look::Outline, "Open session", Asks::Session));
+        }
+        if !buttons.is_empty() {
+            parts.push(Part::Line(Line::Buttons(buttons)));
+        }
+        match show_parts(ui, "run", parts).into_iter().next()? {
+            Asks::Again => {
+                self.reads.again();
+                None
+            }
+            Asks::Session => Some(self.source),
+        }
     }
 }
 
@@ -189,6 +214,7 @@ mod tests {
             user,
             text: text.into(),
             images: vec![],
+            sender: None,
         };
         let mut messages = vec![message(false, "old"), message(true, "run this")];
         assert_eq!(last_answer(messages.clone()), None);

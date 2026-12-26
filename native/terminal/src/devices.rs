@@ -1,33 +1,43 @@
+use crate::{
+    launcher::refresh,
+    notes::{self, Tone},
+};
 use eframe::egui;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
+use terminal::Line;
 use togle_native_host::Client;
-use togle_native_terminal::{agent_setup::AgentSetup, ui as shared};
-use togle_session::{
-    Action, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup, PairedChat, PairedChatAction,
-    PairedChatMessage, PairedDraftEdit, PairedDraftRequest, PairedHost, Reply, SharedSession,
+use togle_native_terminal::{
+    pages::{computers::Place, session::nothing, team::Room},
+    ui as shared, view,
 };
+use togle_session::{Action, PairedChat, PairedChatMessage, PairedHost, Reply, SharedSession};
 
+mod away;
 mod catalog;
 pub(crate) use catalog::UsageAccess;
 mod chat;
+mod computers;
+pub(crate) use computers::Computer as PairedComputer;
 mod directory;
-pub(crate) use directory::Selection as PairedSelection;
+pub(crate) use directory::{Listed, Reach, Selection as PairedSelection};
 mod dev_reload;
+mod drafts;
 mod entry;
 mod invitation;
+mod opened;
+mod output;
 mod project_tasks;
 pub(crate) use dev_reload::PairedView;
-mod scope;
-pub(crate) use scope::{FilteredFolds, Scope};
 mod settings_roster;
 mod setup;
-pub(crate) use setup::Devices;
+pub(crate) use setup::{Devices, Press as DevicePress, Wish as DeviceWish};
 mod terminal;
 mod terminal_views;
+mod waits;
 
-use crate::enter::Wish;
+use crate::{enter::Wish, session_header::Heading};
 use chat::{ChatControls, LocalChat};
 pub(crate) use project_tasks::{News, PairedTasks, TaskReference};
 
@@ -37,13 +47,13 @@ const CHAT_ACCESS_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) enum PairedPage {
     Local,
     Shared,
-    Task(String, u64),
 }
 
 #[derive(Default)]
 pub struct PairedSessions {
     catalog: catalog::Catalog,
     computer: Option<String>,
+    phones: Vec<togle_session::PairedPhone>,
     resume: Option<(PairedView, Instant)>,
     listed: Option<Instant>,
     checked: Option<Instant>,
@@ -51,6 +61,8 @@ pub struct PairedSessions {
     device: Option<String>,
     sessions: Vec<SharedSession>,
     selected: Option<(String, String)>,
+    /// The session in front, while its computer does not answer.
+    away: Option<away::Away>,
     chat: ChatControls,
     terminals: terminal::Terminals,
     /// The terminals of the agents that were in front before.
@@ -59,7 +71,8 @@ pub struct PairedSessions {
     show_terminal: bool,
     reset_terminal: bool,
     entry: entry::Entry,
-    /// What the Agents page shows, while a task has its own agent here. None
+    review: waits::Review,
+    /// What the Sessions page shows, while a task has its own agent here. None
     /// inside is this computer.
     home: Option<Option<PairedSelection>>,
     /// This frame has the agent in it, and the last one had it.
@@ -70,10 +83,6 @@ pub struct PairedSessions {
     chat_confirmed: Option<Instant>,
     ticket: Option<u64>,
     notice: Option<String>,
-    can_setup: bool,
-    new_session: bool,
-    setup: Option<DeviceAgentSetup>,
-    setup_form: AgentSetup,
     started: Option<String>,
     goal_terminal: Option<bool>,
 }
@@ -98,10 +107,6 @@ impl PairedSessions {
         self.goal_terminal = Some(terminal);
     }
 
-    fn setup_in_progress(&self) -> bool {
-        self.new_session && (self.setup_form.has_unsaved_profile() || self.ticket.is_some())
-    }
-
     fn finishing_input(&self) -> bool {
         !self.departing.is_empty() || self.terminals.input_pending() || self.chat.sending
     }
@@ -109,7 +114,8 @@ impl PairedSessions {
     pub fn has_unfinished_input(&self) -> bool {
         let unfinished = LocalChat::unsaved;
         self.finishing_input()
-            || self.setup_in_progress()
+            || self.changing()
+            || self.terminals.help.writes()
             || unfinished(&self.chat.local)
             || self.drafts.values().any(unfinished)
     }
@@ -119,8 +125,8 @@ impl PairedSessions {
     pub(crate) fn reveal_edit(&mut self, client: &mut Client) {
         if !self.departing.is_empty()
             || self.terminals.input_pending()
-            || self.new_session
             || self.chat.sending
+            || self.chat.local.changing()
         {
             return;
         }
@@ -134,7 +140,7 @@ impl PairedSessions {
         let Some((device, key)) = self.pending_draft(Instant::now()) else {
             return;
         };
-        self.choose(client, PairedSelection::Open(device.clone(), key.clone()));
+        self.choose(client, PairedSelection::of(device.as_str(), key.as_str()));
         if self.device.as_ref() == Some(&device)
             && self.selected.as_ref().is_some_and(|row| row.0 == key)
         {
@@ -144,7 +150,7 @@ impl PairedSessions {
 
     fn pending_draft(&self, now: Instant) -> Option<(String, String)> {
         self.drafts.iter().find_map(|((device, key), draft)| {
-            if !draft.unsaved() {
+            if draft.changing() || !draft.unsaved() {
                 return None;
             }
             let current = self.catalog.entries.get(device)?.current(now)?;
@@ -167,12 +173,9 @@ impl PairedSessions {
         self.reset_chat();
         self.sessions.clear();
         self.selected = None;
+        self.away = None;
         self.ticket = None;
         self.notice = None;
-        self.can_setup = false;
-        self.new_session = false;
-        self.setup = None;
-        self.setup_form = AgentSetup::default();
         self.started = None;
         self.goal_terminal = None;
     }
@@ -196,6 +199,7 @@ impl PairedSessions {
         self.reset_terminal = true;
         self.show_terminal = false;
         self.entry = entry::Entry::default();
+        self.review = waits::Review::default();
     }
 
     fn select(&mut self, selection: (String, String)) {
@@ -205,6 +209,7 @@ impl PairedSessions {
                 .drafts
                 .remove(&(device.clone(), selection.0.clone()))
                 .unwrap_or_default();
+            self.chat.sending = self.chat.local.leaving();
         }
         self.selected = Some(selection);
     }
@@ -228,6 +233,7 @@ impl PairedSessions {
                 }
                 row.can_send = view.can_send;
             }
+            self.chat.asked_at = Some(requested);
             self.chat.confirm(view);
             self.chat_confirmed = Some(requested);
             self.ticket = None;
@@ -255,7 +261,8 @@ impl PairedSessions {
             ctx.request_repaint_after(remaining);
         }
         self.poll_earlier(ctx, client);
-        if self.ticket.is_some() {
+        // A request on its way to the host gets a ticket later.
+        if self.ticket.is_some() || self.chat.sending {
             return;
         }
         let remaining = self.chat_requested.map_or(Duration::ZERO, |requested| {
@@ -299,11 +306,12 @@ impl PairedSessions {
         let Some(before) = self.chat.earlier_than() else {
             return;
         };
-        let reply = client.call(Action::StartEarlierPairedChat {
+        let action = Action::StartEarlierPairedChat {
             device: device.clone(),
             task: task.clone(),
             before: before.to_owned(),
-        });
+        };
+        let reply = refresh::call(client, action);
         self.chat.earlier_asked(match reply {
             Ok(Reply::DeviceReadTicket(ticket)) => Some(ticket),
             _ => None,
@@ -314,118 +322,12 @@ impl PairedSessions {
         let Some(ticket) = self.chat.earlier_ticket() else {
             return;
         };
-        match client.call(Action::DeviceRead { ticket }) {
+        match refresh::call(client, Action::DeviceRead { ticket }) {
             Ok(Reply::DeviceReadPending) => {
                 ctx.request_repaint_after(Duration::from_millis(350));
             }
             Ok(Reply::PairedChatPage(page)) => self.chat.earlier_answered(Some(page)),
             _ => self.chat.earlier_answered(None),
-        }
-    }
-
-    fn chat_action(&mut self, client: &mut Client, request: PairedChatAction) {
-        let (Some(device), Some((task, _))) = (&self.device, &self.selected) else {
-            return;
-        };
-        if self.chat.sending {
-            return;
-        }
-        // It takes the place of a refresh that happens to run. The next one
-        // follows its answer.
-        if let PairedChatAction::Send { text, quote } = &request {
-            if text != &self.chat.local.draft
-                || quote != &self.chat.local.quote
-                || (quote.is_some()
-                    && (!client.supports_chat_quotes() || !self.chat.view.accepts_quotes))
-            {
-                self.chat.notice = Some("Check the current draft before sending.".into());
-                return;
-            }
-            if self.chat.waiting_for_receipt()
-                || self.chat.draft_unsaved()
-                || self.chat.local.changed_scope
-                || self.chat.check_send
-            {
-                return;
-            }
-            if let Some(action) = self.draft_request(PairedDraftEdit::Send) {
-                match client.call(action) {
-                    Ok(Reply::PairedChatDraftTicket {
-                        draft,
-                        ticket,
-                        notice,
-                    }) => {
-                        self.ticket = ticket;
-                        self.chat.durable_send_started(draft, ticket.is_some());
-                        self.chat.notice = notice;
-                    }
-                    result => {
-                        self.chat.check_send = true;
-                        self.chat.notice = Some(match result {
-                            Ok(Reply::Error(error)) => error,
-                            _ => "The computer did not confirm this message. Check the conversation before sending it again.".into(),
-                        });
-                        self.read(client);
-                    }
-                }
-                return;
-            }
-        }
-        match client.call(Action::StartDeviceChatAction {
-            device: device.clone(),
-            task: task.clone(),
-            request: request.clone(),
-        }) {
-            Ok(Reply::DeviceChatTicket { ticket, message_id }) => {
-                self.ticket = Some(ticket);
-                self.chat.started(&request, message_id);
-            }
-            Ok(Reply::Error(error)) => self.chat.notice = Some(error),
-            _ => {
-                self.chat.started(&request, None);
-                self.chat_action_finished(
-                    client,
-                    Some(
-                        "The computer did not confirm this action. Check the conversation before trying again."
-                            .into(),
-                    ),
-                );
-            }
-        }
-    }
-
-    fn draft_request(&self, edit: PairedDraftEdit) -> Option<Action> {
-        let saved = self.chat.local.saved.as_ref()?;
-        Some(Action::EditPairedChatDraft {
-            request: PairedDraftRequest {
-                device: self.device.clone()?,
-                task: self.selected.as_ref()?.0.clone(),
-                runner: saved.runner.clone(),
-                conversation: saved.conversation.clone(),
-                scope: saved.scope.clone(),
-                version: saved.version,
-                edit,
-            },
-        })
-    }
-
-    fn edit_draft(&mut self, client: &mut Client, edit: PairedDraftEdit) {
-        let save = matches!(edit, PairedDraftEdit::Save { .. });
-        let Some(action) = self.draft_request(edit) else {
-            return;
-        };
-        match client.call(action) {
-            Ok(Reply::PairedChatDraft(draft)) => {
-                self.chat.use_snapshot(draft, save);
-                self.chat.notice = None;
-            }
-            result => {
-                self.chat.notice = Some(match result {
-                    Ok(Reply::Error(error)) => error,
-                    _ => "Could not confirm the saved draft. Check it before sending.".into(),
-                });
-                self.chat_requested = None;
-            }
         }
     }
 
@@ -435,20 +337,13 @@ impl PairedSessions {
         self.read(client);
     }
 
-    fn setup_request(&mut self, client: &mut Client, request: DeviceAgentRequest) {
-        if let Some(device) = self.device.clone() {
-            self.notice = None;
-            self.issue(client, Action::StartDeviceAgentRequest { device, request });
-        }
-    }
-
     fn issue(&mut self, client: &mut Client, action: Action) {
-        match client.call(action) {
+        match refresh::call(client, action) {
             Ok(Reply::DeviceReadTicket(ticket)) => {
                 self.ticket = Some(ticket);
             }
             Ok(Reply::Error(error)) => self.read_error(error),
-            _ => self.read_error("Could not reach the paired host".into()),
+            _ => self.read_error("Could not reach the other computer".into()),
         }
     }
 
@@ -464,8 +359,9 @@ impl PairedSessions {
     }
 
     fn poll_request(&mut self, ctx: &egui::Context, client: &mut Client) {
+        self.poll_drafts(client);
         if let Some(ticket) = self.ticket {
-            match client.call(Action::DeviceRead { ticket }) {
+            match refresh::call(client, Action::DeviceRead { ticket }) {
                 Ok(Reply::DeviceReadPending) => {
                     ctx.request_repaint_after(Duration::from_millis(350));
                 }
@@ -480,6 +376,7 @@ impl PairedSessions {
                     can_usage,
                     services,
                     group_access,
+                    ..
                 }) => {
                     self.received_list(sessions, history, can_setup, can_usage, group_access, services);
                     self.ticket = None;
@@ -509,38 +406,6 @@ impl PairedSessions {
                             Some("This agent is no longer shared. Refresh the goal.".into());
                     }
                 }
-                Ok(Reply::DeviceAgentResult(result)) => {
-                    self.ticket = None;
-                    match result {
-                        DeviceAgentResult::Arranged => self.read(client),
-                        // Only the task box asks about folders.
-                        DeviceAgentResult::Folders(_) | DeviceAgentResult::FolderCreated(_) => {}
-                        DeviceAgentResult::Setup(setup) => {
-                            self.setup = Some(setup);
-                            self.setup_form.inventory_received();
-                        }
-                        DeviceAgentResult::Started(id) => {
-                            self.started = Some(id);
-                            self.new_session = false;
-                            self.read(client);
-                        }
-                        DeviceAgentResult::SignIn(sign_in) => {
-                            self.setup_form.update_sign_in(sign_in)
-                        }
-                        DeviceAgentResult::Unavailable => {
-                            self.setup = None;
-                            self.setup_form = AgentSetup::default();
-                            self.can_setup = false;
-                            self.new_session = false;
-                            self.notice =
-                                Some("Agent setup access was withdrawn on this host.".into());
-                        }
-                        DeviceAgentResult::Error(error) => {
-                            self.setup_form.clear_sign_in();
-                            self.notice = Some(error);
-                        }
-                    }
-                }
                 Ok(Reply::SharedChat(messages)) => {
                     let messages = messages
                         .into_iter()
@@ -549,6 +414,7 @@ impl PairedSessions {
                             user: message.user,
                             text: message.text,
                             cursor: None,
+                            sender: None,
                         })
                         .collect();
                     self.confirm_chat(
@@ -579,19 +445,23 @@ impl PairedSessions {
 
     /// The conversation with the chosen agent. Returns whether someone asked
     /// for the agent's own screen.
-    fn chat_body(
+    fn chat_body(&mut self, ui: &mut egui::Ui, client: &mut Client) -> bool {
+        self.talk(ui, client, |ui, pane| (pane.show(ui), ()))
+            .is_some_and(|(terminal, ())| terminal)
+    }
+
+    /// Draws the conversation with the chosen agent and follows what someone
+    /// did there. Returns whether someone asked for the agent's own screen,
+    /// and what `show` returned besides.
+    fn talk<R>(
         &mut self,
         ui: &mut egui::Ui,
         client: &mut Client,
-        review: Option<&mut project_tasks::Conversation<'_>>,
-    ) -> bool {
-        let Some((key, _)) = &self.selected else {
-            return false;
-        };
+        show: impl FnOnce(&mut egui::Ui, chat::ChatPane<'_>) -> (chat::Pressed, R),
+    ) -> Option<(bool, R)> {
+        let (key, _) = self.selected.as_ref()?;
         let row = self.sessions.iter().find(|row| row.key == *key);
-        let Some(row) = row.filter(|row| row.can_read) else {
-            return false;
-        };
+        let row = row.filter(|row| row.can_read)?;
         let provider = togle_native_terminal::ui::provider_for(&row.agent);
         let agent = provider.map_or(row.agent.as_str(), |provider| provider.label());
         let device = self.device.as_deref().unwrap_or_default();
@@ -619,25 +489,18 @@ impl PairedSessions {
                 _ => chat::RunBy::Nobody,
             },
         };
-        let pressed = ui
-            .push_id((&self.device, key), |ui| pane.show(ui, review))
-            .inner;
+        let shown = ui.push_id((&self.device, key), |ui| show(ui, pane));
+        let (pressed, rest) = shown.inner;
         let retry = std::mem::take(&mut self.chat.retry_draft);
         if retry
             || (!unsaved
                 && (before != self.chat.local.draft || before_quote != self.chat.local.quote)
                 && !self.chat.local.changed_scope)
         {
-            self.edit_draft(
-                client,
-                PairedDraftEdit::Save {
-                    text: self.chat.local.draft.clone(),
-                    quote: self.chat.local.quote.clone(),
-                },
-            );
+            self.save_draft(client);
         }
         if let Some(id) = self.chat.clear_reply.take() {
-            self.edit_draft(client, PairedDraftEdit::Clear { id });
+            self.clear_reply(client, id);
         }
         if pressed.refresh {
             self.notice = None;
@@ -651,7 +514,7 @@ impl PairedSessions {
             self.chat_action(client, request);
             ui.ctx().request_repaint();
         }
-        pressed.terminal
+        Some((pressed.terminal, rest))
     }
 
     /// Runs before each frame.
@@ -683,29 +546,31 @@ impl PairedSessions {
         }) {
             self.refresh_chat(ctx, client);
         }
-        self.switch_terminal_view(client);
+        self.switch_terminal_view(&mut Line::of(client));
     }
 
-    /// A request made on Agents can still be in flight after navigation.
+    /// A request made in Sessions can still be in flight after navigation.
     /// Complete it and drain committed keys without opening another terminal.
     pub fn finish_pending(&mut self, ctx: &egui::Context, client: &mut Client, ghostty: &Path) {
         if self.shown
             || !self.reset_terminal
                 && self.departing.is_empty()
                 && self.ticket.is_none()
+                && !self.changing()
                 && !self.terminals.input_pending()
         {
             return;
         }
         self.refresh_directory(ctx, client);
         self.poll_request(ctx, client);
-        self.switch_terminal_view(client);
-        self.finish_departure(ctx, client, ghostty);
+        self.switch_terminal_view(&mut Line::of(client));
+        self.finish_departure(ctx, &mut Line::of(client), ghostty);
         if self.terminals.input_pending()
             && let (Some(device), Some((task, _))) = (&self.device, &self.selected)
         {
+            let line = &mut Line::of(client);
             self.terminals
-                .update(ctx, client, ghostty, device, task, false);
+                .update(ctx, line, ghostty, device, task, false);
         }
     }
 
@@ -717,72 +582,53 @@ impl PairedSessions {
         tasks: &mut PairedTasks,
     ) -> PairedPage {
         self.home = None;
-        self.switch_terminal_view(client);
-        self.finish_departure(ctx, client, ghostty);
+        self.switch_terminal_view(&mut Line::of(client));
+        self.finish_departure(ctx, &mut Line::of(client), ghostty);
         if self.device.is_none() {
             return PairedPage::Local;
         }
         self.draw();
-        let mut destination = PairedPage::Shared;
         if self.selected.is_some() {
             tasks.refresh(ctx, client);
         }
         self.settle(ctx, client);
         shared::agent_pane(ctx).show(ctx, |ui| {
-            if self.new_session
-                && let Some(setup) = &self.setup
-            {
-                let request = ui
-                    .add_enabled_ui(self.ticket.is_none(), |ui| self.setup_form.show(ui, setup))
-                    .inner;
-                if let Some(request) = request {
-                    self.setup_request(client, request);
-                }
-            }
-            if let Some((task, _)) = &self.selected
-                && let Some(row) = self.sessions.iter().find(|row| row.key == *task)
-                && let Some(entry) = self
-                    .device
-                    .as_ref()
-                    .and_then(|id| self.catalog.entries.get(id))
-            {
-                let mut heading = crate::session_header::Heading::paired(
-                    row,
-                    &entry.host,
-                    &togle_native_terminal::ui::SessionNames::paired(&self.sessions),
-                );
-                heading.tasks = tasks.linked_to(&entry.host, &row.key);
-                if let Some(id) = heading.show(ui) {
-                    destination = PairedPage::Task(entry.host.device.clone(), id);
-                }
+            if self.away.is_some() {
+                self.show_away(ui);
+                return;
             }
             if self.agent(ui, client, ghostty) {
                 return;
             }
             if let Some(notice) = &self.notice {
-                ui.colored_label(ui.visuals().error_fg_color, notice);
+                notes::line(ui, Tone::Bad, notice, notes::NONE);
             } else if self.ticket.is_some() {
-                ui.spinner();
-            } else if !self.new_session && (self.sessions.is_empty() || self.selected.is_none()) {
-                let empty = self.sessions.is_empty();
-                shared::StartPane {
-                    listed: shared::Listed::Agents,
-                    title: if empty {
-                        "No shared sessions"
-                    } else {
-                        "Choose an agent session"
-                    },
-                    text: if empty {
-                        "Sessions that this computer shares appear here."
-                    } else {
-                        "Select an agent to open its session."
-                    },
-                    action: None,
-                }
-                .show(ui);
+                notes::line(ui, Tone::Quiet, "Reading the session…", notes::NONE);
             }
+            let place = ui.available_rect_before_wrap();
+            let room = Room::new(ctx, place.width());
+            view::show(ui, place, nothing(view::colors(ui), room, |_| ()));
         });
-        destination
+        PairedPage::Shared
+    }
+
+    pub(crate) fn is_server(&self, device: &str) -> bool {
+        self.catalog.is_server(device)
+    }
+
+    /// The session in front with its computer, for the header over it.
+    pub(crate) fn heading(&self, tasks: &PairedTasks) -> Option<(Place, Heading)> {
+        let (task, _) = self.selected.as_ref()?;
+        let row = self.sessions.iter().find(|row| row.key == *task)?;
+        let host = &self.catalog.entries.get(self.device.as_ref()?)?.host;
+        let names = togle_native_terminal::ui::SessionNames::paired(&self.sessions);
+        let mut heading = Heading::paired(row, host, &names);
+        heading.tasks = tasks.linked_to(host, &row.key);
+        let place = Place::Paired {
+            device: host.device.clone(),
+            key: row.key.clone(),
+        };
+        Some((place, heading))
     }
 }
 
@@ -808,6 +654,7 @@ mod tests {
                 approval: SecretText("x".repeat(43)),
                 danger: None,
                 connector: None,
+                note: None,
             },
         }];
         paired.select(("2".into(), "Second conversation".into()));
@@ -844,6 +691,7 @@ mod tests {
                 user: true,
                 text: "Shared draft".into(),
                 cursor: None,
+                sender: None,
             }],
             can_send: true,
             pending: vec![togle_session::PairedChatRequest {
@@ -877,7 +725,7 @@ mod tests {
         paired.chat_requested = Some(expired);
         paired.confirm_chat(snapshot(), expired);
         assert_eq!(paired.chat.view.messages.len(), 1);
-        paired.read_error("The host did not share that conversation".into());
+        paired.read_error("The other computer did not share that conversation".into());
         assert!(paired.chat.view.messages.is_empty());
         assert!(!paired.chat.view.can_send);
         assert!(paired.chat_confirmed.is_none());

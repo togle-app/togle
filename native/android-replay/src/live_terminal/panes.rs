@@ -35,6 +35,8 @@ pub(super) struct Rendered {
     pub taken: Option<u64>,
     /// The host takes keys while others are on their way.
     pub instant: bool,
+    /// It is a shell, and the host answers questions about it.
+    pub helps: bool,
     /// How many rows back an older host shows its terminal.
     pub history: u32,
     pub yolo: Option<TerminalYolo>,
@@ -120,6 +122,8 @@ impl LiveTerminal {
         {
             self.task.observe_status(status);
             self.status_update = Some(status);
+            // Each wait asks something else.
+            self.requests_read = None;
         }
     }
 
@@ -200,6 +204,7 @@ impl LiveTerminal {
                     self.keys = Default::default();
                 }
                 self.typed.instant = render.instant;
+                self.shells.helps = render.helps;
                 if let Some(frame) = render.frame {
                     self.rows = frame.rows.len();
                     if render.history == 0 {

@@ -55,6 +55,10 @@ impl Voice {
                 self.keep.edit(edit, &key)?;
                 VoiceReply::State(self.voice_state(editor)?)
             }
+            VoiceCommand::Install(get) => {
+                self.install_speech(get)?;
+                VoiceReply::State(self.voice_state(editor)?)
+            }
             VoiceCommand::Microphones => VoiceReply::Microphones(self.inputs.microphones()),
             VoiceCommand::Warm => {
                 if self.keep.settings().place == SpeechPlace::Computer
@@ -113,6 +117,7 @@ impl Voice {
                 .flatten()
                 .map(|_| "OpenAI".into()),
             editor,
+            setup: Some(self.speech_setup()),
             settings,
         })
     }

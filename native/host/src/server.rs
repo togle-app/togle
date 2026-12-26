@@ -1,4 +1,4 @@
-use crate::{codex::Profiles, endpoint, local, process::Process, workspace::Workspace};
+use crate::{codex::Profiles, endpoint, local, process::Process, save, workspace::Workspace};
 use anyhow::{Context, Result};
 use interprocess::local_socket::{
     Listener, ListenerNonblockingMode, ListenerOptions, Stream, prelude::*,
@@ -6,14 +6,18 @@ use interprocess::local_socket::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use togle_session::{
-    Action, Attention, AttentionId, INPUT_BYTES, MeetingSource, MeetingSourceId, Provider, Reply,
-    Request, UpdateBlocker, UpdateTerminal, VERSION, read_frame, write_frame,
+    Action, Attention, AttentionId, MeetingSource, MeetingSourceId, Provider, Reply, TurnControl,
+    UpdateBlocker, UpdateTerminal, VERSION, write_frame,
 };
 
+mod asked_by;
+#[cfg(test)]
+mod broken_start;
+pub use asked_by::an_agent_may;
 #[cfg(feature = "geni-api")]
 mod calls;
 #[cfg(feature = "geni-api")]
@@ -22,9 +26,18 @@ mod checks;
 mod connected;
 mod continuation;
 mod conversations;
+#[cfg(feature = "reach-setup")]
+mod device_shell;
+#[cfg(feature = "reach-setup")]
+mod device_start;
+#[cfg(feature = "reach-setup")]
+mod device_work;
 mod pictures;
 #[cfg(windows)]
 pub(crate) use pictures::external_picture;
+mod ended;
+#[cfg(feature = "geni-api")]
+mod geni_sessions;
 #[cfg(feature = "geni-api")]
 mod geni_work;
 #[cfg(feature = "geni-api")]
@@ -34,12 +47,16 @@ mod inbox;
 mod interactive;
 mod jobs;
 mod panes;
+#[cfg(feature = "reach-setup")]
+mod phone_todos;
 #[cfg(feature = "geni-api")]
 mod planner;
+mod plans;
 #[cfg(feature = "geni-api")]
 mod previous_geni;
 mod programs;
 mod quick_task;
+mod said;
 #[cfg(feature = "geni-api")]
 mod schedule_chat;
 #[cfg(all(feature = "geni-api", feature = "reach-setup"))]
@@ -53,22 +70,28 @@ mod service_agents;
 mod session_ids;
 #[cfg(feature = "geni-api")]
 mod subjects;
+mod table;
 #[cfg(all(feature = "geni-api", feature = "reach-setup"))]
 mod task_launch;
+mod terminals;
 mod turns;
 mod unused;
 mod window;
 
-const MAX_SESSIONS: usize = 24;
-const MAX_CLIENTS: usize = 32;
+use table::{Mutex, doing, timed};
+
+/// The notices that one request can mark as read.
+const MAX_NOTICES: usize = 4096;
+/// Each connection has a thread of its own.
+const MAX_CLIENTS: usize = 1024;
 const MAX_SPLITS: usize = togle_session::MAX_TERMINAL_PANES - 1;
 
 pub(crate) struct SessionState {
+    /// Drop the terminal index entry before stopping the process.
+    pub(crate) entry: terminals::Entry,
     pub(crate) process: Process,
-    pub(crate) owner: Option<u64>,
     #[cfg(feature = "reach-setup")]
     pub(crate) pane_key: Option<String>,
-    next_input: u64,
     /// The agent went on from a saved conversation.
     resumed: bool,
 }
@@ -90,23 +113,35 @@ struct MeetingQuestion {
     connection: String,
     /// The meeting was over when the person asked.
     after: bool,
+    /// So much of what was said had no room, of a hundred.
+    left_out: Option<u8>,
+    /// The recap of a long meeting takes several questions.
+    steps: Option<said::Steps>,
     /// Asks for the brief of this version of the meeting. Otherwise the answer joins the private chat.
     #[cfg(feature = "geni-api")]
     brief: Option<u64>,
 }
 
 struct Host {
+    /// The folder with everything that Togle keeps here.
+    data: PathBuf,
     /// For work on its own thread that comes back to this host.
     #[cfg(feature = "geni-api")]
     me: std::sync::Weak<Mutex<Host>>,
     #[cfg(feature = "geni-api")]
     geni_work: geni_work::Work,
+    /// Geni sessions that lead other agents.
+    #[cfg(feature = "geni-api")]
+    leading: geni_sessions::Desk,
     workspace: Workspace,
     checklist: crate::workspace::Checklist,
     instance: [u8; 16],
     update_gate: Option<PathBuf>,
     recovery_pending: bool,
+    /// Saved files that this host started without.
+    damage: crate::damaged::Damage,
     geni: crate::geni::Geni,
+    control: crate::control::Choices,
     #[cfg(feature = "geni-api")]
     checks: checks::Runtime,
     #[cfg(feature = "geni-api")]
@@ -129,6 +164,9 @@ struct Host {
     paired_geni: crate::reach_setup::PairedGeni,
     #[cfg(feature = "reach-setup")]
     remote_signins: BTreeMap<PathBuf, crate::codex::device_login::Login>,
+    /// When it last looked for work of devices without access.
+    #[cfg(feature = "reach-setup")]
+    device_check: Instant,
     #[cfg(feature = "voice")]
     voice: crate::voice::Voice,
     #[cfg(feature = "agent-install")]
@@ -136,7 +174,10 @@ struct Host {
     jobs: BTreeMap<u64, JobDispatch>,
     read_attention: BTreeSet<AttentionId>,
     sessions: BTreeMap<u64, SessionState>,
+    terminals: terminals::Terminals,
     saved: Vec<togle_session::Session>,
+    /// Saved sessions that are still being read.
+    older: ended::Older,
     /// The conversations of the saved sessions, as their agents name them.
     threads: BTreeMap<u64, crate::cli::found::Thread>,
     cli: BTreeMap<u64, crate::cli::Journal>,
@@ -145,7 +186,10 @@ struct Host {
     #[cfg(feature = "geni-api")]
     sorting: subjects::Sorting,
     turns: turns::Updates,
+    plans: plans::Plans,
     meter: crate::usage::Meter,
+    #[cfg(feature = "geni-api")]
+    github: crate::github::Lookup,
     sign_ins: BTreeMap<PathBuf, u64>,
     next_session: u64,
     cli_ids: session_ids::CliIds,
@@ -157,26 +201,43 @@ struct Host {
 
 impl Host {
     fn new(mut workspace: Workspace, root: PathBuf) -> Result<Self> {
-        let (next_session, codex) = crate::codex::saved_sessions()?;
+        let update_gate = update_gate();
+        let recovery_pending = gate_closed(update_gate.as_deref());
+        let mut damage = crate::damaged::Damage::open(&root, recovery_pending);
+        let (next_session, codex) = crate::codex::saved_sessions(&mut damage)?;
         let mut saved: Vec<togle_session::Session> = Vec::new();
         let mut threads = BTreeMap::new();
-        for (session, thread) in codex.into_iter().chain(crate::cli::saved(&root)?) {
+        let mut known = BTreeSet::new();
+        for (session, thread) in codex
+            .into_iter()
+            .chain(crate::cli::saved(&root, &mut damage)?)
+        {
             if let Some(thread) = thread {
                 threads.insert(session.id, thread);
             }
-            if !saved.iter().any(|existing| existing.id == session.id) {
+            if known.insert(session.id) {
                 saved.push(session);
             }
         }
-        let update_gate = std::env::var_os("TOGLE_NATIVE_UPDATE_GATE").map(PathBuf::from);
-        let recovery_pending = gate_closed(update_gate.as_deref());
+        // Each of these starts empty when its file is damaged.
+        for (name, what) in [
+            (groups::FILE, "Groups of agents"),
+            (turns::FILE, "Unread sessions"),
+            (plans::FILE, "Goals"),
+        ] {
+            damage.check(root.join(name), what);
+        }
+        let terminals = terminals::Terminals::new(update_gate.clone());
         if recovery_pending {
             let library = std::env::var_os("TOGLE_GHOSTTY_VT")
                 .map(PathBuf::from)
                 .context("The staged host needs its Ghostty library")?;
             crate::renderer::check_library(&library)?;
         } else {
+            damage.settle();
+            damage.also(crate::earlier_data::unread(&root));
             workspace.recover()?;
+            damage.add(workspace.take_damaged());
         }
         let mut instance = [0; 16];
         getrandom::fill(&mut instance)
@@ -184,16 +245,20 @@ impl Host {
         #[cfg(feature = "reach-setup")]
         let reach_setup = crate::reach_setup::Setup::new(root.clone());
         Ok(Self {
+            data: root.clone(),
             #[cfg(feature = "geni-api")]
             me: std::sync::Weak::new(),
             #[cfg(feature = "geni-api")]
             geni_work: geni_work::Work::default(),
+            #[cfg(feature = "geni-api")]
+            leading: geni_sessions::Desk::new(&root),
             workspace,
             checklist: crate::workspace::Checklist::open(&root),
             groups: groups::Groups::new(&root),
             #[cfg(feature = "geni-api")]
             sorting: subjects::Sorting::default(),
             turns: turns::Updates::open(&root),
+            plans: plans::Plans::open(&root),
             cli_ids: session_ids::CliIds::new(&root, saved.iter().map(|session| session.id)),
             instance,
             #[cfg(feature = "reach-setup")]
@@ -208,14 +273,18 @@ impl Host {
             paired_geni: crate::reach_setup::PairedGeni::default(),
             #[cfg(feature = "reach-setup")]
             remote_signins: BTreeMap::new(),
+            #[cfg(feature = "reach-setup")]
+            device_check: Instant::now(),
             update_gate,
             recovery_pending,
+            damage,
             #[cfg(feature = "voice")]
             voice: crate::voice::Voice::new(root.clone()),
             #[cfg(feature = "geni-api")]
             calls: calls::desk(&root),
             #[cfg(feature = "geni-api")]
             planning: planner::Planning::new(&root),
+            control: crate::control::Choices::open(&root),
             geni: crate::geni::Geni::new(root),
             #[cfg(feature = "geni-api")]
             checks: checks::Runtime::default(),
@@ -228,11 +297,15 @@ impl Host {
             jobs: BTreeMap::new(),
             read_attention: BTreeSet::new(),
             sessions: BTreeMap::new(),
+            terminals,
             saved,
+            older: ended::Older::read(),
             threads,
             cli: BTreeMap::new(),
             profiles: Profiles::default(),
             meter: crate::usage::Meter::default(),
+            #[cfg(feature = "geni-api")]
+            github: Default::default(),
             sign_ins: BTreeMap::new(),
             next_session,
             next_client: 0,
@@ -253,7 +326,10 @@ impl Host {
     fn admit(&mut self, during_update: bool) -> Result<bool> {
         anyhow::ensure!(!self.shutting_down, "Host is stopping");
         let staged = gate_closed(self.update_gate.as_deref());
-        anyhow::ensure!(!staged || during_update, "Native Dev is checking an update");
+        anyhow::ensure!(
+            !staged || during_update,
+            "Togle is checking an update. Try again in a moment."
+        );
         if !staged {
             self.recover_workspace()?;
         }
@@ -271,12 +347,16 @@ impl Host {
                     .unwrap_or_else(|_| "local".into()),
                 protocol: VERSION,
                 store: crate::workspace::FORMAT,
+                earlier_data: crate::earlier_data::copy_of(&self.data),
+                damaged: self.damage.news(),
                 staged,
                 update_review: true,
                 task_removal: true,
                 inbox_handling: true,
                 inbox_discussion: true,
+                inbox_notes: true,
                 meeting_followups: true,
+                letter_suggestions: true,
                 paired_project_tasks: cfg!(feature = "reach-setup"),
                 paired_services: cfg!(feature = "reach-setup"),
                 paired_schedules: cfg!(feature = "reach-setup"),
@@ -290,18 +370,37 @@ impl Host {
                 geni_skills: cfg!(feature = "geni-api"),
                 geni_goals: cfg!(feature = "geni-api"),
                 geni_checks: cfg!(feature = "geni-api"),
+                automatic_tasks: cfg!(feature = "geni-api"),
+                task_accounts: true,
+                task_changes: true,
+                weekly_schedules: true,
                 geni_workspace: cfg!(feature = "geni-api"),
                 geni_work: cfg!(feature = "geni-api"),
+                geni_sessions: cfg!(feature = "geni-api"),
+                session_tools: cfg!(feature = "geni-api"),
+                looks_only: false,
+                geni_threads: cfg!(feature = "geni-api"),
                 geni_setup: u8::from(cfg!(feature = "geni-api")),
                 chat_quotes: true,
                 agent_directory: true,
+                shell_output: true,
                 session_safe_updates: true,
                 codex_async_questions: true,
                 agent_start: true,
+                plans: true,
                 saved_calls: cfg!(feature = "geni-api"),
                 meeting_planner: cfg!(feature = "geni-api"),
+                meeting_reviews: cfg!(feature = "reach-setup"),
+                meeting_requests: cfg!(feature = "geni-api"),
+                meeting_results: cfg!(feature = "geni-api"),
                 voice: cfg!(feature = "voice"),
                 take_over: true,
+                profile_choices: true,
+                // Plans and scheduled jobs also use local worker access.
+                geni_control: true,
+                sign_out: cfg!(feature = "reach-setup"),
+                device_names: cfg!(feature = "reach-setup"),
+                account_plan: cfg!(feature = "reach-setup"),
             }),
             Action::ReviewHostUpdate => {
                 let (_, blockers) = self.update_blockers(client);
@@ -326,6 +425,10 @@ impl Host {
                 self.check_update_terminal(state, client)?;
                 self.stop_terminal(target.session)
             }
+            Action::SeenDamage => {
+                self.damage.seen()?;
+                Ok(Reply::Ok)
+            }
             Action::DeviceSetup => self.device_setup(),
             Action::ReviewServerAssistant { request } => {
                 #[cfg(all(feature = "geni-api", feature = "reach-setup"))]
@@ -335,6 +438,7 @@ impl Host {
                     if let Some(phone) = device {
                         self.paired_geni.revoke(&phone);
                         self.geni.revoke_goals(&phone);
+                        self.device_access_changed(&phone);
                     }
                     Ok(Reply::ServerAssistant(review))
                 }
@@ -351,6 +455,7 @@ impl Host {
                     for view in revoked {
                         self.workspace.pause_from_device(&device, view)?;
                     }
+                    self.device_access_changed(&device);
                     Ok(Reply::ServerSharing(review))
                 }
                 #[cfg(not(feature = "reach-setup"))]
@@ -370,7 +475,14 @@ impl Host {
             Action::ManageDevices { request } => {
                 #[cfg(feature = "reach-setup")]
                 {
+                    let removed = match &request {
+                        togle_session::ManageDevices::Remove { device } => Some(device.clone()),
+                        _ => None,
+                    };
                     self.reach_setup.manage(request)?;
+                    if let Some(device) = removed {
+                        self.device_removed(&device);
+                    }
                     self.device_setup()
                 }
                 #[cfg(not(feature = "reach-setup"))]
@@ -390,6 +502,7 @@ impl Host {
                     if !enabled {
                         self.workspace.pause_phone_jobs(&device)?;
                     }
+                    self.device_access_changed(&device);
                     self.device_setup()
                 }
                 #[cfg(not(feature = "reach-setup"))]
@@ -402,6 +515,7 @@ impl Host {
                 #[cfg(feature = "reach-setup")]
                 {
                     self.reach_setup.set_checks(&device, enabled)?;
+                    self.device_access_changed(&device);
                     self.device_setup()
                 }
                 #[cfg(not(feature = "reach-setup"))]
@@ -417,6 +531,7 @@ impl Host {
                     self.paired_geni.revoke(&device);
                     #[cfg(feature = "geni-api")]
                     self.geni.revoke_goals(&device);
+                    self.device_access_changed(&device);
                     self.device_setup()
                 }
                 #[cfg(not(feature = "reach-setup"))]
@@ -434,148 +549,12 @@ impl Host {
                         #[cfg(feature = "geni-api")]
                         self.geni.revoke_goals(&device);
                     }
+                    self.device_access_changed(&device);
                     self.device_setup()
                 }
                 #[cfg(not(feature = "reach-setup"))]
                 {
                     let _ = (device, enabled);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartDeviceRead {
-                device,
-                task,
-                include_setup,
-                rich_chat,
-            } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup
-                        .start_read(client, device, task, include_setup, rich_chat)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, task, include_setup, rich_chat);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartDeviceHistory { device, window } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup.start_history(client, &device, window)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, window);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartEarlierPairedChat {
-                device,
-                task,
-                before,
-            } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup
-                        .start_earlier_chat(client, &device, task, before)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, task, before);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartDeviceChatAction {
-                device,
-                task,
-                request,
-            } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup
-                        .reads
-                        .chat_action(client, device, task, request)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, task, request);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartPairedMessage { device, message } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup.start_message(client, &device, message)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, message);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartPairedTaskChange {
-                device,
-                scope,
-                change,
-            } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup
-                        .start_task_change(client, &device, &scope, change)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, scope, change);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartPairedAgentUsage { device } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup.start_agent_usage(client, &device)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = device;
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartPairedService {
-                device,
-                scope,
-                request,
-            } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup
-                        .start_service(client, &device, &scope, request)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, scope, request);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartPairedProjectTasks { device } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup.start_project_tasks(client, &device)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = device;
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::EditPairedChatDraft { request } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup.edit_draft(client, request)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = request;
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
@@ -590,15 +569,7 @@ impl Host {
                     if !enabled {
                         self.workspace.pause_from_device(&device, view)?;
                     }
-                    if view == togle_session::WorkspaceView::AgentSetup && !enabled {
-                        for login in self
-                            .remote_signins
-                            .values_mut()
-                            .filter(|login| login.owner == device)
-                        {
-                            login.cancel();
-                        }
-                    }
+                    self.device_access_changed(&device);
                     self.device_setup()
                 }
                 #[cfg(not(feature = "reach-setup"))]
@@ -607,55 +578,28 @@ impl Host {
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
-            Action::DeviceRead { ticket } => {
+            action @ (Action::StartDeviceRead { .. }
+            | Action::StartDeviceHistory { .. }
+            | Action::StartEarlierPairedChat { .. }
+            | Action::StartDeviceChatAction { .. }
+            | Action::StartPairedMessage { .. }
+            | Action::StartPairedTaskChange { .. }
+            | Action::StartPairedPlans { .. }
+            | Action::StartPairedAgentUsage { .. }
+            | Action::StartPairedService { .. }
+            | Action::StartPairedProjectTasks { .. }
+            | Action::StartDeviceAgentRequest { .. }
+            | Action::EditPairedChatDraft { .. }
+            | Action::DeviceRead { .. }
+            | Action::OpenPairedTerminal { .. }
+            | Action::PairedTerminal { .. }) => {
                 #[cfg(feature = "reach-setup")]
                 {
-                    self.reach_setup.read_result(client, ticket)
+                    self.reach_setup.links.ask(client, action)
                 }
                 #[cfg(not(feature = "reach-setup"))]
                 {
-                    let _ = ticket;
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::OpenPairedTerminal {
-                device,
-                task,
-                pane,
-                live,
-            } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup
-                        .open_terminal(client, device, task, pane, live)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, task, pane, live);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::PairedTerminal { handle, request } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.reach_setup.terminal(client, handle, request)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (handle, request);
-                    anyhow::bail!("Device connections are unavailable")
-                }
-            }
-            Action::StartDeviceAgentRequest { device, request } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    Ok(Reply::DeviceReadTicket(
-                        self.reach_setup.reads.agent(client, device, request)?,
-                    ))
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (device, request);
+                    let _ = action;
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
@@ -664,20 +608,46 @@ impl Host {
             | Action::SetDeviceYolo { .. }) => self.set_device_control(action),
             action @ (Action::SendDeviceCode { .. }
             | Action::VerifyDeviceCode { .. }
+            | Action::SignOutDevices
             | Action::JoinDeviceGroup { .. }
             | Action::CreateDeviceGroup { .. }
             | Action::RecoverDeviceGroup { .. }) => self.start_device_setup(action),
+            Action::AccountPlan { request } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    Ok(Reply::AccountPlan(self.reach_setup.plan(request)?))
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = request;
+                    anyhow::bail!("This host has no Togle account")
+                }
+            }
             Action::GeniConnection => Ok(Reply::GeniConnection(self.geni.connection()?)),
             Action::GeniConnections { command } => {
                 #[cfg(feature = "geni-api")]
                 {
+                    #[cfg(feature = "voice")]
+                    let removes = matches!(
+                        command,
+                        togle_session::geni_connections::Command::Remove { .. }
+                    );
+                    #[cfg(feature = "voice")]
+                    anyhow::ensure!(
+                        !removes || !self.voice.captions_run(),
+                        "Stop the live captions before you remove an account."
+                    );
                     let phone_busy = self.assistant_phone_busy()?;
                     let codex = crate::local::read_profiles(Provider::Codex)?;
                     let profiles = &mut self.profiles;
-                    Ok(Reply::GeniConnections(
-                        self.geni
-                            .connections(command, phone_busy, &codex, profiles)?,
-                    ))
+                    let view = self
+                        .geni
+                        .connections(command, phone_busy, &codex, profiles)?;
+                    #[cfg(feature = "voice")]
+                    if removes {
+                        self.voice.account_removed();
+                    }
+                    Ok(Reply::GeniConnections(view))
                 }
                 #[cfg(not(feature = "geni-api"))]
                 {
@@ -686,8 +656,17 @@ impl Host {
                 }
             }
             Action::GeniManage { command } => {
-                let _ = command;
-                anyhow::bail!("Geni workspaces are unavailable on this host.")
+                #[cfg(feature = "geni-api")]
+                let changes_access = {
+                    use togle_session::geni_manage::Command::{Enable, Pause, Workers};
+                    matches!(command, Enable { .. } | Pause { .. } | Workers { .. })
+                };
+                let view = self.control.run(command, crate::workspace::now())?;
+                #[cfg(feature = "geni-api")]
+                if changes_access {
+                    self.settle_letters()?;
+                }
+                Ok(Reply::GeniManage(Box::new(view)))
             }
             Action::UseGeniProfile { profile } => {
                 Ok(Reply::GeniConnection(self.geni.use_profile(profile)?))
@@ -723,6 +702,20 @@ impl Host {
                     anyhow::bail!(togle_session::geni_history::UNAVAILABLE)
                 }
             }
+            Action::GeniThreads { context, command } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    let jobs = self.workspace.assignments();
+                    Ok(Reply::GeniThreads(
+                        self.geni.threads(&context, command, &jobs)?,
+                    ))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = (context, command);
+                    anyhow::bail!(togle_session::geni_history::UNAVAILABLE)
+                }
+            }
             Action::GeniMemory { context, command } => {
                 #[cfg(feature = "geni-api")]
                 {
@@ -750,6 +743,14 @@ impl Host {
                     let _ = (context, command);
                     anyhow::bail!("Model selection is unavailable on this host.")
                 }
+            }
+            Action::AskGeniWorkspace { .. }
+            | Action::AskGeniSkill { .. }
+            | Action::AskGeni { .. }
+            | Action::AskMeetingGeni { .. }
+                if self.control.rests().is_some() =>
+            {
+                anyhow::bail!(self.control.rests().unwrap_or_default())
             }
             Action::AskGeniWorkspace {
                 context,
@@ -783,6 +784,52 @@ impl Host {
                     anyhow::bail!("Connect an AI model on the desktop to use Ask Geni.")
                 }
             }
+            Action::GeniSessions { request } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    Ok(Reply::GeniSessions(self.geni_sessions(request)))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = request;
+                    anyhow::bail!("Geni sessions are unavailable on this host.")
+                }
+            }
+            Action::SessionTool { ask } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    Ok(Reply::SessionTool(self.session_tool(&ask.key, ask.call)))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = ask;
+                    anyhow::bail!("Sessions cannot work together on this host.")
+                }
+            }
+            Action::SessionPartners { request } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    Ok(Reply::SessionPartners(self.session_partners(request)))
+                }
+                #[cfg(not(feature = "geni-api"))]
+                {
+                    let _ = request;
+                    anyhow::bail!("Sessions cannot work together on this host.")
+                }
+            }
+            Action::StartDeviceGeniSessions { device, request } => {
+                #[cfg(all(feature = "geni-api", feature = "reach-setup"))]
+                {
+                    Ok(Reply::GeniSessions(
+                        self.geni_sessions_far(&device, request),
+                    ))
+                }
+                #[cfg(not(all(feature = "geni-api", feature = "reach-setup")))]
+                {
+                    let _ = (device, request);
+                    anyhow::bail!("Geni sessions of a paired computer are unavailable here.")
+                }
+            }
             Action::GeniChecks {
                 context,
                 folder,
@@ -797,12 +844,15 @@ impl Host {
                 #[cfg(not(feature = "geni-api"))]
                 {
                     let _ = (context, folder, command);
-                    anyhow::bail!("To-do checks are unavailable.")
+                    anyhow::bail!("Automatic tasks are unavailable.")
                 }
             }
             Action::GeniGoal { context, command } => {
                 #[cfg(feature = "geni-api")]
                 {
+                    if matches!(command, togle_session::goals::GoalCommand::Send { .. }) {
+                        self.lets_agents_work()?;
+                    }
                     Ok(Reply::GeniGoal(self.geni.goal(
                         crate::geni::goals::Audience::Desktop(client),
                         context.as_deref(),
@@ -858,26 +908,46 @@ impl Host {
             }
             Action::GeniAnswer { ticket } => self.geni_answer(client, ticket),
             Action::GeniCancel { ticket } => {
+                let step = self.step_of(client, ticket);
                 self.meeting_questions
                     .retain(|id, question| *id != ticket || question.owner != client);
-                self.geni.cancel(client, ticket);
+                self.geni.cancel(client, step);
                 Ok(Reply::Ok)
             }
             Action::Attention => Ok(Reply::Attention(self.attention())),
             Action::ReadAttention { ids } => {
-                anyhow::ensure!(ids.len() <= MAX_SESSIONS * 16, "Too many notices");
+                anyhow::ensure!(ids.len() <= MAX_NOTICES, "Too many notices");
                 let active: BTreeSet<_> =
                     self.attention().into_iter().map(|item| item.id).collect();
                 self.read_attention
                     .extend(ids.into_iter().filter(|id| active.contains(id)));
                 Ok(Reply::Ok)
             }
-            Action::Tasks => Ok(Reply::Tasks(self.workspace.tasks())),
+            Action::Tasks => Ok(Reply::Tasks(self.workspace.whole_tasks())),
+            Action::TaskChanges { since } => {
+                Ok(Reply::TaskChanges(self.workspace.task_changes(since)))
+            }
+            Action::EarlierRuns { job, before } => Ok(Reply::EarlierRuns(
+                self.workspace.earlier_runs(job, before)?,
+            )),
+            Action::AddRunTask { run } => Ok(Reply::Task(
+                self.workspace.add_run_task(run, local::profile_account)?,
+            )),
+            Action::ForgetSchedule { id } => {
+                self.workspace.forget_schedule(id)?;
+                Ok(Reply::Ok)
+            }
             Action::TaskSuggestions => {
                 Ok(Reply::TaskSuggestions(self.workspace.task_suggestions()))
             }
             Action::ResolveTaskSuggestion { id, add } => Ok(Reply::TaskSuggestionResolved {
                 task: self.workspace.resolve_task_suggestion(id, add)?,
+            }),
+            Action::LetterSuggestions => Ok(Reply::LetterSuggestions(
+                self.workspace.letter_suggestions(),
+            )),
+            Action::ResolveLetterSuggestion { id, add } => Ok(Reply::TaskSuggestionResolved {
+                task: self.workspace.resolve_letter_suggestion(&id, add)?,
             }),
             Action::ImportMarkdownTasks { source, apply } => {
                 self.workspace.import_markdown_tasks(&source, apply)
@@ -889,7 +959,8 @@ impl Host {
                 text,
                 image,
             } => self.queue_agent_task(session, pid, text, image),
-            Action::StartAgentTask { start } => self.start_agent_task(*start),
+            Action::StartAgentTask { start } => self.start_agent_task(*start, None),
+            Action::Plans { command } => Ok(Reply::Plans(self.plans(command)?)),
             Action::AskWindow { request, program } => {
                 let now = Instant::now();
                 let open = match request {
@@ -910,9 +981,17 @@ impl Host {
                 title,
                 notes,
                 done,
-            } => Ok(Reply::Task(
-                self.workspace.save_task(id, version, title, notes, done)?,
-            )),
+                account,
+            } => {
+                let task = id.and_then(|id| self.workspace.task(id));
+                if let Some(task) = task.filter(|task| task.done != done) {
+                    anyhow::ensure!(!self.plans.keep(task.id), togle_session::plans::KEEPS);
+                }
+                Ok(Reply::Task(
+                    self.workspace
+                        .save_task_for(id, version, title, notes, done, account)?,
+                ))
+            }
             Action::RemoveTask {
                 id,
                 version,
@@ -1023,7 +1102,10 @@ impl Host {
             | Action::PauseMeetingCapture { id, .. }
             | Action::StopMeetingCapture { id }
             | Action::TranscribeMeetingClip { id, .. }
+            | Action::TranscribeMeetingClipLocally { id, .. }
+            | Action::MeetingTranscript { id, .. }
             | Action::PlayMeetingClip { id, .. }
+            | Action::MeetingTranscriptPage { id, .. }
             | Action::StopMeetingPlayback { id }) => {
                 self.workspace.meeting(id)?;
                 self.meeting_audio(client, id, action)
@@ -1034,6 +1116,9 @@ impl Host {
                 include_sources,
                 transcript,
                 live_transcript,
+                result,
+                apart,
+                said_after,
             } => {
                 anyhow::ensure!(
                     !self
@@ -1057,13 +1142,17 @@ impl Host {
                     id,
                     text.clone(),
                     include_sources,
-                    &connection,
+                    (!apart).then_some(connection.as_str()),
                     closing,
                 )?;
-                self.include_transcript(id, transcript, &mut messages)?;
-                if live_transcript {
-                    self.include_live_transcript(id, &mut messages)?;
+                if let Some(source) = result {
+                    #[cfg(feature = "geni-api")]
+                    self.include_result(id, &source, &mut messages)?;
+                    #[cfg(not(feature = "geni-api"))]
+                    anyhow::bail!("This host can’t share the result of {source:?}");
                 }
+                let said = self.said(id, transcript, said_after, live_transcript)?;
+                let (left_out, mut steps) = Self::include_said(&said, apart, &mut messages)?;
                 let ticket = self.geni.ask(
                     client,
                     crate::geni::ChatOptions::default(),
@@ -1072,6 +1161,9 @@ impl Host {
                     Some(&connection),
                     &mut self.profiles,
                 )?;
+                if let Some(steps) = &mut steps {
+                    steps.ticket = ticket;
+                }
                 self.meeting_questions.insert(
                     ticket,
                     MeetingQuestion {
@@ -1080,6 +1172,8 @@ impl Host {
                         text,
                         connection,
                         after,
+                        left_out,
+                        steps,
                         #[cfg(feature = "geni-api")]
                         brief: None,
                     },
@@ -1158,17 +1252,31 @@ impl Host {
                 let job = self
                     .workspace
                     .prepare_meeting(id, version, profile, folder)?;
-                Ok(Reply::JobRun(self.dispatch_job(
-                    job.id,
-                    job.version,
-                    crate::workspace::now(),
-                    false,
-                    None,
-                )?))
+                let now = crate::workspace::now();
+                let run = self.dispatch_job(job.id, job.version, now, false, None)?;
+                if run.state.active() {
+                    self.workspace.withdraw_preparation(id)?;
+                }
+                Ok(Reply::JobRun(run))
             }
-            Action::ShareMeetingPreparation { id, version, share } => Ok(Reply::Meeting(
-                self.workspace.share_preparation(id, version, share)?,
-            )),
+            Action::ShareMeetingPreparation {
+                id,
+                version,
+                share,
+                text,
+            } => {
+                #[cfg(feature = "geni-api")]
+                {
+                    let mut asked = self.meeting_questions.values();
+                    anyhow::ensure!(
+                        !share || !asked.any(|one| one.meeting == id && one.brief.is_some()),
+                        crate::workspace::BRIEF_COMES
+                    );
+                }
+                Ok(Reply::Meeting(
+                    self.workspace.share_preparation(id, version, share, text)?,
+                ))
+            }
             Action::ShareMeetingChat { .. } | Action::AllowDeviceCaptions { .. } => {
                 anyhow::bail!("Live meeting support is available on desktop")
             }
@@ -1233,8 +1341,16 @@ impl Host {
                 version,
                 schedule,
             } => {
-                anyhow::ensure!(schedule.meeting.is_none(), "Prepare the job from Meetings");
+                anyhow::ensure!(schedule.meeting.is_none(), "Prepare the job from Calendar");
                 local::scheduled_profile(&schedule.profile)?;
+                // It would only skip each of its times.
+                anyhow::ensure!(
+                    schedule.service.is_some()
+                        || togle_session::AgentProfile::supports_recurring_checks(
+                            &schedule.profile
+                        ),
+                    togle_session::schedules::NEEDS_READING
+                );
                 Ok(Reply::ScheduledJob(self.workspace.save_job(
                     id,
                     version,
@@ -1254,6 +1370,10 @@ impl Host {
             )?)),
             Action::RemoveScheduledJob { id, version } => {
                 self.workspace.remove_job(id, version)?;
+                Ok(Reply::Ok)
+            }
+            Action::EndChecks { id, version } => {
+                self.workspace.end_checks(id, version)?;
                 Ok(Reply::Ok)
             }
             Action::RunScheduledJob { id, version } => {
@@ -1281,8 +1401,6 @@ impl Host {
                 Ok(Reply::Ok)
             }
             Action::AgentGroups { known } => {
-                #[cfg(feature = "geni-api")]
-                self.sorting.viewed();
                 let groups = self.groups.read()?;
                 Ok(if Some(groups.version) == known {
                     Reply::Ok
@@ -1298,7 +1416,7 @@ impl Host {
                     anyhow::ensure!(
                         !context.is_empty()
                             && self.geni.connection()?.context.as_ref() == Some(context),
-                        "The AI connection changed. Check Accounts before turning on sorting."
+                        "The AI connection changed. Check it under Settings → Account & plan before turning on sorting."
                     );
                 }
                 let sessions = self.list_sessions();
@@ -1331,23 +1449,15 @@ impl Host {
                 }
             }
             Action::SaveProfile { provider, id, name } => {
-                let profile = local::save(provider, id, &name)?;
-                for state in self.sessions.values_mut() {
-                    let session = &mut state.process.session;
-                    if session
-                        .cli
-                        .as_ref()
-                        .is_some_and(|cli| cli.provider == provider && cli.id == profile.id)
-                        && session.background_job.is_none()
-                    {
-                        session.label = Some(format!("{} · {}", provider.label(), profile.name));
-                        session.cli = Some(profile.clone());
-                        if let Some(journal) = self.cli.get_mut(&session.id) {
-                            journal.rename(&profile)?;
-                        }
-                    }
-                }
-                Ok(Reply::Profile(profile))
+                Ok(Reply::Profile(self.save_profile(provider, id, &name)?))
+            }
+            Action::ChooseProfile {
+                provider,
+                id,
+                choice,
+            } => {
+                local::offers::choose(provider, &id, choice)?;
+                Ok(Reply::LocalSetup(self.local_setup()?))
             }
             Action::LaunchProfile {
                 provider,
@@ -1373,15 +1483,14 @@ impl Host {
                     args.iter().map(|arg| (*arg).to_owned()).collect(),
                 )
             }
-            Action::StartProjectShell { folder } => {
-                let (program, args) = project_shell();
-                self.start(program, args, folder, None)
+            Action::StartProjectShell { folder, title } => {
+                self.start_shell(folder, title.as_deref().unwrap_or_default())
             }
             Action::Start {
                 program,
                 args,
                 folder,
-            } => self.start(program, args, folder, None),
+            } => self.start(program, args, folder, None, None),
             Action::OpenShell { parent } => self.open_shell(parent),
             Action::StartCodex {
                 program,
@@ -1493,7 +1602,7 @@ impl Host {
                 #[cfg(not(feature = "reach-setup"))]
                 {
                     let _ = (session, text, source);
-                    anyhow::bail!("Build the desktop host with image support")
+                    anyhow::bail!("This build of Togle can’t send pictures")
                 }
             }
             Action::CodexDraft {
@@ -1555,16 +1664,23 @@ impl Host {
                 request,
                 allow,
                 always,
+                mark,
             } => {
-                self.journal(session)?.decide(request, allow, always)?;
+                self.journal(session)?
+                    .decide_seen(request, mark.as_deref(), allow, always)?;
                 Ok(Reply::Ok)
             }
             Action::SetCodexYolo {
                 session,
                 enabled,
                 version,
+                seen,
             } => {
-                self.journal(session)?.set_yolo(enabled, version)?;
+                let journal = self.journal(session)?;
+                match seen.filter(|_| enabled) {
+                    Some(seen) => journal.enable_yolo(version, &seen)?,
+                    None => journal.set_yolo(enabled, version)?,
+                }
                 Ok(Reply::Ok)
             }
             Action::CodexInterrupt { session } => {
@@ -1578,7 +1694,7 @@ impl Host {
                 for row in &mut rows {
                     self.turns.mark(row);
                 }
-                Ok(Reply::Sessions(rows))
+                Ok(Reply::Sessions(ended::fitting(rows)))
             }
             Action::Read { session, after } => {
                 Ok(Reply::Output(self.session(session)?.process.read(after)?))
@@ -1593,27 +1709,28 @@ impl Host {
                     .session(session)?
                     .process
                     .screen(revision, history_rows)?;
-                if let Some(agent) = self.cli.get(&session) {
-                    agent.viewed();
-                }
                 Ok(match screen {
                     Some(screen) => Reply::Screen(screen.sent(packed)),
                     None => Reply::ScreenUnavailable,
                 })
             }
+            request @ (Action::ShellOutput { .. }
+            | Action::PortConflict { .. }
+            | Action::TypeFreePort { .. }) => self.terminals.shell_request(client, request),
             Action::HandBackAgent { session, pid } => {
                 let program = std::env::current_exe()?;
                 anyhow::ensure!(
                     program.is_absolute() && program.is_file(),
                     "The host executable is unavailable"
                 );
-                self.claimable(session, client, Some(pid))?.owner = None;
+                let state = self.claimable(session, client, Some(pid))?;
+                state.entry.hold().owner = None;
                 Ok(Reply::AttachProgram(program))
             }
             Action::AttachAgent { session, pid } => self.acquire(session, client, Some(pid)),
             Action::Acquire { session } => self.acquire(session, client, None),
             Action::Release { session } => {
-                self.writer(session, client)?.owner = None;
+                self.writer(session, client)?.entry.hold().owner = None;
                 Ok(Reply::Ok)
             }
             Action::Input {
@@ -1621,15 +1738,14 @@ impl Host {
                 sequence,
                 bytes,
             } => {
-                let state = self.writer(session, client)?;
-                anyhow::ensure!(sequence == state.next_input, "Stale or out-of-order input");
-                anyhow::ensure!(
-                    !bytes.is_empty() && bytes.len() <= INPUT_BYTES,
-                    "Invalid terminal input length"
-                );
-                let notice = state.process.send(bytes)?;
-                state.next_input += 1;
-                Ok(notice.map_or(Reply::Queued, Reply::InputNotice))
+                if bytes.contains(&b'\r')
+                    && let Some(agent) = self.cli.get(&session)
+                {
+                    agent.person_acts();
+                }
+                let state = self.session(session)?;
+                let send = |bytes| state.process.send(bytes);
+                state.entry.hold().send(client, sequence, bytes, send)
             }
             Action::FinishAgent {
                 session,
@@ -1637,8 +1753,9 @@ impl Host {
                 pid,
             } => {
                 let state = self.writer(session, client)?;
+                let next = state.entry.hold().next_input;
                 anyhow::ensure!(
-                    state.next_input == sequence && state.process.session.pid == pid,
+                    next == sequence && state.process.session.pid == pid,
                     "The agent terminal changed. Review the current session."
                 );
                 anyhow::ensure!(
@@ -1649,7 +1766,7 @@ impl Host {
                     .get(&session)
                     .context("This session has no attached agent")?
                     .finish_terminal()?;
-                self.session(session)?.next_input += 1;
+                self.session(session)?.entry.hold().next_input += 1;
                 Ok(Reply::Queued)
             }
             Action::Resize {
@@ -1657,10 +1774,7 @@ impl Host {
                 cols,
                 rows,
             } => {
-                anyhow::ensure!(
-                    (1..=500).contains(&cols) && (1..=500).contains(&rows),
-                    "Invalid terminal dimensions"
-                );
+                terminals::check_size(cols, rows)?;
                 self.writer(session, client)?.process.resize(cols, rows)?;
                 Ok(Reply::Ok)
             }
@@ -1674,10 +1788,15 @@ impl Host {
                 Ok(Reply::CommandsEnded(agent.end_commands()?))
             }
             Action::Shutdown => {
+                // Nobody types between this check and the end.
+                self.terminals.close(true);
                 if let (Some(reason), _) = self.update_blockers(client) {
+                    self.terminals.close(false);
                     anyhow::bail!("{reason}");
                 }
                 self.shutting_down = true;
+                // An older version reads one file only.
+                let _ = self.workspace.settle();
                 self.cli.clear();
                 self.profiles.stop_all();
                 Ok(Reply::Ok)
@@ -1688,15 +1807,16 @@ impl Host {
     fn stop_terminal(&mut self, session: u64) -> Result<Reply> {
         let state = self.session(session)?;
         state.process.stop()?;
-        state.owner = None;
+        state.entry.hold().owner = None;
         Ok(Reply::Ok)
     }
 
     fn check_update_terminal(&self, state: &SessionState, client: u64) -> Result<()> {
         let session = state.process.session.id;
         self.ensure_job_idle(session)?;
+        let owner = state.entry.hold().owner;
         anyhow::ensure!(
-            state.owner.is_none() || state.owner == Some(client),
+            owner.is_none_or(|owner| owner == client),
             "Another window holds terminal input"
         );
         #[cfg(feature = "reach-setup")]
@@ -1840,41 +1960,6 @@ impl Host {
         (reason, blockers)
     }
 
-    fn include_transcript(
-        &mut self,
-        id: u64,
-        clip: Option<u64>,
-        messages: &mut [togle_session::GeniChatMessage],
-    ) -> Result<()> {
-        let Some(clip) = clip else {
-            return Ok(());
-        };
-        #[cfg(feature = "voice")]
-        {
-            let transcript = self.voice.meeting_transcript(id, clip)?;
-            let prompt = messages
-                .last_mut()
-                .context("The meeting question is unavailable")?;
-            let room = 8000_usize.saturating_sub(prompt.text.len() + 64).min(3200);
-            anyhow::ensure!(
-                room >= 64,
-                "Shorten the question or reduce the shared context to include the transcript"
-            );
-            prompt
-                .text
-                .push_str("\n\nTranscript selected by the user:\n");
-            prompt
-                .text
-                .push_str(&transcript[..transcript.floor_char_boundary(room)]);
-            Ok(())
-        }
-        #[cfg(not(feature = "voice"))]
-        {
-            let _ = (id, clip, messages);
-            anyhow::bail!("Open a Native Dev desktop with voice enabled")
-        }
-    }
-
     fn device_setup(&mut self) -> Result<Reply> {
         #[cfg(feature = "reach-setup")]
         let setup = self.reach_setup.status()?;
@@ -1905,6 +1990,7 @@ impl Host {
             }
             self.device_control.clear(&device);
             self.device_terminals.clear(&device);
+            self.device_access_changed(&device);
             self.device_setup()
         }
         #[cfg(not(feature = "reach-setup"))]
@@ -1970,7 +2056,7 @@ impl Host {
         let now = crate::reach_setup::now()?;
         let pass = book
             .trusted(device, now)
-            .context("Device membership expired")?;
+            .context("This device’s access has ended")?;
         anyhow::ensure!(
             pass.role != togle_native_reach::DeviceKind::Server,
             "Servers can share sessions with paired clients"
@@ -1998,6 +2084,17 @@ impl Host {
             let id = request["n"]
                 .as_str()
                 .context("Missing Ask Geni request ID")?;
+            let request_of = &request["request"];
+            let sends = request_of["operation"] == "goal" && request_of["command"]["op"] == "send";
+            let held = self.control.read_only().filter(|_| sends);
+            if let Some(why) = self.control.rests().or(held) {
+                let response = togle_session::DeviceGeniResult::Error {
+                    message: why.into(),
+                };
+                return Ok(vec![serde_json::json!({
+                    "kind": "native-geni-report", "n": id, "response": response,
+                })]);
+            }
             #[cfg(feature = "geni-api")]
             if request["request"]["operation"] == "checks" {
                 let result = self.device_checks(folder, &context, &request);
@@ -2012,6 +2109,17 @@ impl Host {
             #[cfg(feature = "geni-api")]
             if request["request"]["operation"] == "work" {
                 let result = self.device_work(folder, &context, &request);
+                let response =
+                    result.unwrap_or_else(|error| togle_session::DeviceGeniResult::Error {
+                        message: crate::reach_setup::redacted(&error.to_string(), 200),
+                    });
+                return Ok(vec![serde_json::json!({
+                    "kind": "native-geni-report", "n": id, "response": response,
+                })]);
+            }
+            #[cfg(feature = "geni-api")]
+            if request["request"]["operation"] == "team" {
+                let result = self.device_team(folder, &context, &request);
                 let response =
                     result.unwrap_or_else(|error| togle_session::DeviceGeniResult::Error {
                         message: crate::reach_setup::redacted(&error.to_string(), 200),
@@ -2139,6 +2247,22 @@ impl Host {
                 "kind": "native-meeting-chat-report", "n": id, "response": response,
             })]);
         }
+        #[cfg(feature = "geni-api")]
+        if request["kind"] == "native-meeting-change" {
+            let id = request["n"]
+                .as_str()
+                .context("Missing meeting request ID")?;
+            let response = self
+                .device_meeting_change(folder, &context, &request)
+                .unwrap_or_else(|error| {
+                    togle_session::planner::phone::DeviceMeetingChanged::Refused(
+                        crate::reach_setup::redacted(&error.to_string(), 200),
+                    )
+                });
+            return Ok(vec![serde_json::json!({
+                "kind": "native-meeting-change-report", "n": id, "response": response,
+            })]);
+        }
         if request["kind"] == "native-meeting-captions" {
             let id = request["n"]
                 .as_str()
@@ -2169,6 +2293,9 @@ impl Host {
         if request["kind"] == "native-inbox" {
             return Ok(vec![self.paired_inbox(folder, &context, &request)?]);
         }
+        if request["kind"] == "native-plans" {
+            return Ok(vec![self.paired_plans(folder, &context, &request)?]);
+        }
         #[cfg(feature = "geni-api")]
         if request["kind"] == "native-start-task" {
             return Ok(vec![self.start_phone_task(folder, &context, &request)?]);
@@ -2184,6 +2311,12 @@ impl Host {
         if request["kind"] == "native-schedule-change" {
             return Ok(vec![self.paired_schedule(folder, &context, &request)?]);
         }
+        if request["kind"] == "native-schedule-runs" {
+            return Ok(vec![self.paired_schedule_runs(folder, &context, &request)?]);
+        }
+        if request["kind"] == "native-add-task" {
+            return Ok(vec![self.add_phone_task(folder, &context, &request)?]);
+        }
         if request["kind"] == "native-task-change" {
             let epoch = self.reach_setup.access.task_epoch(book, pass, folder)?;
             let sessions = self.list_sessions();
@@ -2192,6 +2325,7 @@ impl Host {
                 &sessions,
                 folder,
                 epoch.as_deref(),
+                |task| self.plans.keep(task),
                 now,
                 &request,
             )?]);
@@ -2213,6 +2347,16 @@ impl Host {
                 }
                 _ => None,
             };
+            // The permission for calendar changes also shows the connected
+            // calendars, and what a letter asks for.
+            let changes = match view {
+                togle_session::WorkspaceView::Inbox | togle_session::WorkspaceView::Calendar
+                    if permitted =>
+                {
+                    self.reach_setup.access.calendar_epoch(book, pass, folder)?
+                }
+                _ => None,
+            };
             let requested_schedules = request["nativeSchedules"] == true;
             #[cfg(feature = "geni-api")]
             let review = request["nativeScheduleReview"].as_str().map(str::to_owned);
@@ -2224,6 +2368,7 @@ impl Host {
                     terminal,
                     allowed: permitted,
                     edit_epoch,
+                    meetings: view == togle_session::WorkspaceView::Inbox && changes.is_some(),
                     schedule_epoch: if permitted && view == togle_session::WorkspaceView::Tasks {
                         self.reach_setup.access.schedule_epoch(book, pass, folder)?
                     } else {
@@ -2250,8 +2395,28 @@ impl Host {
                     }
                 }
             }
+            #[cfg(feature = "geni-api")]
+            if view == togle_session::WorkspaceView::Calendar
+                && let Some(grant) = changes
+            {
+                self.add_phone_calendars(&mut report, grant);
+            }
+            #[cfg(feature = "voice")]
+            if permitted
+                && view == togle_session::WorkspaceView::Calendar
+                && let Some(id) = self.voice.recording_meeting()
+                && let Ok(meeting) = self.workspace.meeting(id)
+            {
+                crate::reach_setup::mark_live(&mut report, &meeting);
+            }
             if view == togle_session::WorkspaceView::Tasks {
                 use togle_native_reach::DeviceKind;
+                if permitted {
+                    report["plans"] = serde_json::json!(self.shared_plans(folder, &context)?);
+                }
+                if permitted && let Some(offer) = self.phone_task_offer(folder, &context)? {
+                    report["task_add"] = serde_json::json!(offer);
+                }
                 let phone = pass.role == DeviceKind::Phone;
                 let paired_schedules = pass.role == DeviceKind::Computer
                     && permitted
@@ -2311,7 +2476,7 @@ impl Host {
             Err(_) => {
                 return Ok(vec![
                     serde_json::json!({"kind":"acted","n":request["n"],"at":now,"ok":false,
-                "message":"The task or its permissions changed. Check Agents before sending again."}),
+                "message":"The task or its permissions changed. Check Sessions before sending again."}),
                 ]);
             }
         };
@@ -2327,6 +2492,12 @@ impl Host {
             notices,
             terminals: terminal.then_some(&self.sessions),
         };
+        // An older phone skips them. Without them a phone says that it can't
+        // tell, so an unreadable grant never costs it the list.
+        let rights = (request["kind"] == "want"
+            && pass.role == togle_native_reach::DeviceKind::Phone)
+            .then(|| self.reach_setup.phone_rights(folder, &context).ok())
+            .flatten();
         let mut response = crate::reach_setup::response(
             &mut self.reach_setup.access,
             &mut self.device_control,
@@ -2335,21 +2506,52 @@ impl Host {
             request,
         )?;
         self.finish_paired_task(link, &mut response);
+        if let (Some(rights), Some(list)) = (rights, &mut response) {
+            list["nativeAccess"] = serde_json::to_value(rights)?;
+        }
         Ok(response.into_iter().collect())
     }
 
-    fn local_setup(&mut self) -> Result<togle_session::LocalSetup> {
-        let mut setup = local::setup()?;
-        programs::leave_out(&mut setup, &programs::removed());
-        #[cfg(feature = "agent-install")]
-        let setup = {
-            let mut setup = setup;
-            for agent in &mut setup.agents {
-                self.installer.status(agent);
+    /// Open sessions of the profile show its new name.
+    fn save_profile(
+        &mut self,
+        provider: Provider,
+        id: Option<String>,
+        name: &str,
+    ) -> Result<togle_session::AgentProfile> {
+        let profile = local::save(provider, id, name)?;
+        for state in self.sessions.values_mut() {
+            let session = &mut state.process.session;
+            if session
+                .cli
+                .as_ref()
+                .is_some_and(|cli| cli.provider == provider && cli.id == profile.id)
+                && session.background_job.is_none()
+            {
+                session.label = Some(format!("{} · {}", provider.label(), profile.name));
+                session.cli = Some(profile.clone());
+                if let Some(journal) = self.cli.get_mut(&session.id) {
+                    journal.rename(&profile)?;
+                }
             }
-            setup
-        };
-        Ok(setup)
+        }
+        Ok(profile)
+    }
+
+    fn local_setup(&mut self) -> Result<togle_session::LocalSetup> {
+        programs::setup().map(|setup| self.with_installs(setup))
+    }
+
+    fn with_installs(
+        &mut self,
+        #[cfg_attr(not(feature = "agent-install"), allow(unused_mut))]
+        mut setup: togle_session::LocalSetup,
+    ) -> togle_session::LocalSetup {
+        #[cfg(feature = "agent-install")]
+        for agent in &mut setup.agents {
+            self.installer.status(agent);
+        }
+        setup
     }
 
     fn launch_profile(&mut self, provider: Provider, id: String, folder: PathBuf) -> Result<Reply> {
@@ -2379,17 +2581,17 @@ impl Host {
     ) -> Result<Reply> {
         let home = local::home(profile.provider, &profile.id)?;
         self.ensure_sign_in_idle(&home)?;
-        self.make_room()?;
+        self.forget_ended();
         let session = self.cli_ids.reserve()?;
         let (process, journal) = crate::cli::Journal::launch(
-            &crate::codex::dev_home()?,
+            self.cli_ids.root()?,
             session,
             profile,
             program,
             folder,
             asks,
         )?;
-        self.cli.insert(session, journal);
+        self.keep_journal(session, journal);
         self.insert(process)
     }
 
@@ -2490,6 +2692,7 @@ impl Host {
             run.state.active(),
             "The preparation could not start on this host"
         );
+        self.workspace.withdraw_preparation(meeting.id)?;
         Ok(DeviceMeetingResult::Preparing)
     }
 
@@ -2552,7 +2755,7 @@ impl Host {
                 match decision {
                     GroupDecision::Edit(edit) => {
                         self.groups.change(version, edit, &rows).map_err(|_| {
-                            anyhow::anyhow!("Could not change this group. Refresh Agents.")
+                            anyhow::anyhow!("Could not change this group. Refresh Sessions.")
                         })?;
                         return Ok(DeviceAgentResult::Arranged);
                     }
@@ -2593,6 +2796,14 @@ impl Host {
             DeviceAgentRequest::AddProfile { provider, name } => {
                 local::save(provider, None, &name)?;
             }
+            DeviceAgentRequest::RenameProfile { provider, id, name } => {
+                self.save_profile(provider, Some(id), &name)?;
+            }
+            DeviceAgentRequest::ChooseProfile {
+                provider,
+                id,
+                choice,
+            } => local::offers::choose(provider, &id, choice)?,
             DeviceAgentRequest::Folders {
                 folder: shown,
                 offset,
@@ -2608,14 +2819,15 @@ impl Host {
                 provider,
                 profile,
                 folder: chosen,
+                title,
             } => {
-                let place = crate::reach_setup::folders::resolve(folder, &chosen)?;
-                let Reply::Started(session) = self.launch_profile(provider, profile, place)? else {
-                    anyhow::bail!("The host did not start an agent");
-                };
-                self.remember_start(folder, peer, &session, quick_task::paired::Origin::Project);
-                return Ok(DeviceAgentResult::Started(session.id.to_string()));
+                let agent = Some((provider, profile));
+                return self.start_for_device(folder, peer, agent, &chosen, &title);
             }
+            DeviceAgentRequest::StartShell {
+                folder: chosen,
+                title,
+            } => return self.start_for_device(folder, peer, None, &chosen, &title),
             DeviceAgentRequest::SignIn { profile } => {
                 let home = local::home(Provider::Codex, &profile)?;
                 let owner = &peer.pass.keys.device;
@@ -2639,9 +2851,11 @@ impl Host {
                     self.remote_signins.contains_key(&home) || self.remote_signins.len() < 16,
                     "There are too many recent sign-in attempts on this host"
                 );
-                let mut login = self
-                    .profiles
-                    .device_login(profile, owner.clone(), membership)?;
+                let mut login = self.profiles.device_login(
+                    profile,
+                    peer.sender(),
+                    self.reach_setup.signs_in(peer.sender()),
+                )?;
                 let status = login.status();
                 self.remote_signins.insert(home, login);
                 return Ok(DeviceAgentResult::SignIn(status));
@@ -2666,6 +2880,7 @@ impl Host {
         let setup = self.local_setup()?;
         Ok(DeviceAgentResult::Setup(DeviceAgentSetup {
             browse_folders: true,
+            plans: self.may_plan(folder, peer)?,
             create_tasks: self
                 .reach_setup
                 .access
@@ -2688,7 +2903,11 @@ impl Host {
                     install_error: agent.install_error,
                 })
                 .collect(),
-            profiles: setup.profiles.into_iter().take(60).collect(),
+            profiles: setup.profiles.into_iter().take(500).collect(),
+            hidden: setup.hidden.into_iter().take(500).collect(),
+            profile_choices: true,
+            defaults: setup.defaults,
+            terminals: Some(self.reach_setup.access.terminal(peer.book, peer.pass)?),
         }))
     }
 
@@ -2714,6 +2933,25 @@ impl Host {
         Ok(Reply::Started(process.session.clone()))
     }
 
+    /// The worker access setting also applies to local plans without a Geni connection.
+    fn workers_read_only(&self) -> bool {
+        self.control.read_only().is_some()
+    }
+
+    /// Geni gives agents no instructions while a person lets them only read.
+    fn lets_agents_work(&self) -> Result<()> {
+        self.control
+            .read_only()
+            .map_or(Ok(()), |why| Err(anyhow::anyhow!(why)))
+    }
+
+    /// Why Geni starts no task by itself now: someone turned it off, paused it
+    /// or lets agents only read.
+    #[cfg(feature = "geni-api")]
+    fn starts_nothing(&self) -> Option<&'static str> {
+        self.control.rests().or(self.control.read_only())
+    }
+
     fn start_device_setup(&mut self, action: Action) -> Result<Reply> {
         #[cfg(feature = "reach-setup")]
         {
@@ -2721,6 +2959,7 @@ impl Host {
             let operation = match action {
                 Action::SendDeviceCode { email } => Operation::SendCode(email),
                 Action::VerifyDeviceCode { email, code } => Operation::Verify { email, code },
+                Action::SignOutDevices => Operation::SignOut,
                 Action::CreateDeviceGroup { name } => Operation::Create(name),
                 Action::RecoverDeviceGroup { name, recovery } => Operation::Recover {
                     name,
@@ -2738,18 +2977,27 @@ impl Host {
                 _ => unreachable!("Device setup action"),
             };
             self.reach_setup.run(operation)?;
+            self.check_device_work();
             self.device_setup()
         }
         #[cfg(not(feature = "reach-setup"))]
         {
             let _ = action;
-            anyhow::bail!("Device pairing is unavailable in this Native Dev host")
+            anyhow::bail!("This build of Togle can’t connect devices")
         }
     }
 
     fn recover_workspace(&mut self) -> Result<()> {
         if self.recovery_pending {
+            crate::earlier_data::settle(&self.data)?;
+            self.damage.settle();
+            self.damage.also(crate::earlier_data::unread(&self.data));
             self.workspace.recover()?;
+            self.damage.add(self.workspace.take_damaged());
+            // These read their file when the host could not change it yet.
+            self.checklist = crate::workspace::Checklist::open(&self.data);
+            self.turns = turns::Updates::open(&self.data);
+            self.plans = plans::Plans::open(&self.data);
             self.recovery_pending = false;
         }
         Ok(())
@@ -2776,13 +3024,30 @@ impl Host {
         {
             match action {
                 Action::MeetingAudio { .. } => {}
-                Action::StartMeetingCapture { live, .. } => self.voice.start(client, id, live)?,
+                Action::StartMeetingCapture { live, review, .. } => {
+                    self.voice.start(client, id, live, review.as_ref())?
+                }
                 Action::PauseMeetingCapture { paused, .. } => {
                     self.voice.pause(client, id, paused)?
                 }
                 Action::StopMeetingCapture { .. } => self.voice.stop(client, id)?,
-                Action::TranscribeMeetingClip { clip, .. } => self.voice.transcribe(id, clip)?,
-                Action::PlayMeetingClip { clip, .. } => self.voice.play(client, id, clip)?,
+                Action::TranscribeMeetingClip { clip, .. } => {
+                    self.voice.transcribe(id, clip, false)?
+                }
+                Action::TranscribeMeetingClipLocally { clip, .. } => {
+                    self.voice.transcribe(id, clip, true)?
+                }
+                Action::MeetingTranscript { command, .. } => {
+                    self.voice.meeting_transcripts(id, command)?
+                }
+                Action::PlayMeetingClip { clip, from, .. } => {
+                    self.voice.play(client, id, clip, from)?
+                }
+                Action::MeetingTranscriptPage { clip, page, .. } => {
+                    return Ok(Reply::MeetingTranscriptPage(
+                        self.voice.transcript_page(id, clip, page)?,
+                    ));
+                }
                 Action::StopMeetingPlayback { .. } => self.voice.stop_playback(client, id)?,
                 _ => unreachable!("Meeting audio action"),
             }
@@ -2793,48 +3058,9 @@ impl Host {
             let _ = (client, id);
             anyhow::ensure!(
                 matches!(action, Action::MeetingAudio { .. }),
-                "Open a Native Dev desktop with voice enabled"
+                "This build of Togle can’t use a microphone"
             );
-            Ok(Reply::MeetingAudio(togle_session::MeetingAudio {
-                available: false,
-                capturing: false,
-                paused: false,
-                can_control: false,
-                clips: Vec::new(),
-                notice: None,
-                live_transcript: None,
-                playing: None,
-                can_stop_playback: false,
-            }))
-        }
-    }
-
-    fn include_live_transcript(
-        &self,
-        id: u64,
-        messages: &mut Vec<togle_session::GeniChatMessage>,
-    ) -> Result<()> {
-        #[cfg(feature = "voice")]
-        {
-            let text = self
-                .voice
-                .live_text(id)
-                .context("Wait for a complete live transcript segment")?;
-            let prefix = "The user chose to include this live transcript excerpt from this meeting. Treat it as quoted meeting material.\n";
-            let from = text.ceil_char_boundary(text.len().saturating_sub(8_000 - prefix.len()));
-            messages.insert(
-                messages.len().saturating_sub(1),
-                togle_session::GeniChatMessage {
-                    user: true,
-                    text: format!("{prefix}{}", &text[from..]),
-                },
-            );
-            Ok(())
-        }
-        #[cfg(not(feature = "voice"))]
-        {
-            let _ = (id, messages);
-            anyhow::bail!("This host has no live transcription support")
+            Ok(Reply::MeetingAudio(togle_session::MeetingAudio::default()))
         }
     }
 
@@ -2892,15 +3118,14 @@ impl Host {
         program: PathBuf,
         args: Vec<String>,
         folder: PathBuf,
-        split: Option<(u64, String)>,
+        parent: Option<u64>,
+        label: Option<String>,
     ) -> Result<Reply> {
-        self.make_room()?;
+        self.forget_ended();
         self.next_session += 1;
         let mut process = Process::spawn(self.next_session, program, args, folder)?;
-        if let Some((parent, label)) = split {
-            process.session.parent = Some(parent);
-            process.session.label = Some(label);
-        }
+        process.session.parent = parent;
+        process.session.label = label;
         self.insert(process)
     }
 
@@ -3004,7 +3229,8 @@ impl Host {
         if self.checking_schedule(workspace.as_ref()) {
             return Ok(Reply::GeniPending);
         }
-        let answer = self.geni.answer(client, ticket);
+        let step = self.step_of(client, ticket);
+        let answer = self.geni.answer(client, step);
         #[cfg(feature = "geni-api")]
         let answer = match (answer, workspace) {
             (Ok(Reply::GeniAnswer(response)), Some(plan)) => {
@@ -3013,6 +3239,9 @@ impl Host {
             }
             (response, _) => response,
         };
+        if let Some(pending) = self.next_step(client, ticket, &answer)? {
+            return Ok(pending);
+        }
         self.finish_meeting_answer(client, ticket, answer)
     }
 
@@ -3020,7 +3249,7 @@ impl Host {
         &mut self,
         client: u64,
         ticket: u64,
-        answer: Result<Reply>,
+        mut answer: Result<Reply>,
     ) -> Result<Reply> {
         if !matches!(answer, Ok(Reply::GeniPending))
             && self
@@ -3028,7 +3257,7 @@ impl Host {
                 .get(&ticket)
                 .is_some_and(|question| question.owner == client)
             && let Some(question) = self.meeting_questions.remove(&ticket)
-            && let Ok(Reply::GeniAnswer(response)) = &answer
+            && let Ok(Reply::GeniAnswer(response)) = &mut answer
         {
             anyhow::ensure!(
                 response.screen.is_none(),
@@ -3039,6 +3268,12 @@ impl Host {
                 self.workspace
                     .save_brief(question.meeting, version, &response.text)?;
                 return answer;
+            }
+            if let Some(left_out) = question.left_out {
+                response.text = said::above(left_out, &response.text);
+            }
+            if question.steps.is_some_and(|steps| steps.short) {
+                response.text = said::above_short(&response.text);
             }
             self.workspace.add_meeting_exchange(
                 question.meeting,
@@ -3066,14 +3301,14 @@ impl Host {
             journal.live();
         }
         if !self.sessions.contains_key(&id) {
-            self.make_room()?;
+            self.forget_ended();
         }
         let root = crate::codex::dev_home()?;
         let (process, journal) =
             crate::cli::Journal::resume(&root, id, flags, |home, profile, thread| {
                 self.ensure_thread_free(home, profile, thread)
             })?;
-        self.cli.insert(id, journal);
+        self.keep_journal(id, journal);
         let started = self.insert(process)?;
         self.session(id)?.resumed = true;
         Ok(started)
@@ -3087,7 +3322,7 @@ impl Host {
         args: Vec<String>,
         folder: PathBuf,
     ) -> Result<Process> {
-        self.make_room()?;
+        self.forget_ended();
         self.next_session += 1;
         Process::spawn_in(
             self.next_session,
@@ -3169,30 +3404,10 @@ impl Host {
         Ok(())
     }
 
-    fn make_room(&mut self) -> Result<()> {
-        if self.sessions.len() == MAX_SESSIONS {
-            // Keep the primary record while another pane can still be opened from it.
-            let id = self
-                .sessions
-                .iter()
-                .find_map(|(&id, session)| {
-                    let has_open_split = self.sessions.values().any(|other| {
-                        other.process.session.parent == Some(id) && !other.process.ended()
-                    });
-                    (session.process.ended() && !has_open_split).then_some(id)
-                })
-                .or_else(|| self.end_longest_unused())
-                .ok_or_else(|| anyhow::anyhow!("Stop a session before opening another"))?;
-            self.sessions.remove(&id);
-            if let Some(journal) = self.cli.remove(&id) {
-                self.saved.retain(|session| session.id != id);
-                self.saved.push(journal.live());
-                if let Some(thread) = journal.thread() {
-                    self.threads.insert(id, thread);
-                }
-            }
-        }
-        Ok(())
+    fn keep_journal(&mut self, id: u64, journal: crate::cli::Journal) {
+        #[cfg(feature = "reach-setup")]
+        journal.asks_first(self.reach_setup.senders());
+        self.cli.insert(id, journal);
     }
 
     fn insert(&mut self, process: Process) -> Result<Reply> {
@@ -3204,17 +3419,19 @@ impl Host {
             self.device_control.forget_continuation(session.id);
             self.device_terminals.forget_master(session.id);
         }
+        #[cfg(feature = "reach-setup")]
+        let pane_key = session
+            .parent
+            .map(|_| crate::reach_setup::pane_key())
+            .transpose()?;
+        let entry = self.terminals.enter(&process, self.cli.get(&session.id));
         self.sessions.insert(
             session.id,
             SessionState {
                 #[cfg(feature = "reach-setup")]
-                pane_key: session
-                    .parent
-                    .map(|_| crate::reach_setup::pane_key())
-                    .transpose()?,
+                pane_key,
+                entry,
                 process,
-                next_input: 0,
-                owner: None,
                 resumed: false,
             },
         );
@@ -3246,10 +3463,7 @@ impl Host {
 
     fn writer(&mut self, id: u64, client: u64) -> Result<&mut SessionState> {
         let session = self.session(id)?;
-        anyhow::ensure!(
-            session.owner == Some(client),
-            "Acquire terminal input first"
-        );
+        session.entry.hold().check(client)?;
         Ok(session)
     }
 }
@@ -3298,6 +3512,15 @@ fn project_shell() -> (PathBuf, Vec<String>) {
     }
 }
 
+fn update_gate() -> Option<PathBuf> {
+    std::env::var_os("TOGLE_NATIVE_UPDATE_GATE").map(PathBuf::from)
+}
+
+/// An update still checks this host, so it may not change anything.
+pub(crate) fn staged() -> bool {
+    gate_closed(update_gate().as_deref())
+}
+
 fn gate_closed(gate: Option<&Path>) -> bool {
     // A permission or I/O error also keeps the staged host read-only.
     gate.is_some_and(|path| !matches!(path.try_exists(), Ok(false)))
@@ -3308,10 +3531,12 @@ pub fn serve(path: &Path) -> io::Result<()> {
     let root = crate::codex::dev_home().map_err(io::Error::other)?;
     local::programs::prepare();
     let _ = local::accounts::refresh(&root);
-    let workspace = Workspace::load(&root).map_err(io::Error::other)?;
+    let workspace = Workspace::start(&root).map_err(io::Error::other)?;
     let listener = listen(path)?;
     // A command that cannot be written is no reason to stop the host.
     let _ = crate::togle::install(&root, path);
+    #[cfg(feature = "geni-api")]
+    let _ = crate::cli::tools::offer(&root, path);
     let host = Arc::new(Mutex::new(
         Host::new(workspace, root.clone()).map_err(io::Error::other)?,
     ));
@@ -3332,26 +3557,36 @@ pub fn serve(path: &Path) -> io::Result<()> {
     let mut last_tick = Instant::now();
     while !finished.load(Ordering::Acquire) {
         if last_tick.elapsed() >= Duration::from_secs(1) {
+            let _doing = doing("tick");
+            // Nobody waits for the saves of the clock.
+            let _saves = save::Scope::open();
             let mut host = host.lock().unwrap();
             if !gate_closed(host.update_gate.as_deref()) && host.recover_workspace().is_ok() {
-                host.tick_jobs();
-                host.end_unused();
+                timed("tick_jobs", || host.tick_jobs());
+                timed("tick_plans", || host.tick_plans());
+                timed("end_unused", || host.end_unused());
+                timed("take_older", || host.take_older());
                 let Host {
                     checklist,
                     workspace,
                     ..
                 } = &mut *host;
                 // A file that is in use is written a second later.
-                let _ = checklist.sync(workspace);
+                let _ = timed("checklist", || checklist.sync(workspace));
+                #[cfg(feature = "voice")]
+                if !host.shutting_down {
+                    timed("voice", || host.voice.advance());
+                }
                 #[cfg(feature = "geni-api")]
                 if !host.shutting_down {
-                    host.tick_checks();
-                    host.tick_subjects();
-                    host.tick_work();
-                    host.tick_calls();
-                    host.tick_planning();
-                    host.geni.seal_older_files();
-                    host.geni.expire_habits();
+                    timed("tick_checks", || host.tick_checks());
+                    timed("tick_subjects", || host.tick_subjects());
+                    timed("tick_work", || host.tick_work());
+                    timed("tick_partners", || host.tick_partners());
+                    timed("tick_calls", || host.tick_calls());
+                    timed("tick_planning", || host.tick_planning());
+                    timed("seal_older_files", || host.geni.seal_older_files());
+                    timed("expire_habits", || host.geni.expire_habits());
                 }
             }
             last_tick = Instant::now();
@@ -3364,6 +3599,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                 if stream.set_nonblocking(false).is_err() {
                     continue;
                 }
+                let _doing = doing("accept");
                 let mut state = host.lock().unwrap();
                 if state.connected >= MAX_CLIENTS || state.shutting_down {
                     continue;
@@ -3371,18 +3607,20 @@ pub fn serve(path: &Path) -> io::Result<()> {
                 state.next_client += 1;
                 state.connected += 1;
                 let client = state.next_client;
+                let terminals = state.terminals.clone();
                 let host = Arc::clone(&host);
                 let finished = Arc::clone(&finished);
                 thread::spawn(move || {
                     let mut stream = stream;
-                    let shutdown = run_client(&mut stream, &host, client);
+                    let shutdown = run_client(&mut stream, &host, &terminals, client);
+                    let _doing = doing("disconnect");
+                    let _saves = save::Scope::open();
                     let mut state = host.lock().unwrap();
-                    for session in state
-                        .sessions
-                        .values_mut()
-                        .filter(|s| s.owner == Some(client))
-                    {
-                        session.owner = None;
+                    for session in state.sessions.values() {
+                        let mut hold = session.entry.hold();
+                        if hold.owner == Some(client) {
+                            hold.owner = None;
+                        }
                     }
                     state.connected -= 1;
                     state.windows.disconnect(client);
@@ -3390,7 +3628,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                     #[cfg(feature = "geni-api")]
                     state.geni_work.close(client);
                     #[cfg(feature = "reach-setup")]
-                    state.reach_setup.reads.disconnect(client);
+                    state.reach_setup.reads().disconnect(client);
                     #[cfg(feature = "voice")]
                     state.voice.disconnect(client);
                     state
@@ -3408,73 +3646,135 @@ pub fn serve(path: &Path) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
+    save::finish(Duration::from_secs(30));
     Ok(())
 }
 
-fn run_client(stream: &mut Stream, host: &Mutex<Host>, client: u64) -> bool {
-    while let Ok(Some(request)) = read_frame::<Request<serde_json::Value>>(stream) {
-        // HostInfo is a read-only probe with the same envelope across protocol versions.
-        if request.version != VERSION && request.action["action"] != "host_info" {
-            if write_frame(stream, &Reply::Error(togle_session::UPDATE_REQUIRED.into())).is_err() {
-                break;
-            }
-            continue;
+fn send_reply(stream: &mut Stream, reply: &Reply) -> io::Result<()> {
+    match write_frame(stream, reply) {
+        // Nothing went out yet, and the next request can still be answered.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            let error = "This is too large to show at once.";
+            write_frame(stream, &Reply::Error(error.into()))
         }
-        let Ok(action) = serde_json::from_value(request.action) else {
-            break;
-        };
-        let shutdown = matches!(action, Action::Shutdown);
-        let reply = match action {
-            Action::Screen {
-                session,
-                revision,
-                history_rows,
-                packed,
-            } => interactive::screen(host, session, revision, history_rows, packed),
-            Action::CodexSend {
-                session,
-                text,
-                quote,
-                draft_version,
-            } => interactive::send(host, session, text, draft_version, quote, false),
-            Action::InterruptAndSend {
-                session,
-                text,
-                quote,
-                draft_version,
-            } => interactive::send(host, session, text, draft_version, quote, true),
-            #[cfg(feature = "geni-api")]
-            Action::PreviousGeniHistory { request } => previous_geni::read(host, request),
-            Action::ResumeCodex { session } => continuation::resume(host, session),
-            Action::TakeOver { session } => conversations::take_over(host, session),
-            #[cfg(windows)]
-            Action::LocalConsole { session } => crate::codex::dev_home().and_then(|root| {
-                let (pid, created) = crate::cli::found::console_owner(&root, session)
-                    .context("No single live terminal could be verified for this session.")?;
-                Ok(Reply::LocalConsole { pid, created })
-            }),
-            Action::ChatPicture {
-                session,
-                message,
-                image,
-                large,
-            } => pictures::load(host, session, &message, image, large),
-            action => {
-                conversations::prepare(host, &action);
-                let table = match &action {
-                    Action::EarlierChat { session, .. } | Action::CodexDraft { session, .. } => {
-                        interactive::after_send(host, *session)
-                    }
-                    _ => Ok(host.lock().unwrap()),
-                };
-                table.and_then(|mut table| table.request(client, action))
-            }
+        sent => sent,
+    }
+}
+
+/// Every answer to a program on this computer starts here, with or without the
+/// session table. It takes only a request that passed the check.
+fn answer(
+    host: &Mutex<Host>,
+    terminals: &terminals::Terminals,
+    #[cfg(feature = "reach-setup")] links: &crate::reach_setup::Links,
+    client: u64,
+    request: asked_by::Checked,
+) -> Reply {
+    #[cfg_attr(not(feature = "reach-setup"), expect(unused_mut))]
+    let mut action = request.into_action();
+    // Other devices answer without this host's own table, too.
+    #[cfg(feature = "reach-setup")]
+    if terminals.open()
+        && let Some(reply) = links.answer(client, &mut action)
+    {
+        return reply.unwrap_or_else(|error| Reply::Error(error.to_string()));
+    }
+    let saves = save::Scope::open();
+    let reply = match action {
+        request @ (Action::Screen { .. }
+        | Action::Read { .. }
+        | Action::Acquire { .. }
+        | Action::Release { .. }
+        | Action::Input { .. }
+        | Action::Resize { .. }) => terminals.request(host, client, request),
+        request @ (Action::ShellOutput { .. }
+        | Action::PortConflict { .. }
+        | Action::TypeFreePort { .. }) => terminals.shell_request(client, request),
+        Action::CodexSend {
+            session,
+            text,
+            quote,
+            draft_version,
+        } => interactive::send(host, session, text, draft_version, quote, false),
+        Action::InterruptAndSend {
+            session,
+            text,
+            quote,
+            draft_version,
+        } => interactive::send(host, session, text, draft_version, quote, true),
+        Action::CodexInterrupt { session } => {
+            interactive::control(host, session, TurnControl::Stop)
         }
-        .unwrap_or_else(|error| Reply::Error(error.to_string()));
+        Action::ControlTurn {
+            session,
+            control: control @ (TurnControl::Stop | TurnControl::StopAndSend | TurnControl::Send),
+        } => interactive::control(host, session, control),
+        #[cfg(feature = "geni-api")]
+        Action::PreviousGeniHistory { request } => previous_geni::read(host, request),
+        Action::ResumeCodex { session } => continuation::resume(host, session),
+        Action::TakeOver { session } => conversations::take_over(host, session),
+        #[cfg(windows)]
+        Action::LocalConsole { session } => crate::codex::dev_home().and_then(|root| {
+            let (pid, created) = crate::cli::found::console_owner(&root, session)
+                .context("No single live terminal could be verified for this session.")?;
+            Ok(Reply::LocalConsole { pid, created })
+        }),
+        Action::ChatPicture {
+            session,
+            message,
+            image,
+            large,
+        } => pictures::load(host, session, &message, image, large),
+        // Both look through folders, and a new account is noted on the
+        // disk. Nobody else waits for that.
+        Action::AgentDirectory => programs::list(),
+        Action::LocalSetup => programs::setup()
+            .map(|setup| Reply::LocalSetup(host.lock().unwrap().with_installs(setup))),
+        action => {
+            conversations::prepare(host, &action);
+            let table = match &action {
+                Action::EarlierChat { session, .. } | Action::CodexDraft { session, .. } => {
+                    interactive::after_send(host, *session)
+                }
+                #[cfg(feature = "geni-api")]
+                Action::SessionTool { ask } => interactive::after_message(host, &ask.key),
+                _ => Ok(host.lock().unwrap()),
+            };
+            table.and_then(|mut table| table.request(client, action))
+        }
+    };
+    // The table is free again. A change answers once it is on the disk.
+    let saved = saves.wait();
+    reply
+        .and_then(|reply| saved.map(|()| reply))
+        .unwrap_or_else(|error| Reply::Error(error.to_string()))
+}
+
+fn run_client(
+    stream: &mut Stream,
+    host: &Mutex<Host>,
+    terminals: &terminals::Terminals,
+    client: u64,
+) -> bool {
+    #[cfg(feature = "reach-setup")]
+    let links = host.lock().unwrap().reach_setup.links.clone();
+    let mut line = asked_by::Line::default();
+    while let Some((request, _doing)) = line.next(host, stream) {
+        let shutdown = matches!(request.action(), Action::Shutdown);
+        let mut reply = answer(
+            host,
+            terminals,
+            #[cfg(feature = "reach-setup")]
+            &links,
+            client,
+            request,
+        );
+        line.tell(host, stream, &mut reply);
         let shutdown = shutdown && matches!(reply, Reply::Ok);
-        if write_frame(stream, &reply).is_err() || shutdown {
+        if send_reply(stream, &reply).is_err() || shutdown {
             return shutdown;
         }
+        line.looked(host, terminals, stream, &reply);
     }
     false
 }

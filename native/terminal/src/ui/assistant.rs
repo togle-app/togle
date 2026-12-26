@@ -1,128 +1,39 @@
 //! One model-backed conversation renderer for desktop and phone.
-use super::{Density, lines::paragraph, message::prompt_card, phone_gutter};
+use super::Density;
 mod checks;
-pub use checks::{Checks, checks_command};
-mod computers;
-pub use computers::{Computer, computers};
-#[cfg(feature = "window")]
-mod connections;
-#[cfg(feature = "window")]
-pub use connections::{Connections, Wish};
+pub use checks::{Checks, Leads, checks_command};
+mod commands;
+pub use commands::{Command, Listed, Names, Request, Source, TaskList, list as commands};
 mod draft;
-pub use draft::PromptDraft;
-mod flash;
-pub use flash::flash;
+pub use draft::{Previous, PromptDraft};
 mod goals;
-pub use goals::{Goals, SessionLocation, goal_command, updates_command};
-mod header;
-pub use header::{Header, PageHeader, Place};
+pub use goals::{GoalStep, GoalSummary, Goals, SessionLocation, goal_command, runs_on};
 mod identity;
-mod memory;
-pub use identity::{AssistantSettings, SettingsHost, SettingsLink};
-mod models;
-pub use models::Models;
+pub use identity::Named;
+mod known;
+pub use known::{ASLEEP, CONNECT_BOTH, Known, Receipt, Tools};
 mod notices;
-pub use notices::{Notice, notice_list};
+pub use notices::Notice;
 mod pages;
 pub use pages::{OpenPage, OpenPages};
 pub mod setup;
 mod skills;
-use crate::theme;
-use egui::{FontId, Margin, Rect, Ui};
-pub use skills::{Menu, Shortcut, Skills};
+mod todos;
+use egui::Ui;
+pub use skills::Skills;
+pub use todos::{TodoAnswer, TodoProgress};
 mod workspace;
 pub use workspace::display_input;
 mod conversation;
 pub mod work;
-pub use conversation::{Conversation, transcript, turn_gap};
+pub use conversation::{Conversation, Past, ScheduleReview, answer};
 
 pub use togle_session::geni_workspace::commands::Page;
 
-/// The space beside the conversation, then the one beside the composer.
-pub fn sides(ui: &Ui, density: Density) -> [f32; 2] {
-    match density {
-        Density::Desktop => [18., 14.],
-        Density::Touch => {
-            let gutter = phone_gutter(ui.ctx());
-            [gutter.max(18.), gutter.max(14.)]
-        }
-    }
-}
-
-/// The person's own question. Returns its place, so it can stay above the
-/// answer while someone reads.
-pub fn question(ui: &mut Ui, density: Density, text: &str) -> Rect {
-    let touch = density == Density::Touch;
-    let edge = if touch { 10 } else { 9 };
-    let margin = Margin {
-        left: 15,
-        right: 12,
-        top: edge,
-        bottom: edge,
-    };
-    let (font, line) = question_font(density);
-    prompt_card(ui, margin, |ui| {
-        let ink = theme::palette(ui.visuals()).ink;
-        paragraph(ui, text, font, ink, line);
-    })
-}
-
-/// The font and the line of a question, also while it stays at the top.
-fn question_font(density: Density) -> (FontId, f32) {
-    match density {
-        Density::Desktop => (FontId::proportional(13.), 20.15),
-        Density::Touch => (FontId::proportional(15.), 22.),
-    }
-}
-
-/// Stands below a question until its answer arrives.
-pub fn working(ui: &mut Ui, density: Density) {
-    ui.add_space(turn_gap(density));
-    let muted = theme::palette(ui.visuals()).muted;
-    let size = match density {
-        Density::Desktop => 13.,
-        Density::Touch => 14.,
-    };
-    ui.label(egui::RichText::new("Working…").size(size).color(muted));
-}
-
-/// What an empty conversation says. A count is only given for agents that
-/// the answering computer reported.
-pub fn greeting(ui: &mut Ui, density: Density, waiting: usize, host: Option<&str>) {
-    let words = match waiting {
-        0 => "What would you like help with first? I can help you start a task or catch up on missed messages.".to_owned(),
-        count => {
-            let (noun, them) = if count == 1 {
-                ("decision", "it")
-            } else {
-                ("decisions", "them")
-            };
-            let place = host.map_or(String::new(), |host| format!(" on {host}"));
-            format!("You have {count} {noun} waiting in Tasks{place}. Want to review {them}?")
-        }
-    };
-    let muted = theme::palette(ui.visuals()).muted;
-    ui.scope(|ui| {
-        let (font, line) = match density {
-            Density::Desktop => (FontId::proportional(13.), 19.24),
-            Density::Touch => (FontId::proportional(14.), 21.),
-        };
-        if density == Density::Desktop {
-            // The design limits it to 34 digits.
-            let digit = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
-            ui.set_max_width(ui.available_width().min(digit * 34.));
-        }
-        paragraph(ui, words, font, muted, line);
-    });
-}
-
-#[derive(Clone, Copy)]
-pub struct AvailableCommands {
-    pub goals: bool,
-    pub models: bool,
-    pub memory: bool,
-    pub settings: bool,
-    pub checks: bool,
+/// Whether Enter sends what someone writes in this box. It has to be asked
+/// before the box shows, because the box would take the key.
+pub fn sends(ui: &Ui, editor: egui::Id) -> bool {
+    super::conversation::keys::submitted(ui, editor).is_some()
 }
 
 #[cfg(test)]

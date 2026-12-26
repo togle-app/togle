@@ -1,9 +1,11 @@
 //! What the agent asks through Togle: questions, and approvals of commands
 //! and changes.
-use super::{DESKTOP, Pressed};
+use super::{Above, DESKTOP, Pressed};
 use eframe::egui::{Key, Ui};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
+    path::Path,
     time::{Duration, Instant},
 };
 use togle_native_terminal::ui::{
@@ -11,7 +13,7 @@ use togle_native_terminal::ui::{
     page::Field,
     request::{Asker, Decision, Offered, RequestCard},
 };
-use togle_session::{Action, ChatRequest, Prompt, Provider, Question};
+use togle_session::{Action, ChatRequest, Prompt, Provider, Question, in_another_folder, whole};
 
 /// How long the buttons wait for the agent after someone pressed one. A
 /// request that still stands there then can be answered again.
@@ -60,6 +62,8 @@ pub(super) struct Requests {
 #[derive(Clone, Copy)]
 pub(super) struct Asked<'a> {
     pub session: u64,
+    /// The folder of the session. A request can name another one.
+    pub folder: &'a Path,
     pub agent: Provider,
     pub pending: &'a [ChatRequest],
     pub reveal: Reveal,
@@ -75,7 +79,30 @@ pub(super) fn question(pending: &[ChatRequest]) -> Option<(u64, &[Question])> {
     })
 }
 
-fn asynchronous(questions: &[Question]) -> bool {
+/// The requests that have a card over the terminal of their agent. Claude Code
+/// shows its own prompt there, which leaves out what nobody can see. The line
+/// `above` the terminal leads to the others of its kind.
+pub(super) fn over_terminal(
+    agent: Provider,
+    pending: &[ChatRequest],
+    above: Above,
+) -> Cow<'_, [ChatRequest]> {
+    if agent != Provider::Claude && above == Above::Nothing {
+        return Cow::Borrowed(pending);
+    }
+    let cards = pending.iter().filter(|request| {
+        let said = match &request.prompt {
+            // The dialog about a command has no answer for this one.
+            Prompt::Command { approve, deny, .. } => above == Above::Command && (*approve || *deny),
+            Prompt::Questions { questions } => above == Above::Question && !asynchronous(questions),
+        };
+        !said && (agent != Provider::Claude || whole::hides(&request.prompt))
+    });
+    Cow::Owned(cards.cloned().collect())
+}
+
+/// Whether the agent works on while it waits for this answer.
+pub(super) fn asynchronous(questions: &[Question]) -> bool {
     matches!(questions, [one] if one.free && !one.secret && !one.plan
         && togle_session::codex_questions::is_async(&one.id))
 }
@@ -118,6 +145,13 @@ impl Requests {
         self.answers.retain(|(id, _), _| open(*id));
         if self.sent.as_ref().is_some_and(|sent| !open(sent.request)) {
             self.sent = None;
+        }
+    }
+
+    /// The host did not answer yet, so the buttons go on waiting.
+    pub fn hold(&mut self) {
+        if let Some(sent) = &mut self.sent {
+            sent.at = Instant::now();
         }
     }
 
@@ -175,6 +209,28 @@ impl Requests {
         Some(rows)
     }
 
+    /// Takes one of the answers that the agent listed for its only question.
+    pub fn choose(
+        &mut self,
+        session: u64,
+        request: u64,
+        only: &Question,
+        index: usize,
+    ) -> Option<Action> {
+        let answer = only.options.get(index)?.clone();
+        self.press(request, Press::Listed(index));
+        Some(Action::CodexAnswer {
+            session,
+            request,
+            answers: vec![(only.id.clone(), answer)],
+        })
+    }
+
+    /// An answer to it is on its way.
+    pub fn waits(&self, request: u64) -> bool {
+        self.pressed(request).is_some()
+    }
+
     fn press(&mut self, request: u64, press: Press) {
         let at = Instant::now();
         self.sent = Some(Sent { request, press, at });
@@ -192,13 +248,10 @@ impl Requests {
                 Prompt::Questions { questions } => questions.first().map(|one| &one.id),
                 Prompt::Command { .. } => None,
             };
-            ui.push_id(("pending-request", request.id, item), |ui| {
-                match &request.prompt {
-                    Prompt::Questions { questions } => {
-                        self.questions(ui, asked, request.id, questions, pressed);
-                    }
-                    Prompt::Command { .. } => self.approval(ui, asked, request, pressed),
-                }
+            let id = ("pending-request", asked.session, request.id, item);
+            ui.push_id(id, |ui| match &request.prompt {
+                Prompt::Questions { .. } => self.questions(ui, asked, request, pressed),
+                Prompt::Command { .. } => self.approval(ui, asked, request, pressed),
             });
         }
     }
@@ -207,21 +260,26 @@ impl Requests {
         &mut self,
         ui: &mut Ui,
         asked: Asked<'_>,
-        request: u64,
-        questions: &[Question],
+        request: &ChatRequest,
         pressed: &mut Pressed,
     ) {
+        let Prompt::Questions { questions } = &request.prompt else {
+            return;
+        };
         let session = asked.session;
+        let hides = whole::hides(&request.prompt);
+        let request = request.id;
         let sent = self.pressed(request);
         let card = RequestCard {
             asker: Asker::Here,
             name: "The agent asks you",
             title: "Asks",
+            hides,
             reveal: asked.reveal == Reveal::Scroll(request),
             ..RequestCard::default()
         };
         // Only a blocking question takes over the ordinary reply box.
-        if let [only] = questions
+        if let [only] = questions.as_slice()
             && !only.secret
         {
             let listed = match sent {
@@ -240,20 +298,17 @@ impl Requests {
                 }
                 chosen
             });
-            if let Some(index) = index {
-                self.press(request, Press::Listed(index));
-                pressed.act(Action::CodexAnswer {
-                    session,
-                    request,
-                    answers: vec![(only.id.clone(), only.options[index].clone())],
-                });
-            } else if let Some(text) = typed {
+            let answer = index.and_then(|index| self.choose(session, request, only, index));
+            let typed = typed.map(|text| {
                 self.press(request, Press::Reply);
-                pressed.act(Action::CodexAnswer {
+                Action::CodexAnswer {
                     session,
                     request,
                     answers: vec![(only.id.clone(), text)],
-                });
+                }
+            });
+            if let Some(answer) = answer.or(typed) {
+                pressed.act(answer);
             }
             return;
         }
@@ -307,9 +362,12 @@ impl Requests {
         // Claude Code tells Togle what it wants. The others ask on their
         // screen, where the same words stand.
         let screen = asked.agent != Provider::Claude;
+        let hides = whole::hides(&request.prompt);
+        // The page names the folder of the session already.
+        let other = in_another_folder(folder, &asked.folder.display().to_string());
         let edit = !details.files.is_empty();
         let card = RequestCard {
-            asker: if screen { Asker::Screen } else { Asker::Here },
+            asker: Asker::Here,
             name: if edit {
                 "The agent wants to change files"
             } else {
@@ -320,9 +378,11 @@ impl Requests {
                 (false, true) => "Approval needed",
                 (false, false) => "Wants to run",
             },
-            folder,
+            folder: if screen || hides || other { folder } else { "" },
+            note: details.note.as_deref(),
             reason: details.reason.as_deref().unwrap_or_default(),
             danger: details.danger.as_deref(),
+            hides,
             reveal: asked.reveal == Reveal::Scroll(request.id),
             ..RequestCard::default()
         };
@@ -350,6 +410,7 @@ impl Requests {
                 request: request.id,
                 allow: decision != Decision::Deny,
                 always: decision == Decision::Always,
+                mark: details.mark.clone(),
             });
         }
     }
@@ -376,7 +437,8 @@ fn one_of_several(
     } else {
         "Choose above or type an answer"
     };
-    let mut field = Field::line(&question.text, hint, LONGEST).bare();
+    let name = whole::shown_words(&question.text);
+    let mut field = Field::line(&name, hint, LONGEST).bare();
     if question.secret {
         field = field.secret();
     }
@@ -442,6 +504,7 @@ mod tests {
             let mut pressed = Pressed::default();
             let asked = Asked {
                 session: 3,
+                folder: Path::new("/projects/export"),
                 agent: self.agent,
                 pending: &self.pending,
                 reveal: Reveal::Nothing,
@@ -543,6 +606,7 @@ mod tests {
                     agent,
                     command(RequestDetails {
                         always: Some(always.into()),
+                        mark: Some("ab".into()),
                         ..Default::default()
                     }),
                 );
@@ -556,11 +620,14 @@ mod tests {
                     request: 7,
                     allow,
                     always: keeps,
+                    mark: Some(mark),
                 }) = desk.press(label)
                 else {
                     panic!("{label} did nothing");
                 };
                 assert_eq!((allow, keeps), (allows, forever), "{label}");
+                // It says what it was about.
+                assert_eq!(mark, "ab");
                 // One answer is on its way. A second one would hit the next
                 // prompt of the agent.
                 assert!(!desk.look().takes(waits));
@@ -600,6 +667,119 @@ mod tests {
         let seen = desk.look();
         assert!(seen.has("Dangerous") && seen.has("The old build is in the way"));
         assert!(!seen.has("Always"));
+    }
+
+    /// The page names the folder of its session. A command that runs somewhere
+    /// else has to say so, or a person approves it for the wrong place.
+    #[test]
+    fn a_command_says_where_and_how_it_runs_when_that_is_not_the_usual() {
+        let note = "Runs outside Claude’s sandbox.";
+        let mut prompt = command(RequestDetails {
+            note: Some(note.into()),
+            ..Default::default()
+        });
+        let Prompt::Command { folder, .. } = &mut prompt else {
+            unreachable!()
+        };
+        *folder = "/projects/live".into();
+        let mut desk = Desk::new(Provider::Claude, prompt);
+        let seen = desk.look();
+        assert!(seen.has("/projects/live") && seen.has(note));
+        // The same folder, written in another way.
+        let mut prompt = command(RequestDetails::default());
+        let Prompt::Command { folder, .. } = &mut prompt else {
+            unreachable!()
+        };
+        *folder = "/projects/export/".into();
+        let mut desk = Desk::new(Provider::Claude, prompt);
+        let seen = desk.look();
+        assert!(seen.has("Wants to run") && !seen.has("/projects/export/"));
+    }
+
+    /// The buttons wait for the end of the text. A no never does.
+    #[test]
+    fn a_long_command_has_to_be_read_before_a_yes() {
+        let mut prompt = command(RequestDetails {
+            always: Some("Always allow cargo test:*".into()),
+            ..Default::default()
+        });
+        let Prompt::Command { command, .. } = &mut prompt else {
+            unreachable!()
+        };
+        *command = (0..60).map(|line| format!("echo {line}\n")).collect();
+        for agent in [Provider::Claude, Provider::Codex] {
+            let mut desk = Desk::new(agent, prompt.clone());
+            let seen = desk.look();
+            assert!(!seen.takes("Approve once") && !seen.takes("Always allow cargo test:*"));
+            assert!(seen.takes("Deny"));
+            let denied = desk.press("Deny");
+            assert!(matches!(
+                denied,
+                Some(Action::CodexDecide { allow: false, .. })
+            ));
+        }
+    }
+
+    /// The session is where a person decides about a command that no other
+    /// place shows whole.
+    #[test]
+    fn a_command_with_a_hidden_sign_can_be_decided_here() {
+        for agent in [Provider::Claude, Provider::Codex] {
+            for (label, allows) in [("Approve once", true), ("Deny", false)] {
+                let mut prompt = command(RequestDetails {
+                    always: Some("Always allow cargo test:*".into()),
+                    ..Default::default()
+                });
+                if let Prompt::Command { command, .. } = &mut prompt {
+                    command.push('\u{202e}');
+                }
+                let mut desk = Desk::new(agent, prompt);
+                let seen = desk.look();
+                assert!(seen.has(whole::HIDES));
+                assert!(seen.has("cargo test --workspace[U+202E right-to-left override]"));
+                assert!(!seen.has("Always allow cargo test:*"));
+                let Some(Action::CodexDecide { allow, always, .. }) = desk.press(label) else {
+                    panic!("{label} did nothing");
+                };
+                assert_eq!((allow, always), (allows, false));
+            }
+        }
+        // Claude Code's own prompt says nothing about the sign, so the card
+        // stands over its terminal too.
+        let ask = |id, runs: &str| {
+            let mut prompt = command(RequestDetails::default());
+            if let Prompt::Command { command, .. } = &mut prompt {
+                *command = runs.into();
+            }
+            ChatRequest { id, prompt }
+        };
+        let pending = [ask(1, "ls"), ask(2, "ls\u{200b}")];
+        let shown = |agent, above| -> Vec<u64> {
+            let rows = over_terminal(agent, &pending, above);
+            rows.iter().map(|request| request.id).collect()
+        };
+        assert_eq!(shown(Provider::Claude, Above::Nothing), [2]);
+        assert_eq!(shown(Provider::Codex, Above::Nothing), [1, 2]);
+        // The review names the sign as well, so no card repeats it.
+        assert!(shown(Provider::Claude, Above::Command).is_empty());
+        assert!(shown(Provider::Codex, Above::Command).is_empty());
+        // A line about a question leads to no review.
+        assert_eq!(shown(Provider::Codex, Above::Question), [1, 2]);
+        // It answers with the words of the agent as they are.
+        let plan = Question {
+            plan: true,
+            ..question("0", &["Approve\u{200b}"], false)
+        };
+        let prompt = Prompt::Questions {
+            questions: vec![plan],
+        };
+        let mut desk = Desk::new(Provider::Claude, prompt);
+        assert!(desk.look().has(whole::HIDES));
+        let pressed = desk.press("Approve[U+200B zero width space]");
+        let Some(Action::CodexAnswer { answers, .. }) = pressed else {
+            panic!("nothing went out");
+        };
+        assert_eq!(answers, [("0".to_owned(), "Approve\u{200b}".to_owned())]);
     }
 
     #[test]

@@ -1,11 +1,27 @@
 //! The current goal. It keeps its own place above the conversation, which
 //! follows the newest message and would carry the goal's actions away.
-use super::{Density, Goals, Request, Screen};
-use crate::ui::page::{Card, SmallStyle, Words, actions, small_button};
-use egui::{ScrollArea, Ui};
-use togle_session::{AttentionId, goals::GoalView};
+use super::{Goals, Request, Screen};
+use togle_session::{
+    AttentionId,
+    goals::{GoalSession, GoalView},
+};
+
+/// The current goal, for a page that draws it itself.
+pub struct GoalSummary<'a> {
+    pub title: Option<&'a str>,
+    /// How far it is, and what is missing.
+    pub facts: Vec<String>,
+    pub problem: Option<&'a str>,
+    /// What someone can do now.
+    pub steps: Vec<(String, GoalStep)>,
+}
+
+/// One thing to do about the current goal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GoalStep(Step);
 
 /// What a press on the card asks for.
+#[derive(Clone, Debug, PartialEq)]
 enum Step {
     Refresh,
     Edit,
@@ -20,24 +36,89 @@ enum Step {
 }
 
 impl Goals {
-    pub fn home(&mut self, ui: &mut Ui, density: Density, enabled: bool) -> Option<AttentionId> {
+    /// There is no goal, and nothing went wrong with one.
+    fn quiet(&self) -> bool {
         let named = self.view.as_ref().is_some_and(|view| view.title.is_some());
-        let quiet = self.problem.is_none() && self.recovered.is_empty() && !named;
-        if !self.available || self.shown() || quiet {
+        !self.available
+            || self.shown()
+            || self.problem.is_none() && self.recovered.is_empty() && !named
+    }
+
+    /// What someone should know about the current goal. While `enabled` is
+    /// not set, it only says how far the goal is.
+    pub fn summary(&self, enabled: bool) -> Option<GoalSummary<'_>> {
+        if self.quiet() {
             return None;
         }
-        let enabled = enabled && !self.writing();
-        let most = match density {
-            Density::Desktop => 198.,
-            Density::Touch => 246.,
-        };
-        let output = ScrollArea::vertical()
-            .id_salt("current-goal")
-            .max_height((ui.available_height() * 0.58).clamp(36., most))
-            .min_scrolled_height(24.)
-            .auto_shrink([false, true])
-            .show(ui, |ui| self.card(ui, density, enabled));
-        match output.inner? {
+        let mut facts = Vec::new();
+        let mut steps = Vec::new();
+        if self.problem.is_some() {
+            steps.push(("Refresh goal".to_owned(), Step::Refresh));
+        }
+        if !self.recovered.is_empty() {
+            steps.push(("Review edits".to_owned(), Step::Review));
+        }
+        let view = self.view.as_ref().filter(|view| view.title.is_some());
+        if let Some(view) = view {
+            facts.push(view.progress());
+            if view.missing > 0 {
+                facts.push(format!("{} unavailable", view.missing));
+            }
+            steps.extend(self.steps(view));
+        }
+        if !enabled || self.writing() {
+            steps.clear();
+        }
+        Some(GoalSummary {
+            title: view.and_then(|view| view.title.as_deref()),
+            facts,
+            problem: self.problem.as_deref(),
+            steps: steps
+                .into_iter()
+                .map(|(words, step)| (words, GoalStep(step)))
+                .collect(),
+        })
+    }
+
+    fn steps(&self, view: &GoalView) -> Vec<(String, Step)> {
+        let mut steps = Vec::new();
+        let planning = self
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.summary.is_none());
+        if let Some(row) = view.blocker() {
+            steps.push(("Review blocker".to_owned(), decide(view, row)));
+        }
+        if self.plan.is_some() {
+            let words = if planning {
+                "Planning…"
+            } else {
+                "Review plan"
+            };
+            steps.push((words.to_owned(), Step::Review));
+        }
+        if !view.linked.is_empty() && view.can_plan && !planning && !self.review_blocked() {
+            steps.push(("Plan next steps".to_owned(), Step::Plan));
+        }
+        match view.linked.len() {
+            0 => {}
+            1 => steps.push(("1 session".to_owned(), Step::Sessions)),
+            count => steps.push((format!("{count} sessions"), Step::Sessions)),
+        }
+        if !planning {
+            steps.push(("Edit goal".to_owned(), Step::Edit));
+        }
+        steps
+    }
+
+    /// Takes one of the steps of the summary. Returns the question that the
+    /// blocked agent asks here.
+    pub fn step(&mut self, step: GoalStep) -> Option<AttentionId> {
+        self.follow(step.0)
+    }
+
+    fn follow(&mut self, step: Step) -> Option<AttentionId> {
+        match step {
             Step::Refresh => {
                 self.problem = None;
                 self.checked = None;
@@ -55,109 +136,18 @@ impl Goals {
         }
         None
     }
-
-    fn card(&self, ui: &mut Ui, density: Density, enabled: bool) -> Option<Step> {
-        ui.spacing_mut().item_spacing.y = 8.;
-        let mut step = None;
-        if let Some(problem) = &self.problem {
-            Words::Problem.show(ui, density, problem);
-            if chip(ui, density, "Refresh goal", enabled) {
-                step = Some(Step::Refresh);
-            }
-        }
-        if !self.recovered.is_empty() && chip(ui, density, "Review edits", enabled) {
-            step = Some(Step::Review);
-        }
-        if let Some(view) = &self.view
-            && let Some(title) = &view.title
-        {
-            let pressed = Card::Marked.show(ui, density, |ui| {
-                self.goal(ui, density, view, title, enabled)
-            });
-            step = pressed.or(step);
-        }
-        step
-    }
-
-    fn goal(
-        &self,
-        ui: &mut Ui,
-        density: Density,
-        view: &GoalView,
-        title: &str,
-        enabled: bool,
-    ) -> Option<Step> {
-        let planning = self
-            .plan
-            .as_ref()
-            .is_some_and(|plan| plan.summary.is_none());
-        let count = view.linked.len();
-        let mut step = None;
-        actions(ui, density, |ui| {
-            Words::Small.show(ui, density, "Current goal");
-            let sessions = match count {
-                0 => String::new(),
-                1 => "1 session".into(),
-                _ => format!("{count} sessions"),
-            };
-            if count > 0 && chip(ui, density, &sessions, enabled) {
-                step = Some(Step::Sessions);
-            }
-            if chip(ui, density, "Edit goal", enabled && !planning) {
-                step = Some(Step::Edit);
-            }
-        });
-        Words::Title.show(ui, density, title);
-        match density {
-            Density::Desktop => Words::Note.show(ui, density, view.progress()),
-            Density::Touch => Words::Body.show(ui, density, view.progress()),
-        };
-        if view.missing > 0 {
-            let missing = format!("{} unavailable · Check the device or sign-in", view.missing);
-            Words::Small.show(ui, density, missing);
-        }
-        actions(ui, density, |ui| {
-            if let Some(row) = view.blocker()
-                && chip(ui, density, "Review blocker", enabled)
-            {
-                // The number of a question means nothing on another
-                // computer. The exact session has to be found there first.
-                step = Some(row.review.map_or_else(
-                    || {
-                        Step::Locate(Request::Open {
-                            at: Some(view.at.clone()),
-                            target: row.target.clone(),
-                        })
-                    },
-                    Step::Decide,
-                ));
-            }
-            let plan = if planning {
-                "Planning…"
-            } else {
-                "Review plan"
-            };
-            if self.plan.is_some() && chip(ui, density, plan, enabled) {
-                step = Some(Step::Review);
-            }
-            let ready = enabled && !self.review_blocked();
-            if count > 0
-                && view.can_plan
-                && !planning
-                && chip(ui, density, "Plan next steps", ready)
-            {
-                step = Some(Step::Plan);
-            }
-        });
-        step
-    }
 }
 
-/// The desktop shows these as links.
-fn chip(ui: &mut Ui, density: Density, label: &str, enabled: bool) -> bool {
-    let style = match density {
-        Density::Desktop => SmallStyle::Quiet,
-        Density::Touch => SmallStyle::Plain,
-    };
-    small_button(ui, density, label, style, enabled).clicked()
+/// The number of a question means nothing on another computer. The exact
+/// session has to be found there first.
+fn decide(view: &GoalView, row: &GoalSession) -> Step {
+    row.review.map_or_else(
+        || {
+            Step::Locate(Request::Open {
+                at: Some(view.at.clone()),
+                target: row.target.clone(),
+            })
+        },
+        Step::Decide,
+    )
 }

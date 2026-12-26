@@ -47,6 +47,16 @@ impl Panel {
 }
 
 impl Phone {
+    /// What lies below Ask Geni and over it.
+    pub(in super::super) fn around_geni(&self, ctx: &egui::Context) -> super::Around {
+        let task = task_list::current_review(ctx, self.personal_tasks.as_ref());
+        super::Around {
+            private: self.project == Some(ProjectPage::Tasks)
+                && matches!(task, Some(task_list::Review::Personal(_))),
+            decisions: self.shows_decisions(),
+        }
+    }
+
     pub(in super::super) fn open_geni_page(
         &mut self,
         ctx: &egui::Context,
@@ -62,17 +72,15 @@ impl Phone {
             self.geni.failed();
             return;
         };
-        self.agents.receive(&host, &report);
+        let name = &name.clone();
+        self.sessions_received(&host, report.clone());
         // Opening a group view reads each current grant directly on this
         // phone. The computer running Geni never receives a sibling's data.
         let grouped = matches!(page, Page::Inbox | Page::Meetings | Page::ScheduleTask(_));
         // These views fetch fresh permissions from each member themselves.
         // A draft carries only the phone user's input until confirmed.
         if !grouped && !allowed(page.clone(), &report) {
-            if self.active.as_ref() == Some(&host) {
-                self.apply_sessions(report);
-            }
-            self.geni.error=Some("The selected host isn’t sharing that page. Check device permissions on the source computer or VPS.".into());
+            self.geni.error=Some("The selected computer isn’t sharing that page. Check this phone’s access there under Settings → Devices & access.".into());
             return;
         }
         let tab = match page {
@@ -106,9 +114,7 @@ impl Phone {
             }
         };
         if !grouped {
-            self.select_device(host, report)
-        } else if self.active.as_ref() == Some(&host) {
-            self.apply_sessions(report)
+            self.select_device(host, report);
         }
         self.geni.error = None;
         self.select_tab(ctx, tab);

@@ -5,15 +5,17 @@ mod protocol;
 mod reader;
 mod windows;
 
+use crate::notes::{self, Tone};
 use crate::{
     terminal_layout,
-    terminal_pane::{Look, Screen, latest},
+    terminal_pane::{Look, Screen, bar, latest, pad},
 };
 use anyhow::Result;
 use eframe::egui::{Context, Ui};
 use reader::Reader;
 use std::sync::mpsc::TryRecvError;
 use togle_native_host::Client;
+use togle_native_terminal::{pages::terminal::Connection, ui::SessionStatus, view::Look as Style};
 use togle_session::{Provider, ScreenView, Session};
 
 pub(crate) use protocol::follow;
@@ -41,6 +43,8 @@ pub(crate) struct LocalConsole {
     failed: bool,
     history: u16,
     back: u16,
+    /// The same for the screen that is here.
+    shown: u16,
     pub message: Option<String>,
     pub sending: bool,
     pub draft: String,
@@ -83,7 +87,9 @@ impl LocalConsole {
     }
 
     pub fn retry(&mut self, ui: &mut Ui) {
-        if self.failed && ui.button("Reconnect to original terminal").clicked() {
+        let again = [(Style::Text, "Reconnect", ())];
+        let words = "The connection to the original terminal ended.";
+        if self.failed && notes::line(ui, Tone::Warn, words, again).is_some() {
             self.failed = false;
             self.message = None;
             ui.ctx().request_repaint();
@@ -149,10 +155,12 @@ impl LocalConsole {
                         }
                         self.history = view.history;
                         self.back = view.offset;
+                        self.shown = view.offset;
                         self.screen.set(
                             view.frame,
                             ScreenView {
                                 pastes: true,
+                                scrolled: view.history.into(),
                                 ..Default::default()
                             },
                         );
@@ -191,10 +199,21 @@ impl LocalConsole {
         if let Some(message) = &self.message {
             ui.label(message);
         }
-        let rect = ui.available_rect_before_wrap();
-        let mut pane =
-            terminal_layout::pane_ui(ui, ("original-console", self.session), rect, Some(false));
-        let header = terminal_layout::pane_header(&mut pane, title, None, None, None);
+        let bounds = terminal_layout::place(ui);
+        let mut pane = terminal_layout::pane_ui(ui, ("original-console", self.session), bounds);
+        let controls = Some(terminal_layout::Controls::default());
+        let name = terminal_layout::Title {
+            text: title,
+            mark: None,
+            active: true,
+        };
+        let header = terminal_layout::pane_header(&mut pane, name, None, controls);
+        let rect = pane.available_rect_before_wrap();
+        self.screen.pad = pad(true);
+        if header.find {
+            self.screen.look_for_words(self.back.into());
+            self.focus |= !self.screen.finds_words();
+        }
         if self.screen.frame.is_none() {
             pane.centered_and_justified(|ui| ui.weak("Opening the original terminal…"));
             return;
@@ -207,6 +226,7 @@ impl LocalConsole {
                 follows: false,
                 writable: true,
                 back: self.back.into(),
+                shown: self.shown.into(),
                 above: Some(self.history.into()),
                 focus: header.focus,
                 quiet: false,
@@ -215,6 +235,18 @@ impl LocalConsole {
                 away: false,
             },
         );
+        if let Some(bar) = bar(rect) {
+            let connection = Connection::Live {
+                state: SessionStatus::Idle,
+                says: None,
+                reads: false,
+            };
+            let foot = terminal_layout::foot(ui, "original-foot", bar, &connection, Some(true));
+            if foot.attaches {
+                self.screen.wants_files = true;
+                ui.ctx().request_repaint();
+            }
+        }
         if std::mem::take(&mut self.focus) || touched.response.clicked() {
             touched.response.request_focus();
         }

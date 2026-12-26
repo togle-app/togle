@@ -14,38 +14,32 @@ fn inbox(urgent: bool) -> Report {
     }})).unwrap()
 }
 
+fn open(view: &InboxList<'_>) -> usize {
+    view.items.iter().filter(|row| !row.data.handled).count()
+}
+
 #[test]
 fn inbox_is_merged_by_priority_but_actions_and_counts_keep_their_host() {
     let mut group = Feed::default();
     let at = Instant::now();
     group.open(Page::Inbox, &hosts());
-    assert_eq!(group.next(at, Some("server")), Some("server"));
+    assert_eq!(
+        group.next_available(at, Some("server"), |_| true),
+        Some("server")
+    );
     assert!(group.received("desk", Some(inbox(false)), true, at));
     assert!(group.received("server", Some(inbox(true)), false, at));
     assert!(!group.received("unknown", Some(inbox(true)), false, at));
     let view = group.inbox(at);
-    assert_eq!(view.open(), 2);
-    assert_eq!(group.newer_count("server", at, at), Some(1));
-    assert_eq!(
-        group.newer_count(
-            "server",
-            at + Duration::from_secs(1),
-            at + Duration::from_secs(2)
-        ),
-        None
-    );
+    assert_eq!(open(&view), 2);
     assert_eq!(view.items[0].host.id, "server");
     assert_eq!(view.items[1].host.id, "desk");
     assert_ne!(view.items[0].host.name, view.items[1].host.name);
-    for row in &view.agents {
-        assert_eq!(view.pending_for(row), 1);
-    }
     group.failed("server", at);
     assert_eq!(group.inbox(at).items[0].host.id, "desk");
     assert_eq!(group.unavailable(at).count(), 1);
     group.received("desk", None, false, at);
-    assert_eq!(group.inbox(at).open(), 0);
-    assert_eq!(group.newer_count("desk", at, at), Some(0));
+    assert_eq!(open(&group.inbox(at)), 0);
     assert!(!group.available(at));
     group.received("server", Some(inbox(true)), false, at);
     assert!(group.inbox(at + EXPIRE).items.is_empty());
@@ -80,11 +74,11 @@ fn handled_items_are_chronological_even_if_some_used_to_be_urgent() {
         preparation: false,
     };
     let report = InboxList::collect([(desk, &first), (server, &second)]);
-    assert_eq!(report.open(), 0);
+    assert_eq!(open(&report), 0);
     assert_eq!(report.items[0].timestamp(), Some(300));
     assert_eq!(report.items[1].timestamp(), Some(289));
     assert_eq!(
-        report.agents[0].service(),
+        service_named(&report.agents[0].data.source),
         Some(togle_session::Service::Email)
     );
 }

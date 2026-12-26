@@ -1,21 +1,22 @@
 //! What the page lists: saved meetings, events of connected calendars, events that an agent read, and events that paired
 //! computers share. One meeting never comes twice, and an event without a saved meeting is shown as it is.
-use crate::services::{Calendars, SharedEvent};
+use crate::services::{Calendars, SharedEvent, short_label};
+use chrono::Timelike;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 
-mod browser;
-pub(super) use browser::Browser;
-use togle_native_terminal::ui::meetings::{AgendaGroup, AgendaRow, Tint};
 use togle_session::{
     Meeting, MeetingCalendar,
     calls::{CallRow, CallStatus},
     planner::{
         Busy, Keeper,
-        agenda::{self, Clock, Row},
+        agenda::{Clock, Row},
         direct::{DirectCalendar, DirectLink},
     },
 };
+
+/// The minutes of a day.
+pub(super) const DAY: u32 = 24 * 60;
 
 /// What a row of the agenda stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +28,15 @@ pub(super) enum Key {
     Event(MeetingCalendar),
     /// An event that a paired computer shares.
     Shared(SharedEvent),
+}
+
+impl Key {
+    pub fn saved(&self) -> Option<u64> {
+        match self {
+            Self::Saved(id) => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 impl Hash for Key {
@@ -42,33 +52,94 @@ impl Hash for Key {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Owner {
-    key: Key,
-    label: String,
+pub(super) struct Owner {
+    pub key: Key,
+    pub label: String,
+}
+
+/// What there is to say about a meeting beside its time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mark {
+    Live,
+    /// Its guests got an invitation from this window.
+    Sent,
+    /// It left its calendar.
+    Off,
+    /// It is over and has a recap.
+    Notes,
+    /// A source says something else than when the brief was written.
+    Review,
+    Ready,
+}
+
+impl Mark {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Live => "Live",
+            Self::Sent => "Invite sent",
+            Self::Off => "Off calendar",
+            Self::Notes => "Notes",
+            Self::Review => "Brief needs review",
+            Self::Ready => "Brief ready",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Entry {
     /// Display grouping only. Opening always uses the chosen owner's own key.
     occurrence: Option<String>,
-    owners: Vec<Owner>,
+    pub owners: Vec<Owner>,
     pub key: Key,
     pub title: String,
     /// The calendar with its account.
     pub calendar: String,
-    /// The calendar as the head of the meeting names it.
-    pub name: String,
-    pub tint: Tint,
+    /// The short name of its calendar, such as "Work" or "Google".
+    pub account: String,
     /// Its calendar is switched off under Calendars. Its time still counts as taken.
     pub hidden: bool,
     pub guests: Vec<String>,
     /// It can only change in its own calendar.
     pub elsewhere: Option<&'static str>,
-    pub status: String,
+    pub mark: Option<Mark>,
     pub row: Row,
 }
 
 impl Entry {
+    /// Its first and its last minute on this day, or nothing when it is on
+    /// another one.
+    pub fn on(&self, day: chrono::NaiveDate, clock: &Clock) -> Option<(u32, u32)> {
+        if !self.row.on(day, clock) {
+            return None;
+        }
+        let start = self.row.start?;
+        let end = start + i64::from(self.row.minutes) * 60;
+        let minute = |at: i64| {
+            let time = clock.local(at)?.time();
+            Some(time.num_seconds_from_midnight() / 60)
+        };
+        let from = if clock.day(start) < day {
+            0
+        } else {
+            minute(start)?
+        };
+        let to = if clock.day(end) > day {
+            DAY
+        } else {
+            minute(end)?
+        };
+        Some((from, to.max(from + 1).min(DAY)))
+    }
+
+    /// It takes whole days, not hours.
+    pub fn whole(&self, clock: &Clock) -> bool {
+        let Some(start) = self.row.start.and_then(|at| clock.local(at)) else {
+            return false;
+        };
+        // A day in spring has an hour less.
+        self.row.minutes >= DAY - 60 && start.time() == chrono::NaiveTime::MIN
+    }
+
     pub fn saved(&self) -> Option<u64> {
         match self.key {
             Key::Saved(id) => Some(id),
@@ -123,14 +194,14 @@ fn called(calls: &[CallRow], recording: Option<u64>, meeting: u64) -> Called {
     }
 }
 
-fn status(row: &Row, notes: bool, brief: Option<bool>) -> String {
+fn mark(row: &Row, notes: bool, brief: Option<bool>) -> Option<Mark> {
     match brief {
-        _ if row.live => "Live".into(),
-        _ if row.cancelled => "Off calendar".into(),
-        _ if notes => "Notes".into(),
-        Some(true) => "Brief needs review".into(),
-        Some(false) => "Brief ready".into(),
-        None => format!("{} min", row.minutes),
+        _ if row.live => Some(Mark::Live),
+        _ if row.cancelled => Some(Mark::Off),
+        _ if notes => Some(Mark::Notes),
+        Some(true) => Some(Mark::Review),
+        Some(false) => Some(Mark::Ready),
+        None => None,
     }
 }
 
@@ -190,8 +261,7 @@ pub(super) fn entries(
             key: Key::Direct(link),
             title: &event.title,
             calendar: keeper_label(event.keeper, calendars.direct),
-            name: event.keeper.label().into(),
-            tint: event.keeper.into(),
+            account: short_label(event.keeper).into(),
             hidden: calendars.hides_direct(event.keeper),
             guests: &event.guests,
             start: Some(event.start),
@@ -222,8 +292,7 @@ pub(super) fn entries(
                 key: Key::Event(link),
                 title: &event.title,
                 calendar: calendar.label.clone(),
-                name: calendar.label.clone(),
-                tint: Tint::Agent,
+                account: calendar.account.clone(),
                 hidden: calendar.hidden,
                 guests: &[],
                 start: Some(event.start),
@@ -238,23 +307,22 @@ pub(super) fn entries(
         if !used.insert(meeting.id) {
             continue;
         }
-        let (calendar, name, tint, hidden) = match (&meeting.direct, &meeting.calendar) {
+        let (calendar, account, hidden) = match (&meeting.direct, &meeting.calendar) {
             (Some(link), _) => (
                 keeper_label(link.keeper, calendars.direct),
-                link.keeper.label().to_owned(),
-                link.keeper.into(),
+                short_label(link.keeper).to_owned(),
                 calendars.hides_direct(link.keeper),
             ),
             (None, Some(link)) => {
                 let agent = calendars.agents.iter().find(|row| row.job == link.job);
                 let label = agent.map_or("Calendar event", |row| &row.label);
+                let account = agent.map_or("Calendar", |row| &row.account);
                 let hidden = calendars.hides.hides_agent(link.job);
-                (label.to_owned(), label.to_owned(), Tint::Agent, hidden)
+                (label.to_owned(), account.to_owned(), hidden)
             }
             (None, None) => (
                 keeper_label(Keeper::Togle, calendars.direct),
-                "Togle · This device".to_owned(),
-                Tint::Togle,
+                short_label(Keeper::Togle).to_owned(),
                 calendars.hides_local(),
             ),
         };
@@ -263,8 +331,7 @@ pub(super) fn entries(
             key: Key::Saved(meeting.id),
             title: &meeting.title,
             calendar,
-            name,
-            tint,
+            account,
             hidden,
             guests: &meeting.guests,
             start: meeting.starts_at,
@@ -290,8 +357,7 @@ pub(super) fn entries(
             key: Key::Shared(row.event.clone()),
             title: &row.title,
             calendar: row.label.clone(),
-            name: row.label.clone(),
-            tint: Tint::Agent,
+            account: row.account.clone(),
             hidden: calendars.hides_shared(row),
             guests: &[],
             start: row.start,
@@ -310,7 +376,7 @@ pub(super) fn entries(
 /// A calendar can be reported by two paired computers. The shared occurrence
 /// identifies a single row, never the destination of a click. Older hosts
 /// lacking this ID remain separate, even when titles and times coincide.
-fn visible(entries: Vec<Entry>) -> Vec<Entry> {
+pub(super) fn visible(entries: Vec<Entry>) -> Vec<Entry> {
     let mut occurrences: BTreeMap<(String, i64), usize> = BTreeMap::new();
     let mut shown: Vec<Entry> = Vec::new();
     for mut entry in entries.into_iter().filter(|entry| !entry.hidden) {
@@ -337,8 +403,7 @@ struct Draft<'a> {
     key: Key,
     title: &'a str,
     calendar: String,
-    name: String,
-    tint: Tint,
+    account: String,
     hidden: bool,
     guests: &'a [String],
     start: Option<i64>,
@@ -403,93 +468,81 @@ impl Draft<'_> {
             key,
             title: title.to_owned(),
             calendar: self.calendar,
-            name: self.name,
-            tint: self.tint,
+            account: self.account,
             hidden: self.hidden,
             guests: self.guests.to_vec(),
             elsewhere: self.elsewhere,
-            status: status(&row, over || holds.recap, brief),
+            mark: mark(&row, over || holds.recap, brief),
             row,
         }
     }
 }
 
-/// The groups of a day or a search, ready to draw.
-pub(super) fn groups(
-    entries: &[&Entry],
-    day: chrono::NaiveDate,
+/// The meetings of some days, or the ones with the words of a search, as
+/// titled lists of places in `entries`. Today also has what has no time.
+pub(super) fn sections(
+    entries: &[Entry],
+    days: &[chrono::NaiveDate],
     query: &str,
     clock: &Clock,
-) -> Vec<AgendaGroup<Key>> {
-    let rows: Vec<_> = entries.iter().map(|entry| entry.row.clone()).collect();
-    let time = |entry: &Entry| match entry.row.start {
-        None => String::new(),
-        Some(start) if !query.trim().is_empty() || entry.past(clock.now) => {
-            clock.day_name(clock.day(start))
-        }
-        Some(start) => clock.time(start),
+) -> Vec<(String, Vec<usize>)> {
+    let mut all: Vec<usize> = (0..entries.len()).collect();
+    all.sort_by_key(|&at| entries[at].row.start.unwrap_or(i64::MAX));
+    let pick = |keep: &dyn Fn(&Entry) -> bool| -> Vec<usize> {
+        let all = all.iter().copied();
+        all.filter(|&at| keep(&entries[at])).collect()
     };
-    agenda::groups(&rows, day, query, clock)
-        .into_iter()
-        .map(|(title, rows)| AgendaGroup {
-            title,
-            rows: rows
-                .into_iter()
-                .map(|index| {
-                    let entry = entries[index];
-                    AgendaRow {
-                        key: entry.key.clone(),
-                        title: entry.title.clone(),
-                        detail: if entry.owners.len() > 1 {
-                            format!("{} calendars · {}", entry.owners.len(), entry.status)
-                        } else {
-                            format!("{} · {}", entry.calendar, entry.status)
-                        },
-                        time: time(entry),
-                        tint: entry.tint,
-                    }
-                })
-                .collect(),
-        })
-        .collect()
+    let query = query.trim().to_lowercase();
+    let mut sections = Vec::new();
+    if query.is_empty() {
+        for day in days {
+            let rows = pick(&|entry| entry.row.on(*day, clock));
+            sections.push((clock.day_name(*day), rows));
+        }
+        if days.contains(&clock.today()) {
+            let waits = |row: &Row| row.start.is_none() && !row.cancelled;
+            sections.push(("Unscheduled".into(), pick(&|entry| waits(&entry.row))));
+            let kept = |row: &Row| row.cancelled && row.kept;
+            sections.push(("Saved".into(), pick(&|entry| kept(&entry.row))));
+        }
+    } else {
+        let found = |entry: &Entry| entry.row.text.to_lowercase().contains(&query);
+        let planned = pick(&|entry| found(entry) && !entry.row.cancelled);
+        sections.push(("Meetings".into(), planned));
+        let kept = pick(&|entry| found(entry) && entry.row.cancelled);
+        sections.push(("Saved".into(), kept));
+    }
+    sections.retain(|(_, rows)| !rows.is_empty());
+    sections
 }
 
-/// Time that is taken, also by meetings of hidden calendars.
-pub(super) fn busy(entries: &[Entry]) -> Vec<Busy<Key>> {
+/// Time that is taken, also by meetings of hidden calendars. What takes a
+/// whole day leaves its hours free, as in other calendars.
+pub(super) fn busy(entries: &[Entry], clock: &Clock) -> Vec<Busy<Key>> {
     entries
         .iter()
-        .filter(|entry| !entry.row.cancelled)
+        .filter(|entry| !entry.row.cancelled && !entry.whole(clock))
         .filter_map(|entry| {
             Some(Busy {
                 key: entry.key.clone(),
                 title: entry.title.clone(),
                 start: entry.row.start?,
                 minutes: entry.row.minutes,
-                calendar: entry.calendar.clone(),
+                calendar: entry.account.clone(),
             })
         })
         .collect()
 }
 
-/// The line under the title of a meeting.
-pub(super) fn detail(entry: &Entry, clock: &Clock) -> String {
-    match entry.row.start {
-        _ if entry.row.cancelled => "Saved in Togle · Off calendar".into(),
-        Some(start) => format!(
-            "{} · {} · {}",
-            entry.name,
-            clock.day_name(clock.day(start)),
-            clock.range(Some(start), entry.row.minutes)
-        ),
-        None => format!("{} · Unscheduled", entry.name),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::{AgentCalendar, CalendarVisibility, SharedRow};
+    use crate::{
+        meetings::page::{Scene, View},
+        services::{AgentCalendar, CalendarVisibility, SharedRow},
+    };
     use chrono::NaiveDate;
+    use togle_native_terminal::pages::calendar::{CalendarAction, Form, Room, calendar};
     use togle_session::{
         CalendarEvent, MeetingRecap,
         planner::{
@@ -555,6 +608,7 @@ mod tests {
                 agents: vec![AgentCalendar {
                     job: 5,
                     label: "Work · Codex".into(),
+                    account: "Work".into(),
                     hidden: self.hides.hides_agent(5),
                     events: &self.read,
                 }],
@@ -577,7 +631,9 @@ mod tests {
             occurrence: event.key,
             title: event.title,
             label: format!("Work · {host}"),
-            calendar: Some((5, 5)),
+            account: format!("Work · {host}"),
+            host: host.into(),
+            calendar: Some(5),
             start: Some(start),
             minutes: Some(60),
             ready: false,
@@ -594,6 +650,65 @@ mod tests {
             hides: hidden,
         };
         visible(entries(&[], &calendars, &[], None, None))
+    }
+
+    /// The meeting of today that shows before someone opens one.
+    fn first(rows: &[Entry]) -> Option<&Entry> {
+        let clock = clock();
+        View::sample(Form::Agenda).first(rows, &[clock.today()], &clock)
+    }
+
+    /// The days and the titles that the list has.
+    fn titles(
+        entries: &[Entry],
+        days: &[NaiveDate],
+        query: &str,
+        clock: &Clock,
+    ) -> Vec<(String, Vec<String>)> {
+        let sections = sections(entries, days, query, clock).into_iter();
+        let title = |at: usize| entries[at].title.clone();
+        sections
+            .map(|(day, rows)| (day, rows.into_iter().map(title).collect()))
+            .collect()
+    }
+
+    /// The page would open at midnight, with the day out of sight.
+    #[test]
+    fn a_meeting_past_midnight_does_not_move_the_start_of_the_week() {
+        let ctx = eframe::egui::Context::default();
+        let mut world = World::new();
+        // 11:30 PM on Monday, 9 AM is `now`.
+        let night = clock().now + 14 * HOUR + HOUR / 2;
+        let mut show = |minutes: u32| {
+            let mut late = event("late", "Night shift", night);
+            late.minutes = minutes;
+            world.events = vec![late, event("day", "Review", clock().now + 24 * HOUR)];
+            let rows = world.entries(None);
+            let scene = Scene {
+                p: togle_native_terminal::theme::palette(&ctx.style().visuals),
+                clock: clock(),
+                room: Room {
+                    width: 1_000.,
+                    window: [1_440., 900.],
+                    narrow: false,
+                    geni: false,
+                },
+                rows: &rows,
+                listed: &[],
+                notes: &[],
+                connected: true,
+            };
+            let page = View::sample(Form::Week).calendar(&scene, None, &[], None);
+            let tiles = page.tiles.iter();
+            let tiles = tiles.map(|tile| (tile.day, tile.start as u32, tile.minutes as u32));
+            (page.hours.first, tiles.collect::<Vec<_>>())
+        };
+        // Its end shows on the day that it begins.
+        assert_eq!(show(60), (8, vec![(0, 1_410, 30), (1, 540, 45)]));
+        // A part of the working day is on the page.
+        let (first, tiles) = show(10 * 60);
+        assert_eq!(first, 8);
+        assert!(tiles.contains(&(1, 480, 90)), "{tiles:?}");
     }
 
     #[test]
@@ -623,7 +738,7 @@ mod tests {
             Key::Shared(reports().remove(2).event)
         );
         assert!(list[0].row.text.contains("Laptop"));
-        hidden.hide_shared("first", 5);
+        hidden.hide_shared("first", 5, true);
         let list = paired_rows(reports(), &hidden);
         assert_eq!(list[0].owners.len(), 1);
         assert_eq!(list[0].key, Key::Shared(reports().remove(2).event));
@@ -656,6 +771,7 @@ mod tests {
             agents: vec![AgentCalendar {
                 job: 5,
                 label: "Work".into(),
+                account: "Work".into(),
                 hidden: false,
                 events: &events,
             }],
@@ -669,7 +785,8 @@ mod tests {
         assert_eq!(shown[0].owners[0].key, Key::Saved(7));
         assert!(shown[0].owners[0].label.contains("This device"));
         assert_eq!(shown[0].owners[1].key, remote_key);
-        assert_eq!(Browser::default().initial(&shown, clock()), None);
+        // Nobody chose one of the two yet.
+        assert!(first(&shown).is_none());
     }
 
     #[test]
@@ -710,64 +827,83 @@ mod tests {
             Meeting::new(6, "Unscheduled review".into(), None),
         ];
         let list = world.entries(None);
-        let all = list.iter().collect::<Vec<_>>();
-        let shown = groups(&all, local.today(), "", &local);
-        let titles = shown
-            .iter()
-            .map(|group| group.title.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(titles, ["Today", "Tomorrow", "Unscheduled"]);
-        assert_eq!(shown[0].rows[0].title, "Evening review");
-        let found = groups(&all, local.today(), "REVIEW", &local);
-        assert_eq!(found[0].rows.len(), 3);
-        assert_eq!(Browser::default().initial(&list, local), Some(2));
+        let today = local.today();
+        let days = [today, today.succ_opt().unwrap()];
+        let shown = titles(&list, &days, "", &local);
+        let names: Vec<_> = shown.iter().map(|(day, _)| day.as_str()).collect();
+        assert_eq!(names, ["Today", "Tomorrow", "Unscheduled"]);
+        assert_eq!(shown[0].1, ["Evening review"]);
+        let found = titles(&list, &days, "REVIEW", &local);
+        assert_eq!((found.len(), found[0].1.len()), (1, 3));
+        assert_eq!(first(&list).and_then(Entry::saved), Some(2));
     }
 
     #[test]
     fn choosing_a_paired_calendar_opens_its_own_record_or_nothing_after_revocation() {
         use eframe::egui::{self, Event, PointerButton, Pos2, RawInput, Rect};
-        use togle_native_terminal::ui::meetings::AgendaEvent;
+        use togle_native_terminal::{theme, view};
 
         let ctx = egui::Context::default();
-        togle_native_terminal::theme::register_fonts(&ctx);
+        theme::register_fonts(&ctx);
         ctx.enable_accesskit();
+        let clock = clock();
         let hidden = CalendarVisibility::default();
-        let mut calendars = Calendars {
-            clock: clock(),
-            agents: Vec::new(),
-            direct: &[],
-            events: &[],
-            shared: vec![
-                shared("Studio", "a", Some("same"), clock().now),
-                shared("Laptop", "b", Some("same"), clock().now),
-            ],
-            hides: &hidden,
+        let both = || {
+            let paired = |host, scope| shared(host, scope, Some("same"), clock.now);
+            paired_rows(vec![paired("Studio", "a"), paired("Laptop", "b")], &hidden)
         };
-        let mut browser = Browser::default();
-        let draw = |browser: &mut Browser, calendars: &Calendars<'_>, events| {
-            let mut action = None;
+        let mut page = View::sample(Form::Agenda);
+        // The page as someone sees it, and what a press on it opens.
+        let draw = |page: &mut View, rows: &[Entry], events| {
+            let mut opened = None;
             let input = RawInput {
                 events,
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(336., 645.))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 645.))),
                 ..Default::default()
             };
             let out = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let rows = browser.prepare(&[], calendars, None);
-                    action = browser
-                        .show(ui, &rows, calendars, None, |_| ())
-                        .or(action.take());
+                let p = theme::palette(&ctx.style().visuals);
+                view::page(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    let scene = Scene {
+                        p,
+                        clock,
+                        room: Room {
+                            width: rect.width(),
+                            window: rect.size().into(),
+                            narrow: false,
+                            geni: false,
+                        },
+                        rows,
+                        listed: &[],
+                        notes: &[],
+                        connected: true,
+                    };
+                    let one = page.calendar(&scene, None, &[], None);
+                    let mut typed = std::mem::take(&mut page.typed);
+                    let seen = view::show(ui, rect, calendar(p, &one, &mut typed, None));
+                    page.typed = typed;
+                    for action in seen.actions {
+                        if let CalendarAction::Open(at) = action {
+                            opened = page.press(&rows[at]).or(opened.take());
+                        }
+                    }
                 });
+                let owner = page.pick_owner(ctx, rows);
+                opened = owner.map(|(key, _)| key).or(opened.take());
             });
-            (out.platform_output.accesskit_update.unwrap().nodes, action)
+            (out.platform_output.accesskit_update.unwrap().nodes, opened)
         };
-        let tap = |browser: &mut Browser, calendars: &Calendars<'_>, label: &str| {
-            draw(browser, calendars, Vec::new());
-            let (nodes, _) = draw(browser, calendars, Vec::new());
+        let tap = |page: &mut View, rows: &[Entry], label: &str| {
+            draw(page, rows, Vec::new());
+            let (nodes, _) = draw(page, rows, Vec::new());
             let node = nodes
                 .iter()
-                .find(|(_, n)| n.label() == Some(label) && !n.is_disabled())
-                .expect(label);
+                .find(|(_, node)| {
+                    let named = node.label().is_some_and(|name| name.starts_with(label));
+                    named && !node.is_disabled()
+                })
+                .unwrap_or_else(|| panic!("{label} is not there"));
             let rect = node.1.bounds().unwrap();
             let at = egui::pos2(
                 (rect.x0 + rect.x1) as f32 / 2.,
@@ -779,33 +915,28 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
                 pressed,
             };
-            assert!(
-                draw(
-                    browser,
-                    calendars,
-                    vec![Event::PointerMoved(at), press(true)]
-                )
-                .1
-                .is_none()
-            );
-            draw(browser, calendars, vec![press(false)]).1
+            let down = vec![Event::PointerMoved(at), press(true)];
+            assert!(draw(page, rows, down).1.is_none());
+            draw(page, rows, vec![press(false)]).1
         };
-        assert!(tap(&mut browser, &calendars, "Weekly plan").is_none());
-        let chosen = tap(&mut browser, &calendars, "Work · Laptop");
-        assert_eq!(
-            chosen,
-            Some(AgendaEvent::Open(Key::Shared(
-                calendars.shared[1].event.clone()
-            )))
+        let rows = both();
+        let laptop = rows[0].owners[1].key.clone();
+        assert!(tap(&mut page, &rows, "Weekly plan").is_none());
+        assert_eq!(tap(&mut page, &rows, "Work · Laptop"), Some(laptop));
+        assert!(page.choosing.is_none());
+        assert!(tap(&mut page, &rows, "Weekly plan").is_none());
+        assert!(page.choosing.is_some());
+        // The laptop stops sharing while the question is open.
+        let left = paired_rows(
+            vec![shared("Studio", "a", Some("same"), clock.now)],
+            &hidden,
         );
-        assert!(tap(&mut browser, &calendars, "Weekly plan").is_none());
-        calendars.shared.pop();
-        let (nodes, chosen) = draw(&mut browser, &calendars, Vec::new());
-        assert!(chosen.is_none());
+        let (nodes, opened) = draw(&mut page, &left, Vec::new());
+        assert!(opened.is_none() && page.choosing.is_none());
         assert!(
             nodes
                 .iter()
-                .all(|(_, n)| n.label() != Some("Work · Laptop"))
+                .all(|(_, node)| node.label() != Some("Work · Laptop"))
         );
     }
 
@@ -845,7 +976,8 @@ mod tests {
                 (
                     entry.key.clone(),
                     entry.title.as_str(),
-                    entry.status.as_str(),
+                    entry.mark.map(Mark::words),
+                    entry.row.minutes,
                 )
             })
             .collect();
@@ -856,15 +988,17 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (Key::Saved(1), "Planning", "Brief ready"),
-                (Key::Direct(link), "Review", "45 min"),
-                (Key::Saved(2), "Interview prep", "60 min"),
-                (Key::Saved(3), "Ideas", "30 min"),
+                (Key::Saved(1), "Planning", Some("Brief ready"), 45),
+                (Key::Direct(link), "Review", None, 45),
+                (Key::Saved(2), "Interview prep", None, 60),
+                (Key::Saved(3), "Ideas", None, 30),
             ]
         );
         // The event says when it is, not the copy from the day it was saved.
         assert_eq!(entries[2].row.start, Some(now + 3 * HOUR));
         assert_eq!(entries[0].calendar, "Google Calendar · work@example.com");
+        let accounts: Vec<_> = entries.iter().map(|entry| entry.account.as_str()).collect();
+        assert_eq!(accounts, ["Google", "Google", "Work", "Togle"]);
         assert_eq!(entries[0].guests, ["guest@example.com"]);
         assert!(entries[2].elsewhere.is_some() && entries[0].elsewhere.is_none());
     }
@@ -880,7 +1014,7 @@ mod tests {
         let visible: Vec<_> = entries.iter().filter(|entry| !entry.hidden).collect();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].title, "Ideas");
-        let busy = busy(&entries);
+        let busy = busy(&entries, &clock());
         let titles: Vec<_> = busy.iter().map(|row| row.title.as_str()).collect();
         assert_eq!(titles, ["Planning", "Ideas"]);
     }
@@ -896,7 +1030,7 @@ mod tests {
         over.recap = Some(MeetingRecap {
             text: "Agreed.".into(),
             at: now,
-            follow_ups: Vec::new(),
+            ..MeetingRecap::default()
         });
         let mut cancelled = Meeting::new(5, "Old plan".into(), Some(now + HOUR));
         cancelled.cancelled = true;
@@ -908,41 +1042,40 @@ mod tests {
             Meeting::new(7, "Early".into(), Some(now - 3 * HOUR)),
         ];
         let entries = world.entries(None);
-        let all: Vec<_> = entries.iter().collect();
-        let titles = |groups: Vec<AgendaGroup<Key>>| -> Vec<(String, Vec<String>)> {
-            groups
-                .into_iter()
-                .map(|group| {
-                    let rows = group.rows.into_iter().map(|row| row.title).collect();
-                    (group.title, rows)
-                })
-                .collect()
-        };
+        let list = |entries: &[Entry], query: &str| titles(entries, &[today], query, &clock);
         assert_eq!(
-            titles(groups(&all, today, "", &clock)),
+            list(&entries, ""),
             [
-                ("Today".to_owned(), vec!["Release planning".to_owned()]),
-                ("Recent".into(), vec!["Kickoff".into(), "Early".into()]),
+                (
+                    "Today".to_owned(),
+                    vec![
+                        "Early".to_owned(),
+                        "Release planning".into(),
+                        "Kickoff".into()
+                    ]
+                ),
                 ("Unscheduled".into(), vec!["Ideas".into()]),
                 ("Saved".into(), vec!["Old plan".into()]),
             ]
         );
         assert_eq!(
-            titles(groups(&all, today, "planning", &clock)),
+            list(&entries, "planning"),
             [("Meetings".to_owned(), vec!["Release planning".to_owned()])]
         );
         // The host found the word in the private chat of another meeting.
-        let entries = world.entries(Some(("budget", &[6])));
-        let all: Vec<_> = entries.iter().collect();
         assert_eq!(
-            titles(groups(&all, today, "budget", &clock)),
+            list(&world.entries(Some(("budget", &[6]))), "budget"),
             [("Meetings".to_owned(), vec!["Ideas".to_owned()])]
         );
-        let first = all.iter().find(|entry| entry.current(now)).unwrap();
-        assert_eq!(first.title, "Release planning");
-        assert_eq!(
-            detail(first, &clock),
-            "Google Calendar · Today · 10:00 AM – 10:45 AM"
-        );
+        // The early one and the one with a recap are over.
+        let next = first(&entries).unwrap();
+        assert_eq!(next.title, "Release planning");
+        assert_eq!(next.calendar, "Google Calendar · work@example.com");
+        assert_eq!(next.on(today, &clock), Some((600, 645)));
+        let marks: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| Some((entry.title.as_str(), entry.mark?.words())))
+            .collect();
+        assert_eq!(marks, [("Kickoff", "Notes"), ("Old plan", "Off calendar")]);
     }
 }

@@ -1,12 +1,14 @@
 import React,{useState} from 'react'
-import {hosts,visible,profilesFor,uid,accounts} from './model'
+import {changeMembership,phoneMember} from './access.js'
+import {serviceReady} from './plans.js'
+import {addComputer,computers,deviceList,deviceNameProblem,renameDevice,visible,profilesFor,uid,accounts,setPhoneGrant} from './model'
 import {AgentSettings} from './agents'
 import {sections,findSections} from './preferences'
 import {useDesk,Modal,I,Btn,Dot,Toggle,Seg,Avatar,ToolMark,Badge,Field,Orb} from './ui'
 import {usePreferences,Row,Switch,Pick,General,Account,Assistant,TerminalSettings,Voice,Keys,Updates} from './settings-pages'
 
 const views={general:General,account:Account,accounts:AgentSettings,devices:Access,geni:Assistant,profiles:Profiles,terminal:TerminalSettings,usage:Usage,voice:Voice,keys:Keys,updates:Updates}
-export function Settings({tab,host}){
+export function Settings({tab,host,add}){
  const {close,narrow,device}=useDesk()
  const [target,targetHost]=useState(host)
  const [page,choose]=useState(tab||(!narrow?'general':''))
@@ -30,56 +32,121 @@ export function Settings({tab,host}){
  {!mobileList&&<section className="prefs-content" key={selection.id} aria-label={title(selection)}>
  <div className="prefs-head row">{narrow&&<Btn icon="back" label="All settings" onClick={()=>setIndex(true)}/>}<h2 className="grow">{title(selection)}</h2>
  {narrow&&<small>Preview</small>}</div>
- <div className="scroller grow prefs-body"><View open={open} host={target}/></div></section>}
+ <div className="scroller grow prefs-body"><View open={open} host={target} add={add}/></div></section>}
  </div></Modal>
 }
 
-function Access({host}){
- const {s,device,change,show,go,notify,pins}=useDesk()
- const [selected,select]=useState(host||'pc')
- const [step,preview]=useState('')
- const h=hosts[selected],phone=selected==='phone',grants=s.grants[selected]
- const locked=device==='phone'
- function grant(key,value){
-  if(locked)return
-  change(d=>{
-   d.grants[selected][key]=value
-   if(key==='tasks'&&!value)d.grants[selected].terminal=false
-   if(!d.grants[selected].terminal)d.grants[selected].yolo=false
-  })
+function DeviceEditor({target,cancel,finish}){
+ const {s,device,change,setPins}=useDesk()
+ const [kind,setKind]=useState('computer')
+ const [name,rename]=useState(target?s.devices[target].name:'')
+ const phone=!target&&kind==='phone'
+ const id=target||(phone?'phone':null)
+ const problem=phone&&s.membership.paired?'The preview already has a paired phone. Remove it before pairing another.':deviceNameProblem(s,id,name)
+ function save(){
+  if(problem)return
+  if(target){
+   if(change(d=>renameDevice(d,device,target,name)))finish(target)
+  }else if(phone){
+   const version=s.membership.version
+   if(change(d=>!deviceNameProblem(d,'phone',name)&&changeMembership(d,device,'invite',version)&&renameDevice(d,device,'phone',name)))finish('phone')
+  }else{
+   const key=change(d=>addComputer(d,device,name))
+   if(!key)return
+   setPins(old=>[...old,{host:key,folder:'workspace',account:'work'}])
+   finish(key)
+  }
  }
+ return <div className="settings-rows device-editor">
+  <h3>{target?'Rename device':'Add device'}</h3>
+  {!target&&<Seg className="session-choice" label="Device type" options={[['computer','Computer','monitor'],['phone','Phone','phone']]} value={kind} set={mode=>{setKind(mode);rename('')}}/>}
+  <p>{target?'This changes the label everywhere in this preview. Sessions and tasks stay on the same device.':phone?'Review the phone on both screens. You choose what to share after pairing.':'Give the computer a name. It starts with its own projects and sessions. Your current work stays here.'}</p>
+  <Field title="Device name"><input data-start autoFocus aria-label="Device name" maxLength={36} value={name} placeholder={phone?'For example, Personal phone':'For example, Work laptop'} onChange={e=>rename(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)save()}}/></Field>
+  {!!problem&&(name||phone&&s.membership.paired)&&<p className="warning" role="alert">{problem}</p>}
+  <div className="row wrap"><span className="grow"/><Btn onClick={cancel}>Cancel</Btn><Btn kind="primary" disabled={!!problem} onClick={save}>{target?'Save name':phone?'Review pairing':'Add computer'}</Btn></div>
+  <small>Simulated devices only. This preview never connects to real hardware.</small>
+ </div>
+}
+
+function Access({host,add}){
+ const {s,device,change,show,go,notify,pins}=useDesk()
+ const [picked,select]=useState(host||'pc')
+ const [step,preview]=useState(add?'add':'')
+ const devices=deviceList(s)
+ const selected=devices.includes(picked)?picked:'pc'
+ const h=s.devices[selected],phone=selected==='phone',grants=s.grants[selected]
+ const {paired,pending,version}=s.membership
+ const manager=device==='desk'&&s.live.pc&&s.prefs.shared.signedIn
+ const ready=serviceReady(s)
+ const remote=selected!=='pc'&&!ready
+ const locked=value=>device==='phone'||!s.prefs.shared.signedIn||!ready&&!value
+ const plan=()=>show('plan',{feature:'remote'})
+ function pair(action){
+  if(!change(d=>changeMembership(d,device,action,version)))return
+  preview(action==='cancel'?'rejected':action==='approve'?'paired':action==='remove'?'removed':'')
+  select('pc')
+ }
+ function grant(key,value){
+  change(d=>setPhoneGrant(d,device,selected,key,value))
+ }
+ if(step==='rename'||step==='add'&&manager&&ready)return <DeviceEditor target={step==='rename'?selected:null} cancel={()=>preview('')} finish={id=>{select(id);preview('')}}/>
  return <div className="settings-rows">
- <div className="device-select">{Object.entries(hosts).map(([id,h])=><button className={id===selected?'chosen':''} key={id} aria-pressed={selected===id} onClick={()=>{select(id);preview('')}}><I n={h.icon} s={19}/><b>{h.name}</b><small><Dot color={s.live[id]?'teal':'grey'}/>{s.live[id]?'Online':'Offline'}</small></button>)}</div>
+ {device==='desk'&&<Row title={devices.length===1?'One computer':devices.length+' devices'} note={!ready&&devices.length>1?'Remote access is paused. Work stays on each computer.':!s.live.pc?'Reconnect the managing computer to add devices.':'Add a computer for more sessions or pair a phone for remote access.'}>
+  <Btn kind="soft" disabled={!s.live.pc||pending} icon="plus" onClick={()=>ready?preview('add'):plan()}>Add device</Btn>
+ </Row>}
+ {pending&&device==='desk'&&<div className="reviewbox rows">
+  <b>{s.devices.phone.name} · Phone</b>
+  <p>Confirm this name on the phone before granting access. Sharing starts off.</p>
+  <div className="row wrap"><Btn kind="outline" disabled={!manager} onClick={()=>pair('cancel')}>Doesn’t match</Btn><Btn kind="primary" disabled={!manager||!ready||!s.live.phone} onClick={()=>pair('approve')}>Approve phone</Btn></div>
+  {!s.live.phone&&<small>Reconnect the phone before approving.</small>}
+ </div>}
+ {devices.length>1&&<div className="device-select">{devices.map(id=>{
+  const label=id!=='pc'&&!ready?'Access paused':id==='phone'&&!paired?'Pending':s.live[id]?'Online':'Offline'
+  return <button className={id===selected?'chosen':''} key={id} aria-pressed={selected===id} onClick={()=>{select(id);preview('')}}><I n={s.devices[id].icon} s={19}/><b>{s.devices[id].name}</b><small><Dot color={label==='Online'?'teal':'grey'}/>{label}</small></button>
+ })}</div>}
  <div className="block">
- <Row title={h.name} note={h.os}><Btn kind="outline" onClick={()=>{change(d=>{d.live[selected]=!d.live[selected]});notify(s.live[selected]?'Offline in preview':'Reconnected in preview')}}>{s.live[selected]?'Simulate offline':'Reconnect'}</Btn></Row>
- {!phone&&<Row title="Pinned folders" note={pins.filter(p=>p.host===selected).map(p=>p.folder).join(', ')||'None pinned'}><Btn kind="text" onClick={()=>show('folders',{host:selected})}>Manage</Btn></Row>}
+ <Row title={h.name} note={h.os}><div className="row wrap">
+  {device==='desk'&&(!phone||paired)&&<Btn kind="text" onClick={()=>preview('rename')}>Rename</Btn>}
+  {remote?<Btn kind="outline" onClick={plan}>Remote access</Btn>:<Btn kind="outline" onClick={()=>{change(d=>{d.live[selected]=!d.live[selected]});notify(s.live[selected]?'Offline in preview':'Reconnected in preview')}}>{s.live[selected]?'Simulate offline':'Reconnect'}</Btn>}
+ </div></Row>
+ {!phone&&visible(s,device,selected)&&<Row title="Pinned folders" note={pins.filter(p=>p.host===selected).map(p=>p.folder).join(', ')||'None pinned'}>{device==='desk'&&<Btn kind="text" onClick={()=>show('folders',{host:selected})}>Manage</Btn>}</Row>}
  {!phone&&visible(s,device,selected)&&<Row title="Terminal groups" note="Open sessions stay on this computer."><Btn kind="text" onClick={()=>go('agents',null,{host:selected,agentQuery:'',agentFilter:'all'})}>View sessions</Btn></Row>}
  </div>
- <div><h3>{phone?'Pixel 9':'Pixel 9 on '+h.name}</h3>
- {locked&&<p>Change phone access on the managing computer.</p>}</div>
- {phone?<div className="block">
- {['pc','vps'].map(id=><Row key={id} title={hosts[id].name} note={!s.grants[id].tasks?'No access':s.grants[id].terminal?'Chat, tasks and terminal input':'Chat, tasks and terminal viewing'}><Btn kind="text" onClick={()=>select(id)}>Manage</Btn></Row>)}
+ {paired&&<div><h3>{phone?'Shared computers':'Access for '+s.devices.phone.name}</h3>
+ {locked(false)&&<p>{device==='phone'?'Change phone access on the managing computer.':!s.prefs.shared.signedIn?'Sign in on the managing computer to change access.':'Sharing is paused. You can still turn off permissions or remove the phone.'}</p>}</div>}
+ {!paired?null:phone?<div className="block">
+ {computers(s).map(id=><Row key={id} title={s.devices[id].name} note={!s.grants[id].tasks?'No access':s.grants[id].terminal?'Chat, tasks and terminal input':'Chat, tasks and terminal viewing'}><Btn kind="text" onClick={()=>select(id)}>Manage</Btn></Row>)}
  </div>:<div className="block">
- <Switch title="Allow Geni on phone" note={'Share the conversation on '+h.name+'.'} value={s.assistants[selected].phoneAccess} disabled={locked} set={v=>change(d=>{d.assistants[selected].phoneAccess=v})}/>
- <Switch label="Share tasks with phone" title="Share tasks and chat" note="Includes viewing the terminal and its output." value={grants.tasks} disabled={locked} set={v=>grant('tasks',v)}/>
- <Switch title="Allow phone terminal input" note="Type from either device. Drafts stay on each device." value={grants.terminal} disabled={locked||!grants.tasks} set={v=>grant('terminal',v)}/>
- <Switch title="Allow YOLO on phone" note="Allow the phone to request skipping agent confirmations." value={!!grants.yolo} disabled={locked||!grants.terminal} set={v=>grant('yolo',v)}/>
+ <Switch title="Allow Geni on phone" note={'Use Geni on '+h.name+'.'} value={s.assistants[selected].phoneAccess} disabled={locked(s.assistants[selected].phoneAccess)} set={v=>grant('geni',v)}/>
+ <Switch title="Share Ask Geni history" note="Read, add to and clear saved chat. When off, keep the last six exchanges for 20 minutes." value={grants.history} disabled={locked(grants.history)||!s.assistants[selected].phoneAccess} set={v=>grant('history',v)}/>
+ <Switch label="Share tasks with phone" title="Share tasks and chat" note="Includes viewing the terminal and its output." value={grants.tasks} disabled={locked(grants.tasks)} set={v=>grant('tasks',v)}/>
+ <Switch title="Allow phone terminal input" note="Type from either device. Drafts stay on each device." value={grants.terminal} disabled={locked(grants.terminal)||!grants.tasks} set={v=>grant('terminal',v)}/>
+ <Switch title="Allow automatic tasks" note="Let Geni work through tasks you request from this phone." value={grants.checks} disabled={locked(grants.checks)||!grants.terminal} set={v=>grant('checks',v)}/>
+ <Switch title="Allow scheduled jobs" note="Review jobs and control runs on this computer." value={grants.schedule} disabled={locked(grants.schedule)||!grants.terminal} set={v=>grant('schedule',v)}/>
+ <Switch title="Share Inbox with phone" note="Email, Slack and Jira summaries from this computer." value={grants.inbox} disabled={locked(grants.inbox)} set={v=>grant('inbox',v)}/>
+ <Switch title="Allow Inbox conversations" note="Read threads, use drafts and review replies." value={grants.inboxChat} disabled={locked(grants.inboxChat)||!grants.inbox} set={v=>grant('inboxChat',v)}/>
+ <Switch title="Share Calendar with phone" note="Events and shared recaps from this computer." value={grants.calendar} disabled={locked(grants.calendar)} set={v=>grant('calendar',v)}/>
+ <Switch title="Allow brief requests" note="New briefs stay private until the owner shares them." value={grants.brief} disabled={locked(grants.brief)||!grants.calendar} set={v=>grant('brief',v)}/>
+ <Switch title="Allow background check setup" note="Review one-time or recurring reads of shared services." value={grants.setupChecks} disabled={locked(grants.setupChecks)||(!grants.calendar&&!grants.inbox)} set={v=>grant('setupChecks',v)}/>
+ <Switch title="Share agent usage" note="Show token counts and allowance from this computer." value={grants.usage} disabled={locked(grants.usage)} set={v=>grant('usage',v)}/>
+ <Switch title="Allow YOLO on phone" note="Allow the phone to request skipping agent confirmations." value={!!grants.yolo} disabled={locked(!!grants.yolo)||!grants.terminal} set={v=>grant('yolo',v)}/>
  </div>}
- {!locked&&<div className="block">
- <Row title="Pair a device" note="Review access on this computer before approving."><Btn kind="soft" onClick={()=>preview('pair')}>Add device</Btn></Row>
- <Row title="Device recovery"><Btn kind="text" onClick={()=>preview('recover')}>Recovery options</Btn></Row>
- {selected!=='pc'&&<Row title={'Remove '+h.name}><Btn kind="text" onClick={()=>preview('remove')}>Review</Btn></Row>}
- {step&&<div className="reviewbox rows" role="status">
- <b>{step==='pair'?'Pairing invitation':step==='recover'?'Recover your devices':'Disconnect '+h.name+'?'}</b>
- <p>{step==='pair'?'Sign in on the other device, open Devices and enter the invitation. Match the codes and approve here. Access starts off.':step==='recover'?'Save the recovery key on your managing computer. Use it to replace that computer, then approve the devices you trust again.':'Removing this device ends its shared access. Its local sessions and files stay on it.'}</p>
- <small>Preview only. No pairing codes or keys are issued and no device is removed.</small>
- <Btn kind="soft" onClick={()=>preview('')}>Done</Btn></div>}
+ {device==='desk'&&!pending&&<div className="block">
+  <Row title="Device recovery"><Btn kind="text" onClick={()=>preview('recover')}>Recovery options</Btn></Row>
+  {phone&&paired&&<Row title={'Remove '+h.name}><Btn kind="text" disabled={!manager} onClick={()=>preview('remove')}>Review</Btn></Row>}
+  {['recover','remove','removed','paired','rejected'].includes(step)&&<div className="reviewbox rows" role="status">
+   <b>{{recover:'Recover your devices',remove:'Disconnect '+h.name+'?',removed:'Phone removed',rejected:'Request cancelled',paired:'Phone paired'}[step]}</b>
+   <p>{{recover:'On the replacement computer, sign in to the same account and use your saved recovery key. Pair the devices you trust again.',remove:'Removing the phone ends its shared access. Files and running work stay on their computers.',removed:'Use Add device to pair a phone again. Its old permissions cannot be reused.',rejected:'No access was granted.',paired:'Choose what to share on each computer. Permissions start off.'}[step]}</p>
+   {step==='remove'&&phone?<div className="row wrap"><Btn kind="outline" onClick={()=>preview('')}>Cancel</Btn><Btn kind="danger" disabled={!manager} onClick={()=>pair('remove')}>Remove phone</Btn></div>:
+    <Btn kind="soft" onClick={()=>preview('')}>Done</Btn>}
+  </div>}
+  <small>Preview only · No accounts, keys or real devices change.</small>
  </div>}
  </div>
 }
 function Profiles({host,open}){
  const {s,device,change}=useDesk()
- const list=['pc','vps'].filter(id=>visible(s,device,id))
+ const list=computers(s).filter(id=>visible(s,device,id))
  const [computer,choose]=useState(host)
  const selected=list.includes(computer)?computer:list[0]
  const [draft,edit]=useState(null)
@@ -97,7 +164,7 @@ function Profiles({host,open}){
  }
  if(!selected)return <p>No computer is sharing its profiles here.</p>
  return <div className="settings-rows">
- <Seg label="Profile computer" options={list.map(id=>[id,hosts[id].name,hosts[id].icon])} value={selected} set={id=>{choose(id);edit(null)}} className="fill"/>
+ <Seg label="Profile computer" options={list.map(id=>[id,s.devices[id].name,s.devices[id].icon])} value={selected} set={id=>{choose(id);edit(null)}} className="fill"/>
  {locked&&<p>{device==='phone'?'Manage profiles from the desktop.':'Reconnect the computer to edit its profiles.'}</p>}
  {draft?<div className="block rows">
  <h3>{draft.id?'Edit profile':'Add agent profile'}</h3>
@@ -126,19 +193,22 @@ function Usage(){
  const {shared,saveShared}=usePreferences()
  const {s,device}=useDesk()
  const [filter,set]=useState('all')
- const rows=[{id:'codex',name:'Codex',account:'work',limit:42,pc:81000,vps:45000,reset:'Resets in 3 days'},{id:'claude',name:'Claude Code',account:'work',limit:61,pc:63300,vps:33500,reset:'Resets in 2 days'},{id:'home',name:'Codex',account:'personal',limit:14,pc:14600,vps:0,reset:'Resets in 5 days'}]
- const list=['pc','vps'].filter(k=>visible(s,device,k))
- const sum=r=>list.reduce((a,id)=>filter==='all'||filter===id?a+r[id]:a,0)
+ const list=computers(s).filter(k=>device==='desk'?visible(s,device,k):phoneMember(s)&&s.grants[k].usage)
+ const selected=list.includes(filter)?filter:'all'
+ const codex=list.filter(host=>selected==='all'||selected===host).map(host=>s.checkAllowance?.[host])
+  .find(reading=>reading&&s.profiles.some(p=>p.id===reading.profile&&p.account==='work'&&p.tool==='Codex'))
+ const rows=[{id:'codex',name:'Codex',account:'work',limit:100-(codex?.remaining??58),pc:81000,vps:45000,reset:codex?.fresh===false?'Previous reading · Refresh required':'Resets in 3 days'},{id:'claude',name:'Claude Code',account:'work',limit:61,pc:63300,vps:33500,reset:'Resets in 2 days'},{id:'home',name:'Codex',account:'personal',limit:14,pc:14600,vps:0,reset:'Resets in 5 days'}]
+ const sum=r=>list.reduce((a,id)=>selected==='all'||selected===id?a+(r[id]||0):a,0)
  const nice=n=>n.toLocaleString('en-US')
- return <div className="rows"><Seg label="Usage devices" value={filter} set={set} options={[['all','All devices'],...list.map(id=>[id,hosts[id].name])]} className="fill"/>
- <div><small>Last 7 days · Sample usage</small><h1>{nice(rows.reduce((a,r)=>a+sum(r),0))} tokens</h1><p>Usage adds up by device. Each verified account’s limit appears once, even when both computers use it.</p></div>
+ return <div className="rows"><Seg label="Usage devices" value={selected} set={set} options={[['all','All devices'],...list.map(id=>[id,s.devices[id].name])]} className="fill"/>
+ <div><small>Last 7 days · Sample usage</small><h1>{nice(rows.reduce((a,r)=>a+sum(r),0))} tokens</h1><p>Usage adds up by device. Each verified account’s limit appears once, even when several computers use it.</p></div>
  {rows.filter(r=>sum(r)>0).map(r=><section className="block usage" key={r.id}>
  <div className="row"><ToolMark name={r.name} s={18}/><b>{r.name}</b><Badge id={r.account} short/><span className="grow"/><b>{nice(sum(r))}</b></div>
  <div className="limit"><i style={{width:r.limit+'%'}}/></div>
  <div className="row meta"><span>{r.limit}% of account limit</span><span className="grow"/>{r.reset}</div>
- <div className="row wrap breakdown">{list.filter(id=>(filter==='all'||filter===id)&&r[id]).map(id=><span className="inline" key={id}><I n={hosts[id].icon} s={14}/>{hosts[id].name} · {nice(r[id])}</span>)}</div>
+ <div className="row wrap breakdown">{list.filter(id=>(selected==='all'||selected===id)&&r[id]).map(id=><span className="inline" key={id}><I n={s.devices[id].icon} s={14}/>{s.devices[id].name} · {nice(r[id])}</span>)}</div>
  </section>)}
- {!list.length&&<p>No device is sharing projects.</p>}
- <div className="block"><Pick title="Keep in reserve" note="Set aside capacity for your own work." value={String(shared.reserve)} options={[0,10,20,30,40,50].map(n=>[String(n),n+'%'])} set={v=>saveShared('reserve',Number(v))}/></div>
+ {!list.length&&<p>No computer is sharing agent usage. Check Share agent usage on the original computer.</p>}
+ <div className="block"><Pick title="Keep in reserve" note={device==='phone'?'Set the reserve on the computer.':'Automatic tasks keep at least 10% available.'} disabled={device==='phone'} value={String(shared.reserve)} options={[0,10,20,30,40,50].map(n=>[String(n),n+'%'])} set={v=>saveShared('reserve',Number(v))}/></div>
  </div>
 }

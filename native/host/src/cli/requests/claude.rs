@@ -7,8 +7,8 @@ use togle_session::{Prompt, Question, RequestDetails};
 
 /// The two answers that a plan has as buttons. Other words of a person tell
 /// Claude Code what to change.
-const APPROVE: &str = "Approve the plan";
-const REVISE: &str = "Keep planning";
+pub(in crate::cli) const APPROVE: &str = Question::APPROVE;
+const REVISE: &str = Question::REVISE;
 /// Nobody can review more than this in a card. Claude Code then asks in its
 /// own terminal only.
 const LONGEST: usize = 64 * 1024;
@@ -36,6 +36,25 @@ fn connector(tool: &str) -> bool {
     tool.strip_prefix("mcp__")
         .and_then(|rest| rest.split_once("__"))
         .is_some_and(|(server, action)| name(server) && name(action))
+}
+
+/// What a person should know about how a command runs. The command itself
+/// doesn't say it.
+fn apart(tool: &str, input: &Value) -> Option<&'static str> {
+    // Claude Code also takes "true" as a yes.
+    let on = |key: &str| match &input[key] {
+        Value::Null | Value::Bool(false) => false,
+        value => value != "false",
+    };
+    let runs = matches!(tool, "Bash" | "PowerShell");
+    let free = runs && on("dangerouslyDisableSandbox");
+    let behind = tool == "Monitor" || runs && on("run_in_background");
+    match (free, behind) {
+        (true, true) => Some("Runs outside Claude’s sandbox, in the background."),
+        (true, false) => Some("Runs outside Claude’s sandbox."),
+        (false, true) => Some("Runs in the background."),
+        (false, false) => None,
+    }
 }
 
 /// The rule that Claude Code suggests for "always", and the words that say
@@ -114,6 +133,7 @@ impl Request {
         };
         self.eligible = !command.is_empty();
         let command = if self.eligible {
+            details.note = apart(tool, input).map(str::to_owned);
             command
         } else {
             // Every argument of a tool shows before it runs.
@@ -308,6 +328,36 @@ mod tests {
         // YOLO still says yes to what is too long for a card.
         let long = read("Bash", json!({"command": "x".repeat(LONGEST)}));
         assert!(long.prompt.is_none() && long.eligible);
+    }
+
+    #[test]
+    fn a_command_says_when_it_runs_apart_from_the_others() {
+        let note = |tool: &str, input: Value| {
+            let request = read(tool, input);
+            let details = shown(&request).2;
+            // It is no harm by itself, and the command stays as it is.
+            assert!(request.eligible && details.danger.is_none());
+            assert_eq!(shown(&request).0, "cargo test");
+            details.note.clone().unwrap_or_default()
+        };
+        let free = "dangerouslyDisableSandbox";
+        for tool in ["Bash", "PowerShell"] {
+            for on in [json!(true), json!("true")] {
+                let input = json!({"command": "cargo test", free: on});
+                assert_eq!(note(tool, input), "Runs outside Claude’s sandbox.");
+                let input = json!({"command": "cargo test", "run_in_background": on});
+                assert_eq!(note(tool, input), "Runs in the background.");
+                let input = json!({"command": "cargo test", free: on, "run_in_background": on});
+                let both = "Runs outside Claude’s sandbox, in the background.";
+                assert_eq!(note(tool, input), both);
+            }
+            for off in [json!(false), json!("false"), Value::Null] {
+                let input = json!({"command": "cargo test", free: off, "run_in_background": off});
+                assert_eq!(note(tool, input), "");
+            }
+        }
+        let watch = json!({"command": "cargo test"});
+        assert_eq!(note("Monitor", watch), "Runs in the background.");
     }
 
     #[test]

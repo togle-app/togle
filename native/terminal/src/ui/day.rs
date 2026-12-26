@@ -5,7 +5,7 @@ use egui::{Rect, Sense, Stroke, TextFormat, Ui, WidgetInfo, WidgetType, text::La
 
 /// The day where a conversation goes over one, and at its start when that was
 /// not today. `last` is the time of the question before.
-pub(super) fn new_day(at: Option<u64>, last: Option<u64>) -> Option<String> {
+pub(crate) fn new_day(at: Option<u64>, last: Option<u64>) -> Option<String> {
     let asked = local_time(at)?;
     let today = chrono::Local::now().date_naive();
     let day = asked.date_naive();
@@ -22,6 +22,7 @@ pub(super) fn new_day(at: Option<u64>, last: Option<u64>) -> Option<String> {
 }
 
 /// A line across the conversation with the name of the day.
+#[cfg_attr(not(feature = "window"), allow(dead_code))]
 pub(super) fn day_line(ui: &mut Ui, name: &str) {
     let colors = palette(ui.visuals());
     let words = TextFormat {

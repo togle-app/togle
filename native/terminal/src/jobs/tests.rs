@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use togle_native_terminal::pages::jobs::{Change, PlanKey};
 
 fn job(id: u64, title: &str, next_at: Option<i64>, latest: Option<JobState>) -> ScheduledJob {
     serde_json::from_value(json!({
@@ -50,6 +51,42 @@ fn titles(panel: &JobPanel, group: Group) -> Vec<String> {
 }
 
 #[test]
+fn a_run_goes_out_once_and_only_its_schedule_rests() {
+    use crate::made_up_host::Held;
+    let host = Held::start(|_| Some(Reply::Error("The agent is not installed.".into())));
+    let (mut client, _window) = host.client();
+    let mut panel = panel(vec![
+        job(1, "Check", Some(80), None),
+        job(2, "Report", Some(90), None),
+    ]);
+    let runnable = |panel: &JobPanel| -> Vec<bool> {
+        let plans = panel.plans().into_iter();
+        plans.take(2).map(|plan| plan.runnable).collect()
+    };
+    let key = PlanKey::Here(1);
+    assert_eq!(panel.change(&mut client, &key, Change::Run), Ok(()));
+    assert!(panel.change(&mut client, &key, Change::Run).is_err());
+    // The older page sends nothing later either.
+    panel.choose(Target::Here(1), menu::Choice::Run);
+    let run = panel.asked.take().unwrap();
+    panel.send_next(&mut client, run);
+    assert_eq!(panel.error.take().as_deref(), Some(WAIT));
+    for _ in 0..20 {
+        panel.answered(&client);
+        assert_eq!(runnable(&panel), [false, true]);
+        assert_eq!(panel.waits(1), Some("Starting the run…"));
+    }
+    host.hold(false);
+    Held::until(|| {
+        panel.answered(&client);
+        panel.waits(1).is_none().then_some(())
+    });
+    assert_eq!(runnable(&panel), [true, true]);
+    assert_eq!(panel.error.as_deref(), Some("The agent is not installed."));
+    assert_eq!(host.asked(), ["RunScheduledJob"]);
+}
+
+#[test]
 fn schedules_agents_and_earlier_runs_have_their_own_groups() {
     let mut panel = panel(vec![
         job(1, "Later", Some(500), None),
@@ -72,7 +109,7 @@ fn schedules_agents_and_earlier_runs_have_their_own_groups() {
     panel.enabled = Some(false);
     assert!(panel.rows(NOBODY).is_empty());
     panel.enabled = None;
-    panel.search = ListSearch::of("old");
+    panel.front.find = crate::tasks::Find::of("old");
     assert_eq!(titles(&panel, Group::Recent), ["Old check"]);
     assert!(titles(&panel, Group::Schedules).is_empty());
 }
@@ -195,21 +232,36 @@ fn an_agent_offers_to_go_on_only_when_its_account_can_check_alone() {
     email.enable_on_success = false;
     email.schedule.profile = "claude:one".into();
     assert_eq!(turn(&email), None, "the host would refuse it");
-    // A schedule without a service runs with every account.
+    // Nobody knows what the account has left, so no task starts by itself.
     let mut brief = job(5, "Brief", None, None);
     brief.enabled = false;
     brief.schedule.profile = "claude:one".into();
-    assert_eq!(turn(&brief), Some((true, true)));
+    assert_eq!(turn(&brief), None);
+    brief.enabled = true;
+    assert_eq!(turn(&brief), Some((false, true)));
 }
 
 #[test]
-fn a_run_in_the_next_half_hour_has_a_time_and_any_other_a_day() {
-    let at = local_stamp(1_766_323_800, "UTC").unwrap();
-    let today = Some(at.date_naive());
-    let every = Repeat::Every30Minutes;
-    assert_eq!(soon(at, every, today), "1:30 PM");
-    assert_eq!(soon(at, Repeat::Daily, today), "today");
-    let before = at.date_naive().pred_opt();
-    assert_eq!(soon(at, every, before), "tomorrow");
-    assert_eq!(soon(at, Repeat::Daily, None), "Dec 21");
+fn a_row_says_when_its_schedule_runs_and_its_page_when_the_next_run_is() {
+    let mut weekly = job(1, "Check", Some(1_766_323_800), None);
+    weekly.schedule.repeat = togle_session::Repeat::Weekdays;
+    weekly.schedule.time = "13:30".into();
+    let mut paused = job(2, "Later", None, None);
+    paused.enabled = false;
+    let mut ended = job(3, "Once", None, Some(JobState::Finished));
+    ended.latest.as_mut().unwrap().at = 1_766_323_800;
+    let panel = panel(vec![weekly, paused, ended]);
+    let rows = panel.rows(NOBODY);
+    let detail = |title: &str| {
+        let row = rows.iter().find(|row| row.title == title);
+        row.expect("its row").detail.clone()
+    };
+    assert_eq!(detail("Check"), "Weekdays · 1:30 PM");
+    assert_eq!(detail("Later"), "Paused");
+    assert_eq!(detail("Once"), "Dec 21 at 1:30 PM");
+    let report = panel.report.as_ref().unwrap();
+    let next = |id: u64| next_run(panel.job(id).unwrap(), report);
+    assert_eq!(next(2), "Paused");
+    assert_eq!(next(3), "No next run");
+    assert_eq!(next(1), "Next run Dec 21 at 1:30 PM");
 }

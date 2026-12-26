@@ -139,6 +139,7 @@ mod tests {
                     profile: None,
                     context: Some(context.into()),
                     storage: None,
+                    unavailable: false,
                 },
             )
         };

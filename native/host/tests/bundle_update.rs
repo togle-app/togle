@@ -89,6 +89,7 @@ impl Fixture {
             title: "Keep this workspace".into(),
             notes: "Saved before the bundle switch".into(),
             done: false,
+            account: None,
         })?
         else {
             anyhow::bail!("Could not save the fixture task");
@@ -327,9 +328,9 @@ fn mac_bundle_recovers_an_interrupted_validation_without_replaying_work() -> Res
     }
     assert!(matches!(
         fixture.call(Action::SaveTask {
-            id: None, version: None, title: "Do not save".into(), notes: String::new(), done: false,
+            id: None, version: None, title: "Do not save".into(), notes: String::new(), done: false, account: None,
         })?,
-        Reply::Error(reason) if reason == "Native Dev is checking an update"
+        Reply::Error(reason) if reason == "Togle is checking an update. Try again in a moment."
     ));
 
     let resumed = fixture.launch(candidate)?;
@@ -374,7 +375,7 @@ fn signed_mac_bundle_waits_for_idle_and_keeps_the_workspace_after_rollback() -> 
     fixture.wait_for_revision(&revision)?;
     let updated = "Edited by the verified candidate";
     assert!(matches!(fixture.call(Action::SaveTask {
-        id: Some(task), version: Some(1), title: updated.into(), notes: String::new(), done: false,
+        id: Some(task), version: Some(1), title: updated.into(), notes: String::new(), done: false, account: None,
     })?, Reply::Task(task) if task.title == updated));
 
     let _rollback = fixture.launch(previous)?;

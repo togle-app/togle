@@ -3,6 +3,7 @@
 use super::{ChatLine, DeviceChat, DeviceTask};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+use togle_session::whole::Refusal;
 
 /// A limit of the account that the agent works with.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -57,6 +58,16 @@ pub(super) fn usage<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Sessio
     Ok(usage.ok().filter(SessionUsage::is_valid))
 }
 
+/// What this phone may do there. Anything else than a full record says nothing.
+pub(super) fn rights<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<togle_session::PairedPhone>, D::Error> {
+    let rights: Result<togle_session::PairedPhone, _> =
+        serde_json::from_value(Value::deserialize(input)?);
+    let named = |name: &str| name.len() <= 256 && !name.chars().any(char::is_control);
+    Ok(rights.ok().filter(|phone| named(&phone.name)))
+}
+
 pub(super) fn yolo<'de, D: Deserializer<'de>>(input: D) -> Result<Option<DeviceYolo>, D::Error> {
     let yolo = Value::deserialize(input)?;
     let token = yolo["token"].as_str().and_then(|token| {
@@ -66,6 +77,12 @@ pub(super) fn yolo<'de, D: Deserializer<'de>>(input: D) -> Result<Option<DeviceY
     });
     let enabled = yolo["enabled"].as_bool();
     Ok(enabled.map(|enabled| DeviceYolo { enabled, token }))
+}
+
+/// Why this phone can only refuse what the agent waits with.
+pub(super) fn refusal<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Refusal>, D::Error> {
+    let refusal = serde_json::from_value::<Refusal>(Value::deserialize(input)?);
+    Ok(refusal.ok().filter(Refusal::valid))
 }
 
 /// The request that the session began with. It has no kind of its own.
@@ -233,6 +250,34 @@ mod tests {
         }
         assert!(task(json!({"yolo": {"token": token}})).yolo.is_none());
         assert!(task(json!({"yolo": null})).yolo.is_none());
+    }
+
+    #[test]
+    fn a_command_that_this_phone_can_only_refuse_stays_until_it_is_gone() {
+        let refusal = json!({"request": "8", "why": "hidden", "token": "t".repeat(43)});
+        let mut row = task(json!({"canRead": true, "nativeRefusal": refusal}));
+        let why = row.refusal.as_ref().map(|refusal| refusal.why);
+        assert_eq!(why, Some(togle_session::whole::Unseen::Hidden));
+        assert!(row.waits_with("8") && !row.waits_with("9"));
+        let mut kept = DeviceChat::unread("7");
+        kept.follow_session(&row);
+        assert!(kept.waits_with("8"));
+        // The agent went on.
+        let report = |extra: Value| {
+            let mut report = chat(json!({"pending": []}));
+            report.task = "7".into();
+            report.refusal = task(extra).refusal;
+            report
+        };
+        let still = report(json!({"nativeRefusal": refusal}));
+        still.update_session(std::slice::from_mut(&mut row));
+        assert!(row.waits_with("8"));
+        report(json!({})).update_session(std::slice::from_mut(&mut row));
+        assert!(!row.waits_with("8"));
+        // One that this version can't read hides no session.
+        for wrong in [json!(null), json!({"request": "8"}), json!("no")] {
+            assert!(task(json!({"nativeRefusal": wrong})).refusal.is_none());
+        }
     }
 
     #[test]

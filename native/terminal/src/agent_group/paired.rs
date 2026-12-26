@@ -70,10 +70,3 @@ impl Target {
         }
     }
 }
-
-pub(crate) enum Intent {
-    Launch(Target),
-    Rename(Target),
-    Remove(Target),
-    Move(Target, u64),
-}

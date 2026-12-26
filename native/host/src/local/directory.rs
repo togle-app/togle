@@ -106,6 +106,13 @@ impl Known {
     }
 }
 
+/// Whether a program with this name is an agent that Togle knows.
+pub(crate) fn is_agent(name: &str) -> bool {
+    let providers = [Provider::Codex, Provider::Claude, Provider::Hermes];
+    providers.iter().any(|provider| provider.key() == name)
+        || KNOWN.iter().any(|known| known.program() == name)
+}
+
 /// The folder of a known program outside the search path.
 fn folders_of(program: &str) -> Vec<PathBuf> {
     #[cfg(windows)]
@@ -262,7 +269,7 @@ impl Directory {
             .find(|id| !taken(id))
             .unwrap_or(base);
         ensure!(
-            saved.agents.len() < 60,
+            saved.agents.len() < 1_000,
             "Remove an agent before adding one."
         );
         saved.hidden.retain(|hidden| *hidden != id);

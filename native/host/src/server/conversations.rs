@@ -1,10 +1,10 @@
 //! Conversations that began outside Togle, next to its own sessions. Their
 //! records can be very long. What an answer needs from a disk is read before
 //! it takes the host's lock, so typing in a terminal never waits for it.
-use super::{Host, programs};
+use super::{Host, Mutex, programs};
 use crate::cli::{self, found};
 use anyhow::{Result, anyhow};
-use std::{path::Path, sync::Mutex, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 use togle_session::{Action, AgentProfile, Reply, Session};
 
 /// The window shows a page that takes longer as "Loading".
@@ -85,11 +85,11 @@ pub(super) fn end_for_device(
     if request["kind"] != "act" || request["act"]["what"] != "take-over-cli" {
         return None;
     }
-    let ended = host
-        .lock()
-        .unwrap()
-        .terminal_for_device(folder, from, request)
-        .and_then(|terminal| terminal.end());
+    let ended = end_found(
+        host,
+        |host| host.terminal_for_device(folder, from, request),
+        |terminal| terminal.end(),
+    );
     if let Err(error) = ended {
         let now = crate::reach_setup::now().unwrap_or_default();
         return Some(super::continuation::acted(
@@ -106,6 +106,18 @@ pub(super) fn end_for_device(
         found::settle(&root, id, CONTINUE / 2);
     }
     None
+}
+
+/// Ends the program that `find` names. It can take seconds to close, and
+/// everyone else needs the host meanwhile.
+#[cfg(feature = "reach-setup")]
+fn end_found<T>(
+    host: &Mutex<Host>,
+    find: impl FnOnce(&mut Host) -> Result<T>,
+    end: impl FnOnce(T) -> Result<()>,
+) -> Result<()> {
+    let terminal = find(&mut host.lock().unwrap())?;
+    end(terminal)
 }
 
 fn older(host: &Mutex<Host>, root: &Path, id: u64, before: &str) {
@@ -175,14 +187,14 @@ impl Host {
         anyhow::ensure!(!self.shutting_down, "Host is stopping");
         anyhow::ensure!(
             !super::gate_closed(self.update_gate.as_deref()),
-            "Native Dev is checking an update"
+            "Togle is checking an update. Try again in a moment."
         );
         let runs = |state: &super::SessionState| !state.process.ended();
         anyhow::ensure!(
             !self.sessions.get(&id).is_some_and(runs),
             "This conversation is already open here."
         );
-        self.make_room()?;
+        self.forget_ended();
         cli::Journal::in_terminal(root, id, |home, profile, thread| {
             self.ensure_thread_free(home, profile, thread)
         })
@@ -223,15 +235,16 @@ impl Host {
         found::complete(&root, own, &starting)
     }
 
-    fn own_sessions(&self) -> Vec<Session> {
+    pub(super) fn own_sessions(&self) -> Vec<Session> {
+        let kept = self.saved.iter();
+        let kept = kept.filter(|row| row.terminal_history() || row.imported.is_some());
+        let kept: BTreeSet<_> = kept.map(|row| row.id).collect();
+        let first_run = super::ended::first_listed(&self.saved);
         self.sessions
             .values()
             .filter(|state| {
-                !self.cli.contains_key(&state.process.session.id)
-                    && !self.saved.iter().any(|session| {
-                        session.id == state.process.session.id
-                            && (session.terminal_history() || session.imported.is_some())
-                    })
+                let id = &state.process.session.id;
+                !self.cli.contains_key(id) && !kept.contains(id)
             })
             .map(|state| {
                 let mut session = state.process.session.clone();
@@ -251,6 +264,7 @@ impl Host {
                 self.saved
                     .iter()
                     .filter(|session| !self.cli.contains_key(&session.id))
+                    .filter(|row| row.background_job.is_none() || row.id >= first_run)
                     .cloned(),
             )
             .collect()
@@ -270,5 +284,33 @@ impl Host {
             Some(session) => session.cli.clone(),
             None => found::account(&crate::codex::dev_home().ok()?, id),
         }
+    }
+}
+
+#[cfg(all(test, feature = "reach-setup"))]
+mod tests {
+    use super::*;
+    use crate::workspace::Workspace;
+
+    /// Another device takes over what runs in a terminal here. Someone who
+    /// types meanwhile never waits until that program has closed.
+    #[test]
+    fn the_host_answers_while_a_program_ends_for_a_device() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().to_owned();
+        let host = Mutex::new(Host::new(Workspace::open(&root)?, root)?);
+        let mut ended = false;
+        end_found(
+            &host,
+            |_| Ok(()),
+            |()| {
+                ended = true;
+                let free = host.try_lock().is_ok();
+                anyhow::ensure!(free, "The host waits until the program has closed");
+                Ok(())
+            },
+        )?;
+        assert!(ended);
+        Ok(())
     }
 }

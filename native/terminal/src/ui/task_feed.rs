@@ -25,6 +25,15 @@ pub fn task_age(updated_at: u64, now: u64) -> Option<String> {
     })
 }
 
+/// The same time as the page of a task says it.
+pub fn updated_age(updated_at: u64, now: u64) -> String {
+    match task_age(updated_at, now).as_deref() {
+        None => String::new(),
+        Some("now") => "Updated now".into(),
+        Some(age) => format!("Updated {age} ago"),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TaskActivity {
     pub status: TaskStatus,
@@ -224,70 +233,5 @@ mod tests {
         assert_eq!(a.moved_at, 20);
         assert_eq!(task_age(0, 1), None);
         assert_eq!(task_age(1, 605_000_000).as_deref(), Some("1w"));
-    }
-}
-
-/// Searching temporarily reveals both groups. Folding a result affects
-/// only that search. Clearing the last filter restores the original layout.
-#[derive(Clone)]
-pub struct TaskFolds {
-    pub important_open: bool,
-    pub resolved_open: bool,
-    results: Option<(egui::Id, [bool; 2])>,
-}
-impl Default for TaskFolds {
-    fn default() -> Self {
-        Self {
-            important_open: true,
-            resolved_open: false,
-            results: None,
-        }
-    }
-}
-impl TaskFolds {
-    pub fn visible(&self, filter: Option<egui::Id>) -> [bool; 2] {
-        match filter {
-            None => [self.important_open, self.resolved_open],
-            Some(id) => self
-                .results
-                .filter(|(key, _)| *key == id)
-                .map_or([true, true], |(_, state)| state),
-        }
-    }
-
-    pub fn headings(&mut self, filter: Option<egui::Id>) -> [&mut bool; 2] {
-        if let Some(id) = filter {
-            let (key, state) = self.results.get_or_insert((id, [true, true]));
-            if *key != id {
-                *key = id;
-                *state = [true, true];
-            }
-            let [important, resolved] = state;
-            [important, resolved]
-        } else {
-            self.results = None;
-            [&mut self.important_open, &mut self.resolved_open]
-        }
-    }
-}
-
-#[cfg(test)]
-mod fold_tests {
-    use super::TaskFolds;
-    #[test]
-    fn search_and_filters_preserve_the_original_folds_and_pager() {
-        let mut folds = TaskFolds::default();
-        assert_eq!(folds.visible(None), [true, false]);
-        let first = Some(egui::Id::new("search"));
-        let second = Some(egui::Id::new("search and filter"));
-        assert_eq!(folds.visible(first), [true, true]);
-        *folds.headings(first)[0] = false;
-        assert_eq!(folds.visible(first), [false, true]);
-        assert_eq!(folds.visible(second), [true, true]);
-        *folds.headings(second)[1] = false;
-        assert_eq!(folds.visible(first), [true, true]);
-        folds.headings(None);
-        assert_eq!(folds.visible(None), [true, false]);
-        assert_eq!(folds.visible(second), [true, true]);
     }
 }

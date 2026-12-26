@@ -1,0 +1,590 @@
+use super::*;
+use crate::launcher::agents::standing;
+use serde_json::json;
+use togle_session::{
+    AgentGroup, AgentStatus, GroupAccess, PairedHost, SharedAgentGroup, SortedTask,
+};
+
+pub(in crate::launcher::agents) struct Fixture {
+    pub rows: Vec<Session>,
+    pub groups: AgentGroups,
+    pub hosts: Vec<(PairedHost, Reach, Vec<SharedSession>)>,
+    pub access: GroupAccess,
+    pub pins: Vec<Pin>,
+    pub leads: HashMap<Place, String>,
+    pub front: Option<Place>,
+    pub revealed: Option<&'static str>,
+    pub folds: Folds,
+    pub closed: BTreeSet<String>,
+    pub now: u64,
+}
+
+impl Default for Fixture {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            groups: AgentGroups::default(),
+            hosts: Vec::new(),
+            access: GroupAccess {
+                revision: "f".repeat(64),
+                projects: Vec::new(),
+                editable: Vec::new(),
+            },
+            pins: Vec::new(),
+            leads: HashMap::new(),
+            front: None,
+            revealed: None,
+            folds: Folds::default(),
+            closed: BTreeSet::new(),
+            now: 300,
+        }
+    }
+}
+
+impl Fixture {
+    pub fn plan(&self, which: Which, search: &str, filter: Filter) -> Plan {
+        let names = SessionNames::local(&self.rows, &self.groups);
+        let mut places = Places::default();
+        places.follow(self.rows.iter().map(standing), false);
+        let hosts = self.hosts.iter();
+        let paired: Vec<_> = hosts
+            .map(|(host, reach, rows)| Listed {
+                host,
+                reach: *reach,
+                rows: rows.iter().collect(),
+                names: SessionNames::paired(rows),
+                targets: Shared::collect(&host.device, &host.name, rows, &self.access),
+                history: None,
+                starts: *reach == Reach::Online,
+            })
+            .collect();
+        let facts = Facts {
+            computer: "This computer",
+            rows: &self.rows,
+            groups: &self.groups,
+            names: &names,
+            places: &places,
+            tasks: &TaskPanel::default(),
+            paired: &paired,
+            pins: &self.pins,
+            leads: &self.leads,
+            front: self.front.clone(),
+            seek: false,
+            revealed: self.revealed,
+            held: None,
+            aimed: None,
+            entered: None,
+            now: self.now,
+        };
+        let shown = Shown {
+            which: &which,
+            search,
+            filter,
+            folds: &self.folds,
+            closed: &self.closed,
+        };
+        Plan::build(&facts, &shown)
+    }
+
+    pub fn full(&self) -> Plan {
+        self.plan(Which::All, "", Filter::All)
+    }
+}
+
+pub(in crate::launcher::agents) fn session(id: u64, folder: &str) -> Session {
+    serde_json::from_value(json!({
+        "id": id, "pid": 302, "folder": folder, "label": format!("Work {id}"),
+        "cli": {"id": "profile-1", "name": "Work", "provider": "claude"},
+    }))
+    .unwrap()
+}
+
+pub(in crate::launcher::agents) fn shared(id: u64) -> SharedSession {
+    serde_json::from_value(json!({
+        "key": id.to_string(), "agent": "claude", "title": format!("Task {id}"),
+        "folder": "same", "state": "idle", "can_read": true, "terminal": true,
+    }))
+    .unwrap()
+}
+
+pub(in crate::launcher::agents) fn host(device: &str, name: &str) -> PairedHost {
+    serde_json::from_value(json!({"device": device, "name": name, "server": true})).unwrap()
+}
+
+/// Every row that shows, a little further in with each step. A folder that is
+/// closed ends with "+".
+fn outline(plan: &Plan) -> Vec<String> {
+    fn add(lines: &mut Vec<String>, branches: &[Branch], depth: usize) {
+        let space = "  ".repeat(depth);
+        for branch in branches {
+            match branch {
+                Branch::Folder(one) => {
+                    let closed = if one.open || one.bare { "" } else { " +" };
+                    lines.push(format!("{space}{}{closed}", one.name));
+                    if one.open {
+                        add(lines, &one.branches, depth + 1);
+                    }
+                }
+                Branch::Session(one) => lines.push(format!("{space}{}", one.title)),
+                Branch::Line(one) => lines.push(format!("{space}({})", one.words)),
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for one in &plan.tree.computers {
+        let closed = if one.open { "" } else { " +" };
+        lines.push(format!("{}{closed}", one.name));
+        if one.open {
+            add(&mut lines, &one.branches, 1);
+        }
+    }
+    lines
+}
+
+fn row<'a>(plan: &'a Plan, key: &str) -> &'a togle_native_terminal::pages::tree::Session {
+    fn find<'a>(
+        branches: &'a [Branch],
+        key: &str,
+    ) -> Option<&'a togle_native_terminal::pages::tree::Session> {
+        branches.iter().find_map(|branch| match branch {
+            Branch::Session(one) => (one.key == key).then_some(one),
+            Branch::Folder(one) => find(&one.branches, key),
+            Branch::Line(_) => None,
+        })
+    }
+    let mut computers = plan.tree.computers.iter();
+    let found = computers.find_map(|one| find(&one.branches, key));
+    found.unwrap_or_else(|| panic!("no row {key}"))
+}
+
+#[test]
+fn projects_hold_their_agents_and_terminals_but_no_splits_and_no_jobs() {
+    let mut rows = vec![
+        session(1, "/work/project"),
+        session(2, "/work/project/.claude/worktrees/demo/nested"),
+        session(3, "/work/other"),
+        session(4, "/work/background"),
+        session(5, "/work/project"),
+        session(6, "/work/project"),
+        session(7, "/work/sign-in"),
+        session(8, "/work/project"),
+    ];
+    rows[1].ended = true;
+    rows[3].background_job = Some(9);
+    // A split of the first one, a terminal without an agent, and one that
+    // ended.
+    rows[4].parent = Some(1);
+    for plain in [4, 5, 7] {
+        rows[plain].cli = None;
+    }
+    rows[6].cli = None;
+    rows[6].sign_in = true;
+    rows[7].ended = true;
+    let fixture = Fixture {
+        rows,
+        now: 86_400_010,
+        ..Fixture::default()
+    };
+    let plan = fixture.full();
+    assert_eq!(
+        outline(&plan),
+        [
+            "This computer",
+            "  other",
+            "    Work 3",
+            "  project",
+            "    Work 1",
+            "    Work 6",
+            "  sign-in",
+            "    Work 7",
+            "  Earlier · 1 +",
+        ]
+    );
+    let first = row(&plan, "here/session/1");
+    assert!(first.symbol == Symbol::Bot && first.tip.contains("1 more terminal"));
+    let plain = row(&plan, "here/session/6");
+    assert!(plain.symbol == Symbol::Terminal && plain.tip.starts_with("Terminal"));
+    assert!(row(&plan, "here/session/7").tip.contains("Sign in"));
+    // A new task can go to every folder.
+    let groups: Vec<_> = plan.groups.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(groups, ["other", "project", "sign-in"]);
+    assert_eq!(
+        plan.groups[1].folder.as_deref(),
+        Some(Path::new("/work/project"))
+    );
+}
+
+#[test]
+fn active_work_is_stable_and_an_old_unread_result_stays_ahead_of_recent_idle_items() {
+    let mut rows: Vec<_> = (1..7).map(|id| session(id, "/work/project")).collect();
+    for row in &mut rows {
+        row.updated_at = row.id;
+    }
+    rows[1].working = true;
+    rows[2].working = true;
+    rows[3].new_turn = Some(4);
+    rows[3].agent_status = Some(AgentStatus::Idle);
+    rows[4].waiting = 1;
+    rows[5].updated_at = 150_000_000;
+    let mut fixture = Fixture {
+        rows,
+        now: 151_000_000,
+        ..Fixture::default()
+    };
+    fixture.groups.titles.insert(2, "Alpha".into());
+    fixture.groups.titles.insert(3, "Beta".into());
+    fixture.folds.earlier = true;
+    let plan = fixture.full();
+    assert_eq!(
+        outline(&plan),
+        [
+            "This computer",
+            "  project",
+            "    Work 5",
+            "    Alpha",
+            "    Beta",
+            "    Work 4",
+            "    Work 6",
+            "  Earlier · 1",
+            "    project",
+            "      Work 1",
+        ]
+    );
+    // Only the one with an answer that nobody has seen has the dot.
+    assert!(row(&plan, "here/session/4").fresh && !row(&plan, "here/session/6").fresh);
+    assert_eq!(row(&plan, "here/session/5").state, Some(State::Waiting));
+    // A host that doesn't say what an agent does counts it as ready.
+    fixture.rows[3].agent_status = None;
+    let ready = fixture.full();
+    let ready = row(&ready, "here/session/4");
+    assert!(ready.state == Some(State::Ready) && !ready.fresh);
+}
+
+#[test]
+fn pinned_folders_come_first_then_the_groups_that_someone_made() {
+    let pin = |path: &str, account: Option<&str>| Pin {
+        device: None,
+        path: path.into(),
+        account: account.map(str::to_owned),
+    };
+    let mut fixture = Fixture {
+        rows: vec![session(1, "/work/zebra"), session(2, "/work/app")],
+        pins: vec![pin("/work/zebra", Some("Work")), pin("/work/empty", None)],
+        ..Fixture::default()
+    };
+    fixture.groups.made.push(AgentGroup {
+        key: "made:5".into(),
+        name: "Follow ups".into(),
+    });
+    let plan = fixture.full();
+    assert_eq!(
+        outline(&plan),
+        [
+            "This computer",
+            "  zebra",
+            "    Work 1",
+            "  empty",
+            "  Follow ups",
+            "  app",
+            "    Work 2",
+        ]
+    );
+    let Branch::Folder(zebra) = &plan.tree.computers[0].branches[0] else {
+        panic!("a folder")
+    };
+    assert!(zebra.pinned && zebra.tip == "/work/zebra · Work · Pinned");
+    assert!(zebra.starters.as_ref().unwrap().agent.is_ok());
+    let Branch::Folder(app) = &plan.tree.computers[0].branches[3] else {
+        panic!("a folder")
+    };
+    assert!(!app.pinned && app.starters.is_none());
+}
+
+#[test]
+fn a_search_finds_names_numbers_accounts_and_computers_and_opens_what_fits() {
+    let mut rows = vec![session(1, "/app"), session(2, "/dev"), session(3, "/misc")];
+    rows[1].waiting = 1;
+    let mut fixture = Fixture {
+        rows,
+        hosts: vec![(host("vps", "Server Two"), Reach::Online, vec![shared(7)])],
+        ..Fixture::default()
+    };
+    fixture.groups.made.push(AgentGroup {
+        key: "made:5".into(),
+        name: "Follow ups".into(),
+    });
+    fixture.groups.placed.insert(2, "made:5".into());
+    fixture.groups.archived.insert(3);
+    fixture.folds.local = true;
+    fixture
+        .folds
+        .devices
+        .insert("vps".into(), Default::default());
+    fixture.folds.devices.get_mut("vps").unwrap().0 = true;
+    assert_eq!(
+        outline(&fixture.full()),
+        ["This computer +", "Server Two +"]
+    );
+    let find = |search: &str, filter| outline(&fixture.plan(Which::All, search, filter));
+    let two = ["This computer", "  Follow ups", "    Work 2"];
+    assert_eq!(find("follow", Filter::All), two);
+    assert_eq!(find("claude", Filter::Waiting), two);
+    assert_eq!(find("work 2", Filter::All), two);
+    assert_eq!(
+        find("server two", Filter::All),
+        ["Server Two", "  same", "    Task 7"]
+    );
+    // An archived session is nowhere in the search.
+    assert!(find("misc", Filter::All).is_empty());
+    assert!(find("claude", Filter::Working).is_empty());
+    let here = outline(&fixture.plan(Which::Here, "", Filter::All));
+    assert_eq!(here, ["This computer +"]);
+    let there = fixture.plan(Which::Paired("vps".into()), "work", Filter::All);
+    assert!(there.tree.computers.is_empty());
+
+    // Someone closes a computer among the results.
+    fixture.closed.insert("here".into());
+    let closed = outline(&fixture.plan(Which::All, "work 2", Filter::All));
+    assert_eq!(closed, ["This computer +"]);
+}
+
+#[test]
+fn two_sessions_with_one_name_are_told_apart_and_found_by_their_number() {
+    let mut rows = vec![session(8, "/app"), session(19, "/app")];
+    for row in &mut rows {
+        row.label = Some("Release".into());
+    }
+    let fixture = Fixture {
+        rows,
+        ..Fixture::default()
+    };
+    let found = outline(&fixture.plan(Which::All, "#19", Filter::All));
+    assert_eq!(found.len(), 3);
+    assert!(found[2].contains("#19"), "{found:?}");
+    let title = fixture.groups.title(&fixture.rows[1]);
+    assert!(!title.contains('#'));
+}
+
+#[test]
+fn a_filter_leaves_out_computers_that_do_not_answer() {
+    let mut busy = shared(7);
+    busy.state = "working".into();
+    let mut asks = shared(8);
+    asks.waiting = true;
+    let mut fixture = Fixture {
+        hosts: vec![(
+            host("vps", "Server"),
+            Reach::Online,
+            vec![busy, asks, shared(9)],
+        )],
+        ..Fixture::default()
+    };
+    let many = |fixture: &Fixture, filter| {
+        let plan = fixture.plan(Which::All, "", filter);
+        let sessions = plan.targets.values();
+        sessions
+            .filter(|target| matches!(target, Target::Session(_)))
+            .count()
+    };
+    assert_eq!(many(&fixture, Filter::Working), 1);
+    assert_eq!(many(&fixture, Filter::Waiting), 1);
+    assert_eq!(many(&fixture, Filter::Review), 0);
+    fixture.hosts[0].1 = Reach::Offline;
+    assert_eq!(many(&fixture, Filter::Working), 0);
+    assert_eq!(many(&fixture, Filter::Waiting), 0);
+    // Without a filter its sessions stay in the list, and nobody says what
+    // they do.
+    assert_eq!(many(&fixture, Filter::All), 3);
+    let plan = fixture.full();
+    let row = row(&plan, "there/vps/session/7");
+    assert_eq!(row.state, Some(State::Offline));
+    assert!(row.tip.ends_with("Offline"));
+    assert!(!plan.tree.computers[1].live);
+    let lines = outline(&plan);
+    assert_eq!(lines.last().unwrap(), "  (Try again)");
+    let again = Target::Ask("vps".into());
+    assert_eq!(plan.targets["there/vps/again"], again);
+}
+
+fn group(member: u64, name: &str, kind: SharedGroupKind) -> Option<SharedAgentGroup> {
+    Some(SharedAgentGroup {
+        member,
+        name: name.into(),
+        kind,
+    })
+}
+
+#[test]
+fn a_host_groups_only_declared_members_and_keeps_legacy_rows_separate() {
+    let mut rows: Vec<_> = (1..6).map(shared).collect();
+    rows[0].group = group(1, "same", SharedGroupKind::Project);
+    rows[1].group = group(2, "same", SharedGroupKind::Project);
+    rows[2].group = group(1, "same", SharedGroupKind::Project);
+    let fixture = Fixture {
+        hosts: vec![(host("peer", "Server"), Reach::Online, rows)],
+        ..Fixture::default()
+    };
+    let plan = fixture.full();
+    let folders: Vec<_> = plan.tree.computers[1]
+        .branches
+        .iter()
+        .map(|branch| match branch {
+            Branch::Folder(one) => {
+                let keys = one.branches.iter().map(|branch| match branch {
+                    Branch::Session(one) => one.title.clone(),
+                    _ => panic!("only sessions"),
+                });
+                (one.key.clone(), keys.collect::<Vec<_>>())
+            }
+            _ => panic!("only folders"),
+        })
+        .collect();
+    let members: Vec<_> = folders.iter().map(|(_, rows)| rows.concat()).collect();
+    assert_eq!(folders.len(), 3);
+    for expected in ["Task 1Task 3", "Task 2", "Task 4Task 5"] {
+        assert!(members.iter().any(|own| own == expected), "{members:?}");
+    }
+    let keys: BTreeSet<_> = folders.iter().map(|(key, _)| key).collect();
+    assert_eq!(keys.len(), 3);
+}
+
+#[test]
+fn same_named_groups_of_a_computer_keep_their_own_rights() {
+    let mut rows = vec![shared(1), shared(2)];
+    rows[0].group = group(1, "Release", SharedGroupKind::Project);
+    rows[1].group = group(2, "Release", SharedGroupKind::Custom);
+    let mut fixture = Fixture {
+        hosts: vec![(host("peer", "Server"), Reach::Online, rows)],
+        ..Fixture::default()
+    };
+    fixture.access.projects = vec![1];
+    fixture.access.editable = vec![2];
+    let plan = fixture.full();
+    let rights = |key: &str| {
+        let group = plan.group_of(key).unwrap();
+        let shared = group.shared.as_ref().unwrap();
+        (group.name.clone(), shared.start, shared.edit)
+    };
+    let first = rights("there/peer/session/1");
+    assert_eq!(first, ("Release · #1".into(), true, false));
+    let second = rights("there/peer/session/2");
+    assert_eq!(second, ("Release · #2".into(), false, true));
+    assert_eq!(plan.moves["peer"].len(), 2);
+}
+
+#[test]
+fn sessions_about_the_same_subject_share_a_heading_and_single_ones_do_not() {
+    let rows: Vec<_> = (1..7).map(|id| session(id, "/app")).collect();
+    let mut fixture = Fixture {
+        rows,
+        ..Fixture::default()
+    };
+    fixture.groups.subjects.enabled = true;
+    let subjects = [
+        (1, "API"),
+        (3, "Views"),
+        (4, "Colors"),
+        (5, "api"),
+        (6, "Colors"),
+    ];
+    for (id, name) in subjects {
+        let sorted = SortedTask {
+            subject: Some(name.into()),
+            revision: 1,
+            joined: 1,
+        };
+        fixture.groups.subjects.sorted.insert(id, sorted);
+    }
+    let lines = outline(&fixture.full());
+    assert_eq!(lines[..2], ["This computer", "  app"]);
+    let mut loose: Vec<_> = lines[2..4].iter().map(|line| line.trim()).collect();
+    loose.sort_unstable();
+    assert_eq!(loose, ["Work 2", "Work 3"]);
+    assert_eq!(lines[5..7].join("").matches("Work").count(), 2);
+    assert!(lines[4].trim().eq_ignore_ascii_case("api"));
+    assert_eq!(lines[7], "    Colors");
+
+    // Someone closed a heading. The session in front brings it back.
+    let heading = "here/project:/app/#colors";
+    let group = AgentGroups::home(&fixture.rows[0]);
+    let heading_key = subject_key(&group, false, "Colors");
+    if group == "project:/app" {
+        assert_eq!(heading_key, heading);
+    }
+    let fold = togle_session::SubjectFold {
+        group,
+        subject: "Colors".into(),
+        earlier: false,
+    };
+    fixture.groups.subjects.folded.push(fold);
+    assert_eq!(outline(&fixture.full())[7], "    Colors +");
+    fixture.front = Some(Place::Local(4));
+    fixture.revealed = Some(Box::leak(heading_key.into_boxed_str()));
+    let plan = fixture.full();
+    assert_eq!(outline(&plan)[7], "    Colors");
+    assert!(row(&plan, "here/session/4").chosen);
+
+    fixture.groups.subjects.enabled = false;
+    assert_eq!(outline(&fixture.full()).len(), 8);
+}
+
+#[test]
+fn a_geni_session_is_a_normal_row_with_its_name_and_a_tag() {
+    let paired = Place::Paired {
+        device: "vps".into(),
+        key: "7".into(),
+    };
+    let fixture = Fixture {
+        rows: vec![session(1, "/app"), session(2, "/app")],
+        hosts: vec![(
+            host("vps", "Server"),
+            Reach::Online,
+            vec![shared(7), shared(8)],
+        )],
+        leads: HashMap::from([
+            (Place::Local(1), "Friday release".to_owned()),
+            (paired, "Server upkeep".to_owned()),
+        ]),
+        ..Fixture::default()
+    };
+    let plan = fixture.full();
+    let row_of = |key: &str| row(&plan, key);
+    let here = row_of("here/session/1");
+    assert!(here.geni);
+    assert_eq!(here.title, "Friday release");
+    assert!(
+        here.tip
+            .starts_with("Geni · Can coordinate linked sessions")
+    );
+    assert_eq!(row_of("there/vps/session/7").title, "Server upkeep");
+    assert!(!row_of("here/session/2").geni);
+    // Each session stands once.
+    let lines = outline(&plan);
+    let friday = lines.iter().filter(|line| line.contains("Friday release"));
+    assert_eq!(friday.count(), 1);
+    // Search finds it by its name and by what it is.
+    for words in ["friday", "geni"] {
+        let found = fixture.plan(Which::All, words, Filter::All);
+        assert!(outline(&found).iter().any(|line| line.contains("Friday")));
+    }
+}
+
+#[test]
+fn an_empty_computer_says_so_and_a_long_history_has_more_of_it() {
+    let fixture = Fixture {
+        hosts: vec![(host("vps", "Server"), Reach::Online, vec![])],
+        ..Fixture::default()
+    };
+    assert_eq!(
+        outline(&fixture.full()),
+        [
+            "This computer",
+            "  (No sessions yet)",
+            "Server",
+            "  (No sessions shared)",
+        ]
+    );
+    // Nothing that is empty shows among the results of a search.
+    let found = fixture.plan(Which::All, "server", Filter::All);
+    assert!(found.tree.computers.is_empty());
+}

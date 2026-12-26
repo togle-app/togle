@@ -30,7 +30,9 @@ Each session runs the CLI of its agent in a terminal of the host. Chat uses the 
 - Claude Code posts its permission requests to an address on this computer. Each session has its own address with a secret. The host reads the approvals of Codex and Hermes from their screens.
 - The status comes from the records of Claude Code and Codex. The host reads the screen where an agent has no such record.
 
-A scheduled run or a background check starts the CLI in its mode for a single answer, apart from your open sessions. Agents without Chat run only in their terminal. [Coding agents on this computer](agents-on-this-computer.md)
+When Togle starts Claude Code or Codex, it also gives the CLI a small tool server, `togle mcp`. The agent uses it to list the sessions that you allowed, read their progress and send them messages. The host checks your choice under **Works with…** for each call. [Let two sessions work together](geni.md#let-two-sessions-work-together)
+
+A scheduled run or a background check starts the CLI in its mode for a single answer, apart from your open sessions. The computer has to be awake with its host running. Agents without Chat run only in their terminal. [Coding agents on this computer](agents-on-this-computer.md)
 
 ## Phone and paired computers
 
@@ -48,7 +50,8 @@ A build from this checkout uses the Native Dev folder: `%LOCALAPPDATA%\togle-nat
 
 | Records | Files | Protection |
 | --- | --- | --- |
-| Tasks, schedules, run history, Inbox and meetings | `workspace.json`, `task-links.json`, `to-do.md` | plain text |
+| Tasks, schedules, run history, Inbox and meetings | `workspace.json`, `workspace.changes`, `task-links.json`, `to-do.md` | plain text |
+| Earlier runs, turns and activity that no longer fit into their record | `history.db` | plain text |
 | Sessions with their messages and drafts | `terminal-sessions/` | plain text |
 | Agent profiles with the sign-ins and conversations of each CLI | `claude/`, `codex/`, `hermes/` | as each CLI saves them |
 | Agent groups and added programs | `agent-groups.json`, `agent-programs.json` | plain text |
@@ -56,21 +59,37 @@ A build from this checkout uses the Native Dev folder: `%LOCALAPPDATA%\togle-nat
 | Pictures that you paste into a terminal | `pasted/` | plain files, deleted after a week |
 | Geni’s conversations, connections and keys, goals, skills and memory | `geni-*.sealed` | encrypted |
 | Pairing, device permissions and drafts for paired devices | `reach-*.sealed` | encrypted |
+| Goals with several sessions | `plans.json` | plain text |
 | Meeting recordings and transcripts | `meeting-audio/` | encrypted |
+| Saved calls | `calls/` | encrypted |
 | Names, terms and recent dictations | `voice-*.sealed` | encrypted |
-| Settings of the window | `desktop-*` | plain text |
+| Settings of the window | `desktop-*`, `voice-settings.json` | plain text |
+| The `togle` command | `bin/` | program |
+| The version of the data and the copies of it | `data-version.json`, `data-before-update-*` | as in the original |
 
 Encrypted records use AES-256-GCM. Their keys are in the credential store of the system. If the Windows store is full, the key of the recordings goes into a file that Windows encrypts for your account. A Linux server without a store keeps its key in a private file in `~/.config/togle-native-dev-keys`.
 
 The speech programs and models are in a [folder of their own](dictation-insertion.md#speech-recognition).
 
+### A copy before an update
+
+When a version that stores its data in another way starts for the first time, the host copies the data folder before it changes anything. The copy is a folder inside the data folder with the name `data-before-update-` and the date, such as `data-before-update-2026-12-25`. While it is incomplete, it is called `data-before-update.partial`.
+
+- The folders `agent-programs`, `attachments`, `hooks`, `imported-chat-images`, `meeting-audio` and `tools` are not in the copy. They stay where they are. No version changes the files in them, or it can make them again.
+- 64 MB of the disk have to stay free. If the copy doesn’t fit, the host does not start. It says how much space to free and leaves the data unchanged.
+- Togle never deletes a finished copy. Delete it yourself when you no longer need it.
+- The files have the names that the earlier version knows, so you can put them back and go on with that version. Delete `data-version.json` as well. Otherwise the next update makes no new copy.
+
+[Code and tests](../native/host/src/earlier_data.rs)
+
 ## What goes to an AI service
 
 - **Agents:** each CLI talks to its own provider with its own sign-in.
 - **Ask Geni:** your question, the instructions and preferences that apply, and what Geni reads to answer it. This can include session titles, recent messages, tasks and meeting notes. All of it goes to the connection that you chose.
-- **Sort tasks by subject:** the names of tasks, a short first line of each request and the last folder name of the project. The host leaves out lines with paths or likely secrets. It is off until you turn it on in **Settings → Accounts**.
+- **Sort tasks by subject:** the names of tasks, a short first line of each request and the last folder name of the project. The host leaves out lines with paths or likely secrets. It is off until you turn on **Sort tasks by subject** in **Settings → Tasks & terminal**.
 - **Dictation:** the recognized words, when **Clean up what I say** is on. The sound goes to OpenAI only if you choose OpenAI for speech.
-- **Meetings:** the sources that you pick go to the agent profile that prepares the brief. Live captions and **Transcribe with OpenAI** send the sound of the microphone to OpenAI.
+- **Meetings:** the sources that you pick go to the agent profile that prepares the brief. Live captions and **Transcribe with OpenAI** send the sound of the microphone to OpenAI. A transcript that your computer writes stays there.
+- **Messages between sessions:** the text that one agent sends or reads goes to the provider of the other agent, like any other prompt.
 
 ## Tests
 

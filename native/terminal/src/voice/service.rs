@@ -652,7 +652,7 @@ impl<D: Desktop> Service<D> {
             Said::Unsupported => {
                 board.seen().unsupported = true;
                 self.controller.lost(
-                    "Voice typing needs a newer Togle host on this computer.",
+                    "Update Togle on this computer to use voice typing.",
                     &mut self.outside,
                 );
             }
@@ -1071,6 +1071,7 @@ mod tests {
                 speech: SpeechState::Asleep,
                 online: None,
                 editor: None,
+                setup: None,
             })));
             stage.sent();
             stage

@@ -6,7 +6,7 @@ use std::{
     os::windows::ffi::OsStrExt,
     ptr::{null, null_mut},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
 };
@@ -105,6 +105,19 @@ pub struct QuitWarnings {
     pub capture: bool,
     pub drafts: bool,
     pub agents: bool,
+    /// What Togle still saves, such as "your tasks".
+    pub saving: Vec<&'static str>,
+}
+
+/// The note about changes that are not saved yet.
+fn saving_note(areas: &[&str]) -> String {
+    let areas = match areas.split_last() {
+        Some((last, before)) if !before.is_empty() => {
+            format!("{} and {last}", before.join(", "))
+        }
+        _ => areas.concat(),
+    };
+    format!("Togle is still saving changes to {areas}. If you quit now, you can lose them.")
 }
 
 /// What the window does after this frame's close request.
@@ -151,7 +164,8 @@ impl WindowLifecycle {
             }
         } else if close || quit_from_tray {
             self.hiding = false;
-            if !warnings.capture && !warnings.drafts && !warnings.agents {
+            let saved = warnings.saving.is_empty();
+            if !warnings.capture && !warnings.drafts && !warnings.agents && saved {
                 self.quitting = true;
                 if !close {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -178,6 +192,7 @@ impl WindowLifecycle {
                     ("Quit Togle Dev?", "Quit Togle Dev", "Keep working")
                 };
                 Words::Title.show(ui, density, title);
+                let saving = saving_note(&warnings.saving);
                 let notes = [
                     (
                         hiding,
@@ -191,9 +206,10 @@ impl WindowLifecycle {
                         !hiding && warnings.drafts,
                         "You have unsaved text or work in progress in this window.",
                     ),
+                    (!hiding && !warnings.saving.is_empty(), saving.as_str()),
                     (
                         !hiding && warnings.agents,
-                        "Active agent sessions will continue running on the host.",
+                        "Active agent sessions keep running in the background.",
                     ),
                 ];
                 for (_, note) in notes.into_iter().filter(|(applies, _)| *applies) {
@@ -226,7 +242,30 @@ pub struct Tray {
     ready: Arc<AtomicBool>,
     actions: Arc<AtomicU8>,
     last_unread: usize,
+    /// What the next alert is about, when it may say so.
+    about: Arc<Mutex<Option<String>>>,
     recording: bool,
+}
+
+/// The words of an alert: how many wait and, if someone chose so, the title of
+/// the first one.
+fn alert_words(waiting: usize, about: Option<&str>) -> String {
+    const LONGEST: usize = 90;
+    let Some(title) = about.map(str::trim).filter(|title| !title.is_empty()) else {
+        let words = match waiting {
+            1 => "An agent needs your attention.",
+            _ => "Agents need your attention.",
+        };
+        return words.to_owned();
+    };
+    let mut short: String = title.chars().take(LONGEST).collect();
+    if short.len() < title.len() {
+        short.push('…');
+    }
+    match waiting {
+        1 => format!("“{short}” needs your attention."),
+        more => format!("“{short}” and {} more need your attention.", more - 1),
+    }
 }
 
 impl Tray {
@@ -248,10 +287,20 @@ impl Tray {
         let target = window.clone();
         let events = actions.clone();
         let icon_ready = ready.clone();
+        let about = Arc::new(Mutex::new(None));
+        let told = about.clone();
         std::thread::Builder::new()
             .name("togle-windows-tray".into())
             .spawn(move || {
-                run(target, events, icon_ready, workspace, ctx, (voice, hotkey));
+                run(
+                    target,
+                    events,
+                    icon_ready,
+                    workspace,
+                    ctx,
+                    (voice, hotkey),
+                    &told,
+                );
             })
             .ok()?;
         Some(Self {
@@ -259,6 +308,7 @@ impl Tray {
             ready,
             actions,
             last_unread: 0,
+            about,
             recording: false,
         })
     }
@@ -278,8 +328,11 @@ impl Tray {
         self.ready.load(Ordering::Acquire)
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context, unread: usize) -> Events {
+    /// `about` is the title of what waits first. Without it an alert only says
+    /// how many wait.
+    pub fn poll(&mut self, ctx: &egui::Context, unread: usize, about: Option<String>) -> Events {
         if unread > self.last_unread {
+            *self.about.lock().unwrap_or_else(PoisonError::into_inner) = about;
             let window = self.window.load(Ordering::Acquire) as HWND;
             if self.can_hide() && unsafe { PostMessageW(window, NOTIFY, unread, 0) } != 0 {
                 self.last_unread = unread;
@@ -319,6 +372,7 @@ fn run(
     workspace: WorkspaceWindow,
     ctx: egui::Context,
     (voice, hotkey): (Orders, bool),
+    about: &Mutex<Option<String>>,
 ) {
     // The invisible window and its message loop live on the same OS thread.
     unsafe {
@@ -432,14 +486,9 @@ fn run(
                     notification.uFlags = NIF_INFO;
                     notification.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
                     fill(&mut notification.szInfoTitle, "Ask Geni");
-                    fill(
-                        &mut notification.szInfo,
-                        if event.wParam == 1 {
-                            "An agent needs your attention."
-                        } else {
-                            "Agents need your attention."
-                        },
-                    );
+                    let title = about.lock().unwrap_or_else(PoisonError::into_inner).take();
+                    let words = alert_words(event.wParam, title.as_deref());
+                    fill(&mut notification.szInfo, &words);
                     Shell_NotifyIconW(NIM_MODIFY, &notification);
                     0
                 }
@@ -553,7 +602,7 @@ fn lines(voice: Option<&Dictating>) -> Vec<Line> {
             recent.collect(),
         ));
     }
-    lines.push(press("Dictation settings", Press::Voice(Order::Settings)));
+    lines.push(press("Voice settings", Press::Voice(Order::Settings)));
     lines.push(Line::Between);
     lines.push(quit);
     lines
@@ -671,6 +720,24 @@ mod tests {
     use super::*;
     use egui::{RawInput, ViewportCommand, ViewportEvent, ViewportId};
 
+    #[test]
+    fn an_alert_names_the_first_one_only_when_it_may() {
+        assert_eq!(alert_words(1, None), "An agent needs your attention.");
+        assert_eq!(alert_words(3, Some("  ")), "Agents need your attention.");
+        let title = Some("Fix the dates");
+        assert_eq!(
+            alert_words(1, title),
+            "“Fix the dates” needs your attention."
+        );
+        assert_eq!(
+            alert_words(3, title),
+            "“Fix the dates” and 2 more need your attention."
+        );
+        let long = "ä".repeat(400);
+        // The system cuts an alert at 255 units.
+        assert!(alert_words(12, Some(&long)).encode_utf16().count() < 200);
+    }
+
     fn commands(
         lifecycle: &mut WindowLifecycle,
         close: bool,
@@ -758,7 +825,7 @@ mod tests {
                 "Cancel dictation",
                 "+Show voice bar",
                 "Copy a recent dictation",
-                "Dictation settings",
+                "Voice settings",
                 "",
                 "Quit Togle Dev",
             ]
@@ -872,6 +939,45 @@ mod tests {
     }
 
     #[test]
+    fn quitting_asks_while_changes_are_not_saved_and_names_them() {
+        let mut lifecycle = WindowLifecycle::default();
+        let warnings = || QuitWarnings {
+            saving: vec!["your tasks"],
+            ..QuitWarnings::default()
+        };
+        let quits = |commands: Vec<ViewportCommand>| commands.contains(&ViewportCommand::Close);
+        assert!(!quits(commands(
+            &mut lifecycle,
+            false,
+            true,
+            true,
+            warnings
+        )));
+        assert!(lifecycle.confirming);
+        lifecycle.confirming = false;
+        assert!(quits(commands(
+            &mut lifecycle,
+            false,
+            true,
+            true,
+            QuitWarnings::default
+        )));
+        for (areas, words) in [
+            (vec!["your tasks"], "to your tasks. "),
+            (
+                vec!["your tasks", "your messages"],
+                "to your tasks and your messages. ",
+            ),
+            (
+                vec!["your tasks", "the session list", "your messages"],
+                "to your tasks, the session list and your messages. ",
+            ),
+        ] {
+            assert!(saving_note(&areas).contains(words));
+        }
+    }
+
+    #[test]
     fn pressing_enter_on_quit_warning_keeps_the_workspace_open() {
         let ctx = egui::Context::default();
         togle_native_terminal::theme::apply_desktop(&ctx);
@@ -954,6 +1060,7 @@ mod tests {
         let Reply::Started(shell) = host
             .call(Action::StartProjectShell {
                 folder: folder.path().to_path_buf(),
+                title: None,
             })
             .unwrap()
         else {
@@ -966,6 +1073,7 @@ mod tests {
                 title: "Tray fixture task".into(),
                 notes: "Synthetic fixture data".into(),
                 done: false,
+                account: None,
             })
             .unwrap()
         else {
@@ -999,7 +1107,7 @@ mod tests {
         let warnings = || QuitWarnings {
             drafts: !draft.is_empty(),
             agents: true,
-            capture: false,
+            ..QuitWarnings::default()
         };
         let hidden = commands(&mut lifecycle, true, tray.can_hide(), false, warnings);
         assert_eq!(
@@ -1021,7 +1129,7 @@ mod tests {
         assert_eq!(draft, "Synthetic text waiting in the workspace editor");
 
         tray.actions.fetch_or(QUIT, Ordering::AcqRel);
-        assert!(tray.poll(&ctx, 0).quit);
+        assert!(tray.poll(&ctx, 0, None).quit);
         assert!(
             !commands(&mut lifecycle, false, tray.can_hide(), true, warnings)
                 .contains(&ViewportCommand::Close)

@@ -1,15 +1,15 @@
 //! One consent flow for desktop and phone. The capability belongs to a
 //! session and version. A changed capability always dismisses the old dialog.
-use super::{
-    Answer, Answers, BarTone, Density, bar_button, dialog,
-    page::{ButtonStyle, Words, button},
+use super::{BarTone, Density, bar_button};
+use crate::{
+    pages::team::command::{self, Yolo, YoloAction},
+    view::{self, press, row, text},
 };
-use crate::theme::{palette, semibold};
-use egui::{Button, RichText, Ui, vec2};
+use egui::{Response, Ui};
 
 pub const CLI_PERMISSIONS: &str = "This agent handles permission requests in its own terminal.";
 pub const STOPPED_PERMISSIONS: &str = "Continue this session in Togle before changing YOLO.";
-pub const PHONE_PERMISSIONS: &str = "On your managing computer, open Devices in Settings. Allow Terminal and session YOLO for this phone and project.";
+pub const PHONE_PERMISSIONS: &str = "On your managing computer, open Settings → Devices & access. Turn on Allow phone terminal input and Allow YOLO on phone for this project.";
 
 #[derive(Clone, Copy)]
 pub struct YoloMode<'a, K> {
@@ -52,49 +52,44 @@ impl<K: Copy + Eq> YoloControl<K> {
         self.dialog = None;
     }
 
+    /// Draws the button. `page` is what someone reads before YOLO turns on. A
+    /// yes stands for everything on it, because it waits until all of it was
+    /// in view.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         density: Density,
         mode: YoloMode<'_, K>,
-        session: &str,
+        page: impl FnOnce() -> Yolo,
     ) -> Option<(K, bool)> {
         let touch = density == Density::Touch;
-        let colors = palette(ui.visuals());
         let label = mode.label();
-        let hint = mode
-            .control
-            .err()
-            .unwrap_or("YOLO approves eligible actions. Sign-ins and questions still need you.");
+        let hint = mode.control.err().unwrap_or(match mode.enabled {
+            true => "Turn off YOLO in this session",
+            false => "Review automatic approvals for this session",
+        });
         let response = if touch {
             let tone = if mode.enabled {
                 BarTone::Alarm
             } else {
                 BarTone::Plain
             };
-            bar_button(ui, label, tone, true)
+            Some(bar_button(ui, label, tone, true))
         } else {
-            let mut text = RichText::new(label).font(semibold(11.5));
-            if mode.enabled {
-                text = text.color(colors.danger);
-            }
-            let button = Button::new(text).min_size(vec2(72., 26.));
-            ui.add_enabled(mode.control.is_ok(), button)
-                .on_disabled_hover_text(hint)
+            switch(ui, label, mode.enabled, mode.control.is_ok(), hint)
         };
         #[cfg(feature = "terminal-accessibility")]
-        ui.ctx()
-            .accesskit_node_builder(response.id, |n| n.set_description(hint));
+        if let Some(response) = &response {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |n| n.set_description(hint));
+        }
+        let clicked = response.is_some_and(|response| response.clicked());
         let now = mode.control.ok();
         if self
             .dialog
             .is_some_and(|seen| seen != now || seen.is_some() && mode.enabled)
         {
             self.dismiss();
-        }
-        let clicked = response.clicked();
-        if !touch {
-            response.on_hover_text(hint);
         }
         if clicked && (touch || mode.control.is_ok()) {
             if let Ok(key) = mode.control
@@ -106,112 +101,149 @@ impl<K: Copy + Eq> YoloControl<K> {
             self.dialog = Some(now);
         }
         let seen = self.dialog?;
-        let id = ui.make_persistent_id("session-yolo");
-        let modal = dialog(ui.ctx(), id, density, |ui| {
-            review(ui, density, mode.control.err(), session)
-        });
-        let closed = modal.should_close();
-        if closed || modal.inner.is_some() {
-            self.dismiss();
-            if !closed
-                && modal.inner == Some(true)
-                && let Some(key) = seen
-            {
-                return Some((key, true));
-            }
-        }
-        None
+        let answer = match mode.control.err() {
+            Some(problem) => command::no_yolo(ui.ctx(), problem).then_some(false),
+            None => command::ask_yolo(ui.ctx(), &page()).map(|answer| answer == YoloAction::Enable),
+        };
+        let answer = answer?;
+        self.dismiss();
+        seen.filter(|_| answer).map(|key| (key, true))
     }
 }
 
-/// What YOLO allows, or why it isn't available. Returns the answer.
-fn review(ui: &mut Ui, density: Density, problem: Option<&str>, session: &str) -> Option<bool> {
-    if let Some(problem) = problem {
-        Words::Heading.show(ui, density, "YOLO mode");
-        Words::Note.show(ui, density, problem);
-        let done = button(ui, density, "Done", ButtonStyle::Link, true);
-        return done.clicked().then_some(false);
-    }
-    let title = "Enable YOLO for this session?";
-    if density == Density::Touch {
-        Words::Heading.show(ui, density, title);
-        Words::Body.show(ui, density, session);
-        Words::Note.show(ui, density, "Togle will approve eligible commands, file access and Claude Code connector calls, including requests already waiting. You’ll still handle sign-ins, questions and prompts that require a person.");
-    } else {
-        Words::Title.show(ui, density, title);
-        Words::Note.show(ui, density, "Togle will approve eligible commands, file access, and Claude Code connector calls in this session, including requests already waiting.");
-        Words::Note.show(
-            ui,
-            density,
-            "You’ll still handle sign-ins, questions and prompts that require a person.",
-        );
-    }
-    let answer = Answers::new("Enable YOLO", ButtonStyle::Danger).show(ui, density);
-    answer.map(|answer| answer == Answer::Confirm)
+/// `.session-permission`: the button of a window. None while it is out of
+/// sight.
+fn switch(ui: &mut Ui, label: &str, on: bool, usable: bool, hint: &str) -> Option<Response> {
+    const SWITCH: &str = "switch";
+    let p = view::colors(ui);
+    let button = press(p)
+        .font(11.5, 600)
+        .line(1.2)
+        .pad((5., 9.))
+        .border(1., p.border)
+        .radius(8.)
+        .no_shrink()
+        .nowrap()
+        .hover(|skin| {
+            skin.fill(p.tint).ink(p.ink);
+        })
+        .when(on, |el| {
+            el.fill(p.bad_bg).ink(p.bad).border(1., p.bad).hover(|_| {})
+        })
+        .kid(text(label))
+        .tip(hint)
+        .selected(on)
+        .disabled(!usable)
+        // Someone has to see that it is on, also where they can't change it.
+        .when(on, |el| el.opacity(1.))
+        .on(());
+    let laid = view::lay(ui, row().id("yolo").kid(button.id(SWITCH)), None, None);
+    let (_, place) = ui.allocate_space(laid.size());
+    laid.show(ui, place.min).answer(SWITCH).cloned()
+}
+
+/// The same place for a session whose YOLO setting another app keeps.
+pub fn no_yolo_here(ui: &mut Ui, reason: &str) {
+    switch(ui, "YOLO", false, false, reason);
 }
 
 #[cfg(all(test, feature = "terminal-accessibility"))]
 mod tests {
     use super::*;
+    use crate::{pages::team::command::Included, ui::sight};
     use egui::{
-        Context, PlatformOutput,
-        accesskit::{Action, ActionRequest, NodeId},
+        Context, Event, Key, Modifiers, PlatformOutput, Pos2, RawInput, Rect,
+        accesskit::{Action, ActionRequest, Node, NodeId},
+        vec2,
     };
 
-    fn control(output: &PlatformOutput, name: &str) -> Option<NodeId> {
-        output
-            .accesskit_update
-            .as_ref()
-            .unwrap()
-            .nodes
+    /// The control with this name, or the words.
+    fn find<'a>(output: &'a PlatformOutput, name: &str) -> Option<&'a (NodeId, Node)> {
+        let nodes = &output.accesskit_update.as_ref().unwrap().nodes;
+        let named = nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
-            .map(|(id, _)| *id)
+            .filter(|(_, node)| node.label() == Some(name) || node.value() == Some(name));
+        named.max_by_key(|(_, node)| node.supports_action(Action::Click))
+    }
+
+    fn control(output: &PlatformOutput, name: &str) -> Option<NodeId> {
+        find(output, name).map(|(id, _)| *id)
+    }
+
+    const OFF: YoloMode<u64> = YoloMode {
+        enabled: false,
+        control: Ok(7),
+    };
+
+    fn enables(output: &PlatformOutput) -> bool {
+        !find(output, "Enable YOLO")
+            .expect("the button")
+            .1
+            .is_disabled()
+    }
+
+    fn asks(target: NodeId, action: Action) -> Event {
+        Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target,
+            data: None,
+        })
+    }
+
+    fn waits(request: u64, command: &str) -> Included {
+        Included {
+            request,
+            command: command.to_owned(),
+            ..Included::default()
+        }
     }
 
     struct Form {
         ctx: Context,
         density: Density,
         view: YoloControl<u64>,
+        /// The requests that wait.
+        pending: Vec<Included>,
     }
 
     impl Form {
         fn new(density: Density) -> Self {
             let ctx = Context::default();
             ctx.enable_accesskit();
-            crate::theme::register_fonts(&ctx);
+            crate::theme::apply(&ctx);
             Self {
                 ctx,
                 density,
                 view: YoloControl::default(),
+                pending: Vec::new(),
             }
         }
 
         fn frame(
             &mut self,
             mode: YoloMode<u64>,
-            click: Option<NodeId>,
+            event: Option<Event>,
         ) -> (PlatformOutput, Option<(u64, bool)>) {
-            let mut input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(380., 622.),
-                )),
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(380., 900.))),
+                events: event.into_iter().collect(),
                 ..Default::default()
             };
-            if let Some(target) = click {
-                input
-                    .events
-                    .push(egui::Event::AccessKitActionRequest(ActionRequest {
-                        target,
-                        action: Action::Click,
-                        data: None,
-                    }));
-            }
+            let Self {
+                ctx,
+                density,
+                view,
+                pending,
+            } = self;
             let mut change = None;
-            let frame = self.ctx.run(input, |ctx| {
+            let frame = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    if let Some(actual) = self.view.show(ui, self.density, mode, "Example") {
+                    let page = || Yolo {
+                        title: "Example".to_owned(),
+                        pending: pending.clone(),
+                        ..Yolo::default()
+                    };
+                    if let Some(actual) = view.show(ui, *density, mode, page) {
                         assert!(change.replace(actual).is_none());
                     }
                 });
@@ -219,11 +251,19 @@ mod tests {
             (frame.platform_output, change)
         }
 
+        /// How it stands after a few frames.
+        fn settled(&mut self, mode: YoloMode<u64>) -> PlatformOutput {
+            for _ in 0..6 {
+                assert!(self.frame(mode, None).1.is_none());
+            }
+            self.frame(mode, None).0
+        }
+
         fn review(&mut self, mode: YoloMode<u64>) -> PlatformOutput {
             let id = control(&self.frame(mode, None).0, "YOLO off").unwrap();
-            let (_, change) = self.frame(mode, Some(id));
+            let (_, change) = self.frame(mode, Some(asks(id, Action::Click)));
             assert_eq!(change, None);
-            self.frame(mode, None).0
+            self.settled(mode)
         }
     }
 
@@ -236,7 +276,7 @@ mod tests {
                 control: Ok(45),
             };
             let popup = screen.review(mode);
-            let confirm = control(&popup, "Enable YOLO").unwrap();
+            let confirm = asks(control(&popup, "Enable YOLO").unwrap(), Action::Click);
             assert!(screen.view.is_open());
             assert_eq!(screen.frame(mode, Some(confirm)).1, Some((45, true)));
             assert!(!screen.view.is_open());
@@ -245,16 +285,72 @@ mod tests {
                 control: Ok(46),
             };
             let off = control(&screen.frame(enabled, None).0, "YOLO on").unwrap();
+            let off = asks(off, Action::Click);
             assert_eq!(screen.frame(enabled, Some(off)).1, Some((46, false)));
         }
     }
 
     #[test]
+    fn a_review_shows_every_request_also_one_that_arrives_meanwhile() {
+        for density in [Density::Touch, Density::Desktop] {
+            let mut screen = Form::new(density);
+            let output = screen.review(OFF);
+            let yes = asks(control(&output, "Enable YOLO").unwrap(), Action::Click);
+            // Two arrive in the moment of the press.
+            screen.pending = vec![waits(1, "git diff"), waits(2, "cargo test")];
+            screen.pending[1]
+                .about
+                .push("Runs in the background.".into());
+            assert_eq!(screen.frame(OFF, Some(yes)).1, None, "Nobody saw these.");
+            assert!(screen.view.is_open());
+            let output = screen.settled(OFF);
+            for words in ["git diff", "cargo test", "Runs in the background."] {
+                assert!(control(&output, words).is_some(), "{words}");
+            }
+            assert!(enables(&output) && control(&output, sight::MORE).is_none());
+            let yes = asks(control(&output, "Enable YOLO").unwrap(), Action::Click);
+            assert_eq!(screen.frame(OFF, Some(yes)).1, Some((7, true)));
+        }
+    }
+
+    #[test]
+    fn yolo_waits_until_the_end_of_every_command_was_in_view() {
+        for density in [Density::Touch, Density::Desktop] {
+            for keys in [false, true] {
+                let mut screen = Form::new(density);
+                let long = "rm -rf build\n".repeat(160);
+                screen.pending = vec![waits(1, "git diff"), waits(2, &long)];
+                let mut output = screen.review(OFF);
+                let mut pages = 0;
+                while let Some(more) = control(&output, sight::MORE) {
+                    assert!(!enables(&output));
+                    assert!(pages < 20, "It never comes to an end.");
+                    let event = if keys {
+                        Event::Key {
+                            key: Key::PageDown,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        }
+                    } else {
+                        asks(more, Action::ScrollDown)
+                    };
+                    assert_eq!(screen.frame(OFF, Some(event)).1, None);
+                    output = screen.settled(OFF);
+                    pages += 1;
+                }
+                assert!(pages > 1, "{pages}");
+                assert!(enables(&output));
+                // The command changes, so someone has to read it again.
+                screen.pending[1].command.push_str("rm -rf /");
+                assert!(!enables(&screen.frame(OFF, None).0));
+            }
+        }
+    }
+
+    #[test]
     fn stale_revoked_and_cancelled_approval_cannot_submit() {
-        let mode = YoloMode {
-            enabled: false,
-            control: Ok(7),
-        };
         for density in [Density::Touch, Density::Desktop] {
             for next in [
                 YoloMode::unavailable(CLI_PERMISSIONS),
@@ -262,34 +358,21 @@ mod tests {
                     enabled: false,
                     control: Ok(8),
                 },
-                mode,
+                OFF,
             ] {
                 let mut screen = Form::new(density);
-                let popup = screen.review(mode);
-                let button = control(
-                    &popup,
-                    if next.control == mode.control {
-                        "Cancel"
-                    } else {
-                        "Enable YOLO"
-                    },
-                )
-                .unwrap();
-                assert!(screen.frame(next, Some(button)).1.is_none());
+                let popup = screen.review(OFF);
+                let same = next.control == OFF.control;
+                let button = if same { "Cancel" } else { "Enable YOLO" };
+                let press = asks(control(&popup, button).unwrap(), Action::Click);
+                assert!(screen.frame(next, Some(press)).1.is_none());
                 assert!(!screen.view.is_open());
             }
         }
         let mut desktop = Form::new(Density::Desktop);
         let initial = desktop.review(YoloMode::unavailable(CLI_PERMISSIONS));
         assert!(!desktop.view.is_open());
-        assert!(
-            initial
-                .accesskit_update
-                .unwrap()
-                .nodes
-                .iter()
-                .any(|(_, node)| node.label() == Some("YOLO off") && node.is_disabled())
-        );
+        assert!(find(&initial, "YOLO off").unwrap().1.is_disabled());
         let mut screen = Form::new(Density::Touch);
         let popup = screen.review(YoloMode::unavailable(CLI_PERMISSIONS));
         assert!(control(&popup, CLI_PERMISSIONS).is_some());

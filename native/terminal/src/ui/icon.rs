@@ -1,7 +1,6 @@
 //! The product's original mobile glyphs, tinted by the active theme.
 //! An egui context owns each decoded texture, including after surface recreation.
-use crate::theme::palette;
-use egui::{Color32, Context, Id, Mesh, Rect, Sense, TextureHandle, Ui, emath::Rot2, pos2, vec2};
+use egui::{Color32, Context, Id, Rect, TextureHandle, Ui, pos2};
 use togle_session::Provider;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -10,11 +9,8 @@ pub enum Icon {
     Codex,
     Hermes,
     Agents,
-    Inbox,
     Calendar,
-    Geni,
     Computer,
-    Lock,
     Server,
     Usage,
     Search,
@@ -22,25 +18,17 @@ pub enum Icon {
     Clock,
     Play,
     Pause,
-    History,
     Chat,
     Right,
-    Left,
     Down,
     External,
     Check,
     DoubleCheck,
     Close,
     Plus,
-    Send,
     Slash,
     Refresh,
-    Quote,
     Sparkle,
-    Email,
-    Slack,
-    Jira,
-    Alert,
 }
 
 impl From<Provider> for Icon {
@@ -101,11 +89,8 @@ impl Icon {
             Self::Codex => icon!("codex"),
             Self::Hermes => icon!("hermes"),
             Self::Agents => icon!("bot"),
-            Self::Inbox => icon!("inbox"),
             Self::Calendar => icon!("calendar"),
-            Self::Geni => icon!("geniSpark"),
             Self::Computer => icon!("laptop"),
-            Self::Lock => icon!("lock"),
             Self::Server => icon!("server"),
             Self::Usage => icon!("usage"),
             Self::Search => icon!("search"),
@@ -113,25 +98,17 @@ impl Icon {
             Self::Clock => icon!("clock"),
             Self::Play => icon!("play"),
             Self::Pause => icon!("pause"),
-            Self::History => icon!("history"),
             Self::Chat => icon!("geniChat"),
             Self::Right => icon!("right"),
-            Self::Left => icon!("left"),
             Self::Down => icon!("down"),
             Self::External => icon!("geniExternal"),
             Self::Check => icon!("check"),
             Self::DoubleCheck => icon!("check-double"),
             Self::Close => icon!("close"),
             Self::Plus => icon!("plus"),
-            Self::Send => icon!("send"),
             Self::Slash => icon!("slash"),
             Self::Refresh => icon!("refresh"),
-            Self::Quote => icon!("quote"),
             Self::Sparkle => icon!("sparkle"),
-            Self::Email => icon!("email"),
-            Self::Slack => icon!("slack"),
-            Self::Jira => icon!("jira"),
-            Self::Alert => icon!("alert"),
         };
         decode(ctx, name, png, false)
     }
@@ -148,34 +125,6 @@ impl Icon {
             tint,
         );
     }
-
-    /// Turned clockwise around its middle by an angle in radians.
-    pub fn paint_turned(self, ui: &Ui, rect: Rect, tint: Color32, angle: f32) {
-        if angle == 0. {
-            return self.paint(ui, rect, tint);
-        }
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
-        let whole = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
-        let mut mesh = Mesh::with_texture(self.texture(ui.ctx()).id());
-        mesh.add_rect_with_uv(rect, whole, tint);
-        mesh.rotate(Rot2::from_angle(angle), rect.center());
-        ui.painter().add(mesh);
-    }
-
-    pub fn show(self, ui: &mut Ui, side: f32, tile: bool) {
-        let colors = palette(ui.visuals());
-        let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-        if tile {
-            ui.painter().rect_filled(rect, side * 0.26, colors.raised);
-        }
-        self.paint(
-            ui,
-            if tile { rect.shrink(side * 0.15) } else { rect },
-            colors.ink,
-        );
-    }
 }
 
 #[cfg(test)]
@@ -190,31 +139,21 @@ mod tests {
             Icon::Claude,
             Icon::Hermes,
             Icon::Agents,
-            Icon::Inbox,
             Icon::Calendar,
-            Icon::Geni,
             Icon::Computer,
-            Icon::Lock,
             Icon::Server,
             Icon::Usage,
             Icon::Clock,
             Icon::Pause,
             Icon::Play,
-            Icon::History,
             Icon::More,
             Icon::Chat,
             Icon::Right,
-            Icon::Left,
             Icon::External,
             Icon::Check,
             Icon::DoubleCheck,
             Icon::Close,
-            Icon::Send,
             Icon::Refresh,
-            Icon::Quote,
-            Icon::Email,
-            Icon::Slack,
-            Icon::Jira,
         ] {
             let image = icon.texture(&ctx);
             assert_eq!(image.id(), icon.texture(&ctx).id());

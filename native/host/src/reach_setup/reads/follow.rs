@@ -15,7 +15,7 @@ use togle_native_reach::LiveTerminal;
 
 /// A window that shows a terminal asks much more often than this.
 const FORGOTTEN: Duration = Duration::from_secs(20);
-const LOST: &str = "The paired host disconnected";
+const LOST: &str = "The other computer disconnected";
 // A relay takes 34 messages per second. Leave room for other traffic even
 // when the window receives hundreds of small keyboard or pointer events.
 const KEY_SLOT: Duration = Duration::from_millis(36);
@@ -44,10 +44,11 @@ impl Follows {
     }
 
     /// The other device sends the screens of this terminal from now on.
-    pub fn add(&self, binding: PeerBinding, lease: String, seen: u64, now: Instant) {
+    pub fn add(&self, binding: PeerBinding, live: LiveTerminal, now: Instant) {
+        let lease = live.lease().to_owned();
         let follow = Follow {
             binding,
-            live: LiveTerminal::new(lease.clone(), seen, now),
+            live,
             news: None,
             fault: None,
             asked: now,
@@ -122,6 +123,12 @@ impl Follows {
             }
             if let Err(error) = follow.live.check(now) {
                 follow.fault = Some(error.to_string());
+                // An earlier host keeps the terminal for this view until it
+                // hears that the view ended. Then it can open again at once.
+                if !follow.live.goes_on() && notes.len() < room {
+                    let request = json!({"op": "close", "lease": follow.live.lease()});
+                    notes.push((follow.binding.remote.clone(), request_id()?, request));
+                }
                 continue;
             }
             let forgotten = now.saturating_duration_since(follow.asked) >= FORGOTTEN;
@@ -218,7 +225,7 @@ impl Follows {
 
 impl Follow {
     fn wait(&self, now: Instant) -> Duration {
-        if self.closing {
+        if self.closing || !self.live.goes_on() {
             return Duration::ZERO;
         }
         if self.live.unsent()
@@ -297,8 +304,14 @@ mod tests {
     }
 
     fn follows(now: Instant) -> Follows {
+        on_a_host(true, now)
+    }
+
+    /// The same on a host that counts its refusals, or on an earlier one.
+    fn on_a_host(attempts: bool, now: Instant) -> Follows {
         let follows = Follows::default();
-        follows.add(binding(), LEASE.into(), 1, now);
+        let live = LiveTerminal::new(LEASE.into(), 1, attempts, now);
+        follows.add(binding(), live, now);
         follows
     }
 
@@ -388,10 +401,33 @@ mod tests {
         assert!(follows.type_keys(LEASE, "x").unwrap());
         let request = &due(&follows, now)[0].2;
         assert_eq!(request["sequence"], 1);
+        assert_eq!(request["attempt"], 1);
         assert_eq!(request["input"], "x");
         // Answers to other requests are left alone.
         let other = json!({"kind": "terminal-response", "id": "other", "frame": {}});
         assert!(!follows.receive(DEVICE, &other, now));
+    }
+
+    #[test]
+    fn a_refusal_of_an_earlier_host_closes_the_view_and_says_why() {
+        let now = Instant::now();
+        let follows = on_a_host(false, now);
+        follows.type_keys(LEASE, "ls").unwrap();
+        let sent = due(&follows, now);
+        let refusal = json!({"kind": "terminal-response", "id": sent[0].1, "error": "In use",
+            "code": "in-use"});
+        assert!(follows.receive(DEVICE, &refusal, now));
+        assert_eq!(follows.wait(now), Some(Duration::ZERO));
+        let sent = due(&follows, now);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].2, json!({"op": "close", "lease": LEASE}));
+        // The window hears of the refusal first, then why the view ended.
+        assert!(follows.type_keys(LEASE, "x").is_err());
+        let (news, _) = follows.take(LEASE, None, now).unwrap();
+        assert!(news.unwrap().input_refused);
+        let error = follows.take(LEASE, None, now).unwrap_err().to_string();
+        assert!(error.contains("Update Togle there"), "{error}");
+        assert!(due(&follows, now).is_empty());
     }
 
     #[test]

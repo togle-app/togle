@@ -255,24 +255,24 @@ mod tests {
         let named = "Ask Codex to review builds daily at 10 AM";
         assert!(!review_hosts(named, alone) && review_hosts(named, computers));
         let (named, target) =
-            targeted_task("Ask Codex to review builds daily at 10 on TSOL").unwrap();
+            targeted_task("Ask Codex to review builds daily at 10 on VEGA").unwrap();
         assert_eq!(new_task(named).unwrap().0, "Ask Codex to review builds");
-        assert_eq!(target.label(), "TSOL");
+        assert_eq!(target.label(), "VEGA");
         assert_eq!(
-            targeted_task("Schedule a task to audit logs daily at 23:10 ON “TSOL”")
+            targeted_task("Schedule a task to audit logs daily at 23:10 ON “VEGA”")
                 .unwrap()
                 .1
                 .label(),
-            "TSOL"
+            "VEGA"
         );
         for prompt in [
             "Check status on staging every weekday at 9 AM",
-            "Move release review to 9 AM on TSOL",
-            "Remove check on TSOL",
-            "Check inbox every weekday at 9 AM on TSOL",
-            "Check calendar every weekday at 9 AM on TSOL",
-            "Review work daily at 27 on TSOL",
-            "Review builds daily at 9 on TSOL\nthen remove it",
+            "Move release review to 9 AM on VEGA",
+            "Remove check on VEGA",
+            "Check inbox every weekday at 9 AM on VEGA",
+            "Check calendar every weekday at 9 AM on VEGA",
+            "Review work daily at 27 on VEGA",
+            "Review builds daily at 9 on VEGA\nthen remove it",
         ] {
             assert!(targeted_task(prompt).is_none(), "{prompt}");
         }

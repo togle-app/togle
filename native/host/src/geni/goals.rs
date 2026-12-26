@@ -161,6 +161,7 @@ impl Geni {
                     profile: None,
                     context: None,
                     storage: None,
+                    unavailable: false,
                 }
             }
             Err(error) => return Err(error),

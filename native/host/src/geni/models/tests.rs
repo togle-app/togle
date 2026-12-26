@@ -13,6 +13,7 @@ fn connection(context: &str) -> GeniConnection {
         assistant: None,
         context: Some(context.into()),
         storage: None,
+        unavailable: false,
     }
 }
 

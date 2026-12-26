@@ -22,7 +22,7 @@ The Android Beta build has the app ID of the earlier phone app and replaces it. 
 
 A release build contains the addresses of its account service and relay. [Native README](../native/README.md#replay-on-android-and-ios) lists the settings of the Android channels. Keep a separate account project and relay for production.
 
-Turn on sign-in codes by email in that account project, allow the redirect URL `https://togle.app` and install the Togle email templates. The apps send this redirect with each request for a code. Before a release, check a fresh sign-in on the desktop in **Settings → Devices** and on the phone. Check **Sign out** on the phone.
+Turn on sign-in codes by email in that account project, allow the redirect URL `https://togle.app` and install the Togle email templates. The apps send this redirect with each request for a code. Before a release, check a fresh sign-in on the desktop in **Settings → Account & plan** and on the phone. Check **Sign out** on the phone.
 
 ## The key, once
 

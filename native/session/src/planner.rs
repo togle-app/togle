@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 pub mod agenda;
 mod commands;
 pub mod direct;
+pub mod phone;
 pub mod sources;
 pub use commands::{Change, PlannerCommand, PlannerResult, Recording};
 
@@ -22,6 +23,30 @@ pub const LONGEST: u32 = 1_440;
 pub const MOST_GUESTS: usize = 50;
 /// How long a meeting takes when nobody said.
 pub const USUAL_MINUTES: u32 = 30;
+/// The longest text of a brief for paired devices, in characters.
+pub const EXCERPT: usize = 2_400;
+/// The longest agenda, in characters.
+pub const AGENDA_LIMIT: usize = 2_000;
+/// The most people that a message may name as guests.
+pub const ASKED_GUESTS: usize = 10;
+
+/// A meeting that a message asks for. The inbox check names it, and a person
+/// reviews every part before anything is sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeetingRequest {
+    /// The same whenever a check finds this message again, so that it gets
+    /// one invitation.
+    pub id: String,
+    /// How long it should take, where the message says.
+    pub minutes: Option<u32>,
+    /// The earliest and the latest time the message asks for.
+    pub from: Option<i64>,
+    pub until: Option<i64>,
+    pub guests: Vec<String>,
+    /// What the guests should prepare.
+    pub agenda: String,
+}
 
 /// Where a meeting is kept, and so who sends its invitations.
 #[derive(
@@ -48,7 +73,8 @@ impl Keeper {
     }
 }
 
-/// What a person can say about a meeting. Notes, sources and answers never become a part of a calendar event.
+/// What a person can say about a meeting. Only the agenda becomes the text of a calendar event. Notes, sources and
+/// answers never do.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub title: String,
@@ -60,6 +86,13 @@ pub struct Draft {
     pub minutes: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guests: Vec<String>,
+    /// What the guests should prepare. Nothing leaves the agenda of a saved
+    /// meeting as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agenda: Option<String>,
+    /// The id of the message's request that this meeting answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 impl Draft {
@@ -91,12 +124,24 @@ impl Draft {
         if self.guests.len() > MOST_GUESTS || !self.guests.iter().all(|guest| is_address(guest)) {
             return Some("Use up to 50 complete guest email addresses.");
         }
+        let unreadable = |letter: char| letter.is_control() && !matches!(letter, '\n' | '\t');
+        if self.agenda.as_ref().is_some_and(|agenda| {
+            agenda.chars().count() > AGENDA_LIMIT || agenda.chars().any(unreadable)
+        }) {
+            return Some("Keep the agenda under 2,000 characters.");
+        }
+        if self.request.as_ref().is_some_and(|id| id.len() > 64) {
+            return Some("Open the message again before you invite.");
+        }
         None
     }
 
     /// The draft as it is saved.
     pub fn tidy(mut self) -> Self {
         self.title = self.title.trim().to_owned();
+        self.agenda = self
+            .agenda
+            .map(|agenda| agenda.replace("\r\n", "\n").trim().to_owned());
         self
     }
 }
@@ -122,6 +167,7 @@ impl Meeting {
             preparation: None,
             recap: None,
             share_preparation: false,
+            shared_text: None,
             share_chat: false,
             device_preparation: false,
             preparation_current: false,
@@ -139,11 +185,19 @@ impl Meeting {
             tasks: Vec::new(),
             brief_outdated: false,
             holds: None,
+            agenda: String::new(),
+            request: None,
         }
     }
 
     pub fn length(&self) -> u32 {
         self.minutes.unwrap_or(USUAL_MINUTES)
+    }
+
+    /// Paired devices no longer read its brief.
+    pub fn stop_sharing(&mut self) {
+        self.share_preparation = false;
+        self.shared_text = None;
     }
 
     pub fn holds(&self) -> Holds {
@@ -171,6 +225,8 @@ impl Meeting {
             start: self.starts_at,
             minutes: self.length(),
             guests: self.guests.clone(),
+            agenda: Some(self.agenda.clone()).filter(|agenda| !agenda.is_empty()),
+            request: self.request.clone(),
         }
     }
 }

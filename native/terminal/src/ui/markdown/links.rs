@@ -99,13 +99,12 @@ impl Links {
 
     /// Underlines each address and gives every wrapped part of it its own
     /// hit area, so the words beside it never open it.
-    pub(super) fn show(&self, ui: &mut Ui, density: Density, lines: &Lines, source: &str) {
+    pub(super) fn show(&self, ui: &mut Ui, lines: &Lines, source: &str) {
         if self.items.is_empty() {
             return;
         }
         let id = lines.response.id.with(source);
         let accent = palette(ui.visuals()).accent;
-        let below = if density == Density::Touch { 2. } else { 3.5 };
         let mut preview = ui.data(|data| data.get_temp::<usize>(id));
         spans(
             lines.pos,
@@ -124,22 +123,20 @@ impl Links {
                 } else {
                     1.
                 };
-                let y = lines.baseline(line) + below + (thick - 1.) / 2.;
+                let y = lines.baseline(line) + 3.5 + (thick - 1.) / 2.;
                 ui.painter()
                     .hline(rect.x_range(), y, Stroke::new(thick, accent));
                 if hit.clicked() || hit.middle_clicked() {
                     preview = Some(index);
                 }
                 let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                if density == Density::Desktop {
-                    hit.on_hover_text(link.target.as_str());
-                }
+                hit.on_hover_text(link.target.as_str());
             },
         );
         if let Some(index) = preview
             && let Some(link) = self.items.get(index)
         {
-            if confirm(ui, density, id.with("browser"), &link.target) {
+            if confirm(ui, id.with("browser"), &link.target) {
                 ui.data_mut(|data| data.remove::<usize>(id));
             } else {
                 ui.data_mut(|data| data.insert_temp(id, index));
@@ -148,19 +145,16 @@ impl Links {
     }
 }
 
-fn confirm(ui: &Ui, density: Density, id: Id, url: &Url) -> bool {
-    let preview = dialog(ui.ctx(), id, density, |ui| {
-        let title = if density == Density::Touch {
-            Words::Heading
-        } else {
-            Words::Title
-        };
-        title.show(ui, density, "Open in browser?");
+fn confirm(ui: &Ui, id: Id, url: &Url) -> bool {
+    let preview = dialog(ui.ctx(), id, Density::Desktop, |ui| {
+        Words::Title.show(ui, Density::Desktop, "Open in browser?");
         egui::ScrollArea::vertical()
             .max_height(ui.ctx().content_rect().height() * 0.28)
-            .show(ui, |ui| Words::Note.show(ui, density, url.as_str()));
+            .show(ui, |ui| {
+                Words::Note.show(ui, Density::Desktop, url.as_str())
+            });
         let answers = Answers::new("Open link", ButtonStyle::Primary).or("Copy link");
-        match answers.show(ui, density) {
+        match answers.show(ui, Density::Desktop) {
             Some(Answer::Confirm) => ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str())),
             Some(Answer::Other) => ui.ctx().copy_text(url.as_str().to_owned()),
             Some(Answer::Cancel) => (),

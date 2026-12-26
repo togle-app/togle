@@ -818,15 +818,17 @@ fn waiting_for_renderer_space_does_not_hold_keyboard_admission() {
             "id": 1, "pid": 21, "folder": "."
         }))
         .unwrap(),
-        attached: Mutex::default(),
         profile_home: None,
-        transcript: port.transcript.clone(),
-        live: Arc::new(Mutex::new(None)),
-        input: Some(port.input.clone()),
-        renderer: Some(renderer.clone()),
-        size: Mutex::new(super::super::SIZE),
-        seen: Mutex::new(Instant::now()),
-        watch: Default::default(),
+        line: Arc::new(super::super::Line {
+            attached: Mutex::default(),
+            transcript: port.transcript.clone(),
+            live: Arc::default(),
+            input: Mutex::new(Some(port.input.clone())),
+            renderer: Some(renderer.clone()),
+            size: Mutex::new(super::super::SIZE),
+            seen: Mutex::new(Instant::now()),
+            watch: Arc::default(),
+        }),
     };
     let lease = port.reserve_chat().unwrap();
     assert!(process.enqueue(b"x".to_vec(), Some(true)).is_err());

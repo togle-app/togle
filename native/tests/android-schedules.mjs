@@ -5,10 +5,8 @@ import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { seedScheduleProfile } from './schedule-chat.mjs'
 
-export async function testAndroidSchedules({local, guest, root, home, schedule, until, tapLabel, tapEditor, type, capture, labels, named}) {
+export async function testAndroidSchedules({local, guest, root, home, schedule, nativeComputer, openPlace, until, tapLabel, tapEditor, type, capture, labels, named}) {
   const {title, instructions} = schedule.schedule
-  const history = 'History for ' + title
-  const options = 'Options for ' + title
   const snapshot = (...names) => {
     const rows = labels()
     assert(!rows.some(row => row.includes(instructions) || row.includes('Scheduled response')),
@@ -30,59 +28,60 @@ export async function testAndroidSchedules({local, guest, root, home, schedule, 
   }
   const before = async () => (await local.call('list')).data.filter(row => !row.ended).map(row => [row.id,row.pid])
   const terminals = await before()
-  await tapLabel('Tasks')
+  // Every schedule has a page. Its details keep Run now until someone opens them.
+  const openPage = async () => {
+    await show(title)
+    await tapLabel(title)
+    await show('Back to list', 'Run history')
+  }
+  await openPlace('Tasks')
   await tapLabel('Scheduled')
-  await show(title)
-  assert(!snapshot(history) && !snapshot(options))
+  await show('New task')
+  assert(!snapshot('Pause') && !snapshot('Run now'))
   await grant(true)
-  await show(history, options)
-  await tapLabel(history)
-  await show('Run history', 'No runs yet', 'Close history')
-  await tapLabel('Close history')
-  await tapLabel(options)
-  await show('Run now', 'View history', 'Pause', 'Cancel')
-  capture('android-native-schedule-menu.png')
+  await openPage()
+  await show('Next run', 'Pause', 'No runs yet.')
+  assert(!snapshot('Edit') && !snapshot('Remove'), 'The phone did not make this schedule')
+  capture('android-native-schedule-page.png')
   await tapLabel('Pause')
   await until(async () => !(await readJob()).enabled, 'schedule paused', 18)
-  await show(options)
-  await tapLabel(options)
-  await show('Resume')
+  await show('Paused', 'Resume')
   await tapLabel('Resume')
   await until(async () => (await readJob()).enabled, 'schedule resumed', 18)
-  await show(options)
-  await tapLabel(options)
+  await show('Pause')
+  await tapLabel('Details')
   await show('Run now')
+  await tapLabel('Run now')
+  await show(`Run once now on ${nativeComputer}?`, 'Confirm run')
   await grant(false)
-  await until(() => snapshot(title) && !snapshot('Run now') && !snapshot(options), 'clear open menu on revocation', 32)
+  await until(() => snapshot('Scheduled') && !snapshot('Confirm run') && !snapshot('Pause'), 'clear the open question on revocation', 32)
   assert.equal((await readJob()).version, schedule.version + 2)
   await grant(true)
-  await show(options)
-  await tapLabel(options)
+  await show('New task')
+  await openPage()
+  if (!snapshot('Run now')) await tapLabel('Details')
   await tapLabel('Run now')
+  await tapLabel('Confirm run')
   await until(async () => (await readJob()).latest?.state === 'finished', 'isolated scheduled CLI finishes', 22)
-  await show(options)
-  await tapLabel(options)
-  await tapLabel('View history')
-  await show('Run history', 'Finished', 'Close history')
+  await show('Run history', 'Ready')
   capture('android-native-schedule-history.png')
-  await tapLabel('Close history')
+  await tapLabel('Back to list')
   const log = (await readdir(home)).filter(name => /^fixture-\d+\.txt$/.test(name))
   assert.equal(log.length,1,'Run now started one process')
   const trace = (await readFile(path.join(home,log[0]),'utf8')).trimEnd().split(/\r?\n/)
   assert.deepEqual(trace.slice(1),['CLAUDE_CONFIG_DIR','--print --output-format text',instructions])
   assert.equal((await readJob()).version, schedule.version + 3)
-  await createSchedule({local, guest, root, folder: schedule.schedule.folder, until, tapLabel, tapEditor, type, capture,
+  await createSchedule({local, guest, root, folder: schedule.schedule.folder, nativeComputer, until, tapLabel, tapEditor, type, capture,
     labels, named, show, snapshot, readJob})
   assert.deepEqual(await before(), terminals, 'The foreground terminals were untouched')
   await grant(false)
-  await show(title)
-  assert(!snapshot(options))
-  console.log('LDPlayer paused and resumed the exact job, closed a revoked menu, ran the test CLI once and displayed only the run status and time.')
+  await until(() => snapshot('New task') && !snapshot('Pause'), 'the list without a schedule to change', 32)
+  console.log('LDPlayer paused and resumed the exact job, closed a revoked question, ran the test CLI once and displayed only the run status and time.')
 }
 
 // Only the disposable host uses the non-networked CLI. Seed a disposable
 // account with a recent usage record and check the actual launch receipt.
-async function createSchedule({local,guest,root,folder,until,tapLabel,tapEditor,type,capture,labels,named,show,snapshot,readJob}) {
+async function createSchedule({local,guest,root,folder,nativeComputer,until,tapLabel,tapEditor,type,capture,labels,named,show,snapshot,readJob}) {
   const {profile,home} = await seedScheduleProfile({local,root,folder})
 
   const control = async enabled => {
@@ -92,63 +91,55 @@ async function createSchedule({local,guest,root,folder,until,tapLabel,tapEditor,
     assert.equal(phone.schedule_creation,enabled)
     assert.equal(phone.schedule_control,true)
   }
-  assert(!snapshot('Schedule a task'))
-  await control(true)
-  await show('Schedule a task')
-  await tapLabel('Schedule a task')
-  await show('Schedule a job','Task title','Task instructions')
-  capture('android-native-schedule-form.png')
-  const title='Review open items'
+  // A sentence with a time is one schedule. Its words without the time name it
+  // and go to the agent.
   const prompt='Summarize the remaining tests'
-  const choose=async (label,hint)=>{
-    const rows=labels()
-    const match=rows.find(r=>r.includes('class="android.widget.EditText"')&&(named(r,label)||named(r,hint)))
-    assert(match,'Missing '+label+' in '+JSON.stringify(rows.filter(r=>r.includes('EditText')).map(r=>r.match(/(?:text|content-desc)="[^"]+"/g))))
-    await tapEditor(named(match,label)?label:hint)
+  const title=prompt
+  const field='What should Geni do and when?'
+  const sentence=async()=>{
+    await show(field)
+    await tapEditor(field)
+    type(`${prompt} every weekday at 10 AM on ${nativeComputer}`)
+    await until(()=>labels().some(row=>row.includes('class="android.widget.EditText"')&&row.includes(prompt)),'the sentence in the box',12)
+    await tapLabel('Schedule task')
   }
-  await choose('Task title','Visible in shared Tasks')
-  type(title)
-  await choose('Task instructions','Describe the work and the result you need')
-  type(prompt)
-  const pick='Project planner · Codex'
-  if(snapshot('Choose an agent')){
-    await tapLabel('Choose an agent')
-    await until(()=>labels().some(row=>named(row,pick)&&row.includes('enabled="true"')&&row.includes('clickable="true"')),
-      'available confirmed subscription',90)
-    await tapLabel(pick)
-  }
-  await show('Today','Tomorrow','+15 min','Weekdays')
-  await tapLabel('Tomorrow')
-  await tapLabel('+15 min')
-  await tapLabel('Weekdays')
-  capture('android-native-schedule-filled.png')
-  await tapLabel('Review what the agent receives')
-  await show('Review schedule',title,prompt,'Schedule job')
-  capture('android-native-schedule-review.png')
-  await tapLabel('Schedule job')
   const jobs = async ()=>(await local.call('scheduled_jobs')).data
   const job = async ()=>(await jobs()).jobs.find(row=>row.schedule.title===title)
-  const saved=await until(job,'reviewed phone job',24)
+  await sentence()
+  await show(`Schedule access is off on ${nativeComputer}. Check access on the managing computer.`)
+  assert(!(await job()))
+  capture('android-native-schedule-denied.png')
+  await control(true)
+  // The words stay in the box until the computer takes them. It first confirms
+  // the allowance of the subscription.
+  const saved=await until(async()=>{
+    if(labels().some(row=>named(row,'Schedule task')&&row.includes('enabled="true"'))) await tapLabel('Schedule task')
+    return job()
+  },'the sentence saved as one phone job',90)
+  capture('android-native-schedule-sentence.png')
   assert.deepEqual((await jobs()).phone_jobs,[saved.id])
   assert.equal(saved.enabled,true)
   assert.equal(saved.schedule.instructions,prompt)
   assert.equal(saved.schedule.profile,profile.data.id)
   assert.equal(saved.schedule.repeat,'weekdays')
+  assert.equal(saved.schedule.time,'10:00')
   assert.equal(saved.schedule.timezone,(await jobs()).timezone)
   // Windows canonical paths may have the extended length prefix.
   assert.equal(path.toNamespacedPath(saved.schedule.folder),path.toNamespacedPath(folder))
   assert(saved.next_at> Date.now()/1000)
-  await show('Options for '+title)
-  assert(!snapshot(prompt))
-  await tapLabel('Options for '+title)
+  await show(title)
+  await tapLabel(title)
+  await show('Back to list','Edit','Remove','Pause')
+  if(!snapshot('Run now')) await tapLabel('Details')
   await tapLabel('Run now')
+  await tapLabel('Confirm run')
   await until(async()=> (await job()).latest?.state==='finished','phone-created schedule launched once',22)
   const logs=async()=> (await readdir(home)).filter(name=>/^fixture-\d+\.txt$/.test(name))
   assert.equal((await logs()).length,1)
   const trace=(await readFile(path.join(home,(await logs())[0]),'utf8')).trimEnd().split(/\r?\n/)
   assert.deepEqual(trace.slice(1),['CODEX_HOME','exec --sandbox read-only --ephemeral -',prompt])
   if (process.env.TOGLE_NATIVE_TEST_ANDROID_MANAGE_JOB === '1') {
-    await managePhoneJob({local,title,prompt,logs,job,jobs,readJob,until,labels,named,show,snapshot,tapLabel,capture})
+    await managePhoneJob({local,title,prompt,nativeComputer,logs,job,jobs,readJob,until,labels,named,show,snapshot,tapLabel,capture})
     await control(false)
     return
   }
@@ -156,7 +147,8 @@ async function createSchedule({local,guest,root,folder,until,tapLabel,tapEditor,
   const paused=await job()
   assert(!paused.enabled)
   assert((await readJob()).enabled)
-  await until(()=>snapshot('Options for '+title)&&!snapshot('Schedule a task'),'creation revoked, schedule controls intact',28)
+  await until(()=>snapshot(title,'Resume')&&!snapshot('Edit')&&!snapshot('Remove'),'creation revoked, schedule controls intact',28)
+  await tapLabel('Back to list')
   await control(true)
   const target={id:paused.id,version:paused.version}
   assert.equal((await local.call('set_schedule_enabled',{...target,enabled:true})).result,'error')
@@ -164,10 +156,10 @@ async function createSchedule({local,guest,root,folder,until,tapLabel,tapEditor,
   assert.deepEqual(await job(),paused)
   assert.equal((await logs()).length,1)
   await control(false)
-  console.log('LDPlayer reviewed and scheduled a weekday task on the selected computer. The CLI got the exact instructions once. Re-granting could not restart the paused job.')
+  console.log('LDPlayer scheduled a weekday task from one sentence on the selected computer. The CLI got the exact instructions once. Re-granting could not restart the paused job.')
 }
 
-export async function testScheduleShortcuts({local,guest,ask,tapLabel,tapEditor,type,until,labels,named,capture,reloadState}) {
+export async function testScheduleShortcuts({local,guest,nativeComputer,ask,tapLabel,tapControl,tapEditor,type,until,labels,named,capture,reloadState}) {
   const jobs=async()=> (await local.call('scheduled_jobs')).data.jobs
   const sessions=async()=> (await local.call('list')).data.map(row=>[row.id,row.pid])
   const previous=await jobs()
@@ -180,7 +172,7 @@ export async function testScheduleShortcuts({local,guest,ask,tapLabel,tapEditor,
   const editor=async (text,caption)=>{
     await until(()=>{
       const nodes=labels()
-      return nodes.some(row=>named(row,'Schedule a job')) &&
+      return nodes.some(row=>named(row,'Task name')) &&
         nodes.some(row=>row.includes('class="android.widget.EditText"')&&row.includes(text))
     },caption,40)
     assert(reloadState().includes('TogleDevReload=busy'),'Schedule draft blocks automatic reload')
@@ -206,51 +198,54 @@ export async function testScheduleShortcuts({local,guest,ask,tapLabel,tapEditor,
   await tapLabel('Keep editing')
   await editor('Review QA milestones','review kept the original draft')
   await discard()
+  // A time in the name of a new task makes it a schedule.
   await tapLabel('All')
-  await tapEditor('Add a task')
-  const prompt='Check remaining tasks'
+  await tapLabel('New task')
+  await tapEditor('Task name')
+  const prompt='Check remaining tasks every weekday at 9 AM'
   type(prompt)
-  await tapLabel('Task options')
-  await tapLabel('Schedule a task')
-  await editor(prompt,'the original task in the schedule')
+  await tapControl('Device',row=>row.includes('="Device: '))
+  await tapLabel(nativeComputer)
+  await until(()=>{
+    const rows=labels()
+    return rows.some(row=>row.includes('Scheduled run · ')&&row.includes(nativeComputer)) &&
+      rows.some(row=>named(row,'Schedule')&&row.includes('enabled="true"')) && !rows.some(row=>named(row,'Create task'))
+  },'the new task as a schedule on the computer',16)
+  assert(reloadState().includes('TogleDevReload=busy'),'A new task blocks automatic reload')
   capture('android-native-schedule-options.png')
-  await discard()
-  await tapLabel('All')
-  await until(()=>labels().some(row=>row.includes('class="android.widget.EditText"')&&row.includes(prompt)),'the original task was kept')
+  await tapLabel('Cancel')
+  await until(()=>!labels().some(row=>named(row,'Task name')),'the closed form',12)
   assert.deepEqual(await jobs(),previous)
   assert.deepEqual(await sessions(),active)
   await grant('schedule_creation',false)
   await grant('schedule_control',false)
-  console.log('LDPlayer opened the correct schedule draft from Ask Geni and task options. Revocation kept the draft private and Cancel preserved every job, session, shell and the original task.')
+  console.log('LDPlayer opened the correct schedule draft from Ask Geni and turned a new task with a time into a schedule. Revocation kept the draft private and Cancel preserved every job, session and shell.')
 }
 
-// Reopen only the phone's own report. Pausing on the computer while
-// the sheet is visible invalidates its version and keeps the first result.
-async function managePhoneJob({local,title,prompt,logs,job,jobs,readJob,until,labels,named,show,snapshot,tapLabel,capture}) {
-  const menu = 'Options for ' + title
+// Change only the phone's own schedule. Pausing on the computer while
+// the form is visible invalidates its version and keeps the first result.
+async function managePhoneJob({local,title,prompt,nativeComputer,logs,job,jobs,readJob,until,labels,named,show,snapshot,tapLabel,capture}) {
   const original = await job()
   const other = await readJob()
   const edit = async () => {
-    await tapLabel(menu)
-    await show('Edit schedule','Remove schedule')
-    assert(!snapshot(prompt))
-    await tapLabel('Edit schedule')
+    await show('Edit','Remove')
+    await tapLabel('Edit')
     await until(() => {
       const rows = labels()
-      return rows.some(row => named(row,'Task instructions')) &&
+      return rows.some(row => named(row,'Instructions')) &&
         rows.some(row => row.includes('class="android.widget.EditText"') && row.includes(prompt))
     }, 'instructions for the reviewed version of this job', 25)
     await tapLabel('+15 min')
   }
-  await tapLabel('History for ' + title)
-  await show('Run history','Finished','Close history')
-  await tapLabel('Close history')
-  await until(()=>snapshot(menu)&&!snapshot('Close history'),'the completed run in Scheduled')
-  await tapLabel('Options for ' + other.schedule.title)
-  await show('View history','Run now')
-  assert(!snapshot('Edit schedule') && !snapshot('Remove schedule'), 'Desktop jobs stay private')
-  await tapLabel('Cancel')
-  await until(()=>snapshot(menu)&&!snapshot('Run now'),'the original menu closed')
+  await show('Run history','Ready')
+  await tapLabel('Back to list')
+  await show(other.schedule.title)
+  await tapLabel(other.schedule.title)
+  await show('Pause','Run history')
+  assert(!snapshot('Edit') && !snapshot('Remove'), 'Only the computer changes its own jobs')
+  await tapLabel('Back to list')
+  await show(title)
+  await tapLabel(title)
   await edit()
   capture('android-native-schedule-edit.png')
   const paused = await local.call('set_schedule_enabled',{id:original.id,version:original.version,enabled:false})
@@ -263,7 +258,7 @@ async function managePhoneJob({local,title,prompt,logs,job,jobs,readJob,until,la
   capture('android-native-schedule-conflict.png')
   await tapLabel('Cancel')
   await tapLabel('Discard draft')
-  await show(menu)
+  await show(title,'Resume')
   const prior = await job()
   assert.equal(prior.enabled,false)
   assert.equal(prior.version,original.version+1)
@@ -283,20 +278,20 @@ async function managePhoneJob({local,title,prompt,logs,job,jobs,readJob,until,la
   assert.notEqual(saved.schedule.time,original.schedule.time)
   assert.deepEqual(saved.latest,original.latest)
   assert.deepEqual((await jobs()).phone_jobs,[saved.id])
-  await show(menu)
   const confirm = async () => {
-    await tapLabel(menu)
-    await tapLabel('Remove schedule')
-    await show('Confirm removal','Cancel','Remove this schedule?')
+    await show('Remove')
+    await tapLabel('Remove')
+    await show('Remove schedule','Cancel','Remove this schedule and its history?',
+      `Future runs stop. ${nativeComputer} keeps earlier results.`)
   }
   await confirm()
   await tapLabel('Cancel')
-  await show(menu)
+  await show('Edit','Remove')
   assert.deepEqual(await job(),saved)
   await confirm()
   capture('android-native-schedule-remove.png')
-  await tapLabel('Confirm removal')
-  await until(async () => !(await job()) && !snapshot(menu),'confirmed removal of this phone job',24)
+  await tapLabel('Remove schedule')
+  await until(async () => !(await job()) && !snapshot(title),'confirmed removal of this phone job',24)
   const left = await jobs()
   assert.equal(left.past_jobs?.[saved.id],title)
   assert.deepEqual(left.history?.[saved.id].at(-1),original.latest)

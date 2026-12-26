@@ -1,38 +1,21 @@
-//! Read usage only while the user is looking at it. No credentials or
+//! What the computers say about the usage of their agents. No credentials or
 //! transcripts cross the wire, and remote reports are never written to disk.
 use crate::devices::{PairedSessions, UsageAccess};
-use eframe::egui::{self, RichText, Ui, UiBuilder};
+use crate::launcher::refresh;
+use eframe::egui;
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::{
-    theme::semibold,
-    ui::{Density, ToolbarIcon, UsagePanel, UsageReading, UsageSource},
-};
+use togle_native_terminal::ui::UsageReading;
 use togle_session::{Action, AgentUsage, PairedHost, Reply};
 
 const LOCAL: &str = "local";
 const POLL: Duration = Duration::from_millis(150);
+/// How often it reads while someone looks at the page.
 const REFRESH: Duration = Duration::from_secs(8);
 const EXPIRY: Duration = Duration::from_secs(20);
-/// The widest that the scroll bar over a list gets.
-const BAR: f32 = 10.;
-
-/// A list with its scroll bar in the margin of the panel, so that the bar
-/// never lies over the list. The caller keeps the list to the width that it
-/// had before.
-pub(super) fn beside_bar(ui: &mut Ui) -> Ui {
-    let list = ui.available_rect_before_wrap();
-    ui.advance_cursor_after_rect(list);
-    let mut place = list;
-    place.max.x += BAR;
-    ui.new_child(UiBuilder::new().max_rect(place))
-}
-
 #[derive(Default)]
 pub(super) struct UsagePane {
-    pub active: bool,
-    pub(super) panel: UsagePanel,
     local: Entry,
     devices: BTreeMap<String, Entry>,
     generation: u64,
@@ -43,8 +26,6 @@ struct Entry {
     scope: String,
     name: String,
     access: UsageAccess,
-    panel: UsagePanel,
-    visible: bool,
     checked: Option<Instant>,
     ticket: Option<(u64, Instant)>,
     requested: Option<Instant>,
@@ -53,13 +34,10 @@ struct Entry {
 }
 
 impl Entry {
-    fn remote_due(&self, now: Instant, combined: bool) -> bool {
-        self.due(now)
-            && match self.access {
-                UsageAccess::Shared => combined || self.visible && self.panel.open,
-                UsageAccess::Unknown => combined,
-                UsageAccess::Offline | UsageAccess::Private => false,
-            }
+    /// An older computer doesn't say whether it shares its usage, so it is
+    /// asked too.
+    fn remote_due(&self, now: Instant) -> bool {
+        self.due(now) && matches!(self.access, UsageAccess::Shared | UsageAccess::Unknown)
     }
 
     fn due(&self, now: Instant) -> bool {
@@ -101,14 +79,13 @@ impl Entry {
         };
     }
 
-    /// `combined` is the page with every device.
-    fn remote_reading(&self, now: Instant, combined: bool) -> UsageReading<'_> {
+    fn remote_reading(&self, now: Instant) -> UsageReading<'_> {
         match self.access {
             UsageAccess::Offline => UsageReading::Unavailable,
             UsageAccess::Private => UsageReading::Private,
             // Someone opened the list again. Its last reading stays until the
             // next one is here.
-            _ if self.checked.is_some_and(|at| expired(at, now)) && self.waits(now, combined) => {
+            _ if self.checked.is_some_and(|at| expired(at, now)) && self.waits(now) => {
                 match &self.report {
                     _ if self.private => UsageReading::Private,
                     Some(report) => UsageReading::Report(report),
@@ -120,10 +97,10 @@ impl Entry {
     }
 
     /// Whether an answer is on its way, or about to be asked for.
-    fn waits(&self, now: Instant, combined: bool) -> bool {
+    fn waits(&self, now: Instant) -> bool {
         match self.ticket {
             Some(_) => self.requested.is_some_and(|at| !expired(at, now)),
-            None => self.remote_due(now, combined),
+            None => self.remote_due(now),
         }
     }
 
@@ -140,109 +117,28 @@ impl Entry {
     }
 }
 
-fn seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 fn expired(at: Instant, now: Instant) -> bool {
     now.saturating_duration_since(at) >= EXPIRY
 }
 
 impl UsagePane {
-    pub fn show(&mut self, ui: &mut Ui, client: &mut Client) -> bool {
-        if !self.active {
-            return false;
-        }
-        ui.horizontal(|ui| {
-            if ToolbarIcon::Back
-                .show(ui, Density::Desktop, false, "Back to agents")
-                .clicked()
-            {
-                self.active = false;
-            }
-            ui.label(RichText::new("Agent usage").font(semibold(14.)));
-        });
-        ui.separator();
-        let width = ui.available_width();
-        egui::ScrollArea::vertical()
-            .id_salt("usage-across-devices")
-            .show(&mut beside_bar(ui), |ui| {
-                ui.set_max_width(width);
-                self.across(ui, client);
-            });
-        true
-    }
-
-    /// The box over the sessions of this computer.
-    pub fn local(&mut self, ui: &mut Ui, client: &mut Client) {
-        if !client.supports_agent_usage() {
-            return;
-        }
-        let mut panel = self.panel;
-        let again = panel.section(ui, |panel, ui| {
-            let now = Instant::now();
-            if !self.read(client, now) {
-                return false;
-            }
-            let source = UsageSource {
-                device: LOCAL,
-                name: "",
-                reading: self.local.reading(now),
-            };
-            panel.accounts(ui, &source, seconds())
-        });
-        self.panel = panel;
-        if again == Some(true) {
-            self.local = Entry::default();
-            ui.ctx().request_repaint();
-        }
-        if panel.open {
-            self.repaint(ui.ctx());
-        }
-    }
-
-    pub fn paired(&mut self, ui: &mut Ui, device: &str, wall: u64) {
-        let Some(entry) = self.devices.get_mut(device) else {
-            return;
-        };
-        if entry.access != UsageAccess::Shared || !entry.visible || entry.private {
-            return;
-        }
-        let was = entry.panel.open;
-        let mut panel = entry.panel;
-        let again = panel.section(ui, |panel, ui| {
-            // A list that opens now has not asked for its reading yet.
-            entry.panel.open = true;
-            let source = UsageSource {
-                device,
-                name: "",
-                reading: entry.remote_reading(Instant::now(), false),
-            };
-            panel.accounts(ui, &source, wall / 1000)
-        });
-        entry.panel = panel;
-        if again == Some(true) {
-            entry.requested = None;
-            entry.checked = None;
-        }
-        if again == Some(true) || was != panel.open {
-            ui.ctx().request_repaint();
-        }
-    }
-
     /// Reads this computer when it is time. Says no when the host is another
     /// one than before.
     fn read(&mut self, client: &mut Client, now: Instant) -> bool {
         if self.generation != client.generation() {
             self.reset(client.generation());
         }
+        // It counts through many conversations, so no frame waits for it.
         if self.local.due(now) {
             self.local.requested = Some(now);
-            self.local
-                .receive(LOCAL, client.call(Action::AgentUsage).ok(), now);
+            match refresh::ask(client, Action::AgentUsage) {
+                Ok(Reply::DeviceReadTicket(ticket)) => self.local.ticket = Some((ticket, now)),
+                _ => self.local.receive(LOCAL, None, now),
+            }
+        }
+        if let Some((ticket, _)) = self.local.ticket {
+            let reply = refresh::call(client, Action::DeviceRead { ticket });
+            self.local.receive(LOCAL, reply.ok(), now);
         }
         let same = self.generation == client.generation();
         if !same {
@@ -251,46 +147,9 @@ impl UsagePane {
         same
     }
 
-    /// The page with every device.
-    fn across(&mut self, ui: &mut Ui, client: &mut Client) {
-        if !client.supports_agent_usage() {
-            ui.weak("Waiting for the updated host.");
-            return;
-        }
-        let now = Instant::now();
-        if !self.read(client, now) {
-            return;
-        }
-        let mut sources = vec![UsageSource {
-            device: LOCAL,
-            name: "This computer",
-            reading: self.local.reading(now),
-        }];
-        for (id, source) in &self.devices {
-            sources.push(UsageSource {
-                device: id,
-                name: &source.name,
-                reading: source.remote_reading(now, true),
-            });
-        }
-        if let Some(retry) = self.panel.devices(ui, &sources, seconds()) {
-            if retry == LOCAL {
-                self.local = Entry::default();
-            } else if let Some(device) = self.devices.get_mut(&retry) {
-                device.requested = None;
-                device.checked = None;
-            }
-            ui.ctx().request_repaint();
-        }
-        self.repaint(ui.ctx());
-        if self.devices.values().any(|device| device.ticket.is_some()) {
-            ui.ctx().request_repaint_after(POLL);
-        }
-    }
-
     /// Looks again soon while the host still counts.
     fn repaint(&self, ctx: &egui::Context) {
-        if self.local.report.as_ref().is_some_and(|r| r.pending) {
+        if self.local.ticket.is_some() || self.local.report.as_ref().is_some_and(|r| r.pending) {
             ctx.request_repaint_after(POLL);
         }
     }
@@ -301,13 +160,9 @@ impl UsagePane {
         self.generation = generation;
     }
 
-    fn replace_devices<'a>(
-        &mut self,
-        hosts: impl Iterator<Item = (&'a PairedHost, UsageAccess, bool)>,
-        filtering: bool,
-    ) {
+    fn replace_devices<'a>(&mut self, hosts: impl Iterator<Item = (&'a PairedHost, UsageAccess)>) {
         let mut existing = std::mem::take(&mut self.devices);
-        for (host, access, folded) in hosts {
+        for (host, access) in hosts {
             let Some(scope) = &host.project_task_scope else {
                 continue;
             };
@@ -320,18 +175,51 @@ impl UsagePane {
             entry.scope.clone_from(scope);
             entry.name.clone_from(&host.name);
             entry.access = access;
-            entry.visible = !filtering && !folded;
             self.devices.insert(host.device.clone(), entry);
         }
     }
 
-    pub fn refresh(
+    /// What every computer says, this one first. It asks all of them while
+    /// someone looks at the page that shows them together.
+    pub fn everywhere(
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
         paired: &PairedSessions,
-        filtering: bool,
-    ) {
+    ) -> Vec<(Option<&str>, &str, UsageReading<'_>)> {
+        self.update(ctx, client, paired);
+        let now = Instant::now();
+        let supported = client.supports_agent_usage() && self.read(client, now);
+        self.repaint(ctx);
+        ctx.request_repaint_after(REFRESH);
+        let here = if supported {
+            self.local.reading(now)
+        } else {
+            UsageReading::Loading
+        };
+        let there = self.devices.iter().map(|(id, source)| {
+            let reading = match source.access {
+                UsageAccess::Offline => UsageReading::Offline,
+                _ => source.remote_reading(now),
+            };
+            (Some(id.as_str()), source.name.as_str(), reading)
+        });
+        let here = std::iter::once((None, "This computer", here));
+        here.chain(there).collect()
+    }
+
+    /// Reads one computer again. The key of this one is empty.
+    pub fn ask_again(&mut self, device: &str) {
+        if device.is_empty() {
+            self.local = Entry::default();
+        } else if let Some(device) = self.devices.get_mut(device) {
+            device.requested = None;
+            device.checked = None;
+        }
+    }
+
+    /// Reads the paired computers when it is time.
+    fn update(&mut self, ctx: &egui::Context, client: &mut Client, paired: &PairedSessions) {
         let now = Instant::now();
         if self.generation != client.generation() || !client.supports_agent_usage() {
             self.reset(client.generation());
@@ -339,13 +227,14 @@ impl UsagePane {
                 return;
             }
         }
-        self.replace_devices(paired.usage_hosts(now), filtering);
+        self.replace_devices(paired.usage_hosts(now));
         for (id, source) in &mut self.devices {
             if let Some((ticket, last)) = source.ticket
                 && now.saturating_duration_since(last) >= POLL
             {
                 source.ticket = Some((ticket, now));
-                source.receive(id, client.call(Action::DeviceRead { ticket }).ok(), now);
+                let reply = refresh::call(client, Action::DeviceRead { ticket });
+                source.receive(id, reply.ok(), now);
             }
         }
         // Leave room for chat, terminal and foreground actions in the relay queue.
@@ -358,13 +247,14 @@ impl UsagePane {
             let Some((id, source)) = self
                 .devices
                 .iter_mut()
-                .filter(|(_, entry)| entry.remote_due(now, self.active))
+                .filter(|(_, entry)| entry.remote_due(now))
                 .min_by_key(|(_, entry)| entry.requested)
             else {
                 break;
             };
             source.requested = Some(now);
-            match client.call(Action::StartPairedAgentUsage { device: id.clone() }) {
+            let device = id.clone();
+            match refresh::call(client, Action::StartPairedAgentUsage { device }) {
                 Ok(Reply::DeviceReadTicket(ticket)) => source.ticket = Some((ticket, now)),
                 _ => source.receive(id, None, now),
             }
@@ -388,36 +278,24 @@ mod tests {
     }
 
     #[test]
-    fn inline_usage_only_reads_an_open_visible_host_with_an_incoming_grant() {
+    fn only_a_host_with_an_incoming_grant_is_read() {
         let now = Instant::now();
         let one = host("one", "original", false);
         let two = host("two", "separate", true);
         let mut pane = UsagePane::default();
-        let both = [
-            (&one, UsageAccess::Shared, false),
-            (&two, UsageAccess::Private, false),
-        ];
-        pane.replace_devices(both.into_iter(), false);
-        assert!(!pane.devices["one"].remote_due(now, false));
-        assert!(pane.devices["one"].remote_due(now, true));
-        pane.devices.get_mut("one").unwrap().panel.open = true;
-        assert!(pane.devices["one"].remote_due(now, false));
-        pane.devices.get_mut("two").unwrap().panel.open = true;
-        assert!(!pane.devices["two"].remote_due(now, true));
-        assert!(!pane.devices["two"].remote_due(now, false));
-        assert!(matches!(
-            pane.devices["two"].remote_reading(now, false),
-            UsageReading::Private
-        ));
-        pane.replace_devices(both.into_iter(), true);
-        assert!(!pane.devices["one"].remote_due(now, false));
-        pane.replace_devices([(&one, UsageAccess::Shared, true)].into_iter(), false);
+        let both = [(&one, UsageAccess::Shared), (&two, UsageAccess::Private)];
+        pane.replace_devices(both.into_iter());
+        let due = |pane: &UsagePane, id: &str, at| pane.devices[id].remote_due(at);
+        assert!(due(&pane, "one", now) && !due(&pane, "two", now));
+        let private = pane.devices["two"].remote_reading(now);
+        assert!(matches!(private, UsageReading::Private));
+        pane.devices.get_mut("one").unwrap().requested = Some(now);
+        assert!(!due(&pane, "one", now + REFRESH / 2));
+        assert!(due(&pane, "one", now + REFRESH));
+        // An older computer doesn't say whether it shares its usage.
+        pane.replace_devices([(&one, UsageAccess::Unknown)].into_iter());
         assert!(!pane.devices.contains_key("two"));
-        assert!(!pane.devices["one"].remote_due(now, false));
-        assert!(pane.devices["one"].remote_due(now, true));
-        pane.replace_devices([(&one, UsageAccess::Unknown, false)].into_iter(), false);
-        assert!(!pane.devices["one"].remote_due(now, false));
-        assert!(pane.devices["one"].remote_due(now, true));
+        assert!(due(&pane, "one", now));
     }
 
     #[test]
@@ -431,7 +309,7 @@ mod tests {
             (&replacement, UsageAccess::Shared),
         ] {
             let mut pane = UsagePane::default();
-            pane.replace_devices([(&one, UsageAccess::Shared, false)].into_iter(), false);
+            pane.replace_devices([(&one, UsageAccess::Shared)].into_iter());
             let entry = pane.devices.get_mut("one").unwrap();
             entry.receive(
                 "one",
@@ -441,14 +319,14 @@ mod tests {
                 }),
                 now,
             );
-            entry.panel.open = true;
+            entry.requested = Some(now);
             entry.ticket = Some((72, now));
-            let reading = entry.remote_reading(now, false);
+            let reading = entry.remote_reading(now);
             assert!(matches!(reading, UsageReading::Report(_)));
-            pane.replace_devices([(next, access, false)].into_iter(), false);
+            pane.replace_devices([(next, access)].into_iter());
             let entry = &pane.devices["one"];
-            assert!(entry.ticket.is_none() && entry.report.is_none() && !entry.panel.open);
-            assert!(!entry.remote_due(now, false));
+            assert!(entry.ticket.is_none() && entry.report.is_none());
+            assert!(entry.requested.is_none());
         }
     }
 
@@ -480,16 +358,15 @@ mod tests {
         let now = Instant::now();
         let one = host("one", "initial", false);
         let mut pane = UsagePane::default();
-        pane.replace_devices([(&one, UsageAccess::Shared, false)].into_iter(), false);
+        pane.replace_devices([(&one, UsageAccess::Shared)].into_iter());
         let entry = pane.devices.get_mut("one").unwrap();
-        entry.panel.open = true;
         let report = |shared: bool| {
             Some(Reply::PairedAgentUsage {
                 device: "one".into(),
                 report: shared.then(AgentUsage::default),
             })
         };
-        let first = entry.remote_reading(now, false);
+        let first = entry.remote_reading(now);
         assert!(matches!(first, UsageReading::Loading));
         entry.requested = Some(now);
         entry.receive("one", report(true), now);
@@ -497,7 +374,7 @@ mod tests {
         // Someone looks again much later. The old reading stays while the
         // request waits its turn and while it runs.
         let later = now + EXPIRY * 10;
-        let shown = |entry: &Entry, at| match entry.remote_reading(at, false) {
+        let shown = |entry: &Entry, at| match entry.remote_reading(at) {
             UsageReading::Report(_) => "report",
             UsageReading::Loading => "loading",
             UsageReading::Private => "private",
@@ -512,9 +389,9 @@ mod tests {
         assert_eq!(shown(entry, later), "unavailable");
         entry.receive("one", report(false), later);
         assert_eq!(shown(entry, later + EXPIRY), "private");
-        // A closed list asks for nothing, so nothing old stands for it.
+        // Nothing old stands for a computer that nobody may ask.
         entry.receive("one", report(true), later);
-        entry.panel.open = false;
-        assert_eq!(shown(entry, later + EXPIRY), "unavailable");
+        entry.access = UsageAccess::Private;
+        assert_eq!(shown(entry, later + EXPIRY), "private");
     }
 }

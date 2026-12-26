@@ -1,6 +1,8 @@
 //! The rows of a terminal's page. It has no height of its own: most lines are
 //! still on the host, and nobody knows yet how many rows they take here. So
 //! the view holds on to a row, and rows are only counted near it.
+mod search;
+
 use super::{ScreenPlace, lines::Lines};
 use crate::{
     Frame, Rgb,
@@ -12,6 +14,8 @@ use crate::{
 use egui::Vec2;
 use std::{borrow::Cow, ops::Range};
 use togle_session::{TerminalMarks, Wheel};
+
+pub(super) use search::{Place, Step};
 
 /// A line, or one part of a line that is wider than the view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

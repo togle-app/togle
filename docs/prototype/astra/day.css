@@ -38,6 +38,12 @@
 .day-event small{font-size:11.5px}
 .next-tool{margin:15px 0 23px;padding-bottom:23px;border-bottom:1px solid var(--line)}
 .next-tool button{color:var(--accent);font-size:12.5px;text-align:left}
+.day-activity{grid-column:1/-1;margin-bottom:12px}
+.day-activity summary{display:flex;cursor:pointer;align-items:center;gap:8px;min-height:36px;color:var(--ink);font-weight:600;letter-spacing:-.2px;font-size:14px}
+.day-activity summary::-webkit-details-marker{display:none}
+.day-activity summary:hover,.day-activity summary svg{color:var(--accent)}
+.day-activity[open] summary svg{transform:rotate(180deg)}
+.day-activity summary small{font-weight:480;letter-spacing:0}
 .activity{margin-bottom:13px}
 .activity button{justify-content:flex-start;width:100%;font-size:12.5px;padding:6px 4px;color:var(--muted)}
 .activity button+.row{padding-left:17px}

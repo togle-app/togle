@@ -2,15 +2,13 @@
 //! them page by page and can make a new one. Paths have "/" between the names
 //! and begin inside the shared folder.
 use super::{Action, Call, DeviceAgentRequest, DeviceAgentResult, Remote, Reply, Request};
-use eframe::egui::{Key, Modifiers, Ui};
+use crate::quick_task::naming::Naming;
+use eframe::egui::Ui;
 use togle_native_terminal::ui::{
-    Answer, Answers, Density, MenuItem, menu_heading,
-    page::{ButtonStyle, Field},
+    MenuItem, menu_heading,
     task_box::{Pick, PickMark, Reach, context, trouble},
 };
 use togle_session::SharedFolders;
-
-const DENSITY: Density = Density::Desktop;
 
 /// What the box wants from the host.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +43,6 @@ struct NewFolder {
     name: String,
     waits: bool,
     problem: Option<String>,
-    drawn: bool,
 }
 
 enum Row {
@@ -147,9 +144,14 @@ impl Remote {
         self.places.new.as_ref().is_some_and(|new| new.waits)
     }
 
+    /// Whether the box says where an agent starts there. A project of the
+    /// host has its own folder.
+    pub fn has_folder(&self) -> bool {
+        self.target.is_none() && self.setup.is_some()
+    }
+
     pub fn folder_pick(&mut self, ui: &mut Ui, on: bool, reach: &mut Reach) -> Option<FolderAsk> {
-        // A project of the host has its own folder.
-        if self.target.is_some() {
+        if !self.has_folder() {
             return None;
         }
         let root = self.setup.as_ref()?.folder.clone();
@@ -163,7 +165,7 @@ impl Remote {
             name: "Folder",
             text: place.rsplit('/').next().unwrap_or(place),
             hint: if browses { place } else { "" },
-            mark: PickMark::None,
+            mark: PickMark::Folder,
             arrow: browses,
             paths: true,
         };
@@ -201,32 +203,30 @@ impl Remote {
         let root = self.setup.as_ref()?.folder.clone();
         let new = self.places.new.as_mut()?;
         context(ui, &format!("New folder in {}", inside(&root, &new.parent)));
-        let field = Field::line("Folder name", "Folder name", 255).show(ui, DENSITY, &mut new.name);
-        if !std::mem::replace(&mut new.drawn, true) {
-            field.request_focus();
-        }
-        let ready = !new.waits && !new.name.trim().is_empty();
-        let label = if new.waits {
-            "Creating…"
-        } else {
-            "Create folder"
+        let naming = Naming {
+            title: "Folder name",
+            hint: "Folder name",
+            limit: 255,
+            save: if new.waits {
+                "Creating…"
+            } else {
+                "Create folder"
+            },
+            ready: !new.waits,
+            starts: true,
         };
-        let answers = Answers::new(label, ButtonStyle::Primary).enabled(ready);
-        let answer = answers.show(ui, DENSITY);
+        let answer = naming.show(ui, &mut new.name);
         if let Some(problem) = &new.problem {
             trouble(ui, problem);
         }
-        let key = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
-        let enter = field.lost_focus() && key(Key::Enter);
-        if answer == Some(Answer::Cancel) || key(Key::Escape) {
+        if answer == Some(false) {
             self.places.new = None;
-            return None;
         }
-        (ready && (enter || answer == Some(Answer::Confirm))).then_some(FolderAsk::Create)
+        (answer == Some(true)).then_some(FolderAsk::Create)
     }
 
     pub fn ask_folder(&mut self, call: &mut Call<'_>, ask: FolderAsk) {
-        if self.sending() {
+        if self.sending() || self.creating() {
             return;
         }
         let (request, waits) = match ask {
@@ -278,6 +278,7 @@ impl Remote {
         let Some((ticket, Request::Folders | Request::NewFolder)) = self.pending else {
             return false;
         };
+        let creates = matches!(self.pending, Some((_, Request::NewFolder)));
         let reply = call(Action::DeviceRead { ticket });
         if matches!(reply, Ok(Reply::DeviceReadPending)) {
             return true;
@@ -297,7 +298,13 @@ impl Remote {
             Ok(
                 Reply::DeviceAgentResult(DeviceAgentResult::Error(problem)) | Reply::Error(problem),
             ) => self.folder_problem(problem),
-            _ => self.folder_problem("The host did not return its shared folders.".into()),
+            _ if creates => self.folder_problem(
+                "The other computer did not confirm the folder. Check the list before you try again."
+                    .into(),
+            ),
+            _ => {
+                self.folder_problem("The other computer did not return its shared folders.".into())
+            }
         }
         true
     }
@@ -459,7 +466,7 @@ mod tests {
         let asked = r#"{"operation":"create_folder","parent":"","name":"Landing"}"#;
         assert_eq!(desk.asked, [asked]);
         assert!(desk.remote.borrow().creating());
-        let problem = "The host could not create a folder here.";
+        let problem = "Togle could not create a folder here.";
         desk.answer(DeviceAgentResult::Error(problem.into()));
         assert!(desk.look.says(problem) && desk.look.offers("Create folder"));
         assert!(desk.remote.borrow().error.is_none(), "the box goes on");
@@ -473,8 +480,8 @@ mod tests {
         let mut desk = Desk::new(false);
         assert!(desk.look.says("Folder: Project"));
         desk.remote.borrow_mut().places.chosen = Some("web".into());
-        desk.press("Folder: Project");
-        assert!(!desk.look.says("Choose…"));
+        desk.look();
+        assert!(!desk.look.offers("Folder: Project") && desk.look.says("Folder: Project"));
         assert_eq!(desk.remote.borrow().places.chosen, None);
     }
 }

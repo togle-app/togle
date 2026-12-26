@@ -1,7 +1,7 @@
 //! What an agent asks while it waits, as its computer shared it.
 use serde::Deserialize;
 use std::borrow::Cow;
-use togle_session::connector_title;
+use togle_session::{connector_title, whole::Asked};
 
 #[derive(Clone, Deserialize)]
 pub struct DeviceRequest {
@@ -45,9 +45,15 @@ pub struct DevicePermission {
     folder: Option<String>,
     #[serde(default)]
     danger: Option<String>,
+    /// What sets it apart from an ordinary command.
+    #[serde(default)]
+    note: Option<String>,
     /// Binds a decision to exactly this request.
     #[serde(default)]
     approval: Option<String>,
+    /// Stands for what the request asks for when YOLO goes on.
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 /// All that a person reads before they decide.
@@ -59,6 +65,8 @@ pub struct DeviceReview<'a> {
     pub action: Cow<'a, str>,
     /// Why it can do harm.
     pub danger: Option<&'a str>,
+    /// What sets it apart from an ordinary command, in plain words.
+    pub note: Option<&'a str>,
     pub approval: &'a str,
 }
 
@@ -76,8 +84,6 @@ impl AppSignIn<'_> {
 
 /// The computer sends this in place of a command that it does not share.
 const REVIEW_THERE: &str = "Review this command on its computer";
-/// It stands where a password was.
-const MASKED: &str = "••••";
 
 impl DeviceRequest {
     /// A text reply must target one question in an active conversation.
@@ -127,6 +133,30 @@ impl DeviceRequest {
         (*question == asks && choices[..] == AppSignIn::ANSWERS).then_some(AppSignIn { name, page })
     }
 
+    fn permission(&self) -> Option<&DevicePermission> {
+        match &self.prompt {
+            DevicePrompt::Command(permission) | DevicePrompt::Edit(permission) => Some(permission),
+            DevicePrompt::Question { .. } | DevicePrompt::Other => None,
+        }
+    }
+
+    /// The tool of a connected app that the agent wants to use.
+    pub fn connector(&self) -> Option<&str> {
+        self.permission()?.connector.as_deref()
+    }
+
+    /// What stands for this request when someone turns YOLO on. An older
+    /// computer gives none.
+    pub fn mark(&self) -> Option<&str> {
+        self.permission()?.mark.as_deref()
+    }
+
+    /// The files that the agent wants to change.
+    pub fn files(&self) -> &[String] {
+        let files = self.permission().and_then(|asks| asks.files.as_deref());
+        files.unwrap_or_default()
+    }
+
     /// Only what shows in full can be decided here. Anything else belongs to
     /// the computer that asks.
     pub fn review(&self) -> Option<DeviceReview<'_>> {
@@ -141,68 +171,54 @@ impl DeviceRequest {
         if !named || approval.len() != 43 || !approval.bytes().all(token) {
             return None;
         }
-        let folder = permission.folder.as_deref();
-        let folder = folder.filter(|folder| on_one_line(folder, 1000))?;
-        let danger = permission.danger.as_deref();
-        if danger.is_some_and(|danger| !on_one_line(danger, 1000)) {
-            return None;
-        }
+        let asked = Asked {
+            command: permission.command.as_deref().unwrap_or_default(),
+            folder: permission.folder.as_deref().unwrap_or_default(),
+            files: permission.files.as_deref().unwrap_or_default(),
+            connector: permission.connector.as_deref(),
+            danger: permission.danger.as_deref(),
+            note: permission.note.as_deref(),
+        };
+        asked.whole().ok()?;
         let (title, action) = if edit {
-            ("Allow file changes?".to_owned(), permission.changes()?)
+            permission.changes()?
         } else {
-            let (title, command) = permission.command()?;
-            (title, Cow::Borrowed(command))
+            permission.runs()?
         };
         Some(DeviceReview {
             title,
-            folder,
+            folder: asked.folder,
             action,
-            danger,
+            danger: asked.danger,
+            note: asked.note,
             approval,
         })
     }
 }
 
 impl DevicePermission {
-    fn changes(&self) -> Option<Cow<'_, str>> {
-        let files = self.files.as_deref()?;
-        let whole = (1..=20).contains(&files.len())
-            && files.iter().all(|file| on_one_line(file, 400))
-            && self.command.is_none()
-            && self.connector.is_none();
-        whole.then(|| Cow::Owned(files.join("\n")))
+    fn changes(&self) -> Option<(String, Cow<'_, str>)> {
+        let files = self.files.as_deref().filter(|files| !files.is_empty())?;
+        let only = self.command.is_none() && self.connector.is_none();
+        only.then(|| {
+            (
+                "Allow file changes?".to_owned(),
+                Cow::Owned(files.join("\n")),
+            )
+        })
     }
 
-    fn command(&self) -> Option<(String, &str)> {
+    fn runs(&self) -> Option<(String, Cow<'_, str>)> {
         let command = self.command.as_deref()?;
-        if self.files.is_some() || command == REVIEW_THERE || !visible(command, 8000) {
+        if self.files.is_some() || command == REVIEW_THERE {
             return None;
         }
-        let Some(tool) = self.connector.as_deref() else {
-            return Some(("Allow this action?".to_owned(), command));
+        let title = match self.connector.as_deref() {
+            Some(tool) => connector_title(tool)?,
+            None => "Allow this action?".to_owned(),
         };
-        let title = connector_title(tool).filter(|_| on_one_line(tool, 256))?;
-        let sends = command.strip_prefix(tool)?.strip_prefix('\n')?;
-        let sends: serde_json::Value = serde_json::from_str(sends).ok()?;
-        sends.is_object().then_some((title, command))
+        Some((title, Cow::Borrowed(command)))
     }
-}
-
-/// Nothing in it is hidden or can change how the rest reads.
-fn visible(text: &str, most: usize) -> bool {
-    let hidden = |ch: char| {
-        matches!(ch, '\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}'
-            | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
-    !text.trim().is_empty()
-        && text.encode_utf16().count() <= most
-        && !text.chars().any(hidden)
-        && !text.contains(MASKED)
-}
-
-fn on_one_line(text: &str, most: usize) -> bool {
-    visible(text, most) && !text.contains(['\t', '\n'])
 }
 
 fn app_word(word: &str) -> String {
@@ -260,13 +276,24 @@ mod tests {
     fn a_decision_needs_the_whole_action_in_plain_sight() {
         let token = "a".repeat(43);
         let whole = json!({"id": "1", "kind": "command", "command": "git push\norigin main",
-            "folder": "Storefront", "approval": token, "danger": "It changes the server."});
+            "folder": "Storefront", "approval": token, "danger": "It changes the server.",
+            "note": "Runs in the background.", "mark": "ab"});
         let shown = request(whole.clone());
         let review = shown.review().expect("nothing is hidden");
         assert_eq!(review.title, "Allow this action?");
         assert_eq!(review.action, "git push\norigin main");
         assert_eq!((review.folder, review.approval), ("Storefront", &*token));
         assert_eq!(review.danger, Some("It changes the server."));
+        assert_eq!(review.note, Some("Runs in the background."));
+        assert_eq!(shown.mark(), Some("ab"));
+        // An older computer says neither.
+        let mut old = whole.clone();
+        for key in ["note", "mark"] {
+            old.as_object_mut().expect("a row").remove(key);
+        }
+        let old = request(old);
+        assert_eq!(old.review().expect("it shows").note, None);
+        assert_eq!(old.mark(), None);
         for (key, value) in [
             ("approval", json!("a".repeat(42))),
             ("approval", json!("ü".repeat(43))),
@@ -274,10 +301,16 @@ mod tests {
             ("folder", json!("Store\nfront")),
             ("folder", Value::Null),
             ("command", json!("rm \u{202e}txt.exe")),
+            ("command", json!("rm a\u{e0062}")),
+            ("command", json!("rm a\u{fe0f}b")),
+            ("command", json!("rm a\u{180e}b")),
+            ("folder", json!("Store\u{3164}front")),
             ("command", json!("export KEY=••••")),
             ("command", json!(REVIEW_THERE)),
             ("command", json!("x".repeat(8001))),
             ("danger", json!("")),
+            ("note", json!("")),
+            ("note", json!("Runs\u{200b} here.")),
             ("files", json!(["a.txt"])),
             ("id", json!(" ")),
         ] {

@@ -92,7 +92,7 @@ fn a_posted_request_takes_the_place_of_the_prompt_in_the_terminal() {
     assert_eq!(cli.journal.attention(), Some((next, false)));
     // Someone answers it in the terminal, with no window open.
     cli.act(|script| script.mode = Mode::Working);
-    cli.journal.advance();
+    cli.journal.pass_on();
     cli.requests.age(GOES);
     assert_eq!(asking.decision(), None);
     assert!(cli.journal.chat().working);
@@ -165,6 +165,69 @@ fn whoever_looks_at_the_terminal_finds_the_request_of_a_helper_there() {
     assert_eq!(cli.journal.live().waiting, 0, "it never came up");
 }
 
+/// A window can still show the card of the helper. Its number never stands for
+/// the next command.
+#[test]
+fn the_number_of_a_card_never_goes_to_another_request() {
+    let cli = Cli::new(Mode::Working);
+    let root = tempfile::tempdir().unwrap();
+    let address = Address::open(root.path(), folder(), &cli.requests).unwrap();
+    let first = Asking::post(&address, &helper("cargo test"));
+    until(|| cli.requests.asks());
+    let id = cli.journal.chat().pending[0].id;
+    // Someone looks at the terminal, so it waits there under its number.
+    cli.journal.viewed();
+    assert_eq!(first.decision(), None);
+    assert_eq!(cli.journal.attention(), Some((id, false)));
+    let own = Asking::post(&address, &runs("rm -rf build"));
+    until(|| cli.journal.chat().pending.len() == 1);
+    let next = cli.journal.chat().pending[0].id;
+    assert!(next > id);
+    // A press on the old card reaches nothing.
+    assert!(cli.journal.decide(id, true, false).is_err());
+    assert_eq!(cli.journal.chat().pending.len(), 1);
+    cli.journal.decide(next, false, false).unwrap();
+    assert_eq!(own.decision().unwrap()["behavior"], "deny");
+}
+
+#[test]
+fn a_decision_reaches_only_the_command_that_the_person_saw() {
+    let cli = Cli::new(Mode::Working);
+    let mark = |request: &ChatRequest| match &request.prompt {
+        Asked::Command { details, .. } => details.mark.clone().unwrap(),
+        Asked::Questions { .. } => panic!("not a command"),
+    };
+    cli.journal
+        .asks_for("Bash", json!({"command": "cargo test"}));
+    cli.journal
+        .asks_for("Bash", json!({"command": "rm -rf build"}));
+    let pending = cli.journal.chat().pending;
+    let (first, second) = (&pending[0], &pending[1]);
+    assert_ne!(mark(first), mark(second));
+    // What it says about itself belongs to the command too.
+    let apart = json!({"command": "cargo test", "run_in_background": true});
+    let third = cli.journal.asks_for("Bash", apart);
+    let pending = cli.journal.chat().pending;
+    let apart = pending.iter().find(|request| request.id == third).unwrap();
+    assert_ne!(mark(first), mark(apart));
+
+    let wrong = mark(first);
+    let refused = cli
+        .journal
+        .decide_seen(second.id, Some(&wrong), true, false)
+        .unwrap_err();
+    assert_eq!(refused.to_string(), CHANGED);
+    assert_eq!(cli.journal.chat().pending.len(), 3);
+    cli.journal
+        .decide_seen(second.id, Some(&mark(second)), true, false)
+        .unwrap();
+    // An earlier window has only the number.
+    cli.journal
+        .decide_seen(first.id, None, true, false)
+        .unwrap();
+    assert_eq!(cli.journal.chat().pending.len(), 1);
+}
+
 #[test]
 fn a_question_is_answered_with_words() {
     let cli = Cli::new(Mode::Working);
@@ -219,6 +282,111 @@ fn yolo_answers_what_waits_and_what_comes_until_it_ends() {
     let stopped = requests.set_yolo(true, requests.yolo().version);
     assert_eq!(stopped.unwrap_err().to_string(), YOLO_STOPPED);
     assert!(!requests.yolo().available);
+}
+
+/// What a window or a device names when someone turns YOLO on.
+fn seen(requests: &[ChatRequest]) -> Vec<SeenRequest> {
+    let rows = requests.iter().map(|request| SeenRequest {
+        request: request.id,
+        mark: match &request.prompt {
+            Asked::Command { details, .. } => details.mark.clone(),
+            Asked::Questions { .. } => None,
+        },
+    });
+    rows.collect()
+}
+
+#[test]
+fn yolo_says_yes_at_once_only_to_what_the_person_saw() {
+    let requests = Arc::new(Requests::new(0, true));
+    let root = tempfile::tempdir().unwrap();
+    let address = Address::open(root.path(), folder(), &requests).unwrap();
+    let yes = Some(json!({"behavior": "allow"}));
+    let first = Asking::post(&address, &runs("cargo test"));
+    until(|| requests.pending(folder()).len() == 1);
+    let read = seen(&requests.pending(folder()));
+    // This one comes up while they press the button.
+    let late = Asking::post(&address, &runs("rm -rf build"));
+    until(|| requests.pending(folder()).len() == 2);
+    let version = requests.yolo().version;
+    requests
+        .turn_yolo(true, version, Some(&read), folder())
+        .unwrap();
+    assert_eq!(first.decision(), yes);
+    let pending = requests.pending(folder());
+    assert_eq!(pending.len(), 1);
+    // YOLO is on for what comes after that.
+    assert!(requests.yolo().enabled);
+    assert_eq!(Asking::post(&address, &runs("git push")).decision(), yes);
+    assert_eq!(requests.pending(folder()).len(), 1);
+    assert_eq!(requests.decide(pending[0].id, false, false).unwrap(), None);
+    assert_eq!(late.decision().unwrap()["behavior"], "deny");
+
+    // The same number with other words is not what they saw.
+    requests.end_yolo();
+    let waiting = Asking::post(&address, &runs("cargo doc"));
+    until(|| requests.pending(folder()).len() == 1);
+    let mut read = seen(&requests.pending(folder()));
+    read[0].mark = Some("another".into());
+    let version = requests.yolo().version;
+    requests
+        .turn_yolo(true, version, Some(&read), folder())
+        .unwrap();
+    assert_eq!(requests.pending(folder()).len(), 1);
+    // An earlier host gave no mark, so the number has to do.
+    requests.end_yolo();
+    read[0].mark = None;
+    let version = requests.yolo().version;
+    requests
+        .turn_yolo(true, version, Some(&read), folder())
+        .unwrap();
+    assert_eq!(waiting.decision(), yes);
+}
+
+#[test]
+fn a_prompt_on_the_screen_that_nobody_saw_waits_for_a_person() {
+    let requests = Requests::new(7, true);
+    let turn_on = |seen: &[SeenRequest]| {
+        let version = requests.yolo().version;
+        requests
+            .turn_yolo(true, version, Some(seen), folder())
+            .unwrap();
+    };
+    requests.look(Status::Waiting, Some(command("rm -rf build")));
+    turn_on(&[]);
+    assert_eq!(requests.automatic(), None);
+    // It is drawn again, in part and then whole.
+    let part = Shown {
+        request: None,
+        ..command("")
+    };
+    requests.look(Status::Waiting, Some(part));
+    requests.look(Status::Waiting, Some(command("rm -rf build")));
+    assert_eq!(requests.automatic(), None);
+    assert_eq!(requests.pending(folder()).len(), 1);
+    // The next ones are for YOLO, whether or not the agent works in between.
+    requests.look(Status::Waiting, Some(command("ls")));
+    assert_eq!(requests.automatic(), Some(b'1'));
+    requests.end_yolo();
+    turn_on(&[]);
+    assert_eq!(requests.automatic(), None);
+    requests.look(Status::Working, None);
+    requests.look(Status::Waiting, Some(command("ls")));
+    assert_eq!(requests.automatic(), Some(b'1'));
+    // The one that they saw gets its key at once.
+    requests.end_yolo();
+    turn_on(&seen(&requests.pending(folder())));
+    assert_eq!(requests.automatic(), Some(b'1'));
+    // Nobody could show what the terminal has now.
+    requests.end_yolo();
+    requests.look(Status::Waiting, None);
+    turn_on(&[]);
+    let hidden = Shown {
+        request: None,
+        ..command("")
+    };
+    requests.look(Status::Waiting, Some(hidden));
+    assert_eq!(requests.automatic(), None);
 }
 
 fn command(text: &str) -> Shown {
@@ -287,14 +455,34 @@ fn stop_ends_yolo() {
 fn a_paired_device_keeps_yolo_only_while_it_stays() {
     let requests = Requests::new(0, true);
     let version = || requests.yolo().version;
-    let lease = requests.set_paired_yolo(None, true, version()).unwrap();
+    let lease = requests
+        .set_paired_yolo(
+            None,
+            true,
+            version(),
+            folder().into(),
+            Box::new(|_| true),
+            None,
+        )
+        .unwrap();
     let lease = lease.unwrap();
     assert!(requests.yolo().enabled);
     assert!(requests.paired_yolo(Some(&lease)).1);
     // Another device sees that it is on, and can't take it over.
     let (state, own) = requests.paired_yolo(None);
     assert!(state.enabled && !own);
-    assert!(requests.set_paired_yolo(None, false, version()).is_err());
+    assert!(
+        requests
+            .set_paired_yolo(
+                None,
+                false,
+                version(),
+                folder().into(),
+                Box::new(|_| true),
+                None
+            )
+            .is_err()
+    );
     lease.age(Duration::from_secs(4));
     lease.sustain(true);
     lease.age(Duration::from_secs(4));
@@ -304,7 +492,68 @@ fn a_paired_device_keeps_yolo_only_while_it_stays() {
     lease.sustain(true);
     assert!(!requests.yolo().enabled);
     // A person at this computer can end it, and has the last word.
-    let lease = requests.set_paired_yolo(None, true, version()).unwrap();
+    let lease = requests
+        .set_paired_yolo(
+            None,
+            true,
+            version(),
+            folder().into(),
+            Box::new(|_| true),
+            None,
+        )
+        .unwrap();
     requests.set_yolo(false, version()).unwrap();
     assert!(!requests.paired_yolo(lease.as_ref()).1 && !requests.yolo().enabled);
+}
+
+/// YOL-04, CMD-07: a device says yes only to what it can see whole.
+#[cfg(feature = "reach-setup")]
+#[test]
+fn yolo_of_a_paired_device_leaves_what_it_cannot_show() {
+    let requests = Requests::new(7, true);
+    let short = |asked: &Asked| matches!(asked, Asked::Command { command, .. } if command == "ls");
+    let turn_on = || {
+        let version = requests.yolo().version;
+        requests
+            .set_paired_yolo(None, true, version, folder().into(), Box::new(short), None)
+            .unwrap()
+            .unwrap()
+    };
+    // The device can show this one, and nobody read it there.
+    requests.look(Status::Waiting, Some(command("ls")));
+    let version = requests.yolo().version;
+    let unread = requests
+        .set_paired_yolo(
+            None,
+            true,
+            version,
+            folder().into(),
+            Box::new(short),
+            Some(&[]),
+        )
+        .unwrap();
+    assert_eq!(requests.automatic(), None);
+    requests.end_yolo();
+    drop(unread);
+    requests.look(Status::Working, None);
+    // A command that waits already, and one that comes later.
+    requests.look(Status::Waiting, Some(command("rm -rf hidden")));
+    let lease = turn_on();
+    assert_eq!(requests.automatic(), None);
+    assert_eq!(requests.pending(folder()).len(), 1);
+    requests.look(Status::Working, None);
+    requests.look(Status::Waiting, Some(command("ls")));
+    assert_eq!(requests.automatic(), Some(b'1'));
+    requests.look(Status::Working, None);
+    let hidden = Shown {
+        request: None,
+        ..command("")
+    };
+    requests.look(Status::Waiting, Some(hidden));
+    assert_eq!(
+        requests.automatic(),
+        None,
+        "Only the terminal shows all of it."
+    );
+    drop(lease);
 }

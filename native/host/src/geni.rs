@@ -15,6 +15,8 @@ mod assistant;
 #[cfg(feature = "geni-api")]
 pub(crate) mod checks;
 #[cfg(feature = "geni-api")]
+pub(crate) mod collab;
+#[cfg(feature = "geni-api")]
 mod connections;
 #[cfg(feature = "geni-api")]
 pub(crate) mod goals;
@@ -25,17 +27,28 @@ mod memory;
 #[cfg(feature = "geni-api")]
 pub(crate) mod models;
 #[cfg(feature = "geni-api")]
+mod older;
+#[cfg(feature = "geni-api")]
 mod skills;
 #[cfg(feature = "geni-api")]
 mod storage;
 #[cfg(feature = "geni-api")]
 pub(crate) mod subjects;
 #[cfg(feature = "geni-api")]
+pub(crate) mod team;
+#[cfg(feature = "geni-api")]
+mod threads;
+#[cfg(feature = "geni-api")]
+pub(crate) use threads::Assignments;
+#[cfg(feature = "geni-api")]
 pub(crate) mod work;
 #[cfg(feature = "geni-api")]
 pub(crate) mod workspace;
 #[cfg(feature = "geni-api")]
 pub(crate) mod writing;
+
+#[cfg(feature = "geni-api")]
+const HIDDEN: &str = "Restore this profile in Agent profiles before Geni uses it.";
 
 /// The AI account that Geni uses outside named workspaces.
 #[cfg(feature = "geni-api")]
@@ -137,6 +150,9 @@ pub(crate) struct ChatOptions {
     /// This question can read agent work and prepare changes.
     #[cfg(feature = "geni-api")]
     work: Option<work::Job>,
+    /// It belongs to the conversation about one item.
+    #[cfg(feature = "geni-api")]
+    thread: Option<togle_session::geni_threads::Asked>,
 }
 
 impl ChatOptions {
@@ -149,12 +165,19 @@ impl ChatOptions {
             skill,
             #[cfg(feature = "geni-api")]
             work: None,
+            #[cfg(feature = "geni-api")]
+            thread: None,
         }
     }
 
     #[cfg(feature = "geni-api")]
     pub fn work(self, job: Option<work::Job>) -> Self {
         Self { work: job, ..self }
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub fn thread(self, thread: Option<togle_session::geni_threads::Asked>) -> Self {
+        Self { thread, ..self }
     }
 }
 
@@ -354,9 +377,15 @@ impl Geni {
             chat_model: None,
             assistant: None,
             storage: None,
+            unavailable: false,
         };
+        let profile = connection.profile.as_deref();
+        connection.unavailable = profile.is_some_and(|id| !account::offered(&self.root, id));
         if connection.connected() {
-            connection.assistant = Some(assistant::current(&self.root, &connection)?);
+            connection.assistant = match assistant::current(&self.root, &connection) {
+                Err(_) if connection.unavailable => None,
+                assistant => Some(assistant?),
+            };
         }
         Ok((connection, credential))
     }
@@ -366,7 +395,10 @@ impl Geni {
         {
             let (mut connection, _) = self.active()?;
             if connection.connected() {
-                connection.chat_model = Some(models::current(&self.root, &connection)?);
+                connection.chat_model = match models::current(&self.root, &connection) {
+                    Err(_) if connection.unavailable => None,
+                    model => Some(model?),
+                };
             }
             connection.storage = self.storage_notice();
             Ok(connection)
@@ -383,6 +415,7 @@ impl Geni {
                 assistant: None,
                 chat_model: None,
                 storage: None,
+                unavailable: false,
             })
         }
     }
@@ -418,7 +451,7 @@ impl Geni {
         #[cfg(not(feature = "geni-api"))]
         {
             let _ = (&self.root, model, key);
-            bail!("Connect a model in a Native Dev desktop host")
+            bail!("This build of Togle can’t connect an AI model")
         }
     }
 
@@ -455,13 +488,14 @@ impl Geni {
                 "Finish the current Geni request before switching connections"
             );
             account::profile(&self.root, &profile)?;
+            ensure!(account::offered(&self.root, &profile), HIDDEN);
             self.choose(&Source::Profile(profile))?;
             self.connection()
         }
         #[cfg(not(feature = "geni-api"))]
         {
             let _ = profile;
-            bail!("Connect a model in a Native Dev desktop host")
+            bail!("This build of Togle can’t connect an AI model")
         }
     }
 
@@ -481,8 +515,9 @@ impl Geni {
                 .last()
                 .filter(|m| m.user)
                 .ok_or_else(|| anyhow::anyhow!("Enter a question."))?;
+            let topic = options.thread.as_ref().map(|thread| &thread.topic);
             let (pending, transcript) =
-                history::Pending::prepare(self, context, at, &question.text)?;
+                history::Pending::prepare(self, context, at, &question.text, topic)?;
             // The desktop owns every earlier turn, also for older clients
             // that still include a transcript with their last question.
             messages = transcript;
@@ -490,6 +525,10 @@ impl Geni {
         } else {
             None
         };
+        #[cfg(feature = "geni-api")]
+        if let Some(thread) = &options.thread {
+            threads::name(&mut messages, &thread.about);
+        }
         #[cfg(not(feature = "geni-api"))]
         let _ = options.history;
         let mode = if let Some(skill) = options.skill.as_ref() {
@@ -636,7 +675,7 @@ impl Geni {
         #[cfg(not(feature = "geni-api"))]
         {
             let _ = (messages, mode, context, profiles);
-            bail!("Connect a model in a Native Dev desktop host")
+            bail!("This build of Togle can’t connect an AI model")
         }
     }
 

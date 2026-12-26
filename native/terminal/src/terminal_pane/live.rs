@@ -4,14 +4,16 @@ mod watch;
 mod writer;
 mod writes;
 
-use anyhow::{Context, Result, bail};
+use crate::launcher::refresh::MOMENT;
+use anyhow::{Result, anyhow, bail};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::{Frame, Terminal};
+use togle_native_terminal::{Frame, Terminal, canvas::after};
 use togle_session::{Action, Provider, Reply, Screen, ScreenView, Session, Wheel};
+pub(crate) use writer::Order;
 
 pub(super) struct InputNotice {
     pub message: String,
@@ -50,6 +52,9 @@ impl ResizeRetry {
     }
 }
 
+/// What the host did with an order. A handover comes with its program.
+pub(crate) type Told = (Order, Result<Option<PathBuf>>);
+
 pub(crate) struct Live {
     pub(crate) client: writer::Connection,
     serial: u64,
@@ -83,6 +88,9 @@ pub(crate) struct Live {
     pub(crate) handed_back: bool,
     /// Typed words that the program did not take yet.
     outbox: writes::Writes,
+    /// What someone asked of the program, and whether that went out.
+    order: Option<(Order, bool)>,
+    told: Option<Told>,
     pub(crate) ended: bool,
     /// Comes with each screen of a host that packs them. Such a host also
     /// takes large sizes.
@@ -115,6 +123,8 @@ impl Live {
             typed: None,
             handed_back: false,
             outbox: writes::Writes::default(),
+            order: None,
+            told: None,
             ended: false,
             view: None,
         })
@@ -123,6 +133,7 @@ impl Live {
     /// Starts over with the same program after the connection ended.
     pub(super) fn reconnect(&mut self) -> Result<()> {
         self.pause_screen();
+        self.lose_order();
         self.client = Client::connect(&self.endpoint)?.into();
         self.output = 0;
         self.revision = None;
@@ -247,7 +258,9 @@ impl Live {
                         return Ok(None);
                     }
                     Some(Reply::Error(error)) => bail!("{error}"),
-                    Some(_) => bail!("Could not read the host terminal screen"),
+                    Some(_) => {
+                        bail!("Could not read this terminal’s screen. Open the session again.")
+                    }
                     None => return Ok(None),
                 }
             };
@@ -278,7 +291,7 @@ impl Live {
             _ => bail!("Could not read terminal output"),
         };
         if output.start != self.output {
-            bail!("This session exceeded its retained output. A fresh screen is required.");
+            bail!("This terminal printed more than Togle keeps. Open the session again.");
         }
         self.output = output.next;
         self.end(output.exit_code.is_some());
@@ -388,6 +401,7 @@ impl Live {
             // A failed screen invalidates the connection. Drop the returning
             // client so the server releases its lease even on a late receipt.
             self.client.abandon();
+            self.lose_order();
             return Ok(());
         }
         writes::released(self.client.call(Action::Release {
@@ -397,7 +411,7 @@ impl Live {
 
     pub(super) fn suspend(&mut self, ctx: Option<&egui::Context>) -> Result<Option<InputNotice>> {
         let note = if let Some(ctx) = ctx {
-            let note = self.collect()?;
+            let note = self.collect(ctx)?;
             self.dispatch(ctx)?;
             note
         } else {
@@ -468,17 +482,103 @@ impl Live {
             after(ctx, left);
             return;
         }
-        // The program keeps the size that it has from here.
+        self.lend();
+    }
+
+    /// Gives the input away. The program keeps the size that it has from
+    /// here. Returns false while the connection is busy.
+    pub(super) fn lend(&mut self) -> bool {
+        if self.input.is_none() {
+            return !self.pending_input();
+        }
+        if self.sending() {
+            return false;
+        }
         let grid = self.grid;
         let _ = self.release();
         self.grid = grid;
+        true
     }
 
     /// Restore the connection before dispatching anything accepted while it
     /// was on the worker. A failed batch invalidates every dependent suffix.
-    pub(super) fn collect(&mut self) -> Result<Option<InputNotice>> {
+    pub(super) fn collect(&mut self, ctx: &egui::Context) -> Result<Option<InputNotice>> {
+        self.collect_within(Duration::ZERO, ctx)
+    }
+
+    fn collect_within(
+        &mut self,
+        left: Duration,
+        ctx: &egui::Context,
+    ) -> Result<Option<InputNotice>> {
+        let note = self.take_done(left);
+        if note.is_err() {
+            self.lose_order();
+        }
+        // An order waits while a read has the connection.
+        self.start_order(ctx);
+        note
+    }
+
+    /// Asks something of the program. A quick host has done it in this frame.
+    /// A second press changes nothing while the first one is on its way.
+    pub(crate) fn order(&mut self, ctx: &egui::Context, order: Order) -> Result<()> {
+        if self.order.is_some() {
+            return Ok(());
+        }
+        if self.pending_input() {
+            bail!("{}", order.waits_for_keys());
+        }
+        self.order = Some((order, false));
+        self.start_order(ctx);
+        let until = Instant::now() + MOMENT;
+        while self.order.is_some() {
+            let left = until.saturating_duration_since(Instant::now());
+            // A connection that broke says so on the pane as well.
+            if self.collect_within(left, ctx).is_err() || left.is_zero() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The order that has no answer yet.
+    pub(crate) fn ordered(&self) -> Option<Order> {
+        self.order.map(|(order, _)| order)
+    }
+
+    /// What came of the last order, once.
+    pub(crate) fn told(&mut self) -> Option<Told> {
+        self.told.take()
+    }
+
+    fn start_order(&mut self, ctx: &egui::Context) {
+        let Some((order, false)) = self.order else {
+            return;
+        };
+        if self.writer_busy() {
+            return;
+        }
+        self.order = Some((order, true));
+        let (session, pid, input) = (self.session, self.agent_pid, self.input);
+        let started = self.client.start(ctx, 0, move |client| {
+            writer::carry_out(client, session, pid, input, order)
+        });
+        if started.is_err() {
+            self.lose_order();
+        }
+    }
+
+    /// The connection is gone, and with it the answer.
+    fn lose_order(&mut self) {
+        if let Some((order, _)) = self.order.take() {
+            self.told = Some((order, Err(anyhow!("{}", order.unconfirmed()))));
+        }
+    }
+
+    fn take_done(&mut self, left: Duration) -> Result<Option<InputNotice>> {
         let mut note = None;
-        let done = self.client.poll()?;
+        let done = self.client.poll(left)?;
         let denied = matches!(done, Some(writer::Done::Denied(_)));
         match done {
             Some(writer::Done::Input(Ok((sequence, notice)))) if !self.ended => {
@@ -501,6 +601,24 @@ impl Live {
                 }
                 note = Some(error.to_string());
             }
+            Some(writer::Done::Ordered(result, input)) => {
+                let Some((order, _)) = self.order.take() else {
+                    return Ok(None);
+                };
+                let keeps = self.input.is_some() && input.is_some();
+                if !keeps && order != Order::Type {
+                    self.grid = None;
+                }
+                self.input = input.filter(|_| !self.ended);
+                if result.is_ok() {
+                    self.handed_back = match order {
+                        Order::HandBack(_) => true,
+                        Order::Type => self.handed_back,
+                        Order::Finish(_) | Order::Stop => false,
+                    };
+                }
+                self.told = Some((order, result));
+            }
             Some(writer::Done::Read(epoch, result)) => {
                 let reply = result?;
                 if epoch == self.read_epoch {
@@ -510,38 +628,6 @@ impl Live {
             _ => {}
         }
         Ok(note.map(|message| InputNotice { message, denied }))
-    }
-
-    pub(crate) fn finish_agent(&mut self, pid: u32) -> Result<()> {
-        if self.client.reading() {
-            bail!("The terminal is refreshing. Try again in a moment.");
-        }
-        if self.sending() {
-            bail!("Wait for the paste to finish before ending the agent.");
-        }
-        let temporary_input = self.input.is_none();
-        if temporary_input {
-            self.take_input()?;
-        }
-        let sequence = self
-            .input
-            .context("Take input on the agent terminal first")?;
-        let result = self.client.call(Action::FinishAgent {
-            session: self.session,
-            pid,
-            sequence,
-        });
-        if matches!(result, Ok(Reply::Queued)) {
-            self.input = Some(sequence + 1);
-        }
-        if temporary_input {
-            let _ = self.release();
-        }
-        match result? {
-            Reply::Queued => Ok(()),
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("Could not confirm the agent exit"),
-        }
     }
 
     /// Asks once for each size. Another window can choose its own afterwards,
@@ -609,6 +695,11 @@ impl Live {
         Some(self.kept.unwrap_or(scrolled))
     }
 
+    /// How many rows back the last screen from the host is.
+    pub(super) fn shown(&self) -> u32 {
+        self.painted_history
+    }
+
     pub(super) fn history(&mut self, rows: u32) {
         let rows = rows.min(HISTORY);
         if self.history_rows != rows {
@@ -639,37 +730,10 @@ impl Live {
             self.history(back as u32);
         }
     }
-
-    pub(crate) fn stop(&mut self) -> Result<()> {
-        if self.sending() {
-            bail!("The terminal is busy. Try again in a moment.")
-        }
-        let temporary_input = self.input.is_none();
-        if temporary_input {
-            self.take_input()?;
-        }
-        let result = match self.client.call(Action::Stop {
-            session: self.session,
-        }) {
-            Ok(Reply::Ok) => Ok(()),
-            Ok(Reply::Error(error)) => Err(anyhow::anyhow!("{error}")),
-            Ok(_) => Err(anyhow::anyhow!("Could not close the shell pane")),
-            Err(error) => Err(error.into()),
-        };
-        if temporary_input && result.is_err() {
-            let _ = self.release();
-        }
-        result
-    }
 }
 
-/// egui subtracts the predicted frame duration. Keep a short poll or the
-/// last few milliseconds of the lease from becoming a busy redraw loop.
-pub(crate) fn after(ctx: &egui::Context, wait: Duration) {
-    let frame =
-        ctx.input(|input| Duration::try_from_secs_f32(input.predicted_dt).unwrap_or_default());
-    ctx.request_repaint_after(wait.saturating_add(frame));
-}
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 #[test]

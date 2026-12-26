@@ -105,9 +105,52 @@ pub(crate) fn end_tree(pid: u32, patience: Duration) -> bool {
 }
 
 /// Whether a program runs that has started another one.
-#[cfg(test)]
 pub(crate) fn has_started(pid: u32) -> bool {
     !below(&system::list(), pid).is_empty()
+}
+
+/// The file of a program of this user, or at least its name.
+pub(crate) fn program(pid: u32) -> Option<String> {
+    let mut all = system::list().into_iter();
+    all.find(|process| process.pid == pid)
+        .map(|process| process.name)
+}
+
+/// A program with the ones that started it, from the last to the first that
+/// still runs. Empty when nobody can say anything about it.
+pub(crate) fn above(pid: u32) -> Vec<Above> {
+    #[cfg(windows)]
+    let all = system::list();
+    #[cfg(windows)]
+    let find = |pid| all.iter().find(|process| process.pid == pid).cloned();
+    #[cfg(unix)]
+    let find = system::one;
+    chain(find, pid)
+}
+
+/// One program of such a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Above {
+    pub pid: u32,
+    pub name: String,
+}
+
+fn chain(find: impl Fn(u32) -> Option<Process>, pid: u32) -> Vec<Above> {
+    let mut row: Vec<Above> = Vec::new();
+    let mut next = find(pid);
+    while let Some(process) = next {
+        row.push(Above {
+            pid: process.pid,
+            name: process.name,
+        });
+        // Windows gives the number of an ended program to a new one, and macOS
+        // tells whole seconds only.
+        let latest = process.started + Duration::from_secs(2);
+        next = find(process.parent)
+            .filter(|parent| parent.started <= latest)
+            .filter(|parent| row.iter().all(|known| known.pid != parent.pid));
+    }
+    row
 }
 
 /// The words that a program was started with.
@@ -388,6 +431,11 @@ mod system {
         pids.filter_map(|pid| read(pid, boot, rate)).collect()
     }
 
+    pub fn one(pid: u32) -> Option<Process> {
+        let (boot, rate) = clock()?;
+        read(pid, boot, rate)
+    }
+
     pub fn words(pid: u32) -> Option<Vec<String>> {
         let line = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
         let words = line
@@ -444,6 +492,36 @@ mod system {
         text.lines().filter_map(row).collect()
     }
 
+    pub fn one(pid: u32) -> Option<Process> {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // The system writes at most `size` bytes. Zeros are a valid value.
+        let info = unsafe {
+            let read = libc::proc_pidinfo(
+                pid.try_into().ok()?,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            );
+            (read == size).then(|| info.assume_init())?
+        };
+        let long = info.pbi_name.iter().take_while(|letter| **letter != 0);
+        let short = info.pbi_comm.iter().take_while(|letter| **letter != 0);
+        let name: Vec<u8> = long.map(|letter| *letter as u8).collect();
+        let name = if name.is_empty() {
+            short.map(|letter| *letter as u8).collect()
+        } else {
+            name
+        };
+        Some(Process {
+            pid,
+            parent: info.pbi_ppid,
+            started: SystemTime::UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec),
+            name: String::from_utf8_lossy(&name).into_owned(),
+        })
+    }
+
     pub fn words(pid: u32) -> Option<Vec<String>> {
         let mut ps = Command::new("/bin/ps");
         ps.args(["-ww", "-o", "args=", "-p", &pid.to_string()]);
@@ -498,6 +576,14 @@ mod tests {
         assert!(found(300, 310).is_empty());
         let tree: BTreeSet<u32> = below(&all, 20).iter().map(|p| p.pid).collect();
         assert_eq!(tree, BTreeSet::from([21, 22]));
+        let above = |pid| -> Vec<u32> {
+            let find = |pid| all.iter().find(|process| process.pid == pid).cloned();
+            let above = chain(find, pid).into_iter();
+            above.map(|process| process.pid).collect()
+        };
+        assert_eq!(above(22), [22, 21, 20, 10]);
+        assert_eq!(above(50), [50], "Its parent began later.");
+        assert!(above(99).is_empty());
         for name in ["/bin/zsh", "-bash", "C:\\Windows\\cmd.exe", "pwsh"] {
             assert!(shell(name), "{name}");
         }

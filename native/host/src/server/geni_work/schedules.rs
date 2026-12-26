@@ -20,7 +20,7 @@ use togle_session::{
 
 const MOST: usize = 40;
 const RUNNING: &str = "This job runs now. Change it when the run is over.";
-const ELSEWHERE: &str = "Manage meeting jobs in Meetings.";
+const ELSEWHERE: &str = "Manage meeting jobs in Calendar.";
 
 pub(super) const OPERATIONS: &[Operation] = &[
     read(
@@ -107,6 +107,7 @@ pub(super) fn repeats(repeat: Repeat) -> &'static str {
         Repeat::Once => "Once",
         Repeat::Daily => "Daily",
         Repeat::Weekdays => "Every weekday",
+        Repeat::Weekly => "Weekly",
         Repeat::Every30Minutes => "Every 30 minutes",
     }
 }
@@ -447,6 +448,9 @@ fn set_enabled(host: &mut Host, question: &mut Question, args: &Args<'_>) -> Res
     let schedule = &job.schedule;
     let when = format!("{} at {}", repeats(schedule.repeat), schedule.time);
     review.facts.push(Fact::new("When", when));
+    if enabled {
+        review.quote = task(&job);
+    }
     let done = if enabled {
         "Schedule resumed"
     } else {
@@ -494,11 +498,20 @@ fn run(host: &mut Host, question: &mut Question, args: &Args<'_>) -> Result<Draf
     Ok(run_now(host, &job, "Run now"))
 }
 
+/// What the agent will do. A check of a service has fixed instructions, and
+/// its title says enough.
+fn task(job: &ScheduledJob) -> Option<String> {
+    let text = job.schedule.instructions.trim();
+    let own = job.schedule.service.is_none() && job.schedule.meeting.is_none();
+    (own && !text.is_empty()).then(|| crate::credentials::redacted(text, text.len()))
+}
+
 /// The review for a run between two scheduled ones.
 pub(super) fn run_now(host: &Host, job: &ScheduledJob, title: &str) -> Draft {
     let mut review = base(title, "Review agent call", job);
     let agent = host.agent_name(&job.schedule.profile);
     review.facts.push(Fact::new("Agent", agent));
+    review.quote = task(job);
     let note = Note::new(format!("Started {}", job.schedule.title), "Run now");
     let action = Action::RunScheduledJob {
         id: job.id,
@@ -542,6 +555,34 @@ mod tests {
         );
         let named = when(Some("tomorrow"), Some("08:30"), Repeat::Once, zone(), now).unwrap();
         assert_eq!(named.day, "2026-12-24");
+    }
+
+    /// The words of a review say what the agent will do.
+    #[test]
+    fn a_review_shows_the_instructions_that_someone_wrote() {
+        let job = |service| ScheduledJob {
+            id: 4,
+            version: 1,
+            schedule: togle_session::Schedule {
+                title: "Release check".into(),
+                instructions: " Run the tests\nand fix them ".into(),
+                profile: "p".into(),
+                folder: "/shop".into(),
+                first_day: "2026-12-01".into(),
+                time: "09:00".into(),
+                timezone: "UTC".into(),
+                repeat: Repeat::Daily,
+                service,
+                meeting: None,
+            },
+            enabled: true,
+            enable_on_success: false,
+            next_at: None,
+            latest: None,
+        };
+        let shown = task(&job(None));
+        assert_eq!(shown.as_deref(), Some("Run the tests\nand fix them"));
+        assert_eq!(task(&job(Some(togle_session::Service::Email))), None);
     }
 
     #[test]

@@ -47,6 +47,19 @@ fn a_check_link_preserves_the_service_and_host_and_never_replaces_a_draft() {
     }
 }
 
+/// SRC-11: the question names the account and the computer that Geni opens.
+#[test]
+fn a_status_question_names_the_account_and_its_computer() {
+    let mut draft = super::super::PromptDraft::default();
+    let question = Suggestion::review(Service::Email, "Work", "Studio PC").unwrap();
+    assert!(prefill(&mut draft, question));
+    assert_eq!(draft.text, "Review Work Email checks on Studio PC");
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    for (account, host) in [("", "Studio PC"), ("Work", ""), ("Work", secret.as_str())] {
+        assert!(Suggestion::review(Service::Email, account, host).is_none());
+    }
+}
+
 fn report(query: &Query, ready: bool, state: State) -> Response {
     let other = query.host.id == "vps";
     Response::Options(Report {
@@ -62,7 +75,13 @@ fn report(query: &Query, ready: bool, state: State) -> Response {
             remaining: Some(59),
             ready,
             state,
+            checks: None,
+            job: None,
+            github: None,
         }],
+        reserve: 20,
+        tools: Some(vec!["search_threads".into()]),
+        cli: None,
     })
 }
 impl Panel {
@@ -414,5 +433,114 @@ fn the_guide_never_asks_for_a_command_from_the_source_code() {
         assert_eq!(probe.offers("Copy command"), desktop);
         let computer = "Open Togle on the managing computer and ask Geni there";
         assert_eq!(probe.says(computer), !desktop);
+    }
+}
+
+const APP: &str = "northstar/storefront";
+
+/// This computer offers its GitHub CLI beside the MCP connection.
+fn github(cli: GithubCli, own: State, change: impl Fn(&mut Report)) -> Panel {
+    let mut panel = Panel::default();
+    panel.open(Service::Github, "Set up GitHub checks on this computer");
+    panel.roster(vec![Host::local("Work")]);
+    let query = panel.next(Instant::now(), "").unwrap();
+    let Response::Options(mut answer) = report(&query, true, own) else {
+        unreachable!()
+    };
+    answer.cli = Some(cli);
+    answer.tools = Some(vec!["get_me".into(), "issue_read".into()]);
+    if cli == GithubCli::Ready {
+        let mut choice = answer.choices[0].clone();
+        choice.name = Candidate::through_github(&choice.name, APP);
+        choice.key = "e".repeat(64);
+        choice.offer = "f".repeat(64);
+        choice.state = State::Available;
+        choice.github = Some(APP.into());
+        answer.choices.push(choice);
+    }
+    change(&mut answer);
+    assert!(answer.valid());
+    panel.receive(&query, Some(Response::Options(answer)));
+    panel
+}
+
+/// Someone sees both sources and takes one of them. Only a check that exists
+/// opens by itself, with the source that it has.
+#[test]
+fn nothing_chooses_github_cli_for_someone() {
+    let now = Instant::now();
+    let picked = |panel: &Panel| panel.recommend(now, "").map(|pick| pick.worker);
+    let own = Some("b".repeat(64));
+    let same = |_: &mut Report| {};
+    assert_eq!(
+        picked(&github(GithubCli::Ready, State::Available, same)),
+        None
+    );
+    assert_eq!(
+        picked(&github(GithubCli::Looking, State::Available, same)),
+        None
+    );
+    assert_eq!(
+        picked(&github(GithubCli::Missing, State::Available, same)),
+        own
+    );
+    assert_eq!(
+        picked(&github(GithubCli::Ready, State::NeedsAccess, same)),
+        own
+    );
+    let looking = github(GithubCli::Looking, State::Available, same);
+    assert!(looking.sources[""].due(now + Duration::from_secs(2)));
+}
+
+/// What the agent gets stands there before the first press on "Check".
+#[test]
+fn a_review_says_what_the_agent_gets() {
+    use crate::ui::probe::Probe;
+    use togle_session::{github::ABOUT, reading::promise};
+    let limited = promise(togle_session::Provider::Codex);
+    let seen = |density, mut panel: Panel, worker: &str| {
+        if !worker.is_empty() {
+            panel.selection = Some(Pick {
+                id: String::new(),
+                worker: worker.repeat(64),
+            });
+        }
+        let mut probe = Probe::new(density);
+        probe.show(|ui| {
+            panel.show(ui, density, "", true, false);
+        });
+        probe
+    };
+    let same = |_: &mut Report| {};
+    for density in [Density::Desktop, Density::Touch] {
+        let make = || github(GithubCli::Ready, State::Available, same);
+        let list = seen(density, make(), "");
+        assert!(list.offers("Reports, GitHub CLI, northstar/storefront"));
+        assert!(list.offers("Reports, MCP connection"));
+
+        let mcp = seen(density, make(), "b");
+        assert!(mcp.says(limited) && mcp.says("GitHub tools: get_me, issue_read"));
+        assert!(!mcp.says(ABOUT));
+
+        let cli = seen(density, make(), "e");
+        assert!(cli.says("GitHub CLI on this computer · northstar/storefront"));
+        assert!(cli.says(ABOUT) && !cli.says("GitHub tools:") && !cli.says(limited));
+
+        let out = github(GithubCli::SignedOut, State::Available, same);
+        let out = seen(density, out, "b");
+        assert!(out.says("Run “gh auth login” there."));
+
+        // A host from before the limits is not described as limited.
+        let older = |report: &mut Report| {
+            (report.tools, report.cli) = (None, None);
+            report.choices.truncate(1);
+        };
+        let older = seen(
+            density,
+            github(GithubCli::Ready, State::Available, older),
+            "b",
+        );
+        assert!(older.says("Togle on this computer is older and doesn’t limit the agent."));
+        assert!(!older.says(limited));
     }
 }

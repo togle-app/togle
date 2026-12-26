@@ -1,6 +1,6 @@
 //! Reopen only an existing shared session from the same pairing. A dev
 //! checkpoint cannot start a session, grant access or supply a terminal frame.
-use super::{Client, PairedSelection, PairedSessions};
+use super::{Client, PairedSelection, PairedSessions, terminal::Line};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -82,15 +82,15 @@ impl PairedSessions {
             return;
         };
         let chat = !view.terminal && row.can_read;
-        let selection = PairedSelection::Open(view.device, view.key);
-        // A task has its own agent here already. This one waits for Agents.
+        let selection = PairedSelection::of(view.device, view.key);
+        // A task has its own agent here already. This one waits for Sessions.
         if self.home.is_some() {
             self.home = Some(Some(selection));
             return;
         }
         self.choose(client, selection);
         if self.show_terminal {
-            self.terminals.close(client);
+            self.terminals.close(&mut Line::of(client));
             self.reset_terminal = false;
             self.terminals.restore_layout(view.panes);
         }

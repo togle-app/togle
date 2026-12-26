@@ -45,9 +45,9 @@ impl Session {
         match self.outside {
             Some(Outside::Terminal | Outside::Window) => Some("It runs in your terminal"),
             Some(Outside::Background) => Some("It runs in a terminal of its own"),
-            Some(Outside::Saved) => Some("Open it in Agents first"),
+            Some(Outside::Saved) => Some("Open it in Sessions first"),
             None if self.cli.is_none() || self.imported.is_some() => {
-                Some("Open it in Agents first")
+                Some("Open it in Sessions first")
             }
             None => None,
         }

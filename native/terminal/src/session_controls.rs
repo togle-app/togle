@@ -1,9 +1,19 @@
-//! Host-only controls for the master CLI. A shell can be active while this
-//! toolbar operates on the agent, so it always uses the primary pane's client.
-use crate::{Live, Workspace};
-use anyhow::{Context, Result, bail, ensure};
+//! Host-only controls for the master CLI. A shell can be active while the
+//! header operates on the agent, so it always uses the primary pane's client.
+use crate::{
+    Live, Workspace,
+    launcher::refresh::Errand,
+    notes::{self, Tone},
+    session_header::{self as header, Around, Intent},
+    terminal_pane::Order,
+};
+use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use std::path::Path;
+use togle_native_terminal::{
+    theme::palette,
+    view::{self, *},
+};
 use togle_session::{Action, Reply};
 
 #[derive(Default)]
@@ -16,6 +26,14 @@ pub(super) enum Controls {
         line: String,
         copied: bool,
     },
+}
+
+/// How a session ends.
+enum End {
+    /// The agent finishes and saves it.
+    Well,
+    Now,
+    Never,
 }
 
 fn quoted(path: &Path, powershell: bool) -> Result<String> {
@@ -51,31 +69,15 @@ fn command(program: &Path, endpoint: &Path, session: u64, pid: u32) -> Result<St
     Ok(format!("{run}{exe} {address} attach {session} {pid}"))
 }
 
-impl Live {
-    fn hand_back(&mut self, endpoint: &Path, pid: u32) -> Result<String> {
-        ensure!(
-            !self.sending(),
-            "Wait for the paste to finish before handing back the terminal."
-        );
-        match self.client.call(Action::HandBackAgent {
-            session: self.session,
-            pid,
-        })? {
-            Reply::AttachProgram(program) => {
-                self.input = None;
-                self.grid = None;
-                self.handed_back = true;
-                command(&program, endpoint, self.session, pid)
-            }
-            Reply::Error(error) => bail!("{error}"),
-            _ => bail!("The host could not hand back this agent"),
-        }
-    }
-}
-
 impl Workspace {
-    pub(super) fn session_header(&mut self, ui: &mut egui::Ui, live: Option<&mut Live>) {
-        use crate::session_header::Intent;
+    /// The header over the terminals. What reaches beyond this session goes
+    /// to the caller.
+    pub(super) fn session_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        live: Option<&mut Live>,
+        around: Around<'_>,
+    ) -> Option<Intent> {
         let live = live.filter(|live| {
             self.terminal_history
                 && self.master.background_job.is_none()
@@ -88,7 +90,8 @@ impl Workspace {
         {
             self.controls = Controls::Normal;
         }
-        let ready = !matches!(self.controls, Controls::ConfirmFinish | Controls::Finishing);
+        let ready = !matches!(self.controls, Controls::ConfirmFinish | Controls::Finishing)
+            && live.as_ref().is_none_or(|live| live.ordered().is_none());
         let can_return = ready
             && live.as_ref().is_some_and(|live| {
                 !live.sending() && live.client.supports_hand_back() && live.host_screen
@@ -97,102 +100,156 @@ impl Workspace {
             && self.master.cli.is_some();
         #[cfg(windows)]
         let can_return = can_return || self.codex.as_ref().is_some_and(|chat| chat.console.ready());
-        self.open_task = None;
-        self.archive_session = None;
         self.heading.model = self.codex.as_ref().and_then(|chat| chat.model());
         let master = &self.master;
+        let below = self.foot;
         let permission = self
             .codex
             .as_mut()
-            .filter(|_| master.agent_item())
+            .filter(|_| master.agent_item() && !below)
             .map(|chat| {
-                |ui: &mut egui::Ui| {
+                Box::new(|ui: &mut egui::Ui| {
                     if let Some(problem) = chat.yolo_control(ui, &mut self.browser, master) {
                         self.message = Some(problem);
                     }
-                }
+                }) as _
             });
-        match self
-            .heading
-            .managed(ui, ready && live.is_some(), can_return, permission)
-        {
-            Some(Intent::Task(id)) => self.open_task = Some(id),
-            Some(Intent::Archive(value)) => self.archive_session = Some(value),
-            Some(Intent::Stop) => self.controls = Controls::ConfirmFinish,
-            Some(Intent::EndCommands) => {
-                let Some(live) = live else { return };
-                let session = live.session;
-                self.heading.commands = false;
-                self.message = Some(match live.client.call(Action::EndCommands { session }) {
-                    Ok(Reply::CommandsEnded(count)) => crate::session_header::ended(count),
-                    Ok(Reply::Error(error)) => error,
-                    _ => "The host could not end the command.".to_owned(),
-                });
+        let can = header::Controls {
+            stop: ready && live.is_some(),
+            hand_back: can_return,
+            permission,
+        };
+        match self.heading.show(ui, around, can)? {
+            Intent::Stop => self.controls = Controls::ConfirmFinish,
+            Intent::EndCommands => {
+                let session = live?.session;
+                if self.ending.is_none() {
+                    let end = Action::EndCommands { session };
+                    self.heading.commands = false;
+                    self.message = Some("Ending the command…".to_owned());
+                    self.ending = Some(Errand::start(&mut self.browser, end));
+                    self.settle_ending();
+                }
             }
-            Some(Intent::HandBack) => {
+            Intent::HandBack => {
                 #[cfg(windows)]
                 if let Some(chat) = &mut self.codex
                     && chat.console.ready()
                 {
                     chat.console.released = true;
                     ui.ctx().request_repaint();
-                    return;
+                    return None;
                 }
-                let Some(live) = live else { return };
-                match live.hand_back(&self.endpoint, self.master.pid) {
-                    Ok(line) => {
-                        self.controls = Controls::HandedBack {
-                            line,
-                            copied: false,
-                        };
-                        self.message = None;
-                    }
-                    Err(error) => self.message = Some(error.to_string()),
-                }
+                let order = Order::HandBack(self.master.pid);
+                self.give_order(ui.ctx(), live?, order);
             }
-            None => (),
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// Asks something of the agent. The controls rest until the host has done
+    /// it. Returns whether the terminal takes the keyboard.
+    pub(super) fn give_order(
+        &mut self,
+        ctx: &egui::Context,
+        live: &mut Live,
+        order: Order,
+    ) -> bool {
+        self.message = None;
+        self.controls = Controls::Normal;
+        if let Err(error) = live.order(ctx, order) {
+            self.message = Some(error.to_string());
+            return false;
+        }
+        self.settle_order(live)
+    }
+
+    /// Shows what the host did with the last order.
+    pub(super) fn settle_order(&mut self, live: &mut Live) -> bool {
+        let Some((order, result)) = live.told() else {
+            return false;
+        };
+        let (endpoint, session) = (&self.endpoint, live.session);
+        let done = result.and_then(|program| match (order, program) {
+            (Order::HandBack(pid), Some(program)) => Ok(Controls::HandedBack {
+                line: command(&program, endpoint, session, pid)?,
+                copied: false,
+            }),
+            (Order::Finish(_), _) => Ok(Controls::Finishing),
+            _ => Ok(Controls::Normal),
+        });
+        self.message = done.as_ref().err().map(ToString::to_string);
+        self.controls = done.unwrap_or_default();
+        let typed = order == Order::Type && self.message.is_none();
+        if typed && let Some(program) = &mut self.master.program {
+            program.words = None;
+        }
+        typed
+    }
+
+    /// Says what became of the commands that someone ended.
+    pub(super) fn settle_ending(&mut self) {
+        let ending = self.ending.as_ref();
+        let Some(reply) = ending.and_then(|ending| ending.take(&self.browser)) else {
+            return;
+        };
+        self.ending = None;
+        self.message = Some(match reply {
+            Ok(Reply::CommandsEnded(count)) => crate::session_header::ended(count),
+            Ok(Reply::Error(error)) => error,
+            _ => "Togle did not confirm the end of the command. Check the terminal.".to_owned(),
+        });
+    }
+
+    /// Asks how the session should end.
+    pub(super) fn finish_confirmation(&mut self, ctx: &egui::Context, live: &mut Live) {
+        if !matches!(self.controls, Controls::ConfirmFinish) {
+            return;
+        }
+        let p = palette(&ctx.style().visuals);
+        let dialog = Dialog {
+            title: "Finish this session?".to_owned(),
+            width: 478.,
+            body: para(
+                "At an empty prompt, the agent finishes and saves its session. Other terminals stay open.",
+            ),
+            footer: vec![
+                btn(p, Look::Plain, "Cancel").on(End::Never),
+                btn(p, Look::Danger, "Force stop")
+                    .tip("Stops the process immediately. Unsaved work may be lost.")
+                    .on(End::Now),
+                btn(p, Look::Primary, "Finish session").on(End::Well),
+            ],
+            close: End::Never,
+        };
+        let id = egui::Id::new(("finish-session", self.master.id));
+        let seen = view::dialog(ctx, id, view::narrow(ctx), dialog);
+        match seen.actions.first() {
+            Some(End::Well) => {
+                self.give_order(ctx, live, Order::Finish(self.master.pid));
+            }
+            Some(End::Now) => {
+                self.give_order(ctx, live, Order::Stop);
+            }
+            Some(End::Never) => self.controls = Controls::Normal,
+            None => {}
         }
     }
 
-    pub(super) fn finish_confirmation(&mut self, ui: &mut egui::Ui, live: &mut Live) {
-        if matches!(self.controls, Controls::ConfirmFinish) {
-            ui.label("Other terminals will stay open.");
-            if ui
-                .button("Finish session")
-                .on_hover_text("Let the agent finish and save its session at an empty prompt.")
-                .clicked()
-            {
-                self.message = live
-                    .finish_agent(self.master.pid)
-                    .err()
-                    .map(|error| error.to_string());
-                self.controls = if self.message.is_none() {
-                    Controls::Finishing
-                } else {
-                    Controls::Normal
-                };
-            }
-            if ui
-                .button("Force stop")
-                .on_hover_text("Stops the process immediately. Unsaved work may be lost.")
-                .clicked()
-            {
-                self.message = live.stop().err().map(|error| error.to_string());
-                self.controls = Controls::Normal;
-            }
-            if ui.button("Cancel").clicked() {
-                self.controls = Controls::Normal;
-            }
-        }
-    }
-
-    pub(super) fn control_notice(&mut self, ui: &mut egui::Ui, ended: bool) {
+    /// `order` is what the host still works on.
+    pub(super) fn control_notice(&mut self, ui: &mut egui::Ui, ended: bool, order: Option<Order>) {
         if ended || self.master.ended {
             self.controls = Controls::Normal;
             return;
         }
+        if let Some(order) = order {
+            notes::line(ui, Tone::Quiet, order.says(), notes::NONE);
+            return;
+        }
         if matches!(self.controls, Controls::Finishing) {
-            ui.label("Asked the agent to finish. Check Terminal for any final prompt.");
+            let words = "Asked the agent to finish. Check Terminal for any final prompt.";
+            notes::line(ui, Tone::Quiet, words, notes::NONE);
             return;
         }
         let Controls::HandedBack { line, copied } = &mut self.controls else {
@@ -203,29 +260,44 @@ impl Workspace {
         } else {
             "your terminal"
         };
-        ui.label(format!("Run this command in {shell} on this computer. Ctrl+] detaches and leaves the agent running."));
-        let mut close = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if *copied { "Copied" } else { "Copy command" })
-                .clicked()
-            {
-                ui.ctx().copy_text(line.clone());
+        let ctx = ui.ctx().clone();
+        let p = palette(ui.visuals());
+        let words = format!(
+            "Run this command in {shell} on this computer. Ctrl+] detaches and leaves the agent running."
+        );
+        let command = block()
+            .mt(12.)
+            .pad((11., 13.))
+            .radius(9.)
+            .fill(p.field)
+            .border(1., p.line)
+            .kid(
+                text(line.as_str())
+                    .face(Face::Mono)
+                    .px(12.)
+                    .line(1.6)
+                    .selectable(),
+            );
+        let copy = if *copied { "Copied" } else { "Copy command" };
+        let dialog = Dialog {
+            title: "Continue in another terminal".to_owned(),
+            width: 478.,
+            body: block().kids([para(words), command]),
+            footer: vec![
+                btn(p, Look::Plain, "Done").on(false),
+                btn(p, Look::Primary, copy).on(true),
+            ],
+            close: false,
+        };
+        let id = egui::Id::new(("handed-back", self.master.id, self.master.pid));
+        let seen = view::dialog(&ctx, id, view::narrow(&ctx), dialog);
+        match seen.actions.first() {
+            Some(true) => {
+                ctx.copy_text(line.clone());
                 *copied = true;
             }
-            close = ui.button("Dismiss").clicked();
-        });
-        ui.push_id((self.master.id, self.master.pid), |ui| {
-            ui.collapsing("View command", |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&*line).monospace())
-                        .wrap()
-                        .selectable(true),
-                );
-            });
-        });
-        if close {
-            self.controls = Controls::Normal;
+            Some(false) => self.controls = Controls::Normal,
+            None => {}
         }
     }
 }

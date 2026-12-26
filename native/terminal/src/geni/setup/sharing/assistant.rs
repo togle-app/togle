@@ -1,7 +1,10 @@
 //! VPS project permissions and the phone's Ask Geni access are independent.
 //! The review names both participants. Each click sends at most one action.
-use super::{ButtonStyle, DESKTOP, Link, Operation, Ui, confirmed, note, page};
-use togle_native_terminal::ui::page::{Card, Confirm, Item, SmallStyle, Tip, Words, small_button};
+use super::{
+    Choice, Line, Link, Look, Operation, Ui, confirmed,
+    draw::{self, Question as Ask},
+    note, press, warning,
+};
 use togle_session::server_setup::assistant::{Access, Action, Change, Connection, Request, Review};
 
 #[derive(Default)]
@@ -49,7 +52,7 @@ impl Question {
             ),
             Action::Revoke {} => (
                 format!("Remove access for {phone} on {server}?"),
-                "This also removes access to saved history and To-do checks through Geni. Project permissions and the VPS connection stay the same.",
+                "This also removes access to saved history and automatic tasks through Geni. Project permissions and the VPS connection stay the same.",
                 "Remove access",
             ),
             Action::ShareHistory {} => (
@@ -89,43 +92,46 @@ impl Assistant {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, link: &Link) -> Option<Operation> {
-        page::section(ui, DESKTOP, "Ask Geni on this VPS", None);
+        draw::section(ui, "Ask Geni on this VPS");
         let Some(review) = self.review.clone() else {
-            Tip::Warning.show(ui, DESKTOP, "Couldn’t read the Geni settings. Check the VPS and the phone pairing, then read them again.");
-            let again = "Check Geni access again";
-            return small_button(ui, DESKTOP, again, SmallStyle::Main, true)
-                .clicked()
+            warning(
+                ui,
+                "Couldn’t read the Geni settings. Check the VPS and the phone pairing, then read them again.",
+            );
+            return press(ui, Look::Primary, "Check Geni access again", true)
                 .then(|| link.assistant(None));
         };
         let phone = &link.recipient.name;
         let server = &link.name;
-        Card::Plain.show(ui, DESKTOP, |ui| {
-            let connection = match review.connection {
-                Connection::Api => "VPS connection · API model",
-                Connection::Codex => "VPS connection · Codex",
-                Connection::Empty => "No AI connection on this VPS",
-                Connection::Unavailable => "Check the AI connection on this VPS",
-            };
-            Words::Title.show(ui, DESKTOP, connection);
-            note(
-                ui,
-                match review.access {
-                    Access::Off => "Phone access off",
-                    Access::Ask => "Ask Geni allowed · Saved history private",
-                    Access::History => "Ask Geni allowed · Saved history shared",
-                },
-            );
-        });
+        let connection = match review.connection {
+            Connection::Api => "VPS connection · API model",
+            Connection::Codex => "VPS connection · Codex",
+            Connection::Empty => "No AI connection on this VPS",
+            Connection::Unavailable => "Check the AI connection on this VPS",
+        };
+        let access = match review.access {
+            Access::Off => "Phone access off",
+            Access::Ask => "Ask Geni allowed · Saved history private",
+            Access::History => "Ask Geni allowed · Saved history shared",
+        };
+        draw::card(
+            ui,
+            [
+                Line::Strong(connection.to_owned()),
+                Line::Small(access.to_owned()),
+            ],
+        );
         if let Some(action) = self.choice {
             let question = Question::new(action, &review, phone, server)?;
             let apply = format!("{} on {server}", question.apply);
-            let ask = Confirm {
+            let ask = Ask {
                 title: &question.title,
-                text: question.text,
+                about: question.text,
                 yes: &apply,
+                takes: matches!(action, Action::Revoke {} | Action::HideHistory {}),
                 no: "Cancel",
             };
-            match ask.show(ui, DESKTOP, true) {
+            match ask.show(ui) {
                 Some(true) => {
                     self.saving = true;
                     return Some(link.assistant(Some(Change {
@@ -157,18 +163,16 @@ impl Assistant {
             (Action::HideHistory {}, "Stop sharing saved Geni history"),
             (Action::Revoke {}, "Remove Ask Geni access"),
         ] {
-            let style = match action {
-                Action::Allow {} => ButtonStyle::Primary,
-                Action::Revoke {} => ButtonStyle::Danger,
-                _ => ButtonStyle::Secondary,
+            let look = match action {
+                Action::Allow {} => Look::Primary,
+                Action::Revoke {} => Look::Danger,
+                _ => Look::Outline,
             };
-            if review.allows(action) && super::press(ui, label, style, true) {
+            if review.allows(action) && press(ui, look, label, true) {
                 self.choice = Some(action);
             }
         }
-        small_button(ui, DESKTOP, "Refresh Geni access", SmallStyle::Quiet, true)
-            .clicked()
-            .then(|| link.assistant(None))
+        press(ui, Look::Text, "Refresh Geni access", true).then(|| link.assistant(None))
     }
 
     /// The signed-in profiles of a server that has no connection for Geni.
@@ -181,14 +185,12 @@ impl Assistant {
             return;
         }
         note(ui, "Choose an existing Codex sign-in for Geni on this VPS.");
-        Card::Rows.show(ui, DESKTOP, |ui| {
-            for (index, name) in review.profiles.iter().enumerate() {
-                let label = format!("Use {name}");
-                let row = Item::new(name, "").label(&label).divided(index > 0);
-                if row.show(ui, DESKTOP, true).clicked() {
-                    self.choice = Some(Action::Connect { index: index as u8 });
-                }
-            }
+        let profiles = review.profiles.iter().enumerate().map(|(index, name)| {
+            let index = index as u8;
+            Choice::new(format!("Use {name}"), Action::Connect { index })
         });
+        if let Some(action) = draw::choices(ui, "profiles", profiles.collect()) {
+            self.choice = Some(action);
+        }
     }
 }

@@ -1,88 +1,182 @@
-use egui::{
-    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Theme,
-    Visuals,
-};
-use std::sync::LazyLock;
+#[cfg(windows)]
+use egui::FontData;
+use egui::{Color32, Context, CornerRadius, FontDefinitions, FontId, Id, Stroke, Theme, Visuals};
 
+pub mod fonts;
 mod motion;
 pub use motion::set_reduced_motion;
 
-/// The product palette.
+/// The product palette, by the names of the design.
 pub struct Palette {
+    pub dark: bool,
+    pub rail: Color32,
+    pub list: Color32,
+    /// The page itself.
+    pub paper: Color32,
+    pub raised: Color32,
+    pub strong: Color32,
+    /// Dialogs, menus and notes above the page.
+    pub float: Color32,
+    pub field: Color32,
+    pub line: Color32,
+    /// A line inside a card.
+    pub hair: Color32,
+    pub border: Color32,
+    pub ink: Color32,
+    pub body: Color32,
+    pub muted: Color32,
+    pub faint: Color32,
+    pub accent: Color32,
+    pub tint: Color32,
+    pub tint2: Color32,
+    pub picked: Color32,
+    pub accent_line: Color32,
+    pub violet: Color32,
+    pub btn: Color32,
+    pub btn_hover: Color32,
+    pub ok: Color32,
+    pub ok_bg: Color32,
+    pub warn: Color32,
+    pub warn_bg: Color32,
+    pub bad: Color32,
+    pub bad_bg: Color32,
+    pub peach: Color32,
+    pub glow: Color32,
+    /// Over the page while a dialog is open.
+    pub veil: Color32,
+    // The names that parts from before the design use.
     pub bg: Color32,
     pub surface: Color32,
     pub stage: Color32,
-    pub ink: Color32,
-    pub muted: Color32,
-    pub line: Color32,
-    pub accent: Color32,
     pub accent_soft: Color32,
     pub wait: Color32,
     pub wait_soft: Color32,
-    pub ok: Color32,
     pub ok_soft: Color32,
-    pub raised: Color32,
     pub danger: Color32,
     pub danger_soft: Color32,
 }
 
+const fn hex(rgb: u32) -> Color32 {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
 const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(238, 240, 245),
-    surface: Color32::WHITE,
-    stage: Color32::from_rgb(223, 227, 236),
-    ink: Color32::from_rgb(22, 26, 36),
-    muted: Color32::from_rgb(88, 96, 118),
-    line: Color32::from_rgb(211, 216, 226),
-    accent: Color32::from_rgb(67, 80, 207),
-    accent_soft: Color32::from_rgb(228, 231, 255),
-    wait: Color32::from_rgb(149, 92, 6),
-    wait_soft: Color32::from_rgb(252, 239, 211),
-    ok: Color32::from_rgb(8, 115, 92),
-    ok_soft: Color32::from_rgb(214, 240, 231),
-    raised: Color32::from_rgb(232, 235, 242),
-    danger: Color32::from_rgb(185, 45, 45),
-    danger_soft: Color32::from_rgb(253, 224, 224),
+    dark: false,
+    rail: hex(0xf3f5fa),
+    list: hex(0xfafbfe),
+    paper: hex(0xffffff),
+    raised: hex(0xf1f4fa),
+    strong: hex(0xe6eaf3),
+    float: hex(0xffffff),
+    field: hex(0xf6f7fb),
+    line: hex(0xdfe3ed),
+    hair: hex(0xe9ecf3),
+    border: hex(0xcbd1df),
+    ink: hex(0x171b29),
+    body: hex(0x30374a),
+    muted: hex(0x57637b),
+    faint: hex(0x616e86),
+    accent: hex(0x4756ca),
+    tint: hex(0xe9edff),
+    tint2: hex(0xe2e8ff),
+    picked: hex(0xeaeefe),
+    accent_line: hex(0xc1cbfc),
+    violet: hex(0x525edb),
+    btn: hex(0x4957d6),
+    btn_hover: hex(0x3c48bc),
+    ok: hex(0x087961),
+    ok_bg: hex(0xdef7ec),
+    warn: hex(0x915716),
+    warn_bg: hex(0xfff1d9),
+    bad: hex(0xb4383b),
+    bad_bg: hex(0xfce9e9),
+    peach: hex(0xc7693f),
+    glow: Color32::from_rgba_premultiplied(8, 9, 20, 23),
+    veil: Color32::from_rgba_premultiplied(7, 8, 15, 89),
+    bg: hex(0xf3f5fa),
+    surface: hex(0xffffff),
+    stage: hex(0xe7eaf2),
+    accent_soft: hex(0xe9edff),
+    wait: hex(0x915716),
+    wait_soft: hex(0xfff1d9),
+    ok_soft: hex(0xdef7ec),
+    danger: hex(0xb4383b),
+    danger_soft: hex(0xfce9e9),
 };
 
 const DARK: Palette = Palette {
-    bg: Color32::from_rgb(15, 17, 21),
-    surface: Color32::from_rgb(23, 27, 35),
-    stage: Color32::from_rgb(8, 10, 14),
-    ink: Color32::from_rgb(233, 236, 245),
-    muted: Color32::from_rgb(160, 167, 188),
-    line: Color32::from_rgb(43, 49, 66),
-    accent: Color32::from_rgb(152, 165, 255),
-    accent_soft: Color32::from_rgb(32, 38, 77),
-    wait: Color32::from_rgb(229, 184, 101),
-    wait_soft: Color32::from_rgb(53, 42, 16),
-    ok: Color32::from_rgb(85, 211, 182),
-    ok_soft: Color32::from_rgb(15, 50, 44),
-    raised: Color32::from_rgb(30, 35, 48),
-    danger: Color32::from_rgb(255, 122, 122),
-    danger_soft: Color32::from_rgb(58, 32, 38),
+    dark: true,
+    rail: hex(0x11141b),
+    list: hex(0x151820),
+    paper: hex(0x191d26),
+    raised: hex(0x202530),
+    strong: hex(0x292e3a),
+    float: hex(0x20242e),
+    field: hex(0x151920),
+    line: hex(0x2a2f3b),
+    hair: hex(0x262b37),
+    border: hex(0x394051),
+    ink: hex(0xf0f2f9),
+    body: hex(0xdce0ed),
+    muted: hex(0xa3abc0),
+    faint: hex(0x939bb1),
+    accent: hex(0xa6b2ff),
+    tint: hex(0x252b48),
+    tint2: hex(0x272e54),
+    picked: hex(0x222943),
+    accent_line: hex(0x3b4574),
+    violet: hex(0x6873fa),
+    btn: hex(0x5562e2),
+    btn_hover: hex(0x6470ee),
+    ok: hex(0x66d8bd),
+    ok_bg: hex(0x173830),
+    warn: hex(0xf2bf78),
+    warn_bg: hex(0x3b3022),
+    bad: hex(0xff918e),
+    bad_bg: hex(0x41272d),
+    peach: hex(0xedab84),
+    glow: Color32::from_rgba_premultiplied(13, 13, 28, 29),
+    veil: Color32::from_rgba_premultiplied(2, 3, 7, 145),
+    bg: hex(0x11141b),
+    surface: hex(0x191d26),
+    stage: hex(0x0b0d12),
+    accent_soft: hex(0x252b48),
+    wait: hex(0xf2bf78),
+    wait_soft: hex(0x3b3022),
+    ok_soft: hex(0x173830),
+    danger: hex(0xff918e),
+    danger_soft: hex(0x41272d),
 };
 
-const LIGHT_PRIMARY_HOVER: Color32 = Color32::from_rgb(0x35, 0x41, 0xb4);
+/// Behind selected words in both looks, `::selection` with #7682ea65.
+pub const SELECTED: Color32 = Color32::from_rgba_premultiplied(0x2f, 0x33, 0x5d, 0x65);
 
 pub fn palette(visuals: &Visuals) -> &'static Palette {
     if visuals.dark_mode { &DARK } else { &LIGHT }
 }
 
-/// Fill and text of a main action. The phone uses ink in both themes. The
-/// desktop's light theme uses the accent.
-pub fn primary(visuals: &Visuals, desktop: bool, hovered: bool) -> (Color32, Color32) {
+/// Fill and text of a main action.
+pub fn primary(visuals: &Visuals, hovered: bool) -> (Color32, Color32) {
     let colors = palette(visuals);
-    match (desktop, visuals.dark_mode, hovered) {
-        (true, false, false) => (colors.accent, Color32::WHITE),
-        (true, false, true) => (LIGHT_PRIMARY_HOVER, Color32::WHITE),
-        (true, true, true) => (Color32::WHITE, colors.bg),
-        _ => (colors.ink, colors.bg),
-    }
+    let fill = if hovered {
+        colors.btn_hover
+    } else {
+        colors.btn
+    };
+    (fill, Color32::WHITE)
 }
 
 pub fn apply(ctx: &Context) {
     register_fonts(ctx);
     apply_palette(ctx, false);
+    ctx.data_mut(|data| data.insert_temp(Id::new("phone"), true));
+}
+
+/// Whether this is the phone app, whose bars lie over what scrolls.
+pub fn on_phone(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp(Id::new("phone")))
+        .unwrap_or_default()
 }
 
 fn apply_palette(ctx: &Context, desktop: bool) {
@@ -100,6 +194,7 @@ fn apply_palette(ctx: &Context, desktop: bool) {
             visual.hyperlink_color = palette.accent;
             visual.selection.bg_fill = palette.accent_soft;
             visual.selection.stroke = Stroke::new(1.0_f32, palette.accent);
+            visual.text_cursor.stroke = Stroke::new(1.0_f32, palette.ink);
             visual.warn_fg_color = palette.wait;
             visual.error_fg_color = palette.danger;
             if desktop {
@@ -132,31 +227,27 @@ fn apply_palette(ctx: &Context, desktop: bool) {
     }
 }
 
-pub const BODY: &str = "Inter";
-pub const SEMIBOLD: &str = "Inter Semibold";
-pub const BOLD: &str = "Inter Bold";
-pub const DISPLAY: &str = "Bricolage Grotesque";
-
-static SEMIBOLD_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(SEMIBOLD.into()));
-static BOLD_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(BOLD.into()));
-static DISPLAY_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(DISPLAY.into()));
-
 pub const FONT_LICENSES: &str = concat!(
     include_str!("../../assets/fonts/OFL-Inter.txt"),
     "\n",
     include_str!("../../assets/fonts/OFL-Bricolage-Grotesque.txt"),
 );
 
+/// The words on a button of the design.
+pub fn medium(size: f32) -> FontId {
+    fonts::text(size, 530)
+}
+
 pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, SEMIBOLD_FAMILY.clone())
+    fonts::text(size, 610)
 }
 
 pub fn bold(size: f32) -> FontId {
-    FontId::new(size, BOLD_FAMILY.clone())
+    fonts::text(size, 650)
 }
 
 pub fn display(size: f32) -> FontId {
-    FontId::new(size, DISPLAY_FAMILY.clone())
+    fonts::head(size, 670)
 }
 
 pub fn register_fonts(ctx: &Context) {
@@ -168,40 +259,7 @@ pub fn register_fonts(ctx: &Context) {
             names.push("Windows symbols".into());
         }
     }
-    let proportional = FontFamily::Proportional;
-    let fallback = fonts
-        .families
-        .get(&proportional)
-        .cloned()
-        .unwrap_or_default();
-    for (name, bytes) in [
-        (
-            BODY,
-            include_bytes!("../../assets/fonts/Togle-Text-Regular.ttf").as_slice(),
-        ),
-        (
-            SEMIBOLD,
-            include_bytes!("../../assets/fonts/Togle-Text-Semibold.ttf").as_slice(),
-        ),
-        (
-            BOLD,
-            include_bytes!("../../assets/fonts/Togle-Text-Bold.ttf").as_slice(),
-        ),
-        (
-            DISPLAY,
-            include_bytes!("../../assets/fonts/Togle-Display-Bold.ttf").as_slice(),
-        ),
-    ] {
-        fonts
-            .font_data
-            .insert(name.into(), FontData::from_static(bytes).into());
-        let mut names = vec![name.to_owned()];
-        names.extend_from_slice(&fallback);
-        if name == BODY {
-            fonts.families.insert(proportional.clone(), names.clone());
-        }
-        fonts.families.insert(FontFamily::Name(name.into()), names);
-    }
+    fonts::add(&mut fonts);
     ctx.set_fonts(fonts);
 }
 
@@ -225,18 +283,15 @@ fn windows_symbols() -> Option<std::sync::Arc<FontData>> {
 
 #[cfg(feature = "window")]
 pub use desktop::{
-    apply_desktop, apply_desktop_style, change_terminals, keep_terminals, save_desktop_setting,
-    show_appearance,
+    appearance, apply_desktop, apply_desktop_style, change_appearance, change_terminals,
+    keep_terminals, save_desktop_setting, terminals_unsaved,
 };
 
 #[cfg(feature = "window")]
 mod desktop {
     use super::{apply_palette, display, register_fonts, semibold};
-    use crate::{
-        terminal_look::{self, TerminalLook},
-        ui::Density,
-    };
-    use egui::{Context, FontId, Id, TextStyle, Theme, ThemePreference, Ui, vec2};
+    use crate::terminal_look::TerminalLook;
+    use egui::{Context, FontId, Id, TextStyle, Theme, ThemePreference, vec2};
     use std::io::{self, Write};
     use std::path::{Path, PathBuf};
 
@@ -270,10 +325,10 @@ mod desktop {
         }
     }
 
-    const APPEARANCES: [(ThemePreference, &str, &str); 3] = [
-        (ThemePreference::Light, "Light", "light"),
-        (ThemePreference::Dark, "Dark", "dark"),
-        (ThemePreference::System, "System", "system"),
+    const APPEARANCES: [(ThemePreference, &str); 3] = [
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+        (ThemePreference::System, "system"),
     ];
 
     fn setting_file(name: &str) -> Option<PathBuf> {
@@ -318,7 +373,7 @@ mod desktop {
         let value = std::fs::read_to_string(path).unwrap_or_default();
         APPEARANCES
             .iter()
-            .find_map(|(preference, _, key)| (value.trim() == *key).then_some(*preference))
+            .find_map(|(preference, key)| (value.trim() == *key).then_some(*preference))
             .unwrap_or(ThemePreference::Dark)
     }
 
@@ -331,41 +386,33 @@ mod desktop {
         Ok(())
     }
 
-    pub fn show_appearance(ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        let current = ctx.options(|options| options.theme_preference);
-        let error_id = Id::new("desktop-appearance-save-error");
-        ui.heading("Appearance");
-        ui.horizontal(|ui| {
-            ui.label("Theme");
-            for (preference, label, key) in APPEARANCES {
-                if ui.selectable_label(current == preference, label).clicked()
-                    && current != preference
-                {
-                    let result = appearance_file()
-                        .ok_or(io::ErrorKind::NotFound.into())
-                        .and_then(|path| save_desktop_setting(&path, key));
-                    if result.is_ok() {
-                        ctx.set_theme(preference);
-                    }
-                    ctx.data_mut(|data| data.insert_temp(error_id, result.is_err()));
-                }
-            }
-        });
-        let failed = |id| ctx.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
-        if failed(error_id) {
-            ui.colored_label(ui.visuals().error_fg_color, "Could not save the theme.");
-        }
-        ui.add_space(6.);
-        ui.label("Terminals");
-        if terminal_look::controls(ui, Density::Desktop) {
-            keep_terminals(&ctx);
-        }
-        if failed(terminals()) {
-            let text = "Could not save the look of the terminals.";
-            ui.colored_label(ui.visuals().error_fg_color, text);
-        }
-        ui.add_space(6.);
+    /// The look of the whole app that someone chose.
+    pub fn appearance(ctx: &Context) -> ThemePreference {
+        ctx.options(|options| options.theme_preference)
+    }
+
+    /// Changes the look of the whole app, also for the next start. When it
+    /// can't be saved, the app keeps the look that it has.
+    pub fn change_appearance(ctx: &Context, next: ThemePreference) -> io::Result<()> {
+        let path = appearance_file().ok_or(io::ErrorKind::NotFound)?;
+        write_appearance(&path, next)?;
+        ctx.set_theme(next);
+        Ok(())
+    }
+
+    fn write_appearance(path: &Path, next: ThemePreference) -> io::Result<()> {
+        let mut known = APPEARANCES.iter();
+        let (_, key) = known
+            .find(|(one, _)| *one == next)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        save_desktop_setting(path, key)
+    }
+
+    /// Whether the last change to the look of the terminals could not be
+    /// saved.
+    pub fn terminals_unsaved(ctx: &Context) -> bool {
+        ctx.data(|data| data.get_temp::<bool>(terminals()))
+            .unwrap_or(false)
     }
 
     #[cfg(test)]
@@ -374,8 +421,8 @@ mod desktop {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("desktop-appearance");
         assert_eq!(read_appearance(&path), ThemePreference::Dark);
-        for (preference, _, key) in APPEARANCES {
-            save_desktop_setting(&path, key).unwrap();
+        for (preference, _) in APPEARANCES {
+            write_appearance(&path, preference).unwrap();
             assert_eq!(read_appearance(&path), preference);
         }
         save_desktop_setting(&path, "invalid").unwrap();
@@ -402,12 +449,11 @@ mod desktop {
         change_terminals(&Context::default(), TerminalLook::read("github light"));
         assert_eq!(TerminalLook::of(&start()), look);
 
-        let failed = || ctx.data(|data| data.get_temp::<bool>(terminals()));
-        assert_eq!(failed(), Some(false));
+        assert!(!terminals_unsaved(&ctx));
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         change_terminals(&ctx, TerminalLook::default());
-        assert_eq!(failed(), Some(true));
+        assert!(terminals_unsaved(&ctx));
     }
 }
 
@@ -416,10 +462,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_main_button_has_the_accent_on_a_light_desktop() {
+    fn the_main_button_has_one_color_on_every_device() {
         let light = Visuals::light();
-        assert_eq!(primary(&light, true, false).0, LIGHT.accent);
-        assert_eq!(primary(&light, false, false).0, LIGHT.ink);
-        assert_eq!(primary(&Visuals::dark(), true, false).0, DARK.ink);
+        assert_eq!(primary(&light, false), (LIGHT.btn, Color32::WHITE));
+        assert_eq!(primary(&Visuals::dark(), true).0, DARK.btn_hover);
     }
 }

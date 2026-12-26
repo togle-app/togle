@@ -1,7 +1,7 @@
 use eframe::egui;
 #[cfg(target_os = "ios")]
 use std::path::PathBuf;
-use togle_native_terminal::{Frame, Recording, Terminal, canvas::draw_terminal};
+use togle_native_terminal::{Frame, Recording, Terminal, canvas::draw_touch_terminal};
 #[cfg(target_os = "android")]
 use winit::platform::android::activity::AndroidApp;
 
@@ -94,7 +94,7 @@ impl eframe::App for Replay {
                     egui::ScrollArea::vertical()
                         .id_salt(self.sample)
                         .show(ui, |ui| {
-                            draw_terminal(ui, frame, true);
+                            draw_touch_terminal(ui, frame, None, 0.);
                         });
                 }
                 Err(error) => {

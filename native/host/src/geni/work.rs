@@ -173,6 +173,27 @@ pub(super) enum Engine {
 #[cfg(test)]
 pub(crate) type Pretend = dyn Fn(&mut Turn<'_>) -> Result<String> + Send + Sync;
 
+/// A question that can only read what it brings along.
+#[cfg(test)]
+struct NoDesk;
+
+#[cfg(test)]
+impl Desk for NoDesk {
+    fn open(&mut self) -> Result<Opening> {
+        Ok(Opening::default())
+    }
+
+    fn call(&mut self, _: &str, _: &Value) -> String {
+        String::new()
+    }
+
+    fn spent(&mut self, _: Tokens) {}
+
+    fn close(&mut self, text: &str) -> Result<(String, Outcome)> {
+        Ok((text.to_owned(), Outcome::default()))
+    }
+}
+
 impl Engine {
     /// A question without a desk.
     pub(super) fn ask(
@@ -191,7 +212,21 @@ impl Engine {
                 api::ask(*credential, messages, mode, name)
             }
             #[cfg(test)]
-            Self::Pretend(_) => anyhow::bail!("This question has no desk"),
+            Self::Pretend(answer) => {
+                let text = answer(&mut Turn {
+                    desk: &mut NoDesk,
+                    live: &Live::default(),
+                    opening: &Opening::default(),
+                    instructions: String::new(),
+                    messages,
+                    deadline: Instant::now() + LIMIT,
+                })?;
+                Ok(GeniResponse {
+                    text,
+                    screen: None,
+                    work: None,
+                })
+            }
         }
     }
 

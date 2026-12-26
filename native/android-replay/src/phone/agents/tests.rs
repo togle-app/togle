@@ -1,6 +1,17 @@
-use super::{device::EXPIRE, *};
+use super::{
+    super::device_channel,
+    device::EXPIRE,
+    list::{Look, tree},
+    *,
+};
 use togle_native_reach::DeviceChat;
-use togle_native_terminal::{Cell, Frame, Rgb, canvas::TerminalKey};
+use togle_native_terminal::{
+    Cell, Frame, Rgb,
+    canvas::TerminalKey,
+    pages::tree::{Branch, Filter, Tree},
+    ui::roster::UpdateHelp,
+    view::State,
+};
 
 fn sessions(title: &str, read: bool) -> DeviceTasks {
     serde_json::from_value(serde_json::json!({
@@ -294,14 +305,10 @@ fn a_tap_on_a_silent_device_opens_what_this_phone_kept() {
     assert!(agents.resolve(now, false).is_none() && agents.queued.is_none());
     let text = "Reconnect to VPS to see this terminal.";
     assert_eq!(agents.error.as_deref(), Some(text));
-    choose(&mut agents, "server", Open::New);
-    assert!(agents.resolve(now, false).is_none());
-    assert_eq!(agents.error.as_deref(), Some("VPS is offline."));
+    assert_eq!(agents.closed("server", now).unwrap(), "VPS is offline.");
     agents.needs_update("server");
-    choose(&mut agents, "server", Open::New);
-    assert!(agents.resolve(now, false).is_none());
     let help = UpdateHelp::of(device_channel()).server;
-    assert_eq!(agents.error.as_deref(), Some(help));
+    assert_eq!(agents.closed("server", now).unwrap(), help);
 }
 
 #[test]
@@ -314,16 +321,15 @@ fn another_account_or_group_starts_with_nothing() {
     for host in ["pc", "server"] {
         agents.kept.keep(host.into(), read("7"), Default::default());
     }
-    agents.roster.priority = true;
     // The server left the group.
     agents.configure(&computers, &computers, true);
     assert!(agents.last_report("pc").is_some() && agents.last_report("server").is_none());
     assert!(agents.report("pc", Instant::now()).is_none());
-    assert!(agents.roster.priority && agents.kept.take("server", "7").is_none());
+    assert!(agents.kept.take("server", "7").is_none());
     let kept = agents.kept.take("pc", "7").unwrap();
     agents.kept.keep("pc".into(), kept.0, kept.1);
     agents.configure(&computers, &computers, false);
-    assert!(agents.last_report("pc").is_none() && !agents.roster.priority);
+    assert!(agents.last_report("pc").is_none());
     assert!(agents.kept.take("pc", "7").is_none());
 }
 
@@ -367,7 +373,7 @@ fn shown(agents: &Agents, host: &str, pane: Option<&str>) {
         rows: vec![vec![cell]],
     };
     let mut screen = agents.screens.open(terminal(host, pane));
-    screen.live(frame, None);
+    screen.receive_marked(frame, None, Default::default(), None);
 }
 
 fn keeps(agents: &Agents, host: &str, pane: Option<&str>) -> bool {
@@ -704,4 +710,103 @@ fn duplicate_titles_share_one_display_label_per_host_without_renaming_the_task()
     assert_eq!(agents.host("pc").title(&report.tasks[0]), "#7 · Build");
     report.tasks[0].title = " ".into();
     assert_eq!(agents.host("gone").title(&report.tasks[0]), "Codex");
+}
+
+#[test]
+fn an_answer_lists_what_fits_and_opens_it() {
+    let mut agents = hosts();
+    agents.receive("pc", &sessions("Build", true));
+    agents.receive("server", &sessions("Release notes", true));
+    let keys = |agents: &Agents, asked: &str| {
+        let found = agents.matching(asked).into_iter();
+        found.map(|one| one.device).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&agents, "codex"), ["pc", "server"]);
+    assert_eq!(keys(&agents, "Get updates from Codex on VPS"), ["server"]);
+    assert_eq!(keys(&agents, "shared build"), ["pc"]);
+    assert!(keys(&agents, "claude").is_empty());
+    // What works stands above the others.
+    agents.terminal_status("server", "7", togle_session::AgentStatus::Working);
+    let found = agents.matching("");
+    assert_eq!(found[0].device, "server");
+    assert_eq!(found[0].detail, "VPS · Codex");
+
+    assert!(agents.open_session("pc".into(), "7"));
+    let open = &agents.queued.as_ref().unwrap().open;
+    assert!(matches!(open, Open::Terminal(key) if key == "7"));
+    // An agent opens in its own tab, also when a shell was open last.
+    let mut own = sessions("Build", true);
+    own.tasks[0].mine = true;
+    agents.receive("pc", &own);
+    assert!(agents.open_session("pc".into(), "7"));
+    let open = &agents.queued.as_ref().unwrap().open;
+    assert!(matches!(open, Open::Master { key, terminal: true } if key == "7"));
+    // Its conversation stays there while the computer is away.
+    agents.unavailable("pc");
+    assert_eq!(agents.matching("offline")[0].device, "pc");
+    assert!(agents.open_session("pc".into(), "7"));
+    let open = &agents.queued.as_ref().unwrap().open;
+    assert!(matches!(open, Open::Chat(key) if key == "7"));
+    assert!(!agents.open_session("pc".into(), "8"));
+}
+
+fn board(state: &str) -> DeviceTasks {
+    serde_json::from_value(serde_json::json!({
+        "tasks":[{"key":"7","title":"Release checks","folder":"/home/alex/api-server",
+            "state":state,"canRead":true,"remoteTerminal":true,"agent":"codex","updatedAt":9000}]
+    }))
+    .unwrap()
+}
+
+fn rows(tree: &Tree) -> Vec<(&str, &str, Option<State>)> {
+    let mut rows = Vec::new();
+    for computer in &tree.computers {
+        for branch in &computer.branches {
+            let Branch::Folder(folder) = branch else {
+                continue;
+            };
+            for branch in &folder.branches {
+                if let Branch::Session(session) = branch {
+                    rows.push((computer.name.as_str(), folder.name.as_str(), session.state));
+                }
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+fn offline_sessions_stay_out_of_the_working_and_waiting_lists() {
+    let mut agents = hosts();
+    agents.receive("pc", &board("waiting"));
+    agents.receive("server", &board("working"));
+    agents.hosts.get_mut("server").unwrap().failed = true;
+    let now = Instant::now();
+    let shown = |show, search: &str| {
+        let look = Look {
+            show,
+            search: search.into(),
+            ..Look::default()
+        };
+        tree(&agents.hosts, &look, now, None)
+    };
+    let (all, none) = shown(Filter::All, "");
+    assert!(!none);
+    assert_eq!(
+        rows(&all),
+        [
+            ("Desktop", "api-server", Some(State::Waiting)),
+            ("VPS", "api-server", Some(State::Offline)),
+        ]
+    );
+    let (waiting, _) = shown(Filter::Waiting, "");
+    assert_eq!(
+        rows(&waiting),
+        [("Desktop", "api-server", Some(State::Waiting))]
+    );
+    let (working, none) = shown(Filter::Working, "");
+    assert!(none && working.computers.is_empty());
+    let (found, _) = shown(Filter::All, "release");
+    assert_eq!(rows(&found).len(), 2);
+    assert!(shown(Filter::All, "nothing like it").1);
 }

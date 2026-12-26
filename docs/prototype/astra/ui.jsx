@@ -1,10 +1,11 @@
 import React,{useRef,useEffect,useState,useContext,createContext} from 'react'
 import {Icon} from './Icon.tsx'
-import {accounts,people,hosts,states} from './model'
+import {accounts,people,states} from './model'
 export const Desk=createContext(null)
 export const useDesk=()=>useContext(Desk)
 export const art=__art
 const icons={
+ pin:'M14 3l7 7-3 1-4 4v4l-9-9h4l4-4 1-3zM9 15l-6 6',
  folder:'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18',
  phone:'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm4 16.5h2',
  right:'m9 6 6 6-6 6',left:'m15 6-6 6 6 6',up:'m6 15 6-6 6 6',
@@ -38,6 +39,7 @@ const icons={
  external:'M13 4h7v7M20 4 10 14m-1-9H4v15h15v-5',
  keyboard:'M2 5h20v14H2zM6 9h.1M10 9h.1M14 9h.1M18 9h.1M7 12h.1m4 0h.1m4 0h.1m-7 3h8',
  bolt:'M14 2 4 14h7l-1 8 10-13h-7z',
+ paused:'M9 5v14M15 5v14',
  offline:'M2 2l20 20M5 9q-2 1-3 2m6 2-3 2m3 3q4-4 8 0m-4 3h.1M9 6a17 17 0 0 1 13 5m-9 0q3 0 6 4',
  smallX:'M6 6l12 12M18 6 6 18',
  person:'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 20a8 7 0 0 1 16 0',
@@ -67,8 +69,11 @@ export function Dot({color='indigo'}){return <span aria-hidden className={'dot '
 export function Badge({id,short=false}){
  return <span className="account"><Dot color={accounts[id].color}/>{short?accounts[id].name:accounts[id].address}</span>
 }
-export function Host({id}){return <span className="inline"><I n={hosts[id].icon} s={15}/>{hosts[id].short}</span>}
+export function Host({id}){
+ const {s}=useDesk()
+ return <span className="inline"><I n={s.devices[id].icon} s={15}/>{s.devices[id].name}</span>}
 export function Status({value,iconOnly=false}){
+ if(value==='offline'||value==='paused')return <span className={'status '+value} aria-label={iconOnly?states[value]:undefined}><I n={value} s={16}/>{!iconOnly&&states[value]}</span>
  return <span className={'status '+value} aria-label={iconOnly?states[value]:undefined}>{value==='working'?<span aria-hidden className="workingDots"><svg width="17" height="17" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.6" stroke="currentColor" fill="none" strokeWidth="2.2" strokeLinecap="round" strokeDasharray=".1 4.67" opacity=".38"/><path d="M10 2.4A7.6 7.6 0 0 1 17.6 10" stroke="currentColor" strokeLinecap="round" fill="none" strokeWidth="2.4"/></svg></span>:value==='ready'?<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.15" aria-hidden="true"><circle cx="10" cy="10" r="7.6" opacity=".25"/><circle cx="10" cy="10" r="7.6" strokeDasharray="37 48" strokeLinecap="round" transform="rotate(-8 10 10)"/></svg>:value==='done'?<I n="checkCircle" s={16}/>:<span className="ring"/>}{!iconOnly&&states[value]}</span>
 }
 export function Btn({icon,label,children,kind='',onClick,size=16,className='',...props}){
@@ -97,6 +102,18 @@ export function Top({children,detail=true,className=''}){
  const {navigate,v,narrow}=useDesk()
  return <div className={'top '+className}>{detail&&narrow&&<Btn icon="back" label="Back to list" onClick={()=>navigate({detail:false})}/>} {children}{(v.page==='inbox'||v.page==='tasks')&&<MobileActions/>}</div>
 }
+export function GeniPage({title,children,close,backLabel='Back to Ask Geni',className='',footer}){
+ const {setGeni}=useDesk()
+ return <aside className={'geni geni-page '+className} aria-label={title}>
+  <header className="row">
+   <Btn autoFocus icon="back" label={backLabel} onClick={close}/>
+   <h2 className="grow ellipsis" title={title}>{title}</h2>
+   <Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)}/>
+  </header>
+  <div className="scroller grow geni-page-body">{children}</div>
+  {footer&&<footer className="row wrap">{footer}</footer>}
+ </aside>
+}
 export function Modal({title,children,close,wide=false,className='',footer}){
  const ref=useRef()
  useEffect(()=>{
@@ -121,7 +138,7 @@ export function Modal({title,children,close,wide=false,className='',footer}){
 }
 export function useWidth(initial=1200){
  const el=useRef(null), [width,setWidth]=useState(initial)
- React.useLayoutEffect(()=>{const n=el.current;if(!n)return;const measure=()=>setWidth(n.clientWidth);measure();const ro=new ResizeObserver(measure);ro.observe(n);return()=>ro.disconnect()},[])
+ React.useLayoutEffect(()=>{const n=el.current;if(!n)return;const measure=()=>{if(n.clientWidth)setWidth(n.clientWidth)};measure();const ro=new ResizeObserver(measure);ro.observe(n);return()=>ro.disconnect()},[])
  return [el,width]
 }
 export const appThemes=[['dark','Dark'],['light','Light']]

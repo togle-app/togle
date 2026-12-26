@@ -42,10 +42,17 @@ const androidSerial = process.env.TOGLE_NATIVE_TEST_ANDROID_SERIAL ?? 'emulator-
 assert(!android || /^emulator-\d+$/.test(androidSerial), 'Select a disposable Android emulator')
 const verifyPersonalTasks = process.env.TOGLE_NATIVE_TEST_PERSONAL_TASKS === '1'
 const personalTitle = 'Test local task'
-const personalLabel = done => `${personalTitle}, ${done ? 'Done' : 'To do'}, on this phone`
 const androidFixture = 'app.togle.native.dev.fixture'
 // The phone names its reply box after the agent. Every CLI here is Claude Code.
 const replyBox = 'Message Claude Code'
+// The page of a task has its own.
+const taskReply = 'Reply to task'
+// The first tab of an agent has the name of its program.
+const agentTab = 'Claude Code'
+const nativeComputer = 'Native fixture computer'
+const fixtureManager = 'Fixture manager'
+// Ask Geni names the computer that answers.
+const composer = `Ask on ${nativeComputer}…`
 const verifyPreparation = process.env.TOGLE_NATIVE_TEST_PREPARATION === '1'
 const calendarOnly = process.env.TOGLE_NATIVE_TEST_CALENDAR_ONLY === '1'
 const verifyClipboard = process.env.TOGLE_NATIVE_TEST_CLIPBOARD === '1'
@@ -125,9 +132,11 @@ if (!ssh) {
   await mkdir(share)
   await mkdir(privateFolder)
 }
+let meetingStart = 0
 if (android || verifyDesktopTasks || groupModel) {
   const at = Math.trunc(Date.now() / 1000)
   const start = at + 3600
+  meetingStart = start
   const schedule = {
     title: 'Fixture calendar', instructions: 'Read the test calendar.', profile: 'codex', folder: share,
     first_day: new Date(at * 1000).toISOString().slice(0, 10), time: '09:00', timezone: 'UTC',
@@ -493,7 +502,7 @@ async function androidDevice() {
     tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
   }
   const tapLabel = label => tapControl(label, attributes => named(attributes, label))
-  // The review header's back button and the bottom tab both say Tasks.
+  // A place at the bottom can share its name with a button above it.
   const tapTab = label => tapControl(label, attributes => named(attributes, label), true, true)
   const tapEditor = label => tapControl(label, attributes =>
     attributes.includes('class="android.widget.EditText"') && named(attributes, label), false)
@@ -506,6 +515,43 @@ async function androidDevice() {
     tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
   }
   const tapReply = () => tapControl('Reply', attributes => attributes.includes('class="android.widget.EditText"'))
+  // A place at the bottom can also say what waits there, such as
+  // "Today, 3 waiting for you".
+  const counted = label => attributes => named(attributes, label) || attributes.includes(`="${label}, `)
+  const seeComposer = () => labels().some(attributes =>
+    attributes.includes('class="android.widget.EditText"') && named(attributes, composer))
+  // The places leave the screen for the keyboard, and Ask Geni covers them.
+  const uncover = async () => {
+    if (seeLabel('Stop typing')) await tapLabel('Stop typing')
+    else if (adb('shell', 'dumpsys', 'input_method').toString().includes('mInputShown=true')) {
+      adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    }
+    await until(() => !seeLabel('Stop typing'), 'the phone without its keyboard', 10)
+    if (!seeLabel('Close Ask Geni')) return
+    await tapLabel('Close Ask Geni')
+    await until(() => !seeLabel('Close Ask Geni'), 'the page below Ask Geni', 10)
+  }
+  const openPlace = async name => {
+    await uncover()
+    await tapControl(name, counted(name), true, true)
+  }
+  const openSessions = async () => {
+    await uncover()
+    if (!seeLabel('New session')) {
+      await openPlace('Today')
+      await tapLabel('Browse sessions')
+    }
+    await until(() => seeLabel('New session'), 'the list of sessions', 15)
+  }
+  // The Inbox and the Calendar open Ask Geni on their accounts, so start from
+  // Today.
+  const openGeni = async () => {
+    if (seeComposer()) return
+    await openPlace('Today')
+    await tapControl('Ask Geni', counted('Ask Geni'))
+  }
+  // uiautomator reports the selected tab as checked.
+  const onTab = name => labels().some(attributes => named(attributes, name) && attributes.includes('checked="true"'))
   const captures = path.resolve('test', '.work', 'rust-migration', 'android-' + run)
   const remoteCapture = '/data/local/tmp/togle-native-' + run + '.png'
   await mkdir(captures, {recursive: true})
@@ -546,37 +592,40 @@ async function androidDevice() {
     await tapEditor('Code from the email')
     try { type(code) } catch { throw new Error('Android did not accept the fixture code') }
     await tapLabel('Sign in')
-    await until(() => seeLabel('Connect this phone'), 'the signed-in Android pairing screen')
+    await until(() => seeLabel('Pair this phone'), 'the signed-in Android pairing screen')
   }
   await signIn()
   if (verifyPersonalTasks) {
     await tapLabel('Tasks on this phone')
-    await tapEditor('Add a task')
-    type(personalTitle.replaceAll(' ', '%s') + '%s')
-    await tapLabel('Add')
-    const row = personalLabel(false)
-    const completed = personalLabel(true)
-    await until(() => seeLabel(row), 'the saved local task')
+    await tapLabel('New task')
+    await tapEditor('Task name')
+    type(personalTitle)
+    await tapLabel('Create task')
+    await until(() => seeLabel(personalTitle) && seeLabel('Open 1'), 'the saved local task')
     capture('personal-tasks.png')
-    await tapLabel(row)
+    await tapLabel(personalTitle)
     await tapLabel('Mark as done')
-    await tapLabel('Resolved, 1 tasks')
-    await tapLabel(completed)
+    await until(() => seeLabel('Reopen task'), 'the page of the completed task', 10)
+    await tapLabel('Back to list')
+    await until(() => seeLabel(personalTitle) && seeLabel('Done 1'), 'the completed local task', 10)
+    await tapLabel(personalTitle)
     await tapLabel('Reopen task')
-    await until(() => seeLabel(row), 'the reopened local task')
-    await tapLabel('Togle account')
+    await until(() => seeLabel('Mark as done'), 'the page of the reopened task', 10)
+    await tapLabel('Back to list')
+    await until(() => seeLabel(personalTitle) && seeLabel('Open 1'), 'the reopened local task')
+    await tapLabel('Connect this phone')
     await tapLabel('Sign out')
-    await until(() => seeLabel('Sign in to Togle Dev'), 'Android returned to sign-in after signing out')
-    assert(!seeLabel(row), 'Signed-out view does not show personal tasks')
+    await until(() => seeLabel('Signed out'), 'Android returned to sign-in after signing out')
+    assert(!seeLabel(personalTitle), 'Signed-out view does not show personal tasks')
     await signIn()
     await tapLabel('Tasks on this phone')
-    await until(() => seeLabel(row), 'personal task restored after signing in again')
+    await until(() => seeLabel(personalTitle), 'personal task restored after signing in again')
     await tapLabel('Connect this phone')
     console.log('Android created, completed, and reopened a local task without project access, then restored it after sign-out and sign-in.')
   }
   async function enterInvitation(invite, replacing = false) {
     assert.match(invite, /^togle-pair:v2:[a-zA-Z0-9_.:-]+$/)
-    await until(() => seeLabel(replacing ? 'Reconnect this phone' : 'Connect this phone'),
+    await until(() => seeLabel(replacing ? 'Pair this phone again' : 'Pair this phone'),
       'the Android invitation screen')
     await tapLabel('Paste invitation')
     await tapEditor('Pairing invitation')
@@ -589,17 +638,21 @@ async function androidDevice() {
       }
     } catch { throw new Error('Android did not accept the fixture invitation') }
     await tapLabel('Use invitation')
-    await until(() => seeLabel('Approve this phone on your computer when prompted.'),
+    await until(() => seeLabel('Waiting for approval'),
       'the Android pairing confirmation')
   }
-  const sessionControl = label => attributes => attributes.includes(label + ' on ')
+  // A row says its title and then its program, such as "Review, Claude Code".
+  const sessionControl = label => {
+    const start = `="${label.replace(/ · (?:Claude Code|Codex)$/, '')}, `
+    return attributes => attributes.includes(start)
+  }
   const seeSession = label => labels().some(sessionControl(label))
   const tapControlForSession = label => tapControl(label, sessionControl(label))
-  const isMeeting = row => ['text', 'content-desc'].some(key => row.includes(key + '="Fixture planning, '))
+  const isMeeting = row => row.includes('="Fixture planning · ')
   const seeMeeting = () => labels().some(isMeeting)
   const openMeeting = () => tapControl('Fixture planning', isMeeting)
   return {labels, named, adb, user, seeMeeting, openMeeting, tapEditor, startApp, pid, tap, tapLabel, tapTab, tapReply, tapControlForSession, seeSession, seeLabel, countLabel, seeTerminalText, seeSummary, type, capture, logHas,
-    enterInvitation, systemBounds, tapSystemLabel}
+    enterInvitation, systemBounds, tapSystemLabel, tapControl, seeComposer, openPlace, openSessions, openGeni, onTab}
 }
 
 async function androidTerminal(session, manager, ids, local) {
@@ -628,7 +681,7 @@ async function androidTerminal(session, manager, ids, local) {
   }})
   assert.equal(schedule.result, 'scheduled_job', JSON.stringify(schedule))
   const {labels, named, adb, user, seeMeeting, openMeeting, tapEditor, startApp, pid, tap, tapLabel, tapTab, tapReply, tapControlForSession, seeSession, seeLabel, countLabel, seeTerminalText, seeSummary, type, capture, logHas,
-    enterInvitation, systemBounds, tapSystemLabel} = await androidDevice()
+    enterInvitation, systemBounds, tapSystemLabel, tapControl, seeComposer, openPlace, openSessions, openGeni, onTab} = await androidDevice()
   const reloadState = (command = 'togle-reload') => adb('shell', 'dumpsys', 'activity',
     androidFixture + '/app.togle.devhost.TogleActivity', command).toString()
   const restartDevView = async () => {
@@ -646,9 +699,16 @@ async function androidTerminal(session, manager, ids, local) {
     assert.notEqual(next, before)
     return next
   }
-  const refreshAgents = async () => { await tapLabel('Devices'); await tapLabel('Refresh agents') }
-  const sessionReports = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
+  // A Dev reload replaces the process.
+  const runningPid = () => adb('shell', 'pidof', androidFixture).toString().trim()
+  const sessionReports = () => adb('logcat', '-d', '--pid=' + runningPid(), '-s', 'TogleNative').toString()
     .split('Paired session list loaded').length
+  // The list asks its computers again every eight seconds.
+  const refreshAgents = async () => {
+    await openSessions()
+    const before = sessionReports()
+    await until(() => sessionReports() > before, 'the next answer about the sessions', 28)
+  }
   const resumeChecks = view => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
     .split('Paired view checked after returning: ' + view).length
   const background = async () => {
@@ -679,15 +739,11 @@ async function androidTerminal(session, manager, ids, local) {
   assert.equal((await local.call('set_device_chat', {device: guest, enabled: true})).result, 'device_setup')
   assert.equal((await local.call('set_device_terminal', {device: guest, enabled: true})).result, 'device_setup')
   assert.equal((await local.call('set_device_project_tasks', {device: guest, enabled: true})).result, 'device_setup')
-  const choices = manager.state().devices.filter(device => device.role === 'computer').map(device => device.device).sort()
-  const index = choices.indexOf(ids.native)
-  if (index < 0) throw new Error('Fixture computer is missing from the phone roster')
-  const nativeComputer = 'Native fixture computer'
-  const fixtureManager = 'Fixture manager'
-  const firstComputer = index === 0 ? nativeComputer : fixtureManager
-  await tapLabel('Agents')
+  const computers = manager.state().devices.filter(device => device.role === 'computer').map(device => device.device)
+  if (!computers.includes(ids.native)) throw new Error('Fixture computer is missing from the phone roster')
+  await openSessions()
   if (verifyPairedProtocol) {
-    assert.equal(choices.length, 2)
+    assert.equal(computers.length, 2)
     const send = manager.send
     assert.equal(typeof send, 'function')
     manager.send = function (device, note, ...args) {
@@ -695,24 +751,14 @@ async function androidTerminal(session, manager, ids, local) {
       return send.call(this, device, response, ...args)
     }
     try {
-      if (firstComputer !== fixtureManager) {
-        await tapLabel('Devices')
-        await tapLabel(fixtureManager)
-      }
-      await refreshAgents()
-      await until(() => seeLabel('Update required'), 'an incompatible paired host notice on Android')
-      assert(!seeLabel('Desktop fixture'), 'Android showed sessions from the incompatible host')
-      console.log('Native Android showed Update required for an incompatible paired host.')
+      await until(() => seeLabel('Update Togle there'), 'an incompatible paired host notice on Android')
+      assert(!seeSession('Desktop fixture'), 'Android showed sessions from the incompatible host')
+      console.log('Native Android asked for an update of an incompatible paired host.')
     } finally {
       manager.send = send
     }
   }
-  if (verifyPairedProtocol || index > 0) {
-    await tapLabel('Devices')
-    await tapLabel(nativeComputer)
-  }
   await refreshAgents()
-  await until(() => logHas('Paired session list loaded'), 'the Native phone session list', 28)
   if (androidSchedules) {
     assert.equal(env.TOGLE_NATIVE_CLAUDE, path.join(root, windows ? 'terminal-fixture.exe' : 'terminal-fixture'))
     const home = path.join(root, 'claude', profile.data.id)
@@ -720,11 +766,11 @@ async function androidTerminal(session, manager, ids, local) {
       assert.equal(env.TOGLE_NATIVE_CODEX,env.TOGLE_NATIVE_CLAUDE)
       if (process.env.TOGLE_NATIVE_TEST_ANDROID_START_TASK === '1') {
         return await testAndroidStartTask({
-          local, guest, profile: profile.data, home, share, until, tapLabel, tapEditor, type, capture,
-          labels, named, seeLabel, stopFixture, reloadState, restartDevView,
+          local, guest, profile: profile.data, home, share, nativeComputer, until, tapLabel, tapControl, tapEditor, type, capture,
+          labels, named, seeLabel, seeSummary, openPlace, openSessions, onTab, stopFixture, reloadState, restartDevView,
         })
       }
-      return await testAndroidSchedules({local, guest, root, home, schedule: schedule.data, until, tapLabel, tapEditor, type, capture, labels, named})
+      return await testAndroidSchedules({local, guest, root, home, schedule: schedule.data, nativeComputer, openPlace, until, tapLabel, tapEditor, type, capture, labels, named})
     } catch (error) {
       capture('android-native-schedule-missed.png')
       throw error
@@ -735,38 +781,45 @@ async function androidTerminal(session, manager, ids, local) {
   async function checkCalendar() {
     const grantCalendar = enabled => local.call('set_device_workspace', { device: guest, view: 'calendar', enabled })
     assert.equal((await grantCalendar(true)).result, 'device_setup')
-    const beforeCalendar = sessionReports()
     await refreshAgents()
-    await until(() => sessionReports() > beforeCalendar, 'the refreshed Android calendar permission', 15)
-    await tapLabel('Meetings')
-    await until(() => logHas('Paired project Meetings loaded'), 'the shared Android calendar', 15)
-    await until(seeMeeting, 'the Android calendar event', 15)
+    await openPlace('Calendar')
+    await until(() => logHas('Paired project Meetings loaded'), 'the shared Android calendar', 30)
+    // The agenda shows one day. The event starts an hour after the test, which
+    // is the next day around midnight.
+    const phoneDay = at => adb('shell', 'date', '-d', '@' + at, '+%a_%d').toString().trim().split('_')
+    const showDay = async () => {
+      const [name, day] = phoneDay(meetingStart)
+      if (day !== phoneDay(Math.trunc(Date.now() / 1000))[1]) await tapLabel(name.slice(0, 2) + ' ' + Number(day))
+      await until(seeMeeting, 'the day with the Android calendar event', 30)
+    }
+    await showDay()
     capture('android-native-shared-calendar.png')
     await tapLabel('Next week')
-    await until(() => !seeMeeting() && seeLabel('No meetings on the selected dates.'), 'a week without the event', 12)
-    await tapLabel('All dates')
-    await until(seeMeeting, 'the full shared agenda', 12)
-    await tapLabel('Manage calendars')
+    await until(() => !seeMeeting() && seeLabel('No events on this day'), 'a week without the event', 12)
+    await tapLabel('Show today')
+    await showDay()
+    await tapLabel('Calendar connections')
     await until(() => seeLabel('Fixture calendar'), 'the available shared calendar', 10)
     await tapLabel('Fixture calendar')
-    await tapLabel('Back to Meetings')
+    await tapLabel('Back to Calendar')
     await until(() => !seeMeeting() && seeLabel('Show a calendar to see its meetings.'), 'the filtered shared calendar', 10)
-    await tapLabel('Calendars')
+    await tapLabel('Calendar connections')
     await tapLabel('Fixture calendar')
-    await tapLabel('Back to Meetings')
+    await tapLabel('Back to Calendar')
     await tapLabel('Search meetings')
-    await tapEditor('Meeting, calendar or brief')
+    await tapEditor('Search meetings')
     type('AbsentTest')
     await until(() => seeLabel('No matching meetings.'), 'a query excludes the event', 10)
     await tapLabel('Close search')
+    await showDay()
     await openMeeting()
-    await until(() => seeLabel('Fixture planning'), 'the meeting detail', 10)
+    await until(() => seeLabel('Fixture planning') && seeLabel('Shared brief'), 'the meeting detail', 10)
     capture('android-native-meeting-detail.png')
-    assert(!seeLabel('Prepare meeting') && !seeLabel('Update preparation'))
+    assert(!seeLabel('Request brief') && !seeLabel('Request new brief'))
     console.log('LDPlayer navigated weeks, calendars and search and opened the shared meeting without preparation access.')
     assert(countLabel('Ask Geni') <= 1,
       'Calendar access does not add a meeting-specific Ask Geni action')
-    assert(!seeLabel('Ask Geni about this meeting'))
+    assert(!seeLabel('Ask Geni here'))
     assert(!labels().some(row => /captions/i.test(row)), 'live meetings stay on the desktop')
     assert.doesNotMatch(adb('shell', 'dumpsys', 'package', androidFixture).toString(),
       /android\.permission\.RECORD_AUDIO/)
@@ -781,18 +834,16 @@ async function androidTerminal(session, manager, ids, local) {
       const access = await local.call('allow_device_preparation', {id: 1, version: meeting.version, allow: true})
       assert.equal(access.result, 'meeting', JSON.stringify(access))
       assert.equal(canSetUp(await grantSetup(true)), true)
-      await tapLabel('Agents')
       const originalAgents = (await local.call('list')).data.map(row => row.id)
-      const beforePreparation = sessionReports()
       await refreshAgents()
-      await until(() => sessionReports() > beforePreparation, 'the Android preparation grant', 18)
-      await tapLabel('Meetings')
-      await openMeeting()
+      await openPlace('Calendar')
+      await until(() => seeMeeting() || seeLabel('Shared brief'), 'the calendar with its new grant', 18)
+      if (!seeLabel('Shared brief')) await openMeeting()
       // This event already has a shared brief. A transient empty Android
       // hierarchy during a refresh must never select a different action.
-      await until(() => seeLabel('Update preparation'), 'the granted preparation action', 18)
+      await until(() => seeLabel('Request new brief'), 'the granted preparation action', 18)
       capture('android-native-prepare-meeting.png')
-      await tapLabel('Update preparation')
+      await tapLabel('Request new brief')
       await until(() => logHas('Paired meeting preparation requested'), 'the preparation control to issue its request', 5)
       let lastState
       const result = await until(async () => {
@@ -818,8 +869,8 @@ async function androidTerminal(session, manager, ids, local) {
       assert.equal(result.share_preparation, false)
       await until(() => {
         const nodes = labels()
-        return nodes.some(a => named(a, 'Preparation is ready for review on ' + nativeComputer + '.')) &&
-          nodes.some(a => named(a, 'Prepare again')) && !nodes.some(a => named(a, preparationText))
+        return nodes.some(a => named(a, 'Brief ready on ' + nativeComputer)) &&
+          nodes.some(a => named(a, 'Request new brief')) && !nodes.some(a => named(a, preparationText))
       }, 'the private draft status', 18)
         .catch(error => {
           capture('android-native-draft-status.png')
@@ -832,20 +883,20 @@ async function androidTerminal(session, manager, ids, local) {
       console.log('Native Android started approved meeting preparation through the named Codex profile. The result stayed private until shared.')
       await until(() => {
         const nodes = labels()
-        return nodes.some(a => named(a, preparationText)) && nodes.some(a => named(a, 'Update preparation')) &&
-          !nodes.some(a => named(a, 'Prepare again'))
+        return nodes.some(a => named(a, preparationText)) && nodes.some(a => named(a, 'Shared brief')) &&
+          !nodes.some(a => named(a, 'Brief ready on ' + nativeComputer))
       }, 'the shared prepared agenda on Android', 18)
       capture('android-native-preparation-shared.png')
     }
     await background()
     await foreground('Meetings')
-    await until(seeMeeting, 'the resumed Android accessibility tree with the Calendar event', 15)
+    await showDay()
     capture('android-native-calendar-after-resume.png')
     await background()
     assert.equal((await grantCalendar(false)).result, 'device_setup')
-    await foreground('Agents')
-    await until(() => seeLabel('Devices'), 'accessible Android navigation after Calendar revocation', 15)
-    assert(!seeMeeting() && !seeLabel('Fixture planning') && !seeLabel('Prepare meeting') && !seeLabel('Update preparation'),
+    await foreground('Meetings')
+    await until(() => seeLabel('No shared calendar'), 'accessible Android navigation after Calendar revocation', 15)
+    assert(!seeMeeting() && !seeLabel('Fixture planning') && !seeLabel('Request brief') && !seeLabel('Request new brief'),
       'Android must clear revoked Calendar content and controls on resume')
     capture('android-native-calendar-revoked-after-resume.png')
   }
@@ -869,107 +920,76 @@ async function androidTerminal(session, manager, ids, local) {
     const {session: master, log, label} = await launchTerminalFixture(local, share, 'Geni activity fixture')
     const shell = await local.call('open_shell', {parent:master})
     assert.equal(shell.result, 'started')
-    // The page names the agent below the title.
-    const openUpdate = 'Open session ' + label.replace(/ · Claude Code$/, '')
-    const ask = async (command, name = 'Geni') => {
-      await until(() => seeLabel(`Ask ${name} a question`), 'the phone Geni composer', 35)
-      await tapEditor(`Ask ${name} a question`)
+    // A row of an answer says the title, the computer and then the program.
+    const isUpdate = row => row.includes(`="${label.replace(/ · Claude Code$/, '')} ${nativeComputer} · `)
+    const ask = async command => {
+      await openGeni()
+      await until(seeComposer, 'the phone Geni composer', 35)
+      await tapEditor(composer)
       type(command)
       await until(() => labels().some(attributes =>
         attributes.includes('class="android.widget.EditText"') && named(attributes, command)),
         'the exact draft in the Geni composer', 12)
       if (command === '/activity') capture('android-native-geni-composer.png')
-      await tapLabel(`Send to ${name}`)
+      await tapLabel('Send to Geni')
       if (command === '/activity') {
         await delay(650)
         capture('android-native-geni-sent.png')
       }
     }
-    // A row of the list above the composer opens its page without a question.
-    const openShortcut = async row => {
-      await until(() => seeLabel('Ask Geni a question'), 'the phone Geni composer', 35)
-      await tapEditor('Ask Geni a question')
-      type(row.split(',')[0])
-      await until(() => seeLabel(row), `the shortcut "${row}"`, 35)
-      await tapLabel(row)
-    }
-    const goal = async () => {
-      const reply = await local.call('geni_goal', {context:chosen.data.context,command:{op:'view'}})
-      assert.equal(reply.result,'geni_goal',JSON.stringify(reply))
-      return reply.data.view
+    // A command opens its page without a question. The words after the comma
+    // only say what it does.
+    const openShortcut = row => ask(row.split(',')[0])
+    // Everything that waits for a person is in one dialog.
+    const waits = row => /="(?:Review command|Answer) · /.test(row)
+    const openDecisions = async () => {
+      await openGeni()
+      await tapLabel('Decisions')
+      await until(() => seeLabel('Geni overview'), 'the decisions of every agent', 12)
     }
     const checkDraft = async () => {
       const text = 'PRIVATEQUESTION'
       const before = (await local.call('list')).data.map(({id,pid}) => [id,pid])
-      await tapEditor('Ask Geni a question')
+      await openGeni()
+      await until(seeComposer, 'the phone Geni composer', 35)
+      await tapEditor(composer)
       type(text)
       await until(() => seeSummary(text), 'an unsent private question')
-      await tapLabel('Geni runs on ' + nativeComputer + ', Computer · Codex · ChatGPT account, change Geni host')
-      await until(() => seeSummary('Changing hosts clears unsent drafts.') && seeLabel('Back to Geni'),
+      await tapLabel('Geni computer: ' + nativeComputer)
+      await tapLabel(fixtureManager)
+      await until(() => seeLabel(`Switch to ${fixtureManager}?`) && seeSummary('Your unsent question belongs to ' + nativeComputer),
         'the warning before switching desktops')
       assert(!seeSummary(text))
       capture('android-native-geni-desktops.png')
-      await tapLabel('Back to Geni')
-      await until(() => seeSummary(text) && seeLabel('Ask Geni a question'), 'the draft on the same desktop')
+      await tapLabel('Keep my draft')
+      await until(() => seeSummary(text) && seeComposer(), 'the draft on the same desktop')
       const changed = await local.call('use_geni_profile',{profile:profile.data.id})
       assert.equal(changed.result,'geni_connection')
       assert.notEqual(changed.data.context,chosen.data.context)
       await until(() => seeLabel('Review draft'), 'a private draft after a connection change', 24)
-      assert(!seeSummary(text) && !seeLabel('Ask Geni a question') && !seeLabel('Use draft here'))
+      assert(!seeSummary(text) && !seeComposer() && !seeLabel('Use draft here'))
       assert.match(reloadState(), /TogleDevIssue=geni/)
       await tapLabel('Review draft')
       await until(() => seeLabel('Use draft here') && seeSummary(text), 'the local review')
       assert(!seeLabel('Send to Geni'))
       capture('android-native-geni-draft.png')
       await tapLabel('Use draft here')
-      await until(() => seeLabel('Ask Geni a question') && seeSummary(text), 'an explicit restore without sending')
+      await until(() => seeComposer() && seeSummary(text), 'an explicit restore without sending')
       await permit(false)
-      await until(() => seeLabel('Phone access is off') && seeLabel('Review draft'), 'the grant was withdrawn', 28)
-      assert(!seeSummary(text) && !seeLabel('Ask Geni a question'))
-      await tapLabel('Review draft')
-      await until(() => seeSummary(text) && seeLabel('Discard draft'), 'an offline local draft')
-      await tapLabel('Check again')
-      await until(() => seeLabel('Phone access is off') && seeSummary(text), 'the local review survives a repeat denial')
-      assert(!seeLabel('Use draft here') && !seeLabel('Send to Geni'))
+      await until(() => seeSummary('Allow Geni access for this phone on the managing computer.')
+        && seeSummary('Your draft is still on this phone.') && seeLabel('Device access'), 'the grant was withdrawn', 28)
+      assert(!seeSummary(text) && !seeComposer() && !seeLabel('Send to Geni'))
       await permit(true)
-      // The phone also checks by itself, so the button may already be gone.
-      const regranted = () => seeLabel('Review draft') && seeSummary('Computer · Codex · ChatGPT account')
-      const next = await until(() => {
-        if (regranted()) return 'ready'
-        if (labels().some(row => named(row, 'Check again') && row.includes('enabled="true"'))) return 'check'
-      }, 'the returned access or a way to check it')
-      if (next === 'check') await tapLabel('Check again').catch(error => { if (!regranted()) throw error })
-      await until(regranted, 'a regrant needs a fresh review')
-      assert(!seeSummary(text))
+      // The phone asks again by itself.
+      await until(() => seeLabel('Review draft'), 'a regrant needs a fresh review', 28)
+      assert(!seeSummary(text) && !seeComposer())
       await tapLabel('Discard draft')
-      await until(() => seeLabel('Ask Geni a question') && !seeSummary(text), 'the cleared editor')
+      await until(() => seeComposer() && !seeSummary(text), 'the cleared editor')
       await until(() => /TogleDevReload=ready/.test(reloadState()), 'the discarded draft releases Dev reload')
       assert.deepEqual((await local.call('list')).data.map(({id,pid}) => [id,pid]),before)
       assert.deepEqual((await readFile(log,'utf8')).trim().split(/\r?\n/).slice(3),[])
       await assert.rejects(readFile(path.join(root,'goal-models.jsonl')), {code:'ENOENT'})
-      console.log('The phone kept its draft on Back and required a new review on account and permission changes. Discard released Dev reload without sending.')
-    }
-    const testGoal = async () => {
-      await openShortcut('/goal, Set a goal')
-      await tapEditor('What should the agents accomplish?')
-      type('Check%sactivity')
-      await until(() => seeLabel('1 of 12 selected'), 'the matching agent suggested by its title', 16)
-      assert.match(reloadState(), /TogleDevReload=busy/)
-      capture('android-native-goal-editor.png')
-      await tapLabel('Save goal')
-      const active = await until(async () => {
-        const view = await goal()
-        return view.title === 'Check activity' && view
-      }, 'goal saved by the phone', 15)
-      assert.deepEqual(active.linked.map(row => row.session), [master])
-      assert.equal(active.sessions.length,1)
-      assert.equal(active.sessions[0].state,'waiting')
-      await until(() => seeLabel('Review blocker'), 'the live goal blocker', 16)
-      capture('android-native-goal-card.png')
-      await tapLabel('1 session')
-      await until(() => seeLabel('Linked sessions'), 'the list of linked agents', 12)
-      await tapLabel('Back to Ask Geni')
-      await tapLabel('Review blocker')
+      console.log('The phone kept its draft before a switch and required a new review on account and permission changes. Discard released Dev reload without sending.')
     }
     const testSkills = async () => {
       const library = async command => {
@@ -979,98 +999,80 @@ async function androidTerminal(session, manager, ids, local) {
       }
       const list = async () => (await library({op:'list'})).skills
       assert.deepEqual(await list(), [])
-      await openShortcut('/skills, My skills')
-      await tapLabel('New skill')
-      await tapEditor('Name')
-      type('Phone%sskill')
-      await tapEditor('Instructions')
-      type('Check%sprogress')
-      await until(() => reloadState().includes('TogleDevReload=busy'), 'the unsaved skill prevents a Dev reload', 10)
+      // This computer has a window, so the phone changes none of its skills.
+      const managed = 'Use the managing computer'
+      await ask('/create Phone skill')
+      await until(() => seeLabel(managed) && seeSummary('Manage sign-ins, saved preferences and skills on ' + nativeComputer + '.'),
+        'the computer that keeps the skills', 15)
       capture('android-native-skill-create.png')
-      await tapLabel('Save skill')
-      const [first] = await until(async () => {
-        const rows = await list()
-        return rows.length === 1 && rows
-      }, 'phone-created skill on the desktop', 15)
+      await tapLabel('Close dialog')
+      await until(() => seeComposer() && !seeLabel(managed), 'the conversation again', 12)
+      assert.deepEqual(await list(), [])
+      const skill = {name:'Phone skill', key:'phone-skill', instructions:'Get updates for {input}'}
+      const [first] = (await library({op:'save', at:null, skill})).skills
       assert.equal(first.key, 'phone-skill')
-      assert.equal(first.at.version, 1)
-      const original = await library({op:'read', at:first.at})
-      assert.equal(original.skill.instructions, 'Check progress')
-      await tapLabel('Edit /phone-skill')
-      await until(() => seeLabel('Edit skill'), 'phone editing a saved skill', 10)
-      await tapEditor('Instructions')
-      type('now')
-      const newer = await library({op:'save', at:first.at, skill:{...original.skill, instructions:'Get updates for {input}'}})
-      const next = newer.skills[0].at
-      assert.deepEqual(next, {...first.at, version:2})
-      await tapLabel('Save skill')
-      await until(() => seeSummary('That skill changed.') && seeLabel('Edit skill'), 'the phone keeps an out-of-date draft', 16)
-      assert.match(reloadState(), /TogleDevReload=busy/)
-      assert.deepEqual(await list(), newer.skills)
-      await tapLabel('Back to skills')
-      await tapLabel('Back to Ask Geni')
-      await tapEditor('Ask Geni a question')
-      type('/hone')
-      await until(() => seeLabel('/phone-skill, Phone skill'), 'the saved skill by a partial name', 12)
-      await tapLabel('/phone-skill, Phone skill')
-      await until(() => seeLabel('Send to Geni'), 'the chosen skill in the composer', 12)
+      assert.equal(first.needs_input, true)
+      await ask('/help')
+      await until(() => seeLabel('Geni commands'), 'the commands and saved skills', 12)
+      await tapEditor('Find a Geni command')
+      type('hone')
+      await tapControl('/phone-skill', row => row.includes('="/phone-skill '))
+      await until(() => seeSummary('/phone-skill {input}'), 'the chosen skill in the composer', 12)
+      // The missing detail is marked, so one key removes it.
+      adb('shell', 'input', 'keyevent', 'KEYCODE_DEL')
       await tapLabel('Send to Geni')
       await until(() => seeSummary('Add a detail after /phone-skill.'), 'prompt for the missing detail', 12)
       capture('android-native-skill-argument.png')
-      await tapEditor('Ask Geni a question')
+      await tapEditor(composer)
       adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END')
       adb('shell', 'input', 'keyevent', ...Array(14).fill('KEYCODE_DEL'))
-      await openShortcut('/skills, My skills')
-      await tapLabel('Edit /phone-skill')
-      await tapEditor('Name')
-      type('2')
-      await tapLabel('Save skill')
-      const [edited] = await until(async () => {
-        const rows = await list()
-        return rows[0]?.at.version === 3 && rows
-      }, 'the edit acknowledged on both devices', 15)
-      assert.equal(edited.at.id, first.at.id)
-      assert.equal(edited.needs_input, true)
-      await tapLabel('Edit /phone-skill')
-      await tapLabel('Delete skill')
-      await tapLabel('Keep')
-      assert.deepEqual(await list(), [edited])
-      await tapLabel('Delete skill')
-      await tapLabel('Confirm delete')
-      await until(async () => (await list()).length === 0, 'the confirmed removal on the host', 15)
-      await tapLabel('Back to Ask Geni')
-      console.log('LDPlayer created and edited a shared skill, kept a stale draft, required its argument and confirmed deletion.')
+      await until(() => !seeSummary('="/phone-skill'), 'the empty composer', 12)
+      await openShortcut('/skills')
+      await until(() => seeSummary('Geni runs on ' + nativeComputer + '. Manage its settings there.') && seeSummary('/phone-skill'),
+        'the shared skill on the page about Geni', 20)
+      assert(!seeSummary('New skill') && !seeSummary('Edit /phone-skill') && !seeSummary('Remove /phone-skill'))
+      await tapLabel('Close dialog')
+      assert.deepEqual(await list(), [first])
+      assert.deepEqual((await library({op:'delete', at:first.at})).skills, [])
+      await ask('/help')
+      await until(() => seeLabel('Geni commands'), 'the commands without the removed skill', 12)
+      await tapEditor('Find a Geni command')
+      type('hone')
+      await until(() => seeSummary('No matching commands or skills.'), 'the removal on the phone', 20)
+      await tapLabel('Close dialog')
+      await until(() => seeComposer() && reloadState().includes('TogleDevReload=ready'), 'nothing unsaved blocks Dev')
+      console.log('LDPlayer named the computer that keeps skills, required the argument of a shared skill and followed its removal.')
     }
     try {
       if (process.env.TOGLE_NATIVE_TEST_ANDROID_HISTORY === '1') {
         assert(goalModel,'The history check requires the disposable model')
         try {
-          return await testAndroidHistory({local,guest,folder:share,root,context:chosen.data.context,tapEditor,tapLabel,type,until,
-            ask,openShortcut,seeLabel,seeSummary,capture,reloadState})
+          return await testAndroidHistory({local,guest,folder:share,root,context:chosen.data.context,tapEditor,tapLabel,tapControl,type,until,
+            ask,openGeni,composer,seeComposer,seeLabel,seeSummary,capture,reloadState})
         } catch (error) {
           capture('android-native-geni-history-missed.png')
           throw error
         }
       }
       if (process.env.TOGLE_NATIVE_TEST_ANDROID_CHECKS === '1') {
-        return await testAndroidChecks({local, guest, master, shell:shell.data, root, grantSetup, ask, openShortcut,
-          tapLabel, tapEditor, adb, type, until, seeSummary, seeLabel, capture, stopFixture, reloadState})
+        return await testAndroidChecks({local, guest, master, shell:shell.data, root, grantSetup, ask, openGeni, openShortcut,
+          tapLabel, tapControl, until, seeSummary, seeLabel, seeComposer, capture, stopFixture, reloadState})
       }
       if (process.env.TOGLE_NATIVE_TEST_SCHEDULE_CHAT === '1') {
         try {
-          return await testPhoneScheduleChat({local,guest,folder:share,root,context:chosen.data.context,
-            until,ask,tapLabel:tapTab,seeLabel,seeSummary,labels,named,capture})
+          return await testPhoneScheduleChat({local,guest,folder:share,root,context:chosen.data.context,nativeComputer,
+            until,ask,openGeni,composer,seeComposer,tapLabel:tapTab,labels,named,capture})
         } catch (error) {
           capture('android-native-schedule-chat-missed.png')
           throw error
         }
       }
-      await tapLabel('Ask Geni')
-      await until(() => seeLabel('Choose skill'), 'the phone Geni shortcut control', 35)
+      await openGeni()
+      await until(seeComposer, 'the phone Geni composer', 35)
       if (process.env.TOGLE_NATIVE_TEST_SERVICE_AGENTS === '1') {
         assert(goalModel, 'Use the disposable model with LDPlayer for Geni service setup')
         try {
-          return await testPhoneServiceAgents({local,guest,root,folder:share,ask,until,tapLabel,tapTab,
+          return await testPhoneServiceAgents({local,guest,root,folder:share,ask,openPlace,seeComposer,until,tapLabel,
             seeLabel,seeSummary,labels,named,capture,nativeComputer})
         } catch (error) {
           capture('android-native-service-missed.png')
@@ -1079,7 +1081,7 @@ async function androidTerminal(session, manager, ids, local) {
       }
       if (process.env.TOGLE_NATIVE_TEST_SCHEDULE_SHORTCUTS === '1') {
         try {
-          return await testScheduleShortcuts({local,guest,ask,tapLabel,tapEditor,type,until,labels,named,capture,reloadState})
+          return await testScheduleShortcuts({local,guest,nativeComputer,ask,tapLabel,tapControl,tapEditor,type,until,labels,named,capture,reloadState})
         } catch (error) {
           capture('android-native-schedule-shortcut-missed.png')
           throw error
@@ -1087,8 +1089,8 @@ async function androidTerminal(session, manager, ids, local) {
       }
       if (process.env.TOGLE_NATIVE_TEST_ANDROID_MEMORY === '1') {
         try {
-          return await testAndroidMemory({local,root,context:chosen.data.context,ask,openShortcut,tapEditor,tapLabel,type,until,
-            seeLabel,seeSummary,capture,reloadState,end:()=>adb('shell','input','keyevent','KEYCODE_MOVE_END')})
+          return await testAndroidMemory({local,root,context:chosen.data.context,nativeComputer,ask,openShortcut,tapLabel,until,
+            seeLabel,seeSummary,seeComposer,capture,reloadState})
         } catch (error) {
           capture('android-native-geni-memory-missed.png')
           throw error
@@ -1102,11 +1104,6 @@ async function androidTerminal(session, manager, ids, local) {
           throw error
         }
       }
-      await tapLabel('Choose skill')
-      await until(() => seeLabel('/updates, Get updates') && seeLabel('Close skills'), 'local shortcuts in the shared composer', 14)
-      capture('android-native-geni-shortcuts.png')
-      await tapLabel('Close skills')
-      await until(() => !seeLabel('/updates, Get updates') && seeLabel('Choose skill'), 'the empty draft after closing shortcuts', 10)
       try {
         await testSkills()
       } catch (error) {
@@ -1123,45 +1120,47 @@ async function androidTerminal(session, manager, ids, local) {
       try {
         await ask('Get updates from idle agents')
         // Count rows in the exact same accessibility snapshot as the
-        // header. A second dump may observe the next screen refresh.
+        // answer. A second dump may observe the next screen refresh.
         const visibleUpdates = await until(() => {
           const snapshot = labels()
-          const has = label => snapshot.some(attributes => named(attributes,label))
-          if (has('Latest updates') && has('Recent · 1') && has(openUpdate)) return snapshot
-        }, 'one master in Latest updates independent of the shell and schedule', 16)
-        assert.equal(visibleUpdates.filter(attributes => named(attributes,openUpdate)).length, 1)
+          if (snapshot.some(row => row.includes('1 matching session"')) && snapshot.some(isUpdate)) return snapshot
+        }, 'one master in the answer independent of the shell and schedule', 16)
+        assert.equal(visibleUpdates.filter(isUpdate).length, 1)
         capture('android-native-agent-updates.png')
-        await tapEditor('Find sessions')
-        type('NoSuchProject')
-        await until(() => seeLabel('No matching sessions are available.') && !seeLabel(openUpdate),
-          'the private filter hides all sessions', 12)
-        await tapLabel('Back to Ask Geni')
+        await ask('/updates NoSuchProject')
+        await until(() => seeSummary('No matching sessions. Try a project, agent or computer name.'),
+          'no session fits an unknown project', 12)
+        assert.equal((await readFile(path.join(root,'workspace-requests.jsonl'),'utf8')).trim().split(/\r?\n/).length, workspace.length,
+          'the phone answers from the sessions that it knows')
       } catch (error) {
         capture('android-native-agent-updates-missed.png')
         throw error
       }
       await ask('/inbox')
-      await until(() => seeLabel('See your updates in one place') && seeLabel('Set up email with Geni'),
-        'an Inbox no device shares offers setup', 18)
+      await until(() => seeLabel('No shared inbox') && seeLabel('Shared connections'),
+        'an Inbox no device shares leads to the connections', 18)
       capture('android-native-inbox-unshared.png')
-      await tapTab('Ask Geni')
       await ask('/scheduled')
-      await until(() => seeLabel('Check native project build') && seeSummary('Device · '), 'the selected desktop’s schedule', 28)
+      const only = 'Filter by device: ' + nativeComputer
+      const scheduled = 'Check native project build'
+      await until(() => seeLabel(scheduled) && seeLabel(only), 'the selected desktop’s schedule', 28)
       capture('android-native-geni-schedule.png')
-      await tapLabel('Filter tasks')
+      await tapLabel(only)
+      await tapLabel('Status: All statuses')
       await tapLabel('Paused')
-      await until(() => seeLabel('No matching schedules.') && seeLabel('Clear filter · Paused') &&
-        !seeLabel('Check native project build'), 'an active schedule stays out of Paused', 16)
-      await tapLabel('Filter tasks')
+      await until(() => seeLabel('No matching schedules') && seeLabel('Clear filters') && seeLabel(only + ' · Paused') &&
+        !seeLabel(scheduled), 'an active schedule stays out of Paused', 16)
+      await tapLabel(only + ' · Paused')
+      await tapLabel('Status: Paused')
       await tapLabel('Active')
-      await until(() => seeLabel('Check native project build') && seeLabel('Clear filter · Active'),
+      await until(() => seeLabel(scheduled) && seeLabel(only + ' · Active'),
         'a single tap restores the active schedule', 16)
-      await tapLabel('Clear filter · Active')
-      await until(() => seeSummary('Device · ') && !seeLabel('Clear filter · Active'),
-        'removing a status keeps the selected device', 16)
-      await tapLabel('Ask Geni')
+      await tapLabel(only + ' · Active')
+      await tapLabel('Status: Active')
+      await tapLabel('All statuses')
+      await until(() => seeLabel(scheduled) && seeLabel(only), 'removing a status keeps the selected device', 16)
       await ask('/agents')
-      await until(() => seeLabel('Devices') && seeSession(label), 'the same desktop’s agent in Agents', 28)
+      await until(() => seeLabel('New session') && seeSession(label), 'the same desktop’s agent in Sessions', 28)
       assert.deepEqual((await readFile(log, 'utf8')).trimEnd().split(/\r?\n/).slice(3), [])
       const live = async () => (await local.call('list')).data
         .filter(row => !row.ended && (row.id === master || row.parent === master)).map(row => [row.id, row.pid])
@@ -1176,26 +1175,22 @@ async function androidTerminal(session, manager, ids, local) {
       const first = await until(async () => (await notices()).find(item => item.unread), 'the unread desktop notice', 10)
       await tapLabel('Stop typing')
       await tapLabel('Terminal 2')
-      await until(() => seeLabel('Close terminal') && !seeTerminalText('Do you trust this folder?'), 'the separate shell selected', 14)
-      await tapTab('Agents')
-      await refreshAgents()
-      await until(() => seeSession(label) && seeSummary('Waiting'), 'the waiting CLI in Agents', 18)
+      await until(() => onTab('Terminal 2') && !seeTerminalText('Do you trust this folder?'), 'the separate shell selected', 14)
+      await openSessions()
+      await tapLabel('Waiting')
+      await until(() => seeSession(label), 'the waiting CLI in Sessions', 25)
       capture('android-native-waiting-badges.png')
-      await tapTab('Ask Geni')
-      await until(() => seeSummary('Review, Claude Code is waiting, '), 'the master’s live notice in Geni', 25)
+      await tapLabel('All')
+      await openDecisions()
+      await until(() => labels().some(waits), 'the master’s live notice in Geni', 25)
       await until(async () => (await notices()).some(item => !item.unread && item.id.request === first.id.request),
         'reading the notice on the phone also clears its desktop unread count', 18)
       assert.deepEqual(await trace(), ['trust'], 'seeing the notice must not answer or send input')
       capture('android-native-geni-review.png')
+      await tapControl('the waiting CLI', waits)
       try {
-        await testGoal()
-      } catch (error) {
-        capture('android-native-goal-missed.png')
-        throw error
-      }
-      try {
-        await until(() => seeTerminalText('Do you trust this folder?') && seeLabel('Terminal 2') && !seeLabel('Close terminal'),
-          'Review focuses the matching CLI even with a previously selected shell', 22)
+        await until(() => seeTerminalText('Do you trust this folder?') && seeLabel('Terminal 2') && onTab(agentTab),
+          'the notice focuses the matching CLI even with a previously selected shell', 22)
       } catch (error) {
         capture('android-native-geni-review-missed.png')
         throw error
@@ -1204,155 +1199,70 @@ async function androidTerminal(session, manager, ids, local) {
       assert.deepEqual(await trace(), ['trust'])
       terminalLine('yes')
       await until(async () => (await trace())[1] === 'confirmation yes' && (await notices()).length === 0, 'the person resolved the notice in Terminal', 14)
-      await tapLabel('Stop typing')
-      await tapTab('Ask Geni')
-      await until(() => seeLabel('Ask Geni a question') && !seeSummary('is waiting'), 'the resolved notice disappeared', 24)
-      await until(() => seeSummary('Check the results before finishing.'), 'the goal waits for human verification after the CLI is idle', 18)
+      await openDecisions()
+      await until(() => seeLabel('Geni overview') && !labels().some(waits), 'the resolved notice disappeared', 24)
+      await tapLabel('Close dialog')
       try {
-        await tapLabel('1 session')
-        await until(() => seeLabel('Linked sessions') && seeLabel(openUpdate), 'the linked idle CLI', 15)
-        await tapLabel(openUpdate)
-        await until(() => seeLabel('Terminal 2') && !seeLabel('Close terminal') && !seeLabel('Linked sessions'),
-          'the idle goal opens the master directly', 20)
+        await openSessions()
+        await tapControlForSession(label)
         await tapLabel('Terminal 2')
-        await until(() => seeLabel('Close terminal'), 'the additional terminal selected again', 12)
-        await tapTab('Ask Geni')
-        await ask('/updates')
-        await until(() => seeLabel('Latest updates') && seeLabel(openUpdate), 'the idle master in the shared report', 15)
-        await tapLabel(openUpdate)
-        await until(() => seeLabel('Terminal 2') && !seeLabel('Close terminal') && !seeLabel('Latest updates'),
-          'Latest updates overrides only this device’s selected shell', 20)
+        await until(() => onTab('Terminal 2'), 'the additional terminal selected again', 12)
+        await ask('/updates ' + nativeComputer)
+        await until(() => labels().some(isUpdate), 'the idle master in the answer', 15)
+        await tapControl('the idle master', isUpdate)
+        await until(() => seeLabel('Terminal 2') && onTab(agentTab) && !seeLabel('Close Ask Geni'),
+          'the answer overrides only this device’s selected shell', 20)
         assert.deepEqual(await trace(), ['trust','confirmation yes'])
         assert.deepEqual(await live(), original)
-        await tapTab('Ask Geni')
-        await until(() => seeSummary('Check the results before finishing.'), 'the saved goal after opening the session', 18)
         console.log('LDPlayer filtered live agent updates and opened the original idle CLI over its shell without sending input.')
       } catch (error) {
-        capture('android-native-goal-open-missed.png')
+        capture('android-native-update-open-missed.png')
         throw error
       }
-      const reviewed = 'Review the pricing page. Check mobile.'
       const expected = ['trust','confirmation yes']
       if (goalModel) {
         try {
-          const beforeChoice = await goal()
           await ask('/models')
           await until(() => seeLabel('Chat model') && seeLabel('Planning') && seeLabel('Automatic'),
             'the active connection’s chat models', 20)
           assert(!seeLabel('fixture-hidden') && !seeLabel('Duplicate'))
           capture('android-native-chat-models.png')
           await tapLabel('Planning')
-          await until(() => seeLabel(`Geni runs on ${nativeComputer}, Computer · fixture-plan, change Geni host`) && seeLabel('Plan next steps'), 'the saved model on the chosen Geni host', 17)
+          await until(() => seeComposer() && seeSummary('Computer · fixture-plan'), 'the saved model on the chosen Geni host', 17)
           const selected = (await local.call('geni_connection')).data
           assert.equal(selected.chat_model.id,'fixture-plan')
           assert.equal(selected.profile,chosen.data.profile)
           assert.equal(selected.context,chosen.data.context)
-          assert.equal((await goal()).at,beforeChoice.at)
           assert.deepEqual(await live(),original)
           assert.deepEqual(await trace(),expected)
-          const originalDraft = await local.call('codex_draft',{session:master,text:'Private desktop draft',version:0})
-          assert.equal(originalDraft.result,'draft')
-          await tapLabel('Plan next steps')
-          await until(() => seeLabel('Check the pricing layout.') && seeLabel('Send to agent'), 'the proposed next step', 22)
-          assert.equal(countLabel('Send to agent'),1)
-          assert.deepEqual(await trace(),expected)
-          const sent = await readFile(path.join(root,'goal-requests.jsonl'),'utf8')
-          assert(!/Private desktop draft|\/activity|\/scheduled|\/inbox|\/agents/.test(sent))
-          assert.equal(JSON.parse((await readFile(path.join(root,'goal-models.jsonl'),'utf8')).trim()), 'fixture-plan')
-          const request = JSON.parse(sent.trim())
-          assert.equal(request.sessions.length,1)
-          assert.equal(request.goal,'Check activity')
-          assert.equal(request.sessions[0].state,'Idle')
-          await tapEditor('Message to agent')
-          adb('shell','input','keyevent','KEYCODE_MOVE_END')
-          type('%sCheck%smobile.')
-          await until(() => reloadState().includes('TogleDevReload=busy'), 'an edited message prevents a Dev reload',10)
-          const draftStatus = reloadState()
-          assert.match(draftStatus,/TogleDevIssue=goal/)
-          assert(!draftStatus.includes(reviewed))
-          capture('android-native-goal-review.png')
-          await tapLabel('Back to Ask Geni')
-          await until(() => seeLabel('Review plan') && reloadState().includes('TogleDevIssue=goal'), 'the edited message stays protected on the Geni home page', 16)
-          await tapLabel('Review plan')
-          await until(() => seeLabel('Reset message') && seeSummary('Check mobile.'), 'the same reviewed text after navigation', 12)
-          // Another device can edit the goal while this phone reviews a message.
-          const beforeChange = await goal()
-          const changed = await local.call('geni_goal', {
-            context: chosen.data.context,
-            command: {op:'save',at:beforeChange.at,title:'Check activity on mobile',sources:beforeChange.linked},
-          })
-          assert.equal(changed.result, 'geni_goal')
-          assert.notEqual(changed.data.view.at, beforeChange.at)
-          await until(() => seeLabel('Copy edit') && seeSummary('Check mobile.') && !seeLabel('Send to agent'),
-            'the updated goal leaves a copy-only edit without a send action', 24)
-          assert.match(reloadState(), /TogleDevIssue=goal/)
-          assert.deepEqual(await trace(), expected)
-          capture('android-native-goal-recovered.png')
-          await tapLabel('Back to Ask Geni')
-          await tapLabel('Review edits')
-          await tapLabel('Discard edits')
-          await tapLabel('Keep edits')
-          await until(() => {
-            const controls = labels()
-            assert(!controls.some(row => named(row, 'Send to agent')))
-            return controls.some(row => named(row, 'Copy edit')) &&
-              controls.some(row => named(row, 'Discard edits')) &&
-              controls.some(row => row.includes('Check mobile.')) &&
-              !controls.some(row => named(row, 'Confirm discard'))
-          }, 'Keep edits returns to the same copy-only review', 12)
-          assert.match(reloadState(), /TogleDevIssue=goal/)
-          assert.deepEqual(await trace(), expected)
-          await tapLabel('Discard edits')
-          await tapLabel('Confirm discard')
-          await until(() => seeLabel('Plan next steps') && !seeLabel('Review edits'), 'the updated goal', 16)
-          assert.deepEqual(await trace(), expected)
-          await tapLabel('Plan next steps')
-          await until(() => seeLabel('Send to agent') && !seeSummary('Check mobile.'), 'a fresh unedited suggestion', 22)
-          await tapEditor('Message to agent')
-          adb('shell','input','keyevent','KEYCODE_MOVE_END')
-          type('%sCheck%smobile.')
-          await until(() => seeLabel('Reset message') && seeSummary('Check mobile.'), 'a new explicit review', 12)
-          console.log('A desktop goal edit retired the phone’s authorization, preserved edited text and sent nothing.')
-          await tapLabel('Send to agent')
-          await until(async () => (await trace())[3] === reviewed && seeSummary('Sent to '),'the edited handoff reaches the waiting master',20)
-          expected.push('Geni · on your behalf', reviewed)
-          assert.deepEqual(await trace(),expected)
-          const chat = await local.call('codex_chat',{session:master})
-          assert.equal(chat.data.draft.text,'Private desktop draft')
-          await tapLabel('Back to Ask Geni')
-          console.log('The LDPlayer plan excluded earlier Geni messages and local drafts. Editing blocked reload until one approved send reached the original master.')
           await ask('/models')
           await until(() => seeLabel('Planning') && seeLabel('Automatic'), 'the saved chat preference', 18)
           capture('android-native-chat-model-selected.png')
           await tapLabel('Automatic')
-          await until(() => seeSummary('Computer · Codex · ChatGPT account') && seeLabel('Edit goal'), 'the connection default', 18)
+          await until(() => seeComposer() && seeSummary('Computer · Codex · ChatGPT account'), 'the connection default', 18)
           assert.equal((await local.call('geni_connection')).data.chat_model.id,null)
           assert.deepEqual(await live(), original)
           assert.deepEqual(await trace(), expected)
-          console.log('LDPlayer used the selected model for planning and reset to Automatic. The agent, its shell and the profile were unchanged.')
+          console.log('LDPlayer chose a model for Ask Geni and reset it to Automatic. The agent, its shell and the profile were unchanged.')
         } catch (error) {
-          capture('android-native-goal-review-missed.png')
+          capture('android-native-chat-model-missed.png')
           throw error
         }
       }
-      await tapLabel('Edit goal')
-      await tapLabel('Clear goal')
-      await tapLabel('Confirm clear')
-      await until(async () => !(await goal()).title && !seeLabel('Current goal'), 'the shared goal clears while the agent stays open', 18)
-      assert.deepEqual(await live(), original)
-      console.log('LDPlayer saved a goal for the master, opened the exact waiting terminal over its shell and cleared the goal without ending either session.')
       await terminalInput(local, master, 'trust')
       const next = await until(async () => (await notices()).find(item => item.unread), 'a new unread request on the same CLI', 12)
       assert.notEqual(next.id.request, first.id.request)
-      await until(() => seeSummary('is waiting'), 'the second request while the phone stays on Geni', 25)
+      await openDecisions()
+      await until(() => labels().some(waits), 'the second request while the phone stays on Geni', 25)
       await until(async () => (await notices()).some(item => !item.unread && item.id.request === next.id.request), 'the next request is read independently', 15)
       assert.deepEqual(await live(), original)
       assert.deepEqual(await trace(), [...expected,'trust'])
-      await tapTab('Agents')
+      await tapLabel('Close dialog')
+      await openSessions()
       await permit(false)
-      await tapTab('Ask Geni')
-      await until(() => seeLabel('Phone access is off'), 'Geni closes the conversation after revocation', 28)
-      assert(!seeSummary('AI report') && !seeLabel('Ask Geni a question') && !seeSummary('is waiting'))
+      await openGeni()
+      await until(() => seeSummary('Allow Geni access for this phone on the managing computer.'), 'Geni closes the conversation after revocation', 28)
+      assert(!seeSummary('AI report') && !seeComposer() && !labels().some(waits))
       assert.deepEqual(await trace(), [...expected,'trust'])
       console.log('Phone Geni counted one master and one schedule, honored Inbox access and opened the selected computer’s pages.')
       console.log('Geni read both requests independently, opened the master over the selected shell without sending input and withdrew the notice on revocation.')
@@ -1391,29 +1301,42 @@ async function androidTerminal(session, manager, ids, local) {
       assert.equal(reply.result, 'device_setup')
       return reply.data.phones.find(phone => phone.device === guest)
     }
+    await openSessions()
     await tapLabel('Agent usage')
-    const privateLabel = 'This device isn’t sharing agent usage.'
-    await until(() => seeLabel(privateLabel), 'private usage before sharing')
+    const privateLabel = `${nativeComputer} doesn’t share its agent usage.`
+    await until(() => seeSummary(privateLabel), 'private usage before sharing')
     assert(!seeLabel('12,000 tokens'))
     assert.equal((await permit('agent_usage', true)).agent_usage, true)
-    await refreshAgents()
-    await until(() => seeLabel('12,000 tokens'), 'the shared Android total', 32)
-    await tapLabel('By agent')
-    await until(() => seeLabel('1 device') && countLabel('12,000 tokens') === 2, 'the phone provider summary', 15)
+    // The list below the dialog goes on asking its computers.
+    await until(() => seeLabel('12,000 tokens') && seeLabel('Last 7 days'), 'the shared Android total', 32)
     capture('android-native-shared-usage.png')
     assert.equal((await permit('agent_usage', false)).agent_usage, false)
-    await until(() => !seeLabel('12,000 tokens') && seeLabel(privateLabel), 'Android usage revocation', 30)
-    await tapLabel('Agent usage')
+    await until(() => !seeLabel('12,000 tokens') && seeSummary(privateLabel), 'Android usage revocation', 30)
+    await tapLabel('Close dialog')
+    await until(() => !seeLabel('Close dialog'), 'the list of sessions after the usage', 10)
     console.log('The paired phone displayed the granted seven-day usage and cleared it after revocation.')
     const list = async () => (await local.call('list')).data
     const initial = new Set((await list()).map(row => row.id))
     assert.equal((await permit('agent_setup', true)).can_start_here, true)
     await refreshAgents()
-    await tapLabel('New session on this device')
-    await tapLabel('Claude Code')
-    await until(() => seeLabel('Open ' + name + ' in Terminal'), 'the paired profile in the phone agent picker')
+    await tapLabel('New session')
+    const profiles = row => row.includes('="Agent profile: ') && !row.includes('Reading the profiles')
+    const chosenProfile = 'Claude Code · ' + name
+    await until(() => labels().some(profiles), 'the paired profiles on the phone', 18)
+    if (!seeLabel('Agent profile: ' + chosenProfile)) {
+      await tapControl('Agent profile', profiles)
+      await tapLabel(chosenProfile)
+    }
+    await until(() => seeLabel('Agent profile: ' + chosenProfile) && seeLabel(`Project folder: ${nativeComputer} · shared`),
+      'the paired profile and the shared folder in the dialog', 12)
+    // The folder names a new session until someone writes a title.
+    await tapEditor('Title')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_MOVE_END')
+    adb('shell', 'input', 'keyevent', ...Array(16).fill('KEYCODE_DEL'))
+    type(name)
+    await until(() => labels().some(row => named(row, 'Title') && row.includes(`text="${name}"`)), 'the title of the new session', 10)
     capture('android-native-profile-choice.png')
-    await tapLabel('Open ' + name + ' in Terminal')
+    await tapLabel('Start agent')
     const started = await until(async () => (await list()).find(row => row.cli?.id === saved.data.id
       && row.cli.provider === 'claude'), 'a new Claude CLI process from Android', 20).catch(error => {
         capture('android-native-agent-launch-failed.png')
@@ -1444,11 +1367,11 @@ async function androidTerminal(session, manager, ids, local) {
     }
     await cliPermissions()
     assert(!seeLabel('Open task'), 'an unlinked session must not open a different task')
-    await tapLabel('Session details')
-    await until(() => seeLabel('Make task') && seeLabel('Done'), 'Make task for an unlinked agent', 12)
-    await tapLabel('Done')
-    await until(() => !seeLabel('Done') && seeLabel('Add terminal'), 'the unlinked master after details', 12)
-    const linkedTitle = verifyPhoneAgentTask ? started.label : 'Review the mobile CLI launch'
+    await tapLabel('Manage session')
+    await until(() => seeLabel('Make task') && seeLabel('Close dialog'), 'Make task for an unlinked agent', 12)
+    await tapLabel('Close dialog')
+    await until(() => !seeLabel('Close dialog') && seeLabel('New shell tab'), 'the unlinked master after details', 12)
+    const linkedTitle = verifyPhoneAgentTask ? name : 'Review the mobile CLI launch'
     if (!verifyPhoneAgentTask) {
       const task = await local.call('save_task', {title:linkedTitle, done:false, notes:'Keep these notes on the host'})
       assert.equal(task.result,'task')
@@ -1464,23 +1387,25 @@ async function androidTerminal(session, manager, ids, local) {
       assert(opened.every(row => row.id === started.id || (row.parent === started.id && !row.cli && !row.sign_in)))
       assert.deepEqual((await trace()).slice(3), [], 'No shell text reached the agent')
     }
-    await until(() => seeLabel('Add terminal'), 'the host to offer a split on the master', 15)
-    assert(!seeLabel('Close terminal'))
-    await tapLabel('Add terminal')
+    await until(() => seeLabel('New shell tab'), 'the host to offer a split on the master', 15)
+    // Every shell has its own button to close it.
+    const seeShells = () => seeSummary('="Close Terminal ')
+    assert(!seeShells() && onTab(agentTab))
+    await tapLabel('New shell tab')
     const child = await until(async () => (await shells())[0], 'the first phone-created terminal', 12)
     assert.equal(await realpath(child.folder), await realpath(share))
-    await until(() => seeLabel('Close terminal') && seeLabel('Terminal 2'), 'the focused second tab', 16)
+    await until(() => seeLabel('Close Terminal 2') && onTab('Terminal 2'), 'the focused second tab', 16)
     await checkMaster()
-    await tapLabel('Add terminal')
-    await until(async () => (await shells()).length === 2 && seeLabel('Terminal 3') && seeLabel('Close terminal'),
+    await tapLabel('New shell tab')
+    await until(async () => (await shells()).length === 2 && seeLabel('Close Terminal 3') && onTab('Terminal 3'),
       'a sibling shell created while a split is selected', 18)
     await checkMaster()
     capture('android-native-agent-three-terminals.png')
-    await tapLabel('Session details')
-    await until(() => seeLabel('Done') && seeLabel('Terminal 3'), 'session details for the selected shell', 12)
+    await tapLabel('Manage session')
+    await until(() => seeLabel('Close dialog') && seeLabel('Terminal 3'), 'session details for the selected shell', 12)
     capture('android-native-agent-details.png')
-    await tapLabel('Done')
-    await until(() => seeLabel('Close terminal') && !seeLabel('Done'), 'the active tab when details close', 12)
+    await tapLabel('Close dialog')
+    await until(() => onTab('Terminal 3') && !seeLabel('Close dialog'), 'the active tab when details close', 12)
     await checkMaster()
     // A narrow Windows prompt can wrap exactly after "echo ", displaying the
     // marker alone twice. Verify execution via an append-only fixture file,
@@ -1495,8 +1420,6 @@ async function androidTerminal(session, manager, ids, local) {
     await writeMarker('TOGLESECOND', 'first-pane.txt')
     await until(() => seeTerminalText('TOGLESECOND'), 'the second extra shell receives its input', 12)
     const checkAccount = !verifyPhoneAgentTask && !verifyTerminalReload
-    // The provider appears as a separate badge on the phone. Keep the full
-    // session label above for the linked task, which has no such badge.
     const agentLabel = checkAccount ? 'Check export layout' : name
     assert.equal(started.label.replace(/ · Claude Code$/, ''), name)
     if (checkAccount) {
@@ -1506,27 +1429,25 @@ async function androidTerminal(session, manager, ids, local) {
       })
       assert.equal(changed.result, 'agent_groups')
     }
-    await tapLabel('Back to Agents')
+    await tapLabel('Back to list')
     await refreshAgents()
-    await until(() => seeSession(agentLabel), 'the original agent in its device card', 20)
+    await until(() => seeSession(agentLabel), 'the original agent on its computer', 20)
     capture('android-native-device-agent.png')
-    await tapLabel('By priority')
-    await until(() => seeLabel('By device') && seeSession(agentLabel), 'the same item in priority order', 15)
-    capture('android-native-priority-agent.png')
     await checkMaster()
-    await tapLabel('By device')
-    await until(() => seeLabel('By priority') && seeSession(agentLabel), 'the same item in device order', 15)
     await tapControlForSession(agentLabel)
-    if (checkAccount) {
-      await until(() => seeSummary('Claude Code · Phone CLI'), 'the original nickname beside the new title', 16)
-      capture('android-native-renamed-agent.png')
-    }
-    await until(() => seeTerminalText('TOGLESECOND') && seeLabel('Close terminal'),
+    await until(() => seeTerminalText('TOGLESECOND') && onTab('Terminal 3'),
       'the selected tab on reopening the original agent', 22)
+    if (checkAccount) {
+      await tapLabel('Manage session')
+      await until(() => seeLabel('Close dialog') && seeSummary('Claude Code · ' + name), 'the original profile beside the new title', 16)
+      capture('android-native-renamed-agent.png')
+      await tapLabel('Close dialog')
+      await until(() => !seeLabel('Close dialog'), 'the renamed agent after details', 12)
+    }
     await checkMaster()
     const linkedPids = (await shells()).map(row => [row.id, row.pid])
     if (verifyPhoneAgentTask) {
-      await tapLabel('Session details')
+      await tapLabel('Manage session')
       await until(() => seeLabel('Make task') && seeLabel('Terminal 3'), 'Make task on the selected sibling shell', 12)
       await tapLabel('Make task')
     } else {
@@ -1534,13 +1455,13 @@ async function androidTerminal(session, manager, ids, local) {
     }
     await until(() => seeLabel(linkedTitle) && seeLabel('Open agent'), 'the matching task and the link back to the CLI', 26)
     if (verifyPhoneAgentTask) {
-      assert(seeLabel('Task options'), 'the local task keeps its editing controls')
+      assert(seeLabel('More'), 'the local task keeps its editing controls')
       assert(!(await local.call('tasks')).data.some(row => row.sessions.includes(started.id)))
       console.log('Make task on Terminal 3 saved a local task tied to the master without modifying the host.')
     }
     assert(!seeLabel('Keep these notes on the host'))
     capture('android-native-linked-task.png')
-    await until(() => seeLabel(replyBox) && seeLabel('Back to Tasks'), 'the linked task conversation', 20)
+    await until(() => seeLabel(taskReply) && seeLabel('Back to list'), 'the linked task conversation', 20)
     capture('android-native-task-conversation.png')
     if (verifyPhoneAgentTask) {
       await tapLabel('Mark as done')
@@ -1557,43 +1478,42 @@ async function androidTerminal(session, manager, ids, local) {
       capture('android-native-linked-task-reloaded.png')
     }
     if (verifyPhoneAgentTask) {
-      await until(() => seeLabel(replyBox), 'the restored task composer', 18)
+      await until(() => seeLabel(taskReply), 'the restored task composer', 18)
       await tapReply()
       type('UNSENTNOTE')
       await until(() => seeSummary('UNSENTNOTE'), 'a task reply draft on the master', 12)
     } else {
       assert.equal((await local.call('set_device_project_tasks', {device:guest,enabled:false})).result,'device_setup')
-      await until(() => !seeLabel(linkedTitle) && !seeLabel('Open agent') && !seeLabel(replyBox),
+      await until(() => !seeLabel(linkedTitle) && !seeLabel('Open agent') && !seeLabel(taskReply),
         'revocation clears both the task and its conversation', 30)
       assert.equal((await local.call('set_device_project_tasks', {device:guest,enabled:true})).result,'device_setup')
-      await tapLabel('Agents')
       await refreshAgents()
       await until(() => seeSession(agentLabel), 'the same session after restoring access', 18)
       await tapControlForSession(agentLabel)
       await until(() => seeLabel('Open task') && seeTerminalText('TOGLESECOND'), 'the restored task on the same shell', 25)
       await tapLabel('Open task')
-      await until(() => seeLabel(linkedTitle) && seeLabel(replyBox), 'the freshly authorized task conversation', 24)
+      await until(() => seeLabel(linkedTitle) && seeLabel(taskReply), 'the freshly authorized task conversation', 24)
       console.log('Revoking project Tasks cleared the linked review and composer. A new grant reopened the same agent.')
     }
     await tapLabel('Open agent')
-    await until(() => seeTerminalText('TOGLESECOND') && seeLabel('Close terminal') && seeLabel('Terminal 3'),
+    await until(() => seeTerminalText('TOGLESECOND') && onTab('Terminal 3'),
       'opening the linked agent restores the original third tab', 30)
     assert.deepEqual((await shells()).map(row => [row.id, row.pid]), linkedPids)
     await checkMaster()
     if (verifyPhoneAgentTask) {
       await until(() => seeLabel('Open task'), 'the newly created task on its original terminal', 15)
-      await tapLabel('Session details')
-      await until(() => seeLabel('Open task') && seeLabel('Done'), 'the task already exists', 12)
+      await tapLabel('Manage session')
+      await until(() => seeLabel('Open task') && seeLabel('Close dialog'), 'the task already exists', 12)
       assert(!seeLabel('Make task'), 'the same agent never offers a duplicate phone task')
-      await tapLabel('Done')
-      await until(() => !seeLabel('Done') && seeLabel('Close terminal'), 'the third shell after session details', 12)
+      await tapLabel('Close dialog')
+      await until(() => !seeLabel('Close dialog') && onTab('Terminal 3'), 'the third shell after session details', 12)
     }
     console.log('The task link kept the original CLI, both shells and the selected third tab.')
     if (verifyTerminalReload) {
       const liveIds = async () => (await shells()).map(row => [row.id, row.pid])
       const before = await liveIds()
       await reloadSplit('TOGLESECOND')
-      await until(() => seeLabel('Close terminal') && seeLabel('Terminal 3'), 'the selected third pane after dev reload', 18)
+      await until(() => onTab('Terminal 3'), 'the selected third pane after dev reload', 18)
       assert.deepEqual(await liveIds(), before)
       await checkMaster()
       await writeMarker('TOGLEAFTER', 'after-pane.txt')
@@ -1612,89 +1532,96 @@ async function androidTerminal(session, manager, ids, local) {
       capture('android-native-agent-dev-reload.png')
       console.log('The reloaded phone kept the original agent and both shells, with input confined to the selected tab.')
     }
-    await tapTab('Tasks')
+    await openPlace('Tasks')
     await until(() => seeLabel(linkedTitle) && seeLabel('Open agent'), 'Tasks follows the current shell to the master task', 22)
-    await tapTab('Tasks')
+    await openPlace('Tasks')
     await until(() => seeLabel('Scheduled') && !seeLabel('Open agent'), 'a second Tasks tap returns to the list', 14)
     if (verifyPhoneAgentTask) {
-      const readyRow = linkedTitle + ', Ready for review, on this phone'
-      await until(() => seeLabel(readyRow), 'the linked phone task showing its current master status', 18)
+      // One button names the filters that are on.
+      const everything = 'Filter by device: All devices'
+      const working = everything + ' · Working'
+      const ready = everything + ' · Ready for review'
+      const readyHere = ready + ' · shared'
+      await until(() => seeLabel(linkedTitle) && seeLabel(everything), 'the linked phone task in the list', 18)
       capture('android-native-task-feed.png')
-      await tapLabel('Filter tasks')
+      await tapLabel(everything)
+      await tapLabel('Status: All statuses')
       await until(() => seeLabel('All statuses') && seeLabel('Working'), 'the task status filters', 12)
       capture('android-native-task-filters.png')
       await tapLabel('Working')
-      await until(() => seeLabel('No matching tasks.') && !seeLabel('All statuses') && !seeLabel(readyRow),
+      await until(() => seeLabel('No matching tasks') && !seeLabel('All statuses') && !seeLabel(linkedTitle),
         'a single tap applies Working and closes the sheet', 16)
-      await tapLabel('Filter tasks')
+      await tapLabel(working)
+      await tapLabel('Status: Working')
       await until(() => seeLabel('All statuses') && seeLabel('Ready for review'), 'ready choice after reopening', 12)
       capture('android-native-task-choices.png')
       await tapLabel('Ready for review')
-      const statusChip = 'Clear filter · Ready for review'
-      const projectChip = 'Project · shared'
       try {
         await until(() => {
           const rows = labels()
-          return [readyRow, statusChip].every(label => rows.some(row => named(row, label)))
+          return [linkedTitle, ready].every(label => rows.some(row => named(row, label)))
         }, 'the idle agent after changing status', 16)
       } finally {
         capture('android-native-task-status.png')
       }
-      await tapLabel('Filter tasks')
+      await tapLabel(ready)
+      await tapLabel('Project: All projects')
       await until(() => seeLabel('All projects') && seeLabel('shared'), 'project tags from the folder name', 10)
       await tapLabel('shared')
-      await until(() => seeLabel(readyRow) && seeLabel(statusChip) && seeLabel(projectChip),
-        'the matching project and status', 18)
+      await until(() => seeLabel(linkedTitle) && seeLabel(readyHere), 'the matching project and status', 18)
       capture('android-native-task-filtered.png')
-      await tapLabel(projectChip)
-      await until(() => seeLabel(readyRow) && seeLabel(statusChip) && !seeLabel(projectChip),
-        'removing a project keeps the status', 16)
-      await tapLabel('Filter tasks')
+      await tapLabel(readyHere)
+      await tapLabel('Project: shared')
+      await tapLabel('All projects')
+      await until(() => seeLabel(linkedTitle) && seeLabel(ready), 'removing a project keeps the status', 16)
+      await tapLabel(ready)
       await tapLabel('Cancel')
-      await until(() => seeLabel(readyRow) && seeLabel(statusChip), 'cancel leaves the selection intact', 14)
-      await tapLabel(statusChip)
-      await until(() => seeLabel(readyRow) && !seeLabel(statusChip), 'the unfiltered list', 14)
+      await until(() => seeLabel(linkedTitle) && seeLabel(ready), 'cancel leaves the selection intact', 14)
+      await tapLabel(ready)
+      await tapLabel('Status: Ready for review')
+      await tapLabel('All statuses')
+      await until(() => seeLabel(linkedTitle) && seeLabel(everything), 'the unfiltered list', 14)
       await checkMaster()
       console.log('The phone filtered a linked task by status and project without sending input or opening another agent.')
     }
-    await tapTab('Agents')
-    await until(() => seeSession(agentLabel), 'the original item in Agents', 20)
+    await openSessions()
+    await until(() => seeSession(agentLabel), 'the original item in Sessions', 20)
     await tapControlForSession(agentLabel)
     await until(() => seeTerminalText('TOGLESECOND') && seeLabel('Terminal 3'), 'the same third shell after Tasks', 18)
     assert.deepEqual((await shells()).map(row => [row.id,row.pid]), linkedPids)
     await checkMaster()
     console.log('Tasks followed the active shell back to its master task. Tapping Tasks again returned to the list.')
-    // A tab press dismisses the keyboard just like Stop typing. No held
+    // The way back dismisses the keyboard just like Stop typing. No held
     // modifier or input target may follow us out of this session.
     tap(115, 420)
     await tapLabel('Control')
     await until(() => reloadState().includes('TogleDevReload=busy'), 'Dev sees Ctrl before leaving a shell', 6)
-    await tapLabel('Agents')
-    await until(() => seeLabel('Devices') && !seeLabel('Stop typing'), 'the Agents list without a held key', 14)
+    await tapLabel('Back to list')
+    await until(() => seeLabel('New session') && !seeLabel('Stop typing'), 'the Sessions list without a held key', 14)
     await refreshAgents()
     await until(() => seeSession(agentLabel), 'reselect the same session after leaving a shell', 18)
     await tapControlForSession(agentLabel)
-    await until(() => seeLabel('Terminal 3') && seeTerminalText('TOGLESECOND'), 'the selected shell after a tab press', 16)
+    await until(() => onTab('Terminal 3') && seeTerminalText('TOGLESECOND'), 'the selected shell after leaving it', 16)
     terminalLine('echo NAVCLEAR > nav-clear.txt')
     await until(async () => (await readFile(path.join(share, 'nav-clear.txt'), 'utf8').catch(() => '')).replaceAll('\0', '').includes('NAVCLEAR'),
       'the next unmodified shell command to execute', 12)
     await tapLabel('Stop typing')
     await checkMaster()
-    console.log('Leaving the shell from the tab bar cleared held Ctrl and restored the selected shell by ID.')
+    console.log('Leaving the shell cleared held Ctrl and restored the selected shell by ID.')
     await tapLabel('Terminal 2')
-    await until(() => !seeTerminalText('TOGLESECOND') && seeLabel('Close terminal'), 'the first extra shell to regain focus', 12)
-    await tapLabel('Close terminal')
+    await until(() => !seeTerminalText('TOGLESECOND') && onTab('Terminal 2'), 'the first extra shell to regain focus', 12)
+    await tapLabel('Close Terminal 2')
     await until(async () => (await shells()).length === 1 && seeTerminalText('CLAUDE_CONFIG_DIR'),
       'closing a sibling returns to the same master', 20)
-    assert(!seeLabel('Close terminal'))
+    assert(onTab(agentTab))
     assert.notEqual((await shells())[0].id, child.id)
     await checkMaster()
     assert(!seeLabel('Terminal 2'), 'the first shell closed')
     await tapLabel('Terminal 3')
     await until(() => seeTerminalText('TOGLESECOND'), 'the surviving shell kept its label and screen', 15)
-    await tapLabel('Close terminal')
+    await tapLabel('Close Terminal 3')
     await until(async () => !(await shells()).length && seeTerminalText('CLAUDE_CONFIG_DIR'), 'the master to remain after all extra terminals close', 18)
-    assert(!seeLabel('Close terminal'))
+    assert(!seeShells() && onTab(agentTab))
     await checkMaster()
     console.log('The Android agent item kept one master PID and two sibling shells. Each shell closed independently and never received another tab’s input.')
     await tapLabel('Chat')
@@ -1706,8 +1633,8 @@ async function androidTerminal(session, manager, ids, local) {
       type('UNSENTNOTE')
     }
     await until(() => seeSummary('UNSENTNOTE'), 'the local draft shared by task and Chat', 12)
-    await tapLabel('Agents')
-    await until(() => seeLabel('Devices') && !seeSummary('UNSENTNOTE'), 'the Agents tab from Chat', 16)
+    await openSessions()
+    assert(!seeSummary('UNSENTNOTE'), 'the list of sessions shows no draft')
     await refreshAgents()
     await until(() => seeSession(agentLabel), 'the original session after leaving Chat', 18)
     await tapControlForSession(agentLabel)
@@ -1715,12 +1642,12 @@ async function androidTerminal(session, manager, ids, local) {
     await tapLabel('Chat')
     await until(() => seeSummary('UNSENTNOTE') && seeLabel('Open terminal'), 'the original unsent Chat draft', 18)
     await checkMaster()
-    console.log('The phone kept the unsent Chat draft through an Agents tab round trip without sending terminal input.')
-    await tapLabel('Session details')
-    await until(() => seeLabel('Done') && seeLabel('Open task'), 'the same linked task in Chat', 12)
+    console.log('The phone kept the unsent Chat draft through a visit to the sessions without sending terminal input.')
+    await tapLabel('Manage session')
+    await until(() => seeLabel('Close dialog') && seeLabel('Open task'), 'the same linked task in Chat', 12)
     assert(!seeLabel('Make task'), 'Chat must use the existing master link')
-    await tapLabel('Done')
-    await until(() => seeLabel('Open terminal') && !seeLabel('Done'), 'the same Chat after details', 12)
+    await tapLabel('Close dialog')
+    await until(() => seeLabel('Open terminal') && !seeLabel('Close dialog'), 'the same Chat after details', 12)
     await checkMaster()
     await tapLabel('Open terminal')
     await until(() => seeLabel('Back to conversation') && seeTerminalText('CLAUDE_CONFIG_DIR'), 'the same CLI after switching views', 18)
@@ -1759,26 +1686,27 @@ async function androidTerminal(session, manager, ids, local) {
     await until(() => {
       const controls = labels()
       return controls.some(row => named(row, 'Terminal 2')) && controls.some(row => named(row, 'Paste'))
-        && !controls.some(row => named(row, 'Close terminal'))
+        && controls.some(row => named(row, agentTab) && row.includes('checked="true"'))
     }, 'a desktop split appears with the main CLI still selected', 16)
     terminalLine('exit')
     await until(async () => !(await list()).some(row => row.id === started.id && !row.ended), 'the CLI exits')
     await until(() => seeLabel('Agent stopped. You can still use the other terminals.'), 'the read-only master after the CLI exits', 18)
-    assert(!seeLabel('Paste') && !seeLabel('Close terminal') && !seeLabel('Add terminal'))
+    assert(!seeLabel('Paste') && onTab(agentTab) && !seeLabel('New shell tab'))
     capture('android-native-agent-stopped.png')
     await tapLabel('Terminal 2')
-    await until(() => seeLabel('Paste') && seeLabel('Close terminal'), 'the shell remains writable', 16)
-    assert(!seeLabel('Add terminal'))
+    await until(() => seeLabel('Paste') && onTab('Terminal 2'), 'the shell remains writable', 16)
+    assert(!seeLabel('New shell tab'))
     terminalLine('echo TOGLEKEPTSHELL')
     await until(() => seeTerminalText('TOGLEKEPTSHELL'), 'shell input with the agent stopped', 16)
     assert.deepEqual((await shells()).map(row => [row.id, row.pid]), [[remaining.data.id, remaining.data.pid]])
     await tapLabel('Stop typing')
-    await tapLabel('Close terminal')
+    await tapLabel('Close Terminal 2')
     await until(async () => !(await shells()).length, 'the last project shell is still closable', 16)
     await until(() => {
       const controls = labels()
-      return controls.some(row => named(row, 'Back to Agents'))
-        && !controls.some(row => named(row, 'Reconnect Terminal') || named(row,'Open terminal') || named(row,replyBox))
+      return controls.some(row => named(row, 'Back to list'))
+        && !controls.some(row => named(row, 'Reconnect Terminal') || named(row,'Open terminal')
+          || named(row,replyBox) && !controls.some(one => one.includes('Your draft stays here.')))
     }, 'the saved conversation with no stale terminal or input action', 22)
     capture('android-native-agent-conversation-after-exit.png')
     const owners = (await list()).filter(row => row.id === started.id)
@@ -1789,14 +1717,14 @@ async function androidTerminal(session, manager, ids, local) {
     return
   }
   async function checkAndroidChat() {
-    const {session: chatId, log, saveTurn} = await launchTerminalFixture(local, share, 'Android foreground review')
+    const {session: chatId, log, saveTurn, label} = await launchTerminalFixture(local, share, 'Android foreground review')
     const grantChat = enabled => local.call('set_device_chat', {device: guest, enabled})
     assert.equal((await grantChat(true)).result, 'device_setup')
     assert.equal((await local.call('set_device_terminal', {device: guest, enabled: true})).result, 'device_setup')
-    const beforeChat = sessionReports()
     await refreshAgents()
-    await until(() => sessionReports() > beforeChat, 'the Android session list with a CLI', 15)
-    await tapLabel('View conversation')
+    // A session that this phone can type in opens on its terminal.
+    await tapControlForSession(label)
+    await tapLabel('Chat')
     await until(() => logHas('Paired Chat loaded') && seeLabel(replyBox), 'the Android composer for the open terminal', 15)
     const lines = async () => (await readFile(log, 'utf8')).trimEnd().split(/\r?\n/).slice(3)
     const write = async words => {
@@ -1825,15 +1753,15 @@ async function androidTerminal(session, manager, ids, local) {
       const answer = '**One** [visible](https://hidden.invalid) answer'
       const delivered = await saveTurn(phoneReply, answer, async progress => {
         await until(() => seeSummary(progress), 'a single working update on the paired phone', 22)
-        assert(!seeLabel('Quote this reply') && !seeLabel('Copy the answer') && !seeSummary('FixturePrivateToolData'))
+        assert(!seeLabel('Quote') && !seeLabel('Copy') && !seeSummary('FixturePrivateToolData'))
         assert(seeLabel('Working') && !seeLabel('Read-only conversation'))
-        assert(seeLabel(replyBox) && seeLabel('Stop task'), 'the composer stays while the CLI works, and offers Stop')
+        assert(seeLabel(replyBox) && seeLabel('Stop working'), 'the composer stays while the CLI works, and offers Stop')
         capture('android-native-cli-working.png')
       })
       assert.deepEqual(delivered.map(row => row.text), [phoneReply, answer])
       assert.equal(delivered[0].delivery, 'delivered')
       await until(() => seeLabel('Message options') && seeLabel('visible'), 'the agent reply and its actions', 18)
-      assert(!seeLabel('Quote this reply') && !seeLabel('Copy the answer') && !seeLabel('Stop task'))
+      assert(!seeLabel('Quote') && !seeLabel('Copy') && !seeLabel('Stop working'))
       assert(!seeSummary('hidden.invalid') && !seeSummary('FixturePrivateToolData') && !seeSummary('Checking saved files'))
       capture('android-native-cli-answer.png')
       await tapLabel('visible')
@@ -1843,23 +1771,23 @@ async function androidTerminal(session, manager, ids, local) {
       await tapLabel('Cancel')
       await until(() => !seeSummary('hidden.invalid') && seeLabel('Message options'), 'the original reply without its address', 12)
       assert(!seeLabel('1 tool call'))
-      await tapLabel('Activity')
+      await tapLabel('Earlier steps')
       await until(() => seeLabel('1 tool call') && seeLabel('Message options'), 'one collapsed activity summary for the original answer', 14)
       assert(!seeSummary('FixturePrivateToolData') && !seeSummary('Checking saved files'))
       assert.equal(countLabel('Message options'), 1)
       capture('android-native-cli-steps.png')
-      await tapLabel('Activity')
-      await until(() => !seeLabel('1 tool call'), 'activity can be collapsed', 10)
+      await tapLabel('Earlier steps')
+      await until(() => !seeLabel('1 tool call'), 'the steps can be collapsed', 10)
       await tapLabel('Message options')
-      await until(() => seeLabel('Quote this reply') && seeLabel('Copy the answer'), 'the actions for the answer', 12)
+      await until(() => seeLabel('Quote') && seeLabel('Copy'), 'the actions for the answer', 12)
       capture('android-native-cli-actions.png')
-      await tapLabel('Quote this reply')
+      await tapLabel('Quote')
       await until(() => seeLabel('Remove quote') && seeLabel(quoteWords), 'the visible words in the reply excerpt', 14)
       capture('android-native-cli-quote.png')
       await tapLabel('Remove quote')
-      await until(() => !seeLabel('Remove quote') && !seeLabel('Quote this reply'), 'the removed excerpt', 12)
+      await until(() => !seeLabel('Remove quote') && !seeLabel('Quote'), 'the removed excerpt', 12)
       await tapLabel('Message options')
-      await tapLabel('Quote this reply')
+      await tapLabel('Quote')
       await until(() => seeLabel('Remove quote'), 'the reselected quote', 12)
       await write(secondReply)
       await tapLabel('Send message')
@@ -1876,21 +1804,21 @@ async function androidTerminal(session, manager, ids, local) {
       const sent = [phoneReply, quotedReply, joined]
       const queued = 'Queued on Native fixture computer'
       await terminalInput(local, chatId, '__fixture_progress__')
-      await until(() => seeLabel('Stop task') && seeLabel(replyBox), 'Stop beside the reply box of a working CLI', 25)
+      await until(() => seeLabel('Stop working') && seeLabel(replyBox), 'Stop beside the reply box of a working CLI', 25)
       await write(joined)
       await tapLabel('Send message')
-      await until(async () => (await lines()).at(-1) === joined && seeLabel('Stop task'),
+      await until(async () => (await lines()).at(-1) === joined && seeLabel('Stop working'),
         'the message in the CLI’s own box', 20)
       assert(!seeLabel(queued))
       await write('ok')
       await tapLabel('Send message')
-      await until(() => seeLabel(queued) && seeLabel('Remove queued message 1') && seeLabel('Stop task'),
+      await until(() => seeLabel(queued) && seeLabel('Remove queued message 1') && seeLabel('Stop working'),
         'the short message waiting on the computer', 20)
       assert.deepEqual(await lines(), sent)
       assert(!seeLabel('Send now'), 'it goes in by itself when the CLI is back at its prompt')
       capture('android-native-cli-queue.png')
-      await tapLabel('Stop task')
-      await until(async () => (await lines()).at(-1) === 'interrupted' && seeLabel('Send now') && !seeLabel('Stop task'),
+      await tapLabel('Stop working')
+      await until(async () => (await lines()).at(-1) === 'interrupted' && seeLabel('Send now') && !seeLabel('Stop working'),
         'Stop ends the turn and leaves the message to a person', 25)
       await delay(4000)
       assert.deepEqual(await lines(), [...sent, 'interrupted'], 'one Stop presses one key, and what waits stays')
@@ -1928,7 +1856,7 @@ async function androidTerminal(session, manager, ids, local) {
       await tapLabel('Continue session')
       await until(async () => (await local.call('codex_chat', {session:chatId})).data.ready
         && seeSummary(unsent) && seeLabel('Open terminal') && seeLabel(replyBox) && !seeLabel('Continue session'),
-      'the new terminal becomes available without reopening the Agents list', 22)
+      'the new terminal becomes available without reopening the Sessions list', 22)
       const resumed = await item.current()
       const newLog = path.join(path.dirname(log), 'fixture-' + resumed.pid + '.txt')
       assert.equal((await readFile(newLog, 'utf8')).trimEnd().split(/\r?\n/).length, 3)
@@ -1940,21 +1868,26 @@ async function androidTerminal(session, manager, ids, local) {
     await background()
     assert.equal((await grantChat(false)).result, 'device_setup')
     await foreground('read-only Chat')
-    await until(() => seeLabel('Back to Agents'), 'accessible Android Chat after resuming', 15)
+    await until(() => seeLabel('Back to list'), 'accessible Android Chat after resuming', 15)
     assert(seeLabel('Read-only conversation'))
-    assert(!seeLabel('Approve once') && !seeLabel('Deny') && !seeLabel(replyBox)
+    assert(!seeLabel('Approve once') && !seeLabel('Deny')
       && !seeLabel('Continue session') && !seeLabel('Open terminal'),
-      'Android must clear revoked controls and composer on resume')
+      'Android must clear revoked controls on resume')
+    // The box stays only for words that someone wrote before.
+    assert.equal(seeLabel(replyBox), seeSummary('Your draft stays here.'))
+    if (verifyChatOnly) assert(seeLabel(replyBox) && seeSummary('KeepMyLocalDraft'))
     if (verifyChatReceipts) {
       await tapLabel('Message options')
-      await until(() => seeLabel('Copy the answer'), 'read-only Chat supports Copy', 12)
-      assert(!seeLabel('Quote this reply'), 'read-only Chat never offers Quote')
+      await until(() => seeLabel('Copy'), 'read-only Chat supports Copy', 12)
+      assert(!seeLabel('Quote'), 'read-only Chat never offers Quote')
+      await tapLabel('Close dialog')
+      await until(() => !seeLabel('Copy'), 'the closed actions', 12)
     }
     capture('android-native-chat-read-only-after-resume.png')
     assert.deepEqual(await lines(), verifyChatReceipts
       ? [phoneReply, quotedReply, joined, 'interrupted', 'ok', 'trust', 'confirmation no'] : [])
-    await tapLabel('Back to Agents')
-    await until(() => seeLabel('Devices'), 'touch navigation after Android recreated the window', 15)
+    await tapLabel('Back to list')
+    await until(() => seeLabel('New session'), 'touch navigation after Android recreated the window', 15)
     await stopFixture(local, chatId)
   }
   if (verifyChatOnly) return checkAndroidChat()
@@ -1965,7 +1898,6 @@ async function androidTerminal(session, manager, ids, local) {
     const grant = enabled => local.call('set_device_chat', {device: guest, enabled})
     const name = `Togle-Image-${run.slice(0, 8)}.png`
     const localImage = path.join(root, name)
-    const before = sessionReports()
     const png = fixturePicture()
     const verifier = phone.state().me.device
     const takeAction = action => phone.requestAct(ids.native, action)
@@ -1993,8 +1925,8 @@ async function androidTerminal(session, manager, ids, local) {
     const removePicture = stageAndroidPicture(adb, user, localImage, name, png.length)
     try {
       await refreshAgents()
-      await until(() => sessionReports() > before, 'Android refreshes the paired agent list', 15)
-      await tapLabel('View conversation')
+      await tapControlForSession(label)
+      await tapLabel('Chat')
       await tapLabel('Attach image')
       await until(() => systemBounds(name) || systemBounds('Show roots'), 'the Android system document picker', 18)
       if (!systemBounds(name)) {
@@ -2043,7 +1975,6 @@ async function androidTerminal(session, manager, ids, local) {
     const revoke = await local.call('set_device_chat', {device: guest, enabled: false})
     assert.equal(revoke.result, 'device_setup')
     const { session: pictureChat, label } = await createPictureSession(local)
-    const beforePicture = sessionReports()
     const loadedPictures = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
       .split('Paired Chat image loaded').length
     const openPicture = async () => {
@@ -2053,7 +1984,6 @@ async function androidTerminal(session, manager, ids, local) {
         'Android decoded and displayed a paired image', 25)
     }
     await refreshAgents()
-    await until(() => sessionReports() > beforePicture, 'the Android session list with a CLI image', 15)
     await tapControlForSession(label)
     await until(() => seeLabel('View Image 1'), 'the image-only Android Chat row', 15)
     await openPicture()
@@ -2065,7 +1995,7 @@ async function androidTerminal(session, manager, ids, local) {
     await openPicture()
     await tapLabel('Close image')
     assert(!seeLabel('Close image'), 'Closing the viewer left the image modal open')
-    await tapLabel('Back to Agents')
+    await tapLabel('Back to list')
     await stopFixture(local, pictureChat)
     console.log('Native Android opened the paired image, discarded it in the background, and reopened it from the refreshed Chat.')
     return
@@ -2073,26 +2003,24 @@ async function androidTerminal(session, manager, ids, local) {
   await delay(350)
   capture('android-native-terminal-list.png')
   if (!verifyTerminalResume) {
-    await tapLabel('Tasks')
+    await openPlace('Tasks')
     await tapLabel('Scheduled')
     await until(() => seeLabel('Check native project build'), 'the shared schedule in the phone Tasks feed', 25)
     capture('android-native-project-tasks.png')
     assert.equal((await local.call('set_device_project_tasks', {device: guest, enabled: false})).result, 'device_setup')
-    await until(() => seeLabel('No shared schedules on the selected devices.'), 'the phone clears revoked project Tasks', 28)
+    await until(() => seeLabel('Nothing scheduled yet'), 'the phone clears revoked project Tasks', 28)
     assert(!seeLabel('Check native project build'))
     await tapLabel('All')
     console.log('LDPlayer showed the shared schedule and removed it when Tasks access was revoked.')
     if (verifyPersonalTasks) {
-      await until(() => seeLabel(personalLabel(false)), 'personal tasks after project access is revoked', 8)
+      await until(() => seeLabel(personalTitle), 'personal tasks after project access is revoked', 8)
     }
     await delay(350)
     capture('android-native-project-tasks-revoked.png')
   }
-  await tapLabel('Agents')
+  await openSessions()
   const primaryLabel = (await local.call('list')).data.find(row => row.id === session)?.label ?? 'Project terminal'
-  assert(!seeSession(primaryLabel), 'A standalone shell appeared as an agent')
-  await tapLabel('Devices')
-  await until(() => seeLabel('Standalone terminals'), 'the separate list of project shells', 15)
+  await until(() => seeSession(primaryLabel), 'the project shell in Sessions', 15)
   await tapControlForSession(primaryLabel)
   await until(() => logHas('Paired Terminal connected'), 'the Native phone Terminal connection', 28)
   await delay(1000)
@@ -2104,11 +2032,11 @@ async function androidTerminal(session, manager, ids, local) {
       assert(focused?.includes(' ' + androidFixture + '/'), 'The test terminal must be in front')
     })
   }
-  await tapLabel('Session details')
-  await until(() => seeLabel('Done'), 'standalone shell details', 12)
+  await tapLabel('Manage session')
+  await until(() => seeLabel('Close dialog'), 'standalone shell details', 12)
   assert(!seeLabel('Make task') && !seeLabel('Open task'), 'a standalone shell has no agent task')
-  await tapLabel('Done')
-  await until(() => !seeLabel('Done'), 'the standalone shell after details', 12)
+  await tapLabel('Close dialog')
+  await until(() => !seeLabel('Close dialog'), 'the standalone shell after details', 12)
   await tapLabel(split.data.label ?? 'Terminal 2')
   await until(() => logHas('Paired Terminal selected a split'), 'Native Android selects the extra shell', 15)
   const terminalPid = async id => (await local.call('list')).data.find(row => row.id === id)?.pid
@@ -2160,7 +2088,7 @@ async function androidTerminal(session, manager, ids, local) {
     terminalLine('exit')
     await until(() => adb('logcat', '-d', '--pid=' + next, '-s', 'TogleNative').toString()
       .includes('Paired Terminal returned to the primary pane'), 'the reloaded split to close', 15)
-    await tapLabel('Back to Agents')
+    await tapLabel('Back to list')
     assert.equal((await local.call('set_device_terminal', {device: guest, enabled: false})).result, 'device_setup')
     console.log('Dev reloaded the phone on the same split, blocked during typing and selection, and delivered input exactly once.')
     return
@@ -2239,7 +2167,7 @@ async function androidTerminal(session, manager, ids, local) {
   const revokedTerminal = await local.call('set_device_terminal', {device: guest, enabled: false})
   assert.equal(revokedTerminal.data.phones.find(phone => phone.device === guest)?.terminal, false)
   await foreground('Agents')
-  await until(() => seeLabel('Devices') && !seeLabel('Terminal'), 'the scoped Agents screen after Terminal revocation', 15)
+  await until(() => seeLabel('New session') && !seeLabel('Terminal'), 'the scoped Agents screen after Terminal revocation', 15)
   assert(!seeTerminalText(visibleOutput) && !seeTerminalText(resumedInput) && !seeLabel('Paste') && !seeLabel('Select'),
     'Android must discard terminal content and controls when its grant changed while away')
   assert.equal(await terminalPid(session), primaryPid)
@@ -2249,14 +2177,15 @@ async function androidTerminal(session, manager, ids, local) {
   assert.equal((await local.call('set_device_chat', {device: guest, enabled: false})).result, 'device_setup')
   assert.equal(canSetUp(await local.call('device_setup')), false)
   assert.equal(canSetUp(await grantSetup(true)), true)
-  const before = sessionReports()
   await refreshAgents()
-  await until(() => sessionReports() > before, 'the refreshed Android agent permissions', 15)
-  await tapLabel('New session on this device')
-  await until(() => logHas('Paired agent setup loaded'), 'the permitted Android agent inventory', 15)
+  await tapLabel('New session')
+  await until(() => logHas('Paired agent setup answered') && labels().some(row => row.includes('="Agent profile: ')),
+    'the permitted Android agent inventory', 15)
   capture('android-native-agent-setup.png')
   assert.equal(canSetUp(await grantSetup(false)), false)
-  await until(() => logHas('Paired agent setup unavailable'), 'Android clears agent setup after revocation', 18)
+  await until(() => seeSummary(nativeComputer + ' does not let this phone start an agent now.')
+    || !labels().some(row => row.includes('="Agent profile: ')), 'Android clears agent setup after revocation', 25)
+  if (seeLabel('Cancel')) await tapLabel('Cancel')
   await checkCalendar()
   await checkAndroidChat()
   assert.deepEqual((await readFile(marker, 'utf8')).trim().split(/\r?\n/), ['ANDROID_NATIVE_FIXTURE', resumedInput])
@@ -3379,11 +3308,12 @@ try {
       await until(async () => (await client.call('shutdown')).result === 'ok', 'idle Rust host shutdown')
       assert.equal(await exit, 0)
       await recoverGroup(recovery.data, app && (async (replacement) => {
+        await app.openPlace('Today')
         await app.tapLabel('Devices')
-        await until(() => app.seeLabel('Pair with replacement'), 'the way back to a group whose manager is gone')
+        await until(() => app.seeLabel('Pair this phone again'), 'the way back to a group whose manager is gone')
         app.capture('android-native-replacement-menu.png')
-        await app.tapLabel('Pair with replacement')
-        await until(() => app.seeLabel('Reconnect this phone'), 'the Android replacement form')
+        await app.tapLabel('Pair this phone again')
+        await until(() => app.seeLabel('Paste invitation'), 'the Android replacement form')
         app.capture('android-native-replacement-form.png')
         await pairAndroid(replacement, true)
         console.log('Native Android accepted the reviewed replacement manager with the existing group recovery proof.')

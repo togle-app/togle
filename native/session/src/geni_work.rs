@@ -6,7 +6,9 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+mod open;
 mod place;
+pub use open::{Open, Whole, danger};
 pub use place::{DRAFT_LIMIT, Place, Show};
 
 /// Sessions that an answer can link to.
@@ -165,6 +167,10 @@ pub struct Review {
     pub cancel: Option<String>,
     #[serde(skip_serializing_if = "crate::is_false")]
     pub danger: bool,
+    /// It cannot show everything, so it offers the session. Without `confirm`
+    /// there is nothing else to press.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub open: bool,
     /// Prepares the same review from the latest state.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub again: Option<Wish>,
@@ -191,7 +197,7 @@ impl Review {
         chosen.unwrap_or(&self.runs_on)
     }
 
-    /// "Geni runs on DESK · This action runs on TSOL"
+    /// "Geni runs on DESK · This action runs on VEGA"
     pub fn computers(&self, assistant: &str, picks: &[usize]) -> String {
         let runs_on = self.computer(picks);
         if self.geni == runs_on {
@@ -297,6 +303,11 @@ pub enum Request {
     },
     /// Decisions, alerts, what runs now and what happened.
     Overview,
+    /// What happened before the activity of an overview that has `earlier`.
+    Activity {
+        /// The `next` of the answer before. Empty for the first one.
+        before: String,
+    },
     /// Every session that the asker may see, here and on paired computers.
     Sessions,
     /// One session with its last words and open questions.
@@ -334,6 +345,13 @@ pub enum Response {
     },
     Overview {
         overview: Box<Overview>,
+    },
+    /// The newest first.
+    Activity {
+        entries: Vec<Entry>,
+        /// Where the next request goes on, while there is more.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
     },
     Sessions {
         rows: Vec<SessionUpdate>,
@@ -437,7 +455,7 @@ impl Insight {
     }
 
     /// The badge and the conversation count the same alerts. A meeting or an
-    /// allowance that can wait stays on the Decisions page.
+    /// allowance that can wait only stands in Activity.
     pub fn notable(&self) -> bool {
         !matches!(self.kind, InsightKind::Meeting | InsightKind::Capacity) || self.priority < 6
     }
@@ -507,74 +525,14 @@ pub struct Overview {
     pub insights: Vec<Insight>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub activity: Vec<Entry>,
+    /// More happened before. `Request::Activity` reads it.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub earlier: bool,
     /// Paired computers still answer.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub checking: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
-}
-
-/// A question or a command that an agent waits with.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Open {
-    pub id: String,
-    pub question: bool,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub choices: Vec<String>,
-    /// A person can write the answer.
-    #[serde(default, skip_serializing_if = "crate::is_false")]
-    pub free: bool,
-    #[serde(default, skip_serializing_if = "crate::is_false")]
-    pub approve: bool,
-    #[serde(default, skip_serializing_if = "crate::is_false")]
-    pub refuse: bool,
-}
-
-impl Open {
-    pub const TEXT: usize = 600;
-
-    /// What a command can destroy, in words for a person.
-    pub fn danger(&self) -> Option<&'static str> {
-        (!self.question).then(|| danger(&self.text)).flatten()
-    }
-}
-
-/// Commands that deserve a second look before anyone allows them.
-pub fn danger(command: &str) -> Option<&'static str> {
-    let text = command.to_lowercase();
-    let words = text
-        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>();
-    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
-    let pair = |first: &str, second: &str| {
-        words
-            .windows(2)
-            .any(|pair| pair[0] == first && pair[1] == second)
-    };
-    if has(&["drop", "truncate"]) && has(&["table", "database", "schema", "index"])
-        || pair("delete", "from")
-        || pair("migrate", "reset")
-        || pair("db", "reset")
-    {
-        return Some("This command changes a database. Confirm the target first.");
-    }
-    if has(&["rm", "rmdir", "del", "unlink", "shred", "remove-item"])
-        || pair("git", "clean")
-        || has(&["mkfs", "format-volume"])
-    {
-        return Some("This command deletes files.");
-    }
-    if text.contains("push --force") || text.contains("push -f") || pair("reset", "--hard") {
-        return Some("This command can discard work in Git.");
-    }
-    if has(&["sudo", "runas"]) {
-        return Some("This command runs with administrator rights.");
-    }
-    None
 }
 
 /// What the owner of a session tells about it. An older computer sends none.
@@ -591,6 +549,9 @@ pub struct Marks {
     pub need: Option<TerminalNeed>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub open: Vec<Open>,
+    /// Something waits that is not in `open`.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub more: bool,
     /// Messages that wait for the agent.
     #[serde(skip_serializing_if = "is_zero")]
     pub queued: usize,
@@ -612,6 +573,9 @@ pub struct Marks {
     /// Agents.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub resting: bool,
+    /// It is a Geni session there, so no other one leads it.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub leads: bool,
     /// Where a conversation is open that Togle did not start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outside: Option<Outside>,
@@ -655,6 +619,7 @@ impl Marks {
     /// answer, stop or steer it.
     pub fn read_only(&mut self) {
         self.open.clear();
+        self.more = false;
         self.can_stop = false;
         self.takes = false;
         self.yolo = None;
@@ -672,13 +637,7 @@ impl Marks {
             && self.account.as_deref().is_none_or(|name| plain(name, 60))
             && self.queued <= 99
             && self.open.len() <= Self::OPEN
-            && self.open.iter().all(|open| {
-                plain(&open.text, Open::TEXT)
-                    && plain(&open.id, 200)
-                    && open.folder.as_deref().is_none_or(|name| plain(name, 120))
-                    && open.choices.len() <= 8
-                    && open.choices.iter().all(|choice| plain(choice, 200))
-            })
+            && self.open.iter().all(Open::valid)
     }
 }
 
@@ -691,6 +650,9 @@ fn is_zero(value: &usize) -> bool {
 pub struct Line {
     pub user: bool,
     pub text: String,
+    /// Another session wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<Box<crate::collab::Party>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -735,7 +697,7 @@ impl Detail {
     }
 }
 
-fn plain(text: &str, most: usize) -> bool {
+pub(crate) fn plain(text: &str, most: usize) -> bool {
     text.chars().count() <= most
         && !text
             .chars()
@@ -756,12 +718,12 @@ mod tests {
         assert_eq!(kind, InsightKind::Suggestion);
         let review = serde_json::json!({
             "ticket":"1","title":"Send message","button":"Review message","geni":"DESK",
-            "runs_on":"TSOL","confirm":"Send message","extra":true
+            "runs_on":"VEGA","confirm":"Send message","extra":true
         });
         let review: Review = serde_json::from_value(review).unwrap();
         assert_eq!(
             review.computers("Geni", &[]),
-            "Geni runs on DESK · This action runs on TSOL"
+            "Geni runs on DESK · This action runs on VEGA"
         );
         let mut here = Review {
             runs_on: "DESK".into(),
@@ -772,11 +734,11 @@ mod tests {
         // The choice of an agent also decides about the computer.
         here.picks = vec![Pick {
             label: "Agent".into(),
-            options: vec!["Codex on DESK".into(), "Codex on TSOL".into()],
+            options: vec!["Codex on DESK".into(), "Codex on VEGA".into()],
             picked: 1,
-            computers: vec!["DESK".into(), "TSOL".into()],
+            computers: vec!["DESK".into(), "VEGA".into()],
         }];
-        assert_eq!(here.computer(&[]), "TSOL");
+        assert_eq!(here.computer(&[]), "VEGA");
         assert_eq!(here.computers("Nora", &[0]), words);
     }
 
@@ -786,30 +748,10 @@ mod tests {
         assert!(empty.is_empty());
         assert_eq!(serde_json::to_value(&empty).unwrap(), serde_json::json!({}));
         let partial = Outcome {
-            missing: vec!["TSOL".into()],
+            missing: vec!["VEGA".into()],
             ..empty
         };
         assert!(!partial.is_empty());
-    }
-
-    #[test]
-    fn dangerous_commands_are_named_and_ordinary_ones_pass() {
-        for (command, words) in [
-            ("rm -rf dist", "deletes files"),
-            ("Remove-Item -Recurse build", "deletes files"),
-            ("git clean -fdx", "deletes files"),
-            ("psql -c 'DROP TABLE orders'", "database"),
-            ("prisma migrate reset", "database"),
-            ("git push --force origin main", "Git"),
-            ("git reset --hard HEAD~1", "Git"),
-            ("sudo systemctl restart app", "administrator"),
-        ] {
-            let found = danger(command).unwrap_or_else(|| panic!("{command}"));
-            assert!(found.contains(words), "{command}: {found}");
-        }
-        for command in ["cargo test", "npm run format", "git status", "ls -la"] {
-            assert_eq!(danger(command), None, "{command}");
-        }
     }
 
     #[test]
@@ -818,11 +760,8 @@ mod tests {
             id: "1".into(),
             question: true,
             text: "Which region should the test use?".into(),
-            folder: None,
             choices: vec!["US".into(), "EU".into()],
-            free: false,
-            approve: false,
-            refuse: false,
+            ..Open::default()
         };
         let marks = Marks {
             task: Some("a".repeat(64)),

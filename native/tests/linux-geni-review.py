@@ -11,8 +11,9 @@ import time
 
 import pyatspi
 import linux_ui
-from linux_ui import (activate, ask_geni, click_composer, desktop, ending, focus_window, open_geni,
-                      runs_on, starting, type_question, until, visible)
+from linux_ui import (activate, ask_geni, click_composer, click_field, desktop, editor, ending,
+                      focus_window, named, open_geni, press, right_click, runs_on, starting, type_in,
+                      type_question, typing_in, until, visible, written)
 
 
 host, window, library, directory = sys.argv[1:]
@@ -27,38 +28,73 @@ rpc = functools.partial(linux_ui.rpc, endpoint)
 
 
 def waiting_agents():
-    """The rows above the composer. Each one opens the agent that it names."""
-    return starting("Review, Claude Code is waiting, ")
+    """The rows of the overview. Each one opens the agent that it names."""
+    return starting("Review · Claude Code is waiting · ")
 
 
-def choose_shortcut(row):
-    """Open a page from the list of shortcuts, without a question to the model."""
+def decisions(count):
+    """Open the overview from the panel, once this many agents wait."""
     open_geni()
-    activate(until(lambda: visible("Skills"), "the shortcut button")[0])
-    activate(until(lambda: visible(row), row)[0])
+    if not visible("Geni overview"):
+        press("Decisions")
+    return until(lambda: len(waiting_agents()) == count and waiting_agents(), f"{count} waiting agents")
+
+
+def bounds(node):
+    return node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+
+
+def computer_name():
+    """The button beside the row of this computer carries its name."""
+    end = " device settings"
+    return until(lambda: ending(end), "the row of this computer")[0].name.removesuffix(end)
+
+
+def name_group(name):
+    """Open the dialog for a new group from the menu of this computer."""
+    beside = bounds(until(lambda: ending(" device settings"), "the row of this computer")[0])
+    middle = beside.y + beside.height // 2
+
+    def row():
+        return next((node for node in visible(computer_name())
+                     if bounds(node).y <= middle <= bounds(node).y + bounds(node).height), None)
+
+    right_click(until(row, "the row of this computer"))
+    press("New group", -1)
+    until(lambda: visible("Create group"), "the group name dialog")
+    type_in("Group name", name)
+
+
+def move_menu(row):
+    """Open the list of groups for a session."""
+    right_click(row)
+    activate(until(lambda: visible("Move to group") or visible("Move to group ⏵"), "the move command")[-1])
+
+
+def close_settings():
+    press("Close dialog")
+    until(lambda: not visible("Close dialog"), "the closed settings")
 
 
 def launch_from_groups():
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     def start(label, line, expected_folder=None, *, chat=False):
         before = {item["id"]: (item["pid"], item["folder"]) for item in rpc("list")["data"] if item.get("cli")}
         prior = {key: value.read_bytes() for key, value in logs.items() if value}
-        press("New task in " + label)
-        until(lambda: visible("Choose folder…"), "the new profile and destination")
+        right_click(until(lambda: starting(label + " on "), "the group " + label)[0])
+        press("New task", -1)
+        until(lambda: visible("Start") and starting("Folder: "), "the new profile and destination")
         if expected_folder:
-            assert visible(str(expected_folder))
+            assert visible("Folder: " + Path(expected_folder).name)
         subprocess.run(["xdotool", "type", "--delay", "28", "--", line], check=True)
-        if model_peer:
-            # The Codex profile only answers Geni. Explicitly choose the
-            # separate terminal fixture when both types are installed.
-            button = visible("Choose folder…")[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-            subprocess.run(["xdotool", "mousemove", str(button.x + 10),
-                            str(button.y + button.height // 2 - 54), "click", "1"], check=True)
-            press("New session · first-project · Claude Code")
-            until(lambda: not visible("New session · Test planning · Codex"), "the terminal profile selected")
-        press("Send")
+        # The Codex profile only answers Geni. Choose the terminal fixture when
+        # both types are installed.
+        agent = "Claude Code · first-project"
+        if not visible("Agent: " + agent):
+            activate(until(lambda: starting("Agent: "), "the list of agents")[0])
+            press(agent, -1)
+            until(lambda: visible("Agent: " + agent), "the terminal profile selected")
+        press("Start")
+
         def created():
             return [row for row in rpc("list")["data"] if row["id"] not in before and row.get("cli")]
         rows = until(created, "one CLI started by the group")
@@ -69,14 +105,14 @@ def launch_from_groups():
         logs[key] = log
         until(lambda: log.is_file() and log.read_text().splitlines()[3:] == [line], "one delivery to the new master")
         if chat:
-            until(lambda: not visible("Choose folder…") and visible("Open agent") and visible(line),
-                  "Chat for the new task")
-            assert not visible("Release input")
-            assert visible("Claude Code · " + master["cli"]["name"]), "account belongs to the CLI, even after retitling"
+            until(lambda: not starting("Folder: ") and visible("Open agent") and visible(line),
+                  "the conversation of the new task")
+            assert not visible("Agent terminal")
+            assert visible(master["cli"]["name"]), "account belongs to the CLI, even after retitling"
             press("Open agent")
             until(lambda: visible("Open task") and visible("Agent terminal"), "the linked master")
         else:
-            until(lambda: not visible("Choose folder…") and visible("Release input"), "the new agent terminal")
+            until(lambda: not starting("Folder: ") and typing_in("Agent terminal"), "the new agent terminal")
         matches = [task for task in rpc("tasks")["data"] if key in task.get("sessions", [])]
         assert len(matches) == 1 and matches[0]["sessions"] == [key] and matches[0]["title"] == line
         assert rpc("agent_groups")["data"]["titles"][str(key)] == line
@@ -93,21 +129,21 @@ def launch_from_groups():
 
     original = start("first-project", "Inspect this project", work / "first-project")
     assert str(original) not in rpc("agent_groups")["data"]["placed"]
-    press("New group")
-    until(lambda: visible("Create group"), "the next group name")
-    subprocess.run(["xdotool", "type", "--delay", "27", "--", "New releases"], check=True)
+    name_group("New releases")
     press("Create group")
-    press("Settings")
-    until(lambda: visible("Task shortcuts open in"), "the task shortcut preference")
-    press("Chat")
+    until(lambda: starting("New releases on "), "the new group")
+    press("Settings and connections")
+    press("Tasks & terminal")
+    activate(until(lambda: starting("Open task shortcuts in: "), "the task shortcut preference")[0])
+    press("Chat", -1)
     until(lambda: (data_folder / "desktop-task-shortcuts").read_text().strip() == "chat", "saved shortcut choice")
-    press("Agents")
+    close_settings()
     custom = start("New releases", "Compare the notes", chat=True)
     group = rpc("agent_groups")["data"]
     target = next(row["key"] for row in group["made"] if row["name"] == "New releases")
     assert group["placed"].get(str(custom)) == target and str(original) not in group["placed"]
     assert logs[original].read_text().splitlines()[3:] == ["Inspect this project"]
-    print("New task started one CLI per group. Each request created one linked task, Terminal and Chat opened the right master and duplicate requests were refused.")
+    print("New task started one CLI per group. Each request created one linked task, Sessions and Tasks opened the right master and duplicate requests were refused.")
 
 
 def review_scheduled_run(folder, profile):
@@ -130,129 +166,105 @@ def review_scheduled_run(folder, profile):
             return job["latest"]["state"] == "finished" and job["latest"]["session"]
         return until(finished, "the scheduled fixture result")
 
-    def runs():
-        """The finished runs on the page of the schedule, the newest first."""
-        return ending(", Finished")
+    def open_schedule():
+        press("Tasks")
+        press("Scheduled")
+        press(name)
+        until(lambda: visible("Run history") and visible("Remove"), "the page of the schedule")
 
     response = data_folder / "claude" / profile / "fixture-report.txt"
     response.write_text("First scheduled response")
     original = run_once()
-    activate(until(lambda: visible("Tasks"), "the Tasks tab")[0])
-    activate(until(lambda: visible("Scheduled"), "the scheduled tasks tab")[0])
-    activate(until(lambda: starting(name + ", "), "the schedule in the list")[0])
-    activate(until(runs, "the first run")[0])
-    until(lambda: visible("First scheduled response") and visible("Schedule options"), "the read-only report")
+    open_schedule()
+    until(lambda: visible("First scheduled response") and visible("Ready · Manual"), "the read-only report")
     response.write_text("Second scheduled response")
     assert run_once() != original
-    time.sleep(1.3)
-    assert visible("First scheduled response") and not visible("Second scheduled response")
-    activate(until(lambda: len(runs()) == 2 and runs(), "both runs")[0])
-    until(lambda: visible("Second scheduled response") and visible("Open session")
-          and not visible("First scheduled response"), "the latest report")
-    activate(visible("Open session")[0])
-    until(lambda: visible("Second scheduled response") and not visible("Schedule options"), "the selected session")
-    assert not visible("Take input") and not visible("Stop agent") and not visible("Agent terminal")
+    until(lambda: len(visible("Ready · Manual")) == 2 and visible("Second scheduled response"), "both runs")
+    older = visible("First scheduled response")
+    assert older and bounds(visible("Second scheduled response")[0]).y < bounds(older[0]).y, "the newest run stands first"
+    press("Open session")
+    until(lambda: visible("Second scheduled response") and not visible("Run history"), "the selected session")
+    assert not visible("First scheduled response")
+    assert not visible("Stop agent") and not visible("Agent terminal")
     after = {(row["id"], row["pid"]) for row in rpc("list")["data"]
              if not row.get("background_job")}
     assert after == before, (after, before)
-    print("The page stayed on the original scheduled report. Open session did not create or replace an agent.")
+    print("The page showed both scheduled reports, the newest first. Open session did not create or replace an agent.")
 
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
+    question = "Remove this schedule and its history?"
 
     def confirm_dialog():
-        press("Options for " + name)
-        press("Remove schedule")
-        until(lambda: visible("Remove this schedule?") and visible("Cancel"), "the removal review")
+        press("Remove")
+        until(lambda: visible(question) and visible("Cancel"), "the removal review")
+
+    def cancel():
+        press("Cancel")
+        until(lambda: not visible(question), "Cancel to close the review")
 
     def jobs():
         return rpc("scheduled_jobs")["data"]
 
-    press("Tasks")
-    if not visible("Options for " + name):
-        press("Scheduled")
+    open_schedule()
     confirm_dialog()
-    press("Cancel")
-    until(lambda: not visible("Remove this schedule?"), "Cancel to close the review")
+    cancel()
     job = next(row for row in jobs()["jobs"] if row["id"] == saved["id"])
     confirm_dialog()
     changed = rpc("set_schedule_enabled", id=job["id"], version=job["version"], enabled=False)
     assert changed["result"] == "scheduled_job", changed
-    until(lambda: not visible("Remove this schedule?") and
-          visible("It changed in the meantime. Check it before you remove it."), "the stale confirmation to close")
+    until(lambda: visible("The schedule changed. Review its latest status."), "the stale confirmation")
     assert any(row["id"] == job["id"] for row in jobs()["jobs"])
+    cancel()
     confirm_dialog()
     press("Remove schedule")
-    until(lambda: jobs().get("past_jobs", {}).get(str(job["id"])) == name and starting("Recent runs, "),
-          "the removed schedule in the past run list")
-    assert all(row["id"] != job["id"] for row in jobs()["jobs"])
-    assert not visible("Options for " + name)
-    activate(until(lambda: starting(name + ", Finished"), "the past runs in the list")[0])
-    until(lambda: visible("Schedule removed. Its results stay here.") and len(runs()) == 2, "both saved runs")
-    activate(runs()[1])
-    until(lambda: visible("First scheduled response"), "the original session")
-    activate(runs()[1])
-    until(lambda: not visible("First scheduled response"), "the saved result to close")
+    until(lambda: all(row["id"] != job["id"] for row in jobs()["jobs"]), "the removed schedule")
+    until(lambda: not visible(question) and not visible(name), "the list without the schedule")
+    assert str(job["id"]) not in jobs().get("past_jobs", {})
     assert {(row["id"], row["pid"]) for row in rpc("list")["data"] if not row.get("background_job")} == before
-    print("Schedule removal kept both earlier reports, refused a stale confirmation and preserved the live agent slots.")
+    print("Schedule removal asked first, refused a stale confirmation and preserved the live agent slots.")
 
 
 def review_skills():
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
-    def field(name, text):
-        def entry():
-            return next((node for node in visible(name)
-                         if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
-        control = until(entry, f"the {name} field")
-        rect = control.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x + 14), str(rect.y + rect.height // 2),
-                        "click", "1", "key", "ctrl+a"], check=True)
-        subprocess.run(["xdotool", "type", "--delay", "24", "--", text], check=True)
-
     def catalog():
         return rpc("geni_skills", command={"op": "list"})["data"]["skills"]
 
-    choose_shortcut("/skills, My skills")
+    ask_geni("/skills")
     press("New skill")
-    field("Name", "Release notes")
-    field("Instructions", "Summarize {input}")
+    type_in("Shortcut", "release-notes")
+    type_in("Request", "Summarize {input}")
     press("Save skill")
     first = until(lambda: catalog(), "the saved skill")[0]
     assert first["key"] == "release-notes" and first["needs_input"], first
-    press("Back to Ask Geni")
-    open_geni()
-    press("Skills")
-    until(lambda: visible("/updates, Get updates"), "the first built-in shortcut")
-    type_question("/NOTES", 40)
-    until(lambda: not visible("/updates, Get updates"), "only the matching shortcuts")
-    press("/release-notes, Release notes")
-    subprocess.run(["xdotool", "key", "Return"], check=True)
+    close_settings()
+    ask_geni("/help")
+    until(lambda: starting("/updates "), "the built-in commands")
+    type_in("Find a Geni command", "NOTES")
+    until(lambda: not starting("/updates ") and starting("/release-notes "), "only the matching commands")
+    activate(starting("/release-notes ")[0])
+    until(lambda: any(text.startswith("/release-notes") for text in edited_text()), "the skill in the composer")
+    press("Send to Geni")
     until(lambda: visible("Add a detail after /release-notes."), "the required argument")
+    click_composer()
     subprocess.run(["xdotool", "key", "ctrl+a", "BackSpace"], check=True)
-    choose_shortcut("/skills, My skills")
+    ask_geni("/skills")
     press("Edit /release-notes")
-    field("Shortcut", "deploy-report")
+    type_in("Shortcut", "deploy-report")
     press("Save skill")
     edited = until(lambda: catalog()[0]["key"] == "deploy-report" and catalog()[0], "the shortcut edit")
     assert edited["at"] == dict(first["at"], version=2)
-    press("Edit /deploy-report")
-    press("Delete")
-    press("Keep")
+    press("Remove /deploy-report")
+    press("Cancel")
+    until(lambda: not visible("Cancel"), "the kept skill")
     assert catalog() == [edited]
-    press("Delete")
-    press("Confirm delete")
-    until(lambda: not catalog(), "the confirmed deletion")
-    press("Back to Ask Geni")
+    press("Remove /deploy-report")
+    until(lambda: visible("Cancel"), "the question before the removal")
+    press("Remove /deploy-report")
+    until(lambda: not catalog(), "the confirmed removal")
+    close_settings()
     assert all(log.read_text().splitlines()[3:] == ["trust"] for log in logs.values())
-    print("Skills saved, required an argument, retained the ID through an edit and deleted only after confirmation.")
+    print("Skills saved, required an argument, retained the ID through an edit and went only after confirmation.")
 
 
 def review_goal(second):
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     def goal():
         result = rpc("geni_goal", context=selection["context"], command={"op": "view"})
         assert result["result"] == "geni_goal", result
@@ -263,11 +275,19 @@ def review_goal(second):
     target = next(row for row in available["sessions"] if row["target"]["session"] == second["session"])
     word = target["project"].split("-")[0]
     title = "Check " + word
+    # A new goal becomes a plan. Nothing starts before someone approves it.
     ask_geni("/goal " + title)
-    until(lambda: visible("1 of 12 selected"), "a single suggested master")
-    press("Save goal")
-    saved = until(lambda: goal()["title"] == title and goal(), "the named goal saved locally")
-    assert saved["linked"] == [target["target"]] and not saved["missing"], saved
+    press("Review plan")
+    until(lambda: visible("Review goal") and visible("Start plan"), "the plan for the goal")
+    press("Cancel")
+    until(lambda: not visible("Start plan"), "the closed plan")
+    assert goal()["title"] is None
+    # A goal that an earlier version saved still stands above the conversation.
+    kept = rpc("geni_goal", context=selection["context"], command={
+        "op": "save", "at": available["at"], "title": title, "sources": [target["target"]]})
+    assert kept["result"] == "geni_goal", kept
+    saved = goal()
+    assert saved["title"] == title and saved["linked"] == [target["target"]] and not saved["missing"], saved
     assert all(log.read_text().splitlines()[3:] == ["trust"] for log in logs.values())
     open_geni()
     press("1 session")
@@ -275,59 +295,57 @@ def review_goal(second):
     press("Back to Ask Geni")
     open_geni()
     press("Edit goal")
+    until(lambda: visible("1 of 12 selected"), "the one linked master")
     press("Clear goal")
     press("Keep goal")
     assert goal()["at"] == saved["at"]
     press("Back to Ask Geni")
     open_geni()
     press("Review blocker")
-    print("Goal suggested and followed only one waiting CLI. Checking progress and opening the blocker sent no input.")
+    print("An earlier goal followed only one waiting CLI. Reviewing a plan, checking progress and opening the blocker sent no input.")
 
 
 def check_idle_agent(second):
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     # The second agent is idle while the first still needs a decision.
     before = {key: log.read_text() for key, log in logs.items()}
     original = {row["id"]: row["pid"] for row in rpc("list")["data"]}
-    ask_geni("Get updates from Claude Code")
-    until(lambda: visible("Latest updates") and visible("Needs a decision · 1") and visible("Recent · 1"),
-          "the waiting and idle groups")
     updates = rpc("geni_goal", context=selection["context"], command={"op": "updates"})["data"]["rows"]
-    idle = next(row["session"] for row in updates if row["session"]["target"]["session"] == second["session"])
-    waiting = next(row["session"] for row in updates if row["session"]["state"] == "waiting")
-    # The mark of its agent stands beside each title.
-    name = "Open session " + idle["title"].removesuffix(" · Claude Code")
-    review = "Review blocker " + waiting["title"].removesuffix(" · Claude Code")
-    assert len(visible(name)) == 1 and len(visible(review)) == 1
-    control = next(node for node in visible("Find sessions") if node.getState().contains(pyatspi.STATE_EDITABLE))
-    rect = control.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x + 12), str(rect.y + rect.height // 2), "click", "1"], check=True)
-    subprocess.run(["xdotool", "key", "ctrl+a", "type", "--delay", "25", "--",
-                    "Get updates from Claude on Missing laptop"], check=True)
-    until(lambda: visible("No matching sessions are available.") and not visible(review) and not visible(name),
-          "an unknown laptop to hide every session")
-    subprocess.run(["xdotool", "key", "ctrl+a", "type", "--delay", "35", "--", "Claude idle"], check=True)
-    until(lambda: not visible(review) and visible(name), "the matching idle Claude only")
-    press(name)
-    until(lambda: visible("Agent terminal") and not visible("Close Geni"), "the existing idle CLI")
+
+    def title(fits):
+        row = next(row["session"] for row in updates if fits(row["session"]))
+        return row["title"].removesuffix(" · Claude Code")
+
+    def found(title):
+        """The rows with this session in the answers, the newest answer last."""
+        return named(lambda name: name.startswith(title + " ") and name.endswith(" · Claude Code"))
+
+    idle = title(lambda row: row["target"]["session"] == second["session"])
+    waiting = title(lambda row: row["state"] == "waiting")
+    ask_geni("Get updates from Claude Code")
+    until(lambda: visible("2 matching sessions") and found(idle) and found(waiting), "the waiting and idle agents")
+    assert bounds(found(waiting)[-1]).y < bounds(found(idle)[-1]).y, "the waiting agent stands first"
+    seen = len(found(waiting))
+    ask_geni("Get updates from Claude on Missing laptop")
+    until(lambda: visible("No matching sessions. Try a project, agent or computer name."),
+          "an unknown laptop to match no session")
+    ask_geni("/updates Claude idle")
+    until(lambda: visible("1 matching session"), "the matching idle Claude only")
+    assert len(found(waiting)) <= seen
+    activate(found(idle)[-1])
+    until(lambda: typing_in("Agent terminal"), "the existing idle CLI")
     assert rpc("codex_chat", session=second["session"])["data"]["ready"]
     assert original == {row["id"]: row["pid"] for row in rpc("list")["data"]}
     assert before == {key: log.read_text() for key, log in logs.items()}
     open_geni()
     press("1 session")
-    until(lambda: visible("Linked sessions") and visible(name), "the linked idle agent")
-    press(name)
-    until(lambda: visible("Agent terminal") and not visible("Close Geni"), "the linked master")
+    until(lambda: visible("Linked sessions"), "the linked idle agent")
+    press("Open session " + idle)
+    until(lambda: typing_in("Agent terminal"), "the linked master")
     assert before == {key: log.read_text() for key, log in logs.items()}
-    print("Latest updates understood the provider and rejected an unknown computer. Filtered and goal links opened the same CLI without input.")
+    print("The updates understood the provider and rejected an unknown computer. Their rows and the goal opened the same CLI without input.")
 
 
 def clear_goal():
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     open_geni()
     press("Edit goal")
     press("Clear goal")
@@ -336,7 +354,7 @@ def clear_goal():
     result = rpc("geni_goal", context=selection["context"], command={"op": "view"})
     assert result["data"]["view"]["title"] is None
     open_geni()
-    until(lambda: not visible("Current goal") and not visible("1 session"), "the panel without a goal")
+    until(lambda: not visible("1 session"), "the panel without a goal")
     assert all(not row["ended"] for row in rpc("list")["data"] if row["id"] in logs)
 
 
@@ -352,33 +370,25 @@ def edited_text(node=desktop):
 def cancel_proposal(prompt):
     until(lambda: visible("Save schedule") and prompt in edited_text(), "the schedule instructions")
     activate(until(lambda: visible("Cancel"), "cancel the draft")[0])
+    activate(until(lambda: visible("Discard draft"), "the question before the draft goes")[0])
     until(lambda: not visible("Save schedule"), "the closed schedule form")
     assert not rpc("scheduled_jobs")["data"]["jobs"]
 
 
 def review_hidden_edit(request):
-    def composer():
-        return next((node for node in visible("Add a task")
-                     if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
-
-    entry = until(composer, "the desktop task editor")
-    rect = entry.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x + 12), str(rect.y + rect.height // 2), "click", "1"], check=True)
+    press("Tasks")
+    press("New task")
     draft = "Unsubmitted task for the Dev update"
-    subprocess.run(["xdotool", "type", "--delay", "22", "--", draft], check=True)
-    until(lambda: visible("Add"), "the unsaved new task")
-    activate(until(lambda: visible("Task options"), "the task options button")[0])
-    until(lambda: visible("Start with an agent"), "the agent shortcut")
-    activate(until(lambda: visible("Schedule a task"), "the schedule shortcut")[0])
-    cancel_proposal(draft)
-    until(lambda: not composer(), "the hidden editor")
+    type_in("Task name", draft)
+    until(lambda: written("Task name") == draft, "the unsaved new task")
+    press("Cancel")
+    until(lambda: not editor("Task name"), "the hidden editor")
     request.touch()
     label = "Dev update ready · Finish or clear the new task in Tasks to reload"
     until(lambda: visible(label), "a named Dev update blocker")
     time.sleep(1.1)
     assert not request.with_suffix(".view").exists()
-    button = visible("Show edit")[0]
-    rect = button.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    rect = bounds(visible("Show edit")[0])
     subprocess.run(["xdotool", "mousemove", str(rect.x + rect.width // 2), str(rect.y + rect.height // 2),
                     "mousedown", "1"], check=True)
     try:
@@ -386,152 +396,112 @@ def review_hidden_edit(request):
         assert visible("Show edit") and visible(label)
     finally:
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
-    until(lambda: composer() and composer().getState().contains(pyatspi.STATE_FOCUSED), "the original focused draft")
-    assert composer().queryText().getText(0, -1) == draft
-    assert visible(label) and not request.with_suffix(".view").exists()
+    until(lambda: editor("Task name"), "the original draft")
+    assert written("Task name") == draft
+    assert not request.with_suffix(".view").exists()
     request.unlink()
+    click_field("Task name")
     subprocess.run(["xdotool", "key", "ctrl+a", "BackSpace"], check=True)
-    until(lambda: not visible("Add") and not visible(label), "the cleared draft and withdrawn update")
-    print("Show edit returned from Scheduled to the exact unsent task, kept its text and stayed visible through a held click.")
+    until(lambda: not written("Task name"), "the cleared draft")
+    press("Cancel")
+    until(lambda: not editor("Task name") and not visible(label), "the withdrawn update")
+    print("Show edit returned to the exact unsent task, kept its text and stayed visible through a held click.")
 
 
 def review_assistant_name(request, selection):
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
-    def field():
-        return next((node for node in visible("Assistant name")
-                     if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
-
     def saved():
         return rpc("geni_connection")["data"]["assistant"]
 
     original = saved()
     assert original["name"] == "Geni"
-    press("Tasks")
-    until(lambda: not visible("Accounts"), "the Tasks page")
-    choose_shortcut("/settings, Assistant settings")
-    rect = until(field, "the assistant name editor").queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(rect.x + 12), str(rect.y + rect.height // 2),
-                    "click", "1", "key", "ctrl+a", "type", "--delay", "35", "--", "Nora"], check=True)
-    until(lambda: visible("Save name"), "the changed name")
-    press("Tasks")
-    until(lambda: not field(), "the hidden name edit")
+    ask_geni("/settings")
+    type_in("Assistant name", "Nora")
+    until(lambda: written("Assistant name") == "Nora", "the changed name")
+    # Leaving the field saves the name, so the field keeps the focus here.
     request.touch()
-    label = "Dev update ready · Save the assistant name or go back to reload"
+    label = "Dev update ready · Save or cancel the edit under Ask Geni in Settings to reload"
     until(lambda: visible(label), "an unsaved assistant name")
-    press("Show edit")
-    assert until(field, "the protected assistant name").queryText().getText(0, -1) == "Nora"
+    assert written("Assistant name") == "Nora"
     assert saved() == original and not request.with_suffix(".view").exists()
     request.unlink()
     changed = rpc("rename_assistant", context=selection["context"], change={"at": original["at"], "name": "Alex"})
     assert changed["result"] == "geni_connection"
-    until(lambda: visible("Keep my edit") and visible("Use saved name"), "the newer name from the phone")
-    assert field().queryText().getText(0, -1) == "Nora"
-    press("Keep my edit")
-    until(lambda: visible("Save name") and not visible("Keep my edit"), "renewed consent to save")
-    assert saved()["name"] == "Alex"
-    press("Save name")
-    until(lambda: saved()["name"] == "Nora" and not visible("Save name"), "the new assistant name")
-    open_geni("Nora")
-    assert visible("Ask Nora")
+    until(lambda: visible("The saved name changed to Alex.") and visible("Use saved name"), "the newer name from the phone")
+    assert written("Assistant name") == "Nora" and saved()["name"] == "Alex"
+    press("Save my name")
+    until(lambda: saved()["name"] == "Nora" and not visible("Save my name"), "the new assistant name")
+    close_settings()
+    open_geni()
+    until(lambda: visible("Nora"), "the new name in the panel")
     saved_name = saved()
     changed = rpc("rename_assistant", context=selection["context"], change={"at": saved_name["at"], "name": "Geni"})
     assert changed["result"] == "geni_connection"
-    until(lambda: not visible("Ask Nora") and visible("Send to Geni"), "the name reset from the other client")
-    press("Back to Ask Geni")
-    print("Assistant settings restored an unsaved name on Dev reload, protected it against a concurrent rename and reflected a later reset.")
+    until(lambda: not visible("Nora") and visible("Send to Geni"), "the name reset from the other client")
+    print("Geni settings held a Dev reload for an unsaved name, protected it against a concurrent rename and reflected a later reset.")
 
 
 def review_memory(request, selection):
-    def press(label):
-        activate(until(lambda: visible(label), label)[-1])
-
     def command(**change):
         reply = rpc("geni_memory", context=selection["context"], command=change or {"op": "open"})
         assert reply["result"] == "geni_memory", reply["result"]
         return reply["data"]
 
-    def field():
-        return next((node for node in visible("What should Geni remember?")
-                     if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
-
-    def typed():
-        return until(field, "preference editor").queryText().getText(0, -1)
-
-    def enter(text):
-        rect = until(field, "preference editor").queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x + 12), str(rect.y + 12), "click", "1",
-                        "key", "ctrl+a", "type", "--delay", "28", "--", text], check=True)
-        until(lambda: typed() == text, "the complete preference")
-
     before = [(row["id"], row["pid"]) for row in rpc("list")["data"]]
     assert selection["memory"] and not command()["notes"]
     note = "Show calendar conflicts first."
     ask_geni("/remember " + note, 30)
-    assert typed() == note and not command()["notes"]
-    # The form can list Tasks as well. The tab comes first.
-    activate(visible("Tasks")[0])
-    until(lambda: not field(), "the hidden memory editor")
+    until(lambda: visible("Review preference"), "the preference before it is saved")
+    assert written("Preference") == note and not command()["notes"]
     request.touch()
-    label = "Dev update ready · Save or discard the preference to reload"
-    until(lambda: visible(label), "an unsaved preference blocks live reload")
-    press("Show edit")
-    assert typed() == note and not request.with_suffix(".view").exists()
+    until(lambda: visible("Dev update ready · Save or close the dialog of Ask Geni to reload"),
+          "an unsaved preference blocks live reload")
+    assert written("Preference") == note and not request.with_suffix(".view").exists()
     request.unlink()
     press("Save preference")
-    until(lambda: visible(note) and command()["notes"], "a saved preference")
+    until(lambda: command()["notes"] and not visible("Review preference"), "a saved preference")
     first = command()
     assert first["notes"][0]["area"] == "meeting"
-    press("Edit")
-    enter("Short summaries.")
+    ask_geni("/memory")
+    press("Edit " + note)
+    type_in("Preference", "Short summaries.")
     changed = command(op="preference", at=first["at"], id=first["notes"][0]["id"],
                       area="all", text="Use headings.")
-    press("Save preference")
-    until(lambda: visible("Refresh memory"), "the stale save refused")
-    assert typed() == "Short summaries." and command() == changed
-    press("Refresh memory")
-    until(lambda: visible("Keep my edit") and visible("Use headings."), "both preference versions")
-    assert typed() == "Short summaries."
+    until(lambda: visible("The saved preference changed.") and visible("Keep my edit") and ending(" · Use headings."),
+          "both preference versions")
+    assert written("Preference") == "Short summaries." and command() == changed
     press("Keep my edit")
     until(lambda: not visible("Keep my edit") and visible("Save preference"), "renewed permission to edit")
     assert command() == changed
     press("Save preference")
     until(lambda: visible("Short summaries.") and command()["notes"][0]["text"] == "Short summaries.", "the approved edit")
-    press("Learn my habits")
+    press("Remember preferences")
     until(lambda: not command()["enabled"], "paused learning")
+    press("Habits")
     press("Reset memory")
     press("Keep")
     assert command()["notes"]
     press("Reset memory")
     press("Forget all")
-    until(lambda: not command()["notes"] and visible("Teach Geni"), "confirmed reset")
+    until(lambda: not command()["notes"] and not visible("Forget all"), "confirmed reset")
     assert not command()["enabled"]
-    press("Learn my habits")
+    press("Remember preferences")
     until(lambda: command()["enabled"], "learning re-enabled")
-    press("Back")
-    until(lambda: not visible("Teach Geni"), "closed memory")
-    choose_shortcut("/settings, Assistant settings")
-    press("What Geni remembers")
-    press("Teach Geni")
-    enter("Leave this unsaved")
-    press("Back to memory")
+    press("New preference")
+    type_in("Preference", "Leave this unsaved")
+    press("Cancel")
     press("Keep editing")
-    assert typed() == "Leave this unsaved"
-    press("Back to memory")
+    assert written("Preference") == "Leave this unsaved"
+    press("Cancel")
     press("Discard draft")
-    press("Back")
-    press("Back to Ask Geni")
+    until(lambda: not visible("Discard draft"), "the discarded preference")
+    close_settings()
     open_geni()
     assert not command()["notes"] and not (data_folder / "goal-models.jsonl").exists()
     assert [(row["id"], row["pid"]) for row in rpc("list")["data"]] == before
-    print("Desktop memory kept a hidden edit, required review after a concurrent save, paused learning and reset only on confirmation.")
+    print("Desktop memory held a Dev reload for an unsaved preference, required review after a concurrent save, paused learning and reset only on confirmation.")
 
 
 def review_private_draft(request, selection):
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     def draft_text():
         return list(edited_text())
 
@@ -545,7 +515,7 @@ def review_private_draft(request, selection):
     assert changed["context"] != selection["context"]
     until(lambda: visible("Review draft") and visible("Discard draft"), "the changed AI connection")
     assert not visible(note) and note not in draft_text() and not visible("Use draft here")
-    press("Close Geni")
+    press("Close Ask Geni")
     until(lambda: not visible("Review draft"), "the hidden draft")
     request.touch()
     until(lambda: visible("Dev update ready · Review or discard the unsent draft in Ask Geni to reload"),
@@ -553,7 +523,7 @@ def review_private_draft(request, selection):
     press("Show edit")
     press("Review draft")
     until(lambda: visible(note) and visible("Use draft here"), "reviewing the local draft")
-    assert not visible("Send to Geni") and not request.with_suffix(".view").exists()
+    assert not request.with_suffix(".view").exists()
     request.unlink()
     press("Use draft here")
     until(lambda: note in draft_text(), "the explicitly restored draft")
@@ -572,9 +542,6 @@ def review_private_draft(request, selection):
 
 def review_saved_chat(selection, request, folder):
     global app
-
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
 
     def saved():
         view = rpc("geni_history", context=selection["context"], command={"action": "open"})
@@ -607,18 +574,17 @@ def review_saved_chat(selection, request, folder):
           "the restored Ask Geni panel")
     until(lambda: visible("Check pause") and visible("Preference test passed."), "the shared answer after Dev reload")
     assert saved() == single and live_identity() == before
-    choose_shortcut("/settings, Assistant settings")
-    press("Clear this chat")
+    press("Clear conversation")
+    until(lambda: visible("Clear saved conversation?"), "the question before the conversation goes")
     press("Cancel")
     assert saved() == single
-    press("Clear this chat")
-    press("Clear chat")
-    until(lambda: not saved() and not visible("Clear this chat"), "only the confirmed conversation cleared")
-    press("Back to Ask Geni")
+    ask_geni("/clear")
+    press("Clear saved chat")
+    until(lambda: not saved() and not visible("Clear saved chat"), "only the confirmed conversation cleared")
     open_geni()
     assert not visible("Check pause") and not visible("Preference test passed.") and live_identity() == before
     assert len((data_folder / "goal-models.jsonl").read_text().splitlines()) == 1
-    print("Desktop history restored an encrypted answer across Dev reload. Cancel preserved it and Clear chat kept every master and shell.")
+    print("Desktop history restored an encrypted answer across Dev reload. Cancel preserved it and Clear saved chat kept every master and shell.")
 
 
 def review_shortcut_habits(selection):
@@ -637,9 +603,6 @@ def review_shortcut_habits(selection):
     def chat():
         return rpc("geni_history", context=context, command={"action": "open"})["data"]["turns"]
 
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     def send(text):
         count = len(chat())
         type_question(text, 36)
@@ -656,14 +619,6 @@ def review_shortcut_habits(selection):
     assert len(habits()) == 2 and all(row["count"] == 1 and row["title"].startswith("/daily") for row in habits())
     send("/daily second")
     assert catalog()[0]["favorite_rank"] == 1
-    favorite, first = "/daily, Daily summary", "/updates, Get updates"
-    press("Skills")
-    until(lambda: visible(favorite) and visible(first), "the favorite shortcut before built-ins")
-    def top(label):
-        return visible(label)[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS).y
-    assert top(favorite) < top(first)
-    press("Skills")
-    until(lambda: not visible(favorite) and not visible(first), "the closed list of shortcuts")
     send("Use bullets")
     send("Check pause")
     send("/daily third")
@@ -672,22 +627,28 @@ def review_shortcut_habits(selection):
     assert edited["at"]["version"] == 2 and "favorite_rank" not in edited
     assert not habits() and live_identity() == before
     assert len((data_folder / "goal-models.jsonl").read_text().splitlines()) == 8
-    print("Desktop promoted a used shortcut. Two corrections of one answer counted once. Only the original version adapted.")
+    print("The host ranked a used shortcut. Two corrections of one answer counted once. Only the original version adapted.")
 
 
 def review_subjects(selection):
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     def groups():
         return rpc("agent_groups")["data"]
 
     def assignments():
         return groups().get("subjects", {})
 
-    def point(label):
-        rect = until(lambda: visible(label), label)[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    def row(title):
+        """The row of a session in the list. Its name goes on after the title."""
+        return starting(title + ", ")
+
+    def point(find, label):
+        rect = bounds(until(find, label)[0])
         return rect.x + 35, rect.y + rect.height // 2
+
+    def sort_tasks():
+        press("Settings and connections")
+        press("Tasks & terminal")
+        press("Sort tasks by subject")
 
     def identity():
         return {row["id"]: (row["pid"], row.get("parent")) for row in rpc("list")["data"] if not row.get("ended")}
@@ -715,14 +676,14 @@ def review_subjects(selection):
     initial = identity()
     prior = history()
     before = {key: logs[key].read_bytes() for key in members.values()}
-    press("Settings")
-    press("Sort tasks by subject")
+    sort_tasks()
     until(lambda: assignments().get("enabled"), "sorting enabled from Settings")
     assert assignments()["connection"] == selection["context"]
-    press("Agents")
-    until(lambda: visible("New task in A-shop"), "three tasks in the same project")
+    close_settings()
+    press("Browse sessions")
+    until(lambda: starting("A-shop on ") and all(row(title) for title in members), "three tasks in the same project")
     assert not requests.exists()
-    heading = "Billing · 2 tasks"
+    heading = "Billing in A-shop"
     until(lambda: visible(heading), "the related tasks to settle under Billing", timeout=45)
     sent = [json.loads(line) for line in requests.read_text().splitlines()]
     shop = [entry for entry in sent if entry["place"] == "project A-shop"]
@@ -731,35 +692,32 @@ def review_subjects(selection):
     ]}], shop
     assert len(assignments()["sorted"]) >= 3
     press(heading)
-    until(lambda: assignments()["folded"] and not visible("Refund totals"), "a folded subject")
-    assert visible("Navigation")
-    x,y = point("Navigation")
-    tx,ty = point(heading)
+    until(lambda: assignments()["folded"] and not row("Refund totals"), "a folded subject")
+    x, y = point(lambda: row("Navigation"), "the row to move")
+    tx, ty = point(lambda: visible(heading), heading)
     subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1"], check=True)
     try:
         time.sleep(.1)
         subprocess.run(["xdotool", "mousemove", str(x+16), str(y+8)], check=True)
         time.sleep(.12)
         subprocess.run(["xdotool", "mousemove", str(tx), str(ty)], check=True)
-        until(lambda: visible("Refund totals"), "the folded subject preview")
+        until(lambda: row("Refund totals"), "the folded subject preview")
         assert str(members["Navigation"]) not in assignments()["placed"]
     finally:
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
-    until(lambda: visible("Billing · 3 tasks"), "one master placed into Billing")
-    assert assignments()["placed"].get(str(members["Navigation"])) == "Billing"
+    until(lambda: assignments()["placed"].get(str(members["Navigation"])) == "Billing", "one master placed into Billing")
     assert not any(row["subject"] == "Billing" for row in assignments()["folded"])
-    press("Settings")
-    press("Sort tasks by subject")
+    sort_tasks()
     until(lambda: not assignments()["enabled"], "sorting off")
-    press("Agents")
-    until(lambda: visible("New task in A-shop") and not visible("Billing · 3 tasks"), "automatic headings hidden")
+    close_settings()
+    until(lambda: row("Navigation") and not visible(heading), "automatic headings hidden")
     assert history() == prior and identity() == initial
     assert before == {key: logs[key].read_bytes() for key in members.values()}
     print("Subject sorting used the selected account without history, preserved one master per row and placed one session under a folded heading without typing.")
 
 
 def review_schedule_chat(folder, selection):
-    """Confirm desktop AI reviews and verify that no terminal started."""
+    """Schedule work in the panel, confirm each later change and verify that no terminal started."""
     from datetime import datetime, timezone
     from uuid import uuid4
 
@@ -787,9 +745,6 @@ def review_schedule_chat(folder, selection):
         report = rpc("agent_usage")["data"]
         return not report["pending"] and any(row["name"] == label and row["limits"] for row in report["profiles"])
 
-    def press(button):
-        activate(until(lambda: visible(button), button)[-1])
-
     def ask(text):
         ask_geni(text, 26)
 
@@ -813,11 +768,11 @@ def review_schedule_chat(folder, selection):
     until(ready, "an available test profile", timeout=90)
     press("Tasks")
     ask(title + " every weekday at 9 AM")
-    until(lambda: visible("Schedule") and visible("Cancel"), "the local review in Geni")
-    assert jobs() == before
-    press("Schedule")
+    # Words with a time are scheduled at once. The answer opens the schedule.
     first = until(current, "the scheduled weekday task")
-    assert first["schedule"]["profile"] == profile and first["schedule"]["time"] == "09:00"
+    until(lambda: visible("View schedule"), "the answer about the new schedule")
+    assert first["schedule"]["time"] == "09:00" and not first["schedule"]["profile"].startswith("claude:")
+    assert len(workspace_requests()) == before_count
     assert first["schedule"]["repeat"] == "weekdays" and first["schedule"]["instructions"] == title
     ask("Move " + title + " to 10:30 AM")
     until(lambda: visible("Save changes") and visible("Cancel"), "a separate change review")
@@ -826,32 +781,28 @@ def review_schedule_chat(folder, selection):
     until(lambda: current()["schedule"]["time"] == "10:30", "approval from the composer")
     assert current()["id"] == first["id"] and current()["version"] == first["version"] + 1
     ask("Remove " + title)
-    press("Cancel")
+    press("Cancel", -1)
     until(lambda: visible("Cancelled. Your schedules are unchanged."), "removal cancelled")
     assert current()
     ask("Remove " + title)
-    press("Remove")
+    press("Remove", -1)
     until(lambda: jobs() == before, "the original set of scheduled tasks")
     assert history() == prior and requests.read_bytes() == previous and sessions == identity()
-    assert len(workspace_requests()) == before_count + 8
-    print("Schedule chat made eight model requests. Each change required separate confirmation and no agent launched.")
-    review_service_setup(ask, press, profile, jobs, identity)
+    assert len(workspace_requests()) == before_count + 6
+    print("Geni scheduled a timed request without the model. Each later change required separate confirmation and no agent launched.")
+    review_service_setup(ask, profile, jobs, identity)
 
 
-def review_service_setup(ask, press, profile, jobs, identity):
+def review_service_setup(ask, profile, jobs, identity):
     before, sessions = jobs(), identity()
     original = len(workspace_requests())
-    press("Close Geni")
-    press("Meetings")
-    press("Set up calendar with Geni")
-    until(lambda: "Help me set up my calendar" in edited_text(), "an editable question for the local model")
-    assert len(workspace_requests()) == original and jobs() == before
-    press("Send to Geni")
-    until(lambda: visible("Check now and schedule") and visible("Check once"), "the calendar agent review")
+    ask("Help me set up my calendar")
+    until(lambda: visible("Check now and schedule") and visible("Check once"), "the calendar agent review", timeout=25)
+    assert len(workspace_requests()) == original + 1 and jobs() == before
     assert visible("Run on this computer") and visible("Project planner · Codex")
-    assert jobs() == before
     press("Check now and schedule")
     until(lambda: visible("Pause checks"), "the first completed service check", timeout=30)
+
     def calendar():
         matches = [row for row in jobs() if row["schedule"]["profile"] == profile
                    and row["schedule"].get("service") == "calendar"]
@@ -864,12 +815,14 @@ def review_service_setup(ask, press, profile, jobs, identity):
     until(lambda: visible("Resume checks") and not calendar()["enabled"], "the paused calendar check")
     press("Back to Geni")
     ask("Set up my Inbox and Meetings")
-    until(lambda: visible("Review each service separately.") and visible("Check once"), "email review in one group setup")
+    until(lambda: visible("Review each service separately.") and visible("Check once"), "email review in one group setup",
+          timeout=25)
     assert visible("Email") and visible("Calendar")
-    press("Calendar")
+    # The tab of the window has the same name and comes before the page.
+    press("Calendar", -1)
     until(lambda: visible("Resume checks"), "calendar lookup without inheriting email consent")
     assert not calendar()["enabled"] and len(jobs()) == len(before) + 1
-    press("Email")
+    press("Email", -1)
     until(lambda: visible("Check once"), "fresh separate email offer")
     assert not visible("Resume checks")
     press("Back to Geni")
@@ -883,11 +836,7 @@ def review_service_setup(ask, press, profile, jobs, identity):
     # The VPS guide opened from its shortcut, without a question to the model.
     assert sessions == identity() and len(workspace_requests()) == original + 2
     assert len((data_folder / "service-checks.jsonl").read_text().splitlines()) == 1
-    press("Inbox")
-    press("Set up email with Geni")
-    until(lambda: "Help me set up an email agent" in edited_text(), "the independent Inbox shortcut")
-    assert len(workspace_requests()) == original + 2 and sessions == identity()
-    print("Calendar setup made one read-only check, confirmed its account, paused and returned from VPS setup. Inbox prepared its own editable request.")
+    print("Calendar setup made one read-only check, confirmed its account, paused and returned from VPS setup.")
 
 
 def review_task_checks(folder, selection):
@@ -896,9 +845,6 @@ def review_task_checks(folder, selection):
     task = rpc("save_task", title=request, notes="", done=False, id=None, version=None)["data"]
     other = rpc("save_task", title="Keep this task local", notes="", done=False, id=None, version=None)["data"]
 
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     def linked(row):
         return next(item for item in rpc("tasks")["data"] if item["id"] == row["id"]).get("sessions", [])
 
@@ -906,14 +852,11 @@ def review_task_checks(folder, selection):
         return [item for item in rpc("list")["data"] if (item.get("cli") or {}).get("id") == profile]
 
     def open_checks():
-        type_question("/checks", 45)
-        until(lambda: visible("/checks, To-do checks"), "the To-do checks shortcut")
-        subprocess.run(["xdotool", "key", "Return"], check=True)
+        ask_geni("/checks", 45)
         until(lambda: visible("Give work to an agent") and visible("Open Tasks"), "the local checks page")
         until(lambda: not rpc("agent_usage")["data"]["pending"], "the usage scan to finish", timeout=90)
 
     press("Tasks")
-    until(lambda: not visible("Accounts"), "the Tasks page")
     open_checks()
     press("Daily")
     press("Save checks")
@@ -922,9 +865,8 @@ def review_task_checks(folder, selection):
     assert state["data"]["frequency"] == "daily" and not opened()
     open_checks()
     press(request)
-    # The list has the name of its title and stands below it.
-    activate(until(lambda: visible("Run on"), "the list of agents")[-1])
-    press("Checks fixture · Claude Code")
+    activate(until(lambda: starting("Run on: "), "the list of agents")[0])
+    press("Checks fixture · Claude Code", -1)
     until(lambda: visible("Start task"), "the reviewed worker")
     press("Keep this task local")
     until(lambda: visible("Start first and queue 1") and visible("Queued work needs a confirmed sign-in and a recent subscription allowance above reserve."),
@@ -946,35 +888,23 @@ def review_task_checks(folder, selection):
 
 
 def review_connection_edit(request, selection):
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
-    def editor(label):
-        return next((node for node in visible(label)
-                     if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
-
-    def fill(label, value):
-        entry = until(lambda: editor(label), label)
-        rect = entry.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x + 10), str(rect.y + rect.height // 2),
-                        "click", "1", "key", "ctrl+a", "type", "--delay", "25", "--", value], check=True)
-
-    press("Settings")
-    press("Manage AI connections")
+    press("Settings and connections")
+    press("Account & plan")
     press("Add API key")
-    fill("Connection name", "Fixture")
-    fill("Key", "local-test-marker")
+    type_in("Connection name", "Fixture")
+    type_in("Key", "local-test-marker")
     request.touch()
-    label = "Dev update ready · Save or clear the API key under Accounts in Settings to reload"
+    label = "Dev update ready · Save or clear the API key under Account & plan in Settings to reload"
     until(lambda: visible(label), "an unsaved key warning without the key")
     press("Show edit")
     until(lambda: editor("Connection name") and editor("Key"), "the key form")
-    assert editor("Connection name").queryText().getText(0, -1) == "Fixture"
+    assert written("Connection name") == "Fixture"
     assert visible(label) and not request.with_suffix(".view").exists()
     assert rpc("geni_connection")["data"] == selection
     request.unlink()
     press("Cancel")
-    until(lambda: visible("Manage AI connections") and not editor("Key"), "the accounts without the form")
+    until(lambda: visible("Add API key") and not editor("Key"), "the accounts without the form")
+    close_settings()
     assert rpc("geni_connection")["data"] == selection
     assert not (data_folder / "goal-models.jsonl").exists()
     print("Show edit kept the typed key in its form without saving. Cancel dropped it and kept the original profile.")
@@ -982,17 +912,13 @@ def review_connection_edit(request, selection):
 
 def review_models(selection):
     before_count = len(workspace_requests())
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
 
     def selected():
         return rpc("geni_connection")["data"]["chat_model"]["id"]
 
     def open_picker():
-        type_question("/models", 45)
-        until(lambda: visible("/models, Chat model"), "the model shortcut")
-        subprocess.run(["xdotool", "key", "Return"], check=True)
-        until(lambda: visible("Chat model") and visible("Planning"), "the public model picker")
+        ask_geni("/models", 45)
+        until(lambda: visible("Chat & planning") and visible("Planning"), "the public model picker")
         assert not visible("fixture-hidden") and not visible("Duplicate")
 
     before = {row["id"]: row["pid"] for row in rpc("list")["data"] if not row["ended"]}
@@ -1000,28 +926,33 @@ def review_models(selection):
     assert len(workspace_requests()) == before_count, "the list opens without a question to the model"
     press("Planning")
     until(lambda: selected() == "fixture-plan" and not visible("Planning"), "the saved chat model")
-    ask_geni("/activity")
+    close_settings()
+    ask_geni("Who is working?")
     until(lambda: len(workspace_requests()) == before_count + 1, "an answer of the chosen model", timeout=25)
     assert workspace_requests()[-1]["model"] == "fixture-plan"
     until(lambda: runs_on("fixture-plan"), "the chosen model in the panel")
-    open_picker()
     identity = selection["context"]
-    view = rpc("geni_models", context=identity, command={"op": "list"})["data"]
+
+    def listed():
+        view = rpc("geni_models", context=identity, command={"op": "list"})["data"]
+        return None if view["loading"] else view
+
+    view = until(listed, "the models for another client")
     changed = rpc("geni_models", context=identity, command={"op": "choose", "at": view["at"], "id": "fixture-fast"})
     assert changed["result"] == "geni_models"
-    press("Automatic")
-    until(lambda: visible("The chat model changed. Refresh the list before choosing again."), "a stale selection")
-    assert selected() == "fixture-fast"
-    press("Try again")
+    stale = rpc("geni_models", context=identity, command={"op": "choose", "at": view["at"], "id": None})
+    assert stale["result"] == "error" and selected() == "fixture-fast", "a stale selection changes nothing"
+    open_picker()
     press("Automatic")
     until(lambda: selected() is None and not visible("Planning"), "the connection default")
+    close_settings()
     open_geni()
     until(lambda: runs_on("Codex · ChatGPT account"), "the default model in the panel")
     assert rpc("geni_connection")["data"] == selection
     assert not (data_folder / "goal-models.jsonl").exists()
     assert {row["id"]: row["pid"] for row in rpc("list")["data"] if not row["ended"]} == before
     assert len(workspace_requests()) == before_count + 1
-    print("The desktop chat model picker used the selected model, rejected a stale edit and reset without replacing an agent.")
+    print("The desktop chat model picker used the selected model and reset it after another client changed it, without replacing an agent.")
 
 
 def workspace_requests():
@@ -1032,19 +963,20 @@ def workspace_requests():
 
 
 def ask_activity():
-    ask_geni("/activity", 45)
-    until(lambda: visible("Connect an AI model in Settings, then send your question.") and "/activity" in edited_text(),
+    question = "Who is working?"
+    ask_geni(question, 45)
+    until(lambda: visible("Connect an AI model in Settings, then send your question.") and question in edited_text(),
           "a disconnected question staying in the composer")
     assert not workspace_requests()
     click_composer()
     subprocess.run(["xdotool", "key", "ctrl+a", "BackSpace"], check=True)
-    until(lambda: "/activity" not in edited_text(), "the cleared test question")
+    until(lambda: question not in edited_text(), "the cleared test question")
     if not model_peer:
         return None
     assistant = rpc("save_profile", provider="codex", name="Test planning")["data"]["id"]
     selection = rpc("use_geni_profile", profile=assistant)["data"]
     until(lambda: runs_on("Codex · ChatGPT account"), "the selected desktop model", timeout=22)
-    ask_geni("/activity")
+    ask_geni(question)
     result = "AI report · 0 working · 2 waiting for you · 0 idle"
     until(lambda: visible(result), "the model reporting two waiting agents", timeout=25)
     assert len(workspace_requests()) == 1
@@ -1056,8 +988,8 @@ def ask_activity():
     cancel_proposal(prompt)
     open_geni()
     assert all(log.read_text().splitlines()[3:] == ["trust"] for log in logs.values())
-    assert len(workspace_requests()) == 2
-    print("Task options and /schedule-agent opened the exact draft. Only the Geni question used the model. Cancel created no job or terminal input.")
+    assert len(workspace_requests()) == 1
+    print("/schedule-agent opened the exact draft without the model. Cancel created no job or terminal input.")
     return selection
 
 
@@ -1070,11 +1002,9 @@ def hand_back(master, shell):
 
     session, pid = master["id"], master["pid"]
     request = {"session": session, "pid": pid}
-    assert rpc("hand_back_agent", **request)["result"] == "error", "another writer owns the CLI"
-    activate(until(lambda: visible("Hand back"), "the host-only hand back action")[0])
-    until(lambda: visible("Copy command") and visible("Take input"), "the released master")
-    assert visible("Release input"), "the shell keeps its input"
-    activate(visible("View command")[0])
+    press("Manage session")
+    press("Hand back")
+    until(lambda: visible("Continue in another terminal") and visible("Copy command"), "the released master")
     command = f"'{host}' '{endpoint}' attach {session} {pid}"
     line = until(lambda: visible(command), "the exact local attach command")[0].name
     argv = shlex.split(line)
@@ -1125,7 +1055,7 @@ def hand_back(master, shell):
     rows = {row["id"]: row for row in rpc("list")["data"]}
     for original in [master, shell]:
         assert rows[original["id"]]["pid"] == original["pid"] and not rows[original["id"]]["ended"]
-    activate(visible("Dismiss")[0])
+    press("Done")
     until(lambda: not visible("Copy command"), "close the command without ending the session")
     print("Hand back reused the same CLI, preserved the shell and restored terminal settings on Ctrl+].")
 
@@ -1159,14 +1089,12 @@ def review_cli(session):
 
     until(lambda: [row["text"] for row in chat()["messages"]] == [words, answer], "a saved CLI turn")
     before = log.read_bytes()
-    steps = until(lambda: visible("2 earlier steps"), "the collapsed activity disclosure")[0]
-    assert not visible("1 command · 1 file read")
-    activate(steps)
+    press("Earlier steps")
     until(lambda: visible("1 command · 1 file read"), "the bounded step counts")
     assert len(visible("Message options")) == 1
     assert not visible("Copy") and not visible("Quote")
     assert not visible("private")
-    activate(visible("2 earlier steps")[0])
+    press("Earlier steps")
     until(lambda: not visible("1 command · 1 file read"), "the collapsed activity")
     print("Earlier steps showed only action counts, with one menu for the answer.")
     address = "https://hidden.invalid/"
@@ -1174,50 +1102,31 @@ def review_cli(session):
     activate(until(lambda: visible("changes"), "the inline Markdown link")[0])
     until(lambda: visible(address) and visible("Open link") and visible("Copy link"),
           "the destination and explicit actions")
-    activate(visible("Cancel")[0])
+    press("Cancel")
     until(lambda: not visible(address) and not visible("Open link"), "the dismissed link")
     assert before == log.read_bytes()
     print("The desktop link exposed its address only on inspection and left the CLI untouched.")
     options = until(lambda: visible("Message options"), "the linked reply options")[0]
-
-    def top(node):
-        return node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).y
-
-    brief = until(lambda: visible(words), "the opening request below the task title")
-    assert len(brief) == 1, "A short opening request belongs in the heading once"
-    assert top(brief[0]) < top(options)
-    assert any(top(node) > top(options) for node in visible("Mark as done")), "Completion follows the reply"
-    assert not visible("You"), "The brief must not be repeated in a second message card"
+    request = until(lambda: visible(words), "the request above the answer")
+    assert bounds(request[-1]).y < bounds(options).y
+    assert visible("Mark as done")
     activate(options)
-    quote = until(lambda: visible("Quote"), "Quote in the linked reply options")[0]
+    until(lambda: visible("Quote"), "Quote in the linked reply options")
     assert len(visible("Copy")) == 1 and len(visible("Quote")) == 1
-    activate(quote)
+    press("Quote")
     until(lambda: chat()["draft"].get("quote") == "Review changes and tests", "a persistent quote-only draft")
     until(lambda: not visible("Quote"), "the closed reply menu")
     assert visible("Message options") and not visible("private") and not visible("hidden.invalid")
-    activate(until(lambda: visible("Remove the quote"), "the quote removal action")[0])
+    press("Remove quote")
     until(lambda: not chat()["draft"].get("quote"), "the removed quotation to be saved")
     assert before == log.read_bytes()
     print("The linked desktop task showed the CLI turn and saved and removed only its visible quote without terminal input.")
 
-    def editor():
-        return next((node for node in visible("Reply to the agent")
-                     if node.getState().contains(pyatspi.STATE_EDITABLE)), None)
-
-    def click_editor():
-        field = until(editor, "the linked task editor")
-        rect = field.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        assert rect.width > 40 and rect.height > 10
-        subprocess.run(["xdotool", "mousemove", str(rect.x + 18), str(rect.y + rect.height // 2),
-                        "click", "1"], check=True)
-        until(lambda: editor() and editor().getState().contains(pyatspi.STATE_FOCUSED), "the focused reply")
-
     until(focus_window, "the linked task window")
-    click_editor()
-    # The dock stays at the foot for a short thread. Newlines change the
-    # draft only. Submitting the reviewed text reaches the original CLI once.
-    settings = until(lambda: visible("Settings"), "the bottom of the navigation bar")[0]
-    assert top(editor()) >= top(settings) - 90
+    click_field("Reply to task")
+    # The box stays below the conversation. Newlines change the draft only.
+    # Submitting the reviewed text reaches the original CLI once.
+    assert bounds(editor("Reply to task")).y > bounds(visible("Message options")[0]).y
     other = {key: path.read_bytes() for key, path in logs.items() if key != session}
     subprocess.run(["xdotool", "type", "--delay", "28", "--", "One"], check=True)
     subprocess.run(["xdotool", "key", "shift+Return", "type", "--delay", "28", "--", "Two"], check=True)
@@ -1226,71 +1135,26 @@ def review_cli(session):
     sent = "Test the linked reply"
     subprocess.run(["xdotool", "key", "ctrl+a", "type", "--delay", "28", "--", sent], check=True)
     until(lambda: chat()["draft"]["text"] == sent, "the complete linked reply")
-    subprocess.run(["xdotool", "key", "Return"], check=True)
+    press("Send task reply")
     until(lambda: log.read_text().splitlines()[-1] == sent, "the submitted reply in the original CLI")
     until(lambda: chat()["ready"] and not chat()["draft"].get("text"), "a fresh prompt with an empty draft")
     assert log.read_text().splitlines() == before.decode().splitlines() + [sent]
     assert other == {key: path.read_bytes() for key, path in logs.items() if key != session}
-    print("The task reply stayed at the foot, saved Shift+Enter and submitted once to the selected master.")
-
-    # The same saved thread grows while the user is reading it. These entries
-    # come from the test provider's own transcript, never from terminal input.
-    with transcript.open("a") as saved:
-        for index, title in enumerate([sent, "Check labels", "Check spacing", "Check colors"]):
-            paragraph = ("Response " + str(index) + " on the selected session. ") * 38
-            for item in [entry("user", title), entry("assistant", [{"type": "text", "text": paragraph}])]:
-                saved.write(json.dumps(item) + "\n")
-    until(lambda: chat()["messages"][-1]["text"].startswith("Response 3"), "a longer saved thread")
-    assert len([row for row in chat()["messages"] if row["user"] and row["text"] == sent]) == 1
-
-
-def review_questions(session):
-    before = logs[session].read_bytes()
-    activate(until(lambda: visible("Chat"), "the agent Chat view")[0])
-
-    def tick(label):
-        for node in visible(label):
-            box = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-            if 14 <= box.width <= 26 and 8 <= box.height <= 16:
-                return box
-
-    def near_top(label):
-        for node in visible(label):
-            box = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-            if box.width > 30 and 120 < box.y < 302:
-                return True
-
-    def jump(label):
-        box = until(lambda: tick(label), "the question button for " + label)
-        subprocess.run(["xdotool", "mousemove", str(box.x + box.width // 2), str(box.y + box.height // 2),
-                        "click", "1"], check=True)
-        subprocess.run(["xdotool", "mousemove", "16", "20"], check=True)
-        until(lambda: near_top(label), "the selected question at the top")
-
-    until(focus_window, "the active Chat window")
-    jump("Check labels")
-    jump("Show me the latest changes")
-    assert before == logs[session].read_bytes()
-    activate(visible("Terminal")[0])
-    until(lambda: visible("Release input") and visible("Manage session"), "return from Chat to the master")
-    print("Chat navigated to two earlier questions by their ticks without writing to the terminal.")
+    print("The task reply stayed below the conversation, saved Shift+Enter and submitted once to the selected master.")
 
 
 def review_archive(master, shell):
     def archived():
         return master["id"] in rpc("agent_groups")["data"]["archived"]
 
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     assert not archived()
     assert not visible("Stop agent")
-    for label, expected in (("Archive session", True), ("Restore to Agents", False)):
+    for label, expected in (("Archive session", True), ("Restore session", False)):
         press("Manage session")
         until(lambda: visible("Stop agent"), "the master controls")
         press(label)
         until(lambda: archived() == expected, label + " saved")
-        until(lambda: visible("Terminal 2") and visible("Open task") and not visible("Stop agent"),
+        until(lambda: visible("Close Terminal 2") and visible("Open task") and not visible("Stop agent"),
               "the held shell and linked task after " + label)
         for item in (master, shell):
             row = next(row for row in rpc("list")["data"] if row["id"] == item["id"])
@@ -1300,71 +1164,68 @@ def review_archive(master, shell):
 
 
 def review_group_shortcuts(group, first, request):
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     def key(stroke):
         subprocess.run(["xdotool", "key", stroke], check=True)
 
     def new_agents():
         return [row for row in rpc("list")["data"] if row.get("cli") and row["id"] not in logs]
 
+    def session():
+        return starting("first-project, ")
+
+    def heading():
+        return starting("Review work on ")
+
+    def new_task(find):
+        right_click(until(find, "the group")[0])
+        press("New task", -1)
+
     # Starting from a project chooses a new profile. A hidden draft can't
-    # be retargeted by the plus button in a second group.
-    press("New task in first-project")
-    where = str(work / "first-project")
-    until(lambda: visible("Choose folder…") and visible(where), "the selected project in New task")
+    # be retargeted by the menu of a second group.
+    where = "Folder: first-project"
+    new_task(lambda: starting("first-project on "))
+    until(lambda: visible("Start") and visible(where), "the selected project in New task")
     subprocess.run(["xdotool", "type", "--delay", "26", "--", "Review in the original project"], check=True)
     request.touch()
     until(lambda: visible("Dev update ready · Finish the quick task to reload"), "the quick task draft guard")
     request.unlink()
     key("ctrl+shift+F10")
-    until(lambda: not visible("Choose folder…"), "the hidden new task draft")
-    press("New task in Review work")
+    until(lambda: not visible(where), "the hidden new task draft")
+    new_task(heading)
     until(lambda: visible(where) and visible("You already have a draft. Its destination is unchanged. Send or clear it before starting in another group."), "the preserved destination")
     press("Clear")
     key("ctrl+shift+F10")
-    until(lambda: not visible("Choose folder…"), "the closed task box")
+    until(lambda: not starting("Folder: "), "the closed task box")
     assert not new_agents()
-    press("Review work · 0 sessions")
-    hint = "Drag a session here or use its menu."
-    until(lambda: not visible(hint), "the empty folded group")
 
-    def point(label):
-        rect = until(lambda: visible(label), label)[0].queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    def point(find):
+        rect = bounds(until(find, "the row in the list")[0])
         return rect.x + 40, rect.y + rect.height // 2
 
-    x, y = point("first-project · Claude Code")
-    tx, ty = point("Review work · 0 sessions")
+    x, y = point(session)
+    tx, ty = point(heading)
     subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1"], check=True)
     try:
         time.sleep(.1)
         subprocess.run(["xdotool", "mousemove", str(x + 18), str(y - 14)], check=True)
         time.sleep(.12)
         subprocess.run(["xdotool", "mousemove", str(tx), str(ty)], check=True)
-        until(lambda: visible(hint), "the folded group to open during a drag")
+        time.sleep(.2)
         assert str(first["session"]) not in rpc("agent_groups")["data"]["placed"]
     finally:
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
     until(lambda: rpc("agent_groups")["data"]["placed"].get(str(first["session"])) == group["key"],
           "the drop to move only the dragged master")
-    until(lambda: visible("Review work · 1 session"), "the destination to stay open after the drop")
-    # The row moved to a new card. Wait for its new accessible bounds and
-    # keep the context click separate from the primary button release.
-    until(lambda: point("first-project · Claude Code")[1] < y, "the moved row's new position")
-    x, y = point("first-project · Claude Code")
-    subprocess.run(["xdotool", "mousemove", str(x), str(y), "sleep", ".2", "click", "3"], check=True)
-    activate(until(lambda: visible("Move to group") or visible("Move to group ⏵"), "the move command")[0])
-    press("Original group")
+    # The row moved to another group. Wait for its new place, and keep the
+    # click for the menu apart from the release of the first button.
+    until(lambda: point(session)[1] != y, "the moved row's new position")
+    move_menu(session()[0])
+    press("Original group", -1)
     until(lambda: not rpc("agent_groups")["data"]["placed"], "the move back to the original project")
-    until(lambda: visible("Review work · 0 sessions"), "the empty destination")
-    print("The desktop protected a group draft, previewed a folded destination, moved one master on drop and restored its project.")
+    print("The desktop protected a group draft, moved one master on drop and restored its project.")
 
 
 def continue_saved_agent(session):
-    def press(label):
-        activate(until(lambda: visible(label), label)[0])
-
     def chat():
         return rpc("codex_chat", session=session)["data"]
 
@@ -1376,33 +1237,34 @@ def continue_saved_agent(session):
     draft = rpc("codex_draft", session=session, text="Keep the unsent review",
                 version=chat()["draft"]["version"])
     assert draft["result"] == "draft", draft
-    press("Split vertically")
+    press("Split right")
     shell = until(lambda: next((row for row in rpc("list")["data"]
                   if row.get("parent") == session and not row.get("ended")), None), "the held shell")
-    until(lambda: visible("Terminal 2") and visible("Release input"), "the held shell's input")
-    for source in ("Chat", "Open task", "Agents"):
+    until(lambda: typing_in("Terminal 2"), "the held shell's input")
+    asked = "Asked the agent to finish. Check Terminal for any final prompt."
+    for source in ("Sessions", "Tasks"):
         old = current()
         assert not visible("Stop agent")
         press("Manage session")
         press("Stop agent")
-        until(lambda: visible("Other terminals will stay open."), "the CLI-only stop")
+        until(lambda: visible("Finish this session?"), "the CLI-only stop")
         press("Finish session")
         until(lambda: current()["ended"] and current()["can_resume"] and visible("Session ended"),
               "the exact thread beside a retained shell")
         assert len(visible("Session ended")) == 1
-        assert visible("Stopped") and not visible("Asked the agent to finish. Check Terminal for any final prompt.")
-        if source != "Agents":
-            press(source)
-            until(lambda: visible("Saved conversation"), "the saved conversation in " + source)
-        buttons = until(lambda: visible("Continue"), "Continue in " + source)
+        assert visible("Stopped") and not visible(asked)
+        if source == "Tasks":
+            press("Open task")
+            until(lambda: visible("Saved conversation"), "the saved conversation of the task")
+        button = until(lambda: visible("Continue session") or visible("Continue"), "Continue in " + source)[0]
         assert current()["ended"]
-        assert not visible("Asked the agent to finish. Check Terminal for any final prompt.")
-        assert not visible("Disconnected") and not visible("This terminal session ended.")
-        # Agents and Chat can have a Continue button at the same time.
-        select = min if source == "Agents" else max
-        activate(select(buttons, key=lambda node: node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).x))
-        until(lambda: not current()["ended"] and chat()["ready"] and visible("Agent terminal")
-              and visible("Manage session") and visible("Hand back") and visible("Release input"), "the original master reopened from " + source)
+        assert not visible(asked)
+        activate(button)
+        until(lambda: not current()["ended"] and chat()["ready"], "the original master reopened from " + source)
+        if source == "Tasks":
+            press("Open agent")
+        until(lambda: visible("Agent terminal") and visible("Manage session") and visible("Terminal 2"),
+              "the panes of the reopened master")
         rows = rpc("list")["data"]
         live = current()
         assert live["pid"] != old["pid"] and live["cli"] == initial["cli"] and live["folder"] == initial["folder"]
@@ -1416,24 +1278,24 @@ def continue_saved_agent(session):
         assert log.read_text().splitlines()[2:] == [args.replace("--session-id", "--resume")]
         logs[session] = log
         assert visible("Open task") and visible("Terminal 2")
-    denied = subprocess.run([host, str(endpoint), "stop", str(shell["id"])], capture_output=True, text=True)
-    assert denied.returncode and "holds input" in denied.stderr
     pane = next(row for row in visible("Terminal 2") if row.getRoleName() == "terminal")
-    rect = pane.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    rect = bounds(pane)
     subprocess.run(["xdotool", "mousemove", str(rect.x + 12), str(rect.y + rect.height // 2), "click", "1"], check=True)
-    until(lambda: visible("Close pane"), "the original shell owns the pane controls")
+    until(lambda: typing_in("Terminal 2") and visible("Close Terminal 2"), "the original shell owns the pane controls")
     subprocess.run(["xdotool", "type", "--delay", "12", "--", "echo survived > continued.txt"], check=True)
     subprocess.run(["xdotool", "key", "Return"], check=True)
+    # The window keeps the input for some seconds after the last key.
+    denied = subprocess.run([host, str(endpoint), "stop", str(shell["id"])], capture_output=True, text=True)
+    assert denied.returncode and "holds input" in denied.stderr
     until(lambda: (Path(shell["folder"]) / "continued.txt").read_text().strip() == "survived",
           "typing still reaches the held shell")
-    press("Close pane")
-    until(lambda: not visible("Terminal 2") and visible("Release input"), "the unchanged master after the shell closed")
-    print("Desktop Continue in Chat, Tasks and Agents reused the original thread, task, draft and independent shell.")
+    press("Close Terminal 2")
+    until(lambda: not visible("Terminal 2") and visible("Agent terminal"), "the unchanged master after the shell closed")
+    print("Desktop Continue in Sessions and Tasks reused the original thread, task, draft and independent shell.")
 
 
 def choose(session, answer):
-    until(lambda: visible("Manage session") and visible("Hand back") and visible("Release input"), "the focused agent terminal")
-    until(lambda: not visible("Close Geni"), "the Geni overlay to uncover the CLI")
+    until(lambda: visible("Manage session") and typing_in("Agent terminal"), "the focused agent terminal")
     subprocess.run(["xdotool", "type", "--delay", "35", "--", answer], check=True)
     subprocess.run(["xdotool", "key", "Return"], check=True)
     until(lambda: rpc("codex_chat", session=session)["data"]["ready"], "the intended CLI to resume")
@@ -1493,87 +1355,73 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
                                env=dict(env, TOGLE_NATIVE_DEV_RELOAD=str(request)))
         until(focus_window, "the Native Dev window to take focus")
         review_hidden_edit(request)
-        activate(until(lambda: visible("Ask Geni, 2 to review"), "the unread badge")[0])
+        press("Ask Geni, 2 to review")
         selection = ask_activity()
         if model_peer:
             review_skills()
-        open_geni()
-        until(lambda: len(waiting_agents()) == 2, "both review links")
+        decisions(2)
+        until(lambda: all(not alert["unread"] for alert in notices()), "both notices read in the overview")
         if model_peer:
+            press("Close dialog")
             review_goal(second)
         else:
-            activate(waiting_agents()[1])
-        assert all(not alert["unread"] for alert in notices())
+            activate(starting("Review · Claude Code is waiting · second-project")[0])
         choose(second["session"], "second")
         until(lambda: len(notices()) == 1, "only the selected request to resolve")
         assert notices()[0]["id"] == first
-        open_geni()
         if model_peer:
             check_idle_agent(second)
             clear_goal()
-            assert len(workspace_requests()) == 4
-        open_geni()
-        activate(until(lambda: len(waiting_agents()) == 1 and waiting_agents(), "the remaining review link")[0])
+            assert len(workspace_requests()) == 1
+        activate(decisions(1)[0])
         choose(first["session"], "first")
         until(lambda: not notices(), "the Geni notices to clear")
         print("Ask Geni opened each waiting terminal and cleared only the notice answered at the CLI.")
         until(lambda: visible("Agent terminal") and visible("Claude Code"), "the primary Claude pane")
         before = {row["id"]: row["pid"] for row in rpc("list")["data"] if row["id"] in logs}
         for key, notice in [
-            ("Left", "This terminal stays on its agent session. Choose another session in Agents."),
-            ("ctrl+c", "The agent is idle. Use Finish session on the host to close it."),
+            ("Left", "This terminal stays on its agent session. Choose another one in Sessions."),
+            ("ctrl+c", "The agent is idle. Use Finish session on the computer that runs it."),
         ]:
             subprocess.run(["xdotool", "key", key], check=True)
-            until(lambda: visible(notice) and visible("Release input"), f"protected {key} in the idle editor")
+            until(lambda: visible(notice) and typing_in("Agent terminal"), f"protected {key} in the idle editor")
         assert {row["id"]: row["pid"] for row in rpc("list")["data"] if row["id"] in logs and not row["ended"]} == before
         assert logs[first["session"]].read_text().splitlines()[3:] == ["trust", "confirmation first"]
         print("Left and Ctrl+C kept the idle Claude session attached and did not send a line.")
-        activate(until(lambda: visible("Agent usage"), "the Agents usage button")[0])
-        until(lambda: visible("12,000 tokens"), "the local seven-day total")
-        activate(until(lambda: visible("By agent"), "the usage breakdown")[0])
-        until(lambda: len(visible("12,000 tokens")) == 2 and visible("1 device"), "the Claude breakdown")
-        activate(until(lambda: visible("Back to agents"), "the usage return control")[0])
-        until(lambda: visible("New session"), "the Agents list to return")
-        assert visible("Release input")
-        print("Agent usage expanded the recorded total by provider and left the focused terminal attached.")
-        activate(until(lambda: visible("New group"), "the New group button")[0])
-        until(lambda: visible("Create group"), "the group name dialog")
-        subprocess.run(["xdotool", "type", "--delay", "30", "--", "Review work"], check=True)
+        press("Agent usage")
+        until(lambda: visible("Last 7 days") and visible("12,000 tokens"), "the local seven-day total")
+        close_settings()
+        assert visible("New session") and visible("Agent terminal")
+        print("Agent usage showed the recorded total and left the terminal attached.")
+        name_group("Review work")
         request.touch()
-        until(lambda: visible("Dev update ready · Save or cancel the edit in Agents to reload"), "the Dev editor guard")
+        until(lambda: visible("Dev update ready · Save or cancel the edit in Sessions to reload"), "the Dev editor guard")
         request.unlink()
         assert app.poll() is None
-        activate(until(lambda: visible("Create group"), "the enabled create action")[0])
+        press("Create group")
 
         def groups():
             return rpc("agent_groups")["data"]
 
         group = until(lambda: groups()["made"] and groups()["made"][0], "the new group to be saved")
         assert group["name"] == "Review work", group
-        until(lambda: visible("Review work · 0 sessions"), "the new empty group")
+        until(lambda: starting("Review work on "), "the new empty group")
         prior = {session: path.read_bytes() for session, path in logs.items()}
         review_group_shortcuts(group, first, request)
         assert prior == {session: path.read_bytes() for session, path in logs.items()}
-        row = until(lambda: visible("first-project · Claude Code"), "the session row")[0]
-        assert not visible("Manage first-project · Claude Code")
-        rect = row.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        subprocess.run(["xdotool", "mousemove", str(rect.x + 34), str(rect.y + rect.height // 2),
-                        "click", "3"], check=True)
-        activate(until(lambda: visible("Move to group") or visible("Move to group ⏵"), "the move command")[0])
-        activate(until(lambda: visible("Review work"), "the saved group destination")[0])
+        move_menu(until(lambda: starting("first-project, "), "the session row")[0])
+        press("Review work", -1)
         until(lambda: groups()["placed"].get(str(first["session"])) == group["key"], "the move to persist")
-        until(lambda: visible("Review work · 1 session"), "the moved session in the group")
-        heading = visible("Review work · 1 session")[0]
-        heading.queryComponent().grabFocus()
-        until(lambda: visible("Review work · 1 session")[0].getState().contains(pyatspi.STATE_FOCUSED), "keyboard focus on the group")
+        starting("Review work on ")[0].queryComponent().grabFocus()
+        until(lambda: starting("Review work on ")[0].getState().contains(pyatspi.STATE_FOCUSED), "keyboard focus on the group")
         subprocess.run(["xdotool", "key", "shift+F10"], check=True)
-        activate(until(lambda: visible("Remove group"), "the removal action")[0])
+        press("Remove group")
         until(lambda: visible("Remove group?"), "the removal confirmation")
-        activate(visible("Remove group")[-1])
+        press("Remove group", -1)
         until(lambda: not groups()["made"] and not groups()["placed"], "sessions to return to their projects")
         for notice in (first, second):
             assert rpc("codex_chat", session=notice["session"])["data"]["ready"]
-        assert visible("Release input")
+        assert visible("Agent terminal")
         assert prior == {session: path.read_bytes() for session, path in logs.items()}
         assert {row["id"]: row["pid"] for row in rpc("list")["data"]
                                             if row["id"] in logs and not row["ended"]} == before
@@ -1584,28 +1432,33 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
         def agent_row():
             return next(row for row in rpc("list")["data"] if row["id"] == agent)
         def fixture_step(line):
-            subprocess.run([host, str(endpoint), "input", str(agent), line], check=True)
-        activate(until(lambda: visible("Release input"), "the active master lease")[0])
-        until(lambda: visible("Take input"), "the test writer's turn")
+            # The window gives the input back some seconds after the last key.
+            def written_by_test():
+                return subprocess.run([host, str(endpoint), "input", str(agent), line], check=False,
+                                      stderr=subprocess.DEVNULL).returncode == 0
+            until(written_by_test, "the test writer's turn", timeout=30)
         fixture_step("__fixture_progress__")
         until(lambda: agent_row()["working"], "the real working prompt")
         assert not agent_row().get("new_turn")
-        activate(until(lambda: visible("Split vertically"), "the split action")[0])
+        press("Split right")
 
         def split_row():
             return next((row for row in rpc("list")["data"]
                          if row.get("parent") == first["session"] and not row.get("ended")), None)
 
         split = until(split_row, "the split shell in the selected project")
-        until(lambda: visible("Close pane"), "the new split to hold focus")
-        activate(until(lambda: visible("Maximize pane"), "the active pane controls")[0])
-        until(lambda: visible("Restore panes"), "the maximized split")
-        until(lambda: visible("Release input") and not visible("Take input"), "the new local shell is immediately ready to type")
+        until(lambda: typing_in("Terminal 2") and visible("Close Terminal 2"), "the new split to hold focus")
+        press("Maximize pane")
+        until(lambda: visible("Restore panes") and typing_in("Terminal 2"), "the maximized split, ready to type")
         fixture_step("__fixture_finished__")
         turn = until(lambda: agent_row().get("new_turn"), "the hidden agent to finish")
-        title = "first-project · Claude Code · new"
-        until(lambda: visible(title), "the new result in Agents")
-        assert visible("Restore panes") and visible("Release input")
+
+        def unread():
+            """The row of the agent while its answer is new."""
+            return [row for row in starting("first-project, ") if ", New answer" in row.name]
+
+        until(unread, "the new result in Sessions")
+        assert visible("Restore panes") and typing_in("Terminal 2")
         stale = rpc("agent_turn_seen", session=agent, pid=agent_row()["pid"] + 1, version=turn)
         assert stale["result"] == "ok" and agent_row()["new_turn"] == turn
         marker = Path(split["folder"]) / "dev-test-writes.txt"
@@ -1647,7 +1500,7 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
             app = subprocess.Popen([window, library, "workspace", str(endpoint)], stdout=window_log,
                                    stderr=window_log, env=dict(env, TOGLE_NATIVE_DEV_RELOAD=str(replacement)))
             until(focus_window, "the reloaded Dev workspace")
-            until(lambda: visible("Restore panes") and visible("Release input"), "the original maximized split with input")
+            until(lambda: visible("Restore panes") and typing_in("Terminal 2"), "the original maximized split with input")
             assert not replacement.with_suffix(".view").exists()
             label = f"after-{cycle}"
             write_marker(label)
@@ -1656,31 +1509,27 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
             assert live_identity() == original_live
             assert {key: path.read_bytes() for key, path in logs.items()} == original_logs
         print(f"{cycles} busy Dev reloads kept all processes and delivered each shell command exactly once.")
-        assert agent_row()["new_turn"] == turn and visible(title)
-        activate(visible("Restore panes")[0])
-        until(lambda: not agent_row().get("new_turn") and not visible(title), "the visible result to be read")
+        assert agent_row()["new_turn"] == turn and unread()
+        press("Restore panes")
+        until(lambda: not agent_row().get("new_turn") and not unread(), "the visible result to be read")
         print("A completed turn stayed new behind a maximized shell and across reload. Only showing the original master cleared it.")
-        activate(until(lambda: visible("Close pane"), "close only the fixture split")[0])
+        press("Close Terminal 2")
         until(lambda: not split_row(), "the test split to finish")
         for session in logs:
             assert rpc("codex_chat", session=session)["data"]["ready"]
         print("Desktop Dev waited for input and restored the original maximized shell with both agents attached.")
         mode = until(lambda: visible("YOLO off"), "the direct CLI's permission status")[0]
         task_button = until(lambda: visible("Open task"), "the active terminal's linked task")[0]
-        mode_bounds = mode.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        task_bounds = task_button.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        assert mode_bounds.x + mode_bounds.width <= task_bounds.x
-        assert "own terminal" in mode.description
+        mode_bounds = bounds(mode)
+        assert mode_bounds.y > bounds(task_button).y, "the status stands below the terminal"
         subprocess.run(["xdotool", "mousemove", str(mode_bounds.x + mode_bounds.width // 2),
                         str(mode_bounds.y + mode_bounds.height // 2), "click", "1"], check=True)
         time.sleep(.18)
         assert visible("YOLO off") and not visible("Enable YOLO")
         activate(task_button)
         review_cli(first["session"])
-        activate(until(lambda: visible("Open agent"),
-                       "the linked task's session")[0])
-        until(lambda: visible("Open task") and visible("Release input"), "the same linked terminal")
-        review_questions(first["session"])
+        press("Open agent")
+        until(lambda: visible("Open task") and typing_in("Agent terminal"), "the same linked terminal")
         # A split made in another window appears under this master without
         # reopening its card, changing the current task or taking input.
         external = rpc("open_shell", parent=first["session"])
@@ -1689,16 +1538,20 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
         assert child["parent"] == first["session"] and not child.get("cli")
         assert rpc("open_shell", parent=child["id"])["result"] == "error"
         until(lambda: visible("Terminal 2") and visible("Agent terminal"), "the externally added shell")
-        assert visible("Release input") and visible("Open task")
+        assert typing_in("Agent terminal") and visible("Open task")
         subprocess.run([host, str(endpoint), "stop", str(child["id"])], check=True)
         until(lambda: not visible("Terminal 2") and visible("Agent terminal"), "only the extra pane to close")
-        assert visible("Release input") and visible("Open task")
+        assert typing_in("Agent terminal") and visible("Open task")
         print("An external shell appeared and closed under the same master without changing keyboard focus.")
         continue_saved_agent(first["session"])
-        activate(until(lambda: visible("New session"), "the new session action")[0])
-        activate(until(lambda: visible("Claude Code"), "the local Claude CLI choice")[0])
-        until(lambda: visible("Project folder") and visible("This computer"), "the local project form")
-        activate(until(lambda: visible("Open in Terminal"), "the launch action")[0])
+        press("New session")
+        until(lambda: starting("Project folder: ") and visible("Start agent"), "the local project form")
+        profile_name = "Agent profile: Claude Code · first-project"
+        if not visible(profile_name):
+            activate(until(lambda: starting("Agent profile: "), "the list of profiles")[0])
+            press("Claude Code · first-project", -1)
+            until(lambda: visible(profile_name), "the local Claude CLI choice")
+        press("Start agent")
         fresh = until(lambda: next((row for row in rpc("list")["data"] if row["id"] not in logs
                                    and row.get("cli")), None), "a new terminal in the session list")
         logs[fresh["id"]] = None
@@ -1707,31 +1560,31 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
                         done=False, id=None, version=None)["data"]
         assert rpc("link_task_session", task=stop_task["id"], version=stop_task["version"],
                    links_version=stop_task.get("links_version"), session=fresh["id"], linked=True)["result"] == "task"
-        until(lambda: visible("Release input") and visible("Manage session") and visible("Hand back"), "the CLI to take input")
+        until(lambda: typing_in("Agent terminal") and visible("Manage session"), "the CLI to take input")
         assert all(rpc("codex_chat", session=session)["data"]["ready"] for session in (first["session"], second["session"]))
         print("The terminal opened its linked task, returned to the same CLI and launched another CLI in a new PTY.")
 
         # Ending the agent must leave its shell in this same item, including
         # through a Dev reload. A stopped primary cannot receive input again.
         until(lambda: rpc("codex_chat", session=fresh["id"])["data"]["ready"], "a ready CLI")
-        activate(until(lambda: visible("Split vertically"), "add one ordinary shell")[0])
+        press("Split right")
         kept = until(lambda: next((row for row in rpc("list")["data"] if
                      row.get("parent") == fresh["id"] and not row.get("ended")), None), "the shell to keep")
-        until(lambda: visible("Close pane") and visible("Terminal 2"), "the selected ordinary shell")
+        until(lambda: visible("Close Terminal 2") and typing_in("Terminal 2"), "the selected ordinary shell")
         review_archive(fresh, kept)
         hand_back(fresh, kept)
         until(lambda: rpc("codex_chat", session=fresh["id"])["data"]["ready"], "the empty prompt after detach")
-        activate(until(lambda: visible("Manage session"), "the master controls")[0])
-        activate(until(lambda: visible("Stop agent"), "the master stop action")[0])
-        until(lambda: visible("Other terminals will stay open."), "independent close confirmation")
-        activate(visible("Finish session")[0])
+        press("Manage session")
+        press("Stop agent")
+        until(lambda: visible("Finish this session?"), "independent close confirmation")
+        press("Finish session")
 
         def find(session):
             return next((row for row in rpc("list")["data"] if row["id"] == session), None)
 
         until(lambda: find(fresh["id"])["ended"], "the requested clean agent exit")
-        until(lambda: visible("Session ended") and visible("Close pane"), "the stopped master and live shell")
-        assert not visible("Stop agent") and not visible("Hand back") and not visible("Split vertically")
+        until(lambda: visible("Session ended") and visible("Close Terminal 2"), "the stopped master and live shell")
+        assert not visible("Stop agent") and not visible("Hand back") and not visible("Split right")
         assert find(kept["id"])["pid"] == kept["pid"]
         replacement.touch()
         assert app.wait(timeout=12) == 0
@@ -1744,37 +1597,21 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
         app = subprocess.Popen([window, library, "workspace", str(endpoint)], stdout=window_log,
                                stderr=window_log, env=dict(env, TOGLE_NATIVE_DEV_RELOAD=str(third)))
         until(focus_window, "Dev with a stopped master")
-        until(lambda: visible("Session ended") and visible("Close pane") and visible("Release input"),
+        until(lambda: visible("Session ended") and visible("Close Terminal 2") and typing_in("Terminal 2"),
               "the restored shell of the stopped master")
         assert find(kept["id"])["pid"] == kept["pid"]
         assert find(fresh["id"])["ended"] and not visible("Stop agent")
-        activate(until(lambda: visible("Chat"), "the saved conversation")[0])
-        until(lambda: not visible("Close pane"), "the stopped agent's Chat")
-        activate(until(lambda: visible("Open task"), "the stopped agent's task")[0])
-        activate(until(lambda: visible("Open agent"),
-                       "return from the task to the stopped agent")[0])
-        until(lambda: visible("Close pane") and visible("Release input") and visible("Session ended"),
-              "the same active shell without trying to reopen the stopped CLI")
-        assert not visible("This terminal has ended. Continue the original CLI or start a new session.")
-        assert find(kept["id"])["pid"] == kept["pid"] and find(fresh["id"])["ended"]
         marker = Path(kept["folder"]) / "dev-test-writes.txt"
         write_marker("retained")
         until(lambda: marker.exists() and marker.read_text().splitlines()[-1] == "retained",
               "new input reached only the original shell")
-        activate(visible("Close pane")[0])
+        press("Close Terminal 2")
         until(lambda: not find(kept["id"]) or find(kept["id"])["ended"], "the last split to close")
-        assert find(fresh["id"])["ended"]
-        until(lambda: visible("Chat") and visible("Open task") and not visible("Agent terminal"),
-              "the saved conversation after the last sibling closed")
-        activate(visible("Open task")[0])
-        activate(until(lambda: visible("Open agent"),
-                       "the history-only agent link")[0])
-        until(lambda: visible("Chat") and visible("Open task") and not visible("Agent terminal"),
-              "the original conversation with no active terminal")
-        assert not visible("Stop agent") and not visible("This terminal has ended. Continue the original CLI or start a new session.")
+        until(lambda: not visible("Terminal 2") and visible("Open task"), "the stopped agent without its shell")
+        # Nobody chose this agent again, so it stays stopped.
+        assert not visible("Stop agent")
         assert find(fresh["id"])["ended"] and find(fresh["id"])["pid"] == fresh["pid"]
         print("Finish session kept the selected shell writable under its stopped master across Dev reload.")
-        print("The task reopened the surviving shell, then saved Chat when the final shell closed.")
         launch_from_groups()
         review_scheduled_run(folder, profile)
         if model_peer:
@@ -1788,22 +1625,18 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
             until(focus_window, "a new window using the disposable AI profile")
             review_models(selection)
             review_connection_edit(account_update, selection)
-            until(lambda: visible("Add API key"), "the open account list without any edit")
             account_update.touch()
             assert app.wait(timeout=12) == 0
-            handoff = account_update.with_suffix(".view")
-            tab = json.loads(handoff.read_text())
-            assert tab.get("accounts") is True
-            assert "Fixture" not in handoff.read_text() and "local-test-marker" not in handoff.read_text()
+            handoff = account_update.with_suffix(".view").read_text()
+            assert "Fixture" not in handoff and "local-test-marker" not in handoff
             account_update = work / "account-return" / "reload"
             account_update.parent.mkdir()
-            account_update.with_suffix(".view").write_text(json.dumps(tab))
+            account_update.with_suffix(".view").write_text(handoff)
             app = subprocess.Popen([window, library, "workspace", str(endpoint)], stdout=window_log,
                                    stderr=window_log, cwd=folder, env=dict(env, TOGLE_NATIVE_DEV_RELOAD=str(account_update)))
-            until(focus_window, "the replacement account settings")
-            until(lambda: visible("Add API key") and visible("Add ChatGPT"), "the account list after the reload")
+            until(focus_window, "the window after the reload")
             assert rpc("geni_connection")["data"] == selection
-            print("The open account list survived a real Dev reload without a false draft warning or a connection change.")
+            print("A cancelled key held back no Dev reload and never reached its handoff.")
             review_assistant_name(account_update, selection)
             review_memory(account_update, selection)
             selection = review_private_draft(account_update, selection)
@@ -1815,8 +1648,7 @@ with (work / "geni-host.log").open("w") as host_log, (work / "geni-window.log").
     except Exception:
         for log in (host_log, window_log):
             print(Path(log.name).read_text(errors="replace")[-5_000:], file=sys.stderr)
-        print("Waiting agents", len(waiting_agents()), file=sys.stderr)
-        for label in ("Stop agent", "Release input", "Take input"):
+        for label in ("Manage session", "Agent terminal", "Terminal 2", "Send to Geni"):
             print(label, len(visible(label)), file=sys.stderr)
         raise
     finally:

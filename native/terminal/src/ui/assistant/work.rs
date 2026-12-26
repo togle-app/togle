@@ -1,6 +1,7 @@
-//! Agent work in Geni: what needs a decision, what happened, one session with
-//! its open questions, and the review that stands before every change. The
-//! window and the phone draw the same pages from what the host sends.
+//! Agent work in Geni: what its computer found and did, one session with its
+//! open questions, and the review that stands before every change. The window
+//! and the phone draw the same pages from what the host sends. What waits and
+//! what happened are lists of the app, which read them from here.
 use super::Density;
 use crate::ui::page;
 use egui::Ui;
@@ -24,7 +25,7 @@ mod review;
 #[cfg(test)]
 mod tests;
 pub(super) use answer::Below;
-pub use answer::{Pick, answering};
+pub use answer::{Pick, link};
 pub use links::destination;
 use review::Form;
 
@@ -45,8 +46,6 @@ pub enum Go {
 }
 
 enum Page {
-    Decisions,
-    Activity,
     /// One alert, by its name.
     Insight(String),
     Sessions {
@@ -70,13 +69,22 @@ struct Open {
 }
 
 /// What someone wants from the page that is on top.
+#[derive(Clone)]
 enum Press {
     Go(Go),
-    Open(Page),
+    /// Reads a session without opening it.
+    Read(GoalTarget),
     Wish(Wish),
     /// Prepares the open review from the latest state.
     Again(Wish),
     Apply(Decision),
+    /// Takes another option of the open review.
+    Choose {
+        pick: usize,
+        option: usize,
+    },
+    /// Leaves a session of the open review out, or takes it in again.
+    Skip(usize),
     Dismiss(String),
     Back,
 }
@@ -86,9 +94,16 @@ enum Press {
 pub struct Work {
     available: bool,
     pages: Vec<Open>,
+    /// The review that someone approved below an answer. It has no page.
+    approved: Option<Open>,
+    /// Why that did not work.
+    refused: Option<String>,
     opened: u64,
     overview: Option<Box<Overview>>,
     overview_at: Option<Instant>,
+    /// Where the activity before the overview goes on. Absent until someone
+    /// asked for it, and empty inside after its last part.
+    next: Option<Option<String>>,
     problem: Option<String>,
     sessions: Option<Vec<SessionUpdate>>,
     sessions_at: Option<Instant>,
@@ -136,24 +151,65 @@ impl Work {
         !self.pages.is_empty()
     }
 
-    /// Opens a page that belongs here. Returns false for any other place.
-    pub fn open(&mut self, place: Place) -> bool {
-        let page = match place {
-            _ if !self.available => return false,
-            Place::Decisions => Page::Decisions,
-            Place::Activity => Page::Activity,
-            Place::Sessions => Page::Sessions {
-                search: String::new(),
-            },
-            _ => return false,
-        };
-        self.start(page);
-        true
-    }
-
     /// Opens the review of a change that an answer offered.
     pub fn review(&mut self, review: Review) {
         self.start(Page::Review(Box::new(Form::new(review, false))));
+    }
+
+    /// Whether an answer can show the whole review, so a yes there is enough.
+    /// Any other one needs its page.
+    pub fn plain(review: &Review) -> bool {
+        review.words.is_none()
+            && review.picks.is_empty()
+            && review.sessions.is_empty()
+            && review.keep.is_none()
+            && review.quote.is_none()
+            && review.said.is_none()
+            && review.caution.is_none()
+            && review.notes.is_empty()
+            && !review.danger
+    }
+
+    /// Carries out a plain review after a yes below its answer.
+    pub fn approve(&mut self, review: Review) {
+        if !self.available || self.writing() || !Self::plain(&review) {
+            return;
+        }
+        let mut form = Form::new(review, false);
+        let decision = Decision::default();
+        let Some(ticket) = form.apply(&decision) else {
+            return;
+        };
+        self.opened += 1;
+        self.refused = None;
+        self.approved = Some(Open {
+            id: self.opened,
+            page: Page::Review(Box::new(form)),
+            problem: None,
+            read: None,
+        });
+        self.queued
+            .push_back((self.opened, Request::Apply { ticket, decision }));
+    }
+
+    /// Someone said no to a review below its answer.
+    pub fn decline(&mut self, ticket: String) {
+        if self.available {
+            self.queued.push_back((0, Request::Discard { ticket }));
+        }
+    }
+
+    /// The review that is on its way after a yes below its answer.
+    pub fn approving(&self) -> Option<&str> {
+        match &self.approved.as_ref()?.page {
+            Page::Review(form) => form.applying(),
+            _ => None,
+        }
+    }
+
+    /// Why a change that was approved below its answer did not happen.
+    pub fn take_refused(&mut self) -> Option<String> {
+        self.refused.take()
     }
 
     /// Asks the host to prepare a review.
@@ -183,11 +239,40 @@ impl Work {
             return Some(Go::Session(session.target.clone()));
         }
         match pages::act(insight) {
-            Press::Go(go) => return Some(go),
-            Press::Wish(wish) => self.wish(wish),
-            _ => self.start(Page::Insight(id.to_owned())),
+            Some(Press::Go(go)) => return Some(go),
+            Some(Press::Wish(wish)) => self.wish(wish),
+            _ => self.finding(id),
         }
         None
+    }
+
+    /// Opens everything about an alert, with all that someone can do about it.
+    pub fn finding(&mut self, id: &str) {
+        self.start(Page::Insight(id.to_owned()));
+    }
+
+    /// Forgets an alert. Its computer doesn't name it again.
+    pub fn dismiss(&mut self, insight: String) {
+        if !self.available {
+            return;
+        }
+        if let Some(overview) = &mut self.overview {
+            overview.insights.retain(|row| row.id != insight);
+        }
+        self.queued.push_back((0, Request::Dismiss { insight }));
+    }
+
+    /// Reads the activity before the entries that are known.
+    pub fn earlier(&mut self) {
+        if self.available && !self.reads_earlier() {
+            let before = self.next.clone().flatten().unwrap_or_default();
+            self.queued.push_back((0, Request::Activity { before }));
+        }
+    }
+
+    pub fn reads_earlier(&self) -> bool {
+        let earlier = |(_, request): &(u64, Request)| matches!(request, Request::Activity { .. });
+        self.loading.iter().chain(&self.queued).any(earlier)
     }
 
     fn start(&mut self, page: Page) {
@@ -290,7 +375,7 @@ impl Work {
         self.overview.as_deref()
     }
 
-    /// The alerts below the conversation. The badge counts the unread ones.
+    /// The alerts that wait for someone. The badge counts the unread ones.
     /// `covered` names agents that have a row of their own.
     pub fn notices(&self, covered: impl Fn(&GoalTarget) -> bool) -> Vec<&Insight> {
         let insights = self.overview.iter().flat_map(|overview| &overview.insights);
@@ -300,6 +385,13 @@ impl Work {
                 insight.notable() && !(own && waits(insight.kind))
             })
             .collect()
+    }
+
+    /// The alerts that can wait. They stand beside what happened and count
+    /// nowhere.
+    pub fn suggestions(&self) -> impl Iterator<Item = &Insight> {
+        let insights = self.overview.iter().flat_map(|overview| &overview.insights);
+        insights.filter(|insight| !insight.notable())
     }
 
     /// These alerts were on the screen.
@@ -401,7 +493,19 @@ impl Work {
         let now = Some(Instant::now());
         match (request, response) {
             (Request::Read { .. } | Request::Discard { .. }, _) => {}
-            (Request::Overview | Request::Dismiss { .. }, Response::Overview { overview }) => {
+            (Request::Activity { .. }, Response::Activity { entries, next }) => {
+                self.next = Some(next);
+                if let Some(overview) = &mut self.overview {
+                    pages::join(&mut overview.activity, entries);
+                    overview.earlier = matches!(self.next, Some(Some(_)));
+                }
+            }
+            (Request::Overview | Request::Dismiss { .. }, Response::Overview { mut overview }) => {
+                if let (Some(next), Some(last)) = (self.next.take(), self.overview.take()) {
+                    pages::join(&mut overview.activity, last.activity);
+                    overview.earlier = next.is_some();
+                    self.next = Some(next);
+                }
                 self.overview = Some(overview);
                 self.overview_at = now;
                 self.problem = None;
@@ -457,6 +561,7 @@ impl Work {
                 self.overview_at = None;
                 self.sessions_at = None;
                 self.pages.clear();
+                self.approved = None;
             }
             (Request::Apply { ticket, .. }, Response::Changed { text, kept }) => {
                 if !kept {
@@ -524,7 +629,7 @@ impl Work {
         self.set = None;
         self.overview_at = None;
         self.sessions_at = None;
-        for open in &mut self.pages {
+        for open in self.pages.iter_mut().chain(&mut self.approved) {
             open.read = None;
             match &mut open.page {
                 Page::Review(form) => form.refuse(INTERRUPTED.into(), false),
@@ -551,11 +656,15 @@ impl Work {
     }
 
     fn page(&mut self, id: u64) -> Option<&mut Open> {
-        self.pages.iter_mut().find(|open| open.id == id)
+        let mut open = self.pages.iter_mut().chain(&mut self.approved);
+        open.find(|open| open.id == id)
     }
 
     fn put_review(&mut self, page: u64, review: Review) {
         let form = Form::new(review, true);
+        // What is left of a change needs a look at its page.
+        let rest = self.approved.take_if(|open| open.id == page);
+        self.pages.extend(rest);
         match self.page(page) {
             Some(open) => {
                 open.problem = None;
@@ -570,12 +679,22 @@ impl Work {
     }
 
     fn refuse(&mut self, page: u64, problem: String, kept: bool) {
-        if let Some(Open {
+        if self.approved.take_if(|open| open.id == page).is_some() {
+            self.refused = Some(problem);
+        } else if let Some(Open {
             page: Page::Review(form),
             ..
         }) = self.page(page)
         {
             form.refuse(problem, kept);
+        }
+    }
+
+    /// The review on top.
+    fn form(&mut self) -> Option<&mut Form> {
+        match &mut self.pages.last_mut()?.page {
+            Page::Review(form) => Some(form),
+            _ => None,
         }
     }
 
@@ -585,8 +704,11 @@ impl Work {
         }
         match press {
             Press::Go(go) => return Some(go),
-            Press::Open(page) => {
-                self.push(page);
+            Press::Read(target) => {
+                self.push(Page::Session {
+                    target,
+                    detail: None,
+                });
             }
             Press::Wish(wish) => {
                 let page = self.push(Page::Wish(wish.clone()));
@@ -607,15 +729,11 @@ impl Work {
                 self.queued
                     .push_back((open.id, Request::Apply { ticket, decision }));
             }
+            Press::Choose { pick, option } => self.form()?.choose(pick, option),
+            Press::Skip(at) => self.form()?.skip(at),
             Press::Dismiss(insight) => {
-                if let Some(overview) = &mut self.overview {
-                    overview.insights.retain(|row| row.id != insight);
-                }
-                if matches!(self.pages.last(), Some(open) if matches!(open.page, Page::Insight(_)))
-                {
-                    self.back();
-                }
-                self.queued.push_back((0, Request::Dismiss { insight }));
+                self.back();
+                self.dismiss(insight);
             }
             Press::Back => self.back(),
         }
@@ -650,10 +768,8 @@ impl Work {
         };
         let mut seen = Vec::new();
         let (back, press) = frame.show(ui, |ui| {
-            ui.push_id(open.id, |ui| {
-                open.show(ui, density, &data, !locked, &mut seen)
-            })
-            .inner
+            ui.push_id(open.id, |ui| open.show(ui, &data, !locked, &mut seen))
+                .inner
         });
         if back {
             self.back();

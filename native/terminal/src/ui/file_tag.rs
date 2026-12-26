@@ -1,12 +1,13 @@
-//! A picture that goes with a message on a computer: a chip over the reply
-//! box while the reply is being written, and a small tag once it is said.
-use super::{
-    glyph::Glyph,
-    lines::Passage,
-    page::{Compact, Face},
+//! The files that go with a message on a computer, side by side in the look of
+//! the design. They stand over the reply box while the reply is being
+//! written, and with the message once it is said.
+use super::{Symbol, banner::place};
+use crate::{
+    theme::Palette,
+    view::{self, *},
 };
-use crate::theme::{palette, semibold};
-use egui::{FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use egui::Ui;
+use taffy::prelude::AlignItems;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileAction {
@@ -17,119 +18,95 @@ pub enum FileAction {
 #[derive(Clone, Copy, Debug)]
 pub struct FileTag<'a> {
     pub name: &'a str,
-    /// It goes with the reply in the box and can still be taken out.
-    pub draft: bool,
     /// Togle keeps a copy that a person can save.
     pub copy: bool,
 }
 
-struct Look {
-    side: f32,
-    above: f32,
-    gap: f32,
-    icon: f32,
-    radius: u8,
-    font: FontId,
-    widest: f32,
+impl FileTag<'_> {
+    /// `draft` says that it goes with the reply in the box and can still be
+    /// taken out.
+    fn draw<'b>(self, p: &'static Palette, draft: bool) -> El<'b, FileAction> {
+        let name = self.name;
+        let remove = format!("Remove {name}");
+        flex()
+            .align(AlignItems::CENTER)
+            .gap(6.)
+            .pad(if draft {
+                (4., 5., 4., 9.)
+            } else {
+                (4., 9., 4., 9.)
+            })
+            .radius(7.)
+            .border(1., p.line)
+            .fill(p.raised)
+            .font(12., 510)
+            .max_w(if self.copy { 300. } else { 210. })
+            .kids([
+                icon(Symbol::Paperclip, 14.).ink(p.muted),
+                text(name).ellipsis().tip(name),
+            ])
+            .kid_if(self.copy, || {
+                press(p)
+                    .pad((1., 4.))
+                    .no_shrink()
+                    .nowrap()
+                    .ink(p.accent)
+                    .kid(text("Save copy"))
+                    .label(format!("Save a copy of {name}"))
+                    .on(FileAction::Save)
+            })
+            .kid_if(draft, || {
+                press(p)
+                    .pad(2.)
+                    .no_shrink()
+                    .ink(p.muted)
+                    .kid(icon(Symbol::SmallX, 12.))
+                    .label(&remove)
+                    .tip(&remove)
+                    .on(FileAction::Remove)
+            })
+    }
 }
 
-impl FileTag<'_> {
-    fn look(self) -> Look {
-        if self.draft {
-            Look {
-                side: 8.,
-                above: 6.,
-                gap: 8.,
-                icon: 16.,
-                radius: 10,
-                font: semibold(13.),
-                widest: 352.,
-            }
-        } else {
-            Look {
-                side: 7.,
-                above: 3.,
-                gap: 5.,
-                icon: 14.,
-                radius: 5,
-                font: FontId::proportional(13.),
-                widest: f32::INFINITY,
-            }
-        }
-    }
+/// Returns the file that someone pressed, by its place, and what for.
+pub fn file_tags<'a>(
+    ui: &mut Ui,
+    draft: bool,
+    files: impl IntoIterator<Item = FileTag<'a>>,
+) -> Option<(usize, FileAction)> {
+    let p = view::colors(ui);
+    let files = files.into_iter().enumerate();
+    let files = files.map(|(index, file)| file.draw(p, draft).map(move |action| (index, action)));
+    place(ui, "files", row().wrap().gap(6.).kids(files))
+}
 
-    /// Belongs into a row that wraps.
-    pub fn show(self, ui: &mut Ui) -> Option<FileAction> {
-        let colors = palette(ui.visuals());
-        let look = self.look();
-        let save = self.copy.then(|| {
-            Face::compact(ui, "Save copy", Compact::Text)
-                .named(format!("Save a copy of {}", self.name))
-        });
-        let saves = save.as_ref().map_or(0., |face| face.size.x + look.gap);
-        let cross = if self.draft { 20. } else { 0. };
-        let before = look.side + look.icon + look.gap;
-        // The cross stands in the corner, six points from both edges.
-        let after = saves + if self.draft { cross + 14. } else { look.side };
-        let most = ui.max_rect().width().min(look.widest) - before - after;
-        let words = Passage::clamped(
-            ui,
-            self.name,
-            look.font.clone(),
-            colors.ink,
-            18.2,
-            most.max(24.),
-            1,
-        );
-        let height = words.height().max(cross) + 2. * look.above;
-        let size = vec2(before + words.width() + after, height);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        let id = response.id;
-        if self.draft {
-            ui.painter().rect_filled(rect, look.radius, colors.raised);
-        }
-        let line = Stroke::new(1_f32, colors.line);
-        let painter = ui.painter();
-        painter.rect_stroke(rect, look.radius, line, StrokeKind::Inside);
-        let middle = rect.center().y;
-        let icon = pos2(rect.left() + look.side + look.icon / 2., middle);
-        let icon = Rect::from_center_size(icon, Vec2::splat(look.icon));
-        Glyph::File.paint(painter, icon, colors.muted);
-        let left = rect.left() + before;
-        let end = left + words.width() + look.gap;
-        let top = middle - words.height() / 2.;
-        words.show(ui, pos2(left, top), id.with("name"));
-        let mut action = None;
-        if let Some(face) = save {
-            let place = pos2(end, middle - face.size.y / 2.);
-            let place = Rect::from_min_size(place, face.size);
-            if face.place(ui, id.with("save"), place, true).clicked() {
-                action = Some(FileAction::Save);
-            }
-        }
-        if self.draft && self.cross(ui, id.with("remove"), rect) {
-            action = Some(FileAction::Remove);
-        }
-        action
-    }
+#[cfg(all(test, feature = "terminal-accessibility"))]
+mod tests {
+    use super::*;
+    use crate::ui::stage::Stage;
 
-    fn cross(self, ui: &mut Ui, id: egui::Id, chip: Rect) -> bool {
-        let colors = palette(ui.visuals());
-        let place = Rect::from_min_size(chip.right_top() + vec2(-26., 6.), Vec2::splat(20.));
-        let remove = ui.interact(place, id, Sense::click());
-        let label = format!("Remove {}", self.name);
-        remove.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), &label));
-        let over = ui.is_enabled() && (remove.hovered() || remove.has_focus());
-        let (edge, ink) = if over {
-            (colors.muted, colors.ink)
-        } else {
-            (colors.line, colors.muted)
+    #[test]
+    fn a_file_says_its_name_and_only_a_draft_lets_it_go() {
+        let names = [
+            "plan.png",
+            "A long name of a photo from the last summer.png",
+        ];
+        let part = |draft, copy| {
+            move |ui: &mut Ui| {
+                let files = names.map(|name| FileTag { name, copy });
+                file_tags(ui, draft, files)
+            }
         };
-        let line = Stroke::new(1_f32, edge);
-        ui.painter()
-            .rect(place, 10, colors.surface, line, StrokeKind::Inside);
-        let mark = Rect::from_center_size(place.center(), Vec2::splat(10.));
-        Glyph::Close.paint(ui.painter(), mark, ink);
-        remove.on_hover_text("Remove").clicked()
+        for width in [240., 700.] {
+            let stage = Stage::new(width);
+            let shown = stage.show(part(false, false));
+            assert!(names.iter().all(|name| shown.has(name)));
+            assert!(shown.buttons().is_empty());
+            let long = format!("Remove {}", names[1]);
+            let gone = stage.press(&long, part(true, true));
+            assert_eq!(gone, Some((1, FileAction::Remove)));
+            let kept = stage.press("Save a copy of plan.png", part(true, true));
+            assert_eq!(kept, Some((0, FileAction::Save)));
+        }
     }
 }

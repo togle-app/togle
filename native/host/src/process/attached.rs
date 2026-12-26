@@ -13,7 +13,7 @@ use togle_session::{Frame, Provider};
 
 const CLEAR_LINE: &[u8] = b"\x05\x15"; // End, then erase back to the start.
 const NAVIGATION: &str =
-    "This terminal stays on its agent session. Choose another session in Agents.";
+    "This terminal stays on its agent session. Choose another one in Sessions.";
 
 const FINISH: &[&str] = &["exit", "quit"];
 const CHANGE: &[&str] = &["resume", "fork"];
@@ -50,11 +50,11 @@ fn blocked(provider: Provider, text: &str) -> Option<String> {
     };
     if FINISH.contains(&name.as_str()) {
         Some(format!(
-            "/{name} would close this session. Use Finish session on the host."
+            "/{name} would close this session. Use Finish session on the computer that runs it."
         ))
     } else if CHANGE.contains(&name.as_str()) || commands.contains(&name.as_str()) {
         Some(format!(
-            "/{name} would change this conversation. Choose another session in Agents."
+            "/{name} would change this conversation. Choose another one in Sessions."
         ))
     } else {
         None
@@ -182,7 +182,8 @@ impl Keys {
                 }
                 b"\x03" if self.line.empty() && view.idle => {
                     output.notice = Some(
-                        "The agent is idle. Use Finish session on the host to close it.".into(),
+                        "The agent is idle. Use Finish session on the computer that runs it."
+                            .into(),
                     );
                     continue;
                 }

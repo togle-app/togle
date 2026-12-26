@@ -200,6 +200,7 @@ mod tests {
         let online = VoiceSettings {
             place: SpeechPlace::Online,
             language: "hr".into(),
+            studio_for_meetings: true,
             ..VoiceSettings::default()
         };
         keep.save(online.clone())?;

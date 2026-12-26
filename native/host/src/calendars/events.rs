@@ -4,6 +4,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeZ
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use togle_session::collab::visible;
 use togle_session::planner::direct::DirectEvent;
 use togle_session::planner::{Draft, Keeper, LONGEST, MOST_GUESTS, SHORTEST, TITLE_LIMIT};
 
@@ -68,7 +69,8 @@ pub(super) fn read(keeper: Keeper, row: &Value) -> Option<Stored> {
         return None;
     }
     let title = text(row, if google { "summary" } else { "subject" });
-    let title: String = title
+    // An agent would read signs that nobody sees.
+    let title: String = visible(&title.replace(['\t', '\r'], " "))
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -183,6 +185,13 @@ pub(super) fn payload(draft: &Draft, request: &str, before: Option<&DirectEvent>
                 .map(|email| json!({"email": email}))
                 .collect();
         }
+        // Togle reads no descriptions, so it writes one only on a new event.
+        // A change would overwrite what someone else put there.
+        if before.is_none()
+            && let Some(agenda) = draft.agenda.as_ref().filter(|text| !text.is_empty())
+        {
+            data["description"] = json!(agenda);
+        }
     } else {
         if before.is_none() {
             data["transactionId"] = json!(request);
@@ -193,6 +202,12 @@ pub(super) fn payload(draft: &Draft, request: &str, before: Option<&DirectEvent>
                 .iter()
                 .map(|address| json!({"emailAddress": {"address": address}, "type": "required"}))
                 .collect();
+        }
+        // A later change would also drop the join link of an online meeting.
+        if before.is_none()
+            && let Some(agenda) = draft.agenda.as_ref().filter(|text| !text.is_empty())
+        {
+            data["body"] = json!({"contentType": "text", "content": agenda});
         }
     }
     Ok(data)
@@ -209,6 +224,10 @@ mod tests {
             "organizer": {"self": true}, "attendees": [{"email": "me@example.com", "self": true}, {"email": "dana@example.com"}]});
         let row = read(Keeper::Google, &google).unwrap().event;
         assert_eq!((row.title.as_str(), row.minutes), ("Weekly review", 45));
+        let mut hides = google.clone();
+        hides["summary"] = json!("Weekly\u{202e}\u{e0041}\treview");
+        let hides = read(Keeper::Google, &hides).unwrap().event;
+        assert_eq!(hides.title, "Weekly review");
         assert_eq!(row.start, 1_798_009_200);
         assert_eq!(row.guests, ["dana@example.com"]);
         assert!(!row.read_only);
@@ -277,12 +296,35 @@ mod tests {
             start: Some(1_798_009_200),
             minutes: 45,
             guests: Vec::new(),
+            ..Draft::default()
         };
         assert_eq!(
             payload(&draft, "ab", None)?,
             json!({"id": "geniab", "summary": "Review", "start": {"dateTime": "2026-12-23T07:00:00.000Z"},
                 "end": {"dateTime": "2026-12-23T07:45:00.000Z"}})
         );
+        // An agenda goes with a new event and stays out of a later change.
+        draft.agenda = Some("Bring the numbers".into());
+        assert_eq!(
+            payload(&draft, "ab", None)?["description"],
+            "Bring the numbers"
+        );
+        let before = DirectEvent {
+            id: "a".into(),
+            keeper: Keeper::Google,
+            revision: "1".into(),
+            title: "Review".into(),
+            start: 1_798_009_200,
+            minutes: 45,
+            guests: Vec::new(),
+            read_only: false,
+        };
+        assert!(
+            payload(&draft, "ab", Some(&before))?
+                .get("description")
+                .is_none()
+        );
+        draft.agenda = None;
         draft.keeper = Keeper::Outlook;
         draft.guests = vec!["dana@example.com".into()];
         assert_eq!(

@@ -1,5 +1,5 @@
 use super::Signal;
-use super::reports::{Peer, in_scope, read_id};
+use super::reports::{Peer, in_scope, read_id, sees};
 use crate::cli::{Journal, YoloLease};
 use crate::process::{InputFull, Tell};
 use crate::server::SessionState;
@@ -10,6 +10,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use flate2::{Compression, write::DeflateEncoder};
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,12 +21,14 @@ use std::{
 };
 use togle_native_reach::DeviceKind;
 use togle_session::{
-    CursorShape, Frame, INPUT_BYTES, SharedTerminalPane, TERMINAL_SIDE, TerminalMarks,
+    CursorShape, Frame, INPUT_BYTES, SeenRequest, SharedTerminalPane, TERMINAL_SIDE, TerminalMarks,
 };
 
 mod edit;
 mod live;
+mod shell;
 pub(crate) use edit::Edit as PaneEdit;
+pub(crate) use shell::Question as ShellQuestion;
 
 const LEASE: u64 = 24_000;
 const DISCONNECTED: &str = "The terminal was disconnected.";
@@ -44,6 +47,9 @@ enum Refusal {
     Closed,
     /// Someone types in it on this computer. The view goes on.
     InUse,
+    /// The same for an earlier viewer. It would use the numbers of the
+    /// refused keys again, so its view ends here.
+    Earlier,
     /// This device may not see it, or not any more.
     NoAccess(&'static str),
 }
@@ -53,6 +59,7 @@ impl Refusal {
         match self {
             Self::Closed => "pane-closed",
             Self::InUse => "in-use",
+            Self::Earlier => "update",
             Self::NoAccess(_) => "no-access",
         }
     }
@@ -63,6 +70,10 @@ impl std::fmt::Display for Refusal {
         formatter.write_str(match self {
             Self::Closed => "This terminal closed",
             Self::InUse => "The terminal is in use on the host",
+            Self::Earlier => {
+                "Someone typed in this terminal, so your keys were not sent. \
+                 Update Togle here, or open the terminal again."
+            }
             Self::NoAccess(reason) => reason,
         })
     }
@@ -107,6 +118,10 @@ struct Lease {
     session: u64,
     primary: u64,
     sequence: u64,
+    /// The first attempt whose keys can still go in. Every refusal ends one,
+    /// and the viewer then uses the numbers of the refused keys again. None
+    /// for a view that waits for each answer, and for an earlier viewer.
+    attempt: Option<u64>,
     /// Only for live leases. Neither the sequence nor byte receipts move
     /// until the host actually accepts this contiguous input.
     held: Option<(InputFull, Burst)>,
@@ -171,11 +186,15 @@ impl Lease {
 
     /// The peer, access, expiry, and project scope have just been checked
     /// again. Never retry a write that might have reached the PTY.
-    fn retry(&mut self, state: &SessionState, now: Instant) -> Option<Value> {
-        let (guard, burst) = self.held.as_mut()?;
-        let ready = burst.ready(now, state.owner.is_none());
+    fn retry(&mut self, state: &SessionState, now: Instant) -> Result<Option<Value>> {
+        let Some((guard, burst)) = self.held.as_mut() else {
+            return Ok(None);
+        };
+        // A window here that takes the keys now waits until these are in.
+        let hold = state.entry.hold();
+        let ready = burst.ready(now, hold.owner.is_none());
         if matches!(ready, Ok(false)) {
-            return None;
+            return Ok(None);
         }
         if ready.is_ok() {
             match state
@@ -188,18 +207,53 @@ impl Lease {
                     live.typed(burst.words.len(), now);
                     live.notice = notice.or(live.notice.take());
                     self.held = None;
-                    return None;
+                    return Ok(None);
                 }
                 Err(error) if error.is::<InputFull>() => {
                     burst.retry = (now + Burst::RETRY).min(burst.expires);
-                    return None;
+                    return Ok(None);
                 }
                 Err(_) => {}
             }
         }
         let note = refused(&burst.request, &Refusal::InUse.into());
         self.held = None;
-        Some(note)
+        ensure!(self.turn_away(None), Refusal::Earlier);
+        Ok(Some(note))
+    }
+
+    /// The number of these keys, if they are the next ones. A relay can hand
+    /// over keys late that the viewer already heard to be refused.
+    fn admits(&mut self, request: &Value) -> Result<u64> {
+        let next = request["sequence"]
+            .as_u64()
+            .context("Invalid terminal input sequence")?;
+        let mut attempt = self.attempt;
+        if let Some(first) = &mut attempt {
+            let said = request["attempt"]
+                .as_u64()
+                .context("Invalid terminal input attempt")?;
+            ensure!(said >= *first, Refusal::InUse);
+            *first = said;
+        }
+        let held = self.held.as_ref().map_or(0, |(_, burst)| burst.count);
+        ensure!(
+            next == self.sequence.saturating_add(held).saturating_add(1),
+            "Stale terminal input"
+        );
+        self.attempt = attempt;
+        Ok(next)
+    }
+
+    /// The viewer hears that keys were refused. Everything that it sent until
+    /// then stays refused. `said` is the attempt of the refused keys, or None
+    /// for the latest. False says that this viewer does not count them.
+    fn turn_away(&mut self, said: Option<u64>) -> bool {
+        let Some(first) = &mut self.attempt else {
+            return false;
+        };
+        *first = (*first).max(said.unwrap_or(*first).saturating_add(1));
+        true
     }
 
     /// What a followed terminal says when its screen is not asked for.
@@ -323,7 +377,7 @@ impl Terminals {
         let tell = self.tell.clone();
         let lease = self.leases.get_mut(id).context(DISCONNECTED)?;
         let state = scoped(sessions, root, lease.primary, lease.session)?;
-        if let Some(refusal) = lease.retry(state, now) {
+        if let Some(refusal) = lease.retry(state, now)? {
             return Ok(Some(refusal));
         }
         let live = lease.live.as_mut().context(DISCONNECTED)?;
@@ -429,6 +483,9 @@ impl Terminals {
             }
         }
         lease.offer(sessions, &mut beside)?;
+        if sessions.get(&lease.session).is_some_and(shell::plain) {
+            beside["shellHelp"] = json!(true);
+        }
         if access.yolo
             && lease.session == lease.primary
             && let Some(agent) = access.agents.get(&lease.session)
@@ -491,15 +548,23 @@ impl Terminals {
             // A followed terminal says with its next screen that it got them.
             Ok(None) => return Ok(Vec::new()),
             Ok(Some(frame)) => frame,
-            Err(error) => {
-                if error.downcast_ref() == Some(&Refusal::Closed)
-                    && let Some(lease) = request["lease"].as_str()
-                    && self
-                        .leases
-                        .get(lease)
-                        .is_some_and(|lease| owns(lease, peer))
-                {
-                    self.leases.remove(lease);
+            Err(mut error) => {
+                let own = request["lease"].as_str().and_then(|id| {
+                    let lease = self.leases.get_mut(id);
+                    Some((id, lease.filter(|lease| owns(lease, peer))?))
+                });
+                if let Some((lease, own)) = own {
+                    if operation == "sync"
+                        && own.live.is_some()
+                        && error.downcast_ref() == Some(&Refusal::InUse)
+                        && !own.turn_away(request["attempt"].as_u64())
+                    {
+                        error = Refusal::Earlier.into();
+                    }
+                    let refusal = error.downcast_ref::<Refusal>();
+                    if matches!(refusal, Some(Refusal::Closed | Refusal::Earlier)) {
+                        self.leases.remove(lease);
+                    }
                 }
                 return Ok(vec![refused(id, &error)]);
             }
@@ -545,12 +610,14 @@ impl Terminals {
         let compressed = request["screenCompression"] == true;
         let size = window(peer, state, request, None);
         let follows = request["live"] == true;
+        let attempt = (follows && request["attempts"] == true).then_some(0);
         if follows {
             state.process.watch(&self.tell);
         }
         let mut frame = screen(state, &id, None, 0, compressed)?;
         let live = follows.then(|| {
             frame["live"] = json!(true);
+            frame["attempts"] = json!(attempt.is_some());
             live::Live::new(frame["next"].as_u64().unwrap_or_default(), Instant::now())
         });
         self.leases.insert(
@@ -570,12 +637,43 @@ impl Terminals {
                 session,
                 primary,
                 sequence: 0,
+                attempt,
                 held: None,
                 compressed,
                 size,
             },
         );
         Ok(Some(frame))
+    }
+
+    /// A view that is open already, for tests without a screen.
+    #[cfg(test)]
+    pub(crate) fn follow(&mut self, peer: &Peer<'_>, session: u64, attempts: bool) -> String {
+        let id = "a".repeat(22);
+        self.leases.insert(
+            id.clone(),
+            Lease {
+                live: Some(live::Live::new(1, Instant::now())),
+                told: Value::Null,
+                activity: None,
+                review: None,
+                yolo: None,
+                view: View {
+                    device: peer.pass.keys.device.clone(),
+                    connection: peer.connection.to_owned(),
+                },
+                revision: peer.book.revision(),
+                until: peer.now.saturating_add(LEASE),
+                session,
+                primary: session,
+                sequence: 0,
+                attempt: attempts.then_some(0),
+                held: None,
+                compressed: true,
+                size: None,
+            },
+        );
+        id
     }
 
     fn expire(&mut self, peer: &Peer<'_>) {
@@ -618,9 +716,9 @@ impl Terminals {
             ensure!(!state.process.ended(), "This agent session ended");
         }
         if operation == "yolo" {
-            const NO_ACCESS: &str = "This host has not granted YOLO access to this device.";
+            const NO_ACCESS: &str = "This computer does not allow YOLO from this device.";
             ensure!(access.yolo && lease.session == lease.primary, NO_ACCESS);
-            ensure!(state.owner.is_none(), Refusal::InUse);
+            ensure!(state.entry.hold().owner.is_none(), Refusal::InUse);
             let agent = access.agents.get(&lease.session);
             let agent = agent.context("This terminal has no YOLO setting")?;
             let enabled = request["enabled"]
@@ -629,7 +727,14 @@ impl Terminals {
             let version = request["version"]
                 .as_u64()
                 .context("Missing YOLO version")?;
-            lease.yolo = agent.set_paired_yolo(lease.yolo.as_ref(), enabled, version)?;
+            // An earlier device doesn't say what it showed.
+            let seen = match &request["seen"] {
+                Value::Null => None,
+                seen => Some(Vec::<SeenRequest>::deserialize(seen).context("Invalid YOLO review")?),
+            };
+            let current = lease.yolo.as_ref();
+            lease.yolo =
+                agent.set_paired_yolo(current, enabled, version, sees(root), seen.as_deref())?;
         } else if let Some(yolo) = &lease.yolo {
             yolo.sustain(access.yolo && request["keepYolo"] == true);
         }
@@ -639,7 +744,9 @@ impl Terminals {
                 .filter(|rows| *rows <= 50_000)
                 .context("Invalid terminal history position")?;
             lease.until = peer.now.saturating_add(LEASE);
-            return screen(state, id, None, rows as u32, lease.compressed).map(Some);
+            let printed = request["printed"].as_u64();
+            let read = |rows| screen(state, id, None, rows, lease.compressed);
+            return page(rows as u32, printed, read).map(Some);
         }
         let after = request["from"]
             .as_u64()
@@ -649,20 +756,19 @@ impl Terminals {
             let input = request["input"]
                 .as_str()
                 .context("Invalid terminal input")?;
-            let next = request["sequence"]
-                .as_u64()
-                .context("Invalid terminal input sequence")?;
-            let held = lease.held.as_ref().map_or(0, |(_, burst)| burst.count);
-            ensure!(
-                next == lease.sequence.saturating_add(held).saturating_add(1),
-                "Stale terminal input"
-            );
-            ensure!(state.owner.is_none(), Refusal::InUse);
+            let next = lease.admits(request)?;
+            let hold = state.entry.hold();
+            ensure!(hold.owner.is_none(), Refusal::InUse);
             ensure!(
                 !input.is_empty() && input.len() <= INPUT_BYTES && !input.contains('\0'),
                 "Invalid terminal input length"
             );
             let now = Instant::now();
+            if input.contains('\r')
+                && let Some(agent) = access.agents.get(&lease.session)
+            {
+                agent.person_acts();
+            }
             if let Some((_, burst)) = &mut lease.held {
                 burst.extend(input, now)?;
             } else {
@@ -810,8 +916,9 @@ fn window(
             .then_some(side as u16)
     };
     let size = side("cols").zip(side("rows"));
+    let hold = state.entry.hold();
     let free =
-        peer.pass.role == DeviceKind::Computer && state.owner.is_none() && !state.process.ended();
+        peer.pass.role == DeviceKind::Computer && hold.owner.is_none() && !state.process.ended();
     match size.filter(|size| free && Some(*size) != now) {
         // A busy screen keeps its size. The viewer asks again.
         Some((cols, rows)) if state.process.resize(cols, rows).is_ok() => size,
@@ -847,6 +954,29 @@ fn screen(
     picture(&mut response, frame, view.cursor, view.pastes, compressed)?;
     links(&mut response, view.marks);
     Ok(response)
+}
+
+/// Earlier rows. The program can print while the request is on its way, and
+/// every new line pushes them further back. `printed` says how many lines
+/// there were when the device counted the `rows`.
+fn page(
+    rows: u32,
+    printed: Option<u64>,
+    mut read: impl FnMut(u32) -> Result<Value>,
+) -> Result<Value> {
+    let mut back = rows;
+    let mut page = read(back)?;
+    for _ in 0..3 {
+        let now = page["scrolled"].as_u64().unwrap_or_default();
+        let more = printed.map_or(0, |printed| now.saturating_sub(printed));
+        let exact = u64::from(rows).saturating_add(more).min(50_000) as u32;
+        if rows == 0 || exact == back {
+            break;
+        }
+        back = exact;
+        page = read(back)?;
+    }
+    Ok(page)
 }
 
 /// A screen that no device can show. Another try does not help.
@@ -985,6 +1115,30 @@ mod tests {
     }
 
     #[test]
+    fn earlier_rows_stay_the_same_ones_while_the_program_prints() {
+        // The line at the top of the page that someone gets.
+        let top = |rows, printed, mut growth: Vec<u64>| {
+            let (mut lines, mut reads) = (1000, 0);
+            let page = page(rows, printed, |back| {
+                lines += growth.pop().unwrap_or_default();
+                reads += 1;
+                Ok(json!({"scrolled": lines, "back": back}))
+            });
+            let page = page.unwrap();
+            let back = page["back"].as_u64().unwrap();
+            (page["scrolled"].as_u64().unwrap() - back, reads)
+        };
+        assert_eq!(top(30, Some(1000), vec![]), (970, 1));
+        assert_eq!(top(30, Some(1000), vec![16]), (970, 2));
+        assert_eq!(top(30, Some(1000), vec![2, 16]), (970, 3));
+        // Someone wants the newest lines, or the device does not count them.
+        assert_eq!(top(0, Some(1000), vec![16]), (1016, 1));
+        assert_eq!(top(30, None, vec![16]), (986, 1));
+        // A program that never rests cannot hold up the answer.
+        assert_eq!(top(30, Some(1000), vec![9; 9]).1, 4);
+    }
+
+    #[test]
     fn history_cannot_consume_the_only_live_status_change() {
         let mut sent = Value::Null;
         let work = json!({"agentStatus": "working"});
@@ -1088,6 +1242,7 @@ mod tests {
         let code = |error: anyhow::Error| refused("id", &error)["code"].clone();
         assert_eq!(code(Refusal::Closed.into()), "pane-closed");
         assert_eq!(code(Refusal::InUse.into()), "in-use");
+        assert_eq!(code(Refusal::Earlier.into()), "update");
         let gone = scoped(&BTreeMap::new(), Path::new("folder"), 7, 7).err();
         let gone = refused("id", &gone.unwrap());
         assert_eq!(gone["code"], "no-access");

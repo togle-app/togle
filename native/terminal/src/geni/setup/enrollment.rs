@@ -2,23 +2,28 @@
 //! sends a code or gives access needs its own press. Nothing here goes
 //! through chat.
 use super::{
-    Action, Client, DESKTOP, Reply, confirmed,
+    Action, Client, Reply,
+    draw::{self, Question, confirmed, note, press, waiting, warning},
     servers::{Link, Servers, ssh_names},
     transport::Target,
 };
-use eframe::egui::{Spinner, Ui};
+use crate::launcher::refresh::{Errand, Watch};
+use eframe::egui::Ui;
 use std::{
     sync::mpsc::{Receiver, TryRecvError},
     time::Duration,
 };
-use togle_native_terminal::ui::page::{
-    self, ButtonStyle, Card, Confirm, Field, Item, SmallStyle, Tip, Words, actions, button, forget,
-    small_button,
+use togle_native_terminal::{
+    pages::settings::{Button, Choice, Field, Line, Part, forget, show_parts},
+    view::Look,
 };
 use togle_session::{
     DeviceInvitation, DeviceSetup, ManageDevices, SecretText,
     server_setup::{Answer, Operation, Progress, Request, Status, valid_alias},
 };
+
+/// The field for the code. It forgets the code after its use.
+const CODE: &str = "Code from your email";
 
 #[derive(Default)]
 pub(crate) struct Enrollment {
@@ -39,6 +44,12 @@ pub(crate) struct Enrollment {
     sharing: super::sharing::Sharing,
     created: bool,
     approved: Option<String>,
+    /// The device group of this computer, and the read of it.
+    group: Option<DeviceSetup>,
+    watch: Watch,
+    /// An invitation or an approval that the host still works on, with the
+    /// server that it approves.
+    sent: Option<(Errand, Option<String>)>,
     error: bool,
     /// Someone wants to go back and would lose an edit.
     leaving: bool,
@@ -87,19 +98,9 @@ const fn state(link: Link) -> &'static str {
     }
 }
 
-fn press(ui: &mut Ui, label: &str) -> bool {
-    button(ui, DESKTOP, label, ButtonStyle::Primary, true).clicked()
-}
-
-fn note(ui: &mut Ui, text: &str) {
-    Words::Note.show(ui, DESKTOP, text);
-}
-
-fn waiting(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.add(Spinner::new().size(14.));
-        Words::Body.show(ui, DESKTOP, text);
-    });
+/// A line that someone fills in.
+fn field(ui: &mut Ui, field: Field<'_, ()>) {
+    show_parts(ui, "field", vec![Part::Line(field.into())]);
 }
 
 impl Enrollment {
@@ -122,6 +123,8 @@ impl Enrollment {
             known: self.known.take(),
             alias: self.alias.take(),
             choosing: self.choosing,
+            group: self.group.take(),
+            watch: std::mem::take(&mut self.watch),
             ..Self::default()
         };
     }
@@ -141,17 +144,18 @@ impl Enrollment {
         if !self.leaving {
             return false;
         }
-        let ask = Confirm {
-            title: "",
-            text: if self.edited() {
+        let ask = Question {
+            title: if self.edited() {
                 "Discard the code you typed?"
             } else {
                 "Discard your changes to the VPS permissions?"
             },
+            about: "",
             yes: "Discard",
+            takes: true,
             no: "Keep editing",
         };
-        let answer = ask.show(ui, DESKTOP, true);
+        let answer = ask.show(ui);
         self.leaving = answer.is_none();
         answer == Some(true)
     }
@@ -178,26 +182,44 @@ impl Enrollment {
         } else {
             "Connect a VPS"
         };
-        page::heading(ui, DESKTOP, title, None);
+        draw::heading(ui, title);
         if self.pending() {
             if let Some(alias) = &self.alias {
-                Words::Title.show(ui, DESKTOP, format!("SSH destination · {alias}"));
+                draw::strong(ui, format!("SSH destination · {alias}"));
             }
             waiting(ui, "Waiting for the VPS…");
             ui.ctx().request_repaint_after(Duration::from_millis(250));
             return left;
         }
-        let Ok(Reply::DeviceSetup(status)) = client.call(Action::DeviceSetup) else {
-            Tip::Warning.show(
-                ui,
-                DESKTOP,
-                "Reconnect this managing computer before continuing.",
-            );
+        self.managed(client);
+        let read = self
+            .watch
+            .read(client, Duration::from_millis(700), || Action::DeviceSetup);
+        if let Some(reply) = read {
+            self.group = match reply {
+                Ok(Reply::DeviceSetup(group)) => Some(group),
+                _ => None,
+            };
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(800));
+        let Some(status) = self.group.clone() else {
+            if self.watch.first() {
+                waiting(ui, "Reading your devices…");
+                return left;
+            }
+            warning(ui, "Reconnect this managing computer before continuing.");
             return left;
         };
         let Some(email) = manager_account(&status) else {
             self.restart();
-            Tip::Note.show(ui, DESKTOP, "This computer must manage your device group first. Open Devices in Settings, sign in and connect your group.");
+            draw::body(
+                ui,
+                "Togle adds a server to the device group that this computer manages. Open Devices & access in Settings, sign in and connect your group first.",
+            );
+            note(
+                ui,
+                "You can use the server without a group. Open a terminal here and connect with SSH. Agents that you start there need no Togle account.",
+            );
             return left;
         };
         if self.account.as_deref() != Some(email) {
@@ -214,31 +236,33 @@ impl Enrollment {
             Some(target) => self.steps(ui, client, servers, (&target, &status, email)),
             None => self.choose(ui, servers),
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(800));
         left
     }
 
     /// The private form: a name and one button.
     fn choose(&mut self, ui: &mut Ui, servers: &mut Servers) {
-        Words::Body.show(ui, DESKTOP, "Togle signs in to your server over SSH, installs its background host and keeps it connected while this window is open.");
+        draw::body(
+            ui,
+            "Togle signs in to your server over SSH, installs its background host and keeps it connected while this window is open.",
+        );
         let connected = servers.names();
         if !connected.is_empty() {
-            page::section(ui, DESKTOP, "Servers of this computer", None);
-            Card::Rows.show(ui, DESKTOP, |ui| {
-                for (index, name) in connected.iter().enumerate() {
-                    let row = Item::new(name, state(servers.link(name))).divided(index > 0);
-                    if row.show(ui, DESKTOP, true).clicked() {
-                        self.choose_server(Some(name.clone()));
-                    }
-                }
+            draw::section(ui, "Servers of this computer");
+            let rows = connected.iter().map(|name| {
+                let state = state(servers.link(name));
+                Choice::new(name.as_str(), name.clone()).note(state)
             });
-            page::section(ui, DESKTOP, "Another server", None);
+            if let Some(name) = draw::choices(ui, "servers", rows.collect()) {
+                self.choose_server(Some(name));
+            }
+            draw::section(ui, "Another server");
         }
-        Field::line("SSH name", "my-vps", 128).show(ui, DESKTOP, &mut self.name);
+        let name = Field::new("SSH name", &mut self.name);
+        field(ui, name.hint("my-vps").limit(128));
         let name = self.name.trim().to_owned();
         let valid = valid_alias(&name);
         if !name.is_empty() && !valid {
-            Words::Problem.show(ui, DESKTOP, "Enter one SSH name, for example my-vps.");
+            draw::problem(ui, "Enter one SSH name, for example my-vps.");
         }
         note(
             ui,
@@ -250,16 +274,10 @@ impl Enrollment {
             .filter(|known| !connected.contains(known) && **known != name)
             .collect();
         if !offered.is_empty() {
-            Words::Small.show(ui, DESKTOP, "From the SSH settings of this computer");
-            let mut picked = None;
-            actions(ui, DESKTOP, |ui| {
-                for name in offered {
-                    if small_button(ui, DESKTOP, name, SmallStyle::Plain, true).clicked() {
-                        picked = Some(name.clone());
-                    }
-                }
-            });
-            if let Some(picked) = picked {
+            note(ui, "From the SSH settings of this computer");
+            let names = offered.into_iter();
+            let names = names.map(|name| Button::new(Look::Outline, name.as_str(), name.clone()));
+            if let Some(picked) = draw::buttons(ui, "ssh-names", names.collect()) {
                 self.name = picked;
             }
         }
@@ -268,7 +286,7 @@ impl Enrollment {
         } else {
             "Connect".to_owned()
         };
-        if button(ui, DESKTOP, &label, ButtonStyle::Primary, valid).clicked() {
+        if press(ui, Look::Primary, &label, valid) {
             servers.connect(&name, ui.ctx());
             self.choose_server(Some(name));
         }
@@ -291,14 +309,14 @@ impl Enrollment {
             }
             Link::Watching { progress, retries } => (progress, retries),
             Link::Idle => {
-                if press(ui, &format!("Connect {alias}")) {
+                if press(ui, Look::Primary, &format!("Connect {alias}"), true) {
                     servers.connect(alias, ui.ctx());
                 }
                 return false;
             }
         };
         if let Progress::Failed { reason } = progress {
-            Tip::Warning.show(ui, DESKTOP, reason.describe(alias));
+            warning(ui, reason.describe(alias));
             if retries {
                 note(ui, "Togle tries again every few seconds.");
             }
@@ -314,25 +332,25 @@ impl Enrollment {
                     "Togle signs in with the SSH key of this computer.",
                 )
             };
-            Card::Plain.show(ui, DESKTOP, |ui| {
-                waiting(ui, &title);
-                note(ui, about);
-            });
+            draw::progress(ui, &title, about);
         }
         let failed = matches!(progress, Progress::Failed { .. });
-        let mut leave = false;
-        actions(ui, DESKTOP, |ui| {
-            if failed && small_button(ui, DESKTOP, "Try again", SmallStyle::Main, true).clicked() {
-                servers.connect(alias, ui.ctx());
-            }
-            let stop = if failed {
-                "Use another server"
-            } else {
-                "Stop connecting"
-            };
-            leave = small_button(ui, DESKTOP, stop, SmallStyle::Quiet, true).clicked();
-        });
-        if leave {
+        // What a press does: another try, or no more of them.
+        let mut ways: Vec<Button<bool>> = Vec::new();
+        if failed {
+            ways.push(Button::new(Look::Primary, "Try again", true));
+        }
+        let stop = if failed {
+            "Use another server"
+        } else {
+            "Stop connecting"
+        };
+        ways.push(Button::new(Look::Text, stop, false));
+        let way = draw::buttons(ui, "connection", ways);
+        if way == Some(true) {
+            servers.connect(alias, ui.ctx());
+        }
+        if way == Some(false) {
             servers.disconnect(alias);
             self.name = alias.to_owned();
             self.choose_server(None);
@@ -348,7 +366,7 @@ impl Enrollment {
         (target, status, email): (&Target, &DeviceSetup, &str),
     ) {
         let alias = target.alias.as_str();
-        Words::Title.show(ui, DESKTOP, format!("SSH destination · {alias}"));
+        draw::strong(ui, format!("SSH destination · {alias}"));
         if !self.connection(ui, servers, alias) {
             return;
         }
@@ -359,19 +377,17 @@ impl Enrollment {
             );
         }
         let name = worker_name(alias);
-        let account = if self.approved.is_none() && self.progress != Some(Status::AlreadyPaired) {
-            format!("Togle account · {email}\nNew server name · {name}")
-        } else {
-            format!("Togle account · {email}")
-        };
-        for line in account.lines() {
-            Words::Body.show(ui, DESKTOP, line);
+        let mut account = vec![Line::Small(format!("Togle account · {email}"))];
+        if self.approved.is_none() && self.progress != Some(Status::AlreadyPaired) {
+            account.push(Line::Small(format!("New server name · {name}")));
         }
+        draw::card(ui, account);
         if self.error {
-            let gone = "Device setup changed. Open Devices in Settings to check the invitation.";
-            Tip::Warning.show(ui, DESKTOP, gone);
+            let gone =
+                "Device setup changed. Open Devices & access in Settings to check the invitation.";
+            warning(ui, gone);
         }
-        let mut next = if status.busy {
+        let mut next = if status.busy || self.sent.is_some() {
             waiting(ui, "Waiting for the managing computer…");
             Next::default()
         } else if self.sharing.active() {
@@ -386,6 +402,7 @@ impl Enrollment {
             self.manage(client, request);
         }
         let idle = !status.busy
+            && self.sent.is_none()
             && !self.edited()
             && !self.sharing.active()
             && self.approved.is_none()
@@ -397,12 +414,10 @@ impl Enrollment {
             self.code = None;
             next.operation = Some(Operation::Inspect);
         }
-        if idle && next.operation.is_none() {
-            let other = "Set up another server";
-            if button(ui, DESKTOP, other, ButtonStyle::Link, true).clicked() {
-                self.choose_server(None);
-                return;
-            }
+        if idle && next.operation.is_none() && press(ui, Look::Text, "Set up another server", true)
+        {
+            self.choose_server(None);
+            return;
         }
         if let Some(operation) = next.operation {
             self.checked = true;
@@ -416,12 +431,12 @@ impl Enrollment {
     }
 
     fn check(&self, ui: &mut Ui) -> bool {
-        let (label, style) = if self.progress.is_some() {
-            ("Check VPS again", ButtonStyle::Secondary)
+        let (label, look) = if self.progress.is_some() {
+            ("Check VPS again", Look::Outline)
         } else {
-            ("Check VPS sign-in", ButtonStyle::Primary)
+            ("Check VPS sign-in", Look::Primary)
         };
-        button(ui, DESKTOP, label, style, true).clicked()
+        press(ui, look, label, true)
     }
 
     fn manage(&mut self, client: &mut Client, request: ManageDevices) {
@@ -429,14 +444,27 @@ impl Enrollment {
             ManageDevices::Approve { device } => Some(device.clone()),
             _ => None,
         };
-        self.error = !matches!(
-            client.call(Action::ManageDevices { request }),
-            Ok(Reply::DeviceSetup(_))
-        );
-        if !self.error {
-            self.created = approving.is_none();
-            self.approved = approving;
-        }
+        self.error = false;
+        let sent = Errand::start(client, Action::ManageDevices { request });
+        self.sent = Some((sent, approving));
+        self.managed(client);
+    }
+
+    /// What became of the invitation or the approval.
+    fn managed(&mut self, client: &Client) {
+        let sent = self.sent.as_ref();
+        let Some(reply) = sent.and_then(|(sent, _)| sent.take(client)) else {
+            return;
+        };
+        let approving = self.sent.take().and_then(|(_, approving)| approving);
+        let Ok(Reply::DeviceSetup(group)) = reply else {
+            self.error = true;
+            return;
+        };
+        self.group = Some(group);
+        self.watch.known();
+        self.created = approving.is_none();
+        self.approved = approving;
     }
 
     /// The step after the last answer of the server.
@@ -454,7 +482,10 @@ impl Enrollment {
                 next.operation = self.sharing.choose(ui, status, Some(id));
             } else {
                 waiting(ui, "Waiting for the approved VPS to join…");
-                note(ui, "Check Devices in Settings if it stays offline.");
+                note(
+                    ui,
+                    "Check Devices & access in Settings if it stays offline.",
+                );
             }
             return next;
         }
@@ -462,33 +493,21 @@ impl Enrollment {
         match self.progress {
             None => {}
             Some(Status::SignedOut) => {
-                Words::Body.show(
+                draw::body(
                     ui,
-                    DESKTOP,
                     "This server needs to sign in to the same Togle account.",
                 );
-                if press(ui, "Email me a sign-in code") {
+                if press(ui, Look::Primary, "Email me a sign-in code", true) {
                     next.operation = Some(Operation::SendCode);
                 }
             }
             Some(Status::CodeSent) => {
                 let code = self.code.get_or_insert_with(|| SecretText(String::new()));
-                let field = Field::line("Code from your email", "", 64).secret().show(
-                    ui,
-                    DESKTOP,
-                    &mut code.0,
-                );
+                field(ui, Field::new(CODE, &mut code.0).secret().limit(64));
                 let ready = !code.0.trim().is_empty();
-                let send = button(
-                    ui,
-                    DESKTOP,
-                    "Sign in on the VPS",
-                    ButtonStyle::Primary,
-                    ready,
-                );
-                if send.clicked() {
+                if press(ui, Look::Primary, "Sign in on the VPS", ready) {
                     next.operation = self.code.take().map(|code| Operation::Verify { code });
-                    forget(ui, field.id);
+                    forget(ui.ctx(), CODE);
                 }
             }
             Some(Status::SignedIn) => self.invite(ui, invite, (alias, name), &mut next),
@@ -498,7 +517,7 @@ impl Enrollment {
             Some(Status::AlreadyPaired) => {
                 note(
                     ui,
-                    "This server already belongs to a group. This setup never replaces its membership.",
+                    "This server already belongs to a group. Togle leaves it there.",
                 );
                 next.operation = self.sharing.choose(ui, status, None);
             }
@@ -515,7 +534,7 @@ impl Enrollment {
                         "Couldn’t read the state of the VPS. Check its SSH connection, then check the server again."
                     }
                 };
-                Tip::Warning.show(ui, DESKTOP, text);
+                warning(ui, text);
             }
         }
         next
@@ -531,7 +550,7 @@ impl Enrollment {
         confirmed(ui, "Signed in on the VPS");
         match invite {
             None => {
-                if press(ui, "Create a VPS invitation") {
+                if press(ui, Look::Primary, "Create a VPS invitation", true) {
                     next.manage = Some(ManageDevices::Invite);
                 }
             }
@@ -540,7 +559,8 @@ impl Enrollment {
                     ui,
                     "The invitation lets this server ask to join. You check and approve it here.",
                 );
-                if press(ui, &format!("Send invitation to {alias}")) {
+                let send = format!("Send invitation to {alias}");
+                if press(ui, Look::Primary, &send, true) {
                     next.operation = Some(Operation::Join {
                         name: name.to_owned(),
                         invitation: code.clone(),
@@ -550,7 +570,7 @@ impl Enrollment {
             }
             _ => note(
                 ui,
-                "Finish or cancel the current invitation first. Open Devices in Settings.",
+                "Finish or cancel the current invitation first. Open Devices & access in Settings.",
             ),
         }
     }
@@ -567,25 +587,27 @@ fn review(ui: &mut Ui, invite: Option<&DeviceInvitation>, name: &str) -> Option<
         } else {
             note(
                 ui,
-                "No matching VPS request. Open Devices in Settings to check the invitation.",
+                "No matching VPS request. Open Devices & access in Settings to check the invitation.",
             );
         }
         return None;
     };
-    Card::Plain.show(ui, DESKTOP, |ui| {
-        Words::Title.show(ui, DESKTOP, format!("Server requesting to join · {name}"));
-        note(ui, &format!("Device ID · {device}"));
-        note(
-            ui,
-            "Approval adds the server to your group. Sharing data and running agents have their own controls.",
-        );
-    });
-    press(ui, "Approve this VPS").then_some(ManageDevices::Approve { device })
+    draw::card(
+        ui,
+        [
+            Line::Strong(format!("Server requesting to join · {name}")),
+            Line::Small(format!("Device ID · {device}")),
+            Line::Text("Approval adds the server to your group. Sharing data and running agents have their own controls.".to_owned()),
+        ],
+    );
+    press(ui, Look::Primary, "Approve this VPS", true).then_some(ManageDevices::Approve { device })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{launcher::refresh::Window, made_up_host::MadeUpHost};
+    use std::sync::{Arc, Condvar, Mutex};
     use togle_session::{DeviceManager, server_setup::Problem};
     #[test]
     fn only_a_connected_manager_with_the_selected_server_can_review() {
@@ -639,6 +661,42 @@ mod tests {
         assert_eq!(flow.alias.as_deref(), Some("my-vps"));
         flow.clear();
         assert!(flow.alias.is_none() && flow.name.is_empty());
+    }
+    /// The relay can take long for an approval. The form goes on meanwhile and
+    /// says nothing that isn't known yet.
+    #[test]
+    fn an_approval_counts_once_the_host_took_it() {
+        let held = Arc::new((Mutex::new((true, false)), Condvar::new()));
+        let kept = Arc::clone(&held);
+        let host = MadeUpHost::start(move |_, action| {
+            let request = matches!(action, Action::ManageDevices { .. });
+            assert!(request, "unexpected {action:?}");
+            let (state, changed) = &*kept;
+            let state = state.lock().unwrap();
+            let state = changed.wait_while(state, |(held, _)| *held).unwrap();
+            Some(match state.1 {
+                true => Reply::Error("The relay said no.".into()),
+                false => Reply::DeviceSetup(DeviceSetup::default()),
+            })
+        });
+        let (ctx, mut window) = (eframe::egui::Context::default(), Window::default());
+        let mut client = Client::connect(&host.endpoint).unwrap();
+        for refuses in [false, true] {
+            *held.0.lock().unwrap() = (true, refuses);
+            window.prepare(&ctx, &client);
+            let mut flow = Enrollment::default();
+            let device = "vps".to_owned();
+            flow.manage(&mut client, ManageDevices::Approve { device });
+            assert!(flow.sent.is_some() && flow.approved.is_none() && !flow.error);
+            held.0.lock().unwrap().0 = false;
+            held.1.notify_all();
+            while flow.sent.is_some() {
+                std::thread::sleep(Duration::from_millis(3));
+                flow.managed(&client);
+            }
+            assert_eq!(flow.approved.is_some(), !refuses);
+            assert_eq!(flow.error, refuses);
+        }
     }
     #[test]
     fn a_list_of_servers_tells_a_failed_connection_from_a_working_one() {

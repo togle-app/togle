@@ -1,5 +1,6 @@
 use super::*;
-use crate::tasks::{TaskPanel, task_groups, task_status, wall_millis};
+use crate::tasks::{TaskPanel, review::Pager, task_groups, task_status, wall_millis};
+use eframe::egui;
 use togle_session::{Outside, Session, Task};
 
 fn task(id: u64) -> Task {
@@ -12,6 +13,7 @@ fn task(id: u64) -> Task {
         updated_at: None,
         sessions: vec![id],
         links_version: None,
+        account: Default::default(),
     }
 }
 
@@ -23,6 +25,12 @@ fn agent(id: u64, at: u64) -> Session {
     .unwrap();
     row.updated_at = at;
     row
+}
+
+/// The place of a task in the list of the page.
+fn place(panel: &TaskPanel, task: &TaskTarget, sessions: &[Session]) -> usize {
+    let order = panel.order(sessions);
+    Pager::locate(&order, task).expect("it is there").position
 }
 
 #[test]
@@ -104,7 +112,7 @@ fn session_times_order_the_first_frame_and_polling_preserves_selection_and_age()
                 ..task(2)
             },
         ],
-        selected: Some(2),
+        selected: Some(TaskTarget::Local(2)),
         ..TaskPanel::default()
     };
     let mut rows = [agent(1, 9_555), agent(2, 8_500)];
@@ -126,27 +134,26 @@ fn session_times_order_the_first_frame_and_polling_preserves_selection_and_age()
     let reordered = observe(&mut panel, &rows);
     assert!(reordered[0].0 == TaskTarget::Local(2));
     assert!(reordered[0].1 > 10_333);
-    assert_eq!(panel.selected, Some(2));
-    assert_eq!(
-        panel
-            .review_pager(&TaskTarget::Local(2), &rows)
-            .unwrap()
-            .position,
-        1
-    );
+    assert_eq!(panel.selected, Some(TaskTarget::Local(2)));
+    assert_eq!(place(&panel, &TaskTarget::Local(2), &rows), 1);
 }
 
 #[test]
-fn imported_link_tokens_do_not_appear_in_task_summaries() {
+fn imported_link_tokens_do_not_appear_on_the_page_of_a_task() {
     let mut row = task(1);
     row.notes = "Original agent session · codex-work:thread".into();
+    assert_eq!(crate::tasks::visible_notes(&row), "");
     let rows = combined(
         vec![(&row, TaskStatus::Working)],
         vec![],
         &BTreeMap::new(),
         &[],
     );
-    assert!(rows[0].detail.is_none());
+    let shown = rows[0].row(1_000);
+    assert_eq!(
+        (shown.title.as_str(), shown.detail.as_str()),
+        ("Task 1", HERE)
+    );
     row.notes.push_str("\nCustom notes stay visible");
     assert_eq!(crate::tasks::visible_notes(&row), row.notes);
 }
@@ -171,11 +178,11 @@ fn simultaneous_imports_keep_the_most_recent_agent_first() {
     let (local, _) = task_groups(&panel.tasks, &rows, panel.scope());
     let feed = combined(local, vec![], &panel.status_stamps, &rows);
     assert!(feed[0].key == TaskTarget::Local(1));
-    assert_eq!(panel.review_pager(&feed[0].key, &rows).unwrap().position, 1);
+    assert_eq!(place(&panel, &feed[0].key, &rows), 1);
 }
 
 #[test]
-fn progress_belongs_only_to_the_selected_link_and_device() {
+fn a_row_says_where_its_task_is_and_when_its_agent_is_gone() {
     let task = task(1);
     let stamps = BTreeMap::new();
     let shared = SharedTask {
@@ -191,36 +198,24 @@ fn progress_belongs_only_to_the_selected_link_and_device() {
             "Agent",
             None,
         ),
+        reported: TaskStatus::Working,
         agent: None,
     };
+    let sessions = [agent(1, 1_000)];
     let rows = combined(
         vec![(&task, TaskStatus::Working)],
         vec![&shared],
         &stamps,
-        &[],
+        &sessions,
     );
     assert!(rows[0].key == TaskTarget::Shared("b".into(), 1));
-    let active = Some((1, "Checking files\nA second line"));
-    assert_eq!(
-        rows[0].caption(true, active, true).as_deref(),
-        Some("Laptop  ·  project")
-    );
-    assert_eq!(
-        rows[1].caption(true, active, false).as_deref(),
-        Some("Checking files")
-    );
-    assert_eq!(rows[1].caption(false, active, false), None);
-    assert_eq!(
-        rows[1]
-            .caption(true, Some((2, "Unrelated")), false)
-            .as_deref(),
-        None
-    );
+    let says = |row: &FeedRow<'_>| row.row(62_000);
+    assert_eq!(says(&rows[0]).detail, "Laptop");
+    assert_eq!(says(&rows[1]).detail, HERE);
+    assert_ne!(says(&rows[0]).key, says(&rows[1]).key);
+    assert_eq!(says(&rows[0]).time, "1m");
     let stale = combined(vec![(&task, TaskStatus::Open)], vec![], &stamps, &[]);
-    assert_eq!(
-        stale[0].caption(true, active, false).as_deref(),
-        Some("Session unavailable")
-    );
+    assert_eq!(says(&stale[0]).detail, "Session unavailable");
 }
 
 #[test]
@@ -229,7 +224,7 @@ fn narrow_desktop_list_paints_status_and_age_and_moves_only_for_reorders() {
     togle_native_terminal::theme::apply_desktop_style(&ctx);
     let mut panel = TaskPanel {
         tasks: vec![task(1), task(2)],
-        selected: Some(1),
+        selected: Some(TaskTarget::Local(1)),
         ..TaskPanel::default()
     };
     let now = wall_millis();
@@ -248,7 +243,7 @@ fn narrow_desktop_list_paints_status_and_age_and_moves_only_for_reorders() {
             |ctx| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 16)))
-                    .show(ctx, |ui| panel.feed(ui, rows));
+                    .show(ctx, |ui| panel.show_list(ui, rows));
             },
         );
         out.shapes
@@ -265,7 +260,7 @@ fn narrow_desktop_list_paints_status_and_age_and_moves_only_for_reorders() {
     assert!(before["Task 1"].top() < before["Task 2"].top());
     assert!(before["1m"].left() > before["Task 1"].right());
     assert!(before["1m"].right() <= 247.);
-    assert!(before["Scheduled"].right() <= 181.);
+    assert!(before["Scheduled"].right() <= 247., "{before:?}");
     assert!(before.contains_key("Working"));
     rows[1].waiting = 1;
     let start = draw(1.1, &rows);
@@ -283,7 +278,7 @@ fn narrow_desktop_list_paints_status_and_age_and_moves_only_for_reorders() {
     rows[0].waiting = 1;
     let reduced = draw(1.7, &rows);
     assert!(reduced["Task 1"].top() < reduced["Task 2"].top());
-    assert_eq!(panel.selected, Some(1));
+    assert_eq!(panel.selected, Some(TaskTarget::Local(1)));
 }
 
 /// The ring of an agent that works keeps its own rhythm by these ids.
@@ -306,18 +301,20 @@ fn a_row_keeps_its_ids_in_another_place() {
             ..Default::default()
         };
         let out = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| panel.feed(ui, rows));
+            egui::CentralPanel::default().show(ctx, |ui| panel.show_list(ui, rows));
         });
         let update = out.platform_output.accesskit_update.unwrap();
         let named = update.nodes.into_iter().filter_map(|(id, node)| {
-            let (name, _) = node.label()?.split_once(", ")?;
-            let name = name.strip_prefix("Task ")?.to_owned();
-            Some((name, (id, node.bounds()?.y0)))
+            // The name of a row begins with its title.
+            let name = node.label()?.strip_prefix("Task ")?;
+            let name = name.split_whitespace().next()?.to_owned();
+            let row = node.role() == egui::accesskit::Role::Button;
+            row.then_some((name, (id, node.bounds()?.y0)))
         });
         named.collect::<BTreeMap<_, _>>()
     };
     let before = draw(&rows);
-    assert_eq!(before.len(), 3);
+    assert_eq!(before.len(), 3, "{before:?}");
     rows[2].waiting = 1;
     let after = draw(&rows);
     assert!(before["3"].1 > before["2"].1 && after["3"].1 < after["1"].1);

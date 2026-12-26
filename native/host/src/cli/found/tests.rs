@@ -704,7 +704,8 @@ fn a_number_leads_to_its_conversation_and_stays_the_same() -> Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     history::persist(&path, &record)?;
     assert!(!outside(&home.root, id));
-    let saved = super::super::saved(&home.root)?;
+    let mut damage = crate::damaged::Damage::open(&home.root, false);
+    let saved = super::super::saved(&home.root, &mut damage)?;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].0.id, id);
     assert_eq!(

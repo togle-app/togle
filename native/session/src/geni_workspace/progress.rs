@@ -309,6 +309,78 @@ fn common(token: &str) -> bool {
     agent_noun(token) || GENERIC.contains(&token) || REQUEST_VERBS.contains(&token)
 }
 
+/// The other words for this state of a session. None for any other word.
+fn state(word: &str) -> Option<&'static [&'static str]> {
+    Some(match word {
+        "working" | "waiting" | "offline" => &[],
+        "active" | "running" => &["working"],
+        "idle" => &["done"],
+        "finished" | "completed" | "stopped" => &["idle", "done"],
+        _ => return None,
+    })
+}
+
+/// What a request for updates names, for [`fits`]. One word of each group has
+/// to fit: "Codex and Claude on VEGA" asks for either agent on that computer.
+pub fn wanted(request: &str) -> Vec<Vec<String>> {
+    // Outside a sentence every word is a part of a name.
+    let sentence = simple_request(request);
+    let said = match sentence {
+        true => words(request),
+        false => folded(request)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+    };
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut or = false;
+    for word in said {
+        let others = state(&word);
+        if sentence {
+            match word.as_str() {
+                "and" | "or" => {
+                    or = !groups.is_empty();
+                    continue;
+                }
+                "from" | "on" | "in" | "at" | "for" | "about" | "with" => {
+                    or = false;
+                    continue;
+                }
+                // "Claude Code" is one agent.
+                "code"
+                    if groups
+                        .last()
+                        .is_some_and(|last| last.ends_with(&["claude".into()])) =>
+                {
+                    continue;
+                }
+                word if others.is_none() && common(word) => continue,
+                _ => {}
+            }
+        }
+        let mut names = vec![word];
+        names.extend(
+            others
+                .into_iter()
+                .flatten()
+                .map(|other| (*other).to_owned()),
+        );
+        match groups.last_mut() {
+            Some(last) if or => last.append(&mut names),
+            _ => groups.push(names),
+        }
+        or = false;
+    }
+    groups
+}
+
+/// Whether a session with these names fits what someone asked for.
+pub fn fits(wanted: &[Vec<String>], named: &str) -> bool {
+    let named = folded(named);
+    let has = |word: &String| named.contains(word.as_str());
+    wanted.iter().all(|group| group.iter().any(has))
+}
+
 #[derive(Clone, Copy)]
 enum Column {
     Provider,
@@ -499,6 +571,42 @@ mod tests {
                 .filter_map(|(row, yes)| yes.then_some(row.target.session))
                 .collect();
             assert_eq!(actual, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_request_finds_the_sessions_that_it_names() {
+        let rows = [
+            "Export Store Codex Studio PC working",
+            "Pricing Preview app Claude Code Work laptop working",
+            "Preview Preview app Codex Work laptop idle",
+            "Settings Store Claude Code Studio PC waiting needs input",
+        ];
+        for (request, expected) in [
+            ("", vec![0, 1, 2, 3]),
+            ("Codex", vec![0, 2]),
+            ("store claude", vec![3]),
+            ("active", vec![0, 1]),
+            ("claude vega", vec![]),
+            ("Get updates from Claude on Work laptop", vec![1]),
+            (
+                "Get updates from Codex and Claude Code on Work laptop",
+                vec![1, 2],
+            ),
+            ("Get updates from Claude on Missing laptop", vec![]),
+            ("Ask all agents for an update", vec![0, 1, 2, 3]),
+            ("What are waiting agents doing?", vec![3]),
+            ("Please check the status of Pricing", vec![1]),
+            ("How are my idle agents doing?", vec![2]),
+            ("Show updates for finished agents", vec![2]),
+            ("Show updates for offline agents", vec![]),
+            ("Get updates from Ｃｏｄｅｘ", vec![0, 2]),
+        ] {
+            let asked = wanted(request);
+            let found: Vec<_> = (0..rows.len())
+                .filter(|at| fits(&asked, rows[*at]))
+                .collect();
+            assert_eq!(found, expected, "{request}");
         }
     }
 

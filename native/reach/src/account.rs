@@ -1,5 +1,7 @@
+use crate::AccountReport;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::io::Read;
 use std::time::Duration;
 use tungstenite::http::Uri;
@@ -59,6 +61,49 @@ struct User {
     email: String,
 }
 
+/// The place of an account on the waitlist for Togle Pro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waitlist {
+    Read,
+    Join,
+    Leave,
+}
+
+/// Why the account service told nothing. None of this says anything about the
+/// plan of the account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// The service no longer takes this sign-in.
+    SignIn,
+    /// The service does not have the function.
+    Missing,
+    /// There is no connection, or no answer that anyone can use.
+    Unavailable,
+}
+
+impl NoAnswer {
+    /// Reads a refusal of the service by its status and its own code.
+    fn of(status: u16, code: &str) -> Self {
+        match (status, code) {
+            (401, "42501") | (403, "28000") => Self::SignIn,
+            (404, "PGRST202") => Self::Missing,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SignIn => "Sign in to your Togle account again",
+            Self::Missing => "The Togle account service can’t do this yet",
+            Self::Unavailable => "The Togle account service did not answer",
+        })
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
 impl Account {
     /// Supply the account service origin and public key from the Dev configuration.
     pub fn new(origin: &str, public_key: &str) -> Result<Self> {
@@ -97,7 +142,7 @@ impl Account {
         );
         match self.post(
             "/auth/v1/otp?redirect_to=https%3A%2F%2Ftogle.app",
-            &serde_json::json!({
+            &json!({
                 "email": email, "create_user": true
             }),
             None,
@@ -120,7 +165,7 @@ impl Account {
         let reply = self
             .post(
                 "/auth/v1/verify",
-                &serde_json::json!({ "type": "email", "email": email, "token": code }),
+                &json!({ "type": "email", "email": email, "token": code }),
                 None,
             )
             .map_err(|_| anyhow!("Could not verify the Togle sign-in code"))?;
@@ -136,7 +181,7 @@ impl Account {
         );
         let reply = match self.post(
             "/auth/v1/token?grant_type=refresh_token",
-            &serde_json::json!({ "refresh_token": previous.refresh.as_str() }),
+            &json!({ "refresh_token": previous.refresh.as_str() }),
             None,
         ) {
             Ok(reply) => reply,
@@ -153,11 +198,73 @@ impl Account {
         );
         self.post(
             "/auth/v1/logout?scope=local",
-            &serde_json::json!({}),
+            &json!({}),
             Some(&previous.access),
         )
         .map_err(|_| anyhow!("Could not sign out of the Togle account service"))?;
         Ok(())
+    }
+
+    /// What the account includes, and whether it waits for Togle Pro.
+    pub fn access(&self, session: &AccountSession, now: u64) -> Result<AccountReport, NoAnswer> {
+        let answer = self.ask("my_access_v1", &json!({}), session, now)?;
+        crate::access::read(answer, &session.user).map_err(|_| NoAnswer::Unavailable)
+    }
+
+    /// Switches remote access on for an account that has it off. Send this
+    /// only after a press. The account may still need Togle Pro.
+    pub fn resume_remote(&self, session: &AccountSession, now: u64) -> Result<(), NoAnswer> {
+        let off = self.ask("set_reach_off", &json!({"turn_off": false}), session, now)?;
+        let done = off == Value::Bool(false);
+        done.then_some(()).ok_or(NoAnswer::Unavailable)
+    }
+
+    /// Whether the account waits for Togle Pro, after the change if this asks
+    /// for one.
+    pub fn waitlist(
+        &self,
+        session: &AccountSession,
+        now: u64,
+        request: Waitlist,
+    ) -> Result<bool, NoAnswer> {
+        let function = match request {
+            Waitlist::Read => "my_pro_waitlist",
+            Waitlist::Join => "join_pro_waitlist",
+            Waitlist::Leave => "leave_pro_waitlist",
+        };
+        let answer = self.ask(function, &json!({}), session, now)?;
+        answer.as_bool().ok_or(NoAnswer::Unavailable)
+    }
+
+    /// Calls a function of the account service for the person who is signed in.
+    fn ask(
+        &self,
+        function: &str,
+        body: &Value,
+        session: &AccountSession,
+        now: u64,
+    ) -> Result<Value, NoAnswer> {
+        let own = session.origin == self.origin;
+        let access = session.access(now).filter(|_| own);
+        let access = access.ok_or(NoAnswer::SignIn)?;
+        let request = self
+            .web
+            .post(format!("{}/rest/v1/rpc/{function}", self.origin))
+            .header("apikey", &self.public_key)
+            .header("Authorization", format!("Bearer {access}"))
+            .config()
+            .http_status_as_error(false)
+            .build();
+        let reply = request.send_json(body);
+        let mut reply = reply.map_err(|_| NoAnswer::Unavailable)?;
+        let status = reply.status();
+        let body = reply.body_mut().as_reader().take(MAX_REPLY);
+        let body: Option<Value> = serde_json::from_reader(body).ok();
+        if status.is_success() {
+            return body.ok_or(NoAnswer::Unavailable);
+        }
+        let code = body.as_ref().and_then(|body| body["code"].as_str());
+        Err(NoAnswer::of(status.as_u16(), code.unwrap_or_default()))
     }
 
     pub fn restore(&self, data: &str) -> Result<AccountSession> {
@@ -305,6 +412,117 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    /// The account service that answers with these replies.
+    fn stand_in(
+        replies: Vec<(u16, String)>,
+    ) -> Result<(Account, std::thread::JoinHandle<Vec<String>>)> {
+        let (origin, served) = crate::stand_in::serve(replies);
+        let account = Account {
+            origin,
+            public_key: "test-public".into(),
+            web: crate::tls::agent(POST_TIMEOUT),
+        };
+        Ok((account, served))
+    }
+
+    fn signed_in(account: &Account, user: &str) -> Result<AccountSession> {
+        let saved = json!({
+            "access": "access", "refresh": "refresh", "expires_at": 61_000,
+            "email": "fixture@example.com", "user": user, "origin": account.origin,
+        });
+        account.restore(&saved.to_string())
+    }
+
+    #[test]
+    fn the_plan_and_the_waitlist_come_from_their_own_functions() -> Result<()> {
+        use crate::access::tests::{ACCOUNT, answer};
+        let whole = answer(json!({"waitlisted": true})).to_string();
+        let (account, served) = stand_in(vec![
+            (200, whole.clone()),
+            (200, format!("[{whole}]")),
+            (200, whole.replace(ACCOUNT, "another")),
+            (200, whole[..40].into()),
+            (200, "true".into()),
+            (200, "null".into()),
+        ])?;
+        let session = signed_in(&account, ACCOUNT)?;
+        let report = account.access(&session, 0)?;
+        assert!(report.waitlisted && !report.access.pro);
+        for _ in 0..3 {
+            assert_eq!(account.access(&session, 0), Err(NoAnswer::Unavailable));
+        }
+        assert_eq!(account.waitlist(&session, 0, Waitlist::Join), Ok(true));
+        let nothing = account.waitlist(&session, 0, Waitlist::Leave);
+        assert_eq!(nothing, Err(NoAnswer::Unavailable));
+        // An expired sign-in asks nothing.
+        assert_eq!(account.access(&session, 61_000), Err(NoAnswer::SignIn));
+        let asked = served.join().unwrap();
+        let functions: Vec<_> = asked
+            .iter()
+            .map(|text| text.split(' ').nth(1).unwrap())
+            .collect();
+        let function = |name| format!("/rest/v1/rpc/{name}");
+        let plan = function("my_access_v1");
+        assert!(functions[..4].iter().all(|path| **path == plan));
+        let rest = ["join_pro_waitlist", "leave_pro_waitlist"];
+        assert_eq!(functions[4..], rest.map(function));
+        assert!(asked[0].contains("Bearer access"));
+        Ok(())
+    }
+
+    #[test]
+    fn remote_access_goes_on_only_when_the_service_says_so() -> Result<()> {
+        let replies = ["false", "true", "null"].map(|body| (200, body.to_owned()));
+        let (account, served) = stand_in(replies.to_vec())?;
+        let session = signed_in(&account, "fixture")?;
+        assert_eq!(account.resume_remote(&session, 0), Ok(()));
+        for _ in 0..2 {
+            let still = account.resume_remote(&session, 0);
+            assert_eq!(still, Err(NoAnswer::Unavailable));
+        }
+        for asked in served.join().unwrap() {
+            assert!(asked.starts_with("POST /rest/v1/rpc/set_reach_off "));
+            assert!(asked.ends_with(r#"{"turn_off":false}"#));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn each_refusal_of_the_service_has_its_own_meaning() -> Result<()> {
+        let refusals = [
+            (401, "42501", NoAnswer::SignIn),
+            (403, "28000", NoAnswer::SignIn),
+            (500, "55000", NoAnswer::Unavailable),
+            (404, "PGRST202", NoAnswer::Missing),
+            // Something between here and the service answered.
+            (404, "", NoAnswer::Unavailable),
+            (401, "PGRST303", NoAnswer::Unavailable),
+            (503, "", NoAnswer::Unavailable),
+        ];
+        let replies = refusals.map(|(status, code, _)| {
+            let body = match code {
+                "" => "<html></html>".to_owned(),
+                code => format!(r#"{{"code":"{code}","message":"no"}}"#),
+            };
+            (status, body)
+        });
+        let (account, served) = stand_in([replies.to_vec(), replies.to_vec()].concat())?;
+        let session = signed_in(&account, "fixture")?;
+        for (status, code, meaning) in refusals {
+            let plan = account.access(&session, 0);
+            assert_eq!(plan, Err(meaning), "{status} {code}");
+        }
+        for (status, code, meaning) in refusals {
+            let waits = account.waitlist(&session, 0, Waitlist::Read);
+            assert_eq!(waits, Err(meaning), "{status} {code}");
+        }
+        served.join().unwrap();
+        // Nobody listens there any more.
+        let gone = account.access(&session, 0);
+        assert_eq!(gone, Err(NoAnswer::Unavailable));
         Ok(())
     }
 }

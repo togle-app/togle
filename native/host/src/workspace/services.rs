@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use togle_session::{
-    AgentProfile, CalendarConnectionRef, InboxUpdateRef, JobRun, JobState, Repeat, Schedule,
-    ScheduledJob, Service, ServiceReport, ServiceRows,
+    AgentProfile, CalendarConnectionRef, InboxItem, InboxUpdateRef, JobRun, JobState, Repeat,
+    Schedule, ScheduledJob, Service, ServiceReport, ServiceRows,
+    github::{GithubSource, Trouble},
+    service_agents::{account, brief_title},
 };
 
-const MAX_HANDLED_PER_CONNECTION: usize = 250;
+const MAX_HANDLED_PER_CONNECTION: usize = 5_000;
 pub(crate) const SERVICE_INSTRUCTIONS: &str = "Review unresolved requests and upcoming deadlines.";
 pub(crate) fn service_time(service: Service) -> (&'static str, Repeat) {
     if service == Service::Calendar {
@@ -19,21 +21,57 @@ pub(crate) fn service_time(service: Service) -> (&'static str, Repeat) {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct InboxMark {
     thread: String,
     signature: String,
+}
+
+/// Forgets that someone was done with a letter.
+pub(super) fn unmark(records: &mut Records, job: u64, item: &InboxItem) {
+    if let Some(marks) = records.inbox_marks.get_mut(&job) {
+        marks.retain(|mark| Some(&mark.thread) != item.thread.as_ref());
+    }
 }
 
 /// Drops everything that a removed background agent kept: who set it up, its
 /// account, reports, runs and chat. Tasks made from its updates stay.
 pub(super) fn forget_agent(records: &mut Records, id: u64) {
     records.phone_jobs.remove(&id);
+    records.ended_checks.remove(&id);
     records.reports.remove(&id);
     records.bindings.remove(&id);
-    records.job_history.remove(&id);
+    records.github.remove(&id);
+    records.forget_runs(id);
     records.inbox_marks.remove(&id);
     records.inbox.remove(id);
+}
+
+/// A briefing reads the email and the calendar of one account. It pauses when
+/// one of them loses its agent or gets another one, until someone looks at it
+/// again. `id` is the agent that had the source.
+pub(super) fn pause_briefing(records: &mut Records, id: u64, source: &Schedule) {
+    let Some(service @ (Service::Email | Service::Calendar)) = source.service else {
+        return;
+    };
+    let owner = account(&source.title, Some(service));
+    let stays = records.jobs.iter().any(|job| {
+        job.id != id
+            && job.schedule.service == Some(service)
+            && account(&job.schedule.title, Some(service)) == owner
+    });
+    if stays {
+        return;
+    }
+    let title = brief_title(&owner);
+    let briefings = records
+        .jobs
+        .iter_mut()
+        .filter(|job| job.enabled && job.schedule.service.is_none() && job.schedule.title == title);
+    for job in briefings {
+        job.enabled = false;
+        job.version += 1;
+    }
 }
 
 impl Workspace {
@@ -45,9 +83,11 @@ impl Workspace {
         recurring: bool,
         at: i64,
     ) -> Result<ScheduledJob> {
-        self.connect_for(profile, service, folder, recurring, at, None)
+        self.connect_for(profile, service, folder, recurring, at, None, None)
     }
 
+    /// `repository` is there when the check reads it through GitHub CLI.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn connect_for(
         &mut self,
         profile: AgentProfile,
@@ -56,7 +96,14 @@ impl Workspace {
         recurring: bool,
         at: i64,
         owner: Option<super::PhoneJob>,
+        repository: Option<String>,
     ) -> Result<ScheduledJob> {
+        ensure!(
+            repository.as_ref().is_none_or(|name| {
+                service == Service::Github && togle_session::github::is_repository(name)
+            }),
+            "Choose a repository on GitHub."
+        );
         let folder = std::fs::canonicalize(folder).context("Choose an existing project folder")?;
         let key = profile.schedule_key();
         ensure!(
@@ -87,7 +134,7 @@ impl Workspace {
         );
         let date = self.scheduled_jobs(at);
         let (time, repeat) = service_time(service);
-        self.save_job_internal(
+        let job = self.save_job_internal(
             None,
             None,
             Schedule {
@@ -105,7 +152,73 @@ impl Workspace {
             at,
             recurring,
             owner,
-        )
+        )?;
+        if !recurring || repository.is_some() {
+            let mut records = self.records.clone();
+            if !recurring {
+                records.ended_checks.insert(job.id);
+            }
+            if let Some(repository) = repository {
+                let source = GithubSource {
+                    repository,
+                    trouble: None,
+                };
+                records.github.insert(job.id, source);
+            }
+            self.replace(records)?;
+        }
+        Ok(job)
+    }
+
+    /// The repository that this check reads through GitHub CLI.
+    pub(crate) fn github_repository(&self, id: u64) -> Option<&str> {
+        let source = self.records.github.get(&id)?;
+        Some(&source.repository)
+    }
+
+    /// Lets a check that nobody runs now read another source. The report and
+    /// the account of the earlier one go, because they say nothing about it.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn change_source(
+        &mut self,
+        id: u64,
+        version: u64,
+        repository: Option<String>,
+    ) -> Result<u64> {
+        let mut records = self.records.clone();
+        let job = records.jobs.iter_mut().find(|job| {
+            job.id == id
+                && job.version == version
+                && job.schedule.service == Some(Service::Github)
+                && !job.enabled
+                && !job.enable_on_success
+                && job.latest.as_ref().is_none_or(|run| !run.state.active())
+        });
+        let job = job.context("This connection changed. Review it again.")?;
+        job.version += 1;
+        let version = job.version;
+        records.bindings.remove(&id);
+        records.reports.remove(&id);
+        records.inbox_marks.remove(&id);
+        records.inbox.remove(id);
+        match repository {
+            Some(repository) => {
+                ensure!(
+                    togle_session::github::is_repository(&repository),
+                    "Choose a repository on GitHub."
+                );
+                let source = GithubSource {
+                    repository,
+                    trouble: None,
+                };
+                records.github.insert(id, source);
+            }
+            None => {
+                records.github.remove(&id);
+            }
+        }
+        self.replace(records)?;
+        Ok(version)
     }
 
     #[cfg(feature = "geni-api")]
@@ -119,7 +232,7 @@ impl Workspace {
         id: u64,
         version: u64,
         recurring: bool,
-        renewal: Option<super::PhoneJob>,
+        renewal: Option<super::Renewal>,
     ) -> Result<u64> {
         let mut records = self.records.clone();
         let job = records
@@ -134,7 +247,14 @@ impl Workspace {
                     && job.latest.as_ref().is_none_or(|run| !run.state.active())
             })
             .context("This connection changed. Review it again.")?;
-        if let Some(new) = renewal {
+        if let Some(super::Renewal::Computer) = renewal {
+            let owner = records
+                .phone_jobs
+                .remove(&id)
+                .context("The original device must review this connection.")?;
+            ensure!(!job.enable_on_success, "This connection is being checked.");
+            job.schedule.profile = owner.profile;
+        } else if let Some(super::Renewal::Device(new)) = renewal {
             let owner = records
                 .phone_jobs
                 .get_mut(&id)
@@ -156,6 +276,9 @@ impl Workspace {
         job.enable_on_success = recurring;
         job.version += 1;
         let updated = job.version;
+        if recurring {
+            records.ended_checks.remove(&id);
+        }
         self.replace(records)?;
         Ok(updated)
     }
@@ -196,7 +319,7 @@ impl Workspace {
                 "Finish the current meeting activity before disconnecting its calendar"
             );
             meeting.calendar = None;
-            meeting.share_preparation = false;
+            meeting.stop_sharing();
             meeting.share_chat = false;
             meeting.device_preparation = false;
             records.preparation_reviews.remove(&meeting.id);
@@ -206,12 +329,12 @@ impl Workspace {
                 .checked_add(1)
                 .context("Meeting version overflow")?;
         }
-        records.jobs.remove(position);
+        let job = records.jobs.remove(position);
         forget_agent(&mut records, id);
+        pause_briefing(&mut records, id, &job.schedule);
         self.replace(records)
     }
 
-    #[cfg(feature = "reach-setup")]
     pub(crate) fn service_snapshots(
         &self,
     ) -> impl Iterator<Item = (&ScheduledJob, &ServiceReport)> {
@@ -223,21 +346,39 @@ impl Workspace {
         })
     }
 
+    /// What another device sees of the checks of a background agent.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn check_status(
+        &self,
+        job: &ScheduledJob,
+        source: String,
+        report: &ServiceReport,
+    ) -> Option<togle_session::group_reports::CheckStatus> {
+        let status = togle_session::group_reports::CheckStatus::from_job(job, source, Some(report));
+        let ended = self.records.ended_checks.contains(&job.id);
+        status.map(|mut status| {
+            status.paused = !job.enabled && !job.enable_on_success && !ended;
+            status.github = self.records.github.get(&job.id).cloned();
+            status.held = self.only_reads(job.id);
+            status
+        })
+    }
+
     pub fn service_report(&self, job: u64) -> Vec<ServiceReport> {
-        self.records
-            .reports
-            .get(&job)
-            .cloned()
+        let report = self.records.reports.get(&job).cloned();
+        report
+            .map(|report| self.noted(report))
             .into_iter()
             .collect()
     }
 
     pub fn inbox_unread(&self) -> usize {
+        let now = super::now();
         self.records
             .reports
             .values()
             .map(|report| match &report.rows {
-                ServiceRows::Inbox { items } => items.iter().filter(|item| !item.handled).count(),
+                ServiceRows::Inbox { items } => items.iter().filter(|row| row.is_open(now)).count(),
                 ServiceRows::Calendar { .. } => 0,
             })
             .sum()
@@ -263,11 +404,16 @@ impl Workspace {
         };
         let item = items.get_mut(update.index).context(CHANGED)?;
         if item.handled == handled {
-            return Ok(report.clone());
+            let report = report.clone();
+            return Ok(self.noted(report));
         }
         ensure!(item.state_version == update.version, CHANGED);
         item.state_version = item.state_version.checked_add(1).context(CHANGED)?;
         item.handled = handled;
+        // Nothing waits for a letter that is done.
+        item.snoozed = None;
+        item.seen |= handled;
+        records.inbox.notes.mark(update.job, item)?;
         if let Some(thread) = &item.thread {
             let marks = records.inbox_marks.entry(update.job).or_default();
             marks.retain(|mark| &mark.thread != thread);
@@ -283,11 +429,35 @@ impl Workspace {
         }
         let updated = report.clone();
         self.replace(records)?;
-        Ok(updated)
+        Ok(self.noted(updated))
+    }
+
+    /// GitHub CLI told nothing. The last report stays, and the source says why
+    /// it is not verified.
+    pub(crate) fn fail_github_check(
+        &mut self,
+        job: u64,
+        run: JobRun,
+        trouble: Trouble,
+    ) -> Result<()> {
+        self.fail_check(job, run, trouble.passes(), Some(trouble))
     }
 
     pub fn fail_service_check(&mut self, job: u64, run: JobRun, retryable: bool) -> Result<()> {
+        self.fail_check(job, run, retryable, None)
+    }
+
+    fn fail_check(
+        &mut self,
+        job: u64,
+        run: JobRun,
+        retryable: bool,
+        trouble: Option<Trouble>,
+    ) -> Result<()> {
         let mut records = self.records.clone();
+        if let Some(source) = records.github.get_mut(&job) {
+            source.trouble = trouble;
+        }
         let schedule = records
             .jobs
             .iter_mut()
@@ -357,6 +527,9 @@ impl Workspace {
             records.bindings.insert(job, binding);
         }
         let mut rows = report.rows;
+        if let ServiceRows::Inbox { items } = &mut rows {
+            records.inbox.notes.carry(job, items)?;
+        }
         if let ServiceRows::Inbox { items } = &mut rows
             && let Some(marks) = records.inbox_marks.get_mut(&job)
         {
@@ -395,15 +568,13 @@ impl Workspace {
             events.append(&mut keep);
             events.sort_by_key(|event| event.start);
         }
-        records.reports.insert(
+        let report = ServiceReport {
             job,
-            ServiceReport {
-                job,
-                updated_at: at,
-                published_run: Some(run.id),
-                rows,
-            },
-        );
+            updated_at: at,
+            published_run: Some(run.id),
+            rows,
+        };
+        let before = records.reports.insert(job, report);
         if std::mem::take(&mut schedule.enable_on_success) {
             if records.bindings.contains_key(&job) {
                 schedule.next_at = super::scheduling::next(&schedule.schedule, at)?;
@@ -415,6 +586,9 @@ impl Workspace {
             schedule.version += 1;
         }
         *previous_run = run;
+        if let Some(before) = before {
+            super::inbox::Journal::take_replies_along(&mut records, &before)?;
+        }
         super::inbox::Journal::publish(&mut records, job)?;
         self.replace(records)
     }
@@ -423,19 +597,13 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use togle_session::InboxItem;
 
     fn item(thread: Option<&str>, next: &str) -> InboxItem {
         InboxItem {
             title: "Review the report".into(),
-            sender: None,
-            due: None,
-            urgent: false,
             next: next.into(),
-            draft: None,
             thread: thread.map(str::to_owned),
-            handled: false,
-            state_version: 0,
+            ..InboxItem::default()
         }
     }
 
@@ -593,7 +761,7 @@ mod tests {
         record.recap = Some(MeetingRecap {
             text: "Private notes".into(),
             at,
-            follow_ups: Vec::new(),
+            ..MeetingRecap::default()
         });
         record.geni_history.push(GeniChatMessage {
             user: true,
@@ -642,6 +810,124 @@ mod tests {
             at,
         )?;
         assert!(replacement.id > personal.id);
+        Ok(())
+    }
+
+    /// BND-08. A partial reading of a calendar deletes nothing. A complete one
+    /// removes what is gone from its days.
+    #[test]
+    fn a_partial_calendar_reading_keeps_the_events_that_it_leaves_out() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut workspace = Workspace::open(dir.path())?;
+        let at = 1_797_811_200;
+        let profile = AgentProfile {
+            provider: togle_session::Provider::Codex,
+            id: "work".into(),
+            name: "Work".into(),
+        };
+        let folder = dir.path().into();
+        use togle_session::CalendarEvent;
+        let job = workspace
+            .connect_service(profile, Service::Calendar, folder, false, at)?
+            .id;
+        let event = |remote: &str, start| CalendarEvent {
+            remote: remote.into(),
+            title: remote.into(),
+            start,
+            end: start + 1800,
+        };
+        let publish = |ws: &mut Workspace, events, complete| -> Result<Vec<String>> {
+            let mut jobs = ws.scheduled_jobs(at).jobs.into_iter();
+            let version = jobs.find(|row| row.id == job).unwrap().version;
+            let (_, mut run) = ws.claim(job, version, at, false, None)?;
+            run.state = JobState::Finished;
+            ws.publish_service_check(
+                job,
+                run,
+                &Check::new(Service::Calendar, job, at)?,
+                Checked {
+                    rows: ServiceRows::Calendar { events, complete },
+                    binding: Some("fixture".into()),
+                },
+                at,
+            )?;
+            let ServiceRows::Calendar { events, .. } = &ws.records.reports[&job].rows else {
+                panic!("a calendar");
+            };
+            Ok(events.iter().map(|event| event.remote.clone()).collect())
+        };
+        let (first, second) = (event("first", at + 3600), event("second", at + 7200));
+        let all = vec![first, second.clone()];
+        assert_eq!(publish(&mut workspace, all, true)?, ["first", "second"]);
+        let left = publish(&mut workspace, vec![second.clone()], false)?;
+        assert_eq!(left, ["first", "second"]);
+        assert_eq!(publish(&mut workspace, vec![second], true)?, ["second"]);
+        Ok(())
+    }
+
+    /// SRC-03. A check that failed leaves the last report, its time and the
+    /// schedule as they are, and the next good one replaces the report once.
+    #[cfg(feature = "geni-api")]
+    #[test]
+    fn a_failed_check_keeps_the_last_report_and_the_schedule() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut workspace = Workspace::open(dir.path())?;
+        let at = 1_797_811_200;
+        let work = AgentProfile {
+            provider: togle_session::Provider::Codex,
+            id: "work".into(),
+            name: "Work".into(),
+        };
+        let folder = dir.path().to_owned();
+        let job = workspace.connect_service(work, Service::Email, folder, true, at)?;
+        let job = job.id;
+        let current = |ws: &Workspace| {
+            let jobs = ws.scheduled_jobs(at).jobs;
+            jobs.into_iter().find(|row| row.id == job).unwrap()
+        };
+        // None stands for a check that failed.
+        let check = |ws: &mut Workspace, found: Option<Vec<InboxItem>>, at| -> Result<()> {
+            let (_, mut run) = ws.claim(job, current(ws).version, at, false, None)?;
+            let Some(items) = found else {
+                run.state = JobState::Failed;
+                return ws.fail_service_check(job, run, true);
+            };
+            run.state = JobState::Finished;
+            let found = Checked {
+                rows: ServiceRows::Inbox { items },
+                binding: Some("tenant".into()),
+            };
+            ws.publish_service_check(job, run, &Check::new(Service::Email, job, at)?, found, at)
+        };
+        let report = |ws: &Workspace| {
+            let report = ws.service_report(job).remove(0);
+            let ServiceRows::Inbox { items } = report.rows else {
+                panic!("expected Inbox")
+            };
+            (report.updated_at, items.len())
+        };
+        // Without a first good check there is no schedule and no report.
+        check(&mut workspace, None, at)?;
+        assert!(!current(&workspace).enabled && workspace.service_report(job).is_empty());
+
+        let version = current(&workspace).version;
+        workspace.review_service_retry(job, version, true, None)?;
+        let two = vec![item(Some("one"), "Answer"), item(Some("two"), "Read")];
+        check(&mut workspace, Some(two), at)?;
+        let before = current(&workspace);
+        assert!(before.enabled);
+        check(&mut workspace, None, at + 60)?;
+        let after = current(&workspace);
+        assert_eq!(report(&workspace), (at, 2));
+        assert_eq!(after.latest.as_ref().unwrap().state, JobState::Failed);
+        assert_eq!((after.enabled, after.next_at), (true, before.next_at));
+
+        let one = vec![item(Some("one"), "Answer")];
+        check(&mut workspace, Some(one), at + 120)?;
+        assert_eq!(report(&workspace), (at + 120, 1));
+        let last = current(&workspace);
+        assert_eq!(last.latest.unwrap().state, JobState::Finished);
+        assert_eq!((last.enabled, last.next_at), (true, before.next_at));
         Ok(())
     }
 

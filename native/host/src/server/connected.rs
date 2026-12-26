@@ -1,12 +1,13 @@
 //! What the device connection asks of this host. It has a thread of its own,
 //! so it takes the lock of the host for each question.
-use super::{Host, conversations, gate_closed};
-use crate::reach_setup::{Caller, News, Peer, Service, TerminalAccess, View, now};
+use super::{Host, Mutex, conversations, device_shell, gate_closed};
+use crate::reach_setup::{Answers, Caller, News, Peer, Service, TerminalAccess, View, now};
+use crate::save;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::{
     path::Path,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
     time::Instant,
 };
 use togle_native_reach::Roster;
@@ -20,22 +21,33 @@ impl Paired {
 }
 
 impl Service for Paired {
-    fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Vec<Value>> {
+    fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Answers> {
         let Some(host) = self.0.upgrade() else {
-            return Ok(Vec::new());
+            return Ok(Answers::default());
         };
         conversations::prepare_paired(&host, &request);
         if let Some(refusal) = conversations::end_for_device(&host, folder, from, &request) {
-            return Ok(vec![refusal]);
+            return Ok(vec![refusal].into());
         }
-        let mut host = host.lock().unwrap();
-        host.device_request(folder, from.book, from.device, from.connection, request)
+        if let Some(answer) = device_shell::answer(&host, folder, from, &request) {
+            return Ok(vec![answer].into());
+        }
+        let saves = save::Scope::open();
+        let notes = {
+            let mut host = host.lock().unwrap();
+            host.device_request(folder, from.book, from.device, from.connection, request)?
+        };
+        Ok(Answers {
+            notes,
+            saves: saves.later(),
+        })
     }
 
     fn news(&self, folder: &Path, book: &Roster, room: usize) -> Result<News> {
         let Some(host) = self.0.upgrade() else {
             return Ok(News::default());
         };
+        let _saves = save::Scope::open();
         host.lock().unwrap().paired_news(folder, book, room)
     }
 

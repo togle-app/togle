@@ -6,11 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-geni-api = ["togle-session/schedule-time", "dep:aes-gcm", "dep:keyring", "dep:ureq", "dep:zeroize"]
+# Measures who holds the session table (native/tests/host-load.mjs). No package has it.
+table-trace = []
+geni-api = ["togle-session/schedule-time", "dep:aes-gcm", "dep:keyring", "dep:ureq"]
 agent-install = ["dep:ureq"]
-voice = ["voice-transcription", "dep:aes-gcm", "dep:cpal", "dep:libloading", "dep:zeroize"]
+voice = ["voice-transcription", "dep:aes-gcm", "dep:cpal", "dep:libloading", "dep:libpulse-binding"]
 voice-transcription = ["geni-api", "tungstenite/native-tls"]
-reach-setup = ["dep:aes-gcm", "dep:flate2", "dep:hmac", "dep:keyring", "dep:togle-native-reach", "dep:zeroize"]
+reach-setup = ["dep:aes-gcm", "dep:flate2", "dep:hmac", "dep:keyring", "dep:togle-native-reach"]
 
 [dependencies]
 aes-gcm = { version = "=0.10.3", features = ["zeroize"], optional = true }
@@ -38,14 +40,16 @@ tungstenite = "=0.28.0"
 togle-native-ghostty = { path = "../ghostty" }
 togle-native-reach = { path = "../reach", features = ["local-dev"], optional = true }
 togle-session = { path = "../session" }
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 ureq = { version = "=3.6.0", default-features = false, features = ["native-tls", "json"], optional = true }
 unicode-width = "0.2"
-zeroize = { version = "1", optional = true }
+zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libpulse-binding = { version = "=2.30.1", optional = true, default-features = false, features = ["pa_v13"] }
 keyring = { version = "=3.6.3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -55,5 +59,5 @@ unicode-normalization = "=0.1.25"
 [target.'cfg(windows)'.dependencies]
 widestring = "1"
 uds_windows = "=1.1.0"
-windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_Threading"] }
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"], optional = true }

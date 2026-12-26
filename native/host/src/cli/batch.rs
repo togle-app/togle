@@ -1,10 +1,16 @@
 //! Scheduled CLI invocations use each program's single-response mode. They
 //! never type into an interactive user's pane or require a second agent.
-use super::*;
+use super::{
+    reading::{self, Rights},
+    *,
+};
 use std::{
     io::{Read, Write},
     process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, TryRecvError, sync_channel},
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError, sync_channel},
+    },
     time::{Duration, Instant},
 };
 
@@ -18,9 +24,12 @@ pub(crate) struct Batch {
     path: Option<PathBuf>,
     initial: Archive,
     reader: Option<Receiver<Result<String>>>,
-    response: Option<String>,
+    response: Option<Result<String>>,
     started: Instant,
     worker: Option<Child>,
+    /// What an agent with limits says when it can’t start.
+    complaint: Arc<Mutex<String>>,
+    failed: Option<Instant>,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
 }
@@ -48,7 +57,7 @@ impl Batch {
             .join(format!("{id}.json"));
         fs::create_dir_all(path.parent().context("Missing scheduled data directory")?)?;
         ensure!(
-            !path.try_exists()?,
+            !crate::save::exists(&path)?,
             "The scheduled session ID already exists"
         );
         let initial = Archive {
@@ -105,6 +114,8 @@ impl Batch {
             response: None,
             started: Instant::now(),
             worker: None,
+            complaint: Arc::default(),
+            failed: None,
             #[cfg(windows)]
             job: None,
         })
@@ -140,7 +151,7 @@ impl Batch {
         self.home == home
     }
 
-    pub fn send(&mut self, prompt: String) -> Result<()> {
+    pub fn send(&mut self, prompt: String, rights: Rights) -> Result<()> {
         ensure!(self.reader.is_none(), "This schedule already started");
         let provider = self
             .initial
@@ -149,19 +160,31 @@ impl Batch {
             .as_ref()
             .context("Missing CLI profile")?
             .provider;
+        let folder = &self.initial.session.folder;
+        let (folder, limits) = match rights {
+            Rights::Profile => (folder.clone(), None),
+            Rights::Reading(tools) => (
+                reading::folder(provider, folder)?,
+                Some(reading::arguments(provider, &self.home, folder, tools)?),
+            ),
+        };
         let mut command = Command::new(&self.program);
-        command.current_dir(&self.initial.session.folder);
+        command.current_dir(folder);
         for (name, value) in crate::local::environment(Some((provider, &self.home)))? {
             match value {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
             };
         }
-        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        command.stdout(Stdio::piped()).stderr(match limits {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        });
         match provider {
             Provider::Claude => {
                 command
                     .args(["--print", "--output-format", "text"])
+                    .args(limits.into_iter().flatten())
                     .stdin(Stdio::piped());
             }
             Provider::Hermes => {
@@ -169,13 +192,17 @@ impl Batch {
                 // list of conversations.
                 command
                     .args(["chat", "--query-file", "-", "--oneshot", "--source", "tool"])
+                    .args(limits.into_iter().flatten())
                     .stdin(Stdio::piped());
             }
             Provider::Codex => {
-                // One non-interactive result. Use this profile's trust settings,
-                // keep instructions off the command line and take no input lease.
+                // One non-interactive result. Keep instructions off the command
+                // line and take no input lease.
+                let own = || ["--sandbox", "read-only", "--ephemeral"].map(str::to_owned);
                 command
-                    .args(["exec", "--sandbox", "read-only", "--ephemeral", "-"])
+                    .arg("exec")
+                    .args(limits.unwrap_or_else(|| own().into()))
+                    .arg("-")
                     .stdin(Stdio::piped());
             }
         }
@@ -196,6 +223,7 @@ impl Batch {
                 text: prompt.clone(),
                 user: true,
                 images: Vec::new(),
+                sender: None,
             });
             persist(path, &self.initial)?;
         }
@@ -213,6 +241,20 @@ impl Batch {
                 child.as_raw_handle(),
                 Some(provider),
             )?);
+        }
+        if let Some(mut stderr) = child.stderr.take() {
+            let complaint = self.complaint.clone();
+            std::thread::Builder::new()
+                .name("togle-scheduled-cli-errors".into())
+                .spawn(move || {
+                    let mut start = Vec::new();
+                    let _ = (&mut stderr).take(8 * 1024).read_to_end(&mut start);
+                    if let Ok(mut complaint) = complaint.lock() {
+                        *complaint = String::from_utf8_lossy(&start).into_owned();
+                    }
+                    // The program must not wait for somebody to read the rest.
+                    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+                })?;
         }
         let (tx, rx) = sync_channel(1);
         let mut stdin = child.stdin.take();
@@ -260,16 +302,41 @@ impl Batch {
                 && let Some(reader) = &self.reader
                 && let Ok(response) = reader.try_recv()
             {
-                self.response = Some(response?);
+                self.response = Some(response);
+            }
+            // Its output ends a moment before the program does, and how it
+            // ends says more than an empty answer.
+            if let Some(response) = self.response.take_if(|response| response.is_err()) {
+                let failed = *self.failed.get_or_insert_with(Instant::now);
+                if failed.elapsed() >= Duration::from_secs(1) {
+                    return response.map(Some);
+                }
+                self.response = Some(response);
             }
             return Ok(None);
         };
-        ensure!(
-            status.success(),
-            "The scheduled CLI exited with {status}. Check the profile in Terminal."
-        );
+        if !status.success() {
+            // Its last words can arrive after its end. A program that it left
+            // behind can keep the pipe open.
+            let failed = *self.failed.get_or_insert_with(Instant::now);
+            let reads = Arc::strong_count(&self.complaint) > 1;
+            if reads && failed.elapsed() < Duration::from_secs(1) {
+                return Ok(None);
+            }
+            let old = self
+                .complaint
+                .lock()
+                .is_ok_and(|text| reading::too_old(&text));
+            let name = self.initial.session.cli.as_ref();
+            let name = name.map_or("The agent", |profile| profile.provider.label());
+            ensure!(
+                !old,
+                "This version of {name} can’t be limited to reading. Update it and check again."
+            );
+            anyhow::bail!("The scheduled CLI exited with {status}. Check the profile in Terminal.");
+        }
         let value = if let Some(value) = self.response.take() {
-            value
+            value?
         } else {
             match self
                 .reader
@@ -294,6 +361,7 @@ impl Batch {
             text: value[..value.floor_char_boundary(24_000)].into(),
             user: false,
             images: Vec::new(),
+            sender: None,
         });
         persist(path, &self.initial)?;
         Ok(Some(value))

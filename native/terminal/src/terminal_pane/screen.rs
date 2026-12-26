@@ -1,6 +1,7 @@
 //! The screen of one terminal in the window, on this computer or on a paired
 //! one. It draws, marks and scrolls, and collects what a person types, pastes
 //! and drops on it. The pane around it decides where that goes.
+mod find;
 mod motion;
 mod pointer;
 
@@ -23,7 +24,7 @@ use togle_native_terminal::{
     terminal_look::{self, TerminalLook},
     theme::{self, palette},
     ui::{
-        Density, Icon, MenuItem, NoteAction, PaneNote, menu_divider,
+        Density, MenuItem, NoteAction, PaneNote, menu_divider,
         typing::{Takes, takes},
     },
 };
@@ -31,8 +32,19 @@ use togle_session::{ScreenView, Wheel};
 
 /// How long a note stays, unless someone puts it away.
 const NOTE: Duration = Duration::from_secs(15);
-/// The row of the button under the screen.
-const FOOT: f32 = 31.;
+/// The row of the buttons under the screen.
+const FOOT: f32 = togle_native_terminal::pages::terminal::desk::FOOT;
+
+/// The height of that row. A low pane needs all of its room for the screen.
+fn foot(pane: Rect) -> f32 {
+    if pane.height() < 90. { 0. } else { FOOT }
+}
+
+/// The place of the line below the screen in a pane that has room for it.
+pub(crate) fn bar(pane: Rect) -> Option<Rect> {
+    let foot = foot(pane);
+    (foot > 0.).then(|| pane.with_min_y(pane.bottom() - foot))
+}
 
 struct Note {
     title: String,
@@ -60,6 +72,16 @@ pub(crate) struct Screen {
     /// The keyboard was here with the last frame.
     focused: Option<egui::Id>,
     focused_pane: Option<(egui::Id, egui::Rect)>,
+    /// Someone looks for words in it.
+    find: Option<find::Find>,
+    /// The height of the line for that.
+    line: f32,
+    /// What stays free around the letters.
+    pub pad: Vec2,
+    /// Someone wants to choose files for the program.
+    pub wants_files: bool,
+    /// The pane with its foot in the last frame, and where its notes ended.
+    pub free: Option<(Rect, f32)>,
 }
 
 /// How a screen stands in its pane this time.
@@ -72,8 +94,11 @@ pub(crate) struct Look<'a> {
     /// The program takes keys and the wheel from here. Without this the wheel
     /// moves through the lines above, and the program hears nothing.
     pub writable: bool,
-    /// How many rows back this screen is.
+    /// How many rows back the pane looks.
     pub back: u32,
+    /// The same for the screen that is here. The next one can still be on
+    /// its way.
+    pub shown: u32,
     /// How many rows above the live screen can be read, where the host says so.
     pub above: Option<u64>,
     /// Takes the keyboard now. The key that led here belongs to the button.
@@ -206,6 +231,33 @@ impl Screen {
         Some(id)
     }
 
+    /// The room for what a page lays over the screen, below its notes, and
+    /// the height of the foot at its end.
+    pub fn room(&self) -> Option<(Rect, f32)> {
+        let (pane, notes) = self.free.filter(|_| self.frame.is_some())?;
+        let foot = foot(pane);
+        (notes + foot < pane.bottom()).then(|| (pane.with_min_y(notes), foot))
+    }
+
+    /// How far down the line with the cursor ends.
+    pub fn cursor_end(&self, ui: &Ui) -> Option<f32> {
+        let (pane, _) = self.free?;
+        let end = pane.top() + self.pad.y + canvas::overflow(ui, self.frame.as_ref()?, 0.);
+        Some(end.min(pane.bottom() - foot(pane)))
+    }
+
+    /// Opens the search, or closes it.
+    pub fn look_for_words(&mut self, back: u32) {
+        self.find = match self.find {
+            Some(_) => None,
+            None => Some(find::Find::open(back)),
+        };
+    }
+
+    pub fn finds_words(&self) -> bool {
+        self.find.is_some()
+    }
+
     pub fn stop_typing(&mut self) {
         self.focused_pane = None;
         self.composing = false;
@@ -245,26 +297,53 @@ impl Screen {
         // The rows seldom end where the pane does.
         let ground = letters.palette(ui.visuals()).background;
         ui.painter().rect_filled(pane, 0, ground);
-        let mut foot = look.files.map(|_| FOOT).unwrap_or_default();
-        if pane.height() < 90. {
-            foot = 0.;
-        }
+        let framed = look.fit || look.files.is_some();
+        let foot = if framed { foot(pane) } else { 0. };
+        let wants = self.search(ui, pane, look);
         let mut room = pane;
         room.max.y -= foot;
-        let mut track = room;
+        let mut track = room.with_min_y((room.top() + self.line).min(room.bottom()));
         if look.fit {
             room.max.x -= TRACK;
         }
         track.min.x = room.right();
-        let (rests, whole) = self.fit(ui, room, look);
+        let around = track.with_min_x(pane.left());
+        // A small pane needs its room for the letters.
+        let pad = self.pad.min(room.size() / 6.);
+        room.min += pad;
+        room.max.x = room.max.x.min(pane.right() - pad.x);
+        room.max.y -= pad.y;
+        let (rests, mut whole) = self.fit(ui, room, look);
+        // The search takes its line from the screen. The program keeps its
+        // size, so opening the search never makes it draw everything anew.
+        let all = room;
+        room.min.y = (room.top() + self.line).min(room.bottom());
+        whole |= self.find.is_some() && look.fit && self.fits(ui, all);
         let mut place = room;
         if whole && let Some(frame) = &self.frame {
-            let up = canvas::overflow(ui, frame, room.height());
+            let mut up = canvas::overflow(ui, frame, room.height());
+            let found = self.find.as_ref();
+            if let Some(row) = found.and_then(|find| find.row(frame, &self.view, look.shown)) {
+                up = canvas::reveal(ui, up, row, room.height());
+            }
             place = place.translate(vec2(0., -up));
         }
         let mut screen = ui.new_child(UiBuilder::new().max_rect(place));
         screen.set_clip_rect(room.intersect(ui.clip_rect()));
         let mut touched = self.grid(&mut screen, room, look, whole, preview);
+        touched.room = all;
+        touched.scroll += wants.scroll;
+        // A press beside the letters is meant for them too.
+        let beside = ui.input(|input| {
+            let pressed = input.pointer.primary_pressed();
+            input.pointer.interact_pos().filter(|_| pressed)
+        });
+        let beside = beside
+            .filter(|at| around.contains(*at) && !room.contains(*at) && !track.contains(*at))
+            .is_some_and(|_| ui.is_enabled() && ui.rect_contains_pointer(around));
+        if wants.closes || beside {
+            touched.response.request_focus();
+        }
         // Someone can change the letters while this frame is drawn.
         touched.rests = rests && TerminalLook::of(ui.ctx()) == letters;
         if look.fit {
@@ -279,10 +358,7 @@ impl Screen {
         if look.files.is_some() && !look.quiet {
             dropped = dropped_on(&ctx, pane);
         }
-        if foot > 0.
-            && look.files.is_some()
-            && attach(ui, room.left_bottom(), look.files == Some(true))
-        {
+        if std::mem::take(&mut self.wants_files) && look.files == Some(true) {
             dropped = rfd::FileDialog::new().pick_files().unwrap_or_default();
             touched.response.request_focus();
         }
@@ -294,6 +370,37 @@ impl Screen {
         }
         self.pasted(&ctx, look, &mut touched);
         touched
+    }
+
+    /// The line of the search at the top of the pane, and how it goes on.
+    fn search(&mut self, ui: &mut Ui, pane: Rect, look: &Look<'_>) -> find::Wants {
+        let mut wants = find::Wants::default();
+        self.line = 0.;
+        let Some(find) = &mut self.find else {
+            return wants;
+        };
+        let mut top = ui.new_child(UiBuilder::new().max_rect(pane));
+        wants.closes = find.show(&mut top);
+        if wants.closes {
+            self.find = None;
+            ui.ctx().request_repaint();
+            return wants;
+        }
+        self.line = top.min_rect().height();
+        if let Some(frame) = &self.frame {
+            wants.scroll = find.seek(ui.ctx(), frame, &self.view, look);
+        }
+        wants
+    }
+
+    /// Whether the screen has room here in the usual size of its letters.
+    fn fits(&self, ui: &mut Ui, room: Rect) -> bool {
+        let place = ui.new_child(UiBuilder::new().max_rect(room));
+        let (cols, rows) = canvas::fit(&place, true);
+        self.frame.as_ref().is_some_and(|frame| {
+            let wide = frame.rows.first().map_or(0, Vec::len);
+            wide <= cols.into() && frame.rows.len() <= rows.into()
+        })
     }
 
     /// Whether the size of the pane rests, and whether the letters keep
@@ -328,8 +435,13 @@ impl Screen {
             background: togle_session::Rgb(0, 0, 0),
             cursor: None,
         };
+        let frame = self.frame.as_ref().unwrap_or(&blank);
+        let shown = match &self.find {
+            Some(find) => find.marked(frame, &self.view, look.shown),
+            None => std::borrow::Cow::Borrowed(frame),
+        };
         let grid = Grid {
-            frame: self.frame.as_ref().unwrap_or(&blank),
+            frame: &shown,
             marks: &self.view.marks,
             room: (look.fit && !whole).then(|| ui.available_size()),
             title: look.title,
@@ -728,7 +840,8 @@ impl Screen {
     /// Returns whether someone pressed that button.
     pub fn notes(&mut self, ui: &mut Ui, pane: Rect, banner: Option<(&str, Option<&str>)>) -> bool {
         let id = ui.id().with("terminal-notes");
-        let mut room = pane.shrink(12.);
+        // The line of the search stays in view.
+        let mut room = pane.with_min_y(pane.top() + self.line).shrink(12.);
         let mut again = false;
         if let Some((text, action)) = banner {
             let shown = PaneNote {
@@ -750,6 +863,7 @@ impl Screen {
                 action: note.link.as_ref().map(|_| "Open anyway"),
             }
             .show(ui, id, room);
+            room = shown.1;
             if let Some(left) = left {
                 ui.ctx().request_repaint_after(left);
             }
@@ -762,6 +876,7 @@ impl Screen {
                 self.note = None;
             }
         }
+        self.free = Some((pane, room.top()));
         again
     }
 }
@@ -812,36 +927,6 @@ pub(crate) fn latest(ui: &mut Ui, pane: Rect, id: Id) -> bool {
     let at = place.center() - words.size() / 2.;
     ui.painter().galley(at, words, colors.ink);
     press.clicked()
-}
-
-/// The button under the screen that adds files.
-fn attach(ui: &mut Ui, corner: Pos2, enabled: bool) -> bool {
-    const LABEL: &str = "Attach files";
-    let place = Rect::from_min_size(corner + vec2(0., 3.), vec2(36., 28.));
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let press = ui.interact(place, ui.id().with("attach-files"), sense);
-    press.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, LABEL));
-    let colors = palette(ui.visuals());
-    let over = enabled && (press.hovered() || press.has_focus());
-    let fill = if over {
-        colors.raised
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(place, 8, fill);
-    let icon = Rect::from_center_size(place.center(), vec2(18., 18.));
-    let ink = if over { colors.ink } else { colors.muted };
-    let ink = if enabled {
-        ink
-    } else {
-        ink.gamma_multiply(0.5)
-    };
-    Icon::Plus.paint(ui, icon, ink);
-    press.on_hover_text(LABEL).clicked()
 }
 
 /// Files that someone dropped on this pane.
@@ -908,6 +993,7 @@ mod tests {
         follows: true,
         writable: true,
         back: 0,
+        shown: 0,
         above: Some(0),
         focus: false,
         quiet: false,
@@ -1618,12 +1704,12 @@ mod tests {
             ..LOOK
         };
         // Five rows of a hundred leave a handle of the least height, at the
-        // end of a track that is 269 high.
+        // end of a track that is 261 high.
         let at = |y| pos2(496., y);
         stage.frame(&look(0), vec![Event::PointerMoved(at(260.))]);
         let pressed = stage.frame(&look(0), vec![button(at(260.), true)]);
         assert_eq!(pressed.scroll, 0);
-        let half = stage.frame(&look(0), vec![Event::PointerMoved(at(260. - 120.5))]);
+        let half = stage.frame(&look(0), vec![Event::PointerMoved(at(260. - 116.5))]);
         assert_eq!(half.scroll, 48);
         // The pane looks back now, and the handle stays under the pointer.
         assert_eq!(stage.frame(&look(48), vec![]).scroll, 0);
@@ -1634,10 +1720,10 @@ mod tests {
 
         // A press beside the handle brings it there. The keys still go to the
         // program afterwards.
-        stage.frame(&look(95), vec![Event::PointerMoved(at(134.5))]);
-        let there = stage.frame(&look(95), vec![button(at(134.5), true)]);
+        stage.frame(&look(95), vec![Event::PointerMoved(at(130.5))]);
+        let there = stage.frame(&look(95), vec![button(at(130.5), true)]);
         assert_eq!(there.scroll, -47);
-        stage.frame(&look(48), vec![button(at(134.5), false)]);
+        stage.frame(&look(48), vec![button(at(130.5), false)]);
         let typed = stage.frame(&look(48), vec![Event::Text("a".into())]);
         assert_eq!(typed.words, "a");
         // Without lines above there is nothing to drag.

@@ -1,10 +1,9 @@
 //! A note or a banner over the top of a pane. The pane below keeps its rows.
-use super::{
-    Density, Icon,
-    lines::Passage,
-    page::{Face, SmallStyle},
+use super::{BannerButton, Icon, lines::Passage, page::SmallStyle};
+use crate::{
+    theme::{palette, semibold},
+    view,
 };
-use crate::theme::{palette, semibold};
 use egui::{FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
 
 const LINE: f32 = 16.8;
@@ -36,10 +35,17 @@ impl PaneNote<'_> {
         } else {
             room.width().min(BANNER)
         };
-        let button = self
-            .action
-            .map(|label| Face::small(ui, Density::Desktop, label, SmallStyle::Plain));
-        let mut end = button.as_ref().map_or(0., |button| button.size.x + 10.);
+        let button = self.action.map(|label| {
+            let button = BannerButton {
+                label,
+                style: SmallStyle::Plain,
+                enabled: true,
+                action: NoteAction::Act,
+            };
+            let button = button.draw(view::colors(ui)).id(id.with("action"));
+            view::lay(ui, button, None, None)
+        });
+        let mut end = button.as_ref().map_or(0., |button| button.size().x + 10.);
         if note {
             end += 32.;
         }
@@ -49,7 +55,7 @@ impl PaneNote<'_> {
         let title = self.title.map(|title| words(title, semibold(12.)));
         let text = words(self.text, FontId::proportional(12.));
         let above = title.as_ref().map_or(0., |title| title.height() + 2.);
-        let tall = (above + text.height()).max(button.as_ref().map_or(0., |b| b.size.y));
+        let tall = (above + text.height()).max(button.as_ref().map_or(0., |b| b.size().y));
         let wide = if note { most } else { text.width() + end + 20. };
         let size = vec2(wide.min(room.width()), tall.max(22.) + 16.);
         let left = if note {
@@ -93,11 +99,14 @@ impl PaneNote<'_> {
             right -= 32.;
         }
         if let Some(button) = button {
-            let corner = pos2(right - button.size.x, inner.center().y - button.size.y / 2.);
-            let spot = Rect::from_min_size(corner, button.size);
-            if button.place(ui, id.with("action"), spot, true).clicked() {
-                pressed = Some(NoteAction::Act);
-            }
+            let size = button.size();
+            let corner = pos2(right - size.x, inner.center().y - size.y / 2.);
+            pressed = button
+                .show(ui, corner)
+                .actions
+                .into_iter()
+                .next()
+                .or(pressed);
         }
         let mut rest = room;
         rest.min.y = place.bottom() + 6.;

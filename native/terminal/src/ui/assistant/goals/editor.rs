@@ -1,10 +1,17 @@
 //! What the agents should accomplish, and which sessions work on it.
-use super::{Density, GoalTarget, GoalView, Request, picker::Picker, view::Step};
-use crate::ui::page::{
-    ButtonStyle, Confirm, Field, SmallStyle, Tip, Words, button, halves, small_button,
+use super::{
+    GoalTarget, GoalView, Request,
+    picker::Picker,
+    view::{Press, put, question, small, warning},
+};
+use crate::{
+    pages::settings::{Button, Field, Part, forget},
+    view::Look,
 };
 use egui::Ui;
 use togle_session::goals::{MAX_SOURCES, validate_title};
+
+const OUTCOME: &str = "What should the agents accomplish?";
 
 pub(super) struct Editor {
     at: String,
@@ -14,6 +21,23 @@ pub(super) struct Editor {
     linked: Vec<GoalTarget>,
     picker: Picker,
     confirm: bool,
+    /// Nobody has seen it yet.
+    fresh: bool,
+}
+
+/// What someone changes in the editor.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Edit {
+    /// Links a session or leaves it.
+    Toggle(GoalTarget),
+    /// Leaves every session.
+    Empty,
+    /// Leaves the sessions that are not there any more.
+    Gone,
+    /// Lists more sessions.
+    More,
+    /// Asks whether the goal should go, or stops asking.
+    Ask(bool),
 }
 
 impl Editor {
@@ -29,6 +53,7 @@ impl Editor {
             linked: view.linked.clone(),
             picker: Picker::default(),
             confirm: false,
+            fresh: true,
         }
     }
 
@@ -41,98 +66,116 @@ impl Editor {
     }
 
     /// The sessions on screen. Until someone chooses, the goal suggests them.
-    fn sessions(&self, view: &GoalView) -> Vec<GoalTarget> {
+    pub(super) fn chosen(&self, view: &GoalView) -> Vec<GoalTarget> {
         self.selected
             .clone()
             .unwrap_or_else(|| view.suggest(&self.title))
     }
 
+    pub(super) fn change(&mut self, view: &GoalView, edit: Edit) {
+        let mut chosen = self.chosen(view);
+        match edit {
+            Edit::Ask(ask) => {
+                self.confirm = ask;
+                return;
+            }
+            Edit::More => {
+                self.picker.more();
+                return;
+            }
+            Edit::Toggle(target) => {
+                if let Some(at) = chosen.iter().position(|one| *one == target) {
+                    chosen.remove(at);
+                } else if chosen.len() < MAX_SOURCES {
+                    chosen.push(target);
+                }
+            }
+            Edit::Empty => chosen.clear(),
+            Edit::Gone => chosen.retain(|target| view.session(target).is_some()),
+        }
+        self.selected = Some(chosen);
+        self.confirm = false;
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
-        density: Density,
         view: &GoalView,
-        (name, host): (&str, &str),
+        names: (&str, &str),
         enabled: bool,
-    ) -> Option<Step> {
-        let form = ui.add_enabled_ui(enabled, |ui| self.fields(ui, density, view, (name, host)));
-        let mut step = form.inner;
-        if density == Density::Touch {
-            step = self.save(ui, density, view, enabled).or(step);
+    ) -> Option<Press> {
+        if std::mem::take(&mut self.fresh) {
+            // Nobody can undo back to the words of another goal.
+            forget(ui.ctx(), OUTCOME);
         }
+        let form = ui.add_enabled_ui(enabled, |ui| self.fields(ui, view, names));
+        let mut after = self.save(view, enabled);
         if view.title.is_some() {
-            step = self.clear(ui, density, view, enabled).or(step);
+            after.push(self.clear(enabled && self.at == view.at));
         }
-        step
+        let done = put(ui, "actions", after);
+        form.inner.or(done)
     }
 
     fn fields(
         &mut self,
         ui: &mut Ui,
-        density: Density,
         view: &GoalView,
         (name, host): (&str, &str),
-    ) -> Option<Step> {
-        let label = "What should the agents accomplish?";
-        let hint = "Ship the pricing page by Friday";
-        let editor = Field::line(label, hint, 240).show(ui, density, &mut self.title);
-        if editor.changed() {
+    ) -> Option<Press> {
+        let before = self.title.clone();
+        let field = Field::new(OUTCOME, &mut self.title)
+            .hint("Ship the pricing page by Friday")
+            .limit(240);
+        put(ui, "outcome", vec![Part::Line(field.into())]);
+        if self.title != before {
             self.confirm = false;
         }
+        let mut about = Vec::new();
         let title = self.title.trim();
         if let Err(problem) = validate_title(title)
             && !title.is_empty()
         {
-            Tip::Warning.show(ui, density, problem);
+            about.push(warning(problem));
         }
-        let about = format!(
+        about.push(small(format!(
             "{name} on {host} follows these sessions, flags blockers and drafts next steps. You review each message before it goes out."
-        );
-        Words::Note.show(ui, density, about);
+        )));
         if self.at != view.at {
-            let stale = "This goal changed elsewhere. Reopen it to see the latest version.";
-            Tip::Warning.show(ui, density, stale);
+            about.push(warning(
+                "This goal changed elsewhere. Reopen it to see the latest version.",
+            ));
         }
         if view.missing > 0 {
             let plural = if view.missing == 1 { "" } else { "s" };
-            let gone = format!(
+            about.push(warning(format!(
                 "Saving removes {} unavailable session{plural}.",
                 view.missing
-            );
-            Tip::Warning.show(ui, density, gone);
+            )));
         }
-        let mut step = None;
         if view.computers {
-            let more = "Show agents on other computers";
-            if small_button(ui, density, more, SmallStyle::Plain, true).clicked() {
-                step = Some(Step::Send(Request::Discover, false));
-            }
+            let more = Press::Send(Request::Discover, false);
+            let more = Button::new(Look::Outline, "Show agents on other computers", more);
+            about.push(more.into());
             if view.partial {
-                let partial = "Some computers are offline or have not shared Chat. Check access before saving.";
-                Words::Note.show(ui, density, partial);
+                about.push(small(
+                    "Some computers are offline or have not shared Chat. Check access before saving.",
+                ));
             }
         }
-        let mut sessions = self.sessions(view);
-        if self.selected.is_none() && !sessions.is_empty() {
-            let suggested = "Suggested from the goal. Adjust the selection below.";
-            Words::Small.show(ui, density, suggested);
+        let chosen = self.chosen(view);
+        if self.selected.is_none() && !chosen.is_empty() {
+            about.push(small(
+                "Suggested from the goal. Adjust the selection below.",
+            ));
         }
-        if self.picker.show(ui, density, view, host, &mut sessions) {
-            self.selected = Some(sessions);
-            self.confirm = false;
-        }
-        step
+        let more = put(ui, "about", about);
+        let picked = self.picker.show(ui, view, host, &chosen);
+        more.or(picked)
     }
 
-    /// The desktop keeps these actions below the page while it scrolls.
-    pub(super) fn save(
-        &self,
-        ui: &mut Ui,
-        density: Density,
-        view: &GoalView,
-        enabled: bool,
-    ) -> Option<Step> {
-        let sources = self.sessions(view);
+    fn save(&self, view: &GoalView, enabled: bool) -> Vec<Part<'static, Press>> {
+        let sources = self.chosen(view);
         let title = self.title.trim();
         let ready = enabled
             && self.at == view.at
@@ -144,59 +187,37 @@ impl Editor {
         } else {
             "Following uses local checks. Connect a model to plan next steps."
         };
-        let [save, plan] = match density {
-            Density::Desktop => {
-                Words::Small.show(ui, density, about);
-                halves(
-                    ui,
-                    density,
-                    [
-                        ("Save goal", ButtonStyle::Secondary, ready),
-                        ("Save & plan", ButtonStyle::Primary, ready && view.can_plan),
-                    ],
-                )
-            }
-            Density::Touch => {
-                Words::Note.show(ui, density, about);
-                let mut press = |label, style, on| button(ui, density, label, style, on).clicked();
-                let plan = press("Save & plan", ButtonStyle::Primary, ready && view.can_plan);
-                [press("Save goal", ButtonStyle::Secondary, ready), plan]
-            }
+        let request = Request::Save {
+            at: self.at.clone(),
+            title: title.into(),
+            sources,
         };
-        (save || plan).then(|| {
-            let request = Request::Save {
-                at: self.at.clone(),
-                title: title.into(),
-                sources,
-            };
-            Step::Send(request, plan)
-        })
+        let save = Press::Send(request.clone(), false);
+        let plan = Press::Send(request, true);
+        vec![
+            small(about),
+            Part::Actions(vec![
+                Button::new(Look::Outline, "Save goal", save).when(ready),
+                Button::new(Look::Primary, "Save & plan", plan).when(ready && view.can_plan),
+            ]),
+        ]
     }
 
-    fn clear(
-        &mut self,
-        ui: &mut Ui,
-        density: Density,
-        view: &GoalView,
-        enabled: bool,
-    ) -> Option<Step> {
-        let current = enabled && self.at == view.at;
+    fn clear(&self, current: bool) -> Part<'static, Press> {
+        let ask = |ask| Press::Edit(Edit::Ask(ask));
         if !self.confirm {
-            let clear = button(ui, density, "Clear goal", ButtonStyle::Link, current);
-            self.confirm = clear.clicked();
-            return None;
+            let clear = Button::new(Look::Text, "Clear goal", ask(true));
+            return clear.when(current).into();
         }
-        let ask = Confirm {
-            title: "Clear this goal?",
-            text: "Clearing the goal leaves your agents running.",
-            yes: "Confirm clear",
-            no: "Keep goal",
-        };
-        let answer = ask.show(ui, density, current)?;
-        self.confirm = false;
-        answer.then(|| {
-            let at = self.at.clone();
-            Step::Send(Request::Clear { at }, false)
-        })
+        let at = self.at.clone();
+        question(
+            (
+                "Clear this goal?",
+                "Clearing the goal leaves your agents running.",
+            ),
+            ("Keep goal", ask(false)),
+            ("Confirm clear", Press::Send(Request::Clear { at }, false)),
+            current,
+        )
     }
 }

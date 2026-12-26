@@ -9,28 +9,42 @@ pub use chat::{
     ChatDelivery, ChatMeta, ChatSteps, CliContinuation, CliTakeover, PAIRED_MESSAGE_UNITS,
     PAIRED_REPLY_UNITS, keep_older, paired_text,
 };
+pub mod account_plan;
 pub mod assistant;
 pub mod calls;
 pub mod checks;
 pub mod codex_questions;
+pub mod collab;
 pub mod credentials;
 mod display_names;
 pub use display_names::DisplayNames;
 pub mod geni_connections;
 pub mod geni_history;
 pub mod geni_manage;
+pub mod geni_threads;
 pub mod geni_work;
 pub mod geni_workspace;
+pub mod github;
 pub mod goals;
+pub mod launch;
 pub mod memory;
 pub mod models;
+mod parts;
 pub mod planner;
+pub mod plans;
+pub mod reading;
+pub use parts::{EarlierRuns, TaskChanges, TaskMark};
 pub mod schedules;
 pub mod server_setup;
 pub mod service_agents;
 pub mod skills;
+mod task_account;
+pub use task_account::TaskAccount;
 pub mod task_launch;
+pub mod team;
+pub mod transcripts;
 pub mod voice;
+pub mod whole;
 use goals::{GoalCommand, GoalResult};
 use skills::{SkillCommand, SkillResult, SkillRevision};
 mod activity;
@@ -43,12 +57,15 @@ pub use agent_programs::{
 };
 pub use agent_status::AgentStatus;
 mod agent_start;
-pub use agent_start::{AgentStart, AgentStarted, TITLE_LENGTH, WindowRequest};
+pub use agent_start::{
+    AgentStart, AgentStarted, TITLE_LENGTH, WindowRequest, one_line, session_title,
+};
 pub mod agent_work;
+pub mod asks;
 mod groups;
 pub use groups::{
     AgentGroup, AgentGroups, GroupAccess, GroupChange, SharedAgentGroup, SharedGroupChange,
-    SharedGroupKind, SortedTask, SubjectFold, Subjects, project_folder,
+    SharedGroupKind, SortedTask, SubjectFold, Subjects, project_folder, project_key,
 };
 mod cursor;
 pub use cursor::CursorShape;
@@ -58,25 +75,31 @@ pub use packed::{
 };
 mod inbox;
 pub use inbox::{
-    DeviceInboxRequest, DeviceInboxResult, INBOX_LIMIT, InboxAccess, InboxCommand, InboxDiscussion,
-    InboxRole, InboxTarget, InboxTurn,
+    DeviceInboxRequest, DeviceInboxResult, INBOX_LIMIT, InboxAccess, InboxAsked, InboxCommand,
+    InboxDiscussion, InboxNote, InboxRole, InboxTarget, InboxTurn, LetterSuggestion, REPLY_LIMIT,
 };
 pub mod group_reports;
 mod project;
 mod queue;
 mod requests;
-pub use requests::{QuestionAnswer, RequestDetails, connector_title};
+pub use requests::{
+    QuestionAnswer, RequestDetails, SeenRequest, connector_title, in_another_folder,
+};
 pub mod quote;
-pub use queue::{PairedQueue, QueueState, Taken, TerminalNeed, TurnControl, confirms_delivery};
+pub use queue::{
+    PairedQueue, QueueState, Taken, TerminalNeed, TurnControl, confirms_delivery, stop_turn,
+};
 pub use quote::Quote;
 mod usage;
 pub use project::{
-    PairedProjectTask, ProjectTaskChange, ProjectTaskEdit, ProjectTaskResult, ProjectTaskRevision,
+    PairedProjectTask, ProjectTaskAdd, ProjectTaskAddResult, ProjectTaskChange, ProjectTaskEdit,
+    ProjectTaskOffer, ProjectTaskResult, ProjectTaskRevision, TASK_NOTES_LIMIT, TASK_TITLE_LIMIT,
 };
 pub use usage::{AgentUsage, ProfileUsage};
 mod wheel;
 pub use wheel::Wheel;
 mod input;
+pub mod shell;
 pub use input::terminal_chunk_len;
 
 pub const VERSION: u16 = 1;
@@ -103,6 +126,8 @@ pub enum Action {
         host: [u8; 16],
         target: UpdateTerminal,
     },
+    /// Someone has read which saved files were damaged.
+    SeenDamage,
     DeviceSetup,
     ReviewServerAssistant {
         request: server_setup::assistant::Request,
@@ -165,6 +190,11 @@ pub enum Action {
     StartPairedAgentUsage {
         device: String,
     },
+    /// The plans of a paired computer. `DeviceRead` has the answer.
+    StartPairedPlans {
+        device: String,
+        command: plans::Command,
+    },
     StartPairedTaskChange {
         device: String,
         scope: String,
@@ -210,6 +240,12 @@ pub enum Action {
         email: String,
         code: SecretText,
     },
+    /// Leaves the Togle account on this computer. Its group stays.
+    SignOutDevices,
+    /// The plan of the Togle account and its place on the waitlist.
+    AccountPlan {
+        request: account_plan::PlanRequest,
+    },
     JoinDeviceGroup {
         invitation: SecretText,
         name: String,
@@ -240,9 +276,27 @@ pub enum Action {
         enabled: bool,
     },
     Tasks,
+    /// What changed in the tasks after this mark. A host says in its
+    /// [`Reply::HostInfo`] that it knows this.
+    TaskChanges {
+        #[serde(default)]
+        since: Option<TaskMark>,
+    },
+    /// Runs of a schedule before this one. Asked when the report counts some.
+    EarlierRuns {
+        job: u64,
+        #[serde(default)]
+        before: Option<u64>,
+    },
     TaskSuggestions,
     ResolveTaskSuggestion {
         id: u64,
+        add: bool,
+    },
+    /// The next steps in letters that can become a task.
+    LetterSuggestions,
+    ResolveLetterSuggestion {
+        id: String,
         add: bool,
     },
     ImportMarkdownTasks {
@@ -263,6 +317,10 @@ pub enum Action {
     StartAgentTask {
         start: Box<AgentStart>,
     },
+    /// Goals that two agents work on here, one after the other.
+    Plans {
+        command: plans::Command,
+    },
     /// Asks the open window for something, or whether it has looked yet.
     /// `program` limits this to a window of that same build.
     AskWindow {
@@ -279,6 +337,9 @@ pub enum Action {
         title: String,
         notes: String,
         done: bool,
+        /// None keeps the account of the task. A new one then is for work.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<TaskAccount>,
     },
     RemoveTask {
         id: u64,
@@ -317,6 +378,9 @@ pub enum Action {
         id: u64,
         #[serde(default)]
         live: bool,
+        /// Omitted by older clients and for recordings that stay local.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<geni_connections::CaptionReview>,
     },
     PauseMeetingCapture {
         id: u64,
@@ -331,9 +395,29 @@ pub enum Action {
         id: u64,
         clip: u64,
     },
+    /// A distinct action so an older host cannot interpret this as consent
+    /// to upload the recording to a transcription provider.
+    TranscribeMeetingClipLocally {
+        id: u64,
+        clip: u64,
+    },
+    /// The transcript of a whole meeting, written on this computer.
+    MeetingTranscript {
+        id: u64,
+        command: transcripts::TranscriptCommand,
+    },
     PlayMeetingClip {
         id: u64,
         clip: u64,
+        /// The second to start with.
+        #[serde(default)]
+        from: u32,
+    },
+    /// A page of a long transcript, counted from 0.
+    MeetingTranscriptPage {
+        id: u64,
+        clip: u64,
+        page: u32,
     },
     StopMeetingPlayback {
         id: u64,
@@ -375,6 +459,9 @@ pub enum Action {
         id: u64,
         version: u64,
         share: bool,
+        /// The text that someone reviewed for paired devices. Without it they get the start of the whole brief.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     ShareMeetingChat {
         id: u64,
@@ -399,6 +486,15 @@ pub enum Action {
         transcript: Option<u64>,
         #[serde(default)]
         live_transcript: bool,
+        /// A coding session whose latest result goes along. The host looks again at whether this meeting may use it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<MeetingSourceId>,
+        /// Leaves the earlier private questions out, for an answer that others will read.
+        #[serde(default, skip_serializing_if = "is_false")]
+        apart: bool,
+        /// Takes along what was said in every recording after this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said_after: Option<u64>,
     },
     Attention,
     ReadAttention {
@@ -418,6 +514,11 @@ pub enum Action {
     },
     PreviousGeniHistory {
         request: geni_history::Previous,
+    },
+    /// Conversations about one letter or event.
+    GeniThreads {
+        context: String,
+        command: geni_threads::Command,
     },
     GeniMemory {
         context: String,
@@ -442,6 +543,23 @@ pub enum Action {
         context: String,
         folder: Option<PathBuf>,
         command: checks::CheckCommand,
+    },
+    /// Agent sessions that lead others.
+    GeniSessions {
+        request: team::Request,
+    },
+    /// A tool of an agent session asks about the sessions it works with.
+    SessionTool {
+        ask: Box<collab::Keyed>,
+    },
+    /// Which sessions work together, and what they said.
+    SessionPartners {
+        request: collab::Request,
+    },
+    /// The same on a paired computer. `team::Request::Finish` has the answer.
+    StartDeviceGeniSessions {
+        device: String,
+        request: team::Request,
     },
     GeniGoal {
         context: Option<String>,
@@ -504,9 +622,23 @@ pub enum Action {
         id: u64,
         version: u64,
     },
+    /// Ends the checks of a background agent. Its connection, last report and
+    /// chat stay.
+    EndChecks {
+        id: u64,
+        version: u64,
+    },
     RunScheduledJob {
         id: u64,
         version: u64,
+    },
+    /// A task for the report of one run, the same one when it is asked again.
+    AddRunTask {
+        run: u64,
+    },
+    /// Drops the run history of a schedule that was removed.
+    ForgetSchedule {
+        id: u64,
     },
     AgentGroups {
         known: Option<u64>,
@@ -544,6 +676,20 @@ pub enum Action {
     TypeAgentTask {
         session: u64,
     },
+    /// The last command of a shell and what it printed.
+    ShellOutput {
+        session: u64,
+    },
+    /// Whether the last command of a shell found its port taken.
+    PortConflict {
+        session: u64,
+    },
+    /// Types the command of that conflict with a free port, without Enter.
+    TypeFreePort {
+        session: u64,
+        number: u64,
+        port: u16,
+    },
     InstallAgent {
         provider: Provider,
     },
@@ -551,6 +697,13 @@ pub enum Action {
         provider: Provider,
         id: Option<String>,
         name: String,
+    },
+    /// Which profile new work starts with and which ones the launchers offer.
+    /// Answers with the setup.
+    ChooseProfile {
+        provider: Provider,
+        id: String,
+        choice: launch::ProfileChoice,
     },
     #[serde(alias = "launch_profile_chat")]
     LaunchProfile {
@@ -568,6 +721,8 @@ pub enum Action {
     },
     StartProjectShell {
         folder: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     Start {
         program: PathBuf,
@@ -685,6 +840,10 @@ pub enum Action {
         /// The agent stops asking for what the request offers.
         #[serde(default)]
         always: bool,
+        /// `RequestDetails::mark` of the request that the person saw. The host
+        /// refuses the decision when the number stands for something else.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mark: Option<String>,
     },
     CodexInterrupt {
         session: u64,
@@ -697,6 +856,11 @@ pub enum Action {
         session: u64,
         enabled: bool,
         version: u64,
+        /// The waiting requests that the person saw. The host approves only
+        /// these at once. Absent from an earlier window, where it approves
+        /// everything that waits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<Vec<SeenRequest>>,
     },
     OpenCodexTerminal {
         session: u64,
@@ -754,10 +918,87 @@ pub enum Action {
     Shutdown,
 }
 
+impl Action {
+    /// A window repeats these to stay up to date, or sends them while someone
+    /// types. They change nothing that a list shows.
+    pub fn only_looks(&self) -> bool {
+        match self {
+            Self::Plans { command } => !command.writes(),
+            Self::AccountPlan { request } => !request.changes(),
+            Self::Calls { command } => {
+                matches!(
+                    command,
+                    calls::CallCommand::List | calls::CallCommand::Open { .. }
+                )
+            }
+            Self::Planner { command } => matches!(command, planner::PlannerCommand::Calendars),
+            Self::GeniThreads { command, .. } => matches!(
+                command,
+                geni_threads::Command::List { .. }
+                    | geni_threads::Command::Open { .. }
+                    | geni_threads::Command::Earlier { .. }
+                    | geni_threads::Command::Older { .. }
+                    | geni_threads::Command::Find { .. }
+            ),
+            Self::SessionPartners { request } => !request.decides(),
+            Self::GeniManage { command } => matches!(command, geni_manage::Command::Status),
+            Self::GeniSessions { request } => {
+                matches!(request, team::Request::List | team::Request::Open { .. })
+            }
+            _ => matches!(
+                self,
+                Self::HostInfo
+                    | Self::DeviceSetup
+                    | Self::StartDeviceRead { .. }
+                    | Self::DeviceRead { .. }
+                    | Self::PairedTerminal { .. }
+                    | Self::Tasks
+                    | Self::TaskChanges { .. }
+                    | Self::EarlierRuns { .. }
+                    | Self::TaskSuggestions
+                    | Self::LetterSuggestions
+                    | Self::TakeWindowRequest { .. }
+                    | Self::ScheduledJobs
+                    | Self::ServiceReports { .. }
+                    | Self::InboxUnread
+                    | Self::Meetings
+                    | Self::Meeting { .. }
+                    | Self::MeetingAudio { .. }
+                    | Self::MeetingTranscriptPage { .. }
+                    | Self::Attention
+                    | Self::GeniConnection
+                    | Self::AgentGroups { .. }
+                    | Self::AgentUsage
+                    | Self::LocalSetup
+                    | Self::AgentDirectory
+                    | Self::CodexChat { .. }
+                    | Self::EarlierChat { .. }
+                    | Self::ChatPicture { .. }
+                    | Self::List
+                    | Self::Read { .. }
+                    | Self::Screen { .. }
+                    | Self::ShellOutput { .. }
+                    | Self::PortConflict { .. }
+                    | Self::Input { .. }
+                    | Self::Resize { .. }
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateTerminal {
     pub session: u64,
     pub pid: u32,
+}
+
+/// A saved file that a host could not read when it started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamagedFile {
+    /// What was in it, such as "Session".
+    pub what: String,
+    /// Where it is now.
+    pub kept: PathBuf,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -846,7 +1087,7 @@ impl Session {
         self.outside == Some(Outside::Terminal) && self.cli.as_ref().is_some_and(claude)
     }
 
-    /// Only the root of an interactive agent session belongs in Agents.
+    /// Only the root of an interactive agent session belongs in Sessions.
     /// Saved conversations keep their original root identity after exit.
     pub fn agent_item(&self) -> bool {
         self.parent.is_none()
@@ -927,7 +1168,7 @@ impl Provider {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentProfile {
     pub provider: Provider,
     pub id: String,
@@ -957,6 +1198,16 @@ impl AgentProfile {
         !schedule_key.is_empty() && !schedule_key.contains(':')
     }
 
+    /// The CLI of the profile that a schedule names.
+    pub fn scheduled_provider(schedule_key: &str) -> Provider {
+        let named = schedule_key.split_once(':').map(|(name, _)| name);
+        let known = |provider: &Provider| named == Some(provider.key());
+        Provider::ALL
+            .into_iter()
+            .find(known)
+            .unwrap_or(Provider::Codex)
+    }
+
     pub fn schedule_key(&self) -> String {
         match self.provider {
             Provider::Codex => self.id.clone(),
@@ -968,23 +1219,48 @@ impl AgentProfile {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct LocalSetup {
     pub agents: Vec<InstalledAgent>,
+    /// What the launchers offer. The first one of an agent is its default.
     pub profiles: Vec<AgentProfile>,
+    /// The ones that someone took off the launchers. Their sign-ins, sessions
+    /// and checks go on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<AgentProfile>,
+    /// What someone chose for new work of an account, at most one for each,
+    /// by the names that jobs know profiles by. None from a host that keeps
+    /// a default only for each agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<Vec<String>>,
 }
 
 impl LocalSetup {
+    /// What new work starts with.
+    pub fn defaults(&self) -> launch::Defaults<'_> {
+        launch::Defaults {
+            offered: self.background_profiles(),
+            chosen: self.defaults.as_deref().unwrap_or_default(),
+        }
+    }
+
+    /// The profiles that new work can start with.
     pub fn background_profiles(&self) -> Vec<&AgentProfile> {
-        self.profiles
-            .iter()
-            .filter(|profile| {
-                self.agents
-                    .iter()
-                    .any(|agent| agent.provider == profile.provider && agent.executable.is_some())
-            })
-            .collect()
+        let offered = self.profiles.iter();
+        offered.filter(|profile| self.runs(profile)).collect()
+    }
+
+    /// The same with the hidden ones at the end, for work that has a profile
+    /// already.
+    pub fn known_profiles(&self) -> Vec<&AgentProfile> {
+        let all = self.profiles.iter().chain(&self.hidden);
+        all.filter(|profile| self.runs(profile)).collect()
+    }
+
+    fn runs(&self, profile: &AgentProfile) -> bool {
+        let mut agents = self.agents.iter();
+        agents.any(|agent| agent.provider == profile.provider && agent.executable.is_some())
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallProgress {
     pub received: u64,
     pub total: Option<u64>,
@@ -1025,6 +1301,18 @@ pub enum DeviceAgentRequest {
     Install {
         provider: Provider,
     },
+    /// Only for a host that says so in its setup.
+    RenameProfile {
+        provider: Provider,
+        id: String,
+        name: String,
+    },
+    /// Only for a host that says so in its setup.
+    ChooseProfile {
+        provider: Provider,
+        id: String,
+        choice: launch::ProfileChoice,
+    },
     AddProfile {
         provider: Provider,
         name: String,
@@ -1037,6 +1325,17 @@ pub enum DeviceAgentRequest {
         /// shared folder itself. Only for a host that lists its folders.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         folder: String,
+        /// Names the session. Only for a host that says `terminals`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
+    },
+    /// A plain shell in a folder like that of `Start`. Only for a device that
+    /// may use terminals there, and a host that says so in its setup.
+    StartShell {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        folder: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
     },
     /// The folders directly inside a shared one.
     Folders {
@@ -1084,9 +1383,45 @@ pub struct DeviceAgentSetup {
     /// It lists the folders inside the shared one and starts agents in them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub browse_folders: bool,
+    /// This device may start and change plans there.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plans: bool,
     pub folder: String,
     pub agents: Vec<DeviceAgent>,
+    /// The first one of an agent is its default.
     pub profiles: Vec<AgentProfile>,
+    /// The ones that its launchers leave out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<AgentProfile>,
+    /// It renames profiles, keeps a default one and hides others.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub profile_choices: bool,
+    /// `LocalSetup::defaults` of that computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<Vec<String>>,
+    /// Whether this device may use terminals there. A host that says it also
+    /// opens plain shells and takes a title for a new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminals: Option<bool>,
+}
+
+impl DeviceAgentSetup {
+    /// The profiles whose agents are installed there.
+    pub fn installed(&self) -> Vec<&AgentProfile> {
+        let installed = |profile: &&AgentProfile| {
+            let mut agents = self.agents.iter();
+            agents.any(|agent| agent.provider == profile.provider && agent.installed)
+        };
+        self.profiles.iter().filter(installed).collect()
+    }
+
+    /// What new work starts with there.
+    pub fn defaults(&self) -> launch::Defaults<'_> {
+        launch::Defaults {
+            offered: self.installed(),
+            chosen: self.defaults.as_deref().unwrap_or_default(),
+        }
+    }
 }
 
 /// A page of the folders directly inside a shared one. Paths begin there, so
@@ -1151,7 +1486,7 @@ pub struct DeviceSignIn {
     pub code: Option<SecretText>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: u64,
     pub version: u64,
@@ -1164,6 +1499,8 @@ pub struct Task {
     pub sessions: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "TaskAccount::is_work")]
+    pub account: TaskAccount,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1172,7 +1509,39 @@ pub enum Repeat {
     Once,
     Daily,
     Weekdays,
+    /// On the weekday of the first day.
+    Weekly,
     Every30Minutes,
+}
+
+/// How a saved schedule writes how often it runs. A weekly one says "once" and
+/// marks it, so an older version runs it at most one more time and can still
+/// read the rest.
+pub mod cadence {
+    use super::Repeat;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Wire {
+        repeat: Repeat,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        weekly: bool,
+    }
+
+    pub fn serialize<S: Serializer>(repeat: &Repeat, serializer: S) -> Result<S::Ok, S::Error> {
+        let weekly = *repeat == Repeat::Weekly;
+        let repeat = if weekly { Repeat::Once } else { *repeat };
+        Wire { repeat, weekly }.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Repeat, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(if wire.weekly && wire.repeat == Repeat::Once {
+            Repeat::Weekly
+        } else {
+            wire.repeat
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1184,6 +1553,7 @@ pub struct Schedule {
     pub first_day: String,
     pub time: String,
     pub timezone: String,
+    #[serde(flatten, with = "cadence")]
     pub repeat: Repeat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<Service>,
@@ -1238,7 +1608,7 @@ impl Service {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ServiceReport {
     pub job: u64,
     pub updated_at: i64,
@@ -1256,7 +1626,7 @@ pub struct InboxUpdateRef {
     pub version: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ServiceRows {
     Inbox {
@@ -1268,7 +1638,7 @@ pub enum ServiceRows {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InboxItem {
     pub title: String,
     pub sender: Option<String>,
@@ -1278,13 +1648,50 @@ pub struct InboxItem {
     pub draft: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// The channel or the number of the ticket, such as "#launch".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// When its last message came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<i64>,
+    /// Where the original opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub handled: bool,
+    /// Someone opened it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub seen: bool,
+    /// It stays out of the way until this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed: Option<i64>,
+    /// Goes up when someone marks or snoozes it.
     #[serde(default)]
     pub state_version: u64,
+    /// The reply that someone wrote and nobody sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    /// The task that someone made of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
+    /// The meeting that the message asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<planner::MeetingRequest>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+impl InboxItem {
+    /// Whether it waits for a later time.
+    pub fn sleeps(&self, now: i64) -> bool {
+        self.snoozed.is_some_and(|until| until > now)
+    }
+
+    /// Whether it still needs someone.
+    pub fn is_open(&self, now: i64) -> bool {
+        !self.handled && !self.sleeps(now)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalendarEvent {
     pub remote: String,
     pub title: String,
@@ -1298,9 +1705,15 @@ pub struct MeetingCalendar {
     pub event: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MeetingAudio {
     pub available: bool,
+    /// None on older hosts. A current host reports whether it has local speech.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_transcription: Option<bool>,
+    /// How far this computer is with the transcripts of this meeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<transcripts::LocalTranscripts>,
     pub capturing: bool,
     pub paused: bool,
     pub can_control: bool,
@@ -1310,8 +1723,14 @@ pub struct MeetingAudio {
     pub live_transcript: Option<String>,
     #[serde(default)]
     pub playing: Option<u64>,
+    /// The second that plays now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playing_at: Option<u32>,
     #[serde(default)]
     pub can_stop_playback: bool,
+    /// Only while a recording runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<transcripts::RecordingRoom>,
 }
 
 impl MeetingAudio {
@@ -1320,14 +1739,47 @@ impl MeetingAudio {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[test]
+fn local_transcription_is_a_distinct_action_and_older_hosts_do_not_advertise_it() {
+    let audio: MeetingAudio = serde_json::from_value(serde_json::json!({
+        "available":true, "capturing":false, "paused":false,
+        "can_control":false, "clips":[]
+    }))
+    .unwrap();
+    assert_eq!(audio.local_transcription, None);
+    let local = Action::TranscribeMeetingClipLocally { id: 7, clip: 1 };
+    let wire = serde_json::to_value(local).unwrap();
+    assert_eq!(wire["action"], "transcribe_meeting_clip_locally");
+    let cloud = Action::TranscribeMeetingClip { id: 7, clip: 1 };
+    assert_eq!(
+        serde_json::to_value(cloud).unwrap()["action"],
+        "transcribe_meeting_clip"
+    );
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MeetingClip {
     pub id: u64,
     pub seconds: u32,
     pub transcribing: bool,
+    /// What was said, when all of it is written down. Of a long one, the
+    /// first page.
     pub transcript: Option<String>,
+    /// The same while the rest has no words yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub so_far: Option<String>,
+    /// How many pages the words above have. The others come with
+    /// `MeetingTranscriptPage`.
+    #[serde(default)]
+    pub pages: u32,
     #[serde(default)]
     pub live_caption: bool,
+    /// How far an account is with it, of a hundred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online: Option<u8>,
+    /// What the recording takes on the disk, in bytes.
+    #[serde(default)]
+    pub size: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1337,13 +1789,13 @@ pub enum MeetingSourceId {
     Inbox(u64),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MeetingSource {
     pub id: MeetingSourceId,
     pub label: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Meeting {
     pub id: u64,
     pub version: u64,
@@ -1356,6 +1808,9 @@ pub struct Meeting {
     pub recap: Option<MeetingRecap>,
     #[serde(default)]
     pub share_preparation: bool,
+    /// What paired devices read of the brief while it is shared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_text: Option<String>,
     #[serde(default)]
     pub share_chat: bool,
     #[serde(default)]
@@ -1396,14 +1851,32 @@ pub struct Meeting {
     /// Lists leave the private texts out and say here which of them exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holds: Option<planner::Holds>,
+    /// The agenda that Togle wrote on the event.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agenda: String,
+    /// The message's request that this meeting answers. It gets no second
+    /// invitation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MeetingRecap {
     pub text: String,
     pub at: i64,
+    /// What nobody has decided about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follow_ups: Vec<String>,
+    /// What went to a task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<AddedFollowUp>,
+}
+
+/// A follow-up with its task, which can be gone by now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedFollowUp {
+    pub text: String,
+    pub task: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1412,6 +1885,9 @@ pub struct TaskSuggestion {
     pub meeting: u64,
     pub meeting_title: String,
     pub text: String,
+    /// Whose calendar the meeting is in. An older host does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<TaskAccount>,
 }
 
 fn is_private_meeting_chat() -> bool {
@@ -1426,7 +1902,7 @@ pub enum DeviceMeetingResult {
     Error(String),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledJob {
     pub id: u64,
     pub version: u64,
@@ -1440,6 +1916,10 @@ pub struct ScheduledJob {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1459,7 +1939,7 @@ impl JobState {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JobRun {
     pub id: u64,
     pub at: i64,
@@ -1486,6 +1966,10 @@ pub struct ScheduledJobs {
     /// This host can also remove an Inbox agent. Older hosts refuse it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub agent_removal: bool,
+    /// Background agents without a schedule. Someone ended their checks, or
+    /// asked for a single one. None on a host that can't end checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Vec<u64>>,
     /// Titles only. Old runs stay available when the job has been removed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub past_jobs: std::collections::BTreeMap<u64, String>,
@@ -1495,6 +1979,40 @@ pub struct ScheduledJobs {
     pub timezone: String,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub history: std::collections::BTreeMap<u64, Vec<JobRun>>,
+    /// Runs that someone started by hand. The others started by their time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_runs: Vec<u64>,
+    /// The task that someone made of the report of a run.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub run_tasks: std::collections::BTreeMap<u64, u64>,
+    /// This host records [`manual_runs`](Self::manual_runs) and can make a
+    /// task of a report. Older hosts can't.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub follow_ups: bool,
+    /// How many runs each schedule had before the ones in `history`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub earlier: std::collections::BTreeMap<u64, u64>,
+    /// The checks that read through the GitHub CLI of this computer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub github: std::collections::BTreeMap<u64, github::GithubSource>,
+    /// This host keeps the agents of its checks to the tools that read. An
+    /// older one does not say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limits: bool,
+}
+
+impl ScheduledJobs {
+    /// Whether the agent of this check can only read.
+    pub fn holds(&self, job: &ScheduledJob) -> bool {
+        let provider = AgentProfile::scheduled_provider(&job.schedule.profile);
+        let held = reading::hold(provider) == reading::Hold::Tools;
+        self.limits && (held || self.github.contains_key(&job.id))
+    }
+
+    /// Whether this background agent has no schedule.
+    pub fn has_ended(&self, id: u64) -> bool {
+        self.ended.as_ref().is_some_and(|ended| ended.contains(&id))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1559,6 +2077,11 @@ pub struct GeniConnection {
     /// What a person should know about Geni's saved files, such as a key store that takes no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<String>,
+    /// Someone took the profile off the launchers, or it is gone. Its history
+    /// stays with it, and no question goes out until someone brings the
+    /// profile back or chooses another one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unavailable: bool,
 }
 
 impl GeniConnection {
@@ -1567,7 +2090,7 @@ impl GeniConnection {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GeniChatMessage {
     pub user: bool,
     pub text: String,
@@ -1629,6 +2152,11 @@ pub enum DeviceGeniRequest {
     Manage {
         scope: DeviceGeniScope,
         command: geni_manage::Command,
+    },
+    /// Geni sessions of this computer, as far as this phone may see them.
+    Team {
+        scope: DeviceGeniScope,
+        request: team::Request,
     },
     AskSkill {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1696,6 +2224,9 @@ pub enum DeviceGeniResult {
     Manage {
         data: Box<geni_manage::View>,
     },
+    Team {
+        data: Box<team::Response>,
+    },
     Goal {
         data: GoalResult,
     },
@@ -1709,6 +2240,9 @@ pub enum DeviceGeniResult {
         models: bool,
         #[serde(default)]
         memory: bool,
+        /// This host has Geni sessions.
+        #[serde(default)]
+        team: bool,
         #[serde(default)]
         history: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1861,6 +2395,49 @@ pub struct QueuedMessage {
     pub images: Vec<ImageAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_reply: Option<PairedReply>,
+    /// The session that wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<Box<collab::Party>>,
+    /// The paired devices that asked for it. Each of them has to have its
+    /// right until the agent gets it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<FromDevice>,
+    /// One of these devices lost its access while this waited. It never goes
+    /// out by itself, also when the device gets its access back.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub withheld: bool,
+}
+
+/// A paired device as it was when it asked. Pairing it again makes it another
+/// one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromDevice {
+    pub device: String,
+    pub membership: u64,
+}
+
+impl QueuedMessage {
+    /// It goes to the agent by itself once the agent can take it.
+    pub fn waits(&self) -> bool {
+        self.state == Delivery::Queued && !self.withheld
+    }
+
+    /// The paired devices that need their right for it.
+    pub fn asked_by(&self) -> impl Iterator<Item = (&str, u64)> {
+        let inside = [collab::SENDER, team::SENDER];
+        let origin = self.paired_reply.iter();
+        let origin = origin.filter(move |origin| !inside.contains(&origin.device.as_str()));
+        let origin = origin.map(|origin| (origin.device.as_str(), origin.membership));
+        let devices = self.devices.iter();
+        origin.chain(devices.map(|row| (row.device.as_str(), row.membership)))
+    }
+
+    /// Another agent session wrote it, so it never mixes with the words of the
+    /// person.
+    pub fn by_session(&self) -> bool {
+        let origin = self.paired_reply.as_ref();
+        origin.is_some_and(|origin| origin.device == collab::SENDER)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1929,6 +2506,17 @@ pub struct ChatMessage {
     pub text: String,
     #[serde(default)]
     pub images: Vec<ImageAttachment>,
+    /// Another session wrote it. Absent for the words of a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<Box<collab::Party>>,
+}
+
+impl ChatMessage {
+    /// Whether a person wrote it, as far as its computer knows.
+    pub fn by_person(&self) -> bool {
+        let writer = collab::Writer::of(self.sender.as_deref(), &self.text).0;
+        self.user && writer == collab::Writer::Person
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1945,6 +2533,8 @@ pub struct ChatRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
+// A session waits with a few of them at most.
+#[allow(clippy::large_enum_variant)]
 pub enum Prompt {
     Questions {
         questions: Vec<Question>,
@@ -1969,6 +2559,19 @@ pub struct Question {
     /// The text is a plan that the agent wrote.
     #[serde(default)]
     pub plan: bool,
+}
+
+impl Question {
+    /// The two answers that a plan has as buttons.
+    pub const APPROVE: &'static str = "Approve the plan";
+    pub const REVISE: &'static str = "Keep planning";
+
+    /// Whether this answer lets the agent start with its plan. Nobody should
+    /// give it before they read the plan. A paired computer doesn't say that a
+    /// question is a plan.
+    pub fn approves(plan: bool, answer: &str) -> bool {
+        answer == Self::APPROVE || plan && answer != Self::REVISE
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2024,6 +2627,8 @@ pub enum Reply {
     DeviceRecoveryKey(SecretText),
     DeviceReadTicket(u64),
     DeviceReadPending,
+    ShellOutput(shell::Output),
+    PortConflict(Option<shell::Conflict>),
     PairedAgentUsage {
         device: String,
         report: Option<AgentUsage>,
@@ -2042,7 +2647,11 @@ pub enum Reply {
         device: String,
         scope: String,
         tasks: Option<Vec<PairedProjectTask>>,
+        /// Absent from a computer that can't keep plans.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plans: Option<plans::Plans>,
     },
+    PairedPlans(plans::Answer),
     DeviceAgentResult(DeviceAgentResult),
     DeviceSessions(Vec<SharedSession>),
     PairedSessions {
@@ -2057,6 +2666,9 @@ pub enum Reply {
         services: Option<group_reports::Status>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group_access: Option<GroupAccess>,
+        /// Its agent sessions can lead others, and this device may ask.
+        #[serde(default, skip_serializing_if = "is_false")]
+        geni_sessions: bool,
     },
     SharedChat(Vec<SharedMessage>),
     PairedTerminal(PairedTerminalView),
@@ -2091,6 +2703,13 @@ pub enum Reply {
         revision: String,
         protocol: u16,
         store: u16,
+        /// The copy of the data from before this version, if it made one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        earlier_data: Option<PathBuf>,
+        /// The saved files that it started without, until someone has read
+        /// about them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        damaged: Vec<DamagedFile>,
         staged: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         update_review: bool,
@@ -2100,8 +2719,13 @@ pub enum Reply {
         inbox_handling: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         inbox_discussion: bool,
+        /// Keeps a reply, a later time and what someone saw with a letter.
+        #[serde(default, skip_serializing_if = "is_false")]
+        inbox_notes: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         meeting_followups: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        letter_suggestions: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         paired_project_tasks: bool,
         #[serde(default, skip_serializing_if = "is_false")]
@@ -2130,6 +2754,18 @@ pub enum Reply {
         geni_goals: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         geni_checks: bool,
+        /// Geni works through the to-dos here, one task after each reply.
+        #[serde(default, skip_serializing_if = "is_false")]
+        automatic_tasks: bool,
+        /// Tasks here are for work or private.
+        #[serde(default, skip_serializing_if = "is_false")]
+        task_accounts: bool,
+        /// Tasks come as changes since the last look.
+        #[serde(default, skip_serializing_if = "is_false")]
+        task_changes: bool,
+        /// Schedules here can repeat on one day of each week.
+        #[serde(default, skip_serializing_if = "is_false")]
+        weekly_schedules: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         geni_workspace: bool,
         /// How much of Geni's setup this host knows: 1 has several AI connections, 2 also named workspaces, pausing
@@ -2138,10 +2774,25 @@ pub enum Reply {
         geni_setup: u8,
         #[serde(default, skip_serializing_if = "is_false")]
         geni_work: bool,
+        /// An agent session can lead others.
+        #[serde(default, skip_serializing_if = "is_false")]
+        geni_sessions: bool,
+        /// Agent sessions work together through tools of this host.
+        #[serde(default, skip_serializing_if = "is_false")]
+        session_tools: bool,
+        /// An agent opened the program that asks, so it cannot change anything.
+        #[serde(default, skip_serializing_if = "is_false")]
+        looks_only: bool,
+        /// Letters and events have conversations of their own.
+        #[serde(default, skip_serializing_if = "is_false")]
+        geni_threads: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         chat_quotes: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_directory: bool,
+        /// The host reads the last output of a shell and knows taken ports.
+        #[serde(default, skip_serializing_if = "is_false")]
+        shell_output: bool,
         /// The host can edit a CLI command without terminating its live
         /// sessions and checks for pending input before offering to close.
         #[serde(default, skip_serializing_if = "is_false")]
@@ -2151,22 +2802,53 @@ pub enum Reply {
         codex_async_questions: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_start: bool,
+        /// Two agents can work on a goal here, one after the other.
+        #[serde(default, skip_serializing_if = "is_false")]
+        plans: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         saved_calls: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         meeting_planner: bool,
+        /// Paired devices get the reviewed text of a brief, not its start, and a follow-up can go to a task that is
+        /// there already.
+        #[serde(default, skip_serializing_if = "is_false")]
+        meeting_reviews: bool,
+        /// The inbox check finds meeting requests, and a meeting has an
+        /// agenda.
+        #[serde(default, skip_serializing_if = "is_false")]
+        meeting_requests: bool,
+        /// A question about a meeting can take the latest result of a coding session along.
+        #[serde(default, skip_serializing_if = "is_false")]
+        meeting_results: bool,
         /// The host hears speech: it was built with audio support.
         #[serde(default, skip_serializing_if = "is_false")]
         voice: bool,
         /// Moves a conversation here from a terminal.
         #[serde(default, skip_serializing_if = "is_false")]
         take_over: bool,
+        /// Keeps a default profile for each agent and hides others.
+        #[serde(default, skip_serializing_if = "is_false")]
+        profile_choices: bool,
+        /// `GeniManage` turns Geni off and on and keeps the reserve. It has
+        /// no named workspaces.
+        #[serde(default, skip_serializing_if = "is_false")]
+        geni_control: bool,
+        /// Leaves the Togle account and keeps the device group.
+        #[serde(default, skip_serializing_if = "is_false")]
+        sign_out: bool,
+        /// `ManageDevices::Rename` gives devices other names.
+        #[serde(default, skip_serializing_if = "is_false")]
+        device_names: bool,
+        /// `Action::AccountPlan` says what the Togle account has.
+        #[serde(default, skip_serializing_if = "is_false")]
+        account_plan: bool,
     },
     HostUpdateReview {
         host: [u8; 16],
         blockers: Vec<UpdateBlocker>,
     },
     MeetingAudio(MeetingAudio),
+    MeetingTranscriptPage(transcripts::TranscriptPage),
     Voice(Box<voice::VoiceReply>),
     Dictation {
         busy: bool,
@@ -2186,7 +2868,10 @@ pub enum Reply {
     AgentDirectory(AgentDirectory),
     Profile(AgentProfile),
     Tasks(Vec<Task>),
+    TaskChanges(TaskChanges),
+    EarlierRuns(EarlierRuns),
     TaskSuggestions(Vec<TaskSuggestion>),
+    LetterSuggestions(Vec<LetterSuggestion>),
     TaskSuggestionResolved {
         task: Option<Task>,
     },
@@ -2211,16 +2896,22 @@ pub enum Reply {
         run: JobRun,
     },
     Attention(Vec<Attention>),
+    AccountPlan(account_plan::PlanState),
     GeniConnection(GeniConnection),
     GeniConnections(geni_connections::View),
     GeniManage(Box<geni_manage::View>),
     GeniSkills(SkillResult),
     GeniGoal(GoalResult),
+    Plans(plans::Plans),
     GeniChecks(checks::CheckView),
     GeniWorkspace(geni_workspace::Answer),
     GeniWork(geni_work::Response),
+    GeniSessions(team::Response),
+    SessionTool(collab::Answer),
+    SessionPartners(collab::Response),
     GeniHistory(geni_history::View),
     PreviousGeniHistory(geni_history::PreviousResult),
+    GeniThreads(geni_threads::Answer),
     GeniSaved {
         answer: GeniResponse,
         receipt: geni_history::Receipt,
@@ -2314,15 +3005,49 @@ pub enum DeviceInvitation {
 #[serde(rename_all = "snake_case", tag = "operation")]
 pub enum ManageDevices {
     Invite,
-    Approve { device: String },
+    Approve {
+        device: String,
+    },
     Cancel,
-    Remove { device: String },
+    Remove {
+        device: String,
+    },
+    /// Gives a device another name. Without a device it is this computer,
+    /// also while it is in no group.
+    Rename {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        name: String,
+    },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// The longest name a person can give a device.
+pub const DEVICE_NAME: usize = 36;
+
+/// Why a name can't be the name of a device. `others` are the names of the
+/// other devices.
+pub fn device_name_problem<'a>(
+    name: &str,
+    others: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > DEVICE_NAME || name.chars().any(char::is_control) {
+        return Some("Enter a device name up to 36 characters.");
+    }
+    let name = name.to_lowercase();
+    others
+        .into_iter()
+        .any(|other| other.trim().to_lowercase() == name)
+        .then_some("Choose a different name so you can tell these devices apart.")
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PairedPhone {
     pub device: String,
     pub name: String,
+    /// Whether it is connected now. Nobody knows it without a connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online: Option<bool>,
     pub chat: bool,
     #[serde(default)]
     pub terminal: bool,
@@ -2348,10 +3073,15 @@ pub struct PairedPhone {
     pub github_agents: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calendar_agents: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief_requests: Option<bool>,
     #[serde(default)]
     pub agent_usage: Option<bool>,
     #[serde(default)]
     pub calendar: bool,
+    /// Whether it may see connected calendars and send reviewed invitations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_changes: Option<bool>,
     #[serde(default)]
     pub geni: Option<bool>,
     #[serde(default)]
@@ -2379,6 +3109,10 @@ pub enum WorkspaceView {
     AgentSetup,
     GroupChanges,
     AgentUsage,
+    /// Ask for a new brief of a shared meeting.
+    BriefRequests,
+    /// Connected calendars and reviewed invitations on a phone.
+    CalendarChanges,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2488,6 +3222,10 @@ pub enum PairedTerminalRequest {
     },
     History {
         rows: u32,
+        /// How many lines the program had printed when `rows` was counted.
+        /// The other device adds the ones that came since then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        printed: Option<u64>,
     },
     ChangePane {
         token: String,
@@ -2496,6 +3234,10 @@ pub enum PairedTerminalRequest {
     /// Copies files to the other device. The answer has their paths there.
     Files {
         paths: Vec<PathBuf>,
+    },
+    /// Asks about the shell in this terminal, see `shell_help` of the view.
+    Shell {
+        ask: shell::Help,
     },
     Close,
 }
@@ -2526,6 +3268,10 @@ pub struct PairedTerminalView {
     /// The other device takes files for its programs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// This terminal is a shell, and the other device answers questions about
+    /// its output and its port.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shell_help: bool,
     /// The other device sends each new screen by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub live: bool,
@@ -2644,7 +3390,11 @@ pub enum PairedChatAction {
         approval: SecretText,
         allow: bool,
     },
-    Stop,
+    /// Ends the turn that the person saw.
+    Stop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<String>,
+    },
     SendQueued {
         revision: String,
     },
@@ -2658,12 +3408,18 @@ pub enum PairedChatAction {
 pub struct PairedChat {
     #[serde(default)]
     pub can_stop: bool,
+    /// Names the turn that Stop ends. An earlier version names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
     /// Someone stopped the turn, and it has not ended yet.
     #[serde(default)]
     pub stopping: bool,
     /// Only the agent's own screen can answer what it asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<TerminalNeed>,
+    /// `asks` is about a command that this computer can refuse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<whole::Refusal>,
     /// A new message would wait until the agent can read it.
     #[serde(default)]
     pub holds: bool,
@@ -2772,6 +3528,9 @@ pub struct PairedChatMessage {
     pub user: bool,
     pub text: String,
     pub cursor: Option<String>,
+    /// Another session wrote it. Absent for the words of a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<Box<collab::Party>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -2804,6 +3563,9 @@ pub enum PairedChatPrompt {
         /// The tool of a connected app. The command then holds what it gets.
         #[serde(default)]
         connector: Option<String>,
+        /// `RequestDetails::note`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// The agent wants to change files.
     Edit {
@@ -2862,4 +3624,92 @@ pub fn write_frame(writer: &mut impl Write, value: &impl Serialize) -> io::Resul
     writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
     writer.write_all(&bytes)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod device_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_device_name_is_short_and_no_other_device_has_it() {
+        let others = ["Laptop", "Build server"];
+        assert!(device_name_problem("  ", others).is_some());
+        assert!(device_name_problem(&"a".repeat(DEVICE_NAME + 1), others).is_some());
+        assert!(device_name_problem("Two\nlines", others).is_some());
+        assert!(device_name_problem("build SERVER", others).is_some());
+        assert!(device_name_problem(" laptop ", others).is_some());
+        assert!(device_name_problem(" CI machine ", others).is_none());
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_queue_of_an_older_togle_stays_as_it_is() -> serde_json::Result<()> {
+        let saved = json!({"id": 1, "text": "Run the tests", "state": "queued", "images": [],
+            "paired_reply": {"device": "phone", "membership": 4, "request": "a"}});
+        let mut row: QueuedMessage = serde_json::from_value(saved.clone())?;
+        assert!(row.waits());
+        assert_eq!(row.asked_by().collect::<Vec<_>>(), [("phone", 4)]);
+        assert_eq!(serde_json::to_value(&row)?, saved);
+        // Senders inside this computer are no paired devices.
+        for sender in [collab::SENDER, team::SENDER] {
+            row.paired_reply.as_mut().unwrap().device = sender.into();
+            assert_eq!(row.asked_by().count(), 0);
+        }
+        row.devices.push(FromDevice {
+            device: "laptop".into(),
+            membership: 2,
+        });
+        assert_eq!(row.asked_by().collect::<Vec<_>>(), [("laptop", 2)]);
+        row.withheld = true;
+        assert!(!row.waits());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod scheduled_jobs_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// "Checks only read" needs a host that limits its agents, and either a
+    /// CLI that can be held to single tools or GitHub CLI without any tool.
+    #[test]
+    fn a_check_only_reads_when_its_host_and_its_cli_hold_it() {
+        let check = |id: u64, profile: &str| {
+            json!({
+                "id": id, "version": 1, "enabled": true, "enable_on_success": false,
+                "next_at": null, "latest": null,
+                "schedule": {
+                    "title": "GitHub", "instructions": "", "profile": profile,
+                    "folder": "storefront", "first_day": "2026-12-21", "time": "09:00",
+                    "timezone": "UTC", "repeat": "weekdays", "service": "github",
+                    "meeting": null,
+                },
+            })
+        };
+        let checks = [
+            check(1, "work"),
+            check(2, "claude:work"),
+            check(3, "hermes:work"),
+            check(4, "hermes:work"),
+        ];
+        let mut jobs: ScheduledJobs = serde_json::from_value(json!({
+            "jobs": checks, "today": "2026-12-21", "timezone": "UTC", "limits": true,
+            "github": {"4": {"repository": "acme/app"}},
+        }))
+        .unwrap();
+        let held = |jobs: &ScheduledJobs| {
+            let all = jobs.jobs.iter().map(|job| jobs.holds(job));
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!(held(&jobs), [true, true, false, true]);
+        // An older host does not say that it limits them.
+        jobs.limits = false;
+        assert_eq!(held(&jobs), [false; 4]);
+    }
 }

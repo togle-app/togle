@@ -64,10 +64,19 @@ matches_host() {
         printf '%s' "$info" | grep -Fq "\"staged\":$2"
 }
 wait_for_host() {
+    # The first start of a version copies the data before it answers. That takes
+    # as long as the disk needs.
     attempts=0
+    copying=0
     until matches_host "$1" "$2"; do
+        if [ -d "$data/data-before-update.partial" ]; then
+            attempts=0
+            copying=$((copying + 1))
+            [ "$copying" -ne 10 ] ||
+                printf '%s\n' 'Togle copies your data before this update. This can take a minute.'
+        fi
         attempts=$((attempts + 1))
-        if [ "$attempts" -ge 30 ] || systemctl --user is-failed --quiet "$unit"; then
+        if [ "$attempts" -ge 600 ] || systemctl --user is-failed --quiet "$unit"; then
             return 1
         fi
         sleep 0.2

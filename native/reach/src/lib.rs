@@ -1,6 +1,8 @@
+mod access;
 mod account;
 mod cpace;
 mod group;
+mod group_access;
 mod identity;
 mod live;
 mod noise;
@@ -11,12 +13,16 @@ mod protocol;
 mod reader;
 mod relay;
 mod roster;
+#[cfg(test)]
+mod stand_in;
 mod terminal;
 mod tls;
 
-pub use account::{Account, AccountSession};
+pub use access::AccountReport;
+pub use account::{Account, AccountSession, NoAnswer, Waitlist};
 pub use cpace::{Confirmation, Invitation, Offer, PairRole};
 pub use group::GroupDraft;
+pub use group_access::{GroupAccess, NoGroupAccess};
 pub use identity::{DeviceKeys, Identity, RelayHello, RelayProof, verify_relay_proof};
 pub use live::{LiveRequest, LiveTerminal};
 pub use noise::{EncryptedBox, PeerChannel, PeerContext, PendingHandshake};
@@ -38,8 +44,8 @@ pub use reader::{
     reported_status as reported_agent_status, rests, session_rows,
 };
 pub use relay::{
-    Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization, RelayEndpoint,
-    RoomEvent, Waker,
+    AccountRefused, Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization,
+    RelayEndpoint, RoomEvent, Waker,
 };
 pub use roster::{BookData, Pass, PresenceKey, Removal, Roster};
 pub use terminal::{

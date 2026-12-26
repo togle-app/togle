@@ -78,6 +78,7 @@ fn codex_answers_render_as_quoted_questions_in_chat_and_task_bubbles() {
         let frame = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let card = YouCard {
+                    sender: None,
                     text,
                     at: None,
                     ticks: Ticks::Taken,

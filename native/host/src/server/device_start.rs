@@ -1,0 +1,411 @@
+//! A paired device starts an agent or a plain shell in the folder that it
+//! shares with this computer.
+use super::{Host, quick_task::paired::Origin};
+use crate::reach_setup::{Peer, folders};
+use anyhow::{Error, Result, bail, ensure};
+use std::path::Path;
+use togle_session::{DeviceAgentResult, Provider, Reply, session_title};
+
+const NO_TERMINALS: &str = "This computer doesn’t let this device use terminals.";
+
+impl Host {
+    /// Without an agent it starts a plain shell. A shell does all that its
+    /// person types, so it takes the right for terminals. Each key asks for
+    /// that right again.
+    pub(super) fn start_for_device(
+        &mut self,
+        shared: &Path,
+        peer: &Peer<'_>,
+        agent: Option<(Provider, String)>,
+        folder: &str,
+        title: &str,
+    ) -> Result<DeviceAgentResult> {
+        ensure!(
+            agent.is_some() || self.reach_setup.access.terminal(peer.book, peer.pass)?,
+            NO_TERMINALS
+        );
+        let name = session_title(title).map_err(Error::msg)?;
+        let place = folders::resolve(shared, folder)?;
+        let Some((provider, profile)) = agent else {
+            let Reply::Started(shell) = self.start_shell(place, title)? else {
+                bail!("The host did not start a terminal");
+            };
+            return Ok(DeviceAgentResult::Started(shell.id.to_string()));
+        };
+        let Reply::Started(session) = self.launch_profile(provider, profile, place)? else {
+            bail!("The host did not start an agent");
+        };
+        self.remember_start(shared, peer, &session, Origin::Project);
+        let id = session.id.to_string();
+        if let Some(name) = name {
+            self.name_new(session, name);
+        }
+        Ok(DeviceAgentResult::Started(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        reach_setup::{
+            Caller, Permission,
+            standing::fixture::{self, Group},
+        },
+        server::{Mutex, device_shell, table::MutexGuard},
+        workspace::Workspace,
+    };
+    use anyhow::Context;
+    use serde_json::{Value, json};
+    use std::{
+        env, fs,
+        path::PathBuf,
+        process::Command,
+        thread,
+        time::{Duration, Instant},
+    };
+    use togle_native_reach::stamp_device_protocol;
+    use togle_session::{Action, DeviceAgentRequest, WorkspaceView};
+
+    const NAME: &str =
+        "server::device_start::tests::a_shell_from_a_phone_obeys_it_only_while_it_has_the_right";
+
+    #[test]
+    fn a_shell_from_a_phone_obeys_it_only_while_it_has_the_right() -> Result<()> {
+        if let Some(root) = env::var_os("TOGLE_TEST_DEVICE_START_CHILD") {
+            let root = PathBuf::from(root);
+            ensure!(env::var_os("TOGLE_NATIVE_DEV_DATA").as_deref() == Some(root.as_os_str()));
+            let mut phone = Phone::new(&root)?;
+            starts(&mut phone)?;
+            types(&mut phone)?;
+            asks_about_its_output(&mut phone)?;
+            return Ok(fs::write(root.join("completed"), b"")?);
+        }
+        let dir = tempfile::tempdir()?;
+        let (root, shared) = (dir.path().join("data"), dir.path().join("Shared"));
+        fs::create_dir(&root)?;
+        fs::create_dir_all(shared.join("web"))?;
+        let mut child = Command::new(env::current_exe()?);
+        fixture::surroundings(&mut child, &shared);
+        let child = child
+            .args(["--exact", NAME, "--nocapture"])
+            .env("TOGLE_TEST_DEVICE_START_CHILD", &root)
+            .env("TOGLE_NATIVE_DEV_DATA", &root)
+            .env("TOGLE_NATIVE_FIND_AGENTS", "0")
+            .status()?;
+        ensure!(
+            child.success() && root.join("completed").exists(),
+            "A phone kept or missed a right"
+        );
+        Ok(())
+    }
+
+    struct Phone {
+        host: Mutex<Host>,
+        group: Group,
+        shared: PathBuf,
+        /// How many requests it sent.
+        asked: u64,
+    }
+
+    impl Phone {
+        fn new(root: &Path) -> Result<Self> {
+            let host = Host::new(Workspace::open(root)?, root.to_owned())?;
+            let shared = PathBuf::from(env::var_os("TOGLE_NATIVE_SHARED_FOLDER").unwrap());
+            let group = Group::new(root)?;
+            group.pair()?;
+            Ok(Self {
+                host: Mutex::new(host),
+                group,
+                shared: shared.canonicalize()?,
+                asked: 0,
+            })
+        }
+
+        fn host(&self) -> MutexGuard<'_, Host> {
+            self.host.lock().unwrap()
+        }
+
+        /// Sends a note as it comes over the secure channel.
+        fn sends(&mut self, note: impl FnOnce(u64) -> Value) -> Result<Value> {
+            let (host, shared) = (&self.host, &self.shared);
+            let notes = self.group.connected(|peer| {
+                let mut note = note(peer.now);
+                stamp_device_protocol(&mut note);
+                let from = Caller {
+                    book: peer.book,
+                    device: &peer.pass.keys.device,
+                    connection: peer.connection,
+                };
+                if let Some(answer) = device_shell::answer(host, shared, &from, &note) {
+                    return Ok(vec![answer]);
+                }
+                let mut host = host.lock().unwrap();
+                host.device_request(shared, from.book, from.device, from.connection, note)
+            })??;
+            notes.into_iter().next_back().context("No answer")
+        }
+
+        fn asks(&mut self, request: &DeviceAgentRequest) -> Result<DeviceAgentResult> {
+            self.asked += 1;
+            self.repeats(request)
+        }
+
+        /// The number of the last request once more, as after a lost answer.
+        fn repeats(&mut self, request: &DeviceAgentRequest) -> Result<DeviceAgentResult> {
+            let number = format!("{:0>24}", self.asked);
+            let answer = self.sends(|at| {
+                json!({"kind": "native-agent-setup", "n": number, "at": at, "request": request})
+            })?;
+            Ok(serde_json::from_value(answer["response"].clone())?)
+        }
+
+        fn problem(&mut self, request: &DeviceAgentRequest) -> Result<String> {
+            match self.asks(request)? {
+                DeviceAgentResult::Error(problem) => Ok(problem),
+                other => bail!("{other:?}"),
+            }
+        }
+
+        fn starts(&mut self, folder: &str, title: &str) -> Result<u64> {
+            match self.asks(&shell(folder, title))? {
+                DeviceAgentResult::Started(id) => Ok(id.parse()?),
+                other => bail!("{other:?}"),
+            }
+        }
+
+        /// What this computer says about its terminals.
+        fn terminals(&mut self) -> Result<Option<bool>> {
+            match self.asks(&DeviceAgentRequest::Inventory)? {
+                DeviceAgentResult::Setup(setup) => Ok(setup.terminals),
+                other => bail!("{other:?}"),
+            }
+        }
+
+        fn terminal(&mut self, request: Value) -> Result<Value> {
+            self.asked += 1;
+            let id = format!("{:0>22}", self.asked);
+            self.sends(
+                |at| json!({"kind": "terminal-request", "id": id, "at": at, "request": request}),
+            )
+        }
+
+        fn opens(&mut self, shell: u64) -> Result<String> {
+            let opened = self.terminal(json!({"op": "open", "task": shell.to_string()}))?;
+            let lease = opened["frame"]["lease"].as_str();
+            Ok(lease.with_context(|| opened.to_string())?.to_owned())
+        }
+
+        fn types(&mut self, lease: &str, words: &str) -> Result<Value> {
+            self.terminal(json!({
+                "op": "sync", "lease": lease, "from": 0, "sequence": 1, "input": words,
+            }))
+        }
+
+        fn may_use_terminals(&mut self) -> Result<()> {
+            let device = self.group.device().to_owned();
+            for right in [Permission::Chat, Permission::Terminal] {
+                self.host().reach_setup.set_control(&device, true, right)?;
+            }
+            Ok(())
+        }
+
+        fn shown(&self, shell: u64) -> Result<String> {
+            let host = self.host();
+            let process = &host.sessions[&shell].process;
+            let screen = process.screen(None, 0)?.context("A renderer")?;
+            let frame = screen.frame.context("A picture")?;
+            Ok(crate::shell::words(&frame.rows.concat()))
+        }
+    }
+
+    fn shell(folder: &str, title: &str) -> DeviceAgentRequest {
+        DeviceAgentRequest::StartShell {
+            folder: folder.into(),
+            title: title.into(),
+        }
+    }
+
+    fn starts(phone: &mut Phone) -> Result<()> {
+        let device = phone.group.device().to_owned();
+        // Nobody shared a project with it.
+        let nothing = phone.asks(&shell("web", "Build"))?;
+        assert!(matches!(nothing, DeviceAgentResult::Unavailable));
+        let project = WorkspaceView::AgentSetup;
+        phone
+            .host()
+            .reach_setup
+            .set_project(&device, project, true)?;
+        assert_eq!(phone.terminals()?, Some(false));
+        assert_eq!(phone.problem(&shell("web", "Build"))?, NO_TERMINALS);
+        assert!(phone.host().sessions.is_empty());
+
+        phone.may_use_terminals()?;
+        assert_eq!(phone.terminals()?, Some(true));
+        for outside in ["..", "../data", "web/../../data", "gone"] {
+            let problem = phone.problem(&shell(outside, ""))?;
+            assert!(problem.contains("shared"), "{outside}: {problem}");
+        }
+        let long = "x".repeat(121);
+        let agent = DeviceAgentRequest::Start {
+            provider: Provider::Claude,
+            profile: "personal".into(),
+            folder: String::new(),
+            title: long.clone(),
+        };
+        for request in [shell("web", &long), agent] {
+            let problem = phone.problem(&request)?;
+            assert!(problem.contains("120 characters"), "{problem}");
+        }
+        assert!(phone.host().sessions.is_empty());
+        assert!(phone.host().cli.is_empty());
+
+        let request = shell("web", " Watch\u{202e} the\nbuild ");
+        let DeviceAgentResult::Started(id) = phone.asks(&request)? else {
+            bail!("No shell");
+        };
+        let id: u64 = id.parse()?;
+        let row = phone.host().sessions[&id].process.session.clone();
+        assert_eq!(row.label.as_deref(), Some("Watch the build"));
+        assert_eq!(row.folder, phone.shared.join("web"));
+        assert!(row.parent.is_none() && !row.agent_item());
+        let DeviceAgentResult::Error(again) = phone.repeats(&request)? else {
+            bail!("The same request started a shell again");
+        };
+        assert!(again.contains("already received"), "{again}");
+        assert_eq!(phone.host().sessions.len(), 1);
+        phone.starts("", "")?;
+        assert_eq!(phone.host().sessions.len(), 2);
+        Ok(())
+    }
+
+    fn types(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let device = phone.group.device().to_owned();
+        let shell = phone.starts("web", "Watch the build")?;
+        let refused = |answer: &Value| answer["error"].is_string() && answer["frame"].is_null();
+
+        // The right ends between the start and the first key.
+        let lease = phone.opens(shell)?;
+        let ends = Action::SetDeviceTerminal {
+            device: device.clone(),
+            enabled: false,
+        };
+        phone.host().request(0, ends)?;
+        let late = phone.types(&lease, "echo too-late-1\r")?;
+        assert!(refused(&late) && late["code"] == "no-access", "{late}");
+        let open = phone.terminal(json!({"op": "open", "task": shell.to_string()}))?;
+        assert!(refused(&open), "{open}");
+        // With the right again, the view from before is still over.
+        phone.may_use_terminals()?;
+        let late = phone.types(&lease, "echo too-late-2\r")?;
+        assert!(refused(&late), "{late}");
+
+        // Another computer takes the phone out of the group, and it comes back.
+        let lease = phone.opens(shell)?;
+        phone.group.remove()?;
+        phone.host().device_access_changed(&device);
+        assert!(phone.types(&lease, "echo too-late-3\r").is_err());
+        phone.group.pair()?;
+        let late = phone.types(&lease, "echo too-late-4\r")?;
+        assert!(refused(&late) && late["code"] == "no-access", "{late}");
+        phone.may_use_terminals()?;
+        let late = phone.types(&lease, "echo too-late-5\r")?;
+        assert!(refused(&late), "{late}");
+
+        let lease = phone.opens(shell)?;
+        let typed = phone.types(&lease, "echo in-time\r")?;
+        assert!(!refused(&typed), "{typed}");
+        let since = Instant::now();
+        while !phone.shown(shell)?.contains("in-time") {
+            ensure!(since.elapsed() < Duration::from_secs(60), "No echo");
+            thread::sleep(Duration::from_millis(100));
+        }
+        let shown = phone.shown(shell)?;
+        assert!(!shown.contains("too-late"), "{shown}");
+        Ok(())
+    }
+
+    fn asks_about_its_output(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let device = phone.group.device().to_owned();
+        // It was paired again since it got the right to the projects.
+        let project = WorkspaceView::AgentSetup;
+        let gone = phone.asks(&shell("web", "Server"))?;
+        assert!(matches!(gone, DeviceAgentResult::Unavailable));
+        phone
+            .host()
+            .reach_setup
+            .set_project(&device, project, true)?;
+        let shell = phone.starts("web", "Server")?;
+        let opened = phone.terminal(json!({"op": "open", "task": shell.to_string()}))?;
+        assert_eq!(opened["frame"]["shellHelp"], true, "{opened}");
+        let lease = opened["frame"]["lease"].as_str().context("A lease")?;
+        let lease = lease.to_owned();
+        let about = |lease: &str, ask: Value| json!({"op": "shell", "lease": lease, "ask": ask});
+        // Words that come before the prompt stand on a line without one, and
+        // nobody can tell that they are a command.
+        let since = Instant::now();
+        while !phone
+            .shown(shell)?
+            .trim_end()
+            .ends_with(['>', '$', '#', '%'])
+        {
+            ensure!(since.elapsed() < Duration::from_secs(60), "No prompt");
+            thread::sleep(Duration::from_millis(100));
+        }
+        phone.types(&lease, "echo one-two\r")?;
+        let since = Instant::now();
+        let output = loop {
+            let said = phone.terminal(about(&lease, json!("output")))?;
+            let output = said["shell"]["output"].clone();
+            let lines = output["lines"].as_array();
+            if lines.is_some_and(|lines| lines.contains(&json!("one-two"))) {
+                break output;
+            }
+            ensure!(since.elapsed() < Duration::from_secs(60), "{said}");
+            thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(output["command"], "echo one-two");
+        let port = phone.terminal(about(&lease, json!("port")))?;
+        assert_eq!(port["shell"], json!({"port": null}), "{port}");
+        // No command there failed, so nothing goes into the prompt.
+        let free = json!({"free": {"number": 1, "port": 3001}});
+        for (lease, ask) in [
+            (lease.as_str(), free.clone()),
+            (lease.as_str(), json!("everything")),
+            ("aaaaaaaaaaaaaaaaaaaaaa", json!("output")),
+        ] {
+            let said = phone.terminal(about(lease, ask))?;
+            assert!(
+                said["error"].is_string() && said["shell"].is_null(),
+                "{said}"
+            );
+        }
+
+        // The right ends while the terminal is open.
+        let ends = Action::SetDeviceTerminal {
+            device,
+            enabled: false,
+        };
+        phone.host().request(0, ends)?;
+        for ask in [json!("output"), json!("port"), free] {
+            let said = phone.terminal(about(&lease, ask))?;
+            assert!(
+                said["code"] == "no-access" && said["shell"].is_null(),
+                "{said}"
+            );
+        }
+        phone.may_use_terminals()?;
+        let said = phone.terminal(about(&lease, json!("output")))?;
+        assert!(
+            said["error"].is_string() && said["shell"].is_null(),
+            "{said}"
+        );
+        Ok(())
+    }
+}

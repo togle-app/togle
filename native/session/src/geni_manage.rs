@@ -10,9 +10,30 @@ pub use spaces::{
 
 /// What Geni can leave of a plan, in percent.
 pub const RESERVES: [u8; 4] = [5, 10, 20, 30];
+/// The share of a plan that work which starts by itself always leaves.
 pub const RESERVE: u8 = 10;
+/// What a computer leaves of a plan until someone chooses another share.
+pub const USUAL_RESERVE: u8 = 20;
 pub const PAUSED: &str = "Geni is paused.";
 pub const OFF: &str = "Geni is off.";
+/// Nobody knows what the person chose, so nothing counts as allowed.
+pub const UNREAD: &str = "Geni is off because Togle could not read its saved settings. Open Geni settings on the computer and select Try again.";
+/// The profile that Geni answers with can't take a question.
+pub const MISSING: &str = "The selected CLI is unavailable. Choose a profile in Geni settings.";
+pub const READ_ONLY: &str = "Worker access is read only. You can still check progress.";
+
+/// What the agents that Geni works with may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerAccess {
+    /// They get instructions after a person has reviewed them.
+    AskFirst,
+    /// They report their progress and get no instructions. A choice of a
+    /// later version counts as this one.
+    #[default]
+    #[serde(other)]
+    ReadOnly,
+}
 
 /// Whether Geni looks for suggestions between two questions, and what stops it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,9 +136,14 @@ pub struct Control {
     pub suggestions: Suggestions,
     /// Percent of a plan that Geni leaves alone.
     pub reserve: u8,
+    pub workers: WorkerAccess,
     pub today: Tokens,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<Suggestion>,
+    /// Why the saved choices are unknown. Everything above is off until they
+    /// can be read. An older window only sees that it is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
 }
 
 impl Default for Control {
@@ -128,8 +154,10 @@ impl Default for Control {
             away: None,
             suggestions: Suggestions::Off,
             reserve: RESERVE,
+            workers: WorkerAccess::AskFirst,
             today: Tokens::default(),
             suggestion: None,
+            unread: None,
         }
     }
 }
@@ -192,6 +220,9 @@ pub enum Command {
     },
     Reserve {
         percent: u8,
+    },
+    Workers {
+        access: WorkerAccess,
     },
     /// Someone has read what changed during the pause.
     CaughtUp,
@@ -284,6 +315,9 @@ mod tests {
             Command::Open,
             Command::Enable { on: false },
             Command::Suggest { on: true },
+            Command::Workers {
+                access: WorkerAccess::AskFirst,
+            },
             Command::Archive {
                 revision: revision.clone(),
                 id: "a".into(),
@@ -307,6 +341,9 @@ mod tests {
         let view: View = serde_json::from_str("{}")?;
         assert!(view.control.enabled && !view.control.rests());
         assert_eq!(view.control.reserve, RESERVE);
+        assert_eq!(view.control.workers, WorkerAccess::AskFirst);
+        let later: WorkerAccess = serde_json::from_str("\"without_asking\"")?;
+        assert_eq!(later, WorkerAccess::ReadOnly);
         let later: Suggestions = serde_json::from_str("\"tomorrow\"")?;
         assert_eq!(later, Suggestions::Off);
         Ok(())

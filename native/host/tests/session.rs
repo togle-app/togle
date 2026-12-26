@@ -10,12 +10,24 @@ use togle_session::{Action, Reply, Session, UpdateTerminal};
 mod agent_programs;
 #[path = "session/codex_terminal.rs"]
 mod codex_terminal;
+#[path = "session/earlier_data.rs"]
+mod earlier_data;
+#[cfg(feature = "geni-api")]
+#[path = "session/every_action.rs"]
+mod every_action;
 #[path = "session/found.rs"]
 mod found;
 #[path = "session/hand_back.rs"]
 mod hand_back;
+#[path = "session/profile_choices.rs"]
+mod profile_choices;
+#[cfg(feature = "geni-api")]
+#[path = "session/session_tools.rs"]
+mod session_tools;
 #[path = "session/togle_command.rs"]
 mod togle_command;
+#[path = "session/worker_access.rs"]
+mod worker_access;
 
 struct Running(Child);
 
@@ -37,6 +49,24 @@ fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
             Instant::now() < limit,
             "Timed out waiting for the host or PTY"
         );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Waits until a terminal wrote these words after this place, and says where
+/// its output ends then.
+fn until_written(client: &mut Client, session: u64, after: u64, words: &str) -> u64 {
+    let limit = Instant::now() + Duration::from_secs(15);
+    loop {
+        let Reply::Output(output) = client.call(Action::Read { session, after }).unwrap() else {
+            panic!("Missing output");
+        };
+        assert_eq!(output.start, after);
+        let text = String::from_utf8_lossy(&output.bytes);
+        if text.contains(words) {
+            return output.next;
+        }
+        assert!(Instant::now() < limit, "no “{words}” in {text:?}");
         thread::sleep(Duration::from_millis(25));
     }
 }
@@ -729,11 +759,13 @@ fn host_versions_are_checked_before_decoding_or_dispatching_actions() -> anyhow:
     assert!(client.supports_task_removal());
     assert!(client.supports_inbox_handling());
     assert!(client.supports_inbox_discussion());
+    assert!(client.supports_inbox_notes());
     assert!(matches!(
         client.call(Action::InboxUnread)?,
         Reply::InboxUnread(0)
     ));
     assert!(client.supports_task_suggestions());
+    assert!(client.supports_letter_suggestions());
     let Reply::Meeting(meeting) = client.call(Action::SaveMeeting {
         id: None,
         version: None,
@@ -759,6 +791,7 @@ fn host_versions_are_checked_before_decoding_or_dispatching_actions() -> anyhow:
         title: "Temporary task".into(),
         notes: String::new(),
         done: false,
+        account: None,
     })?
     else {
         anyhow::bail!("Could not save the disposable task");
@@ -813,11 +846,15 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 protocol: VERSION + 1,
                 store: 1,
                 staged: false,
+                earlier_data: None,
+                damaged: Vec::new(),
                 update_review: false,
                 task_removal: false,
                 inbox_handling: false,
                 inbox_discussion: false,
+                inbox_notes: false,
                 meeting_followups: false,
+                letter_suggestions: false,
                 paired_project_tasks: false,
                 paired_services: false,
                 paired_schedules: false,
@@ -831,18 +868,36 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 geni_cancel: false,
                 geni_goals: false,
                 geni_checks: false,
+                automatic_tasks: false,
+                task_accounts: false,
+                task_changes: false,
+                weekly_schedules: false,
                 geni_workspace: false,
                 geni_work: false,
+                geni_sessions: false,
+                session_tools: false,
+                looks_only: false,
+                geni_threads: false,
                 geni_setup: 0,
                 chat_quotes: false,
                 agent_directory: false,
+                shell_output: false,
                 session_safe_updates: false,
                 codex_async_questions: false,
                 agent_start: false,
+                plans: false,
                 saved_calls: false,
                 meeting_planner: false,
+                meeting_reviews: false,
+                meeting_requests: false,
+                meeting_results: false,
                 voice: false,
                 take_over: true,
+                profile_choices: false,
+                geni_control: false,
+                sign_out: false,
+                device_names: false,
+                account_plan: false,
             },
         )
         .unwrap();
@@ -856,6 +911,7 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
             title: "Fixture write".into(),
             notes: String::new(),
             done: false,
+            account: None,
         })
         .unwrap_err();
     assert_eq!(error.to_string(), UPDATE_REQUIRED);
@@ -1281,19 +1337,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         observer.call(Action::Shutdown).unwrap(),
         Reply::Error(_)
     ));
-    let before = until(|| {
-        let Reply::Output(output) = observer
-            .call(Action::Read {
-                session: id,
-                after: 0,
-            })
-            .unwrap()
-        else {
-            panic!("Missing output");
-        };
-        let text = String::from_utf8_lossy(&output.bytes);
-        text.contains("delivered:first").then_some(output.next)
-    });
+    let before = until_written(&mut observer, id, 0, "delivered:first");
 
     writer.0.kill().unwrap();
     writer.0.wait().unwrap();
@@ -1338,20 +1382,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
             .unwrap(),
         Reply::Queued
     ));
-    let after = until(|| {
-        let Reply::Output(output) = restored
-            .call(Action::Read {
-                session: id,
-                after: before,
-            })
-            .unwrap()
-        else {
-            panic!("Missing output after reconnect");
-        };
-        assert_eq!(output.start, before);
-        let text = String::from_utf8_lossy(&output.bytes);
-        text.contains("delivered:second").then_some(output.next)
-    });
+    let after = until_written(&mut restored, id, before, "delivered:second");
     // A resize can redraw old terminal rows. Read the fixture's own record
     // to distinguish a repaint from another delivery.
     let deliveries = std::fs::read_to_string(delivery_log).unwrap();
@@ -1367,7 +1398,9 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                 .unwrap(),
             Reply::Queued
         ));
-        until(|| {
+        // Windows prints these 3,000 lines slowly while the computer is busy.
+        let limit = Instant::now() + Duration::from_secs(60);
+        loop {
             let Reply::Output(output) = observer
                 .call(Action::Read {
                     session: id,
@@ -1377,10 +1410,15 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
             else {
                 panic!("Missing terminal transcript");
             };
-            (output.start > 0
-                && String::from_utf8_lossy(&output.bytes).contains("fresh-screen-checkpoint"))
-            .then_some(())
-        });
+            let text = String::from_utf8_lossy(&output.bytes);
+            if output.start > 0 && text.contains("fresh-screen-checkpoint") {
+                break;
+            }
+            let (from, next) = (output.start, output.next);
+            let last = text.lines().next_back().unwrap_or_default();
+            assert!(Instant::now() < limit, "{from}..{next} ends with {last:?}");
+            thread::sleep(Duration::from_millis(25));
+        }
         let mut screen_client = until(&mut new_client);
         let screen = until(|| {
             let reply = screen_client
@@ -1520,6 +1558,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                 title: "This write lost its host".into(),
                 notes: String::new(),
                 done: false,
+                account: None,
             })
             .is_err()
     );

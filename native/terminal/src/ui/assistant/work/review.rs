@@ -1,20 +1,16 @@
 //! The review before a change. It names the computer that runs Geni and the
 //! one that carries the change out, and shows everything that will happen.
-use super::{Data, Decision, Go, Place, Press, Review};
+use super::{
+    Data, Decision, Go, Place, Press, Review,
+    pages::{exact, heading, note, put, session_line, warning},
+};
 use crate::{
-    theme::palette,
-    ui::{
-        Density,
-        lines::Passage,
-        page::{ButtonStyle, Card, Field, Item, Select, Tip, Words, actions, button, heading},
-        paragraph, title_without_provider,
-    },
+    pages::settings::{Block, Button, End, Field, Line, Part, Pick, Row, forget},
+    ui::{asked::quiet, assistant::goals, title_without_provider},
+    view::{self, *},
 };
-use egui::{FontId, Frame, Margin, Sense, Ui, pos2, vec2};
-use togle_session::{
-    geni_work::{Fact, Kept, Wish},
-    goals::GoalSession,
-};
+use egui::Ui;
+use togle_session::geni_work::{Fact, Kept, Wish};
 
 pub(super) struct Form {
     review: Review,
@@ -29,6 +25,8 @@ pub(super) struct Form {
     gone: bool,
     /// A page asked for it, so no answer offers it.
     own: bool,
+    /// Nobody has seen it yet.
+    fresh: bool,
 }
 
 impl Form {
@@ -42,12 +40,18 @@ impl Form {
             problem: None,
             gone: false,
             own,
+            fresh: true,
             review,
         }
     }
 
     pub fn place(&self) -> Option<Place> {
         self.review.place
+    }
+
+    /// Its ticket while the change is on its way.
+    pub fn applying(&self) -> Option<&str> {
+        self.applying.then_some(self.review.ticket.as_str())
     }
 
     /// A reply can change this window only to the theme shown in the review.
@@ -142,80 +146,111 @@ impl Form {
         format!("Send to {count} {noun}")
     }
 
-    pub fn show(&mut self, ui: &mut Ui, density: Density, data: &Data<'_>) -> Option<Press> {
-        heading(ui, density, &self.review.title, None);
+    pub fn choose(&mut self, pick: usize, option: usize) {
+        let options = self.review.picks.get(pick).map(|pick| pick.options.len());
+        if self.editable()
+            && options.is_some_and(|count| option < count)
+            && let Some(picked) = self.picks.get_mut(pick)
+        {
+            *picked = option;
+        }
+    }
+
+    /// Leaves a session out, or takes it in again.
+    pub fn skip(&mut self, at: usize) {
+        if self.editable()
+            && self.review.choose
+            && let Some(skip) = self.skip.get_mut(at)
+        {
+            *skip = !*skip;
+        }
+    }
+
+    fn editable(&self) -> bool {
+        !self.applying && !self.gone
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, data: &Data<'_>) -> Option<Press> {
+        if std::mem::take(&mut self.fresh)
+            && let Some(words) = &self.review.words
+        {
+            // Nobody can undo back to the words of another review.
+            forget(ui.ctx(), &words.label);
+        }
         let computers = self.review.computers(data.name, &self.picks);
-        Words::Small.show(ui, density, computers);
-        let mut press = None;
+        let mut about = vec![heading(ui, &self.review.title), note(computers)];
         // A comparison starts with the session that stays.
         let mut notes = self.review.notes.as_slice();
         if let Some(keep) = &self.review.keep {
-            press = kept(ui, density, keep, data.host);
+            about.push(kept(ui, keep, data.host));
             if let [first, rest @ ..] = notes {
-                Words::Note.show(ui, density, first);
+                about.push(note(first));
                 notes = rest;
             }
         }
-        let editable = !self.applying && !self.gone;
-        let command = self.command();
-        let card = Card::Plain.show(ui, density, |ui| {
-            let compared = self.review.keep.is_some();
-            if compared {
-                Words::Title.show(ui, density, "Stop this turn");
-            }
-            let press = sessions(
-                ui,
-                density,
-                &self.review,
-                &mut self.skip,
-                data.host,
-                editable,
-            );
-            if let Some(said) = &self.review.said {
-                Words::Body.show(ui, density, said.trim());
-            }
-            for fact in &self.review.facts {
-                line(ui, density, fact);
-            }
-            if let Some(quote) = &self.review.quote {
-                exact(ui, density, quote, command);
-            }
-            if let Some(caution) = &self.review.caution {
-                warn(ui, density, caution);
-            }
-            ui.add_enabled_ui(editable, |ui| {
-                if let Some(words) = &self.review.words {
-                    let rows = if words.limit > 200 { 5 } else { 1 };
-                    let field = Field::text(&words.label, &words.hint, words.limit, rows);
-                    field.show(ui, density, &mut self.words);
-                }
-                for (pick, picked) in self.review.picks.iter().zip(&mut self.picks) {
-                    let options: Vec<_> = pick.options.iter().map(String::as_str).collect();
-                    let choices: Vec<_> = options.into_iter().enumerate().collect();
-                    let select = Select {
-                        label: &pick.label,
-                        choices: &choices,
-                    };
-                    select.show(ui, density, picked);
-                }
-            });
-            for note in notes {
-                Words::Note.show(ui, density, note);
-            }
-            press
-        });
-        press = press.or(card);
-        if let Some(problem) = &self.problem {
-            warn(ui, density, problem);
+        let pressed = put(ui, "about", about);
+
+        let (editable, command) = (self.editable(), self.command());
+        let review = &self.review;
+        let mut lines: Vec<Line<'_, Press>> = Vec::new();
+        if review.keep.is_some() {
+            lines.push(Line::Strong("Stop this turn".into()));
         }
+        for (at, (session, skip)) in review.sessions.iter().zip(&self.skip).enumerate() {
+            let title = title_without_provider(&session.title, Some(session.agent));
+            let runner = goals::runs_on(session, title, data.host);
+            lines.push(if review.choose {
+                let skips = editable.then_some(Press::Skip(at));
+                Row::new(title).note(runner).switch(!*skip, skips).into()
+            } else {
+                let open = Press::Go(Go::Session(session.target.clone()));
+                session_line(ui, session, &runner, open)
+            });
+        }
+        if let Some(said) = &review.said {
+            lines.push(Line::Text(said.trim().to_owned()));
+        }
+        lines.extend(review.facts.iter().map(|fact| line(ui, fact)));
+        if let Some(quote) = &review.quote {
+            lines.push(exact(ui, quote, command));
+        }
+        if let Some(caution) = &review.caution {
+            lines.push(Line::Warning(caution.clone()));
+        }
+        if let Some(words) = &review.words {
+            let field = Field::new(&words.label, &mut self.words)
+                .hint(&words.hint)
+                .limit(words.limit)
+                .enabled(editable);
+            let long = words.limit > 200;
+            let field = if long { field.lines() } else { field };
+            lines.push(field.into());
+        }
+        for (at, (pick, picked)) in review.picks.iter().zip(&self.picks).enumerate() {
+            let options = pick.options.iter().enumerate().map(|(option, words)| {
+                let choose = Press::Choose { pick: at, option };
+                (words.clone(), choose)
+            });
+            let list = Pick::new(&pick.label, Some(*picked), options.collect());
+            let row = Row::new(&pick.label).end(End::Pick(list.enabled(editable)));
+            lines.push(row.into());
+        }
+        lines.extend(notes.iter().map(|note| Line::Small(note.clone())));
+        let change = (!lines.is_empty()).then(|| Part::Line(Line::Review(lines)));
+        let changed = put(ui, "change", change.into_iter().collect());
+        let pressed = pressed.or(changed);
+
+        let mut after = Vec::new();
+        after.extend(self.problem.as_ref().map(warning));
         if self.applying {
             let computer = self.review.computer(&self.picks);
-            Words::Note.show(ui, density, format!("Waiting for {computer}…"));
+            after.push(note(format!("Waiting for {computer}…")));
         }
-        press.or_else(|| {
-            ui.push_id(&self.review.ticket, |ui| self.buttons(ui, density))
-                .inner
-        })
+        put(ui, "after", after);
+        let buttons = self.buttons();
+        // A press that began on another review means nothing here.
+        let decided = put(ui, ("actions", &self.review.ticket), buttons);
+        pressed.or(decided)
     }
 
     /// Exact words of a command need their spaces.
@@ -226,166 +261,67 @@ impl Form {
         )
     }
 
-    fn buttons(&self, ui: &mut Ui, density: Density) -> Option<Press> {
-        if self.gone {
-            let wish = self.review.again.clone()?;
-            let again = "Review latest session";
-            let pressed = button(ui, density, again, ButtonStyle::Secondary, true).clicked();
-            return pressed.then_some(Press::Again(wish));
-        }
-        let cancel = self.review.cancel.as_deref().unwrap_or("Cancel");
-        let confirm = self.confirm();
-        let style = if self.review.danger {
-            ButtonStyle::Danger
+    fn buttons(&self) -> Vec<Part<'static, Press>> {
+        let buttons: Vec<Button<Press>> = if self.gone {
+            let again = self.review.again.clone().map(Press::Again);
+            let again =
+                again.map(|again| Button::new(Look::Outline, "Review latest session", again));
+            again.into_iter().collect()
+        } else if self.review.open {
+            self.partly()
         } else {
-            ButtonStyle::Primary
+            let cancel = self.review.cancel.as_deref().unwrap_or("Cancel");
+            let look = if self.review.danger {
+                Look::Danger
+            } else {
+                Look::Primary
+            };
+            let apply = Press::Apply(self.decision());
+            vec![
+                Button::new(Look::Plain, cancel, Press::Back).when(!self.applying),
+                Button::new(look, self.confirm(), apply).when(self.ready()),
+            ]
         };
-        let (mut back, mut apply) = (false, false);
-        match density {
-            Density::Desktop => actions(ui, density, |ui| {
-                back =
-                    button(ui, density, cancel, ButtonStyle::Secondary, !self.applying).clicked();
-                apply = button(ui, density, &confirm, style, self.ready()).clicked();
-            }),
-            Density::Touch => {
-                apply = button(ui, density, &confirm, style, self.ready()).clicked();
-                back = button(ui, density, cancel, ButtonStyle::Link, !self.applying).clicked();
-            }
+        if buttons.is_empty() {
+            return Vec::new();
         }
-        if apply {
-            Some(Press::Apply(self.decision()))
-        } else {
-            back.then_some(Press::Back)
+        vec![Part::Actions(buttons)]
+    }
+
+    /// The buttons of a review that cannot show everything: what a person can
+    /// do without the session, and the session itself.
+    fn partly(&self) -> Vec<Button<Press>> {
+        let mut buttons = Vec::new();
+        let confirm = self.review.confirm.trim();
+        if !confirm.is_empty() {
+            let apply = Press::Apply(self.decision());
+            buttons.push(Button::new(Look::Outline, confirm, apply).when(self.ready()));
         }
+        if let Some(row) = self.review.sessions.first() {
+            let open = Press::Go(Go::Session(row.target.clone()));
+            buttons.push(Button::new(Look::Primary, "Open session", open).when(!self.applying));
+        }
+        buttons
     }
 }
 
 /// The session that a comparison leaves as it is.
-fn kept(ui: &mut Ui, density: Density, keep: &Kept, host: &str) -> Option<Press> {
-    Card::Plain.show(ui, density, |ui| {
-        Words::Title.show(ui, density, "Keep running");
-        let open = row(ui, density, &keep.session, host, None, true, false);
-        if let Some(said) = &keep.said {
-            Words::Body.show(ui, density, said.trim());
-        }
-        open.then(|| Press::Go(Go::Session(keep.session.target.clone())))
-    })
-}
-
-/// The sessions of the change. A press opens one, or leaves it out when
-/// there is a choice.
-fn sessions(
-    ui: &mut Ui,
-    density: Density,
-    review: &Review,
-    skip: &mut [bool],
-    host: &str,
-    editable: bool,
-) -> Option<Press> {
-    let mut press = None;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.;
-        for (index, (session, skip)) in review.sessions.iter().zip(skip).enumerate() {
-            let check = review.choose.then_some(!*skip);
-            let enabled = check.is_none() || editable;
-            let divided = density == Density::Touch && index > 0;
-            let row = |ui: &mut Ui| row(ui, density, session, host, check, enabled, divided);
-            if !ui.push_id(index, row).inner {
-                continue;
-            }
-            if review.choose {
-                *skip = !*skip;
-            } else {
-                press = Some(Press::Go(Go::Session(session.target.clone())));
-            }
-        }
-    });
-    press
-}
-
-/// Returns whether someone pressed it.
-fn row(
-    ui: &mut Ui,
-    density: Density,
-    session: &GoalSession,
-    host: &str,
-    check: Option<bool>,
-    enabled: bool,
-    divided: bool,
-) -> bool {
+fn kept(ui: &Ui, keep: &Kept, host: &str) -> Part<'static, Press> {
+    let session = &keep.session;
     let title = title_without_provider(&session.title, Some(session.agent));
-    let detail = super::super::goals::runs_on(session, title, host);
-    let label = format!("Open session {title}");
-    let mut item = Item::new(title, &detail).divided(divided);
-    item = match density {
-        Density::Desktop => item.state(super::super::goals::color(ui, session.state)),
-        Density::Touch => item.agent(session.agent),
-    };
-    item = match check {
-        Some(on) => item.check(on),
-        None => item.label(&label),
-    };
-    item.show(ui, density, enabled).clicked()
+    let runner = goals::runs_on(session, title, host);
+    let open = Press::Go(Go::Session(session.target.clone()));
+    let said = keep.said.as_ref();
+    let said = said.map(|said| Line::Text(said.trim().to_owned()));
+    Block::new("Keep running")
+        .line(session_line(ui, session, &runner, open))
+        .lines(said)
+        .into()
 }
 
-/// One detail of the change with its name.
-pub(super) fn line(ui: &mut Ui, density: Density, fact: &Fact) {
-    if density == Density::Touch {
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.;
-            Words::Small.show(ui, density, &fact.label);
-            Words::Body.show(ui, density, &fact.value);
-        });
-        return;
-    }
-    let colors = palette(ui.visuals());
-    let plain = FontId::proportional;
-    let width = ui.available_width();
-    let label = Passage::new(ui, &fact.label, plain(12.), colors.muted, 18., width * 0.4);
-    let before = (label.width() + 10.).max(84.);
-    let value = Passage::new(
-        ui,
-        &fact.value,
-        plain(12.5),
-        colors.ink,
-        18.,
-        width - before,
-    );
-    let size = vec2(width, label.height().max(value.height()));
-    let (place, response) = ui.allocate_exact_size(size, Sense::hover());
-    label.show(ui, place.min, response.id.with("label"));
-    let at = pos2(place.left() + before, place.top());
-    value.show(ui, at, response.id.with("value"));
-}
-
-/// Exact words of an agent, such as a command.
-pub(super) fn exact(ui: &mut Ui, density: Density, text: &str, command: bool) {
-    let colors = palette(ui.visuals());
-    let desktop = density == Density::Desktop;
-    let (font, line) = match (desktop, command) {
-        (true, _) => (FontId::monospace(12.), 18.),
-        (false, true) => (FontId::monospace(13.), 20.),
-        (false, false) => (FontId::proportional(15.), 22.),
-    };
-    if !desktop && !command {
-        paragraph(ui, text, font, colors.ink, line);
-        return;
-    }
-    Frame::NONE
-        .fill(colors.raised)
-        .corner_radius(8)
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            paragraph(ui, text, font, colors.ink, line);
-        });
-}
-
-pub(super) fn warn(ui: &mut Ui, density: Density, text: &str) {
-    match density {
-        Density::Desktop => {
-            Words::Problem.show(ui, density, text);
-        }
-        Density::Touch => Tip::Warning.show(ui, density, text),
-    }
+/// One detail of the change below its name.
+fn line<'a>(ui: &Ui, fact: &Fact) -> Line<'a, Press> {
+    let p = view::colors(ui);
+    let value = text(&fact.value).px(13.5).line(1.5).ink(p.ink);
+    Line::Own(block().kids([quiet(p, &fact.label).mb(4.), value.selectable()]))
 }
