@@ -337,7 +337,8 @@ impl Scene {
     fn still(&mut self) -> String {
         let began = Instant::now();
         let (mut top, mut since) = (self.rows(0)[0].clone(), began);
-        while since.elapsed() < Duration::from_millis(300) {
+        // The host can take a while to answer the last turn of the wheel.
+        while since.elapsed() < Duration::from_millis(1_000) {
             self.frame(Vec::new());
             let now = &self.rows(0)[0];
             if *now != top {
@@ -587,12 +588,17 @@ fn a_selection_stays_on_its_words_while_lines_come() {
     let Some(mut scene) = Scene::open(&[CODEX]) else {
         return;
     };
-    // The first screen can come in parts.
-    scene.until("the first lines", |scene| {
+    // The first screen can come in parts. On a busy computer it also comes
+    // before the window has its size, and then empty rows stay below it.
+    let last = |scene: &Scene| {
         let rows = scene.rows(0);
-        rows[rows.len() - 7].starts_with("line ")
+        rows.iter().rposition(|row| row.starts_with("line "))
+    };
+    scene.until("the first lines", |scene| {
+        last(scene).is_some_and(|row| row > 4)
     });
-    let row = scene.rows(0).len() - 7;
+    // A line further up, so that new ones move it.
+    let row = last(&scene).unwrap() - 4;
     let words = scene.rows(0)[row].clone();
     let (left, right) = {
         let row = scene.place(&words);
