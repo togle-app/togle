@@ -2354,7 +2354,7 @@ mod tests {
         // Without an answer the view ends as before.
         stream.type_keys("s").unwrap();
         sleeps(&mut stream);
-        let error = stream.follow(Duration::ZERO).unwrap_err().to_string();
+        let error = stream.follow(Duration::ZERO).err().unwrap().to_string();
         assert_eq!(error, "The other computer did not reply");
     }
 

@@ -839,7 +839,8 @@ fn an_empty_redraw_before_the_receipt_for_enter_cannot_expose_a_new_answer() {
 
 #[test]
 fn an_empty_box_that_still_stands_after_enter_takes_the_next_message() {
-    let programs: [(fn(&str) -> Frame, &str); 2] = [(claude, "❯ "), (codex, "› ")];
+    type Program = fn(&str) -> Frame;
+    let programs: [(Program, &str); 2] = [(claude, "❯ "), (codex, "› ")];
     for (program, row) in programs {
         for again in [false, true] {
             let mut desk = Desk::new(program("run|"));

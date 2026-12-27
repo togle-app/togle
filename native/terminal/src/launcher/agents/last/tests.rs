@@ -166,7 +166,8 @@ fn the_sidebar_and_the_wide_list_keep_their_own_rows() {
 
 #[test]
 fn everything_that_changes_the_list_shows_in_the_same_frame() {
-    let changes: [(&str, fn(&mut Window)); 31] = [
+    type Change = fn(&mut Window);
+    let changes: [(&str, Change); 31] = [
         ("works", |window| window.rows[4].working = true),
         ("asks", |window| window.rows[4].waiting = 1),
         ("a command goes on", |window| {
