@@ -7,7 +7,7 @@ use eframe::egui::{Context, Rect, Ui, pos2, vec2};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use togle_native_reach::DevicePane;
 use togle_native_terminal::{
-    Frame,
+    Frame, lend,
     pages::shell::ask,
     port_help::{self, Answer, Port, Prompt},
     terminal_look::over_screen,
@@ -146,18 +146,22 @@ impl LiveTerminal {
         if !self.shells.helps {
             return;
         }
-        let mut port = std::mem::take(&mut self.shells.port);
-        let typed = port.turn(ui.ctx(), self);
-        self.wants_keys |= typed;
-        if let Some(found) = port.found() {
-            let (holder, go) = self.held(&found.holder);
-            let mut over = over_screen(ui, "shell-help", screen);
-            let name = go.as_ref().map(|(_, name)| name.as_str());
-            if port.show(&mut over, self, screen, computer, &holder, name) {
-                self.requested_pane = go.map(|(pane, _)| pane);
-            }
-        }
-        self.shells.port = port;
+        lend::part(
+            self,
+            |page| &mut page.shells.port,
+            |page, port| {
+                let typed = port.turn(ui.ctx(), page);
+                page.wants_keys |= typed;
+                if let Some(found) = port.found() {
+                    let (holder, go) = page.held(&found.holder);
+                    let mut over = over_screen(ui, "shell-help", screen);
+                    let name = go.as_ref().map(|(_, name)| name.as_str());
+                    if port.show(&mut over, page, screen, computer, &holder, name) {
+                        page.requested_pane = go.map(|(pane, _)| pane);
+                    }
+                }
+            },
+        );
     }
 
     /// Who holds the port in one sentence, and the terminal to look at.

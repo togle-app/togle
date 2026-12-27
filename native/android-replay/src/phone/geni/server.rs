@@ -180,13 +180,9 @@ impl Panel {
         self.skills.available()
     }
 
-    /// The settings draw the page from this and put it back.
-    pub(in crate::phone) fn lend_server(&mut self) -> Server {
-        std::mem::take(&mut self.server)
-    }
-
-    pub(in crate::phone) fn return_server(&mut self, server: Server) {
-        self.server = server;
+    /// The settings draw their page about Geni from this.
+    pub(in crate::phone) fn server_mut(&mut self) -> &mut Server {
+        &mut self.server
     }
 
     pub(in crate::phone) fn change_server(&mut self, ctx: &eframe::egui::Context, press: Press) {

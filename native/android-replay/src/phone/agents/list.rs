@@ -370,7 +370,7 @@ impl Agents {
         let room = ui.available_rect_before_wrap();
         let typing = ui.memory(|memory| memory.has_focus(search_id()));
         let p = view::colors(ui);
-        let mut search = std::mem::take(&mut self.look.search);
+        let mut search = self.look.search.clone();
         let shown = List {
             empty: none || self.hosts.is_empty(),
             tree: &tree,

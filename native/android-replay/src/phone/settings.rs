@@ -2,7 +2,7 @@
 //! knows. A page for what only a computer can change says so.
 use super::{
     Operation, Phone,
-    geni::{Connection, ServerPress},
+    geni::{Connection, Server, ServerPress},
     look,
     look::AppChoice,
     navigation::Tab,
@@ -11,6 +11,7 @@ use super::{
 use eframe::egui::Context;
 use std::{path::Path, time::Instant};
 use togle_native_terminal::{
+    lend,
     pages::{
         accounts::symbol,
         computers::Computer,
@@ -186,20 +187,34 @@ impl Phone {
     }
 
     pub(super) fn show_settings(&mut self, ctx: &Context) {
+        let acts = lend::part(
+            self,
+            |phone| phone.geni.server_mut(),
+            |phone, server| phone.draw_settings(ctx, server),
+        );
+        for act in acts {
+            match act {
+                Act::Press(press) => self.follow_settings(ctx, press),
+                Act::Close if !self.signing_out => self.close_settings(),
+                _ => {}
+            }
+        }
+    }
+
+    fn draw_settings(&mut self, ctx: &Context, server: &mut Server) -> Vec<Act<Press>> {
         let computers = self.computers(Instant::now()).into_iter();
         let computers = computers.map(|computer| self.shared(computer)).collect();
         let Some(email) = &self.account else {
-            return;
+            return Vec::new();
         };
         let p = palette(&ctx.style().visuals);
         let section = self.settings.section(true);
-        let mut server = self.geni.lend_server();
         let own = match section {
             Some(Section::General) => Some(own::general(self.prefs.app, self.prefs.unsaved)),
             Some(Section::Terminal) => Some(own::terminal(ctx, "project", self.prefs.unsaved)),
             Some(Section::Usage) => Some(self.usage_page(p)),
             Some(Section::Profiles) => Some(self.profiles_page()),
-            Some(Section::Geni) => Some(self.geni_page(ctx, &mut server)),
+            Some(Section::Geni) => Some(self.geni_page(ctx, server)),
             _ => None,
         };
         let asks = matches!(section, Some(Section::Account | Section::Devices));
@@ -219,15 +234,7 @@ impl Phone {
             foot: None,
         };
         let shown = own.or_else(|| section.map(|section| page(p, section, &known)));
-        let acts = show(ctx, &mut self.settings, frame, shown.unwrap_or_default());
-        self.geni.return_server(server);
-        for act in acts {
-            match act {
-                Act::Press(press) => self.follow_settings(ctx, press),
-                Act::Close if !self.signing_out => self.close_settings(),
-                _ => {}
-            }
-        }
+        show(ctx, &mut self.settings, frame, shown.unwrap_or_default())
     }
 
     pub(super) fn close_settings(&mut self) {

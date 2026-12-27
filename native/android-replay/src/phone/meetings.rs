@@ -703,9 +703,8 @@ impl Agenda {
         let room = ui.available_rect_before_wrap();
         let focused = ui.memory(egui::Memory::focused);
         let focused = Some(CalendarField::Search).filter(|one| Some(one.id()) == focused);
-        let mut typed = std::mem::take(&mut self.typed);
-        let seen = view::show(ui, room, design::calendar(p, &page, &mut typed, focused));
-        self.typed = typed;
+        let typed = &mut self.typed;
+        let seen = view::show(ui, room, design::calendar(p, &page, typed, focused));
         let sources = Self::sources(report);
         let mut names = vec!["All accounts".to_owned()];
         names.extend(sources.values().cloned());

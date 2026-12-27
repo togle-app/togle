@@ -10,6 +10,7 @@ mod connection;
 mod dispatch;
 #[path = "phone/drafts.rs"]
 mod drafts;
+mod failed;
 #[path = "phone/first_use.rs"]
 mod first_use;
 mod focus;
@@ -97,8 +98,10 @@ use togle_native_reach::{
     ProjectInboxItem, ProjectTasks, Way,
 };
 use togle_native_terminal::{
+    mishap::Mishap,
     theme::Palette,
     ui::{Edges, set_edges, thread::thread_page},
+    view,
 };
 use togle_session::{DeviceAgentRequest, DeviceAgentResult, DeviceMeetingResult, group_reports};
 use vault::{Record, Vault};
@@ -419,6 +422,7 @@ pub struct Phone {
     replacing_group: bool,
     membership_saved: bool,
     error: Option<String>,
+    mishap: Mishap,
 }
 
 impl Phone {
@@ -550,6 +554,7 @@ impl Phone {
             replacing_group: false,
             membership_saved: false,
             error: None,
+            mishap: Mishap::default(),
         };
         if ACCOUNT.is_some() && PUBLIC.is_some() && RELAY.is_some() {
             app.run(Operation::Status);
@@ -560,7 +565,6 @@ impl Phone {
     fn observe_foreground(&mut self, ctx: &egui::Context) -> bool {
         let generation = crate::foreground::generation();
         if generation != self.foreground_generation {
-            self.foreground_generation = generation;
             let unsent = self.outbox.away();
             self.unsent(unsent);
             self.open_after_chat = None;
@@ -592,6 +596,8 @@ impl Phone {
                 // changed since then.
                 self.contact.remembered();
             }
+            // A frame that fails before this does all of it once more.
+            self.foreground_generation = generation;
         }
         generation.is_multiple_of(2)
     }
@@ -671,7 +677,7 @@ impl Phone {
             return;
         }
         if let Some(problem) = &self.error {
-            let seen = togle_native_terminal::view::toast(ctx, true, problem, None, ());
+            let seen = view::toast(ctx, true, problem, None, ());
             if !seen.actions.is_empty() {
                 self.error = None;
             }
@@ -693,6 +699,7 @@ impl Drop for Phone {
 impl eframe::App for Phone {
     #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        view::pass_begins(ctx);
         self.keyboard
             .apply(&self.android, ctx, input, self.terminal_visible);
         crate::android_back::apply(ctx, input);
@@ -700,7 +707,12 @@ impl eframe::App for Phone {
 
     #[cfg(target_os = "ios")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        view::pass_begins(ctx);
         self.keyboard.apply(ctx, input);
+    }
+
+    fn frame_failed(&mut self, ctx: &egui::Context, in_a_row: u32) -> bool {
+        self.goes_on(ctx, in_a_row)
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -818,6 +830,9 @@ impl eframe::App for Phone {
                 || self.devices.is_empty() && self.project != Some(ProjectPage::Tasks));
         let colors = togle_native_terminal::theme::palette(&ctx.style().visuals);
         let session = self.shows_session(ctx);
+        let on_today = self.project == Some(ProjectPage::Today)
+            && !(session || self.geni.open || self.account_open);
+        let dialogs = !self.mishap.hides_dialogs(on_today);
         let fill = if first_use || offline {
             colors.paper
         } else if self.covered(ctx) {
@@ -972,8 +987,13 @@ impl eframe::App for Phone {
         // previous result. Keep polling even when that frame had no new touch
         // input, e.g. a queued action just released by a background refresh.
         if active {
-            self.show_problem(ctx, session || first_use || offline);
-            self.show_invitation(ctx, frame);
+            // Both notes have the same place.
+            if !self.mishap.show(ctx) {
+                self.show_problem(ctx, session || first_use || offline);
+            }
+            if dialogs {
+                self.show_invitation(ctx, frame);
+            }
             if !offline {
                 self.read_on(ctx);
             }
@@ -989,6 +1009,7 @@ impl eframe::App for Phone {
             self.keyboard.show_again(&self.android, ctx);
             self.report_reload_state(ctx);
         }
+        view::pass_is_whole(ctx);
     }
 }
 
@@ -1028,6 +1049,7 @@ fn android_main(app: AndroidApp) {
             .with_tag("TogleNative")
             .with_max_level(log::LevelFilter::Info),
     );
+    failed::log_places();
     let options = crate::android_options(app.clone());
     if let Err(error) = eframe::run_native(
         window_name(),

@@ -95,7 +95,7 @@ pub(super) struct Forms {
     code: Zeroizing<String>,
     invitation: Zeroizing<String>,
     name: String,
-    pending: Option<Request>,
+    pub(super) pending: Option<Request>,
     canceling: bool,
     sent: bool,
     show_invitation: bool,

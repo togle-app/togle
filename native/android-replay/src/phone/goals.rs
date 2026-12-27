@@ -10,6 +10,7 @@ use std::{
 };
 use togle_native_terminal::{
     agent_setup::{DeviceAgentResult, DeviceAgentSetup},
+    lend,
     pages::{
         computers::Computer,
         goals::{
@@ -207,7 +208,8 @@ impl Planning {
 }
 
 /// A request that its computer has not answered yet.
-enum Sent {
+#[derive(Clone)]
+pub(super) enum Sent {
     Change { device: String, command: Command },
     Setup { device: String },
 }
@@ -219,7 +221,7 @@ pub(super) struct Goals {
     shown: Option<Key>,
     /// A change that waits for the one connection.
     queued: Option<(String, Command)>,
-    sent: Option<Sent>,
+    pub(super) sent: Option<Sent>,
     /// The plans whose start no computer confirmed or refused yet.
     starts: Starts,
     note: Option<(String, Instant)>,
@@ -603,9 +605,15 @@ impl Phone {
     }
 
     fn show_planner(&mut self, ctx: &Context) {
-        let Some(mut planning) = self.goals.planning.take() else {
-            return;
-        };
+        lend::open(
+            self,
+            |phone| &mut phone.goals.planning,
+            |phone, planning| phone.draw_planner(ctx, planning),
+        );
+    }
+
+    /// Draws the form of a goal, and says whether it stays open.
+    fn draw_planner(&mut self, ctx: &Context, planning: &mut Planning) -> bool {
         let computers = self.computers(Instant::now());
         let chosen = computers
             .iter()
@@ -629,8 +637,8 @@ impl Phone {
             Some(Setup::Known(setup)) if planning.folder.trim().is_empty() => setup.folder.clone(),
             _ => planning.folder.clone(),
         };
-        let problem = problem_of(&planning, computer, only_reads, &profiles, roles);
-        let starting = self.goals.starting(&planning);
+        let problem = problem_of(planning, computer, only_reads, &profiles, roles);
+        let starting = self.goals.starting(planning);
         let named = planning.roles.is_some()
             || ["claude", "codex", "hermes"]
                 .iter()
@@ -677,7 +685,7 @@ impl Phone {
         for action in seen.actions {
             ctx.request_repaint();
             match action {
-                PlannerAction::Close => return,
+                PlannerAction::Close => return false,
                 PlannerAction::More => planning.more = !planning.more,
                 PlannerAction::Instructions => {
                     planning.instructions_open = !planning.instructions_open;
@@ -735,7 +743,7 @@ impl Phone {
                 PlannerAction::Start => {}
             }
         }
-        self.goals.planning = Some(planning);
+        true
     }
 
     fn show_progress(&mut self, ctx: &Context) {

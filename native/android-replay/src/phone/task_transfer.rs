@@ -248,7 +248,7 @@ impl Phone {
         let Some(personal) = self.personal_tasks.as_mut() else {
             return;
         };
-        let Some(mut transfer) = personal.transfer.take() else {
+        let Some(transfer) = &mut personal.transfer else {
             return;
         };
         let time = now().unwrap_or_default();
@@ -263,12 +263,15 @@ impl Phone {
         let id = egui::Id::new("import-phone-tasks");
         let form = Fields::new(ctx);
         let seen = view::dialog(ctx, id, form.narrow, transfer.dialog(form));
-        let action = seen.actions.into_iter().next();
-        let Some(action) = action else {
-            personal.transfer = Some(transfer);
+        let Some(action) = seen.actions.into_iter().next() else {
             return;
         };
         ctx.request_repaint();
+        // A press that fails closes the import. Nothing of it is half done,
+        // because the list and its file change in one step.
+        let Some(mut transfer) = personal.transfer.take() else {
+            return;
+        };
         if matches!(action, Action::Cancel) {
             return;
         }

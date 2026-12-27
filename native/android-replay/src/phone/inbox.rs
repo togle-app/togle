@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_terminal::{
+    lend,
     pages::{
         accounts::scope::Recipient,
         inbox::{
@@ -738,23 +739,32 @@ pub(super) fn show(
     }
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, egui::Sense::hover());
-    let mut no_search = String::new();
-    let mut no_reply = String::new();
-    let reply = match &inbox.open {
-        Some(key) => &mut inbox.papers.entry(key.clone()).or_default().reply,
-        None => &mut no_reply,
-    };
-    let before = reply.clone();
-    let fields = InboxFields {
-        search: inbox.search.as_mut().unwrap_or(&mut no_search),
-        reply,
-    };
-    let actions = page::show_inbox(ui, rect, &shown.page, fields);
-    if let Some(paper) = inbox.paper()
-        && paper.reply != before
-    {
-        paper.typed();
-    }
+    // A letter that someone typed also counts when the page fails after it.
+    let before = inbox.paper().map(|paper| paper.reply.clone());
+    let actions = lend::taken(
+        inbox,
+        before,
+        |inbox, _| {
+            let mut no_search = String::new();
+            let mut no_reply = String::new();
+            let reply = match &inbox.open {
+                Some(key) => &mut inbox.papers.entry(key.clone()).or_default().reply,
+                None => &mut no_reply,
+            };
+            let fields = InboxFields {
+                search: inbox.search.as_mut().unwrap_or(&mut no_search),
+                reply,
+            };
+            page::show_inbox(ui, rect, &shown.page, fields)
+        },
+        |inbox, before| {
+            if let Some((paper, before)) = inbox.paper().zip(before)
+                && paper.reply != before
+            {
+                paper.typed();
+            }
+        },
+    );
     let mut effect = None;
     for action in actions {
         ctx.request_repaint();

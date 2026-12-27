@@ -15,7 +15,8 @@ pub(in crate::phone) struct Profiles {
     pub computer: Option<String>,
     /// What each computer said, or why nobody knows.
     known: BTreeMap<String, Result<Box<DeviceAgentSetup>, String>>,
-    asked: Option<String>,
+    /// The computer that has not answered yet.
+    pub asked: Option<String>,
 }
 
 impl Profiles {

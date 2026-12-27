@@ -7,6 +7,7 @@ use eframe::egui::{
     text_edit::TextEditState,
 };
 use togle_native_terminal::{
+    lend,
     pages::geni::{CommandRow, Guide, GuideAction, Info, InfoAction, guide, info},
     ui::assistant::{Command as Typed, Known, Listed, Names, TaskList, commands},
 };
@@ -110,10 +111,25 @@ impl Panel {
 
     /// Shows what lies over the page, and does what someone decides there.
     pub(super) fn dialogs(&mut self, ctx: &Context, agents: &Agents, desktop: &str, host: &str) {
-        let Some(mut dialog) = self.dialog.take() else {
-            return;
-        };
-        let open = match &mut dialog {
+        let closed = lend::open(
+            self,
+            |panel| &mut panel.dialog,
+            |panel, dialog| panel.show_dialog(ctx, dialog, agents, (desktop, host)),
+        );
+        if closed.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Draws it, and says whether it stays open.
+    fn show_dialog(
+        &mut self,
+        ctx: &Context,
+        dialog: &mut Dialog,
+        agents: &Agents,
+        (desktop, host): (&str, &str),
+    ) -> bool {
+        match dialog {
             Dialog::Guide { query, wrong } => {
                 // The examples name a project that this phone sees there.
                 let report = agents.last_report(desktop);
@@ -157,11 +173,6 @@ impl Panel {
                     .to_owned(),
                 Some("No GitHub setup or request was started."),
             ),
-        };
-        if open {
-            self.dialog = Some(dialog);
-        } else {
-            ctx.request_repaint();
         }
     }
 

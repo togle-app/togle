@@ -708,6 +708,28 @@ mod hardware {
         assert!(page.commands().is_empty());
     }
 
+    /// The frame after the sheet failed before it drew the sheet again.
+    #[test]
+    fn letters_after_a_failed_frame_stay_out_of_the_terminal_below_a_sheet() {
+        use togle_native_terminal::view::{pass_begins, pass_is_whole};
+
+        let mut page = Page::connected(&KeptScreens::default());
+        page.page.wants_keys = true;
+        assert!(input(&mut page, Vec::new()));
+        let ctx = page.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            let sheet = egui::Modal::new(egui::Id::new("a sheet"));
+            sheet.show(ctx, |ui| ui.allocate_space(vec2(9., 9.)));
+        });
+        pass_begins(&ctx);
+        let _ = ctx.run(RawInput::default(), |_| {});
+        assert!(!input(&mut page, letter()));
+        assert!(!page.page.keys.active && page.commands().is_empty());
+        pass_is_whole(&ctx);
+        input(&mut page, letter());
+        assert_eq!(page.commands().len(), 1);
+    }
+
     #[test]
     fn typing_during_navigation_does_not_write_to_either_tab() {
         let mut page = Page::connected(&KeptScreens::default());

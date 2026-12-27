@@ -1,6 +1,7 @@
 use super::*;
 use crate::phone::projects::Services;
 use serde_json::json;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use togle_native_terminal::pages::{
     jobs::checks::{AWAY, FIXED},
     status::{self as page, Control, ELSEWHERE, EXPIRED, REVIEW},
@@ -585,6 +586,28 @@ fn the_sheet_leads_to_the_agent_that_this_phone_may_ask() {
     assert_eq!(button(&mut shares, None), (None, true));
     shares.services.failed(Page::Inbox, "pc");
     assert_eq!(button(&mut shares, Some(&access)).0, None);
+}
+
+/// This screen has none of Togle's fonts, so the frame fails at the first word
+/// of the sheet.
+#[test]
+fn the_sheet_is_still_open_after_a_frame_that_failed() {
+    let mut shares = Shares::new();
+    shares.opens_status();
+    let found = of(shares.services.feed(Page::Inbox), |_| false);
+    let known = status::Known {
+        summary: &|_| false,
+        agent: &|_| None,
+    };
+    let checks = &mut shares.checks;
+    let ctx = eframe::egui::Context::default();
+    let drawn = catch_unwind(AssertUnwindSafe(|| {
+        ctx.run(Default::default(), |ctx| {
+            checks.show_status(ctx, &found, &known);
+        })
+    }));
+    assert!(drawn.is_err());
+    assert!(matches!(shares.control(), Control::Waiting(_)));
 }
 
 #[test]

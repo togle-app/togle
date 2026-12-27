@@ -235,7 +235,10 @@ impl Phone {
         for action in seen.actions {
             self.follow_today(&ctx, &board, action);
         }
-        self.show_goals(&ctx);
+        // They wait while Today itself fails.
+        if !self.mishap.hides_dialogs(true) {
+            self.show_goals(&ctx);
+        }
         self.read_reply(&ctx, listens.as_ref());
     }
 

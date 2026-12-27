@@ -232,7 +232,7 @@ impl LiveTerminal {
             || (self.keys.paste.is_none()
                 && (!ui.is_enabled()
                     || egui::Popup::is_any_open(ui.ctx())
-                    || ui.memory(|memory| memory.top_modal_layer().is_some())))
+                    || view::under_dialog(ui.ctx())))
         {
             self.stop_typing(ui);
             return false;
