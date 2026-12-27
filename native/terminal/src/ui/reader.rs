@@ -1,6 +1,6 @@
 //! What a screen reader is told about the keyboard focus and about texts.
 use egui::{
-    Context, FullOutput, Id, Plugin, ViewportId,
+    Context, Event, FullOutput, Id, ImeEvent, Plugin, ViewportId,
     accesskit::{NodeId, Role, TreeUpdate},
 };
 use std::{collections::HashMap, time::Duration};
@@ -24,7 +24,7 @@ struct Reader {
     shown: HashMap<Id, Id>,
     /// When one of them last changed for the reader.
     changed: Option<f64>,
-    /// Who had the keyboard then.
+    /// Who had the keyboard then, as far as the reader knows.
     focus: Option<Id>,
     /// This frame lacks a text. The reader would lose the one that it has, so
     /// it hears nothing of the frame.
@@ -60,7 +60,19 @@ impl Plugin for Reader {
         }
         let focus = ctx.memory(|memory| memory.focused());
         let shown = std::mem::take(&mut self.shown);
-        self.hurries = self.waits && focus != self.focus;
+        // A program answers a key only later. News of the key alone would
+        // start the wait again, just before its answer.
+        let terminal = |id: Id| self.known.contains_key(&id) || shown.contains_key(&id);
+        let typed = focus.is_some_and(|id| !terminal(id))
+            && ctx.input(|input| input.events.iter().any(types));
+        let news = typed || focus != self.focus;
+        if !self.waits && ctx.will_discard() {
+            // Nobody hears of this pass. The next one of the same frame has
+            // the news, but not the events.
+            self.hurries |= news;
+            return;
+        }
+        self.hurries = self.waits && news;
         if self.hurries {
             ctx.request_repaint();
         }
@@ -86,9 +98,25 @@ impl Plugin for Reader {
         let there = update.nodes.iter().any(|(id, _)| *id == update.focus);
         if !there && let Some(tree) = &update.tree {
             update.focus = tree.root;
+            if self.main {
+                // The control itself is news as soon as it is there.
+                self.focus = None;
+            }
         }
         close_texts(update);
     }
+}
+
+/// Whether this can change a text field or move the cursor in it.
+fn types(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key { pressed: true, .. }
+            | Event::Text(_)
+            | Event::Paste(_)
+            | Event::Cut
+            | Event::Ime(ImeEvent::Preedit(_) | ImeEvent::Commit(_))
+    )
 }
 
 /// A text that ends with a line break has an empty last line. From the end of
