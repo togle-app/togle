@@ -21,7 +21,7 @@ mod chat;
 mod computers;
 pub(crate) use computers::Computer as PairedComputer;
 mod directory;
-pub(crate) use directory::{Listed, Reach, Selection as PairedSelection};
+pub(crate) use directory::{Listed, Reach, Selection as PairedSelection, Told};
 mod dev_reload;
 mod drafts;
 mod entry;

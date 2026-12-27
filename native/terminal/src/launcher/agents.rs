@@ -5,6 +5,7 @@ mod changes;
 mod drag;
 mod editor;
 mod folds;
+mod last;
 pub(super) mod menu;
 mod paired;
 pub(super) mod pins;
@@ -18,18 +19,20 @@ use crate::{
         paired::Target as Shared,
         places::{self, Places, Report},
     },
-    devices::PairedSessions,
+    devices::{Listed, PairedSessions},
     quick_task::GroupPicker,
     tasks::{TaskPanel, TaskTarget},
 };
 use changes::Basis;
 use editor::{Dismiss, Editor};
 use eframe::egui::{Context, Ui};
+use last::Last;
 use menu::About;
 use plan::{Facts, Group, Plan, Shown, Target, Which};
 use std::{
     collections::{BTreeSet, HashMap},
     path::PathBuf,
+    rc::Rc,
     time::{Instant, SystemTime},
 };
 use togle_native_host::Client;
@@ -67,6 +70,12 @@ pub(super) struct AgentList {
     revealed: Option<String>,
     places: Places<u64>,
     drag: drag::Drag,
+    /// The last rows of the sidebar and of the wide list. One frame can show
+    /// both.
+    last: [Option<Last>; 2],
+    /// How often the rows were arranged.
+    #[cfg(test)]
+    built: usize,
     /// The page of the sidebar.
     pub(super) kept: Kept,
 }
@@ -288,57 +297,112 @@ impl AgentList {
         ui: &Ui,
         view: View<'_>,
         wide: Option<(&str, Filter)>,
-    ) -> Plan {
-        // The groups that someone drags an agent over stay as they were, while
-        // the host goes on sorting others.
-        let held = self.drag.begin_frame(ui.ctx());
-        let still = places::aims(ui);
-        self.places.follow(view.rows.iter().map(standing), still);
-        let paired = view.paired.listed(still);
+    ) -> Rc<Plan> {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let mut facts = Facts {
+        self.arrange_at(ui, view, wide, now)
+    }
+
+    fn arrange_at(
+        &mut self,
+        ui: &Ui,
+        view: View<'_>,
+        wide: Option<(&str, Filter)>,
+        now: u64,
+    ) -> Rc<Plan> {
+        // The groups that someone drags an agent over stay as they were, while
+        // the host goes on sorting others.
+        let held = self.drag.begin_frame(ui.ctx());
+        let groups = held.as_deref();
+        let still = places::aims(ui);
+        let at = Instant::now();
+        self.places.follow(view.rows.iter().map(standing), still);
+        view.paired.settle(at, still);
+        let (search, filter) = wide.unwrap_or_default();
+        let search = search.trim().to_lowercase();
+        self.sifted.follow(&search, filter);
+        let list = usize::from(wide.is_some());
+        if let Some(last) = &self.last[list] {
+            let facts = self.facts(&view, groups, &[], now);
+            let shown = self.shown(wide.is_some(), &search, filter);
+            if last.fits(&facts, &shown, view.paired, at) {
+                // What `Last` leaves out would stay old in the window. Each
+                // test that shows the list looks for that.
+                #[cfg(all(test, debug_assertions))]
+                {
+                    let paired = view.paired.list(at);
+                    let facts = self.facts(&view, groups, &paired, now);
+                    let same = *last.plan == Plan::build(&facts, &shown);
+                    assert!(same, "the list is old");
+                }
+                return last.plan.clone();
+            }
+        }
+        let paired = view.paired.list(at);
+        let came = view.front.is_some() && view.front != self.front;
+        let home = came.then(|| self.facts(&view, groups, &paired, now).home());
+        let home = home.flatten();
+        let seek = home.is_some();
+        if let Some(home) = home {
+            self.revealed = self.folds.reveal(home);
+            self.front.clone_from(&view.front);
+        } else if view.front.is_none() {
+            self.front = None;
+        }
+        let facts = Facts {
+            seek,
+            ..self.facts(&view, groups, &paired, now)
+        };
+        let shown = self.shown(wide.is_some(), &search, filter);
+        let plan = Rc::new(Plan::build(&facts, &shown));
+        let last = Last::new(plan.clone(), &facts, &shown, view.paired.told(at));
+        self.last[list] = Some(last);
+        #[cfg(test)]
+        {
+            self.built += 1;
+        }
+        plan
+    }
+
+    /// `groups` are the ones that someone saw who drags an agent now.
+    fn facts<'a>(
+        &'a self,
+        view: &'a View<'_>,
+        groups: Option<&'a AgentGroups>,
+        paired: &'a [Listed<'a>],
+        now: u64,
+    ) -> Facts<'a> {
+        Facts {
             computer: view.computer,
             rows: view.rows,
-            groups: held.as_deref().unwrap_or(&self.groups),
+            groups: groups.unwrap_or(&self.groups),
             names: &self.names,
             places: &self.places,
             tasks: view.tasks,
-            paired: &paired,
+            paired,
             pins: self.pins.all(),
             leads: view.leads,
-            front: view.front,
+            front: view.front.clone(),
             seek: false,
-            revealed: None,
+            revealed: self.revealed.as_deref(),
             held: self.drag.held(),
             aimed: self.drag.aimed(),
             entered: self.drag.entered(),
             now,
-        };
-        if facts.front.is_none() {
-            self.front = None;
-        } else if facts.front != self.front
-            && let Some(home) = facts.home()
-        {
-            self.revealed = self.folds.reveal(home);
-            self.front.clone_from(&facts.front);
-            facts.seek = true;
         }
-        facts.revealed = self.revealed.as_deref();
-        let (search, filter) = wide.unwrap_or_default();
-        let search = search.trim().to_lowercase();
-        self.sifted.follow(&search, filter);
-        let all = Which::All;
-        let shown = Shown {
-            which: if wide.is_some() { &self.which } else { &all },
-            search: &search,
+    }
+
+    fn shown<'a>(&'a self, wide: bool, search: &'a str, filter: Filter) -> Shown<'a> {
+        static ALL: Which = Which::All;
+        Shown {
+            which: if wide { &self.which } else { &ALL },
+            search,
             filter,
             folds: &self.folds,
             closed: &self.sifted.closed,
-        };
-        Plan::build(&facts, &shown)
+        }
     }
 
     /// Opens or closes a row.

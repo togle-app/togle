@@ -26,14 +26,16 @@ pub(crate) struct Report<K> {
     pub updated: u64,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct Known {
     place: Place,
     answer: Option<u64>,
 }
 
-pub(crate) struct Places<K>(HashMap<K, Known>);
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Places<K: Eq + Hash>(HashMap<K, Known>);
 
-impl<K> Default for Places<K> {
+impl<K: Eq + Hash> Default for Places<K> {
     fn default() -> Self {
         Self(HashMap::new())
     }

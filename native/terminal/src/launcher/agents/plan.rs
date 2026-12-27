@@ -149,7 +149,7 @@ impl Shown<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(in crate::launcher) struct Plan {
     /// The page of the sidebar has it too, as long as it shows it.
     pub tree: Rc<Tree>,
@@ -308,6 +308,12 @@ impl Facts<'_> {
                     | SessionStatus::Failed
             )
             && !SessionFilter::Recent.matches(status, row.updated_at, self.now)
+    }
+
+    /// Until then no session gets too old only because time goes on.
+    pub fn until(&self) -> u64 {
+        let turns = |row: &Session| SessionFilter::Recent.turns(row.updated_at, self.now);
+        self.rows.iter().filter_map(turns).min().unwrap_or(u64::MAX)
     }
 }
 
