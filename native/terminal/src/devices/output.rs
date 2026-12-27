@@ -8,7 +8,7 @@ use crate::{
 };
 use eframe::egui::Context;
 use togle_native_host::Client;
-use togle_native_terminal::ui::provider_for;
+use togle_native_terminal::{lend, ui::provider_for};
 use togle_session::{PairedChatAction, PairedChatPrompt, PairedQueue, shell::UNCLEAR};
 
 struct Talk<'a> {
@@ -19,22 +19,26 @@ struct Talk<'a> {
 impl PairedSessions {
     /// Someone decides about an output, also while the conversation shows.
     pub(super) fn shell_output(&mut self, ctx: &Context, client: &mut Client) {
-        // The dialog reads the draft while it changes its own words.
-        let mut help = std::mem::take(&mut self.terminals.help);
         let asked = self.terminals.asked.take();
         let mut to = Talk {
             paired: self,
             client,
         };
-        let mut note = None;
-        if let Some(number) = asked {
-            let place = to.place().map(|_| ());
-            if let Some((shell, name)) = to.paired.terminals.shell(number) {
-                note = help.read(ctx, shell, name, place);
-            }
-        }
-        let note = note.or(help.output(ctx, &mut to));
-        self.terminals.help = help;
+        // The dialog reads the draft while it changes its own words.
+        let note = lend::part(
+            &mut to,
+            |to| &mut to.paired.terminals.help,
+            |to, help| {
+                let mut note = None;
+                if let Some(number) = asked {
+                    let place = to.place().map(|_| ());
+                    if let Some((shell, name)) = to.paired.terminals.shell(number) {
+                        note = help.read(ctx, shell, name, place);
+                    }
+                }
+                note.or(help.output(ctx, to))
+            },
+        );
         if let Some(note) = note {
             self.terminals.tell(note);
         }

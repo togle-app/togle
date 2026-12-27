@@ -4,14 +4,17 @@ mod page;
 
 use super::{Answers, ChatControls, LocalDelivery, RunBy};
 use eframe::egui::{Id, Ui};
-use togle_native_terminal::ui::{
-    self as shared, Asks, BannerButton, Density, MessageAction, MessageQueue, QueueAction,
-    ReplyAction, ReplyBox, ReplyDock, Said, Talk, TalkKey, TerminalQuestion, Ticks, Turn,
-    Uncertain, Waiting, banner, chat_band, chat_foot, foot_note, foot_problem,
-    page::SmallStyle,
-    request::{Asker, Decision, Offered, RequestCard},
-    typing::{press_talk, talk},
-    unconfirmed_note,
+use togle_native_terminal::{
+    lend,
+    ui::{
+        self as shared, Asks, BannerButton, Density, MessageAction, MessageQueue, QueueAction,
+        ReplyAction, ReplyBox, ReplyDock, Said, Talk, TalkKey, TerminalQuestion, Ticks, Turn,
+        Uncertain, Waiting, banner, chat_band, chat_foot, foot_note, foot_problem,
+        page::SmallStyle,
+        request::{Asker, Decision, Offered, RequestCard},
+        typing::{press_talk, talk},
+        unconfirmed_note,
+    },
 };
 use togle_session::{
     ChatMeta, PairedChatAction, PairedChatMessage, PairedChatPrompt, PairedChatRequest,
@@ -310,11 +313,15 @@ impl ChatPane<'_> {
 
     fn foot(&mut self, ui: &mut Ui, field: Id, pressed: &mut Pressed) {
         if self.fresh() {
-            let mut answers = std::mem::take(&mut self.chat.local.answers);
-            for request in &self.chat.view.pending {
-                self.request(ui, request, &mut answers, pressed);
-            }
-            self.chat.local.answers = answers;
+            lend::part(
+                self,
+                |pane| &mut pane.chat.local.answers,
+                |pane, answers| {
+                    for request in &pane.chat.view.pending {
+                        pane.request(ui, request, answers, pressed);
+                    }
+                },
+            );
         }
         let reopens = self.reopens();
         if reopens {
@@ -676,10 +683,14 @@ impl ChatPane<'_> {
         }
         shared::reply_quote(ui, field, &mut self.chat.local.quote);
         let voice = talk(ui.ctx());
-        let mut draft = std::mem::take(&mut self.chat.local.draft);
-        let reply = self.rules(false, voice.as_ref());
-        let shown = reply.show(ui, DESKTOP, field, &mut draft, |_| {});
-        self.chat.local.draft = draft;
+        let shown = lend::part(
+            self,
+            |pane| &mut pane.chat.local.draft,
+            |pane, draft| {
+                let reply = pane.rules(false, voice.as_ref());
+                reply.show(ui, DESKTOP, field, draft, |_| {})
+            },
+        );
         match shown.action {
             Some(MessageAction::Send) => {
                 pressed.action = Some(PairedChatAction::Send {
