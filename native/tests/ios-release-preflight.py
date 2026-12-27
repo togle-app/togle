@@ -63,10 +63,31 @@ class ReleasePreflight(unittest.TestCase):
             "TOGLE_NATIVE_IOS_RELEASE_CHANNEL": "production",
             "TOGLE_PRODUCTION_ACCOUNT_URL": "https://production.example.com/",
             "TOGLE_PRODUCTION_ACCOUNT_KEY": "sb_publishable_production_fixture",
-            "TOGLE_PRODUCTION_RELAY": "wss://production.togle.app/v1",
+            "TOGLE_PRODUCTION_RELAY": "wss://prod-relay.togle.app/v1",
         })
         self.assertEqual(production[:5], ("production", "app.togle.mobile.production", "Togle", "0.1.0", "70.1"))
         self.assertEqual(production[-3], "https://production.example.com")
+        self.assertEqual(production[-1], PREFLIGHT["PRODUCTION_RELAY"])
+
+    def test_production_accepts_only_its_own_relay(self):
+        for relay in (
+            PREFLIGHT["BETA_RELAY"],
+            "wss://dev-relay.togle.app/v1",
+            "wss://production.togle.app/v1",
+            "wss://prod-relay.example.com/v1",
+            "wss://prod-relay.togle.app.example.com/v1",
+            "wss://prod-relay.togle.app:8443/v1",
+            "wss://prod-relay.togle.app",
+            "ws://prod-relay.togle.app/v1",
+            "",
+        ):
+            with self.subTest(relay=relay), self.assertRaises(ValueError):
+                self.release_config(self.config | {
+                    "TOGLE_NATIVE_IOS_RELEASE_CHANNEL": "production",
+                    "TOGLE_PRODUCTION_ACCOUNT_URL": "https://production.example.com/",
+                    "TOGLE_PRODUCTION_ACCOUNT_KEY": "sb_publishable_production_fixture",
+                    "TOGLE_PRODUCTION_RELAY": relay,
+                })
 
     def test_rejects_unsafe_release_inputs(self):
         for overrides in (

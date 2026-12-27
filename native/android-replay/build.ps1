@@ -75,6 +75,7 @@ function Get-TogleAndroidReleaseServices {
     param([string] $Channel)
     $betaOrigin = "https://ipqnsfzjepjhdbbpwjfu.supabase.co"
     $betaRelay = "wss://togle-courier.togle.app/v1"
+    $productionRelayHost = "prod-relay.togle.app"
     if ($Channel -eq "beta") {
         $account = $env:TOGLE_ACCOUNT_SUPABASE_URL
         $public = $env:TOGLE_ACCOUNT_SUPABASE_KEY
@@ -90,13 +91,13 @@ function Get-TogleAndroidReleaseServices {
         $accountUri.Scheme -ne "https" -or $accountUri.IsLoopback -or $accountUri.Host.EndsWith(".") -or
         $accountUri.AbsolutePath -ne "/" -or $accountUri.UserInfo -or $accountUri.Query -or $accountUri.Fragment -or
         ![Uri]::TryCreate($relay, [UriKind]::Absolute, [ref]$relayUri) -or
-        $relayUri.Scheme -ne "wss" -or !$relayUri.IsDefaultPort -or !$relayUri.Host.EndsWith(".togle.app") -or
+        $relayUri.Scheme -ne "wss" -or !$relayUri.IsDefaultPort -or
         $relayUri.AbsolutePath -ne "/v1" -or $relayUri.UserInfo -or $relayUri.Query -or $relayUri.Fragment) {
         throw "Configure an HTTPS account origin and the WSS Togle relay for the selected release channel."
     }
     $origin = $accountUri.GetLeftPart([UriPartial]::Authority)
     if (($Channel -eq "beta" -and $origin -ne $betaOrigin) -or
-        ($Channel -eq "production" -and ($accountUri.Host -eq ([Uri]$betaOrigin).Host -or $relayUri.Host -eq ([Uri]$betaRelay).Host))) {
+        ($Channel -eq "production" -and ($accountUri.Host -eq ([Uri]$betaOrigin).Host -or $relayUri.Host -cne $productionRelayHost))) {
         throw "Use the account and relay for the selected release channel."
     }
     $isPublic = $public -cmatch '^sb_publishable_[A-Za-z0-9_-]+$'
