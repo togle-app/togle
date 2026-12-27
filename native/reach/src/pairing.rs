@@ -277,7 +277,7 @@ impl SavedMembership {
             serde_json::from_str(data).map_err(|_| anyhow!("Could not read the saved pairing"))?;
         ensure!(
             saved.format == 1 && saved.scope == scope,
-            "This pairing belongs to a different Dev channel"
+            "This pairing belongs to another Togle service"
         );
         Ok(saved)
     }

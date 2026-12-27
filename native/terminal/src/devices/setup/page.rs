@@ -106,6 +106,7 @@ impl Devices {
             status.notice.clone()
         };
         page.extend(news.map(|words| Part::Line(Line::Small(words))));
+        page.extend(kept_elsewhere(status).map(|words| Part::Line(Line::Small(words))));
         page.extend(error);
         if count > 1 {
             page.push(Part::Tiles(tiles(

@@ -2984,6 +2984,33 @@ pub struct DeviceSetup {
     pub manager: Option<DeviceManager>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub server_recipients: Vec<server_setup::sharing::Recipient>,
+    /// What this computer keeps of another Togle service, while it is in no
+    /// group of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<Elsewhere>,
+}
+
+/// What a device has from another Togle service. It stays as it is while the
+/// device uses this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Elsewhere {
+    Pairing,
+    SignIn,
+}
+
+impl Elsewhere {
+    /// What a person reads about it. `device` is the kind of this device.
+    pub fn words(self, device: &str) -> String {
+        match self {
+            Self::Pairing => format!(
+                "This {device} is paired through another Togle service. That pairing is kept and works again with that service."
+            ),
+            Self::SignIn => format!(
+                "This {device} is signed in to another Togle service. That sign-in is kept."
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

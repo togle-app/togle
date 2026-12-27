@@ -1,8 +1,18 @@
 //! Pairing-specific operations backed by the shared device vault.
+use super::Connection;
 pub(crate) use crate::vault::{Record, Vault};
 use anyhow::{Result, anyhow, ensure};
 use sha2::Sha256;
+use std::path::Path;
 use zeroize::Zeroizing;
+
+/// The records of the Togle service that this host uses.
+pub(super) fn open(root: &Path) -> Result<Vault> {
+    match Connection::configured() {
+        Some(connection) => Vault::of(root, &connection.service()),
+        None => Vault::new(root),
+    }
+}
 
 impl Vault {
     pub fn paired_conversation_id(&self, material: &[u8]) -> Result<String> {
@@ -30,3 +40,6 @@ impl Vault {
         Ok(format!("{:x}", tag.finalize().into_bytes()))
     }
 }
+
+#[cfg(test)]
+mod tests;

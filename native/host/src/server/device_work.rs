@@ -62,7 +62,7 @@ impl Host {
             }
         }
         for device in schedules {
-            if !standing.has(&device) {
+            if !standing.has(&device) && standing.knows(&device) {
                 let _ = self.workspace.pause_all_from_device(&device);
             }
         }

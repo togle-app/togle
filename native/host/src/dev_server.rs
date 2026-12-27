@@ -320,6 +320,34 @@ mod tests {
             }
         }
     }
+    /// The server keeps its group of another relay. For the configured one it
+    /// is a new server.
+    #[test]
+    fn a_pairing_through_another_service_does_not_count_here() {
+        let info = DeviceSetup {
+            elsewhere: Some(togle_session::Elsewhere::Pairing),
+            ..setup()
+        };
+        assert_eq!(state(&info, EMAIL), Status::SignedOut);
+        let sent = run(request(Operation::SendCode), |action| {
+            let mut info = info.clone();
+            if matches!(action, Action::SendDeviceCode { .. }) {
+                info.notice = Some(SENT_NOTICE.into());
+            }
+            Some(info)
+        });
+        assert_eq!(sent, Some(Status::CodeSent));
+        let signed_in = DeviceSetup {
+            email: Some(EMAIL.into()),
+            ..info
+        };
+        let joined = run(request(join()), |action| {
+            let mut info = signed_in.clone();
+            info.busy = matches!(action, Action::JoinDeviceGroup { .. });
+            Some(info)
+        });
+        assert_eq!(joined, Some(Status::WaitingForApproval));
+    }
     #[test]
     fn the_correct_identity_can_only_request_a_new_membership_and_must_wait_for_approval() {
         let mut calls = 0;

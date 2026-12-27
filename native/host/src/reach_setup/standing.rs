@@ -6,12 +6,12 @@ use super::{
     access::Access,
     broker::{shared_folder, shares},
     now,
-    vault::{Record, Vault},
+    vault::{self, Record, Vault},
 };
 #[cfg(test)]
 pub(crate) mod fixture;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::path::Path;
 use togle_native_reach::{JoinedDevice, Pass, Roster};
 use togle_session::{FromDevice, QueuedMessage, WorkspaceView};
@@ -21,14 +21,22 @@ use togle_session::{FromDevice, QueuedMessage, WorkspaceView};
 pub(crate) struct Standing {
     /// `None` while this computer is in no group.
     joined: Option<JoinedDevice>,
+    /// This computer also keeps the group of another Togle service.
+    elsewhere: bool,
     at: u64,
 }
 
 impl Standing {
     fn read(root: &Path) -> Result<Self> {
         let at = now()?;
-        let Some(data) = Vault::new(root)?.read(Record::Membership)? else {
-            return Ok(Self { joined: None, at });
+        let vault = vault::open(root)?;
+        let elsewhere = vault.elsewhere(Record::Membership)?;
+        let Some(data) = vault.read(Record::Membership)? else {
+            return Ok(Self {
+                joined: None,
+                elsewhere,
+                at,
+            });
         };
         let connection = Connection::configured().context("Device connections are unavailable")?;
         let scope = connection.scope();
@@ -37,7 +45,11 @@ impl Standing {
         } else {
             Some(JoinedDevice::restore(&data, &scope, at)?.1)
         };
-        Ok(Self { joined, at })
+        Ok(Self {
+            joined,
+            elsewhere,
+            at,
+        })
     }
 
     /// The group and the pass that this device asked with, if both still count.
@@ -50,6 +62,16 @@ impl Standing {
     pub fn has(&self, device: &str) -> bool {
         let joined = self.joined.as_ref();
         joined.is_some_and(|joined| joined.roster.trusted(device, self.at).is_some())
+    }
+
+    /// Whether this group can tell anything about the device. One that it never
+    /// had can belong to the group of another Togle service. That group comes
+    /// back with its service, so nothing of its devices ends until then.
+    pub fn knows(&self, device: &str) -> bool {
+        let joined = self.joined.as_ref();
+        !self.elsewhere
+            || self.has(device)
+            || joined.is_some_and(|joined| joined.roster.was_removed(device))
     }
 
     /// Whether it left the group, also when it is back since then. `joined` is
@@ -96,6 +118,10 @@ impl Standing {
         from: &FromDevice,
         folder: &Path,
     ) -> Result<Option<String>> {
+        ensure!(
+            self.knows(&from.device),
+            "This device belongs to a group of another Togle service"
+        );
         let shared = shared_folder().filter(|shared| shares(shared, folder));
         let (Some((book, pass)), Some(shared)) = (self.pass(from), shared) else {
             return Ok(None);
@@ -120,11 +146,11 @@ impl Setup {
     }
 
     /// Whether all work here is the owner's, because no device ever had a right
-    /// to start any. Both records stay after they were written once.
+    /// to start any. Both records stay after they were written once, and the
+    /// group of every Togle service counts.
     pub(crate) fn no_device_started(&self) -> Result<bool> {
         let vault = Vault::new(&self.root)?;
-        Ok(vault.read(Record::Membership)?.is_none()
-            || vault.read(Record::ProjectTaskGrants)?.is_none())
+        Ok(!vault.anywhere(Record::Membership)? || !vault.anywhere(Record::ProjectTaskGrants)?)
     }
 
     /// Names the waiting messages of devices without access. An agent asks
