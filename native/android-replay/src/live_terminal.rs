@@ -29,8 +29,9 @@ mod typed;
 #[path = "live_terminal/worker.rs"]
 mod worker;
 use super::{
-    Answer, Connection, Operation, ProjectPage, agents::SessionHost, clipboard::Clipboard,
-    connect_device, remote_operation, session_bar::OverGeni, task_list::SessionAction,
+    Answer, Connection, Operation, ProjectPage, agents::SessionHost, chat_update,
+    clipboard::Clipboard, connect_device, remote_operation, session_bar::OverGeni,
+    task_list::SessionAction,
 };
 use anyhow::Result;
 pub(super) use asks::permission;
@@ -284,6 +285,7 @@ impl LiveTerminal {
             input,
             shared: self.shared.clone(),
             generation: crate::foreground::generation(),
+            chat: None,
         };
         let started = std::thread::Builder::new()
             .name("togle-phone-terminal".into())

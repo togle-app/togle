@@ -1265,63 +1265,11 @@ impl DeviceReader {
     }
 
     fn chat_page(&mut self, task: &str, before: Option<&str>) -> Result<DeviceChat> {
-        ensure!((1..=200).contains(&task.len()), "Invalid conversation ID");
-        let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
-        let mut query = json!({"kind": "session", "task": task, "view": "chat", "longReplies":true,"native_history": true, "native_drafts": true});
-        if let Some(before) = before {
-            query["before"] = json!(before);
-        } else {
-            query["native_receipts"] = json!(true);
-            query["native_continue"] = json!(true);
-            query["native_answers"] = json!(true);
-        }
-        let request = json!({"kind": "phone-read", "n": id, "at": now()?, "query": query});
+        let (id, request) = chat_request(task, before)?;
         let reply = self.query(&request, |note| {
             note["kind"] == "phone-report" && note["n"] == id
         })?;
-        let report = &reply["report"];
-        if report["kind"] == "unavailable" {
-            return Err(NotShared.into());
-        }
-        let mut report: DeviceChat = serde_json::from_value(report.clone())
-            .context("The host sent an invalid conversation")?;
-        ensure!(
-            report.task == task,
-            "The host returned a different conversation"
-        );
-        ensure!(
-            report
-                .conversation
-                .as_ref()
-                .is_none_or(|tag| tag.len() == 64 && tag.bytes().all(|b| b.is_ascii_hexdigit())),
-            "The host returned an invalid conversation ID"
-        );
-        report.progress = report.progress.filter(|s| {
-            !s.trim().is_empty()
-                && s.encode_utf16().count() <= 600
-                && !s.chars().any(char::is_control)
-        });
-        report.activity.truncate(32);
-        for item in &mut report.activity {
-            item.text
-                .truncate(togle_session::paired_text(&item.text).len());
-            if item.kind == "you" {
-                item.attachments.truncate(8);
-                item.attachments.retain_mut(|attachment| {
-                    attachment.name.retain(|ch| {
-                        !ch.is_control()
-                            && !matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                    });
-                    attachment
-                        .name
-                        .truncate(attachment.name.floor_char_boundary(80));
-                    attachment.picture.as_deref().is_some_and(picture_id)
-                });
-            } else {
-                item.attachments.clear();
-            }
-        }
-        Ok(report)
+        chat_report(task, &reply)
     }
 
     /// `most` is the size that this device still takes, when it wants less
@@ -1633,6 +1581,67 @@ impl DeviceReader {
             }
         }
     }
+}
+
+/// What asks a host for a page of a conversation, and the id of its answer.
+pub(crate) fn chat_request(task: &str, before: Option<&str>) -> Result<(String, Value)> {
+    ensure!((1..=200).contains(&task.len()), "Invalid conversation ID");
+    let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
+    let mut query = json!({"kind": "session", "task": task, "view": "chat", "longReplies":true,"native_history": true, "native_drafts": true});
+    if let Some(before) = before {
+        query["before"] = json!(before);
+    } else {
+        query["native_receipts"] = json!(true);
+        query["native_continue"] = json!(true);
+        query["native_answers"] = json!(true);
+    }
+    let request = json!({"kind": "phone-read", "n": id, "at": now()?, "query": query});
+    Ok((id, request))
+}
+
+/// The page in this answer, without what this device never shows.
+pub(crate) fn chat_report(task: &str, reply: &Value) -> Result<DeviceChat> {
+    let report = &reply["report"];
+    if report["kind"] == "unavailable" {
+        return Err(NotShared.into());
+    }
+    let mut report: DeviceChat =
+        serde_json::from_value(report.clone()).context("The host sent an invalid conversation")?;
+    ensure!(
+        report.task == task,
+        "The host returned a different conversation"
+    );
+    ensure!(
+        report
+            .conversation
+            .as_ref()
+            .is_none_or(|tag| tag.len() == 64 && tag.bytes().all(|b| b.is_ascii_hexdigit())),
+        "The host returned an invalid conversation ID"
+    );
+    report.progress = report.progress.filter(|s| {
+        !s.trim().is_empty() && s.encode_utf16().count() <= 600 && !s.chars().any(char::is_control)
+    });
+    report.activity.truncate(32);
+    for item in &mut report.activity {
+        item.text
+            .truncate(togle_session::paired_text(&item.text).len());
+        if item.kind == "you" {
+            item.attachments.truncate(8);
+            item.attachments.retain_mut(|attachment| {
+                attachment.name.retain(|ch| {
+                    !ch.is_control()
+                        && !matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                });
+                attachment
+                    .name
+                    .truncate(attachment.name.floor_char_boundary(80));
+                attachment.picture.as_deref().is_some_and(picture_id)
+            });
+        } else {
+            item.attachments.clear();
+        }
+    }
+    Ok(report)
 }
 
 fn picture_chunk(value: &Value, offset: usize) -> Result<(PictureFormat, usize, Vec<u8>)> {

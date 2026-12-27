@@ -23,7 +23,7 @@ mod task_page;
 mod team;
 #[path = "phone/terminal_page.rs"]
 mod terminal_page;
-use connection::{connect_device, remote_operation};
+use connection::{chat_update, connect_device, remote_operation};
 #[path = "phone/accounts.rs"]
 mod accounts;
 #[path = "phone/agents.rs"]

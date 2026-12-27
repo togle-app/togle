@@ -375,10 +375,10 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
             let result = reader.geni(serde_json::to_value(&request)?)?;
             Ok(Update::Geni(host, request, serde_json::from_value(result)?))
         }
-        Operation::Chat(host, task) => Ok(match shared(reader.chat(&task))? {
-            Some(chat) => Update::Chat(host, chat.into()),
-            None => Update::ChatUnshared(host, task),
-        }),
+        Operation::Chat(host, task) => {
+            let chat = reader.chat(&task);
+            chat_update(host, task, chat)
+        }
         Operation::EarlierRuns(host, query) => {
             let runs = reader.earlier_runs(&query)?;
             Ok(Update::EarlierRuns(host, query.target.id, runs))
@@ -466,6 +466,14 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
         }
         _ => unreachable!("Expected a paired device action"),
     }
+}
+
+/// What a page gets for its read of a conversation.
+pub(super) fn chat_update(host: String, task: String, chat: Result<DeviceChat>) -> Result<Update> {
+    Ok(match shared(chat)? {
+        Some(chat) => Update::Chat(host, chat.into()),
+        None => Update::ChatUnshared(host, task),
+    })
 }
 
 /// A conversation, or nothing when its computer does not share it any more.
