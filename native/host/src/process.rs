@@ -1077,7 +1077,7 @@ impl Line {
         if let Some(provider) = agent {
             let mut keys = self.attached.lock().unwrap();
             let mut next = keys.clone();
-            let filtered = next.filter(provider, &bytes, || {
+            let filtered = next.filter_at(Instant::now(), provider, &bytes, || {
                 let reader = self.screen_read(false)?;
                 reader.read(None, 0, None).ok()?.frame
             });
