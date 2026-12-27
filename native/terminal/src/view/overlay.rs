@@ -248,7 +248,9 @@ fn leave(ctx: &Context, gone: &[Keys]) {
         return;
     }
     let left = Left { frame, words, held };
-    ctx.data_mut(|data| data.insert_temp(left_behind(ctx.viewport_id()), left));
+    // Asked before, because it takes the same lock.
+    let id = left_behind(ctx.viewport_id());
+    ctx.data_mut(|data| data.insert_temp(id, left));
     ctx.request_repaint();
 }
 

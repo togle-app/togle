@@ -12,7 +12,7 @@ mod rest;
 mod tests;
 use early::Early;
 pub(crate) use early::{ASKS, First, OPENING, Place, SECOND, Says, TOO_MUCH, UNSENT, cursor_row};
-pub(crate) use rest::{Rest, written};
+pub(crate) use rest::{Rest, interrupts, writes, written};
 
 /// Someone types into a terminal next. What they type before it takes any
 /// words waits here.

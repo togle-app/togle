@@ -313,10 +313,10 @@ impl PairedSessions {
             self.entry.unsent = Some(why);
         }
         let unsent = match says {
-            Says::Drops(why) => Some(why),
-            _ => self.entry.unsent,
+            // Nobody can click the terminal yet.
+            Says::Drops(why) => Some(format!("{UNSENT} {why} Press Enter before you type again.")),
+            _ => self.entry.unsent.map(|why| format!("{UNSENT} {why}")),
         };
-        let unsent = unsent.map(|why| format!("{UNSENT} {why}"));
         let agent = provider_for(agent).map_or(agent, |provider| provider.label());
         let device = self.device.as_deref().unwrap_or_default();
         let device = self.catalog.name(device).unwrap_or("the paired device");
@@ -407,7 +407,7 @@ pub(super) fn early_words(pane: PaneId) -> Id {
 mod tests {
     use super::*;
     use crate::made_up_host::MadeUpHost;
-    use eframe::egui::{CentralPanel, Event, RawInput, Shape, pos2};
+    use eframe::egui::{CentralPanel, Event, Key, Modifiers, RawInput, Shape, pos2};
     use std::time::Instant;
     use togle_session::{PairedChat, Reply, SecretText};
 
@@ -511,6 +511,26 @@ mod tests {
             assert!(words.contains(UNSENT) && !words.contains("letters wait"));
         }
         assert!(paired.entry.unsent.is_some());
+
+        // Two lines came, and this page has no terminal to click.
+        let mut paired = chosen();
+        paired.entry.keys = Wish::new(&ctx);
+        page(&mut paired, Vec::new());
+        let enter = [true, false].map(|pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        page(&mut paired, vec![Event::Text("one".into())]);
+        page(&mut paired, enter.to_vec());
+        page(&mut paired, vec![Event::Text("two".into())]);
+        let way = "Press Enter before you type again.";
+        assert!(page(&mut paired, Vec::new()).contains(way));
+        page(&mut paired, enter.to_vec());
+        let words = page(&mut paired, vec![Event::Text("three".into())]);
+        assert!(words.contains("5 letters wait.") && !words.contains(way));
     }
 
     #[test]

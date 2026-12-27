@@ -118,6 +118,8 @@ pub(crate) enum Says {
     Unclear(usize),
     /// They are at the prompt now, without the Enter that came after them.
     Stands,
+    /// An Enter came before the prompt, without words, and went nowhere.
+    Again,
     /// They were not sent. What someone types goes nowhere until an Enter or a
     /// click into the terminal.
     Drops(&'static str),
@@ -135,6 +137,16 @@ impl Says {
             }
             _ => None,
         }
+    }
+
+    /// The terminal says it once, and its note stays for a while.
+    pub fn once(self) -> bool {
+        self.wants_enter() || matches!(self, Self::Lost(_))
+    }
+
+    /// The note asks for an Enter.
+    pub fn wants_enter(self) -> bool {
+        matches!(self, Self::Stands | Self::Again)
     }
 
     /// The title and the text of a note.
@@ -157,6 +169,10 @@ impl Says {
             Self::Stands => (
                 "Your words are at the prompt.".to_owned(),
                 "Press Enter to send them.".to_owned(),
+            ),
+            Self::Again => (
+                "The terminal was not ready for your Enter.".to_owned(),
+                "Press it again.".to_owned(),
             ),
             Self::Drops(why) => (
                 UNSENT.to_owned(),
@@ -194,6 +210,8 @@ pub(super) struct Early {
     ended: bool,
     /// More words came after that Enter. Without it, both lines would be one.
     second: bool,
+    /// An Enter came without words.
+    bare: bool,
     /// So many frames in a row something else had the keyboard.
     taken: u8,
     /// Someone pressed a button of the mouse this many frames ago or less.
@@ -348,8 +366,9 @@ impl Early {
         }
         let stays = ctx.input_mut(|input| self.take(input, now));
         if dropped && self.rest.why().is_none() {
-            // The next line can wait as long as the one before it.
-            (self.since, self.ready) = (now, None);
+            // The next line can wait as long as the one before it. Someone who
+            // began it saw the screen that is there.
+            (self.since, self.ready, self.starts) = (now, None, false);
         }
         let free = press == Press::None && !stays;
         let goes_on = self.rest.why().is_some() || self.turn(ctx, place, now, free);
@@ -427,7 +446,16 @@ impl Early {
         } else {
             self.ready = None;
         }
-        now - self.since < place.most || self.lose(TOO_LONG)
+        if now - self.since < place.most {
+            return true;
+        }
+        // From now on the keys go to the screen that is there.
+        let again = self.bare && !self.holds() && place.first == First::Unclear;
+        let holds = self.lose(TOO_LONG);
+        if again {
+            self.tells = Says::Again;
+        }
+        holds
     }
 
     /// The words go nowhere, and neither does the rest of their line. Returns
@@ -444,13 +472,16 @@ impl Early {
     fn forget(&mut self) {
         self.events.clear();
         (self.letters, self.pasted, self.count) = (0, 0, 0);
-        (self.ended, self.second, self.typed) = (false, false, None);
+        (self.ended, self.second, self.bare) = (false, false, false);
+        self.typed = None;
     }
 
     /// Hands the words to this frame.
     fn hand_over(&mut self, ctx: &Context) {
         if self.ended {
             self.tells = Says::Stands;
+        } else if self.bare && !self.holds() {
+            self.tells = Says::Again;
         }
         let words = std::mem::take(&mut self.events);
         ctx.input_mut(|input| drop(input.events.splice(0..0, words)));
@@ -501,7 +532,11 @@ impl Early {
                     let words = text || writes(*key, *modifiers);
                     if words && *key == Key::Enter {
                         self.held.push(Key::Enter);
-                        self.ended |= !chosen && self.holds();
+                        if !chosen {
+                            let line = self.holds();
+                            self.ended |= line;
+                            self.bare |= !line;
+                        }
                         self.typed.get_or_insert(now);
                         continue;
                     }

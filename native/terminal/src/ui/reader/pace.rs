@@ -6,7 +6,8 @@ use crate::{
 };
 use accesskit_consumer::{Node, Tree, TreeChangeHandler, WeakTextRange};
 use egui::{
-    CentralPanel, Context, Event, Id, Pos2, RawInput, Rect, TextEdit, ViewportId,
+    CentralPanel, Context, Event, Id, ImeEvent, Key, Modifiers, Pos2, RawInput, Rect, TextEdit,
+    ViewportId,
     accesskit::{Action, ActionRequest, Node as Told, NodeId, Role},
     vec2,
 };
@@ -63,10 +64,19 @@ struct Window {
     rows: usize,
     button: &'static str,
     pressed: bool,
+    /// What someone typed in the field.
+    typed: String,
+    /// The field is there.
+    field: bool,
+    /// It gets the keyboard with the next frame, there or not.
+    asks: bool,
     /// The terminal is open.
     open: bool,
     /// Another window is drawn in the middle of this one.
     small: bool,
+    /// Each frame has a first pass that is discarded. It still shows the text
+    /// of the line before.
+    twice: bool,
     events: Vec<Event>,
     /// The window wants its next frame then.
     next: Duration,
@@ -107,8 +117,12 @@ impl Window {
             rows,
             button: "Start",
             pressed: false,
+            typed: String::new(),
+            field: true,
+            asks: false,
             open: true,
             small: false,
+            twice: false,
             events: Vec::new(),
             next: Duration::MAX,
             nodes: Vec::new(),
@@ -131,25 +145,33 @@ impl Window {
             events: std::mem::take(&mut self.events),
             ..Default::default()
         };
-        let frame = Frame {
-            rows: self.lines[first..first + self.rows].to_vec(),
-            cursor: None,
-            background: Rgb(0, 0, 0),
-        };
-        let grid = Grid {
-            frame: &frame,
-            marks: &TerminalMarks::default(),
-            room: None,
-            title: "Shell",
-            typing: false,
-            cursor: CursorShape::Block,
-        };
+        let early = self.twice.then(|| self.page(first - 1));
+        let frame = self.page(first);
+        let marks = TerminalMarks::default();
         let (button, open, small) = (self.button, self.open, self.small);
-        let pressed = &mut self.pressed;
+        let (field, asks) = (self.field, std::mem::take(&mut self.asks));
+        let (pressed, typed) = (&mut self.pressed, &mut self.typed);
         let output = self.ctx.run(input, |ctx| {
+            let early = early.as_ref().filter(|_| ctx.current_pass_index() == 0);
+            if early.is_some() {
+                ctx.request_discard("the text moved on");
+            }
+            let grid = Grid {
+                frame: early.unwrap_or(&frame),
+                marks: &marks,
+                room: None,
+                title: "Shell",
+                typing: false,
+                cursor: CursorShape::Block,
+            };
             CentralPanel::default().show(ctx, |ui| {
                 *pressed |= ui.button(button).clicked();
-                ui.add(TextEdit::singleline(&mut String::new()).id(Id::new(FIELD)));
+                if asks {
+                    ui.memory_mut(|memory| memory.request_focus(Id::new(FIELD)));
+                }
+                if field {
+                    ui.add(TextEdit::singleline(typed).id(Id::new(FIELD)));
+                }
                 if open {
                     draw_selectable_terminal(ui, &grid, &mut Selection::default(), |_| {});
                 }
@@ -183,6 +205,14 @@ impl Window {
             None => self.tree = Some(Tree::new(update, true)),
         }
         true
+    }
+
+    fn page(&self, first: usize) -> Frame {
+        Frame {
+            rows: self.lines[first..first + self.rows].to_vec(),
+            cursor: None,
+            background: Rgb(0, 0, 0),
+        }
     }
 
     /// Asks for something as a reader does, with the next frame.
@@ -335,6 +365,82 @@ fn other_news_waits_no_longer_than_the_text() {
     assert_eq!(state.focus_id_in_tree(), field);
 }
 
+fn press(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// An agent prints, and someone types in the field beside it.
+#[test]
+fn a_letter_in_a_field_is_told_with_the_next_frame() {
+    let mut window = Window::new(120, 40);
+    let field = NodeId(Id::new(FIELD).value());
+    window.ask(Action::Focus, field);
+    assert!(window.frame(0, 1.));
+    let mut line = 0;
+    let mut next = || {
+        line += 1;
+        line
+    };
+    for event in [
+        Event::Text("a".into()),
+        Event::Paste("bc".into()),
+        press(Key::Backspace),
+        press(Key::ArrowLeft),
+        Event::Ime(ImeEvent::Preedit("n".into())),
+        Event::Ime(ImeEvent::Commit("に".into())),
+        Event::Cut,
+    ] {
+        assert!(window.frame(next(), LETTER));
+        window.events.push(event.clone());
+        assert!(!window.frame(next(), FRAME), "{event:?}");
+        assert!(window.frame(next(), FRAME), "{event:?}");
+        let state = window.tree.as_ref().expect("a tree").state();
+        let heard = state.node_by_id(field).expect("the field").value();
+        assert_eq!(heard.unwrap_or_default(), window.typed, "{event:?}");
+        // One key makes one exception.
+        assert!(!window.frame(next(), FRAME), "{event:?}");
+    }
+    assert!(window.typed.starts_with('a'), "{}", window.typed);
+}
+
+/// The program shows the letter only with its answer.
+#[test]
+fn a_letter_in_a_terminal_makes_no_exception() {
+    let mut window = Window::new(120, 40);
+    let terminal = window.terminal().expect("a terminal").0;
+    window.ask(Action::Focus, terminal);
+    assert!(window.frame(1, 1.));
+    let state = window.tree.as_ref().expect("a tree").state();
+    assert_eq!(state.focus_id_in_tree(), terminal);
+    window.events = vec![press(Key::A), Event::Text("a".into())];
+    assert!(!window.frame(2, FRAME));
+    assert!(!window.frame(3, FRAME));
+    assert!(window.frame(4, 0.1));
+}
+
+/// A dialog gives its field the keyboard one frame before it draws it.
+#[test]
+fn the_focus_of_a_new_dialog_is_told_with_the_next_frame() {
+    let mut window = Window::new(120, 40);
+    window.field = false;
+    window.asks = true;
+    assert!(window.frame(1, 1.));
+    window.field = true;
+    assert!(!window.frame(2, FRAME));
+    assert!(window.frame(3, FRAME));
+    let state = window.tree.as_ref().expect("a tree").state();
+    assert_eq!(state.focus_id_in_tree(), NodeId(Id::new(FIELD).value()));
+    // After that the text keeps its pace.
+    assert!(!window.frame(4, FRAME));
+    assert!(!window.frame(5, FRAME));
+}
+
 #[test]
 fn a_reader_can_use_what_it_knows_while_a_text_waits() {
     let mut window = Window::new(120, 40);
@@ -384,6 +490,21 @@ fn a_second_window_does_not_take_the_news_of_the_first() {
     assert_eq!(window.heard(), window.shown(1));
     assert!(window.frame(2, 0.1));
     assert_eq!(window.heard(), window.shown(2));
+}
+
+#[test]
+fn a_discarded_pass_does_not_count_as_told() {
+    let mut window = Window::new(120, 40);
+    window.twice = true;
+    assert!(window.frame(2, 1.));
+    assert_eq!(window.heard(), window.shown(2));
+    // Only the first pass has the letter, and its text is not new.
+    window.ask(Action::Focus, NodeId(Id::new(FIELD).value()));
+    assert!(window.frame(3, 1.));
+    window.events.push(Event::Text("a".into()));
+    assert!(window.frame(4, FRAME));
+    assert_eq!(window.heard(), window.shown(4));
+    assert_eq!(window.typed, "a");
 }
 
 #[test]
