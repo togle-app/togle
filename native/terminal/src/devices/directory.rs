@@ -208,12 +208,12 @@ impl PairedSessions {
     /// stands, because someone is about to press one.
     pub(crate) fn listed(&mut self, held: bool) -> Vec<Listed<'_>> {
         let now = Instant::now();
-        self.settle(now, held);
+        self.take_places(now, held);
         self.list(now)
     }
 
     /// Gives each session its place after what the computers said.
-    pub(crate) fn settle(&mut self, now: Instant, held: bool) {
+    pub(crate) fn take_places(&mut self, now: Instant, held: bool) {
         for entry in self.catalog.entries.values_mut() {
             if let Some(report) = entry.current(now) {
                 let agents: Vec<_> = report.rows.iter().map(standing).collect();

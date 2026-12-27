@@ -332,7 +332,7 @@ impl AgentList {
         let still = places::aims(ui);
         let at = Instant::now();
         self.places.follow(view.rows.iter().map(standing), still);
-        view.paired.settle(at, still);
+        view.paired.take_places(at, still);
         let (search, filter) = wide.unwrap_or_default();
         let search = search.trim().to_lowercase();
         self.sifted.follow(&search, filter);
