@@ -2,7 +2,7 @@ pub(crate) mod ahead;
 mod attached;
 mod shell;
 mod status;
-use crate::renderer::{PATIENCE, Renderer, Snapshot};
+use crate::renderer::{Renderer, Snapshot, patience};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 pub(crate) use shell::ShellRead;
@@ -310,7 +310,7 @@ impl Look {
         if same || self.editor.is_none() {
             return Ok(self.editor.clone());
         }
-        let last = self.count >= Self::MOST || self.began.elapsed() >= PATIENCE;
+        let last = self.count >= Self::MOST || self.began.elapsed() >= patience();
         anyhow::ensure!(last, LookFirst);
         Ok(self.editor.clone().map(attached::Editor::outdated))
     }
@@ -328,6 +328,30 @@ impl std::fmt::Display for LookFirst {
 }
 
 impl std::error::Error for LookFirst {}
+
+#[cfg(test)]
+#[test]
+fn a_line_that_changes_all_the_time_counts_as_empty_after_a_while() {
+    let owner = Arc::new(Mutex::new(Transcript::default()));
+    let frame = crate::cli::scripted::screen("❯ words");
+    let look = Look {
+        owner: Arc::downgrade(&owner),
+        at: (0, false),
+        editor: Some(attached::Editor::read(&frame, Provider::Claude)),
+        began: Instant::now(),
+        count: 1,
+    };
+    let mut output = owner.lock().unwrap();
+    let empty = |output: &Transcript| {
+        let editor = look.editor(&owner, output)?;
+        anyhow::Ok(editor.unwrap().empty())
+    };
+    assert!(!empty(&output).unwrap());
+    output.append(b"more");
+    assert!(empty(&output).unwrap_err().is::<LookFirst>());
+    let over = crate::renderer::with_patience(Duration::ZERO, || empty(&output));
+    assert!(over.unwrap());
+}
 
 #[cfg(test)]
 #[test]

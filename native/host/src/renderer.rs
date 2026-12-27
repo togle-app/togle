@@ -18,9 +18,31 @@ pub fn check_library(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// A picture that takes longer than this is as good as none. A test that holds
-/// the renderer has more time, because its computer can be busy.
-pub(crate) const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 20_000 } else { 400 });
+/// A picture that takes longer than this is as good as none.
+#[cfg(not(test))]
+pub(crate) fn patience() -> Duration {
+    Duration::from_millis(400)
+}
+
+#[cfg(test)]
+thread_local!(static PATIENCE: std::cell::Cell<Duration> = const {
+    std::cell::Cell::new(Duration::from_secs(20))
+});
+
+/// A test that holds the renderer has more time, because its computer can be
+/// busy. One about this limit sets its own.
+#[cfg(test)]
+pub(crate) fn patience() -> Duration {
+    PATIENCE.get()
+}
+
+#[cfg(test)]
+pub(crate) fn with_patience<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
+    let before = PATIENCE.replace(limit);
+    let done = work();
+    PATIENCE.set(before);
+    done
+}
 
 type Inspection = Box<dyn FnOnce(Option<&Frame>) + Send>;
 
@@ -223,7 +245,7 @@ impl Renderer {
         viewer: bool,
     ) -> Result<Snapshot> {
         self.ask(revision, history_rows, viewer)?
-            .recv_timeout(PATIENCE)
+            .recv_timeout(patience())
             .context("Ghostty renderer did not answer")?
     }
 

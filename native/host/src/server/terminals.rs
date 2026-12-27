@@ -10,7 +10,7 @@ pub(super) use shell::Found;
 use super::{Host, Reply, Result, gate_closed, interactive, table};
 use crate::{
     process::{Line, LookFirst, Process, ahead},
-    renderer::PATIENCE,
+    renderer::patience,
 };
 use anyhow::{Context, ensure};
 use std::{
@@ -174,7 +174,7 @@ impl Terminals {
     /// they do. All are asked at once, so their waits do not add up. `session`
     /// is the only one that counts.
     pub fn look(&self, session: Option<u64>) {
-        let until = Instant::now() + PATIENCE;
+        let until = Instant::now() + patience();
         // One that draws again meanwhile gets another look.
         for _ in 0..2 {
             let rows = self.rows.read().unwrap();
@@ -348,7 +348,10 @@ impl Terminals {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cli::scripted::screen, renderer::Renderer};
+    use crate::{
+        cli::scripted::screen,
+        renderer::{Renderer, with_patience},
+    };
     use std::{sync::mpsc, thread};
     use togle_session::Screen;
 
@@ -556,6 +559,23 @@ mod tests {
         goes(&[("", true), ("words", false)])?;
         // Nobody can say what is in the line when it goes in.
         stays(&[("words", true), ("words", true), ("words", true)])
+    }
+
+    #[test]
+    fn a_key_goes_on_without_a_picture_after_a_while() -> Result<()> {
+        let terminals = Terminals::default();
+        let agent = Agent::new(7)?;
+        let entry = terminals.enter(&agent.process, None);
+        entry.hold().take(1)?;
+        let send = |sequence, bytes: &[u8]| {
+            let limit = Duration::from_millis(20);
+            with_patience(limit, || ask(&terminals, 1, keys(7, sequence, bytes)))
+        };
+        // Its line can be empty, so it stays with its agent.
+        assert!(matches!(send(0, b"\x04")?, Reply::InputNotice(_)));
+        assert!(matches!(send(1, b"\r")?, Reply::Queued));
+        assert_eq!(agent.typed(), b"\r");
+        Ok(())
     }
 
     #[test]
