@@ -7,8 +7,8 @@ use super::{
 use crate::{
     android_back,
     phone::{
-        ChatDraft, Operation, OutgoingReply, Phone, ProjectPage, Record, goals, navigation::Tab,
-        pairing, services,
+        ChatDraft, Operation, OutgoingReply, Phone, ProjectPage, Record, attachment::Attempt,
+        goals, navigation::Tab, pairing, services,
     },
 };
 use eframe::{
@@ -18,6 +18,7 @@ use eframe::{
         accesskit::{Action, ActionRequest, Node, NodeId},
     },
 };
+use serde_json::json;
 use std::{
     cell::Cell,
     fmt,
@@ -391,8 +392,9 @@ fn drafts_are_saved_after_a_failure_and_before_the_app_ends() {
     assert!(saved.contains(WORDS) && saved.contains(last));
 }
 
-/// The phone fails while it works in the answer of the computer. The computer
-/// may have the reply, so the phone keeps it with its ID.
+/// The phone fails while it works in the answer of the computer, before it
+/// looks for the reply. The computer may have the reply, so the phone keeps it
+/// with its ID.
 #[test]
 fn a_reply_whose_answer_fails_stays_once_and_goes_out_once() {
     let mut hand = Hand::begin();
@@ -417,11 +419,16 @@ fn a_reply_whose_answer_fails_stays_once_and_goes_out_once() {
     let slow = work.lock().unwrap();
     hand.phone.answer_listed(HERE.into(), "11".into(), action);
     assert!(hand.phone.pending.is_some() && hand.phone.outbox.sends(&id));
+    // A photo that waits for the same answer wants to know the problem first.
+    let chat = serde_json::from_value(json!({"task": "11", "activity": []})).unwrap();
+    let photo = Attempt::new(HERE.into(), &chat, "photo".into());
+    hand.phone.picture_upload = Some(photo);
     hand.hears_nonsense();
     drop(slow);
 
     assert_eq!(hand.frame(Vec::new()), Some(true));
     assert!(!hand.phone.outbox.sends(&id), "nobody waits for it anymore");
+    assert!(hand.phone.picture_upload.is_none());
     hand.rest(1.);
     let [reply] = &hand.phone.outgoing[..] else {
         panic!("the reply is there once")
