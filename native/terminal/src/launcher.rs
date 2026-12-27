@@ -515,6 +515,7 @@ impl Launcher {
 
 impl eframe::App for Launcher {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.keys.note(input);
         if let Some(voice) = &mut self.voice {
             voice.hook(ctx, input);
         }
@@ -533,8 +534,7 @@ impl eframe::App for Launcher {
     }
 
     fn frame_failed(&mut self, ctx: &egui::Context, in_a_row: u32) -> bool {
-        // The frame can have missed that someone let go of a key.
-        ctx.input_mut(|input| input.keys_down.clear());
+        self.keys.let_go(ctx);
         match self.mishap.next(in_a_row, Instant::now()) {
             mishap::Next::GoOn => {}
             mishap::Next::LeavePage => self.leave_failing_page(),
