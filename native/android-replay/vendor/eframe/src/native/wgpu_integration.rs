@@ -5,7 +5,13 @@
 //! There is a bunch of improvements we could do,
 //! like removing a bunch of `unwraps`.
 
-use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::RefCell,
+    num::NonZeroU32,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use egui_winit::ActionRequested;
 use parking_lot::Mutex;
@@ -55,6 +61,9 @@ pub struct WgpuWinitApp<'app> {
     running: Option<WgpuWinitRunning<'app>>,
 }
 
+/// Togle: how long the app waits between two frames while there is no graphics device.
+const BLIND_PAUSE: Duration = Duration::from_millis(200);
+
 /// State that is initialized when the application is first starts running via
 /// a Resumed event. On Android this ensures that any graphics state is only
 /// initialized once the application has an associated `SurfaceView`.
@@ -66,6 +75,9 @@ struct WgpuWinitRunning<'app> {
 
     /// Togle: how many frames of a window panicked since its last good one.
     failed_frames: HashMap<WindowId, u32>,
+
+    /// Togle: when a window last ran without a graphics device.
+    blind_frames: HashMap<WindowId, Instant>,
 
     /// Togle: what a new painter needs after the graphics device was lost.
     painter_setup: PainterSetup,
@@ -190,6 +202,7 @@ impl<'app> WgpuWinitApp<'app> {
         let SharedState {
             viewports,
             painter,
+            graphics,
             viewport_from_window,
             #[cfg(all(target_os = "ios", feature = "accesskit"))]
             ios_accesskit_events,
@@ -202,6 +215,7 @@ impl<'app> WgpuWinitApp<'app> {
                 &running.integration.egui_ctx,
                 viewport_from_window,
                 painter,
+                graphics,
             );
             #[cfg(all(target_os = "ios", feature = "accesskit"))]
             viewport.install_ios_accesskit(ios_accesskit_events);
@@ -215,6 +229,7 @@ impl<'app> WgpuWinitApp<'app> {
             viewports,
             viewport_from_window,
             painter,
+            graphics,
             ..
         } = &mut *running.shared.borrow_mut();
 
@@ -229,7 +244,13 @@ impl<'app> WgpuWinitApp<'app> {
         if viewport.window.is_some() {
             return;
         }
-        viewport.initialize_window(event_loop, egui_ctx, viewport_from_window, painter);
+        viewport.initialize_window(
+            event_loop,
+            egui_ctx,
+            viewport_from_window,
+            painter,
+            graphics,
+        );
         // Android replaces both the window and its egui-winit state on resume.
         #[cfg(feature = "accesskit")]
         if let (Some(window), Some(state)) = (&viewport.window, &mut viewport.egui_winit) {
@@ -413,6 +434,7 @@ impl<'app> WgpuWinitApp<'app> {
             integration,
             app,
             failed_frames: HashMap::default(),
+            blind_frames: HashMap::default(),
             painter_setup,
             shared,
         }))
@@ -619,9 +641,10 @@ impl WgpuWinitRunning<'_> {
         use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
         if self.lost_graphics()
-            && let Some(result) = self.renew_graphics(window_id)?
+            && let Some(device) = self.renew_graphics()?
+            && let Some(frame) = self.pause_without_device(window_id)
         {
-            return Ok(result);
+            return Ok(EventResult::RepaintAt(window_id, frame.min(device)));
         }
         let panic = match catch_unwind(AssertUnwindSafe(|| self.frame(window_id))) {
             Ok(result) => {
@@ -668,6 +691,21 @@ impl WgpuWinitRunning<'_> {
         Ok(EventResult::RepaintNext(window_id))
     }
 
+    /// Togle: the app also runs while there is no device, but slowly and without a picture. So it
+    /// hears when someone closes its window, and it can hide the window or ask about unsaved words
+    /// as always. `Some` until its next frame.
+    fn pause_without_device(&mut self, window_id: WindowId) -> Option<Instant> {
+        let now = Instant::now();
+        let last = self.blind_frames.get(&window_id);
+        let next = last
+            .map(|last| *last + BLIND_PAUSE)
+            .filter(|next| now < *next);
+        if next.is_none() {
+            self.blind_frames.insert(window_id, now);
+        }
+        next
+    }
+
     fn lost_graphics(&self) -> bool {
         self.shared.borrow().graphics.is_lost()
     }
@@ -683,7 +721,7 @@ impl WgpuWinitRunning<'_> {
             catch_unwind(AssertUnwindSafe(|| {
                 let done = egui_wgpu::wgpu::PollType::Wait {
                     submission_index: None,
-                    timeout: Some(std::time::Duration::from_millis(200)),
+                    timeout: Some(Duration::from_millis(200)),
                 };
                 state.device.poll(done).ok();
             }))
@@ -693,10 +731,12 @@ impl WgpuWinitRunning<'_> {
     }
 
     /// Togle: makes the painter and its device anew, and gives them every window and image.
-    /// `Some` while there is nothing to draw with.
-    fn renew_graphics(&mut self, window_id: WindowId) -> Result<Option<EventResult>> {
+    /// While there is nothing to draw with, this tells when to try again.
+    fn renew_graphics(&mut self) -> Result<Option<Instant>> {
         use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
+        // The app must not use the old one.
+        self.integration.frame.wgpu_render_state = None;
         let mut shared = self.shared.borrow_mut();
         let SharedState {
             egui_ctx,
@@ -708,14 +748,13 @@ impl WgpuWinitRunning<'_> {
         let now = Instant::now();
         match graphics.may_renew(now) {
             Renewal::Now => {}
-            Renewal::At(next) => return Ok(Some(EventResult::RepaintAt(window_id, next))),
+            Renewal::At(next) => return Ok(Some(next)),
             Renewal::Never => return Err(crate::Error::GraphicsFailed),
         }
 
         // Windows gives a window no second swap chain, so the old one goes first. A device that is
         // gone can refuse even that.
-        let mut empty = |painter: &mut Painter| {
-            self.integration.frame.wgpu_render_state = None;
+        let empty = |painter: &mut Painter| {
             let mut old = std::mem::replace(painter, self.painter_setup.painter(egui_ctx));
             catch_unwind(AssertUnwindSafe(move || {
                 pollster::block_on(old.set_window(ViewportId::ROOT, None)).ok();
@@ -741,15 +780,15 @@ impl WgpuWinitRunning<'_> {
             (Ok(Ok(())), Some(state)) if too_long || !graphics.is_poorer(&state) => state,
             _ if too_long => {
                 return match made {
-                    Ok(Ok(())) => Ok(Some(EventResult::Wait)),
+                    // No window is there, so nobody waits for this.
+                    Ok(Ok(())) => Ok(Some(graphics.outage(now).next())),
                     Ok(Err(error)) => Err(error.into()),
                     Err(panic) => resume_unwind(panic),
                 };
             }
             _ => {
                 empty(painter);
-                let next = graphics.outage(now).next();
-                return Ok(Some(EventResult::RepaintAt(window_id, next)));
+                return Ok(Some(graphics.outage(now).next()));
             }
         };
 
@@ -938,8 +977,7 @@ impl WgpuWinitRunning<'_> {
         let unseen = integration.has_painted() && nobody_sees(window);
         let vsync_secs = graphics.paint(viewport_id, |textures| {
             if unseen {
-                update_textures(painter, textures);
-                return 0.0;
+                return update_textures(painter, textures).map(|()| 0.0);
             }
             painter.paint_and_update_textures(
                 viewport_id,
@@ -1008,7 +1046,7 @@ impl WgpuWinitRunning<'_> {
             // On Mac, a minimized Window uses up all CPU:
             // https://github.com/emilk/egui/issues/325
             profiling::scope!("minimized_sleep");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
 
         if integration.should_close() {
@@ -1098,7 +1136,6 @@ impl WgpuWinitRunning<'_> {
                     }
                     // A new device takes the size of the window by itself.
                     if !shared.graphics.is_lost() {
-                        let (width, height) = drawable(&shared.painter, width, height);
                         shared.painter.on_window_resized(id, width, height);
                     }
                     repaint_asap = true;
@@ -1199,6 +1236,7 @@ impl Viewport {
         egui_ctx: &egui::Context,
         windows_id: &mut HashMap<WindowId, ViewportId>,
         painter: &mut Painter,
+        graphics: &Graphics,
     ) {
         if self.window.is_some() {
             return; // we already have one
@@ -1214,8 +1252,10 @@ impl Viewport {
 
                 let window = Arc::new(window);
 
-                if let Err(err) =
-                    pollster::block_on(painter.set_window(viewport_id, Some(window.clone())))
+                // Togle: a new device comes to this window by itself.
+                if !graphics.is_lost()
+                    && let Err(err) =
+                        pollster::block_on(painter.set_window(viewport_id, Some(window.clone())))
                 {
                     log::error!("on set_window: viewport_id {viewport_id:?} {err}");
                 }
@@ -1279,6 +1319,7 @@ fn render_immediate_viewport(
             egui_ctx,
             viewports,
             painter,
+            graphics,
             viewport_from_window,
             #[cfg(all(target_os = "ios", feature = "accesskit"))]
             ios_accesskit_events,
@@ -1295,7 +1336,13 @@ fn render_immediate_viewport(
         );
         if viewport.window.is_none() {
             event_loop_context::with_current_event_loop(|event_loop| {
-                viewport.initialize_window(event_loop, egui_ctx, viewport_from_window, painter);
+                viewport.initialize_window(
+                    event_loop,
+                    egui_ctx,
+                    viewport_from_window,
+                    painter,
+                    graphics,
+                );
             });
         }
         #[cfg(all(target_os = "ios", feature = "accesskit"))]
@@ -1373,8 +1420,7 @@ fn render_immediate_viewport(
     let unseen = size.width == 0 || size.height == 0;
     graphics.paint(ids.this, |textures| {
         if unseen {
-            update_textures(painter, textures);
-            return;
+            return update_textures(painter, textures);
         }
         painter.paint_and_update_textures(
             ids.this,
@@ -1383,7 +1429,8 @@ fn render_immediate_viewport(
             &clipped_primitives,
             textures,
             vec![],
-        );
+        )?;
+        Some(())
     });
 
     #[cfg(all(target_os = "ios", feature = "accesskit"))]
@@ -1445,15 +1492,6 @@ fn remember_size(
     }
 }
 
-/// Togle: the part of a size that the graphics device can draw. wgpu refuses a larger surface.
-fn drawable(painter: &Painter, width: NonZeroU32, height: NonZeroU32) -> (NonZeroU32, NonZeroU32) {
-    let most = painter
-        .max_texture_side()
-        .and_then(|side| NonZeroU32::new(side.try_into().unwrap_or(u32::MAX)))
-        .unwrap_or(NonZeroU32::MAX);
-    (width.min(most), height.min(most))
-}
-
 /// Togle: the size of a window on a screen with another scale, if that screen can't hold the
 /// size that it would get. The news of the scale can come late, when the window already has its
 /// new size. Its size `now` is then not the `known` one from before.
@@ -1484,10 +1522,8 @@ fn atlas_side(painter: &Painter) -> Option<usize> {
 /// Togle: takes what a frame changed about the textures, without a picture.
 /// A window that nobody sees has no use for one, and waiting for its surface
 /// would hold up the windows it opened.
-fn update_textures(painter: &Painter, delta: &egui::TexturesDelta) {
-    let Some(state) = painter.render_state() else {
-        return;
-    };
+fn update_textures(painter: &Painter, delta: &egui::TexturesDelta) -> Option<()> {
+    let state = painter.render_state()?;
     let mut renderer = state.renderer.write();
     for (id, image) in &delta.set {
         renderer.update_texture(&state.device, &state.queue, *id, image);
@@ -1496,6 +1532,7 @@ fn update_textures(painter: &Painter, delta: &egui::TexturesDelta) {
         renderer.free_texture(id);
     }
     state.queue.submit([]);
+    Some(())
 }
 
 pub(crate) fn remove_viewports_not_in(
@@ -1559,7 +1596,6 @@ fn handle_viewport_output(
                         NonZeroU32::new(new_inner_size.height),
                     )
                 {
-                    let (width, height) = drawable(painter, width, height);
                     painter.on_window_resized(viewport_id, width, height);
                 }
             }

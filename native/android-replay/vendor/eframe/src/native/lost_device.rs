@@ -202,10 +202,11 @@ impl Graphics {
     }
 
     /// Makes a picture of a window. The textures stay here until a device has them for sure.
+    /// `paint` says `None` when there is nothing to draw on.
     pub fn paint<T: Default>(
         &mut self,
         id: ViewportId,
-        paint: impl FnOnce(&TexturesDelta) -> T,
+        paint: impl FnOnce(&TexturesDelta) -> Option<T>,
     ) -> T {
         self.drawn = None;
         if !self.draws(id) {
@@ -220,6 +221,8 @@ impl Graphics {
             // The kept images have it all.
         } else if errors > 0 || self.surfaces.failed.load(Ordering::Relaxed) {
             self.picture_failed(id, 1);
+        } else if result.is_none() {
+            // Nobody took the images.
         } else if self.surfaces.skipped.load(Ordering::Relaxed) {
             // The images are there, but freeing one waits for a picture.
             self.unsent.set.clear();
@@ -228,7 +231,7 @@ impl Graphics {
             self.failed.remove(&id);
             self.drawn = Some(id);
         }
-        result
+        result.unwrap_or_default()
     }
 
     fn picture_failed(&mut self, id: ViewportId, times: u32) {
@@ -438,7 +441,7 @@ mod tests {
             let id = |(id, _): &(TextureId, _)| match id {
                 TextureId::Managed(id) | TextureId::User(id) => *id,
             };
-            textures.set.iter().map(id).collect()
+            Some(textures.set.iter().map(id).collect())
         })
     }
 
@@ -467,6 +470,12 @@ mod tests {
         });
         assert!(!graphics.take_drawn(ROOT) && !graphics.take_again());
         assert_eq!(graphics.unsent.free, [TextureId::Managed(1)]);
+
+        // Without a surface nobody took the images either.
+        graphics.hand_out(textures(&[5], &[]));
+        graphics.paint(ROOT, |_| None::<()>);
+        assert!(!graphics.take_drawn(ROOT) && !graphics.take_again());
+        assert_eq!(paint(&mut graphics, ROOT, |_| {}), [5]);
     }
 
     #[test]
