@@ -3,7 +3,7 @@
 use eframe::egui::{Event, ImeEvent, InputState, Key, Modifiers};
 
 /// These keys write a line, or go through what someone wrote before.
-pub(super) fn writes(key: Key, modifiers: Modifiers) -> bool {
+pub(crate) fn writes(key: Key, modifiers: Modifiers) -> bool {
     let own = matches!(
         key,
         Key::Enter
@@ -27,6 +27,12 @@ pub(crate) fn written(ime: &ImeEvent) -> bool {
         ImeEvent::Preedit(text) | ImeEvent::Commit(text) => !text.is_empty(),
         ImeEvent::Enabled | ImeEvent::Disabled => false,
     }
+}
+
+/// Ctrl+C leaves the line in a terminal and begins a new one.
+pub(crate) fn interrupts(event: &Event) -> bool {
+    matches!(event, Event::Key { key: Key::C, pressed: true, modifiers, .. }
+        if modifiers.ctrl && !modifiers.alt && !modifiers.shift)
 }
 
 #[derive(Default)]
@@ -84,6 +90,12 @@ impl Rest {
                     !(repeats && writes(Key::Enter, *modifiers))
                 }
                 _ if self.why.is_none() => true,
+                // The window calls Ctrl+C a copy until a terminal has the
+                // keyboard.
+                event if interrupts(event) || matches!(event, Event::Copy) => {
+                    self.ends();
+                    true
+                }
                 Event::Key { pressed: false, .. } => true,
                 Event::Key { key, modifiers, .. } => {
                     let word = matches!(

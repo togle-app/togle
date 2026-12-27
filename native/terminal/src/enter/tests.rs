@@ -37,8 +37,10 @@ struct Desk {
     /// What the terminal says in this frame, and why words went nowhere.
     says: Says,
     said: Vec<&'static str>,
-    /// How often it said that the words are at the prompt.
+    /// How often it said that the words are at the prompt, and that an Enter
+    /// came too early.
     stands: usize,
+    again: usize,
 }
 
 impl Desk {
@@ -63,6 +65,7 @@ impl Desk {
             says: Says::Nothing,
             said: Vec::new(),
             stands: 0,
+            again: 0,
         };
         desk.frame(Vec::new());
         desk.opens(1, Vec::new());
@@ -123,6 +126,7 @@ impl Desk {
                 self.said.push(why);
             }
             Says::Stands => self.stands += 1,
+            Says::Again => self.again += 1,
             _ => {}
         }
         if !shows {
@@ -251,12 +255,46 @@ fn an_enter_before_the_prompt_is_never_sent() {
     desk.enters();
     assert_eq!(desk.got(), [(1, "go\r")]);
 
-    // One without words would only answer something else.
+    assert_eq!(desk.again, 0);
+}
+
+/// It would only answer something else. The terminal asks for it once more.
+#[test]
+fn an_enter_without_words_is_no_silent_loss() {
     let mut desk = Desk::open();
     desk.enters();
     desk.ready();
     desk.waits(1.);
-    assert!(desk.got.is_empty() && desk.stands == 0);
+    assert!(desk.got.is_empty());
+    assert_eq!((desk.again, desk.stands), (1, 0));
+    desk.enters();
+    assert_eq!(desk.got(), [(1, "\r")]);
+
+    // The first screen can say "Press Enter" itself.
+    let mut desk = Desk::open();
+    desk.enters();
+    desk.first = First::Unclear;
+    desk.frame(Vec::new());
+    desk.waits(SOON);
+    assert_eq!((desk.says, desk.again), (Says::Unclear(0), 0));
+    desk.waits(OPENING);
+    assert_eq!(desk.again, 1);
+    desk.enters();
+    assert_eq!(desk.got(), [(1, "\r")]);
+
+    // Nobody should answer a question only because of this note.
+    let mut desk = Desk::open();
+    desk.enters();
+    desk.first = First::Asks;
+    desk.waits(1.);
+    assert_eq!(desk.again, 0);
+    // The words after it need another Enter anyway.
+    let mut desk = Desk::open();
+    desk.enters();
+    desk.types("go");
+    desk.ready();
+    assert_eq!(desk.got(), [(1, "go")]);
+    assert_eq!((desk.again, desk.stands), (0, 0));
 }
 
 #[test]
@@ -427,6 +465,15 @@ fn the_rest_of_a_lost_line_goes_nowhere_either() {
     desk.types("ls");
     assert!(desk.got.is_empty());
     assert_eq!(desk.says, Says::Drops(TOO_LONG));
+    // Ctrl+C leaves the line as well. The window calls that a copy until the
+    // terminal has the keyboard.
+    let interrupt = [true, false].map(|pressed| key(Key::C, pressed, Modifiers::CTRL));
+    for (keys, got) in [(interrupt.to_vec(), "\x03ls"), (vec![Event::Copy], "ls")] {
+        let mut desk = lost();
+        desk.frame(keys);
+        desk.types("ls");
+        assert_eq!(desk.got(), [(1, got)]);
+    }
 }
 
 #[test]
@@ -484,6 +531,12 @@ fn an_unclear_first_screen_gets_nothing() {
     let mut desk = unclear();
     desk.waits(OPENING);
     assert_eq!(desk.said, [TOO_LONG]);
+    // With an Enter they begin a new line for the screen that they see.
+    desk.types("no");
+    desk.enters();
+    assert!(desk.got.is_empty());
+    desk.types("y");
+    assert_eq!(desk.got(), [(1, "y")]);
     // Someone looks at it and types for it now.
     let mut desk = unclear();
     desk.clicks(PANE.center());
@@ -534,7 +587,7 @@ fn the_enter_that_opened_the_terminal_stays_out_of_it() {
     desk.ready();
     desk.waits(1.);
     assert_eq!(desk.got(), [(1, "a")]);
-    assert!(desk.said.is_empty() && desk.stands == 0);
+    assert!(desk.said.is_empty() && desk.stands == 0 && desk.again == 0);
 }
 
 #[test]
