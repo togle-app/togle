@@ -10,6 +10,7 @@ mod calendar;
 mod damage;
 mod earlier;
 mod ending;
+mod failing;
 mod far_shells;
 mod focus;
 mod frame;

@@ -532,7 +532,9 @@ impl eframe::App for Launcher {
         chrome::edge_cursor(ctx);
     }
 
-    fn frame_failed(&mut self, _ctx: &egui::Context, in_a_row: u32) -> bool {
+    fn frame_failed(&mut self, ctx: &egui::Context, in_a_row: u32) -> bool {
+        // The frame can have missed that someone let go of a key.
+        ctx.input_mut(|input| input.keys_down.clear());
         match self.mishap.next(in_a_row, Instant::now()) {
             mishap::Next::GoOn => {}
             mishap::Next::LeavePage => self.leave_failing_page(),

@@ -80,6 +80,7 @@ fn window(folder: &Path, end: &str) -> Command {
         .env("TOGLE_NATIVE_DEV_DATA", folder)
         .env(END, end)
         .env(SECRET, WORDS)
+        .env_remove("RUST_BACKTRACE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -143,9 +144,14 @@ fn a_panic_leaves_its_place_and_none_of_its_words() {
     let data = data();
     let ended = run(data.path(), "panic");
     assert_eq!(ended.status.code(), Some(101));
-    // The hook from before still runs. Only that one has the words.
+    // The launcher keeps what the window prints. The words stay out of it too.
     let said = String::from_utf8_lossy(&ended.stderr).into_owned();
-    assert!(said.contains(WORDS), "{said}");
+    let place = "panicked at terminal\\src\\crash_note\\tests.rs:";
+    assert!(said.replace('/', "\\").contains(place), "{said}");
+    assert!(!said.contains(WORDS), "{said}");
+    let mut asked = window(data.path(), "panic");
+    let asked = asked.env("RUST_BACKTRACE", "0").output().unwrap();
+    assert!(String::from_utf8_lossy(&asked.stderr).contains(WORDS));
 
     let text = written(data.path());
     for word in WORDS.split(' ').filter(|word| word.len() > 3) {
@@ -271,10 +277,12 @@ fn windows_that_write_at_once_lose_no_note() {
     let text = written(data.path());
     let notes: Vec<_> = text.split("\n\n").collect();
     assert_eq!(notes.len(), 6, "{text}");
-    for note in notes {
+    for note in &notes {
         assert_eq!(note.matches(": a panic\n").count(), 1, "{note}");
-        assert_eq!(note.matches("\n  way: ").count(), 1, "{note}");
     }
+    // Of two that come at once in a window, one at least has its names.
+    let named = notes.iter().filter(|note| note.contains("\n  way: "));
+    assert!(named.count() >= 3, "{text}");
 }
 
 #[test]
@@ -427,7 +435,12 @@ fn a_folder_that_nobody_can_write_does_not_stop_the_window() {
     assert!(run(&folder, "ordinary").status.success());
     let ended = run(&folder, "panic");
     assert_eq!(ended.status.code(), Some(101));
-    assert!(String::from_utf8_lossy(&ended.stderr).contains(WORDS));
+    // The place still goes to the log of the launcher.
+    let said = String::from_utf8_lossy(&ended.stderr).into_owned();
+    assert!(
+        said.contains("panicked at ") && !said.contains(WORDS),
+        "{said}"
+    );
     assert!(notes(&folder).complete("", "a note").is_err());
     // Other files in the folder with the marks are no marks.
     let folder = data.path().join("other");

@@ -137,8 +137,12 @@ impl Launcher {
         // The page in view says how wide the panel of Geni can be.
         self.geni.fit(self.window_room(ctx).panel());
         self.show_navigation(ctx);
-        self.show_geni(ctx);
-        self.show_meeting_dialogs(ctx);
+        let today = self.page == Page::Today;
+        let dialogs = !self.mishap.hides_dialogs(today);
+        if dialogs {
+            self.show_geni(ctx);
+            self.show_meeting_dialogs(ctx);
+        }
         self.follow_computers(ctx);
         if self.covered() {
             self.show_geni_page(ctx);
@@ -149,13 +153,15 @@ impl Launcher {
                 self.show_settings(ctx);
             }
         }
-        self.show_source_dialogs(ctx);
-        self.show_new_task(ctx);
-        self.show_jump(ctx);
-        self.show_goals(ctx);
-        self.show_overview(ctx);
-        self.show_session_dialogs(ctx);
-        self.show_offer(ctx);
+        if dialogs {
+            self.show_source_dialogs(ctx);
+            self.show_new_task(ctx);
+            self.show_jump(ctx);
+            self.show_goals(ctx);
+            self.show_overview(ctx);
+            self.show_session_dialogs(ctx);
+            self.show_offer(ctx);
+        }
         self.press_escape(ctx);
     }
 
