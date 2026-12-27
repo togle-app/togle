@@ -22,6 +22,9 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// When nobody tried for so long, the computer slept or the window had no turn.
 const ASLEEP: Duration = Duration::from_secs(10);
 
+/// An attempt can also take so long. So the patience begins anew only this often.
+const SLEEPS: u32 = 3;
+
 /// After so many failed pictures of a window in a row the device counts as lost.
 const FAILED: u32 = 10;
 
@@ -302,10 +305,13 @@ impl Graphics {
         self.outage.get_or_insert_with(|| Outage::new(now))
     }
 
-    /// Takes what egui changed about the textures. The next picture sends it to the device.
+    /// Takes what egui changed about the textures. The next picture sends it to the device. A new
+    /// device gets everything anyway.
     pub fn hand_out(&mut self, delta: TexturesDelta) {
         self.keep(&delta);
-        self.unsent.append(delta);
+        if !self.is_lost() {
+            self.unsent.append(delta);
+        }
     }
 
     /// Remembers what the app's textures look like after this change. egui keeps the letters
@@ -378,6 +384,7 @@ fn put(whole: &mut ColorImage, part: &ColorImage, [left, top]: [usize; 2]) {
 pub struct Outage {
     since: Instant,
     next: Instant,
+    slept: u32,
 }
 
 impl Outage {
@@ -385,6 +392,7 @@ impl Outage {
         Self {
             since: now,
             next: now,
+            slept: 0,
         }
     }
 
@@ -393,8 +401,9 @@ impl Outage {
         if now < self.next {
             return Some(self.next);
         }
-        if now.duration_since(self.next) > ASLEEP {
+        if now.duration_since(self.next) > ASLEEP && self.slept < SLEEPS {
             self.since = now;
+            self.slept += 1;
         }
         self.next = now + PAUSE;
         None
@@ -476,6 +485,12 @@ mod tests {
         graphics.paint(ROOT, |_| None::<()>);
         assert!(!graphics.take_drawn(ROOT) && !graphics.take_again());
         assert_eq!(paint(&mut graphics, ROOT, |_| {}), [5]);
+
+        // While there is no device, nothing piles up for it.
+        graphics.give_up(ROOT);
+        graphics.hand_out(textures(&[6], &[]));
+        assert!(graphics.unsent.set.is_empty());
+        assert!(graphics.images.contains_key(&TextureId::Managed(6)));
     }
 
     #[test]
@@ -622,5 +637,10 @@ mod tests {
         assert_eq!(outage.wait(at(3_600_000)), None);
         assert!(!outage.is_too_long(at(3_600_000)));
         assert!(outage.is_too_long(at(3_630_000)));
+        // Attempts that take long use up the patience in the end.
+        let mut outage = Outage::new(start);
+        let mut attempts = (0..20).map(|nth| at(nth * 12_000));
+        let last = attempts.find(|now| outage.wait(*now).is_none() && outage.is_too_long(*now));
+        assert_eq!(last, Some(at(72_000)));
     }
 }

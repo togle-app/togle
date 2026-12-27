@@ -14,8 +14,11 @@ use eframe::{
     },
     wgpu,
 };
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::{
+    HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
+};
 use std::{
+    num::NonZeroIsize,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
@@ -28,9 +31,9 @@ use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop},
     UI::WindowsAndMessaging::{
-        GetClientRect, GetSystemMetrics, GetWindowRect, PostMessageW, SM_CXSCREEN, SM_CYSCREEN,
-        SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CLOSE, WM_DPICHANGED,
-        WM_GETOBJECT,
+        FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, PostMessageW, SM_CXSCREEN,
+        SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CLOSE,
+        WM_DPICHANGED, WM_GETOBJECT,
     },
 };
 
@@ -60,6 +63,9 @@ struct Seen {
     blind: u32,
     presses: u32,
     left: bool,
+    /// How large the atlas of the letters may be, in this window and in the
+    /// one inside.
+    sides: [Vec<usize>; 2],
     /// The window as it looked at the end, how many of its pixels belong to
     /// one point, and where the picture and the letters are.
     look: Option<(Arc<ColorImage>, f32, [Rect; 2])>,
@@ -92,10 +98,14 @@ enum Break {
 struct App {
     seen: Arc<Mutex<Seen>>,
     fails: fn(u32) -> bool,
+    /// The same for the frames without a graphics device.
+    fails_blind: fn(u32) -> bool,
     /// How the graphics fail in a frame. The second number counts new devices.
     breaks: fn(u32, u32) -> Option<Break>,
     /// The window has a window. Whatever fails does so in that one.
     inside: bool,
+    /// That one opens only while there is no graphics device.
+    late: bool,
     /// Another window draws by itself.
     beside: bool,
     /// A frame that fails does so in its second pass.
@@ -126,8 +136,10 @@ impl App {
         Self {
             seen: Arc::clone(seen),
             fails: |_| false,
+            fails_blind: |_| false,
             breaks: |_, _| None,
             inside: false,
+            late: false,
             beside: false,
             twice: false,
             reader: false,
@@ -224,7 +236,7 @@ impl App {
         if asked && seen.presses == 1 {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
-        if self.closes && (seen.blind == 2 || asked && seen.presses == 1) {
+        if self.closes && (seen.blind == 6 || asked && seen.presses == 1) {
             unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
         }
     }
@@ -239,12 +251,12 @@ impl eframe::App for App {
             is_new = before.is_some_and(|before| !Arc::ptr_eq(&before, &state.renderer));
         }
         let blind = state.is_none();
-        let (nth, devices) = {
+        let (nth, devices, blind_nth) = {
             let mut seen = self.seen.lock().unwrap();
             seen.frames += u32::from(!blind);
             seen.blind += u32::from(blind);
             seen.devices += u32::from(is_new);
-            (seen.frames, seen.devices)
+            (seen.frames, seen.devices, seen.blind)
         };
         FRAMES.fetch_add(1, Ordering::Relaxed);
         ctx.request_repaint();
@@ -252,7 +264,10 @@ impl eframe::App for App {
             panic!("not a window of Windows");
         };
         let window = window.hwnd.get() as HWND;
-        let fails = !blind && (self.fails)(nth);
+        let fails = match blind {
+            true => (self.fails_blind)(blind_nth),
+            false => (self.fails)(nth),
+        };
         let now = (self.breaks)(nth, devices).filter(|_| !blind);
         let device = state.map(|state| state.device.clone());
         if self.twice && (self.fails)(nth + 1) {
@@ -274,9 +289,12 @@ impl eframe::App for App {
             }
         }
         let mut keyboard = [false; 2];
-        if self.inside {
+        let side = |ctx: &Context| ctx.fonts(|fonts| fonts.max_texture_side());
+        self.seen.lock().unwrap().sides[0].push(side(ctx));
+        if self.inside && (blind || !self.late) {
             let id = ViewportId::from_hash_of("inside");
-            ctx.show_viewport_immediate(id, builder(), |ctx, _| {
+            ctx.show_viewport_immediate(id, builder().with_title("inside"), |ctx, _| {
+                self.seen.lock().unwrap().sides[1].push(side(ctx));
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.label("inside");
                     assert!(!fails, "made up, inside");
@@ -483,6 +501,53 @@ fn slow_driver(refuses: fn(u32) -> bool) -> WgpuConfiguration {
     wgpu
 }
 
+/// While the main window gets its next device, something else takes the window
+/// inside. Windows then refuses that one another surface.
+fn thief() -> WgpuConfiguration {
+    let mut wgpu = WgpuConfiguration::default();
+    let WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup else {
+        unreachable!();
+    };
+    let stolen = Mutex::new((0, None));
+    setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+        let mut stolen = stolen.lock().unwrap();
+        stolen.0 += 1;
+        if stolen.0 == 2 {
+            stolen.1 = Some(steal());
+        }
+        let fits = |adapter: &&wgpu::Adapter| {
+            surface.is_none_or(|surface| adapter.is_surface_supported(surface))
+        };
+        let found = adapters.iter().find(fits);
+        found.cloned().ok_or_else(|| "none".to_owned())
+    }));
+    wgpu
+}
+
+fn steal() -> (wgpu::Surface<'static>, wgpu::Device, wgpu::Queue) {
+    // DirectX lets go of the window a moment later.
+    std::thread::sleep(Duration::from_millis(500));
+    let title: Vec<u16> = "inside\0".encode_utf16().collect();
+    let window = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+    let window = Win32WindowHandle::new(NonZeroIsize::new(window as isize).unwrap());
+    let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle: WindowsDisplayHandle::new().into(),
+        raw_window_handle: window.into(),
+    };
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+    let surface = unsafe { instance.create_surface_unsafe(target) }.unwrap();
+    let asked = wgpu::RequestAdapterOptions {
+        compatible_surface: Some(&surface),
+        ..Default::default()
+    };
+    let adapter = pollster::block_on(instance.request_adapter(&asked)).unwrap();
+    let made = pollster::block_on(adapter.request_device(&Default::default()));
+    let (device, queue) = made.unwrap();
+    let size = surface.get_default_config(&adapter, 90, 60).unwrap();
+    surface.configure(&device, &size);
+    (surface, device, queue)
+}
+
 /// Panics that belong to the test say nothing. A window that hangs ends it.
 fn watch_over_the_test() {
     let hook = std::panic::take_hook();
@@ -661,10 +726,12 @@ fn a_window_outlives_failed_frames_and_graphics() {
         check_look(&seen);
     }
 
-    // Someone can close the window while the driver gives out no device.
+    // Without a device the app still hears of its own failures, good frames
+    // end a row of them, and someone can close the window.
     let seen = Arc::default();
     let app = App {
         closes: true,
+        fails_blind: |nth| matches!(nth, 1..=3 | 5),
         breaks: |nth, _| (nth == 8).then_some(Break::Lose),
         ..App::new(&seen)
     };
@@ -672,7 +739,40 @@ fn a_window_outlives_failed_frames_and_graphics() {
     {
         let seen = seen.lock().unwrap();
         assert_eq!((seen.frames, seen.presses), (8, 2));
-        assert!(seen.left && !seen.ended && seen.failed.is_empty());
+        assert_eq!(seen.failed, [1, 2, 3, 1]);
+        assert!(seen.left && !seen.ended);
+    }
+
+    // A window that opens meanwhile leaves the letters as they are.
+    let seen = Arc::default();
+    let app = App {
+        inside: true,
+        late: true,
+        breaks: |nth, _| (nth == 8).then_some(Break::Lose),
+        ..App::new(&seen)
+    };
+    run_with(app, slow_driver(|nth| matches!(nth, 1 | 2)), None).unwrap();
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.ended && seen.failed.is_empty());
+        let [main, inside] = &seen.sides;
+        assert!(!inside.is_empty() && inside.iter().chain(main).all(|side| *side == main[0]));
+        check_look(&seen);
+    }
+
+    // The window inside gets no surface on the new device. The main one goes on.
+    let seen = Arc::default();
+    let app = App {
+        inside: true,
+        breaks: |nth, _| (nth == 8).then_some(Break::Lose),
+        ..App::new(&seen)
+    };
+    run_with(app, thief(), None).unwrap();
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.ended);
+        assert_eq!(seen.devices, 2);
+        check_look(&seen);
     }
 
     // Errors that stay in the window inside cost it its picture, and the main
