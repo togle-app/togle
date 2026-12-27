@@ -525,6 +525,102 @@ struct LiveProcess {
     child: Box<dyn Child + Send + Sync>,
 }
 
+/// The end of a program. Whoever waits here sleeps until the system tells it.
+struct End {
+    #[cfg(windows)]
+    process: Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(unix)]
+    process: Option<libc::id_t>,
+}
+
+impl End {
+    fn of(child: &(dyn Child + Send + Sync)) -> Self {
+        #[cfg(windows)]
+        let process = child.as_raw_handle().and_then(|handle| {
+            // SAFETY: The child keeps its handle open during this call.
+            let handle = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle) };
+            handle.try_clone_to_owned().ok()
+        });
+        #[cfg(unix)]
+        let process = child.process_id();
+        Self { process }
+    }
+
+    /// Returns when the program ended, or when it is time to look once more.
+    /// The caller looks for itself then. A system that can't tell the end
+    /// returns at once.
+    #[cfg(windows)]
+    fn wait(&self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        /// Windows can know the exit code of a program that still hangs in a
+        /// driver and doesn't end.
+        const LOOK: u32 = 1000;
+        if let Some(process) = &self.process {
+            // SAFETY: The handle is owned and stays open meanwhile.
+            unsafe { WaitForSingleObject(process.as_raw_handle(), LOOK) };
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait(&self) {
+        let Some(process) = self.process else { return };
+        // The child stays a zombie, so its number can't pass to another
+        // program before the caller takes the exit code.
+        let how = libc::WEXITED | libc::WNOWAIT;
+        loop {
+            // SAFETY: The system only fills in the record.
+            let told = unsafe {
+                let mut told: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(libc::P_PID, process, &mut told, how)
+            };
+            let error = std::io::Error::last_os_error();
+            if told == 0 || error.kind() != std::io::ErrorKind::Interrupted {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn whoever_waits_for_the_end_of_a_program_sleeps_until_then() -> Result<()> {
+    use std::process::{Command, Stdio};
+    // It ends when its input does.
+    let mut program = if cfg!(windows) {
+        let mut program = Command::new("cmd");
+        program.args(["/d", "/c", "set /p line="]);
+        program
+    } else {
+        Command::new("cat")
+    };
+    let program = program.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut child = program.spawn()?;
+    let input = child.stdin.take();
+    let end = End::of(&child);
+    let (tell, waits) = mpsc::channel();
+    let waiting = thread::spawn(move || {
+        let start = Instant::now();
+        tell.send(()).unwrap();
+        end.wait();
+        (end, start.elapsed())
+    });
+    waits.recv()?;
+    let pause = Duration::from_millis(100);
+    thread::sleep(pause);
+    anyhow::ensure!(child.try_wait()?.is_none(), "it ended too early");
+    drop(input);
+    let (end, slept) = waiting.join().unwrap();
+    assert!(slept >= pause, "it returned after {slept:?}");
+    // On a busy computer the end can come after the first look.
+    while child.try_wait()?.is_none() {
+        end.wait();
+    }
+    // Afterwards nobody waits any more.
+    end.wait();
+    Ok(())
+}
+
 /// PowerShell renders verbatim paths as provider-qualified prompts. Use the
 /// ordinary drive path for the child only if it resolves to the same folder.
 /// The saved identity, grant checks, UNC paths and long paths stay unchanged.
@@ -795,6 +891,7 @@ impl Process {
                 return Err(error);
             }
         };
+        let end = End::of(&*child);
         let live = LiveProcess {
             master: pair.master,
             child,
@@ -879,6 +976,9 @@ impl Process {
                         }
                     }
                 }
+                // The last output can still be on its way to the PTY, so it
+                // stays open for a moment after the end.
+                end.wait();
                 thread::sleep(Duration::from_millis(20));
             };
             // Close the PTY before joining its reader so final output precedes exit.
