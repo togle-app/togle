@@ -197,12 +197,24 @@ fn a_letter_long_after_escape_is_no_part_of_a_cursor_key() {
                 assert_eq!(sent.bytes, [letter]);
             }
             assert!(!keys.line.empty());
+            // Fast letters can come together.
+            let mut keys = Keys::default();
+            keys.filter_at(start, provider, b"\x1b", || None);
+            keys.filter_at(late, provider, words.as_bytes(), || None);
+            assert!(!keys.line.empty());
         }
-        // The two halves of a cursor key.
-        let mut keys = Keys::default();
-        keys.filter_at(start, provider, b"\x1b", || None);
-        keys.filter_at(start + ESCAPE, provider, b"[D", || None);
-        assert!(keys.line.empty());
+        // The two halves of a cursor key, also when the second one is late.
+        for (when, rest) in [
+            (start + ESCAPE, &b"[D"[..]),
+            (late, b"[D"),
+            (late, b"OA"),
+            (late, b"[1;5C"),
+        ] {
+            let mut keys = Keys::default();
+            keys.filter_at(start, provider, b"\x1b", || None);
+            keys.filter_at(when, provider, rest, || None);
+            assert!(keys.line.empty());
+        }
         // The end of a paste can be late.
         let mut keys = Keys::default();
         keys.filter_at(start, provider, b"\x1b[200~a\x1b", || None);

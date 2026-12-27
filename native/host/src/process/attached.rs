@@ -105,9 +105,11 @@ impl Keys {
         let mut prefix = std::mem::take(&mut self.partial);
         let mut escaped = self.escaped.take();
         // Nobody presses Escape in the middle of a paste. There it begins the
-        // end of that, however late the rest comes.
+        // end of that, however late the rest comes. A busy computer can also
+        // cut a cursor key and send its rest late, in one piece.
         if prefix == b"\x1b"
             && !self.paste
+            && !cursor_rest(bytes)
             && escaped.is_some_and(|at| now.saturating_duration_since(at) > ESCAPE)
         {
             prefix.clear();
@@ -248,6 +250,17 @@ fn plain_left(key: &[u8]) -> bool {
 
 // Consume one byte or escape sequence. Mouse reports, cursor-position
 // replies and focus events are forwarded intact without changing the line.
+/// Whether this is a cursor key without its Escape, and nothing else.
+fn cursor_rest(bytes: &[u8]) -> bool {
+    match bytes {
+        [b'O', b'A'..=b'D' | b'F' | b'H'] => true,
+        [b'[', numbers @ .., b'A'..=b'D' | b'F' | b'H'] => numbers
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b';')),
+        _ => false,
+    }
+}
+
 pub(super) fn key_length(bytes: &[u8]) -> Option<usize> {
     match bytes {
         [27] | [27, b'O'] => None,
