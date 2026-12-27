@@ -1040,17 +1040,24 @@ fn a_known_prompt_shows_nothing_ahead_after_the_echo_was_switched_off() {
         runs(&mut desk, "stty -echo", next);
         assert_eq!(desk.types("x"), "me@pc:~$ |");
     }
-    // A script did it, and nothing on the screen says so. The first letter
-    // that doesn't come is the last one that shows.
+    // A script did it, and nothing on the screen says so. All letters go away
+    // within two seconds after the first one, and no other one shows.
     let mut desk = known();
     runs(&mut desk, "./quiet", after("me@pc:~$ ./quiet", PROMPT));
-    assert_eq!(desk.types("x"), "me@pc:~$ x|");
-    let same = desk.real.clone();
-    desk.waits(90).gets(same.clone());
-    let left = desk.ahead.changes_in(desk.now).expect("the guess ends");
-    desk.now += left;
-    assert_eq!(desk.gets(same), "me@pc:~$ |");
-    assert_eq!(desk.types("y"), "me@pc:~$ |");
+    let first = desk.now;
+    let mut letters = String::new();
+    for letter in "abcdefghijklmnopqrst".chars() {
+        letters.push(letter);
+        let seen = desk.types(&letter.to_string());
+        let shows = seen != "me@pc:~$ |";
+        assert!(!shows || seen == format!("me@pc:~$ {letters}|"), "{seen}");
+        assert!(!shows || desk.now < first + Duration::from_secs(2));
+        // The program has had this one, and its screen stays the same.
+        desk.waits(150);
+        desk.stands(desk.sent);
+    }
+    assert!(desk.now > first + Duration::from_secs(2));
+    assert_eq!(desk.sees(), "me@pc:~$ |");
     assert!(desk.ahead.prompt.is_none());
 }
 
