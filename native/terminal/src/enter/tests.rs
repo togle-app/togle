@@ -134,7 +134,9 @@ impl Desk {
         }
         let id = Id::new(("terminal", self.terminal));
         let response = ui.interact(PANE, id, Sense::click());
-        if std::mem::take(&mut self.focus) || response.clicked() {
+        // A key can click too, such as Enter. It still goes to the terminal.
+        let clicked = response.clicked_by(PointerButton::Primary);
+        if std::mem::take(&mut self.focus) || clicked {
             response.request_focus();
         } else if response.has_focus() {
             let events = ui.input(|input| input.events.clone());
@@ -211,6 +213,15 @@ fn press(which: Key) -> Vec<Event> {
     [true, false]
         .map(|pressed| key(which, pressed, Modifiers::NONE))
         .into()
+}
+
+/// Ctrl+C before a terminal has the keyboard. A Mac has a key for it.
+fn copy() -> Vec<Event> {
+    if cfg!(target_os = "macos") {
+        press(Key::Escape)
+    } else {
+        vec![Event::Copy]
+    }
 }
 
 fn click(at: egui::Pos2) -> Vec<Event> {
@@ -468,7 +479,7 @@ fn the_rest_of_a_lost_line_goes_nowhere_either() {
     // Ctrl+C leaves the line as well. The window calls that a copy until the
     // terminal has the keyboard.
     let interrupt = [true, false].map(|pressed| key(Key::C, pressed, Modifiers::CTRL));
-    for (keys, got) in [(interrupt.to_vec(), "\x03ls"), (vec![Event::Copy], "ls")] {
+    for (keys, got) in [(interrupt.to_vec(), "\x03ls"), (copy(), "ls")] {
         let mut desk = lost();
         desk.frame(keys);
         desk.types("ls");
@@ -597,7 +608,7 @@ fn escape_and_commands_take_back_what_waits() {
             .map(|pressed| key(which, pressed, Modifiers::CTRL))
             .to_vec()
     };
-    for way in [press(Key::Escape), ctrl(Key::U), vec![Event::Copy]] {
+    for way in [press(Key::Escape), ctrl(Key::U), copy()] {
         let mut desk = Desk::open();
         desk.types("old");
         desk.frame(way);

@@ -172,7 +172,7 @@ impl Says {
             ),
             Self::Again => (
                 "The terminal was not ready for your Enter.".to_owned(),
-                "Press it again.".to_owned(),
+                "Check the screen, then press it again.".to_owned(),
             ),
             Self::Drops(why) => (
                 UNSENT.to_owned(),
@@ -556,7 +556,8 @@ impl Early {
                     chooses |= written;
                     written || self.holds()
                 }
-                Event::Copy | Event::Cut => {
+                // On a Mac these are Cmd+C and Cmd+X, and Ctrl+C is a key.
+                Event::Copy | Event::Cut if !cfg!(target_os = "macos") => {
                     self.forget();
                     stays = true;
                     false

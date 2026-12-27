@@ -35,6 +35,12 @@ pub(crate) fn interrupts(event: &Event) -> bool {
         if modifiers.ctrl && !modifiers.alt && !modifiers.shift)
 }
 
+/// The window calls Ctrl+C a copy until a terminal has the keyboard. On a Mac
+/// a copy is Cmd+C, which leaves no line.
+fn copies(event: &Event) -> bool {
+    matches!(event, Event::Copy) && !cfg!(target_os = "macos")
+}
+
 #[derive(Default)]
 pub(crate) struct Rest {
     /// Why the beginning went nowhere, as long as the line goes on.
@@ -90,9 +96,7 @@ impl Rest {
                     !(repeats && writes(Key::Enter, *modifiers))
                 }
                 _ if self.why.is_none() => true,
-                // The window calls Ctrl+C a copy until a terminal has the
-                // keyboard.
-                event if interrupts(event) || matches!(event, Event::Copy) => {
+                event if interrupts(event) || copies(event) => {
                     self.ends();
                     true
                 }
