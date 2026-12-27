@@ -31,6 +31,9 @@ use words::{Effect, Words};
 
 /// A busy program has had a key for a while before it shows it.
 const BUSY: Duration = Duration::from_millis(400);
+/// An agent that works can take longer than a second. Letters in its box go
+/// nowhere else.
+const WORKS: Duration = Duration::from_millis(1200);
 /// A program draws its screen in steps, often without a cursor. Another
 /// computer can send a screen from the middle of that.
 const DRAWS: Duration = Duration::from_millis(300);
@@ -72,7 +75,8 @@ pub struct Ahead {
     asked: Option<u64>,
     /// The cells of a shell prompt that has shown typed letters.
     prompt: Option<Vec<Cell>>,
-    /// All bytes up to the last Enter, if only its own line was on its way.
+    /// All bytes up to the last Enter, if someone typed its line at that
+    /// prompt and nothing else was on its way.
     entered: Option<u64>,
     /// This box has the keys of vim.
     vim: bool,
@@ -207,9 +211,11 @@ impl Ahead {
             .as_ref()
             .is_some_and(|base| base.place().is_some());
         for (key, bytes) in keys {
-            // With two lines on their way nobody knows whose prompt comes.
+            // With two lines on their way nobody knows whose prompt comes. A
+            // line that was typed while a program ran starts after the next
+            // prompt, and can ask for a password there.
             let own = |open: &Open| open.run == self.run && open.key != Key::Other;
-            let line = key == Key::Enter && self.open.iter().all(own);
+            let line = key == Key::Enter && self.beside_prompt() && self.open.iter().all(own);
             self.sent += bytes as u64;
             if self.open.len() == MOST {
                 self.forget();
@@ -222,9 +228,7 @@ impl Ahead {
                 boxed,
                 wait_for_echo: std::mem::take(&mut wait_for_echo),
             });
-            let words = matches!(key, Key::Letter(_) | Key::Wide(_) | Key::Back | Key::Left);
-            let same = words || matches!(key, Key::Right | Key::Still);
-            self.run += u32::from(!same);
+            self.run += u32::from(!key.goes_on());
             if key == Key::Enter {
                 self.entered = line.then_some(self.sent);
                 let row = self.picture.as_ref().map(|picture| &picture.cells);
@@ -261,9 +265,10 @@ impl Ahead {
         self.taken = Some(read);
         if let Some(open) = self.guess.filter(|open| open.end <= read)
             && self.late.is_none_or(|(end, _)| end != open.end)
+            && let Some(base) = &self.base
         {
+            let due = self.due(base, &open, now);
             self.late = Some((open.end, now));
-            let due = self.due(&open, now);
             self.until = Some(self.until.map_or(due, |until| until.min(due)));
         }
     }
@@ -455,6 +460,12 @@ impl Ahead {
     fn at_prompt(&self) -> bool {
         let prompt = self.base.as_ref().and_then(Spot::prompt);
         prompt.is_some() && prompt == self.prompt.as_deref()
+    }
+
+    /// The cursor stands in the row of that prompt, behind it or in a command.
+    fn beside_prompt(&self) -> bool {
+        let row = self.base.as_ref().zip(self.prompt.as_ref());
+        row.is_some_and(|(base, prompt)| base.cells.starts_with(prompt))
     }
 
     /// Whether that prompt is back after Enter and waits for a command. The
@@ -656,6 +667,18 @@ impl Ahead {
             way.keys -= used;
         }
         self.answered(self.shown);
+        // Enter or Ctrl+C from before this screen can have ended the line. Then
+        // this is the next prompt. It looks like the one from before, so the
+        // letters of the old line need a new proof.
+        let ended = |open: &Open| !open.key.goes_on() && self.came > Some(open.at);
+        if self
+            .base
+            .as_ref()
+            .is_some_and(|base| base.prompt().is_some())
+            && self.open.iter().any(ended)
+        {
+            self.proven = None;
+        }
         if self.doubt {
             self.prompt = None;
         } else if self.recalls(frame) {
@@ -836,7 +859,7 @@ impl Ahead {
                 && short.len() == 1
                 && short[0].keys > 0
                 && self.confirmed(base, next, short[0].keys, now).is_some());
-        if patient && now < self.due(&open, since) {
+        if patient && now < self.due(next, &open, since) {
             self.ways = short;
             return true;
         }
@@ -851,9 +874,10 @@ impl Ahead {
 
     /// When a key that the program has read since then is given up. A redraw
     /// or a progressing echo can keep the rest of a burst alive.
-    fn due(&self, open: &Open, since: Instant) -> Instant {
+    fn due(&self, spot: &Spot, open: &Open, since: Instant) -> Instant {
+        let busy = if self.trusts(spot) { WORKS } else { BUSY };
         let due = match self.taken {
-            Some(_) => (since + BUSY).max(open.at + self.pace.confirmed()),
+            Some(_) => (since + busy).max(open.at + self.pace.confirmed()),
             None => since + DRAWS,
         };
         self.echo_limit(open, due)
@@ -1007,7 +1031,7 @@ impl Ahead {
         let hint = base.place().is_some_and(|place| place.hint);
         let until = match (first, self.hidden) {
             (Some(open), _) => match (self.taken, self.late) {
-                (_, Some((end, since))) if end == open.end => Some(self.due(&open, since)),
+                (_, Some((end, since))) if end == open.end => Some(self.due(base, &open, since)),
                 (None, _) => Some(self.limit(&open)),
                 _ => None,
             },

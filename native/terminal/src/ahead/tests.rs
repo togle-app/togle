@@ -285,6 +285,41 @@ fn a_moving_echo_keeps_the_rest_of_its_burst_on_screen() {
 }
 
 #[test]
+fn a_box_keeps_letters_until_a_slow_agent_paints_them() {
+    for program in [claude, codex] {
+        // The other computer usually is fast.
+        let fast = || {
+            let mut desk = Desk::new(program("|"));
+            desk.types("x");
+            desk.waits(20).gets(program("x|"));
+            desk
+        };
+        let mut desk = fast();
+        desk.types("seg");
+        let row = desk.types("ment");
+        let sent = desk.sent;
+        assert_eq!(desk.waits(90).stands(sent), row);
+        assert_eq!(desk.waits(1100).sees(), row);
+        assert_eq!(desk.gets(program("xsegment|")), row);
+        assert!(!desk.guesses());
+        // A letter that never comes goes away a little later.
+        let mut desk = fast();
+        desk.types("y");
+        desk.waits(90).stands(2);
+        assert!(desk.waits(1190).guesses());
+        assert!(!desk.waits(20).guesses());
+    }
+    // Any program can hide the letters in its row.
+    let mut desk = Desk::new(shell("$ |"));
+    desk.types("e");
+    desk.waits(20).gets(shell("$ e|"));
+    assert_eq!(desk.types("c"), "$ ec|");
+    desk.waits(90).stands(2);
+    assert!(desk.waits(390).guesses());
+    assert!(!desk.waits(20).guesses());
+}
+
+#[test]
 fn stalled_echoes_and_receipts_dont_postpone_expiry() {
     let mut desk = Desk::new(codex("|"));
     desk.types("abcde");
@@ -951,6 +986,65 @@ fn a_prompt_in_front_of_a_second_command_shows_nothing_ahead() {
 }
 
 #[test]
+fn letters_of_a_finished_line_never_show_at_the_next_prompt() {
+    let screens = [
+        ("ls", "\r", after("me@pc:~$ ls", PROMPT)),
+        ("clear", "\r", tall(&["me@pc:~$ |"])),
+        ("stty -echo", "\r", after("me@pc:~$ stty -echo", PROMPT)),
+        ("ls", "\x03", after("me@pc:~$ ls^C", PROMPT)),
+        ("ls", "\x15", after("me@pc:~$ ls", PROMPT)),
+    ];
+    for (words, end, next) in screens {
+        for counts in [false, true] {
+            let mut desk = known();
+            desk.types(words);
+            assert_eq!(desk.types(end), format!("{PROMPT}{words}|"));
+            // Nothing came through for a moment. The first new screen has the
+            // next prompt already.
+            let taken = if counts { desk.sent } else { 3 };
+            let seen = desk.waits(60).gets_with(next.clone(), Some(taken));
+            assert_eq!(seen, "me@pc:~$ |", "{words}");
+            // Another line doesn't bring them back.
+            for keys in ["p", "wd", "\r", "x"] {
+                assert_eq!(desk.waits(20).types(keys), "me@pc:~$ |", "{words}");
+            }
+        }
+    }
+    // The next command starts with the same letter.
+    let mut desk = known();
+    desk.types("git add");
+    desk.types("\r");
+    let next = after("me@pc:~$ git add", PROMPT);
+    desk.waits(60).gets_with(next, Some(3));
+    desk.types("g");
+    let next = after("me@pc:~$ git add", "me@pc:~$ g");
+    assert_eq!(desk.waits(60).gets_with(next, Some(11)), "me@pc:~$ g|");
+    assert!(!desk.guesses());
+}
+
+#[test]
+fn a_password_after_a_line_typed_ahead_stays_hidden() {
+    for again in [false, true] {
+        let mut desk = known();
+        let runs_on = tall(&["total 0", "me@pc:~$ sleep 5", "|"]);
+        runs(&mut desk, "sleep 5", runs_on);
+        assert_eq!(desk.types("sudo x"), "|");
+        desk.types("\r");
+        // The shell has printed its prompt and not read the line yet.
+        let next = tall(&["total 0", "me@pc:~$ sleep 5", "sudo x", "me@pc:~$ |"]);
+        let sent = desk.sent;
+        if again {
+            desk.waits(60).gets_with(next, Some(sent - 1));
+            desk.waits(60).stands(sent);
+        } else {
+            desk.waits(90).gets_with(next, Some(sent));
+        }
+        assert_eq!(desk.types("open"), "me@pc:~$ |");
+        assert!(!desk.guesses());
+    }
+}
+
+#[test]
 fn a_password_after_a_known_prompt_stays_hidden() {
     for (command, prompt) in [
         ("sudo x", "[sudo] password for me: "),
@@ -978,17 +1072,24 @@ fn a_known_prompt_shows_nothing_ahead_after_the_echo_was_switched_off() {
         runs(&mut desk, "stty -echo", next);
         assert_eq!(desk.types("x"), "me@pc:~$ |");
     }
-    // A script did it, and nothing on the screen says so. The first letter
-    // that doesn't come is the last one that shows.
+    // A script did it, and nothing on the screen says so. All letters go away
+    // within two seconds after the first one, and no other one shows.
     let mut desk = known();
     runs(&mut desk, "./quiet", after("me@pc:~$ ./quiet", PROMPT));
-    assert_eq!(desk.types("x"), "me@pc:~$ x|");
-    let same = desk.real.clone();
-    desk.waits(90).gets(same.clone());
-    let left = desk.ahead.changes_in(desk.now).expect("the guess ends");
-    desk.now += left;
-    assert_eq!(desk.gets(same), "me@pc:~$ |");
-    assert_eq!(desk.types("y"), "me@pc:~$ |");
+    let first = desk.now;
+    let mut letters = String::new();
+    for letter in "abcdefghijklmnopqrst".chars() {
+        letters.push(letter);
+        let seen = desk.types(&letter.to_string());
+        let shows = seen != "me@pc:~$ |";
+        assert!(!shows || seen == format!("me@pc:~$ {letters}|"), "{seen}");
+        assert!(!shows || desk.now < first + Duration::from_secs(2));
+        // The program has had this one, and its screen stays the same.
+        desk.waits(150);
+        desk.stands(desk.sent);
+    }
+    assert!(desk.now > first + Duration::from_secs(2));
+    assert_eq!(desk.sees(), "me@pc:~$ |");
     assert!(desk.ahead.prompt.is_none());
 }
 

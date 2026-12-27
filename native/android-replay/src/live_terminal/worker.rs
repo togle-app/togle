@@ -370,8 +370,10 @@ impl Worker {
                 Ok((message, receipt)) => self.answer(&mut reading, message, receipt),
                 Err(RecvTimeoutError::Timeout) => reading.live(),
                 Err(RecvTimeoutError::Disconnected) => {
-                    let arrived = self.settle(&mut reading)?;
-                    let works = self.finish_chat(&mut reading)? && arrived;
+                    // The host can take the last keys after it has read the
+                    // conversation, so their time starts then.
+                    let works = self.finish_chat(&mut reading)?;
+                    let works = self.settle(&mut reading)? && works;
                     let host = self.host.clone();
                     let reader = reading.stream.into_connection();
                     return Ok(works.then(|| Box::new(Connection { host, reader })));
@@ -550,7 +552,11 @@ impl Worker {
     /// The page was put away while the host reads the conversation. Another
     /// page can still wait for it. Returns whether the connection works.
     fn finish_chat(&mut self, reading: &mut Reading) -> Result<bool> {
+        // Nobody takes a page or an answer about the shell any more. One that
+        // is there would end every wait at once.
+        reading.stream.cancel_history();
         loop {
+            reading.stream.take_shell();
             self.tell_chat(reading);
             if self.chat.is_none() {
                 return Ok(true);
