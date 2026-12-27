@@ -276,6 +276,24 @@ fn only_an_open_menu_or_a_drag_looks_for_its_session() {
 }
 
 #[test]
+fn a_menu_goes_with_its_session() {
+    let mut screen = Screen::new(Fixture {
+        rows: vec![session(1, "/work/app"), session(2, "/work/app")],
+        ..Fixture::default()
+    });
+    let menu = screen.menu("Work 2, Agent, Claude Code, Work, Idle");
+    assert!(control(&menu, "Rename session").is_some());
+    screen.fixture.rows.pop();
+    screen.draw(vec![]);
+    let gone = screen.draw(vec![]).output;
+    assert!(control(&gone, "Rename session").is_none());
+    assert!(
+        !egui::Popup::is_any_open(&screen.ctx),
+        "an empty menu stays"
+    );
+}
+
+#[test]
 fn a_folder_starts_work_and_can_be_pinned() {
     let screen = Screen::new(Fixture {
         rows: vec![session(1, "/work/app")],

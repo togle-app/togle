@@ -335,18 +335,32 @@ impl AgentList {
         view.paired.take_places(at, still);
         let (search, filter) = wide.unwrap_or_default();
         let search = search.trim().to_lowercase();
-        self.sifted.follow(&search, filter);
+        // The sidebar has no search and says nothing about the one that the
+        // wide list has.
+        if wide.is_some() {
+            self.sifted.follow(&search, filter);
+        }
+        // Both lists share the session in front, so this comes before the
+        // question whether one of them still has its rows.
+        if view.front.is_none() {
+            self.front = None;
+        }
+        let came = view.front.is_some() && view.front != self.front;
         let list = usize::from(wide.is_some());
         if let Some(last) = &self.last[list] {
             let facts = self.facts(&view, groups, &[], now);
             let shown = self.shown(wide.is_some(), &search, filter);
-            if last.fits(&facts, &shown, view.paired, at) {
+            if came == last.missed && last.fits(&facts, &shown, view.paired, at) {
                 // What `Last` leaves out would stay old in the window. Each
                 // test that shows the list looks for that.
                 #[cfg(all(test, debug_assertions))]
                 {
                     let paired = view.paired.list(at);
                     let facts = self.facts(&view, groups, &paired, now);
+                    let facts = Facts {
+                        seek: came && facts.home().is_some(),
+                        ..facts
+                    };
                     let same = *last.plan == Plan::build(&facts, &shown);
                     assert!(same, "the list is old");
                 }
@@ -354,15 +368,12 @@ impl AgentList {
             }
         }
         let paired = view.paired.list(at);
-        let came = view.front.is_some() && view.front != self.front;
         let home = came.then(|| self.facts(&view, groups, &paired, now).home());
         let home = home.flatten();
         let seek = home.is_some();
         if let Some(home) = home {
             self.revealed = self.folds.reveal(home);
             self.front.clone_from(&view.front);
-        } else if view.front.is_none() {
-            self.front = None;
         }
         let facts = Facts {
             seek,
@@ -370,7 +381,8 @@ impl AgentList {
         };
         let shown = self.shown(wide.is_some(), &search, filter);
         let plan = Rc::new(Plan::build(&facts, &shown));
-        let last = Last::new(plan.clone(), &facts, &shown, view.paired.told(at));
+        let mut last = Last::new(plan.clone(), &facts, &shown, view.paired.told(at));
+        last.missed = came && !seek;
         self.last[list] = Some(last);
         #[cfg(test)]
         {
@@ -420,7 +432,7 @@ impl AgentList {
 
     /// Opens or closes a row.
     pub(super) fn fold(&mut self, client: &mut Client, plan: &Plan, key: &str) {
-        if self.sifting() {
+        if plan.part {
             if !self.sifted.closed.remove(key) {
                 self.sifted.closed.insert(key.to_owned());
             }
@@ -454,11 +466,6 @@ impl AgentList {
             None => {}
         }
         self.remember_folds();
-    }
-
-    /// The wide list has a search or a filter on.
-    fn sifting(&self) -> bool {
-        !self.sifted.search.is_empty() || self.sifted.filter != Filter::All
     }
 
     /// What someone does with the rows besides pressing them: their menus and

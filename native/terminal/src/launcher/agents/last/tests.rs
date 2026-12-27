@@ -6,6 +6,7 @@ use super::super::{
     plan::tests::{host, session, shared},
     *,
 };
+use crate::made_up_host::Held;
 use eframe::egui::{CentralPanel, Event, Pos2, RawInput, Rect, pos2, vec2};
 use togle_native_terminal::{pages::tree::Branch, theme};
 use togle_session::{AgentGroup, AgentStatus, Outside};
@@ -97,6 +98,19 @@ impl Window {
         });
         plan.expect("the rows were arranged")
     }
+}
+
+/// Whether the list jumps to this session in this frame.
+fn jumps(plan: &Plan, key: &str) -> bool {
+    fn within(branches: &[Branch], key: &str) -> bool {
+        branches.iter().any(|branch| match branch {
+            Branch::Folder(one) => within(&one.branches, key),
+            Branch::Session(one) => one.key == key && one.seek,
+            Branch::Line(_) => false,
+        })
+    }
+    let computers = &plan.tree.computers;
+    computers.iter().any(|one| within(&one.branches, key))
 }
 
 /// The keys of all rows from the top.
@@ -335,4 +349,67 @@ fn a_session_in_front_is_found_when_its_computer_lists_it() {
     let plan = window.frame();
     assert!(plan.open.contains("there/vps"), "its computer stays closed");
     assert!(keys(&plan).contains(&"there/vps/session/12"));
+}
+
+/// The sidebar and the wide list share the session in front. The wide list
+/// has its rows from before when it comes back, and has to jump all the same.
+#[test]
+fn a_list_jumps_when_it_comes_back_and_not_at_the_next_report() {
+    let mut window = Window::new(10);
+    let row = "here/session/5";
+    window.search = Some(String::new());
+    window.front = Some(Place::Local(5));
+    assert!(jumps(&window.frame(), row));
+    assert!(!jumps(&window.frame(), row));
+    assert!(!jumps(&window.frame(), row));
+    // A page without a terminal shows for a while, with the sidebar.
+    (window.search, window.front) = (None, None);
+    window.frame();
+    (window.search, window.front) = (Some(String::new()), Some(Place::Local(5)));
+    let plan = window.frame();
+    assert!(jumps(&plan, row), "the row is out of sight");
+
+    // Nothing opens the folder again that someone closes now.
+    let home = AgentGroups::home(&window.rows[4]);
+    let folder = |(_, target): &(&String, &Target)| matches!(target, Target::Group(group) if group.key == home);
+    let (folder, target) = plan.targets.iter().find(folder).expect("it has a folder");
+    assert!(plan.open.contains(folder));
+    window.list.folds.turn(target);
+    for working in [false, true, false] {
+        window.rows[0].working = working;
+        assert!(!window.frame().open.contains(folder));
+        assert!(!window.frame().open.contains(folder));
+    }
+}
+
+/// The sidebar shows all sessions, also while the wide list searches.
+#[test]
+fn what_someone_closed_in_a_search_stays_closed_beside_the_sidebar() {
+    let host = Held::start(|_| None);
+    let (mut client, _window) = host.client();
+    let mut window = Window::new(10);
+    let here = "here";
+    let search = |window: &mut Window, words: Option<&str>| {
+        window.search = words.map(str::to_owned);
+        window.frame()
+    };
+    let found = search(&mut window, Some("Work"));
+    assert!(found.open.contains(here));
+    window.list.fold(&mut client, &found, here);
+    assert!(!search(&mut window, Some("Work")).open.contains(here));
+    let all = search(&mut window, None);
+    assert!(all.open.contains(here), "the sidebar has no search");
+    assert!(!search(&mut window, Some("Work")).open.contains(here));
+
+    // A press in the sidebar is about the sidebar.
+    window.list.fold(&mut client, &all, here);
+    assert!(!search(&mut window, None).open.contains(here));
+    window.list.fold(&mut client, &found, here);
+    assert!(search(&mut window, Some("Work")).open.contains(here));
+    assert!(!search(&mut window, None).open.contains(here));
+
+    // Another search opens everything again.
+    window.list.fold(&mut client, &found, here);
+    assert!(!search(&mut window, Some("Work")).open.contains(here));
+    assert!(search(&mut window, Some("Work 3")).open.contains(here));
 }
