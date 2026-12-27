@@ -6,6 +6,7 @@ use super::super::{
     plan::tests::{host, session, shared},
     *,
 };
+use crate::made_up_host::Held;
 use eframe::egui::{CentralPanel, Event, Pos2, RawInput, Rect, pos2, vec2};
 use togle_native_terminal::{pages::tree::Branch, theme};
 use togle_session::{AgentGroup, AgentStatus, Outside};
@@ -379,4 +380,36 @@ fn a_list_jumps_when_it_comes_back_and_not_at_the_next_report() {
         assert!(!window.frame().open.contains(folder));
         assert!(!window.frame().open.contains(folder));
     }
+}
+
+/// The sidebar shows all sessions, also while the wide list searches.
+#[test]
+fn what_someone_closed_in_a_search_stays_closed_beside_the_sidebar() {
+    let host = Held::start(|_| None);
+    let (mut client, _window) = host.client();
+    let mut window = Window::new(10);
+    let here = "here";
+    let search = |window: &mut Window, words: Option<&str>| {
+        window.search = words.map(str::to_owned);
+        window.frame()
+    };
+    let found = search(&mut window, Some("Work"));
+    assert!(found.open.contains(here));
+    window.list.fold(&mut client, &found, here);
+    assert!(!search(&mut window, Some("Work")).open.contains(here));
+    let all = search(&mut window, None);
+    assert!(all.open.contains(here), "the sidebar has no search");
+    assert!(!search(&mut window, Some("Work")).open.contains(here));
+
+    // A press in the sidebar is about the sidebar.
+    window.list.fold(&mut client, &all, here);
+    assert!(!search(&mut window, None).open.contains(here));
+    window.list.fold(&mut client, &found, here);
+    assert!(search(&mut window, Some("Work")).open.contains(here));
+    assert!(!search(&mut window, None).open.contains(here));
+
+    // Another search opens everything again.
+    window.list.fold(&mut client, &found, here);
+    assert!(!search(&mut window, Some("Work")).open.contains(here));
+    assert!(search(&mut window, Some("Work 3")).open.contains(here));
 }

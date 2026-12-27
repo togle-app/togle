@@ -335,7 +335,11 @@ impl AgentList {
         view.paired.take_places(at, still);
         let (search, filter) = wide.unwrap_or_default();
         let search = search.trim().to_lowercase();
-        self.sifted.follow(&search, filter);
+        // The sidebar has no search and says nothing about the one that the
+        // wide list has.
+        if wide.is_some() {
+            self.sifted.follow(&search, filter);
+        }
         // Both lists share the session in front, so this comes before the
         // question whether one of them still has its rows.
         if view.front.is_none() {
@@ -428,7 +432,7 @@ impl AgentList {
 
     /// Opens or closes a row.
     pub(super) fn fold(&mut self, client: &mut Client, plan: &Plan, key: &str) {
-        if self.sifting() {
+        if plan.part {
             if !self.sifted.closed.remove(key) {
                 self.sifted.closed.insert(key.to_owned());
             }
@@ -462,11 +466,6 @@ impl AgentList {
             None => {}
         }
         self.remember_folds();
-    }
-
-    /// The wide list has a search or a filter on.
-    fn sifting(&self) -> bool {
-        !self.sifted.search.is_empty() || self.sifted.filter != Filter::All
     }
 
     /// What someone does with the rows besides pressing them: their menus and

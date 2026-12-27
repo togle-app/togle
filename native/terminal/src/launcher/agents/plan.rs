@@ -156,6 +156,8 @@ pub(in crate::launcher) struct Plan {
     pub targets: HashMap<String, Target>,
     /// The rows that show what is in them.
     pub open: HashSet<String>,
+    /// A search or a filter leaves some rows out.
+    pub part: bool,
     /// The groups of this computer that a new task can go to.
     pub groups: Vec<GroupTarget>,
     /// The groups of each paired computer that take its sessions.
@@ -227,7 +229,10 @@ impl Plan {
             facts,
             shown,
             tree: Tree::default(),
-            plan: Self::default(),
+            plan: Self {
+                part: shown.part(),
+                ..Self::default()
+            },
         };
         if shown.which.takes(None) {
             maker.here();
