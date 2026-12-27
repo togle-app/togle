@@ -343,7 +343,7 @@ impl Terminals {
     }
 
     /// When one of them hears something next about a terminal in which someone
-    /// types, and when about another one.
+    /// types or that waited too long, and when about another one.
     pub(crate) fn due(&self, now: Instant) -> (Option<Instant>, Option<Instant>) {
         let next = |types: bool| {
             let leases = self.leases.values();
@@ -351,8 +351,17 @@ impl Terminals {
             leases.filter_map(|lease| lease.due(now)).min()
         };
         let ended = (!self.ended.is_empty()).then_some(now);
-        let keys = next(true).into_iter().chain(ended).min();
+        // One that waits too long needs no more room than an echo.
+        let keys = [next(true), self.overdue(now), ended];
+        let keys = keys.into_iter().flatten().min();
         (keys, next(false).map(|at| at.max(self.rest)))
+    }
+
+    /// When a terminal in which nobody types goes out before the next echo.
+    fn overdue(&self, now: Instant) -> Option<Instant> {
+        let rest = self.leases.values().filter(|lease| !lease.types(now));
+        let next = rest.filter_map(|lease| Some(lease.live.as_ref()?.overdue(now)));
+        next.min().map(|at| at.max(self.rest + live::PATIENCE))
     }
 
     /// Notes which of the followed terminals drew something. A program says it
@@ -369,30 +378,37 @@ impl Terminals {
     }
 
     /// Goes through the followed terminals of all devices that are due, as far
-    /// as there is room. One in which someone types comes first. `say` returns
-    /// nothing if there is nothing new.
+    /// as there is room. One in which someone types comes first, unless another
+    /// one waits too long. `say` returns nothing if there is nothing new.
     pub(crate) fn speak<T>(
         &mut self,
         now: Instant,
         room: Room,
         mut say: impl FnMut(&mut Self, &View, &str) -> Option<T>,
     ) -> Vec<(View, T)> {
+        let overdue = self.overdue(now).is_some_and(|at| at <= now);
         let turns = self.leases.iter().filter_map(|(id, lease)| {
             let due = lease.due(now).filter(|due| *due <= now)?;
-            Some((!lease.types(now), due, id.clone(), lease.view.clone()))
+            let types = lease.types(now);
+            let later = types == overdue;
+            Some((later, due, id.clone(), lease.view.clone(), types))
         });
         let mut turns: Vec<_> = turns.collect();
         // The one that waits longest goes first when there is little room.
         turns.sort_unstable();
         let mut said = Vec::new();
-        for (rests, _, id, view) in turns {
-            // An echo never waits for another picture. That one follows at once.
-            let waits = rests && (room.rest == 0 || self.rest > now || !said.is_empty());
-            if waits || said.len() >= room.keys {
+        for (_, _, id, view, types) in turns {
+            if said.len() >= room.keys {
                 break;
             }
+            // An echo waits only for a picture that is overdue. Any other one
+            // follows at once.
+            let paced = !overdue && (room.rest == 0 || self.rest > now);
+            if !types && (paced || !said.is_empty()) {
+                continue;
+            }
             if let Some(note) = say(self, &view, &id) {
-                if rests {
+                if !types {
                     self.rest = now + live::STREAMING;
                 }
                 said.push((view, note));
@@ -1287,6 +1303,7 @@ fn pane_session(sessions: &BTreeMap<u64, SessionState>, key: &str) -> Option<u64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reach_setup::broker::wakes;
     use flate2::read::DeflateDecoder;
     use std::{collections::VecDeque, io::Read as _};
     use togle_native_reach::Screens;
@@ -1312,67 +1329,136 @@ mod tests {
         assert_eq!(burst.request, "first");
     }
 
-    #[test]
-    fn a_letter_shows_at_once_beside_terminals_that_print_all_the_time() {
+    /// The terminals of several devices on one relay. Someone types in the
+    /// first one, and each device confirms its screens at once.
+    struct Shared {
+        terminals: Terminals,
+        /// The terminals with something that their devices do not have.
+        drew: BTreeSet<String>,
+        sent: VecDeque<Instant>,
+        /// A program drew, or someone typed.
+        changed: bool,
+        wakes: Option<Instant>,
+    }
+
+    impl Shared {
         /// What the relay takes from this computer in a second.
         const MESSAGES: usize = 34;
         const SECOND: Duration = Duration::from_secs(1);
-        let ms = Duration::from_millis;
-        let start = Instant::now();
-        // Someone types on one device while the others only watch.
-        for watched in [1, 2, 6] {
+
+        fn new(devices: u64, start: Instant) -> Self {
             let mut terminals = Terminals::new(&Signal::default());
             terminals.rest = start;
-            for session in 0..=watched {
+            for session in 0..devices {
                 let view = View {
-                    device: format!("device {session}"),
+                    device: session.to_string(),
                     connection: "test".into(),
                 };
                 let lease = Lease::followed(view, session, start);
                 terminals.leases.insert(session.to_string(), lease);
             }
-            let mut sent = VecDeque::new();
+            Self {
+                terminals,
+                drew: BTreeSet::new(),
+                sent: VecDeque::new(),
+                changed: true,
+                wakes: None,
+            }
+        }
+
+        fn live(&mut self, id: &str) -> &mut live::Live {
+            let lease = self.terminals.leases.get_mut(id).unwrap();
+            lease.live.as_mut().unwrap()
+        }
+
+        fn types(&mut self, now: Instant) {
+            self.live("0").typed(1, now);
+            self.changed = true;
+        }
+
+        fn draws(&mut self, session: u64, now: Instant) {
+            let id = session.to_string();
+            self.live(&id).changed(now);
+            // A program says it once, until someone looks at its screen.
+            self.changed |= self.drew.insert(id);
+        }
+
+        /// How long until the relay takes so many messages more.
+        fn spare_in(sent: &VecDeque<Instant>, now: Instant, messages: usize) -> Duration {
+            let missing = messages.saturating_sub(Self::MESSAGES - sent.len());
+            let at = missing.checked_sub(1).map(|at| sent[at]);
+            at.map_or(Duration::ZERO, |at| at + Self::SECOND - now)
+        }
+
+        /// The broker goes round once. Returns who hears something, and
+        /// whether it is a new screen.
+        fn tell(&mut self, now: Instant) -> Vec<(String, bool)> {
+            let sent = &mut self.sent;
+            while sent.front().is_some_and(|at| now >= *at + Self::SECOND) {
+                sent.pop_front();
+            }
+            for lease in self.terminals.leases.values_mut() {
+                let live = lease.live.as_mut().unwrap();
+                live.confirmed(live.sent());
+            }
+            let changed = std::mem::take(&mut self.changed);
+            if !changed && self.wakes.is_none_or(|at| at > now) {
+                return Vec::new();
+            }
+            let room = Room::of(Self::MESSAGES - sent.len());
+            if room.keys == 0 {
+                self.wakes = wakes((Some(now), None), now, |messages| {
+                    Self::spare_in(sent, now, messages)
+                });
+                return Vec::new();
+            }
+            let drew = &mut self.drew;
+            let said = self.terminals.speak(now, room, |terminals, _, id| {
+                let live = terminals.leases.get_mut(id)?.live.as_mut()?;
+                live.looks(now);
+                if !live.wants(now) {
+                    return None;
+                }
+                let drew = drew.remove(id);
+                live.drawn(drew.then_some(live.sent() + 1), now);
+                live.tell(now);
+                Some(drew)
+            });
+            sent.extend(said.iter().map(|_| now));
+            let due = self.terminals.due(now);
+            self.wakes = wakes(due, now, |messages| Self::spare_in(sent, now, messages));
+            let said = said.into_iter();
+            said.map(|(view, drew)| (view.device, drew)).collect()
+        }
+    }
+
+    #[test]
+    fn a_letter_shows_at_once_beside_terminals_that_print_all_the_time() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // Someone types on one device while the others only watch.
+        for watched in [1, 2, 6] {
+            let mut shared = Shared::new(watched + 1, start);
             let (mut echo, mut echoes, mut slowest) = (None, 0, Duration::ZERO);
             let mut others = BTreeMap::<String, usize>::new();
             for step in 0..6_000 {
                 let now = start + ms(step);
-                for (id, lease) in &mut terminals.leases {
-                    let live = lease.live.as_mut().unwrap();
-                    live.confirmed(live.sent());
-                    if id != "0" {
-                        live.changed(now);
-                        continue;
-                    }
-                    // A letter each 120 ms. The program shows it after 6 ms.
-                    match step.checked_sub(2_500).map(|step| step % 120) {
-                        Some(0) => live.typed(1, now),
-                        Some(6) => {
-                            live.changed(now);
-                            echo.get_or_insert(now);
-                        }
-                        _ => {}
-                    }
+                for session in 1..=watched {
+                    shared.draws(session, now);
                 }
-                while sent.front().is_some_and(|at| now >= *at + SECOND) {
-                    sent.pop_front();
-                }
-                let room = Room::of(MESSAGES - sent.len());
-                let said = terminals.speak(now, room, |terminals, _, id| {
-                    let live = terminals.leases.get_mut(id)?.live.as_mut()?;
-                    live.looks(now);
-                    if !live.wants(now) {
-                        return None;
+                // A letter each 120 ms. The program shows it after 6 ms.
+                match step.checked_sub(2_500).map(|step| step % 120) {
+                    Some(0) => shared.types(now),
+                    Some(6) => {
+                        shared.draws(0, now);
+                        echo.get_or_insert(now);
                     }
-                    let drew = id != "0" || echo.is_some();
-                    live.drawn(drew.then_some(live.sent() + 1), now);
-                    live.tell(now);
-                    Some(drew)
-                });
-                for (view, drew) in said {
-                    sent.push_back(now);
-                    if view.device != "device 0" {
+                    _ => {}
+                }
+                for (device, drew) in shared.tell(now) {
+                    if device != "0" {
                         if step < 2_500 {
-                            *others.entry(view.device).or_default() += 1;
+                            *others.entry(device).or_default() += 1;
                         }
                     } else if drew {
                         slowest = slowest.max(now - echo.take().unwrap());
@@ -1388,6 +1474,70 @@ mod tests {
             let least = others.values().min().unwrap();
             assert!(others.len() as u64 == watched && least * others.len() + 6 >= all);
         }
+    }
+
+    #[test]
+    fn terminals_go_on_beside_someone_who_types_into_a_program_that_never_rests() {
+        const STEPS: u64 = 6_000;
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // A wheel, a key that stays down, letters, and slow letters.
+        for every in [16, 33, 120, 300] {
+            for watched in [1, 2, 6] {
+                let mut shared = Shared::new(watched + 1, start);
+                let mut echoes = 0;
+                // When any of the others got something, and when each one did.
+                let mut any = vec![0];
+                let mut each = vec![vec![0]; watched as usize + 1];
+                for step in 0..STEPS {
+                    let now = start + ms(step);
+                    if step % every == 0 {
+                        shared.types(now);
+                    }
+                    for session in 0..=watched {
+                        shared.draws(session, now);
+                    }
+                    for (device, drew) in shared.tell(now) {
+                        if device == "0" {
+                            echoes += usize::from(drew);
+                        } else {
+                            any.push(step);
+                            each[device.parse::<usize>().unwrap()].push(step);
+                        }
+                    }
+                }
+                let longest = |mut told: Vec<u64>| {
+                    told.push(STEPS);
+                    told.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap()
+                };
+                let longest_of_all = longest(any);
+                assert!(longest_of_all < 800, "{every} {watched}: {longest_of_all}");
+                // They take turns.
+                for told in each.into_iter().skip(1) {
+                    let own = longest(told);
+                    assert!(own < 800 * watched, "{every} {watched}: {own}");
+                }
+                // The echo keeps the most of its 26 messages in a second.
+                assert!(echoes >= 120, "{every} {watched}: {echoes}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_waits_too_long_needs_no_more_room_than_an_echo() {
+        let start = Instant::now();
+        let at = |count| Some(start + Duration::from_millis(count));
+        let mut shared = Shared::new(1, start);
+        shared.draws(0, at(60).unwrap());
+        // The second time counts while there is room for all of them.
+        let due = |shared: &Shared| shared.terminals.due(at(410).unwrap());
+        assert_eq!(due(&shared), (at(415), at(65)));
+        // A program that is busy then does not have to wait all over again.
+        shared.live("0").later(at(410).unwrap());
+        assert_eq!(due(&shared), (at(425), at(425)));
+        // Another one went out before it.
+        shared.terminals.rest = at(445).unwrap();
+        assert_eq!(due(&shared), (at(795), at(445)));
     }
 
     #[test]
