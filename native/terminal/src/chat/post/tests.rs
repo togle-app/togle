@@ -423,6 +423,46 @@ fn a_message_with_a_lost_answer_is_never_sent_twice() {
     assert_eq!(window.log(), ["save Fix the test", "send Fix the test"]);
 }
 
+/// The thread that sends fails with a message in its hands. Nobody knows then
+/// whether it arrived, so the person sends it again, and Togle does not.
+#[test]
+fn a_thread_that_fails_gives_the_words_back_and_the_next_one_goes_on() {
+    let mut window = Window::new();
+    let (desk, session) = (Arc::clone(&window.panel.post.0), window.session.id);
+    // The test does the work of the thread.
+    lock(&desk.state).running = true;
+    window.send("Fix the test");
+    window.write("Then push");
+    let endpoint = window.host.place.endpoint.clone();
+    let mut client = None;
+    desk.run(&window.ctx, session, |action| {
+        if matches!(action, Action::CodexSend { .. }) {
+            let _held = lock(&desk.state);
+            panic!("made up");
+        }
+        call(&mut client, &endpoint, action)
+    });
+    let state = lock(&desk.state);
+    assert!(state.out.is_none() && !state.running && state.open.is_none());
+    drop(state);
+
+    window.settles();
+    assert_eq!(window.text(), "Fix the test\n\nThen push");
+    assert_eq!(window.panel.error.as_deref(), Some(UNCONFIRMED));
+    assert!(window.shows().is_empty() && window.panel.post.late().is_none());
+    let sends = |window: &Window| {
+        let log = window.log();
+        log.iter().filter(|row| row.starts_with("send")).count()
+    };
+    assert_eq!(sends(&window), 0);
+
+    window.press(Request::Send { interrupt: false });
+    window.settles();
+    assert_eq!((window.text(), sends(&window)), ("", 1));
+    let last = window.log().pop();
+    assert_eq!(last.as_deref(), Some("send Fix the test\n\nThen push"));
+}
+
 #[test]
 fn only_the_newest_words_are_saved_and_before_the_message() {
     let mut window = Window::new();

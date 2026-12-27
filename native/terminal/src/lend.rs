@@ -63,6 +63,19 @@ pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs the work of a thread that the window waits for, until a step says that
+/// it is over. A panic ends only its own step. `failed` then tells everyone who
+/// waits for that step, or they would wait forever.
+pub fn steps<W>(worker: &mut W, step: impl Fn(&mut W) -> Option<()>, failed: impl Fn(&mut W)) {
+    loop {
+        match catch_unwind(AssertUnwindSafe(|| step(worker))) {
+            Ok(Some(())) => {}
+            Ok(None) => return,
+            Err(_) => failed(worker),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +181,21 @@ mod tests {
 
         lend_dialog(&mut page, |_, _| false);
         assert_eq!(page.dialog, None);
+    }
+
+    #[test]
+    fn a_step_that_fails_is_told_and_the_work_goes_on() {
+        let mut log = Vec::new();
+        steps(
+            &mut log,
+            |log| {
+                log.push("step");
+                assert!(log.len() != 2, "made up");
+                (log.len() < 4).then_some(())
+            },
+            |log| log.push("failed"),
+        );
+        assert_eq!(log, ["step", "step", "failed", "step"]);
     }
 
     #[test]

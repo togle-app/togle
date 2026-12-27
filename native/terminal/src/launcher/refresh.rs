@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
-use togle_native_terminal::lend::lock;
+use togle_native_terminal::lend::{self, lock};
 use togle_session::{Action, Reply, Task, TaskChanges, TaskMark, account_plan::PlanRequest};
 
 #[derive(Clone, Copy)]
@@ -83,13 +83,16 @@ const FIRST: u64 = 1 << 63;
 
 struct Asked {
     at: Instant,
+    /// The thread took it out of its queue.
+    out: bool,
     answer: Option<io::Result<Reply>>,
 }
 
 impl Asked {
-    fn new() -> Self {
+    fn new(out: bool) -> Self {
         Self {
             at: Instant::now(),
+            out,
             answer: None,
         }
     }
@@ -160,7 +163,7 @@ impl Reader {
         };
         std::thread::Builder::new()
             .name("terminal-sidebar".into())
-            .spawn(move || while thread.step().is_some() {})
+            .spawn(move || lend::steps(&mut thread, Thread::step, Thread::failed))
             .ok()?;
         Some(reader)
     }
@@ -206,6 +209,11 @@ impl Thread {
             }
             return job.is_some().then_some(());
         }
+        if let Some(Job::Ask(ticket, ..)) = &job
+            && let Some(asked) = lock(&self.asked).get_mut(ticket)
+        {
+            asked.out = true;
+        }
         match job {
             Some(Job::Read(request)) => self.read(request),
             Some(Job::Ask(ticket, action, _open)) => match self.call(*action) {
@@ -244,11 +252,26 @@ impl Thread {
         Some(())
     }
 
+    /// A step failed. The pages hear the same as after a lost connection,
+    /// because nobody knows what the host still did. What waits in the queue
+    /// goes out later.
+    fn failed(&mut self) {
+        self.connection = None;
+        self.running.clear();
+        for asked in lock(&self.asked).values_mut() {
+            if asked.out && asked.answer.is_none() {
+                asked.at = Instant::now();
+                asked.answer = Some(Err(lost()));
+            }
+        }
+        self.ctx.request_repaint();
+    }
+
     /// A change that the host took goes on at another computer. The page looks
     /// for the end of it by a ticket of its own.
     fn follow(&mut self, theirs: u64) -> u64 {
         let ticket = next_ticket();
-        lock(&self.asked).insert(ticket, Asked::new());
+        lock(&self.asked).insert(ticket, Asked::new(true));
         self.running.push((ticket, theirs));
         ticket
     }
@@ -263,10 +286,7 @@ impl Thread {
             // The host forgets every ticket of a lost connection.
             self.connection = None;
             for (ticket, _) in std::mem::take(&mut self.running) {
-                self.answer(
-                    ticket,
-                    Err(io::Error::other("The connection to Togle was lost")),
-                );
+                self.answer(ticket, Err(lost()));
             }
         }
         self.broken = reply.is_err();
@@ -304,10 +324,7 @@ impl Thread {
                     self.answer(ticket, Err(error));
                     // A new connection may reuse an old ticket number.
                     for (other, _) in tickets {
-                        self.answer(
-                            other,
-                            Err(io::Error::other("The connection to Togle was lost")),
-                        );
+                        self.answer(other, Err(lost()));
                     }
                     return;
                 }
@@ -323,6 +340,10 @@ impl Thread {
         }
         self.ctx.request_repaint();
     }
+}
+
+fn lost() -> io::Error {
+    io::Error::other("The connection to Togle was lost")
 }
 
 /// Sends a request for another computer without waiting for the host. It
@@ -348,7 +369,7 @@ fn hand(client: &Client, action: Action, open: Option<Open>) -> io::Result<Reply
     if asked.len() >= 128 {
         return Err(busy());
     }
-    asked.insert(ticket, Asked::new());
+    asked.insert(ticket, Asked::new(false));
     let job = Job::Ask(ticket, Box::new(action), open);
     if reader.jobs.try_send(job).is_err() {
         asked.remove(&ticket);
@@ -614,7 +635,7 @@ impl Line {
         let quick = free && !worker.pace.slow.load(Ordering::Relaxed);
         let (tell, end) = sync_channel(1);
         // Without the thread nobody holds `tell`, and `take` says so.
-        let _ = worker.orders.send(Order {
+        let sent = worker.orders.send(Order {
             at: now,
             action,
             tell,
@@ -623,6 +644,10 @@ impl Line {
                 Open::new()
             }),
         });
+        if sent.is_err() {
+            // The thread failed. The next question gets another one.
+            self.0 = None;
+        }
         Errand(Course {
             until: if quick { now + MOMENT } else { now },
             changes,
@@ -1211,6 +1236,65 @@ mod tests {
         let first = connection(&mut line, Action::Tasks);
         assert_eq!(connection(&mut line, Action::List), first);
         assert_ne!(connection(&mut Line::default(), Action::List), first);
+    }
+
+    /// A context whose first repaint fails, in the thread that asks for it.
+    fn failing() -> Context {
+        let (ctx, once) = (Context::default(), AtomicBool::new(false));
+        ctx.set_request_repaint_callback(move |_| {
+            assert!(once.swap(true, Ordering::Relaxed), "made up");
+        });
+        ctx
+    }
+
+    /// Every page of the window waits for this one thread.
+    #[test]
+    fn a_reader_that_fails_tells_who_waits_and_answers_the_next_question() {
+        use crate::made_up_host::{Held, MadeUpHost};
+        let host = MadeUpHost::start(|_, action| {
+            Some(match action {
+                Action::Tasks => Reply::DeviceReadTicket(5),
+                Action::DeviceRead { .. } => Reply::DeviceReadPending,
+                _ => Reply::Ok,
+            })
+        });
+        let mut client = Client::connect(&host.endpoint).unwrap();
+        let mut window = Window::default();
+        window.prepare(&failing(), &client);
+        let asks = |client: &Client, action| match ask(client, action) {
+            Ok(Reply::DeviceReadTicket(ticket)) => ticket,
+            other => panic!("{other:?}"),
+        };
+        let end = |client: &mut Client, ticket| {
+            Held::until(|| match answered(client, ticket) {
+                Ok(Reply::DeviceReadPending) => None,
+                end => Some(end),
+            })
+        };
+        // Another computer works on the first one. The thread fails after the
+        // second one.
+        let first = asks(&client, Action::Tasks);
+        let second = asks(&client, Action::List);
+        assert!(end(&mut client, first).is_err());
+        assert!(end(&mut client, second).is_ok());
+        let third = asks(&client, Action::List);
+        assert!(end(&mut client, third).is_ok());
+    }
+
+    #[test]
+    fn a_line_goes_on_with_another_thread_after_the_first_one_failed() {
+        use crate::made_up_host::{Held, MadeUpHost};
+        let host = MadeUpHost::start(|_, _| Some(Reply::Ok));
+        let mut client = Client::connect(&host.endpoint).unwrap();
+        let mut window = Window::default();
+        window.prepare(&failing(), &client);
+        let mut line = Line::default();
+        let first = line.look(&mut client, Action::List);
+        assert!(Held::until(|| first.take(&client)).is_ok());
+        Held::until(|| {
+            let next = line.look(&mut client, Action::List);
+            Held::until(|| next.take(&client)).ok()
+        });
     }
 
     /// The host answers a question only over the connection that asked it.

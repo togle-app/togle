@@ -491,6 +491,52 @@ impl Scene {
     }
 }
 
+/// The thread fails with a key and later with a request in its hands. All
+/// terminals of this window share it, so it has to go on.
+#[test]
+fn a_thread_that_fails_tells_its_panes_and_serves_the_next_question() {
+    use crate::made_up_host::Held;
+    let typed = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&typed);
+    let mut line = Line::to(Box::new(move || {
+        let typed = Arc::clone(&kept);
+        Ok(Box::new(move |action| match action {
+            Action::Tasks => panic!("made up"),
+            Action::PairedTerminal {
+                request: PairedTerminalRequest::Input { text },
+                ..
+            } => {
+                typed.lock().unwrap().push(text);
+                panic!("made up")
+            }
+            Action::PairedTerminal { .. } => Ok(Reply::DeviceReadPending),
+            _ => Ok(Reply::Ok),
+        }))
+    }));
+    let pane = |request| Action::PairedTerminal { handle: 7, request };
+    let follow = || pane(PairedTerminalRequest::Follow { size: None });
+    assert!(matches!(line.call(follow()), Ok(Reply::DeviceReadPending)));
+    let key = pane(PairedTerminalRequest::Input { text: "a".into() });
+    assert!(matches!(line.call(key), Ok(Reply::Ok)));
+    Held::until(|| line.arrived(7).then_some(()));
+    assert!(line.call(follow()).is_err(), "the pane connects again");
+    assert_eq!(line.unsent(7), Err(UNSURE.to_owned()));
+    assert!(!line.sending(7));
+
+    let answer = |line: &mut Line, action: Action| {
+        let Ok(Reply::DeviceReadTicket(ticket)) = line.call(action) else {
+            panic!("no ticket");
+        };
+        Held::until(|| match line.call(Action::DeviceRead { ticket }) {
+            Ok(Reply::DeviceReadPending) => None,
+            answer => Some(answer),
+        })
+    };
+    assert!(answer(&mut line, Action::Tasks).is_err());
+    assert!(matches!(answer(&mut line, Action::List), Ok(Reply::Ok)));
+    assert_eq!(*typed.lock().unwrap(), ["a"], "no key goes out twice");
+}
+
 #[test]
 fn keys_after_a_long_idle_leave_at_once_and_arrive_in_order() {
     for (codex, delay) in [(true, 80), (false, 80), (true, 250), (false, 250)] {

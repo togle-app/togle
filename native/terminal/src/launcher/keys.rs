@@ -41,6 +41,8 @@ pub(super) struct Keys {
     place: Option<Rect>,
     /// Escape can close something of the window in this frame.
     leaves: bool,
+    /// What went up in the input of this frame.
+    up: Vec<Key>,
     /// A frame failed, and since then someone types on without a break. This
     /// is the last time.
     types_on: Option<Instant>,
@@ -59,6 +61,31 @@ enum Press {
 }
 
 impl Keys {
+    /// Runs first in a frame. Egui sees the input only later, and a frame that
+    /// fails before that would lose the keys that went up.
+    pub fn note(&mut self, input: &RawInput) {
+        self.up.clear();
+        for event in &input.events {
+            match event {
+                Event::Key { key, pressed, .. } => {
+                    self.up.retain(|up| up != key);
+                    if !pressed {
+                        self.up.push(*key);
+                    }
+                }
+                // Egui counts all keys as up then.
+                Event::WindowFocused(false) => self.up.extend(Key::ALL),
+                _ => {}
+            }
+        }
+    }
+
+    /// Runs after a frame that failed. A key that someone still holds stays
+    /// down, or its next repeat would count as another press.
+    pub fn let_go(&self, ctx: &Context) {
+        ctx.input_mut(|input| input.keys_down.retain(|key| !self.up.contains(key)));
+    }
+
     /// Runs before egui sees the input, because Escape takes the cursor out of
     /// a text field there.
     pub fn watch(&mut self, ctx: &Context, input: &RawInput) {
@@ -305,6 +332,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
+            self.keys.note(&input);
             self.keys.watch(&self.ctx, &input);
             let mut frame = Frame::default();
             let _ = self.ctx.run(input, |ctx| {
@@ -470,6 +498,41 @@ mod tests {
         assert_eq!(Holder::of(&window.ctx), Holder::Nobody);
         let mut window = Window::new(Holder::Field);
         assert_eq!(window.press(Key::K, COMMAND), Some(Press::Jump));
+    }
+
+    #[test]
+    fn a_failed_frame_lets_go_of_the_keys_that_went_up_and_of_no_other() {
+        // The frame fails before egui has the input, or while it draws.
+        for draws in [false, true] {
+            let mut window = Window::new(Holder::Nobody);
+            let fails = |window: &mut Window, events: Vec<Event>| {
+                let input = RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                window.keys.note(&input);
+                if draws {
+                    let _ = window.ctx.run(input, |_| {});
+                }
+                window.keys.let_go(&window.ctx);
+            };
+            let press = |window: &mut Window| window.frame(vec![key(Key::K, COMMAND)]).press;
+            assert_eq!(press(&mut window), Some(Press::Jump));
+            // Someone still holds it, and it repeats.
+            fails(&mut window, vec![]);
+            assert_eq!(press(&mut window), None, "{draws}");
+            fails(&mut window, vec![key(Key::K, COMMAND)]);
+            assert_eq!(press(&mut window), None, "{draws}");
+            let up = released(Key::K, COMMAND);
+            fails(&mut window, vec![up.clone(), key(Key::K, COMMAND)]);
+            assert_eq!(press(&mut window), None, "{draws}");
+
+            for up in [up, Event::WindowFocused(false)] {
+                fails(&mut window, vec![up]);
+                assert_eq!(press(&mut window), Some(Press::Jump), "{draws}");
+            }
+        }
     }
 
     #[test]
