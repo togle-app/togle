@@ -746,6 +746,7 @@ fn main() -> Result<()> {
     if mode == "check-desktop" {
         return check_desktop(&ghostty, args, software);
     }
+    let mut open = None;
     let app: Box<dyn eframe::App> = match mode.to_str() {
         Some("workspace") => {
             let endpoint = args.next().map(PathBuf::from).context("Missing endpoint")?;
@@ -755,6 +756,7 @@ fn main() -> Result<()> {
             {
                 return Ok(());
             }
+            open = crash_note::watch();
             Box::new(launcher::Launcher::connect(
                 ghostty,
                 endpoint,
@@ -830,6 +832,9 @@ fn main() -> Result<()> {
             Ok(app)
         }),
     );
+    if let (Some(open), Err(error)) = (&open, &ended) {
+        open.failed(error);
+    }
     parting::finish(std::time::Duration::from_secs(2));
     ended.map_err(|error| anyhow::anyhow!("{error}"))
 }
@@ -922,6 +927,7 @@ mod agent_terminal;
 mod app_icon;
 mod chat;
 mod clipboard;
+mod crash_note;
 #[cfg(target_os = "linux")]
 mod desktop_linux;
 #[cfg(target_os = "macos")]

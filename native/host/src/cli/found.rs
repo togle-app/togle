@@ -33,6 +33,7 @@ mod takeover;
 mod tests;
 pub(in crate::cli) mod usage;
 
+pub(crate) use open::alive;
 pub(crate) use pictures::picture;
 pub(crate) use reader::settle;
 pub(crate) use takeover::Takeover;

@@ -111,6 +111,18 @@ function Show-DevWindow([System.Diagnostics.Process]$Window) {
     Restore-DevWindow $Window
 }
 
+function Save-DevErrors([string]$Log) {
+    # The next start empties this file. One earlier file stays, because it can
+    # say why the last window ended. A window opens without it too.
+    try {
+        if ((Test-Path -LiteralPath "$Log.err" -PathType Leaf) -and (Get-Item -LiteralPath "$Log.err").Length) {
+            Copy-Item -LiteralPath "$Log.err" -Destination "$Log.last.err" -Force -ErrorAction Stop
+        }
+    } catch {
+        Write-Warning "The earlier errors were not kept. $($_.Exception.Message)"
+    }
+}
+
 function Start-DevDesktop {
     foreach ($file in 'togle-native-host.exe', 'togle-native-terminal.exe', 'ghostty-vt.dll', 'dev.ps1') {
         if (!(Test-Path -LiteralPath (Join-Path $folder $file) -PathType Leaf)) {
@@ -118,6 +130,7 @@ function Start-DevDesktop {
         }
     }
     [IO.Directory]::CreateDirectory($logs) | Out-Null
+    Save-DevErrors (Join-Path $logs 'open-desktop')
     $env:TOGLE_NATIVE_DEV_SOCKET = $endpoint
     $env:TOGLE_NATIVE_DEV_DATA = Join-Path $env:LOCALAPPDATA 'togle-native-dev'
     $env:TOGLE_NATIVE_FIND_AGENTS = '1'
