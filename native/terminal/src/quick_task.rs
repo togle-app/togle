@@ -7,7 +7,13 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_native_terminal::ui::SessionNames;
+use togle_native_terminal::{
+    lend,
+    ui::{
+        SessionNames,
+        task_box::{self, Reach},
+    },
+};
 use togle_session::{
     Action, AgentProfile, LocalSetup, PairedHost, Provider, Reply, Session, TaskAccount,
 };
@@ -612,34 +618,37 @@ impl QuickTask {
             dialog: self.picking.has_dialog(),
             review: self.draft.screenshot.has_unfinished_input(),
         };
-        let mut window = std::mem::take(&mut self.window);
         let mut ask = None;
         let mut problems = Vec::new();
-        self.open = window.show(ctx, above, |ui, reach| {
+        let mut parts = |task: &mut Self, ui: &mut egui::Ui, reach: &mut Reach| {
             let (dropped, pasted) = ui.input(|input| {
                 let dropped = input.raw.dropped_files.iter();
                 let dropped: Vec<_> = dropped.filter_map(|file| file.path.clone()).collect();
                 (dropped, Pasting::asked(input))
             });
-            let busy = self.busy();
+            let busy = task.busy();
             if !busy {
-                problems.extend(self.draft.files.add_all(dropped).err());
+                problems.extend(task.draft.files.add_all(dropped).err());
             }
             if pasted && !busy {
-                problems.extend(self.picking.paste().err());
+                problems.extend(task.picking.paste().err());
             }
-            match self.draft.screenshot.preview(ui.ctx()) {
-                Ok(Some(file)) => problems.extend(self.draft.files.add_own(file).err()),
+            match task.draft.screenshot.preview(ui.ctx()) {
+                Ok(Some(file)) => problems.extend(task.draft.files.add_own(file).err()),
                 Ok(None) => {}
                 Err(error) => problems.push(error),
             }
-            if self.draft.screenshot.has_unfinished_input() {
-                reach.bottom = togle_native_terminal::ui::task_box::TALLEST;
+            if task.draft.screenshot.has_unfinished_input() {
+                reach.bottom = task_box::TALLEST;
             }
-            let pressed = self.parts(ui, reach, around);
+            let pressed = task.parts(ui, reach, around);
             ask = ask.take().or(pressed);
-        });
-        self.window = window;
+        };
+        self.open = lend::part(
+            self,
+            |task| &mut task.window,
+            |task, window| window.show(ctx, above, |ui, reach| parts(task, ui, reach)),
+        );
         self.fail(problems.pop());
         ask
     }

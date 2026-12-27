@@ -234,7 +234,7 @@ pub fn show<K: Clone>(
             && ctx.input(|input| input.key_pressed(Key::Enter))
     };
     let first = entered(search).then(|| Section::find(&place.query));
-    let mut draw = draw::Drawing::new(ctx, p, frame.narrow, std::mem::take(&mut place.turned));
+    let mut draw = draw::Drawing::new(ctx, p, frame.narrow, place.turned.clone());
     let content = place.section(frame.narrow).map(|section| {
         content(
             p,
