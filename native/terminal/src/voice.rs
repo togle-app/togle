@@ -75,6 +75,8 @@ pub struct Voice {
     own: Own,
     look: Option<Look>,
     in_call: bool,
+    /// How often the voice thread had started again when it heard of both.
+    restarts: u64,
     /// The key that is down in this window, and how egui names it.
     down: Option<(Hotkey, Key)>,
     keys: KeyEditor,
@@ -108,7 +110,8 @@ impl Voice {
                 dev: BESIDE,
                 ctx: ctx.clone(),
             };
-            system::start(settings, host::Host::new(endpoint), board.clone())
+            let link = move || host::Host::new(endpoint.clone());
+            system::start(settings, link, board.clone())
         };
         Some(Self::with(board, bell.ok()?))
     }
@@ -120,6 +123,7 @@ impl Voice {
             own: Own::default(),
             look: None,
             in_call: false,
+            restarts: 0,
             down: None,
             keys: KeyEditor::default(),
             refused: None,
@@ -148,11 +152,13 @@ impl Voice {
         let look = Look {
             still: ctx.style().animation_time == 0.,
         };
-        if self.look != Some(look) {
+        let restarts = self.board.seen().restarts;
+        let anew = std::mem::replace(&mut self.restarts, restarts) != restarts;
+        if self.look != Some(look) || anew {
             self.look = Some(look);
             self.bell.ask(Ask::Look(look));
         }
-        if std::mem::replace(&mut self.in_call, in_call) != in_call {
+        if std::mem::replace(&mut self.in_call, in_call) != in_call || anew && in_call {
             self.bell.ask(Ask::InCall(in_call));
         }
         // Settings is gone, and the keys must work again.
@@ -763,6 +769,22 @@ mod tests {
         }
         stage.frame(vec![key(Key::F9, Modifiers::NONE, false)]);
         assert!(matches!(stage.asked()[..], [Ask::Release(Hotkey::Talk)]));
+    }
+
+    #[test]
+    fn a_voice_thread_that_starts_again_hears_what_the_old_one_knew() {
+        let mut stage = Stage::new();
+        stage.voice.update(&stage.ctx.clone(), true);
+        assert!(matches!(stage.asked()[..], [Ask::InCall(true)]));
+        stage.voice.update(&stage.ctx.clone(), true);
+        assert!(stage.asked().is_empty());
+        stage.voice.board.seen().restarts = 1;
+        for told in [true, false] {
+            stage.voice.update(&stage.ctx.clone(), true);
+            let asked = stage.asked();
+            let both = matches!(asked[..], [Ask::Look(_), Ask::InCall(true)]);
+            assert_eq!((both, asked.is_empty()), (told, !told));
+        }
     }
 
     #[test]

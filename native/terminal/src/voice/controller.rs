@@ -179,6 +179,13 @@ impl Controller {
         &self.recent
     }
 
+    /// The voice thread failed before, and this one goes on. An answer to the
+    /// old one has a lower ticket, so it never counts here.
+    pub fn go_on(&mut self, restarts: u64, recent: Vec<String>) {
+        self.count = restarts << 32;
+        self.recent = recent;
+    }
+
     pub fn known(&mut self, state: &VoiceState) {
         self.settings = state.settings.clone();
         self.speech_missing = match state.settings.place {
