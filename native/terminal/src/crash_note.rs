@@ -143,6 +143,7 @@ fn reason(error: &Error) -> &'static str {
         Error::AppCreation(_) => "the app could not start in its window",
         Error::Winit(_) => "the system refused the window",
         Error::WinitEventLoop(_) => "the event loop of the window failed",
+        Error::GraphicsFailed => "the graphics failed again and again",
         Error::Wgpu(WgpuError::RequestAdapterError(_)) => "no graphics adapter",
         Error::Wgpu(WgpuError::CustomNativeAdapterSelectionError(_)) => "no CPU graphics adapter",
         Error::Wgpu(WgpuError::NoSurfaceFormatsAvailable) => "no format for the graphics surface",

@@ -6,6 +6,7 @@ use super::{Launcher, Page};
 use eframe::egui::{
     Context, Event, InputState, Key, Modifiers, Popup, RawInput, Rect, text_edit::TextEditState,
 };
+use std::time::{Duration, Instant};
 use togle_native_terminal::{pages::frame::Tab, ui::typing::cursor, view};
 
 /// Who gets what someone types.
@@ -42,7 +43,13 @@ pub(super) struct Keys {
     leaves: bool,
     /// What went up in the input of this frame.
     up: Vec<Key>,
+    /// A frame failed, and since then someone types on without a break. This
+    /// is the last time.
+    types_on: Option<Instant>,
 }
+
+/// So long without a key ends a sentence that began before a failure.
+const BREAK: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Press {
@@ -84,11 +91,31 @@ impl Keys {
     pub fn watch(&mut self, ctx: &Context, input: &RawInput) {
         let typed =
             |event: &Event| matches!(event, Event::Key { pressed: true, .. } | Event::Text(_));
-        if input.events.iter().any(typed) {
+        let typed = input.events.iter().any(typed);
+        self.wait_for_break(input, typed, Instant::now());
+        if typed {
             self.before = Holder::of(ctx);
             let focused = ctx.memory(|memory| memory.focused());
             let known = focused.and_then(|id| ctx.read_response(id));
             self.place = known.map(|known| known.rect);
+        }
+    }
+
+    /// The field where someone was typing can be gone now. The rest of the
+    /// sentence is no shortcut.
+    pub fn failed(&mut self, now: Instant) {
+        self.types_on = Some(now);
+    }
+
+    fn wait_for_break(&mut self, input: &RawInput, typed: bool, now: Instant) {
+        let Some(last) = &mut self.types_on else {
+            return;
+        };
+        let pressed = |event: &Event| matches!(event, Event::PointerButton { pressed: true, .. });
+        if input.events.iter().any(pressed) || now.saturating_duration_since(*last) >= BREAK {
+            self.types_on = None;
+        } else if typed {
+            *last = now;
         }
     }
 
@@ -121,6 +148,7 @@ impl Keys {
                     return Some(Press::Go(tab));
                 }
                 let plain = !input.modifiers.command && !input.modifiers.ctrl;
+                let plain = plain && self.types_on.is_none();
                 if plain && slash(input) {
                     return Some(Press::Jump);
                 }
@@ -230,7 +258,9 @@ impl Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{CentralPanel, EventFilter, Id, Rect, Sense, TextEdit, pos2, vec2};
+    use eframe::egui::{
+        CentralPanel, EventFilter, Id, PointerButton, Rect, Sense, TextEdit, pos2, vec2,
+    };
     use togle_native_terminal::{
         theme,
         ui::typing::{Takes, takes},
@@ -385,6 +415,43 @@ mod tests {
         assert_eq!(window.press(Key::G, other), None);
         assert_eq!(window.press(Key::K, other), None);
         assert_eq!(window.press(Key::K, commands), None);
+    }
+
+    /// The field is gone after a failure, and someone types on without looking.
+    /// A command with Ctrl is no part of a sentence.
+    #[test]
+    fn the_rest_of_a_sentence_is_no_shortcut_after_a_failure() {
+        let slash = || vec![Event::Text("/".into())];
+        let mut window = Window::new(Holder::Nobody);
+        window.keys.failed(Instant::now());
+        assert_eq!(window.frame(slash()).press, None);
+        assert_eq!(window.press(Key::K, COMMAND), Some(Press::Jump));
+        window
+            .keys
+            .failed(Instant::now().checked_sub(BREAK).unwrap());
+        assert_eq!(window.frame(slash()).press, Some(Press::Jump));
+        // Someone who clicks looks at the window.
+        window.keys.failed(Instant::now());
+        let click = Event::PointerButton {
+            pos: pos2(5., 5.),
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        window.frame(vec![click]);
+        window.ctx.memory_mut(|memory| memory.stop_text_input());
+        assert_eq!(window.frame(slash()).press, Some(Press::Jump));
+        // Each letter counts as typing on.
+        let start = Instant::now();
+        let mut keys = Keys::default();
+        keys.failed(start);
+        let input = RawInput::default();
+        let at = |part: u32| start + BREAK / 4 * part;
+        keys.wait_for_break(&input, true, at(3));
+        keys.wait_for_break(&input, false, at(6));
+        assert!(keys.types_on.is_some());
+        keys.wait_for_break(&input, false, at(7));
+        assert!(keys.types_on.is_none());
     }
 
     #[test]

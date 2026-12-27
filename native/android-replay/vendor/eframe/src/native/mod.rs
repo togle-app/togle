@@ -13,6 +13,10 @@ pub(crate) mod winit_integration;
 mod glow_integration;
 
 #[cfg(feature = "wgpu")]
+mod lost_device;
+#[cfg(feature = "wgpu")]
+mod painter;
+#[cfg(feature = "wgpu")]
 mod wgpu_integration;
 
 #[cfg(all(target_os = "ios", feature = "wgpu", feature = "accesskit"))]

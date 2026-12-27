@@ -821,6 +821,7 @@ fn main() -> Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: graphics::options(software),
+        on_graphics_error: Some(std::sync::Arc::new(graphics::note)),
         viewport,
         ..Default::default()
     };
@@ -831,9 +832,6 @@ fn main() -> Result<()> {
             togle_native_terminal::theme::apply_desktop(&context.egui_ctx);
             #[cfg(windows)]
             file_dialog::stands_over(&context.egui_ctx, tray::WorkspaceWindow::of(context));
-            if let Some(state) = &context.wgpu_render_state {
-                graphics::outlive_errors(state);
-            }
             Ok(app)
         }),
     );

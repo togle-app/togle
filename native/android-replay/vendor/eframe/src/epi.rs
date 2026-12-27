@@ -386,6 +386,14 @@ pub struct NativeOptions {
     #[cfg(feature = "wgpu")]
     pub wgpu_options: egui_wgpu::WgpuConfiguration,
 
+    /// Togle: hears of each error of the graphics that nothing else caught. It can be called from
+    /// any thread, also with locks of the graphics.
+    ///
+    /// Such an error doesn't end the program here. The window draws its frame again, and after some
+    /// failures in a row it gets a new graphics device.
+    #[cfg(feature = "wgpu")]
+    pub on_graphics_error: Option<std::sync::Arc<dyn Fn(&wgpu::Error) + Send + Sync>>,
+
     /// Controls whether or not the native window position and size will be
     /// persisted (only if the "persistence" feature is enabled).
     pub persist_window: bool,
@@ -429,6 +437,9 @@ impl Clone for NativeOptions {
             #[cfg(feature = "wgpu")]
             wgpu_options: self.wgpu_options.clone(),
 
+            #[cfg(feature = "wgpu")]
+            on_graphics_error: self.on_graphics_error.clone(),
+
             persistence_path: self.persistence_path.clone(),
 
             #[cfg(target_os = "android")]
@@ -469,6 +480,9 @@ impl Default for NativeOptions {
 
             #[cfg(feature = "wgpu")]
             wgpu_options: egui_wgpu::WgpuConfiguration::default(),
+
+            #[cfg(feature = "wgpu")]
+            on_graphics_error: None,
 
             persist_window: true,
 
