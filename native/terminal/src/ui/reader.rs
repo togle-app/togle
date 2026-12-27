@@ -26,8 +26,8 @@ struct Reader {
     changed: Option<f64>,
     /// Who had the keyboard then.
     focus: Option<Id>,
-    /// This frame lacks a text, so the reader hears nothing of it. accesskit
-    /// ends the program when it gets a part of a window.
+    /// This frame lacks a text. The reader would lose the one that it has, so
+    /// it hears nothing of the frame.
     waits: bool,
     /// The next frame has news that can't wait for a text.
     hurries: bool,
