@@ -240,10 +240,12 @@ mod tests {
         fn hands(&mut self, sent: &LiveRequest) -> Result<Option<Value>> {
             let folder = self.folder.clone();
             let note = json!({"id": sent.id, "at": AT, "request": sent.request});
-            let (answers, over) = self
+            let written = self
                 .as_phone(|host, peer| host.paired_terminal(&folder, peer, note, true, false))??
                 .written();
-            assert!(answers.len() < 2 && over.is_none());
+            assert!(!written.ends());
+            let answers = written.notes();
+            assert!(answers.len() < 2);
             Ok(answers.into_iter().next())
         }
 

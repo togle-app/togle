@@ -1,4 +1,4 @@
-use super::reports::{Peer, in_scope, read_id, sees};
+use super::reports::{Caller, Peer, in_scope, read_id, sees};
 use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
 use crate::process::{InputFull, Tell};
@@ -32,10 +32,10 @@ mod shell;
 mod unsent;
 pub(crate) use edit::Edit as PaneEdit;
 pub(crate) use shell::Question as ShellQuestion;
-use unsent::Shot;
-pub(crate) use unsent::Unsent;
 #[cfg(test)]
 pub(crate) use unsent::while_writing;
+use unsent::{Shot, Source};
+pub(crate) use unsent::{Unsent, Written};
 
 const LEASE: u64 = 24_000;
 const DISCONNECTED: &str = "The terminal was disconnected.";
@@ -411,12 +411,7 @@ impl Terminals {
         self.ended.retain(|(view, id)| {
             let told = is(view, peer);
             if told {
-                let error = if input {
-                    anyhow::anyhow!(DISCONNECTED)
-                } else {
-                    Refusal::NoAccess("Terminal access is unavailable.").into()
-                };
-                notes.push(turned_out(id, &error));
+                notes.push(turned_out(id, &gone(input)));
             }
             !told
         });
@@ -437,6 +432,15 @@ impl Terminals {
                 self.close(id);
                 Some(turned_out(id, &error).into())
             })
+    }
+
+    /// Whether this device still has the view, with the same list of devices.
+    pub(crate) fn holds(&self, id: &str, from: &Caller<'_>) -> bool {
+        self.leases.get(id).is_some_and(|lease| {
+            lease.view.device == from.device
+                && lease.view.connection == from.connection
+                && lease.revision == from.book.revision()
+        })
     }
 
     /// Its device can't show this view, or needs it no more.
@@ -492,10 +496,13 @@ impl Terminals {
         let mut frame = lease.word(id, sent);
         let shot = shown.map(|(shown, snapshot)| {
             merge(&mut frame, shown);
-            Shot {
+            let source = Source {
                 lease: id.to_owned(),
                 request: None,
                 ends: true,
+            };
+            Shot {
+                source,
                 compressed,
                 snapshot,
             }
@@ -656,10 +663,13 @@ impl Terminals {
         self.dress(sessions, peer, access, &mut frame, operation == "open")?;
         let lease = frame["lease"].as_str().unwrap_or_default();
         let compressed = self.leases.get(lease).is_some_and(|own| own.compressed);
-        let shot = picture.map(|snapshot| Shot {
+        let source = Source {
             lease: lease.to_owned(),
             request: Some(id.to_owned()),
             ends: operation == "open",
+        };
+        let shot = picture.map(|snapshot| Shot {
+            source,
             compressed,
             snapshot,
         });
@@ -928,6 +938,15 @@ pub(super) fn panes(
             })
         })
         .collect()
+}
+
+/// Why a view is over. `input` says whether its device may use terminals.
+fn gone(input: bool) -> anyhow::Error {
+    if input {
+        anyhow::anyhow!(DISCONNECTED)
+    } else {
+        Refusal::NoAccess("Terminal access is unavailable.").into()
+    }
 }
 
 fn refused(id: &str, error: &anyhow::Error) -> Value {

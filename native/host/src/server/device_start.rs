@@ -85,6 +85,7 @@ mod tests {
             let mut phone = Phone::new(&root)?;
             starts(&mut phone)?;
             the_host_goes_on_while_it_writes_a_screen(&mut phone)?;
+            a_right_ends_while_a_screen_is_written(&mut phone)?;
             types(&mut phone)?;
             asks_about_its_output(&mut phone)?;
             return Ok(fs::write(root.join("completed"), b"")?);
@@ -365,6 +366,63 @@ mod tests {
         let free = free.borrow();
         assert!(free.len() > 1 && free.iter().all(|free| *free), "{free:?}");
         Ok(())
+    }
+
+    /// The picture was taken while the phone still had the right to see it.
+    fn a_right_ends_while_a_screen_is_written(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let shell = phone.starts("web", "Secret")?;
+        let (host, device) = (Arc::clone(&phone.host), phone.group.device().to_owned());
+        let ends = move || {
+            let (host, device) = (Arc::clone(&host), device.clone());
+            let (send, came) = mpsc::channel();
+            thread::spawn(move || {
+                let enabled = false;
+                let ends = Action::SetDeviceTerminal { device, enabled };
+                let _ = send.send(host.lock().unwrap().request(0, ends).is_ok());
+            });
+            assert_eq!(came.recv_timeout(Duration::from_secs(10)), Ok(true));
+        };
+        let open = json!({"op": "open", "task": shell.to_string(), "screenCompression": true,
+            "live": true, "attempts": true});
+        let opened = while_writing(ends.clone(), || phone.terminal(open.clone()))?;
+        assert_eq!(opened["code"], "no-access", "{opened}");
+        assert!(opened["frame"].is_null(), "{opened}");
+        assert!(phone.hears()?.is_empty());
+
+        // The same with a screen that the host sends by itself.
+        phone.may_use_terminals()?;
+        let opened = phone.terminal(open)?;
+        let lease = opened["frame"]["lease"].clone();
+        let id = "s".repeat(22);
+        let keys = json!({"op": "sync", "lease": lease, "from": 0, "sequence": 1,
+            "attempt": 0, "input": "echo hidden\r"});
+        let sent = |at| json!({"kind": "terminal-request", "id": id, "at": at, "request": keys});
+        assert!(phone.answers(sent)?.is_empty());
+        let since = Instant::now();
+        let told = while_writing(ends, || -> Result<Value> {
+            loop {
+                for note in phone.hears()? {
+                    if !note["error"].is_null() {
+                        return Ok(note);
+                    }
+                    assert!(note["frame"]["reset"] != true, "{note}");
+                }
+                ensure!(since.elapsed() < Duration::from_secs(20), "No echo");
+                thread::sleep(Duration::from_millis(5));
+            }
+        })?;
+        assert_eq!(
+            (&told["lease"], &told["code"]),
+            (&lease, &json!("no-access"))
+        );
+        assert!(
+            told["frame"].is_null() && phone.hears()?.is_empty(),
+            "{told}"
+        );
+        phone.may_use_terminals()
     }
 
     fn types(phone: &mut Phone) -> Result<()> {

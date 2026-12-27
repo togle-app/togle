@@ -34,7 +34,7 @@ pub(crate) use reports::{
 #[cfg(test)]
 pub(crate) use terminal::while_writing;
 pub(crate) use terminal::{
-    PaneEdit, ShellQuestion, TerminalAccess, Terminals, Unsent, View, pane_key,
+    PaneEdit, ShellQuestion, TerminalAccess, Terminals, Unsent, View, Written, pane_key,
 };
 
 use anyhow::{Context, Result, anyhow, ensure};

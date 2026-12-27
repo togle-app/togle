@@ -3,7 +3,8 @@
 //! the screens without that lock, and in the order in which they came.
 use super::{Host, Mutex, conversations, device_shell, gate_closed};
 use crate::reach_setup::{
-    Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, now,
+    Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, Written,
+    now,
 };
 use crate::save;
 use anyhow::{Result, ensure};
@@ -24,13 +25,27 @@ impl Paired {
     }
 }
 
-/// The host goes on meanwhile. A view whose device can't show its screen ends.
-fn written(host: &Mutex<Host>, unsent: Unsent) -> Vec<Value> {
-    let (notes, over) = unsent.written();
-    if let Some(lease) = over {
-        host.lock().unwrap().device_terminals.close(&lease);
+/// Writes the text of the screens while the host goes on. After that the host
+/// looks once more, because someone can end a view in that time.
+fn written(host: &Mutex<Host>, book: &Roster, notes: Vec<(View, Unsent)>) -> Vec<(View, Value)> {
+    let notes = notes.into_iter();
+    let notes: Vec<_> = notes.map(|(view, note)| (view, note.written())).collect();
+    let shows = notes.iter().any(|(_, note)| note.lease().is_some());
+    let mut host = shows.then(|| host.lock().unwrap());
+    let mut out = Vec::new();
+    for (view, note) in notes {
+        let from = Caller {
+            book,
+            device: &view.device,
+            connection: &view.connection,
+        };
+        let note = match &mut host {
+            Some(host) => host.still_shown(&from, note),
+            None => note.notes(),
+        };
+        out.extend(note.into_iter().map(|note| (view.clone(), note)));
     }
-    notes
+    out
 }
 
 impl Service for Paired {
@@ -50,8 +65,13 @@ impl Service for Paired {
             let mut host = host.lock().unwrap();
             host.device_request(folder, from.book, from.device, from.connection, request)?
         };
+        let view = View {
+            device: from.device.to_owned(),
+            connection: from.connection.to_owned(),
+        };
+        let notes = written(&host, from.book, vec![(view, unsent)]);
         Ok(Answers {
-            notes: written(&host, unsent),
+            notes: notes.into_iter().map(|(_, note)| note).collect(),
             saves: saves.later(),
         })
     }
@@ -62,13 +82,8 @@ impl Service for Paired {
         };
         let _saves = save::Scope::open();
         let news = host.lock().unwrap().paired_news(folder, book, room)?;
-        let mut notes = Vec::new();
-        for (view, unsent) in news.notes {
-            let own = written(&host, unsent).into_iter();
-            notes.extend(own.map(|note| (view.clone(), note)));
-        }
         Ok(News {
-            notes,
+            notes: written(&host, book, news.notes),
             next: news.next,
             rest: news.rest,
         })
@@ -82,6 +97,26 @@ impl Service for Paired {
 }
 
 impl Host {
+    /// The notes, if the device still has the view of the screen in them.
+    /// Its right only decides which refusal it hears instead.
+    fn still_shown(&mut self, from: &Caller<'_>, note: Written) -> Vec<Value> {
+        let Some(lease) = note.lease() else {
+            return note.notes();
+        };
+        if self.device_terminals.holds(lease, from) {
+            if note.ends() {
+                self.device_terminals.close(lease);
+            }
+            return note.notes();
+        }
+        let pass = now().ok().and_then(|at| from.book.trusted(from.device, at));
+        let input = pass.is_some_and(|pass| {
+            let may = self.reach_setup.access.terminal(from.book, pass);
+            may.unwrap_or(false)
+        });
+        note.withheld(input)
+    }
+
     /// What paired devices hear now about the terminals that they follow.
     fn paired_news(&mut self, folder: &Path, book: &Roster, room: Room) -> Result<News<Unsent>> {
         ensure!(
