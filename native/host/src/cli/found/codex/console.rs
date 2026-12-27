@@ -72,7 +72,7 @@ fn console_children(home: &Path, file: &Path, root: &str) -> Option<HashSet<Stri
     let mut seen = HashSet::new();
     // Somebody waits to type, and a home can hold thousands of files. Only
     // the ones of a locked conversation are opened.
-    listed(home, |path, id| {
+    listed(home, |_, path, id| {
         if !locked.contains(&id) || stamp(&path).is_none() {
             return;
         }

@@ -1,6 +1,10 @@
 //! Codex keeps one file per conversation, by the day it began. Its first line
 //! says who started it. Names that people or Codex gave are in one index.
-use super::{Head, Heads, Record, Row, heads, millis, number, open, stamp, title};
+use super::{
+    Head, Heads, Record, Row,
+    files::{Files, Names},
+    heads, millis, number, open, stamp, title,
+};
 #[cfg(windows)]
 mod console;
 mod status;
@@ -9,8 +13,8 @@ use crate::cli::{legacy_claude, transcript::codex_request};
 pub(super) use console::console_for_input;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
-    fs::File,
+    collections::HashSet,
+    fs::{DirEntry, File},
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
@@ -20,7 +24,7 @@ use togle_session::{AgentProfile, Provider};
 const FAR: u64 = 16 * 1024 * 1024;
 
 /// Every conversation file, as its folder lists it. This opens none of them.
-fn listed(home: &Path, mut found: impl FnMut(PathBuf, String)) {
+fn listed(home: &Path, mut found: impl FnMut(DirEntry, PathBuf, String)) {
     let mut folders = vec![(home.join("sessions"), 0)];
     while let Some((folder, depth)) = folders.pop() {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -37,16 +41,16 @@ fn listed(home: &Path, mut found: impl FnMut(PathBuf, String)) {
                 continue;
             }
             if let Some(thread) = thread(name).map(str::to_owned) {
-                found(path, thread);
+                found(entry, path, thread);
             }
         }
     }
 }
 
-fn records(home: &Path) -> Vec<Record> {
+fn records(home: &Path, held: &HashSet<String>, files: &mut Files) -> Vec<Record> {
     let mut found = Vec::new();
-    listed(home, |path, thread| {
-        if let Some(stamp) = stamp(&path) {
+    listed(home, |entry, path, thread| {
+        if let Some(stamp) = files.stamp(&entry, &path, held.contains(&thread)) {
             found.push(Record {
                 path,
                 thread,
@@ -65,9 +69,9 @@ fn thread(name: &str) -> Option<&str> {
 }
 
 /// The last name of each conversation.
-fn names(home: &Path) -> HashMap<String, String> {
-    let Ok(file) = File::open(home.join("session_index.jsonl")) else {
-        return HashMap::new();
+fn names(index: &Path) -> Names {
+    let Ok(file) = File::open(index) else {
+        return Names::new();
     };
     BufReader::new(file)
         .lines()
@@ -86,33 +90,36 @@ pub(super) fn rows(
     persons: bool,
     before: &Heads,
     kept: &mut Heads,
+    files: &mut Files,
 ) -> Vec<Row> {
-    let mut names = names(home);
+    let mut names = files.names(&home.join("session_index.jsonl"), names);
     let held = open::codex(home);
     let now = millis(std::time::SystemTime::now());
-    heads(records(home), before, kept, |record| head(record, persons))
-        .into_iter()
-        .map(|(record, head)| {
-            let writer = held.contains(&record.thread);
-            let (open, updated) = status::read(&record, head.window, writer, now);
-            Row {
-                id: number(Provider::Codex, &profile.id, &record.thread),
-                profile: profile.clone(),
-                title: names
-                    .remove(&record.thread)
-                    .map_or(head.title, |name| title(&name)),
-                home: home.to_owned(),
-                file: record.path.strip_prefix(home).ok().map(Path::to_owned),
-                thread: record.thread,
-                folder: head.folder,
-                created: head.created,
-                updated,
-                continues: head.continues,
-                result: None,
-                open,
-            }
-        })
-        .collect()
+    heads(records(home, &held, files), before, kept, |record| {
+        head(record, persons)
+    })
+    .into_iter()
+    .map(|(record, head)| {
+        let writer = held.contains(&record.thread);
+        let (open, updated) = status::read(&record, head.window, writer, now);
+        Row {
+            id: number(Provider::Codex, &profile.id, &record.thread),
+            profile: profile.clone(),
+            title: names
+                .remove(&record.thread)
+                .map_or(head.title, |name| title(&name)),
+            home: home.to_owned(),
+            file: record.path.strip_prefix(home).ok().map(Path::to_owned),
+            thread: record.thread,
+            folder: head.folder,
+            created: head.created,
+            updated,
+            continues: head.continues,
+            result: None,
+            open,
+        }
+    })
+    .collect()
 }
 
 /// What a conversation that was open does now, and when it was written to.
