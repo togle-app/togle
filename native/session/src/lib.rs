@@ -3014,15 +3014,15 @@ impl Elsewhere {
     pub fn words(self, device: &str) -> String {
         match self {
             Self::Pairing => {
-                // Only the managing computer renews the passes, while it is
-                // connected. A computer can be that one itself.
+                // Only the managing computer renews the passes, and only in
+                // their last day. A computer can be that one itself.
                 let who = if device == "phone" {
-                    "this phone has"
+                    "this phone"
                 } else {
-                    "devices of that group may have"
+                    "devices of that group"
                 };
                 format!(
-                    "This {device} is paired through another Togle service. That pairing is kept. After a week without it, {who} to pair again."
+                    "This {device} is paired through another Togle service. That pairing is kept. After more than a day without it, {who} may have to pair again."
                 )
             }
             Self::SignIn => format!(

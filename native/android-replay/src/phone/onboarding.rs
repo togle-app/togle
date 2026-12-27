@@ -844,7 +844,7 @@ mod tests {
 
     #[test]
     fn a_phone_says_that_the_pairing_of_another_service_is_kept() {
-        let kept = "This phone is paired through another Togle service. That pairing is kept. After a week without it, this phone has to pair again.";
+        let kept = "This phone is paired through another Togle service. That pairing is kept. After more than a day without it, this phone may have to pair again.";
         let mut phone = Fixture::new(false);
         let signs_in = format!("{kept} Sign in to use this one too.");
         assert!(!phone.has_text(&signs_in));

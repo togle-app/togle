@@ -330,7 +330,7 @@ fn said(devices: &mut Devices) -> Vec<String> {
 /// what is kept, and the steps for this service stay open.
 #[test]
 fn the_page_says_that_the_pairing_of_another_service_is_kept() {
-    let kept = "This computer is paired through another Togle service. That pairing is kept. After a week without it, devices of that group may have to pair again.";
+    let kept = "This computer is paired through another Togle service. That pairing is kept. After more than a day without it, devices of that group may have to pair again.";
     let mut devices = solo();
     assert!(said(&mut devices).is_empty());
     let status = devices.status.as_mut().unwrap();
