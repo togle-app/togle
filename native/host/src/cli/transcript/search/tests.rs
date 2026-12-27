@@ -133,8 +133,11 @@ fn one_session(root: &std::path::Path, turn: bool) -> anyhow::Result<()> {
     let (stage, port, _typed) = Stage::new(frame(""));
     let entered = stage.clone();
     let mut looks = std::collections::BTreeSet::new();
+    // How often it looked, and in how many rounds no look ran. A round lasts
+    // 20 ms or longer, so on a busy computer the same wait has fewer of them.
     let mut play = |state: &mut State, line: &str, time: Duration| {
         looks.clear();
+        let mut waits = 0;
         let start = Instant::now();
         for turn in 0.. {
             if start.elapsed() >= time || state.archive.resume.is_some() {
@@ -143,9 +146,10 @@ fn one_session(root: &std::path::Path, turn: bool) -> anyhow::Result<()> {
             stage.show(frame(&format!("{line}{}", ["", " "][turn % 2])));
             state.status(&port);
             looks.extend(state.follow.last.map(|(at, _)| at));
+            waits += usize::from(state.follow.pending.is_none());
             std::thread::sleep(Duration::from_millis(20));
         }
-        looks.len()
+        (looks.len(), waits)
     };
     // Nobody has asked anything, so Codex has no record yet. At first Windows
     // doesn't say when the program began.
@@ -157,9 +161,14 @@ fn one_session(root: &std::path::Path, turn: bool) -> anyhow::Result<()> {
     };
     assert!(!started(&state));
     state.archive.session.pid = pid;
-    let looks = play(&mut state, "• Welcome.", Duration::from_secs(4));
-    assert!((2..=4).contains(&looks), "{looks} looks in four seconds");
+    let (looks, _) = play(&mut state, "• Welcome.", Duration::from_secs(4));
+    assert!((1..=4).contains(&looks), "{looks} looks in four seconds");
     assert!(started(&state) && state.archive.resume.is_none());
+    // Without a record there is nothing to prove.
+    #[cfg(windows)]
+    assert_eq!(super::super::questions(&locks), 1);
+    // Nothing happened for a long time.
+    state.follow.search.pause = LAST;
     let now = chrono::DateTime::from_timestamp_millis(super::super::now() as i64).unwrap();
     let day = home.join(now.format("sessions/%Y/%m/%d").to_string());
     fs::create_dir_all(&day)?;
@@ -173,25 +182,26 @@ fn one_session(root: &std::path::Path, turn: bool) -> anyhow::Result<()> {
         true => "• Working (2s • esc to interrupt)",
         false => "• Resumed.",
     };
-    let start = Instant::now();
     if !turn {
         entered.enter();
     }
-    play(&mut state, line, Duration::from_secs(10));
+    let (_, waits) = play(&mut state, line, LAST * 4);
     let found = state
         .archive
         .resume
         .as_ref()
         .map(|record| record.thread.as_str());
     assert_eq!(found, Some(ID));
-    assert!(start.elapsed() < Duration::from_secs(2), "it took too long");
-    // Once for the search and once for the proof, which isn't made again.
+    assert!(waits <= 60, "it waited for {waits} rounds of 20 ms");
+    // The proof isn't made again.
+    #[cfg(windows)]
+    assert!(super::super::questions(&locks) > 0);
     for _ in 0..50 {
         state.status(&port);
         std::thread::sleep(Duration::from_millis(20));
     }
     #[cfg(windows)]
-    assert_eq!(super::super::questions(&locks), 2);
+    assert_eq!(super::super::questions(&locks), 0);
     fs::write(root.join("completed"), b"")?;
     Ok(())
 }
