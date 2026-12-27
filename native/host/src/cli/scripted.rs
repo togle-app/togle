@@ -354,7 +354,7 @@ pub(crate) fn terminal_agent(folder: &Path) -> Result<PathBuf> {
 }
 
 /// A screen with these words and nothing else.
-pub(super) fn screen(words: &str) -> Frame {
+pub(crate) fn screen(words: &str) -> Frame {
     Frame {
         rows: words.lines().map(plain).collect(),
         background: Default::default(),

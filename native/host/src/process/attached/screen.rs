@@ -3,8 +3,8 @@
 use crate::cli::prompt;
 use togle_session::{Frame, Provider};
 
-#[derive(Default)]
-pub(super) struct Editor {
+#[derive(Clone, Default)]
+pub(in crate::process) struct Editor {
     pub prompt: String,
     faint: bool,
     pub idle: bool,
@@ -14,6 +14,13 @@ pub(super) struct Editor {
 impl Editor {
     pub fn read(frame: &Frame, provider: Provider) -> Self {
         Self::from_rows(&prompt::rows(frame), frame, provider)
+    }
+
+    /// The terminal drew something after this. The line counts as empty then,
+    /// so that no key leaves the agent by mistake.
+    pub fn outdated(mut self) -> Self {
+        self.faint = true;
+        self
     }
 
     pub fn empty(&self) -> bool {

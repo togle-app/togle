@@ -18,6 +18,10 @@ pub fn check_library(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// A picture that takes longer than this is as good as none. A test that holds
+/// the renderer has more time, because its computer can be busy.
+pub(crate) const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 20_000 } else { 400 });
+
 type Inspection = Box<dyn FnOnce(Option<&Frame>) + Send>;
 
 enum Render {
@@ -135,6 +139,32 @@ impl Renderer {
         Self(requests)
     }
 
+    /// Says when someone asks for the screen, and answers with the next one
+    /// that the test sends.
+    #[cfg(test)]
+    pub fn held() -> (Self, mpsc::Receiver<()>, mpsc::Sender<Frame>) {
+        let (requests, queue) = mpsc::sync_channel(32);
+        let (ask, asked) = mpsc::channel();
+        let (show, shown) = mpsc::channel();
+        thread::spawn(move || {
+            for request in queue {
+                if let Render::Snapshot(_, _, _, reply) = request {
+                    let _ = ask.send(());
+                    let Ok(frame) = shown.recv() else { return };
+                    let _ = reply.send(Ok(Snapshot::owned(Screen {
+                        revision: 0,
+                        frame: Some(frame),
+                        exit_code: None,
+                        history_rows: 0,
+                        kept: Some(0),
+                        view: None,
+                    })));
+                }
+            }
+        });
+        (Self(requests), asked, show)
+    }
+
     /// Keep the allocation when the owner has to wait for space. A dead
     /// renderer no longer consumes bytes, but raw PTY history still does.
     pub(super) fn try_feed(&self, bytes: &[u8]) -> Result<(), Vec<u8>> {
@@ -196,7 +226,7 @@ impl Renderer {
         self.0
             .try_send(Render::Snapshot(revision, history_rows, viewer, reply))
             .map_err(|_| anyhow!("Ghostty renderer is busy"))?;
-        read.recv_timeout(Duration::from_millis(400))
+        read.recv_timeout(PATIENCE)
             .context("Ghostty renderer did not answer")?
     }
 }

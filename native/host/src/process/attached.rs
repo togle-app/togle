@@ -8,7 +8,7 @@ mod screen;
 mod tests;
 
 use line::Line;
-use screen::Editor;
+pub(super) use screen::Editor;
 use std::time::{Duration, Instant};
 use togle_session::{Frame, Provider};
 
@@ -89,14 +89,9 @@ impl Keys {
         now: Instant,
         provider: Provider,
         bytes: &[u8],
-        read: impl FnOnce() -> Option<Frame>,
+        read: impl FnOnce() -> Option<Editor>,
     ) -> Filtered {
-        let view = std::cell::LazyCell::new(|| {
-            read()
-                .as_ref()
-                .map(|frame| Editor::read(frame, provider))
-                .unwrap_or_default()
-        });
+        let view = std::cell::LazyCell::new(|| read().unwrap_or_default());
         let mut output = Filtered {
             bytes: Vec::with_capacity(bytes.len()),
             notice: None,

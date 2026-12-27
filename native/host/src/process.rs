@@ -1,7 +1,7 @@
 mod attached;
 mod shell;
 mod status;
-use crate::renderer::{Renderer, Snapshot};
+use crate::renderer::{PATIENCE, Renderer, Snapshot};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 pub(crate) use shell::ShellRead;
@@ -262,6 +262,51 @@ impl std::fmt::Display for InputFull {
 }
 
 impl std::error::Error for InputFull {}
+
+/// The editor of an agent, as its terminal showed it at one moment. Some keys
+/// depend on it.
+pub(crate) struct Look {
+    owner: std::sync::Weak<Mutex<Transcript>>,
+    at: (u64, bool),
+    editor: Option<attached::Editor>,
+    began: Instant,
+    count: u8,
+}
+
+impl Look {
+    /// A terminal that draws all the time gets so many looks for the same keys.
+    const MOST: u8 = 3;
+
+    /// What the keys go into now.
+    fn editor(
+        &self,
+        owner: &Arc<Mutex<Transcript>>,
+        output: &Transcript,
+    ) -> Result<Option<attached::Editor>> {
+        let same = self.owner.ptr_eq(&Arc::downgrade(owner))
+            && self.at == (output.revision, output.pending_input)
+            && !output.feeding;
+        if same || self.editor.is_none() {
+            return Ok(self.editor.clone());
+        }
+        let last = self.count >= Self::MOST || self.began.elapsed() >= PATIENCE;
+        anyhow::ensure!(last, LookFirst);
+        Ok(self.editor.clone().map(attached::Editor::outdated))
+    }
+}
+
+/// These keys depend on what the terminal shows. Nothing went in, so the same
+/// ones can come again with a look at it.
+#[derive(Debug)]
+pub(crate) struct LookFirst;
+
+impl std::fmt::Display for LookFirst {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The terminal could not be read")
+    }
+}
+
+impl std::error::Error for LookFirst {}
 
 #[cfg(test)]
 #[test]
@@ -1128,6 +1173,32 @@ impl Process {
         }
     }
 
+    /// Makes an agent of it that draws with `renderer`. What is typed into it
+    /// comes out of the returned end.
+    #[cfg(test)]
+    pub(crate) fn as_agent(
+        &mut self,
+        provider: Provider,
+        renderer: Renderer,
+    ) -> mpsc::Receiver<Vec<u8>> {
+        let (input, typed) = mpsc::sync_channel(32);
+        let profile = serde_json::json!({"provider": provider, "id": "test", "name": "Test"});
+        self.session.cli = Some(serde_json::from_value(profile).unwrap());
+        let line = Arc::new(Line {
+            attached: Mutex::default(),
+            transcript: Arc::default(),
+            live: self.live.clone(),
+            input: Mutex::new(Some(input)),
+            renderer: Some(renderer),
+            size: Mutex::new(SIZE),
+            seen: Mutex::new(Instant::now()),
+            watch: Arc::default(),
+        });
+        // The real program runs on only while its keyboard is there.
+        std::mem::forget(std::mem::replace(&mut self.line, line));
+        typed
+    }
+
     pub(crate) fn line(&self) -> Arc<Line> {
         self.line.clone()
     }
@@ -1172,7 +1243,18 @@ impl Process {
         bytes: Vec<u8>,
         retry: Option<&InputFull>,
     ) -> Result<Option<String>> {
-        self.line.send(self.agent(), bytes, retry)
+        let mut look = None;
+        loop {
+            let sent = self
+                .line
+                .send(self.agent(), bytes.clone(), retry, look.as_ref());
+            match (&sent, self.agent()) {
+                (Err(error), Some(agent)) if error.is::<LookFirst>() => {
+                    look = Some(self.line.look(agent, look));
+                }
+                _ => return sent,
+            }
+        }
     }
 
     pub fn stop(&mut self) -> Result<()> {
@@ -1253,12 +1335,38 @@ impl Line {
         })
     }
 
-    /// Keys of a person. `agent` keeps the terminal on its conversation.
+    /// The program draws something.
+    #[cfg(test)]
+    pub(crate) fn prints(&self, bytes: &[u8]) {
+        Transcript::output(&self.transcript, bytes, None);
+    }
+
+    /// Waits for the renderer, so nobody should hold anything meanwhile.
+    pub(crate) fn look(&self, agent: Provider, earlier: Option<Look>) -> Look {
+        let (began, count) = earlier.map_or((Instant::now(), 0), |look| (look.began, look.count));
+        let output = self.transcript.lock().unwrap();
+        let at = (output.revision, output.pending_input);
+        drop(output);
+        let frame = self
+            .screen_read(false)
+            .and_then(|reader| reader.read(None, 0, None).ok()?.frame);
+        Look {
+            owner: Arc::downgrade(&self.transcript),
+            at,
+            editor: frame.map(|frame| attached::Editor::read(&frame, agent)),
+            began,
+            count: count + 1,
+        }
+    }
+
+    /// Keys of a person. `agent` keeps the terminal on its conversation. Some
+    /// of its keys need a `look` and fail with `LookFirst` without one.
     pub(crate) fn send(
         &self,
         agent: Option<Provider>,
         bytes: Vec<u8>,
         retry: Option<&InputFull>,
+        look: Option<&Look>,
     ) -> Result<Option<String>> {
         anyhow::ensure!(self.live.lock().unwrap().is_some(), "Session ended");
         // The owner retries a full queue on the same input sequence. Do
@@ -1267,14 +1375,22 @@ impl Line {
         if let Some(provider) = agent {
             let mut keys = self.attached.lock().unwrap();
             let mut next = keys.clone();
+            // The terminal draws nothing between this and the keys.
+            let mut output = self.transcript.lock().unwrap();
+            let editor = match look {
+                Some(look) => look.editor(&self.transcript, &output)?,
+                None => None,
+            };
+            let mut needed = false;
             let filtered = next.filter_at(Instant::now(), provider, &bytes, || {
-                let reader = self.screen_read(false)?;
-                reader.read(None, 0, None).ok()?.frame
+                needed = true;
+                editor
             });
+            anyhow::ensure!(!needed || look.is_some(), LookFirst);
             // Commit the line only after the PTY accepted the write. On a
             // full queue the same sequence can safely be tried again.
             if !filtered.bytes.is_empty() {
-                self.enqueue_checked(filtered.bytes, filtered.editing, retry)?;
+                self.enqueue_checked(&mut output, filtered.bytes, filtered.editing, retry)?;
             }
             *keys = next;
             return Ok(filtered.notice);
@@ -1287,7 +1403,8 @@ impl Line {
         {
             renderer.begin();
         }
-        self.enqueue_checked(bytes, Some(!submitted), retry)?;
+        let mut output = self.transcript.lock().unwrap();
+        self.enqueue_checked(&mut output, bytes, Some(!submitted), retry)?;
         Ok(None)
     }
 
@@ -1302,11 +1419,12 @@ impl Line {
 
     #[cfg(test)]
     fn enqueue(&self, bytes: Vec<u8>, editing: Option<bool>) -> Result<()> {
-        self.enqueue_checked(bytes, editing, None)
+        self.enqueue_checked(&mut self.transcript.lock().unwrap(), bytes, editing, None)
     }
 
     fn enqueue_checked(
         &self,
+        output: &mut Transcript,
         bytes: Vec<u8>,
         editing: Option<bool>,
         retry: Option<&InputFull>,
@@ -1314,8 +1432,7 @@ impl Line {
         // A longer sequence that starts with Escape is another key.
         let interrupts = bytes == b"\x1b" || bytes.contains(&3);
         let enters = enters(&bytes);
-        let mut output = self.transcript.lock().unwrap();
-        self.check_input(&output, retry)?;
+        self.check_input(output, retry)?;
         let next = output
             .monitor
             .as_ref()
@@ -1324,7 +1441,7 @@ impl Line {
             .try_send(bytes)
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => {
-                    anyhow::Error::new(InputFull::new(&self.transcript, &output))
+                    anyhow::Error::new(InputFull::new(&self.transcript, output))
                 }
                 mpsc::TrySendError::Disconnected(_) => {
                     anyhow::anyhow!("Terminal stopped accepting input")

@@ -32,7 +32,9 @@ impl Keys {
         read: impl FnOnce() -> Option<Frame>,
     ) -> Filtered {
         let now = self.escaped.unwrap_or_else(Instant::now);
-        self.filter_at(now, provider, bytes, read)
+        self.filter_at(now, provider, bytes, || {
+            read().map(|frame| Editor::read(&frame, provider))
+        })
     }
 }
 
