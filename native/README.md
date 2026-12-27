@@ -28,7 +28,7 @@ To open directly from the checkout, run `.\scripts\open-native-dev.ps1 -Bundle <
 
 ### Install the Dev build on another computer
 
-Clone the repository there, stay on the `build` branch and run `node scripts/install-dev-fleet.mjs --settings <file> --check`. The file has the three public `TOGLE_DEV_…` values of the shared Dev service and nothing else. The check says what is missing, such as a compiler or a blocked script policy on Windows. Without `--check` it builds the newest commit of GitHub and installs it for your user. On an Apple Silicon Mac, `--iphone` also installs the app in an iPhone simulator. It changes no checkout, stops no session and signs nobody in.
+Clone the repository there, stay on the `build` branch and run `node scripts/install-dev-fleet.mjs --settings <file> --check`. The file has the three public `TOGLE_DEV_…` values of the shared Dev service and nothing else. The computer needs Git, Node.js 22 or later and Rust from rustup. Windows also needs the Visual Studio Build Tools with “Desktop development with C++”, and a Mac needs Xcode. No npm packages are needed. The check says what is missing, such as a compiler or a blocked script policy on Windows. Without `--check` it builds the newest commit of GitHub and installs it for your user. On an Apple Silicon Mac, `--iphone` also installs the app in an iPhone simulator. It changes no checkout, stops no session and signs nobody in. A new install shares only the folder that you choose with paired devices, not all projects.
 
 ### Read an earlier Ask Geni conversation on Windows
 

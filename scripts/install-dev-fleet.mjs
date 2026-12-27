@@ -175,7 +175,7 @@ function desktop(launcher, revision) {
     const executable = path.join(stage, 'togle-native-dev').replace(/[%]/g, '%%').replace(/["$\x60]/g, '\\\\$&')
     const temp = path.join(stage, 'launcher.desktop')
     writeFileSync(temp, ['[Desktop Entry]', 'Name=Togle Dev', 'Type=Application', 'Terminal=false', 'Categories=Development;',
-      'Exec="' + executable + '"', 'Icon=' + path.join(stage, 'icon.svg'), marker, ''].join('\n'), { mode: 0o755 })
+      'Exec=/usr/bin/env TOGLE_NATIVE_SHARE_ALL=0 "' + executable + '"', 'Icon=' + path.join(stage, 'icon.svg'), marker, ''].join('\n'), { mode: 0o755 })
     renameSync(temp, entry)
     console.log('Installed', entry)
   }
