@@ -544,7 +544,10 @@ impl eframe::App for Launcher {
         self.keys.frame_failed(ctx, in_a_row, Instant::now());
         match self.mishap.next(in_a_row, Instant::now()) {
             mishap::Next::GoOn => {}
-            mishap::Next::LeavePage => self.leave_failing_page(),
+            mishap::Next::LeavePage => {
+                self.leave_failing_page();
+                self.keys.leave_page();
+            }
             mishap::Next::End => {
                 // The host still gets what was on its way.
                 crate::parting::finish(Duration::from_secs(2));

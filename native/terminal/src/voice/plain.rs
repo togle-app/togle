@@ -56,7 +56,7 @@ pub fn start<L: Link + Send + 'static>(
                     run(service, &orders, first);
                 }
             };
-            keep_up(&board, work, || orders.iter().find(Wake::wants));
+            keep_up(&board, &orders, work, || orders.recv().ok());
         })?;
     Ok(bell)
 }
@@ -154,7 +154,7 @@ impl Desktop for Window {
 mod tests {
     use super::super::field::{Entered, Target};
     use super::super::host::Problem;
-    use super::super::service::Event;
+    use super::super::service::{Event, SETTLES};
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
@@ -325,6 +325,7 @@ mod tests {
         stage.begin();
         stage.finish();
 
+        stage.bell.ask(Ask::InCall(true));
         let old = stage.begin();
         fails.store(true, Ordering::SeqCst);
         until(|| {
@@ -338,8 +339,10 @@ mod tests {
         // The host closes the microphone with its connection. Nothing opens it
         // until someone presses again.
         until(|| (open.load(Ordering::SeqCst) == 0).then_some(()));
+        std::thread::sleep(SETTLES);
         stage.bell.ask(Ask::Release(Hotkey::Talk));
-        stage.bell.ask(Ask::InCall(false));
+        stage.bell.ask(Ask::Finish);
+        stage.bell.ask(Ask::Host(VoiceCommand::Read));
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(open.load(Ordering::SeqCst), 0);
         assert_eq!(stage.board.seen().restarts, 0);
@@ -349,6 +352,7 @@ mod tests {
         assert_eq!(open.load(Ordering::SeqCst), 1);
         assert_eq!(stage.board.seen().recent, ["two boxes"]);
         assert_eq!(stage.board.seen().restarts, 1);
+        assert!(stage.board.seen().view.in_call);
         stage.finish();
         stage.bell.ask(Ask::Quit);
     }

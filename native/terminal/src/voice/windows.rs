@@ -88,20 +88,21 @@ pub fn start(settings: Settings, board: Arc<Board>) -> std::io::Result<Bell> {
         .name("togle-voice".into())
         .spawn(move || {
             let work = |first| run(&settings, &board, &own, &orders, first);
-            keep_up(&board, work, || rest(&orders));
+            keep_up(&board, &orders, work, || rest(&orders));
             // Another program can get the number of this thread.
             own.thread.store(0, Ordering::Release);
         })?;
     Ok(bell)
 }
 
-/// After a failure. The keys of this thread still work, so that one of them can
-/// start the voice again. Only Esc goes back to the other apps.
+/// Waits for the next thing after a failure. The keys of this thread still
+/// work, so that one of them can start the voice again. Only Esc goes back to
+/// the other apps.
 fn rest(orders: &Receiver<Wake>) -> Option<Wake> {
     unsafe { UnregisterHotKey(null_mut(), ESCAPE) };
     let mut message = MSG::default();
     loop {
-        if let Some(wake) = orders.try_iter().find(Wake::wants) {
+        if let Ok(wake) = orders.try_recv() {
             return Some(wake);
         }
         unsafe {

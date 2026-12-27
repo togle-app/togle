@@ -158,7 +158,7 @@ impl Voice {
             self.look = Some(look);
             self.bell.ask(Ask::Look(look));
         }
-        if std::mem::replace(&mut self.in_call, in_call) != in_call || anew && in_call {
+        if std::mem::replace(&mut self.in_call, in_call) != in_call || anew {
             self.bell.ask(Ask::InCall(in_call));
         }
         // Settings is gone, and the keys must work again.
@@ -764,6 +764,15 @@ mod tests {
             let both = matches!(asked[..], [Ask::Look(_), Ask::InCall(true)]);
             assert_eq!((both, asked.is_empty()), (told, !told));
         }
+        // The call can end while no thread runs.
+        stage.voice.update(&stage.ctx.clone(), false);
+        stage.asked();
+        stage.voice.board.seen().restarts = 2;
+        stage.voice.update(&stage.ctx.clone(), false);
+        assert!(matches!(
+            stage.asked()[..],
+            [Ask::Look(_), Ask::InCall(false)]
+        ));
     }
 
     #[test]
