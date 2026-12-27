@@ -32,6 +32,7 @@ use togle_native_host::Client;
 #[cfg(windows)]
 use togle_native_terminal::view;
 use togle_native_terminal::{
+    lend,
     pages::team::command,
     ui::{self as shared, Density, Earlier, ReplyDock},
 };
@@ -118,6 +119,10 @@ pub struct ChatPanel {
     queue_box: bool,
     /// The keys go into the reply box in the next frame.
     focus_reply: bool,
+    /// What the box had when the frame that is drawn now began. It is still
+    /// here after a frame that failed, which could not save what someone wrote
+    /// in it.
+    began: Option<Said>,
     screenshot: crate::screenshot::Screenshot,
     pictures: images::Pictures,
     /// A picture on its way from the clipboard into the reply.
@@ -346,31 +351,33 @@ impl ChatPanel {
         if !self.view.as_ref().is_some_and(shows) {
             return;
         }
-        let Some(view) = self.view.take() else {
-            return;
-        };
         let mut pressed = Pressed::default();
-        let pending = requests::over_terminal(agent, &view.pending, above);
-        let asked = Asked {
-            session: original.id,
-            folder: &original.folder,
-            agent,
-            pending: &pending,
-            reveal: self.requests.reveal(&view.pending),
-        };
-        egui::ScrollArea::vertical()
-            .id_salt("terminal-requests")
-            .max_height(ui.available_height() * 0.45)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.;
-                self.requests.show(ui, asked, &mut pressed);
-            });
-        if let Some(error) = &self.error {
-            shared::foot_problem(ui, error);
-        }
-        drop(pending);
-        self.view = Some(view);
+        lend::open(
+            self,
+            |chat| &mut chat.view,
+            |chat, view| {
+                let pending = requests::over_terminal(agent, &view.pending, above);
+                let asked = Asked {
+                    session: original.id,
+                    folder: &original.folder,
+                    agent,
+                    pending: &pending,
+                    reveal: chat.requests.reveal(&view.pending),
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("terminal-requests")
+                    .max_height(ui.available_height() * 0.45)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.;
+                        chat.requests.show(ui, asked, &mut pressed);
+                    });
+                if let Some(error) = &chat.error {
+                    shared::foot_problem(ui, error);
+                }
+                true
+            },
+        );
         self.apply(ui.ctx(), client, original.id, pressed);
     }
 
@@ -491,15 +498,23 @@ impl ChatPanel {
     pub fn show(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) {
         self.poll_screenshot(ui, client, original.id);
         self.poll_opening();
-        let Some(view) = self.view.take() else {
+        let late = self.began.take();
+        self.began = Some(late.clone().unwrap_or_else(|| self.draft.words()));
+        let pressed = lend::part(
+            self,
+            |chat| &mut chat.view,
+            |chat, view| Some(chat.draw(ui, client, original, view.as_ref()?)),
+        );
+        self.began = None;
+        let Some(mut pressed) = pressed else {
             match &self.error {
                 Some(error) => shared::foot_problem(ui, error),
                 None => shared::foot_note(ui, "Reading the conversation…"),
             }
             return;
         };
-        let pressed = self.draw(ui, client, original, &view);
-        self.view = Some(view);
+        let unsaved = late.is_some_and(|before| before != self.draft.words());
+        pressed.changed |= unsaved && !self.draft.conflict;
         self.apply(ui.ctx(), client, original.id, pressed);
     }
 
