@@ -8,6 +8,7 @@ use super::host::Said;
 use super::keep::{BarPlace, KeySet, Offer, code_editor};
 use super::typist::{Done, Order, Typist};
 use egui::{Pos2, Rect, Vec2};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -28,6 +29,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 const RECORDING: Duration = Duration::from_secs(30);
 /// Togle's own window answers with its next frame.
 const OWN: Duration = Duration::from_secs(2);
+const STOPPED: &str = "Dictation stopped. Try again.";
 
 /// How the windows above other apps look. They are always dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,6 +184,10 @@ pub struct Seen {
     /// Only where the window draws the bar itself.
     pub wave: Wave,
     pub level: u8,
+    /// The voice thread failed, and nobody needed it since then.
+    pub failed: bool,
+    /// How often it started again after that.
+    pub restarts: u64,
 }
 
 /// The window and the voice thread meet here.
@@ -212,6 +218,28 @@ impl Board {
         std::mem::take(&mut events)
     }
 
+    /// The voice thread failed. The microphone closed, because the connection
+    /// that opened it is gone too.
+    fn failed(&self) {
+        let mut seen = self.seen();
+        let view = std::mem::take(&mut seen.view);
+        seen.view = BarView {
+            phase: BarPhase::Failed,
+            message: STOPPED.into(),
+            keys: view.keys,
+            taken: view.taken,
+            in_call: view.in_call,
+            ..BarView::default()
+        };
+        seen.open = false;
+        seen.wave = Wave::default();
+        seen.level = 0;
+        seen.picture = false;
+        seen.failed = true;
+        drop(seen);
+        self.ctx.request_repaint();
+    }
+
     fn tell(&self, event: Event) {
         self.events
             .lock()
@@ -230,6 +258,48 @@ pub enum Wake {
     /// The picture of a dictation is saved, or None when that failed.
     #[cfg_attr(not(windows), allow(dead_code))]
     Picture(u64, Option<PathBuf>),
+    /// Someone pressed this key in whichever app while no voice thread ran.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Key(Hotkey),
+}
+
+impl Wake {
+    /// Whether it needs a voice thread. An answer to one that failed doesn't,
+    /// and what the window says about itself comes again.
+    pub fn wants(&self) -> bool {
+        match self {
+            Self::Key(_) => true,
+            Self::Ask(ask) => !matches!(
+                ask,
+                Ask::Release(_)
+                    | Ask::Cancel
+                    | Ask::Look(_)
+                    | Ask::InCall(_)
+                    | Ask::Noted(..)
+                    | Ask::Entered(..)
+                    | Ask::Copied(..)
+            ),
+            Self::Host(_) | Self::Typed(..) | Self::Picture(..) => false,
+        }
+    }
+}
+
+/// Runs the voice thread. When it fails, the window hears about it, and `rest`
+/// waits until someone needs the voice again. So a thread that fails at its
+/// start does that once for each press.
+pub fn keep_up(board: &Board, run: impl Fn(Option<Wake>), rest: impl Fn() -> Option<Wake>) {
+    let mut first = None;
+    loop {
+        let work = AssertUnwindSafe(|| run(first.take()));
+        if catch_unwind(work).is_ok() {
+            return;
+        }
+        board.failed();
+        first = rest();
+        if matches!(first, None | Some(Wake::Ask(Ask::Quit))) {
+            return;
+        }
+    }
 }
 
 pub struct Service<D> {
@@ -411,6 +481,17 @@ impl<D: Desktop> Service<D> {
             },
         };
         service.register();
+        let board = service.outside.board.clone();
+        let mut seen = board.seen();
+        if std::mem::take(&mut seen.failed) {
+            seen.restarts += 1;
+            service.controller.go_on(seen.restarts, seen.recent.clone());
+            // A press doesn't wait for the settings.
+            if let Some(state) = &seen.state {
+                service.controller.known(state);
+            }
+        }
+        drop(seen);
         // Whether voice typing is there at all shows with the answer. The
         // model loads now, so the first sentence does not wait for it.
         for command in [
@@ -488,6 +569,7 @@ impl<D: Desktop> Service<D> {
         match wake {
             Wake::Ask(ask) => self.asked(ask, now),
             Wake::Host(said) => self.told(said, now),
+            Wake::Key(what) => self.press(what, now),
             Wake::Typed(ticket, done) => {
                 let waited = self
                     .outside

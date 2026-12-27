@@ -5,6 +5,7 @@ use super::input::{Heard, Inputs, Listen};
 use super::sound::{Convert, Cutter, FRAME_MS, Frames, loudness, meter};
 use super::speech::Ears;
 use anyhow::Result;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ const NO_START: &str =
     "The microphone did not start. Check microphone access in your system settings.";
 const LOST: &str =
     "Microphone disconnected. Reconnect it or choose another under Settings → Voice & meetings.";
+const STOPPED: &str = "Dictation stopped. Try again.";
 const TOO_SLOW: &str = "Dictation could not keep up. Try a shorter phrase.";
 const TOO_LONG: &str = "Typed as heard: it is too long to clean up.";
 const NOT_SIGNED_IN: &str = "Typed as heard. Sign in to your AI plan in Settings to clean it up.";
@@ -77,6 +79,19 @@ impl Shared {
     fn wish(&self) -> Wish {
         self.lock().wish
     }
+
+    /// The thread of this dictation failed, and the microphone closed with it.
+    /// The words that were heard before stay.
+    fn failed(&self) {
+        self.update(|status| {
+            if status.phase.active() {
+                status.phase = DictationPhase::Failed;
+                status.level = 0;
+                status.muted = false;
+                status.problem = Some(STOPPED.into());
+            }
+        });
+    }
 }
 
 pub struct Dictation {
@@ -103,7 +118,13 @@ impl Dictation {
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("togle-dictation".into())
-            .spawn(move || run(job, editor, &worker))?;
+            .spawn(move || {
+                // The window asks how it goes until someone says that it ended.
+                let work = AssertUnwindSafe(|| run(job, editor, &worker));
+                if catch_unwind(work).is_err() {
+                    worker.failed();
+                }
+            })?;
         Ok(Self {
             owner,
             id,
@@ -456,12 +477,12 @@ fn reason(error: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::input::{Refusal, fixture::Tape};
+    use super::super::input::{Opened, Refusal, fixture::Tape};
     use super::super::sound::tone;
     use super::super::speech::{Clip, fixture::Counting};
     use super::*;
     use std::sync::atomic::Ordering;
-    use togle_session::voice::{Snippet, Word};
+    use togle_session::voice::{Microphone, Snippet, Word};
 
     fn job(tape: Arc<Tape>) -> Job {
         Job {
@@ -576,6 +597,66 @@ mod tests {
             status.problem.as_deref(),
             Some(Refusal::Unlisted.dictation())
         );
+        Ok(())
+    }
+
+    /// A microphone that takes its thread along when it closes.
+    struct Breaks(Arc<Tape>);
+
+    struct Broken {
+        _stream: Box<dyn std::any::Any>,
+    }
+
+    impl Drop for Broken {
+        fn drop(&mut self) {
+            panic!("made up");
+        }
+    }
+
+    impl Inputs for Breaks {
+        fn microphones(&self) -> Vec<Microphone> {
+            self.0.microphones()
+        }
+        fn chosen(&self, what: &Listen) -> Option<String> {
+            self.0.chosen(what)
+        }
+        fn open(&self, what: &Listen, heard: SyncSender<Heard>) -> Result<Opened, Refusal> {
+            let Opened { name, rate, stream } = self.0.open(what, heard)?;
+            let stream = Box::new(Broken { _stream: stream });
+            Ok(Opened { name, rate, stream })
+        }
+    }
+
+    /// Otherwise the bar says for ever that it listens.
+    #[test]
+    fn a_dictation_whose_thread_fails_ends_and_keeps_the_words_before_it() -> Result<()> {
+        let tape = Arc::new(Tape::says(speech()));
+        let listens = Job {
+            inputs: Arc::new(Breaks(tape.clone())),
+            ..job(tape.clone())
+        };
+        let dictation = start(7, listens)?;
+        until(&dictation, |status| status.text.is_some());
+        dictation.finish();
+        let status = until(&dictation, |status| !status.phase.active());
+        assert_eq!(status.phase, DictationPhase::Failed);
+        assert_eq!(status.problem.as_deref(), Some(STOPPED));
+        assert!(status.text.is_some_and(|text| text.starts_with("one")));
+        assert_eq!((status.level, status.muted), (0, false));
+        assert_eq!(tape.listening.load(Ordering::SeqCst), 0);
+
+        // It can also fail after the last word.
+        let cleans = Job {
+            ears: Arc::new(Says("um yes")),
+            clean_up: true,
+            ..job(phrase())
+        };
+        let editor: Editor = Box::new(|_| panic!("made up"));
+        let dictation = Dictation::start(1, 8, cleans, ready(Some(editor)))?;
+        dictation.finish();
+        let status = until(&dictation, |status| !status.phase.active());
+        assert_eq!(status.phase, DictationPhase::Failed);
+        assert_eq!(status.text.as_deref(), Some("um yes"));
         Ok(())
     }
 

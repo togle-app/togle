@@ -7,7 +7,7 @@ mod show;
 
 use super::host::{self, Host};
 use super::service::{
-    Ask, BarFrame, Board, Desktop, Drawn, Look, Screen, Service, ShowTurn, Start, Wake,
+    Ask, BarFrame, Board, Desktop, Drawn, Look, Screen, Service, ShowTurn, Start, Wake, keep_up,
 };
 use super::typist::Typist;
 use crate::tray::WorkspaceWindow;
@@ -86,11 +86,58 @@ pub fn start(settings: Settings, board: Arc<Board>) -> std::io::Result<Bell> {
     let own = bell.clone();
     std::thread::Builder::new()
         .name("togle-voice".into())
-        .spawn(move || run(settings, board, &own, &orders))?;
+        .spawn(move || {
+            let work = |first| run(&settings, &board, &own, &orders, first);
+            keep_up(&board, work, || rest(&orders));
+            // Another program can get the number of this thread.
+            own.thread.store(0, Ordering::Release);
+        })?;
     Ok(bell)
 }
 
-fn run(settings: Settings, board: Arc<Board>, bell: &Bell, orders: &Receiver<Wake>) {
+/// After a failure. The keys of this thread still work, so that one of them can
+/// start the voice again. Only Esc goes back to the other apps.
+fn rest(orders: &Receiver<Wake>) -> Option<Wake> {
+    unsafe { UnregisterHotKey(null_mut(), ESCAPE) };
+    let mut message = MSG::default();
+    loop {
+        if let Some(wake) = orders.try_iter().find(Wake::wants) {
+            return Some(wake);
+        }
+        unsafe {
+            MsgWaitForMultipleObjectsEx(0, null_mut(), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
+        while unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            match message.message {
+                WM_QUIT => return None,
+                WM_HOTKEY if message.hwnd.is_null() => {
+                    if let Some(what) = hotkey(&message) {
+                        return Some(Wake::Key(what));
+                    }
+                }
+                LOOK if message.hwnd.is_null() => {}
+                _ => unsafe {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                },
+            }
+        }
+    }
+}
+
+/// Which of the three went down.
+fn hotkey(message: &MSG) -> Option<Hotkey> {
+    let id = message.wParam as i32;
+    Hotkey::ALL.into_iter().find(|key| *key as i32 == id)
+}
+
+fn run(
+    settings: &Settings,
+    board: &Arc<Board>,
+    bell: &Bell,
+    orders: &Receiver<Wake>,
+    first: Option<Wake>,
+) {
     let mut message = MSG::default();
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -99,7 +146,7 @@ fn run(settings: Settings, board: Arc<Board>, bell: &Bell, orders: &Receiver<Wak
         bell.thread.store(GetCurrentThreadId(), Ordering::Release);
     }
     let (host, commands) = mpsc::channel();
-    let mut link = Host::new(settings.endpoint);
+    let mut link = Host::new(settings.endpoint.clone());
     let answers = bell.clone();
     let linked = std::thread::Builder::new()
         .name("togle-voice-host".into())
@@ -125,12 +172,15 @@ fn run(settings: Settings, board: Arc<Board>, bell: &Bell, orders: &Receiver<Wak
         },
         typist: Some(typist),
         host,
-        board,
+        board: board.clone(),
         holds: true,
-        folder: settings.folder,
+        folder: settings.folder.clone(),
         dev: settings.dev,
     };
     let mut service = Service::new(start, Instant::now());
+    if let Some(first) = first {
+        service.wake(first, Instant::now());
+    }
     service.tick(Instant::now());
     loop {
         let now = Instant::now();
@@ -146,11 +196,9 @@ fn run(settings: Settings, board: Arc<Board>, bell: &Bell, orders: &Receiver<Wak
             match message.message {
                 WM_QUIT => return,
                 WM_HOTKEY if message.hwnd.is_null() => {
-                    let id = message.wParam as i32;
-                    if id == ESCAPE {
+                    if message.wParam as i32 == ESCAPE {
                         service.escape(now);
-                    } else if let Some(what) = Hotkey::ALL.into_iter().find(|key| *key as i32 == id)
-                    {
+                    } else if let Some(what) = hotkey(&message) {
                         service.press(what, now);
                     }
                 }
