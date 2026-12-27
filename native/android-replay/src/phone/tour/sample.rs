@@ -467,6 +467,9 @@ impl Work {
         if self.formats {
             chat["activity"][1]["text"] = json!(FORMATS);
         }
+        if self.left && host == HERE && key == "11" {
+            chat["state"] = json!("watching");
+        }
         if self.team && host == HERE && key == super::team::LEAD.to_string() {
             chat["state"] = json!("waiting");
             chat["pending"] = json!([super::team::command()]);
