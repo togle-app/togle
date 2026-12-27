@@ -2412,6 +2412,11 @@ pub struct QueuedMessage {
     /// out by itself, also when the device gets its access back.
     #[serde(default, skip_serializing_if = "is_false")]
     pub withheld: bool,
+    /// One of these devices is in the group of another Togle service, which
+    /// this computer keeps. This waits for that group, and nothing behind it
+    /// waits with it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub apart: bool,
 }
 
 /// A paired device as it was when it asked. Pairing it again makes it another
@@ -2425,7 +2430,12 @@ pub struct FromDevice {
 impl QueuedMessage {
     /// It goes to the agent by itself once the agent can take it.
     pub fn waits(&self) -> bool {
-        self.state == Delivery::Queued && !self.withheld
+        self.state == Delivery::Queued && !self.kept_back()
+    }
+
+    /// It stays here, and the agent has nothing to do with it now.
+    pub fn kept_back(&self) -> bool {
+        self.withheld || self.apart
     }
 
     /// The paired devices that need their right for it.
@@ -3003,9 +3013,18 @@ impl Elsewhere {
     /// What a person reads about it. `device` is the kind of this device.
     pub fn words(self, device: &str) -> String {
         match self {
-            Self::Pairing => format!(
-                "This {device} is paired through another Togle service. That pairing is kept and works again with that service."
-            ),
+            Self::Pairing => {
+                // Only the managing computer renews the passes, while it is
+                // connected. A computer can be that one itself.
+                let who = if device == "phone" {
+                    "this phone has"
+                } else {
+                    "devices of that group may have"
+                };
+                format!(
+                    "This {device} is paired through another Togle service. That pairing is kept. After a week without it, {who} to pair again."
+                )
+            }
             Self::SignIn => format!(
                 "This {device} is signed in to another Togle service. That sign-in is kept."
             ),

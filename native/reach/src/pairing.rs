@@ -9,6 +9,7 @@ use aes_gcm::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use zeroize::Zeroizing;
 
 mod invited;
@@ -522,6 +523,15 @@ impl JoinedDevice {
                 relay_pass: "",
             },
         )?))
+    }
+
+    /// The devices that a saved group names, of any Togle service. This proves
+    /// nothing about them and only tells whose group a device is in.
+    pub fn named(data: &str) -> Result<BTreeSet<String>> {
+        let saved: SavedMembership =
+            serde_json::from_str(data).map_err(|_| anyhow!("Could not read the saved pairing"))?;
+        let members = saved.roster.members.iter();
+        Ok(members.map(|pass| pass.keys.device.clone()).collect())
     }
 
     /// Whether this is what a device keeps after its membership ended.

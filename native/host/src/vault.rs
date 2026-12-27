@@ -359,7 +359,8 @@ impl Vault {
 
     fn empty(&self) -> Result<bool> {
         // A pairing-only build must also preserve the existing key when the
-        // workspace contains only a saved conversation.
+        // workspace contains only a saved conversation. A pairing record
+        // counts under every name, because they all need this key.
         for entry in std::fs::read_dir(&self.root)? {
             let name = entry?.file_name();
             let name = name.to_string_lossy();
@@ -370,24 +371,6 @@ impl Vault {
             if name == "calendars.sealed"
                 || name == "calls" && sealed_inside(&self.root.join("calls"))
             {
-                return Ok(false);
-            }
-        }
-        for record in [
-            Record::Account,
-            Record::GroupDraft,
-            Record::Membership,
-            Record::ChatGrants,
-            Record::ProjectTaskGrants,
-            Record::GeniGrants,
-            Record::ReplyReceipts,
-            Record::PairedChatDrafts,
-            Record::PairedConversationKey,
-            Record::ServerRegistration,
-            #[cfg(all(target_os = "linux", feature = "geni-api"))]
-            Record::GeniConnection,
-        ] {
-            if self.path(record).try_exists()? {
                 return Ok(false);
             }
         }

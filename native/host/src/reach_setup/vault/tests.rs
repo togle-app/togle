@@ -1,10 +1,10 @@
 //! One installation that knew a service on this computer, gets the address of
 //! a hosted one and goes back again. Nothing here asks a service.
-use super::super::{Operation, Setup, Signal, execute, now};
+use super::super::{Operation, Setup, Signal, execute, now, saved_session, signed_in};
 use super::*;
 use anyhow::Context;
 use std::{collections::BTreeMap, env, fs, path::PathBuf, process::Command};
-use togle_native_reach::{Candidate, DeviceKind, GroupDraft, Identity, JoinedDevice};
+use togle_native_reach::{Account, Candidate, DeviceKind, GroupDraft, Identity, JoinedDevice};
 use togle_session::{Elsewhere, FromDevice, SecretText};
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -13,6 +13,19 @@ const HOSTED: [&str; 3] = [
     "https://dev-account.togle.app",
     "sb_publishable_fixture",
     "wss://dev-relay.togle.app/v1",
+];
+
+/// The records that each service has for itself.
+const EACH: [Record; 9] = [
+    Record::Account,
+    Record::GroupDraft,
+    Record::Membership,
+    Record::ChatGrants,
+    Record::ProjectTaskGrants,
+    Record::GeniGrants,
+    Record::ReplyReceipts,
+    Record::PairedChatDrafts,
+    Record::ServerRegistration,
 ];
 
 fn connection([account_origin, public_key, relay]: [&str; 3]) -> Connection {
@@ -98,6 +111,40 @@ fn has(vault: &Vault, of: &Connection, device: &str) -> Result<bool> {
     Ok(group.roster.trusted(device, at).is_some())
 }
 
+/// What a Togle from before this change reads: these files, sealed with these
+/// words. It is written out here, so it fails if a file or a seal moves.
+#[cfg(feature = "geni-api")]
+fn earlier_togle_reads(root: &Path, of: &Connection, device: &str) -> Result<()> {
+    let key = Vault::new(root)?.sealer(false)?;
+    let read = |name: &str| -> Result<String> {
+        let file = root.join(format!("reach-{name}.sealed"));
+        let text = key.read(&file, name, 256 * 1024)?.context("Not there")?;
+        Ok(String::from_utf8(text.to_vec())?)
+    };
+    let scope = format!("native-dev|{}|{}", of.account_origin, of.relay);
+    let account = Account::new(&of.account_origin, &of.public_key)?;
+    ensure!(account.restore(&read("account")?)?.email() == "fixture@example.com");
+    GroupDraft::restore(&read("group-draft")?, &scope, "fixture-account")?;
+    let (_, group) = JoinedDevice::restore(&read("membership")?, &scope, now()?)?;
+    ensure!(group.roster.trusted(device, now()?).is_some());
+    for name in [
+        "chat-grants",
+        "project-task-grants",
+        "geni-grants",
+        "reply-receipts",
+        "paired-chat-drafts",
+    ] {
+        ensure!(read(name)? == "{}", "{name}");
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "geni-api"))]
+fn earlier_togle_reads(root: &Path, of: &Connection, device: &str) -> Result<()> {
+    ensure!(has(&Vault::new(root)?, of, device)?);
+    Ok(())
+}
+
 fn refusal(root: &Path, of: Connection, operation: Operation) -> String {
     match execute(root, of, operation, &Signal::default()) {
         Ok(done) => panic!("It went through: {done}"),
@@ -140,7 +187,21 @@ fn both_in_turn(root: &Path) -> Result<()> {
     let phone = pair(&earlier, &local())?;
     let before = files(root)?;
 
+    // The first start of this Togle at the same address. Nobody signs in or
+    // pairs again, and not one byte changes.
     let mut setup = Setup::new(root.to_owned());
+    let status = setup.status_at(&local())?;
+    assert!(status.paired && status.membership_saved && status.manager.is_some());
+    assert_eq!(status.email.as_deref(), Some("fixture@example.com"));
+    assert!(status.notice.is_none() && status.elsewhere.is_none());
+    assert!(has(
+        &Vault::of(root, &local().service())?,
+        &local(),
+        &phone
+    )?);
+    assert_eq!(files(root)?, before);
+    earlier_togle_reads(root, &local(), &phone)?;
+
     let status = setup.status()?;
     assert!(status.available && status.email.is_none() && status.notice.is_none());
     assert!(!status.paired && !status.membership_saved && status.manager.is_none());
@@ -148,8 +209,28 @@ fn both_in_turn(root: &Path) -> Result<()> {
     assert_eq!(files(root)?, before);
     first_steps(root)?;
 
+    // The new service gets nothing of the old one, so it can send none of it.
     let new = Vault::of(root, &hosted().service())?;
+    for record in EACH {
+        assert!(new.read(record)?.is_none());
+    }
+    // A stop after any of the next steps leaves the old group as it was. The
+    // first one ends inside of a write.
+    let stopped = |what: &str| -> Result<()> {
+        unchanged(&before, root).context(what.to_owned())?;
+        let status = Setup::new(root.to_owned()).status_at(&local())?;
+        ensure!(status.paired && status.email.is_some(), "{what}");
+        earlier_togle_reads(root, &local(), &phone).context(what.to_owned())
+    };
+    let half = root.join(".tmpA1b2C3");
+    fs::write(&half, [7; 40])?;
+    stopped("inside of a write")?;
+    fs::remove_file(half)?;
     sign_in(&new, &hosted())?;
+    stopped("after the sign-in")?;
+    let draft = GroupDraft::new(&hosted().scope(), "fixture-account", "Desk")?;
+    new.save(Record::GroupDraft, &draft.store_payload()?)?;
+    stopped("before the group was there")?;
     let status = setup.status()?;
     assert_eq!(status.email.as_deref(), Some("fixture@example.com"));
     assert_eq!(status.elsewhere, Some(Elsewhere::Pairing));
@@ -179,8 +260,7 @@ fn both_in_turn(root: &Path) -> Result<()> {
     let status = setup.status_at(&local())?;
     assert!(status.paired && status.email.is_some() && status.manager.is_some());
     assert_eq!(status.elsewhere, None);
-    unchanged(&before, root)?;
-    assert!(has(&Vault::new(root)?, &local(), &phone)?);
+    stopped("after the new group")?;
 
     // Both go on writing. Each reaches only its own files.
     let mark = hosted().service().mark();
@@ -224,6 +304,36 @@ fn both_in_turn(root: &Path) -> Result<()> {
     let notice = status.notice.context("No word about the sign-in")?;
     assert_eq!(notice, "Sign in to your Togle account again");
     earlier.remove_test_key()
+}
+
+/// A sign-in and a pairing never work for another service, also when their
+/// records get into its place. So nothing of them can go to its address.
+fn a_wrong_place_opens_nothing(root: &Path) -> Result<()> {
+    let old = Vault::of(root, &local().service())?;
+    sign_in(&old, &local())?;
+    let phone = pair(&old, &local())?;
+    let new = Vault::of(root, &hosted().service())?;
+    for record in [Record::Account, Record::GroupDraft, Record::Membership] {
+        let text = old.read(record)?.context("No record")?;
+        new.save(record, &text)?;
+    }
+    let account = Account::new(HOSTED[0], HOSTED[1])?;
+    assert!(saved_session(&new, &account)?.is_none());
+    assert!(signed_in(&new, &account, now()?).is_err());
+    assert!(has(&new, &hosted(), &phone).is_err());
+    let saved = new.read(Record::GroupDraft)?.context("No draft")?;
+    assert!(GroupDraft::restore(&saved, &hosted().scope(), "fixture-account").is_err());
+    // A file under another name does not even open.
+    let mark = hosted().service().mark();
+    for name in ["account", "membership"] {
+        let from = root.join(format!("reach-{name}.sealed"));
+        fs::copy(from, root.join(format!("reach-{name}-{mark}.sealed")))?;
+    }
+    assert!(new.read(Record::Account).is_err() && new.read(Record::Membership).is_err());
+    let mut setup = Setup::new(root.to_owned());
+    assert!(!setup.status().is_ok_and(|status| status.paired));
+    assert!(setup.status_at(&local())?.paired);
+    old.remove_test_key()
 }
 
 /// The damage of one group reaches only this group.
@@ -330,6 +440,7 @@ fn each_togle_service_keeps_its_own_group() -> Result<()> {
             on_a_server(&home("server")?)?;
         } else {
             both_in_turn(&home("in-turn")?)?;
+            a_wrong_place_opens_nothing(&home("wrong-place")?)?;
             damaged(&home("cut-off")?, b"short")?;
             damaged(&home("damaged")?, &[7; 4096])?;
             hosted_first(&home("hosted-first")?)?;

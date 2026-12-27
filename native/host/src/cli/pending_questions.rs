@@ -298,7 +298,7 @@ pub(crate) fn answer(
             && !chat.queue.holds
             && !chat.queue.stopping
             && !chat.queue.paused
-            && chat.queued.iter().all(|row| row.withheld),
+            && chat.queued.iter().all(|row| row.kept_back()),
         "Finish the current input in Terminal before answering."
     );
     let [(item, text)] = answers else {

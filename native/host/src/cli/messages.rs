@@ -208,7 +208,8 @@ impl Journal {
         let state = self.state.lock().unwrap();
         let archive = &state.archive;
         let mut queue = archive.queue.iter();
-        let waits = queue.any(|row| row.waits() && row.paired_reply.as_ref() == Some(origin));
+        let waits = queue
+            .any(|row| (row.waits() || row.apart) && row.paired_reply.as_ref() == Some(origin));
         let mut delivered = archive.delivered_replies.iter();
         let has = waits || delivered.any(|reply| reply.origin == *origin);
         has.then_some(waits)
@@ -384,6 +385,7 @@ impl Journal {
             sender,
             devices,
             withheld: false,
+            apart: false,
             images,
         });
         if goes {

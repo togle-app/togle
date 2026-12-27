@@ -327,6 +327,14 @@ fn words_of_a_device_without_access_stand_in_the_conversation() {
         "Not sent. The device that wrote this has no access any more."
     );
     assert_eq!(buttons, [("Edit", Next::Edit), ("Dismiss", Next::Forget)]);
+    row.withheld = false;
+    row.apart = true;
+    let (words, buttons) = uncertain(thread(&master, &view), &row).unwrap();
+    assert_eq!(
+        words,
+        "Not sent yet. The device that wrote this is paired through another Togle service."
+    );
+    assert_eq!(buttons, [("Edit", Next::Edit), ("Dismiss", Next::Forget)]);
     view.disconnected = true;
     let (_, buttons) = uncertain(thread(&master, &view), &row).unwrap();
     assert!(buttons.is_empty());

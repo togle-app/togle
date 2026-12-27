@@ -296,7 +296,7 @@ impl Journal {
             prompt::Prompt::Ready => GoalState::Idle,
             prompt::Prompt::Unknown | prompt::Prompt::Typed => GoalState::Terminal,
         };
-        let nothing_waits = archive.queue.iter().all(|row| row.withheld);
+        let nothing_waits = archive.queue.iter().all(|row| row.kept_back());
         let can_send = terminal && state == GoalState::Idle && nothing_waits;
         let row = GoalSession {
             target,

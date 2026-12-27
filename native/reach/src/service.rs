@@ -13,6 +13,8 @@ use anyhow::Result;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use zeroize::Zeroizing;
@@ -65,6 +67,9 @@ enum Owner {
     Another,
 }
 
+/// How the folder of another service starts on a phone.
+const FOLDER: &str = "service-";
+
 /// A saved group never changes its service, so its place is known for good.
 static SETTLED: Mutex<BTreeMap<(PathBuf, String), Place>> = Mutex::new(BTreeMap::new());
 
@@ -92,6 +97,12 @@ impl Service {
             .collect()
     }
 
+    /// Where a phone keeps the records of another service: in a folder of their
+    /// own, under the names that they always have.
+    pub fn folder(&self, root: &Path) -> PathBuf {
+        root.join(format!("{FOLDER}{}", self.mark()))
+    }
+
     /// Where the records of this service are in the folder `root`. `first`
     /// reads one of the first names. An error of it ends the search, because
     /// nobody can tell then whose records these are.
@@ -113,7 +124,9 @@ impl Service {
         Ok(place)
     }
 
-    /// The place, and whether a saved group decided about it.
+    /// The place, and whether a saved group decided about it. Two services
+    /// with the same account address and different relays share a sign-in until
+    /// one of them has a group. It is the same account for both.
     fn find(
         &self,
         marked: Marked,
@@ -176,6 +189,29 @@ impl Service {
             Err(_) => Owner::Unknown,
         }
     }
+}
+
+/// Every folder in which a phone keeps records, the first one included. `own`
+/// is any of them.
+pub fn service_folders(own: &Path) -> io::Result<Vec<PathBuf>> {
+    let named = |path: &Path| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        name.is_some_and(|name| name.starts_with(FOLDER))
+    };
+    let root = own.parent().filter(|_| named(own)).unwrap_or(own);
+    let mut folders = vec![root.to_owned()];
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(folders),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if named(&entry.path()) && entry.file_type()?.is_dir() {
+            folders.push(entry.path());
+        }
+    }
+    Ok(folders)
 }
 
 #[cfg(test)]
@@ -403,6 +439,27 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_phone_finds_the_folder_of_every_service_from_any_of_them() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("togle-services-{}", std::process::id()));
+        assert_eq!(service_folders(&root)?, std::slice::from_ref(&root));
+        let own = [LOCAL, HOSTED].map(|of| service(of).folder(&root));
+        assert_ne!(own[0], own[1]);
+        for folder in &own {
+            fs::create_dir_all(folder)?;
+        }
+        fs::create_dir(root.join("pictures"))?;
+        fs::write(root.join("service-note"), b"")?;
+        for from in [&root, &own[0], &own[1]] {
+            let mut found = service_folders(from)?;
+            found.sort();
+            let mut all = vec![root.clone(), own[0].clone(), own[1].clone()];
+            all.sort();
+            assert_eq!(found, all);
+        }
+        Ok(fs::remove_dir_all(&root)?)
     }
 
     #[test]

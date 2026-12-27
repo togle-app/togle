@@ -51,7 +51,7 @@ pub use relay::{
     RelayEndpoint, RoomEvent, Waker,
 };
 pub use roster::{BookData, Pass, PresenceKey, Removal, Roster};
-pub use service::{Found, Marked, Named, Place, Service};
+pub use service::{Found, Marked, Named, Place, Service, service_folders};
 pub use terminal::{
     ClosedPane, NoTerminalAccess, TerminalInUse, TerminalPlace, TerminalStream, TerminalUpdate,
     TerminalYolo,

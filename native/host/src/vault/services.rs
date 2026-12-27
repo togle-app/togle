@@ -1,10 +1,11 @@
 //! The records of one Togle service on this computer. Those of every other
 //! service stay as they are.
 use super::{Record, Vault};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use togle_native_reach::{Found, Marked, Named, Place, Service};
+use zeroize::Zeroizing;
 
 impl Vault {
     pub fn of(root: &Path, service: &Service) -> Result<Self> {
@@ -23,29 +24,48 @@ impl Vault {
 
     /// Whether another service has a record of this kind here.
     pub fn elsewhere(&self, record: Record) -> Result<bool> {
-        self.kept(record, Some(&self.path(record)))
+        Ok(!self.beside(record)?.is_empty())
     }
 
     /// Whether any service has one.
     pub fn anywhere(&self, record: Record) -> Result<bool> {
-        self.kept(record, None)
+        Ok(self.path(record).try_exists()? || self.elsewhere(record)?)
     }
 
-    fn kept(&self, record: Record, except: Option<&Path>) -> Result<bool> {
-        let first = format!("reach-{}", record.name());
+    /// What the other services have of this kind. One that nobody can read is
+    /// an error in the list.
+    pub fn others(&self, record: Record) -> Result<Vec<Result<Zeroizing<String>>>> {
+        let vaults = self.beside(record)?;
+        let read = |vault: Self| vault.read(record)?.context("The record is gone");
+        Ok(vaults.into_iter().map(read).collect())
+    }
+
+    /// The vaults of all other services that have this record here.
+    fn beside(&self, record: Record) -> Result<Vec<Self>> {
+        let mut found = Vec::new();
         for entry in std::fs::read_dir(&self.root)? {
-            let path = entry?.path();
-            let name = path.file_name().and_then(|name| name.to_str());
-            let rest = name
-                .and_then(|name| name.strip_prefix(&first))
-                .and_then(|rest| rest.strip_suffix(".sealed"));
-            if rest.is_some_and(|rest| rest.is_empty() || is_mark(rest))
-                && except != Some(path.as_path())
-            {
-                return Ok(true);
+            let name = entry?.file_name();
+            let mark = name
+                .to_str()
+                .and_then(|name| name.strip_prefix("reach-"))
+                .and_then(|name| name.strip_suffix(".sealed"))
+                .and_then(|name| name.strip_prefix(record.name()));
+            let mark = match mark {
+                Some("") => None,
+                Some(rest) if is_mark(rest) => Some(rest[1..].to_owned()),
+                _ => continue,
+            };
+            if mark != self.mark {
+                found.push(Self {
+                    root: self.root.clone(),
+                    device_key: self.device_key.clone(),
+                    mark,
+                    #[cfg(test)]
+                    system: self.system,
+                });
             }
         }
-        Ok(false)
+        Ok(found)
     }
 
     fn marked(&self, mark: &str) -> Result<Marked> {
@@ -87,7 +107,7 @@ impl Vault {
     }
 }
 
-/// The part of a file name that says whose record it is.
+/// The part of a file name that says which Togle service has the record.
 fn is_mark(rest: &str) -> bool {
     rest.strip_prefix('-').is_some_and(|mark| {
         mark.len() == 32

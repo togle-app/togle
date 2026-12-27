@@ -31,6 +31,7 @@ impl Sending {
             sender: None,
             devices: Vec::new(),
             withheld: false,
+            apart: false,
         };
         let last = view.and_then(|view| view.messages.last());
         Self {

@@ -544,6 +544,48 @@ fn nothing_goes_in_while_nobody_can_tell_who_has_access() {
     assert_eq!(cli.journal.chat().queue.note, None);
 }
 
+/// The device is in a group that this host does not use now. That can only
+/// change with a new start.
+#[cfg(feature = "reach-setup")]
+#[test]
+fn words_of_a_device_of_another_service_stand_beside_the_queue() {
+    let cli = Cli::new(Mode::Asking);
+    let origin = from_device("phone", "a");
+    cli.journal
+        .reply("Read the report".into(), None, origin.clone(), None)
+        .unwrap();
+    let cli = cli.restarted();
+    cli.program
+        .act(|script| script.apart = vec!["phone".into()]);
+    assert!(cli.journal.chat().queue.paused);
+    cli.journal.check_senders();
+    let rows = cli.journal.chat().queued;
+    assert!(rows.len() == 1 && rows[0].apart && !rows[0].waits());
+    assert!(withheld(&cli).is_empty() && !cli.journal.chat().queue.paused);
+    // A repeated message of the phone finds this one.
+    assert_eq!(cli.journal.waits(&origin), Some(true));
+    // Nothing behind it waits with it, and nobody writes it down again.
+    cli.say("Then the docs").unwrap();
+    cli.until(|script| script.sent == ["Then the docs"]);
+    let saved = || std::fs::read(cli.program.root.path().join("7.json")).unwrap();
+    let before = saved();
+    cli.journal.check_senders();
+    assert!(saved() == before, "The host wrote the same again");
+    cli.later(5);
+    assert_eq!(cli.sent(), ["Then the docs"]);
+
+    // The host starts with the group of the phone. The words wait like all
+    // others that it finds then.
+    let cli = cli.restarted();
+    cli.journal.check_senders();
+    let chat = cli.journal.chat();
+    assert!(chat.queue.paused && chat.queued.len() == 1 && chat.queued[0].waits());
+    cli.later(5);
+    assert!(cli.sent().is_empty());
+    cli.control(TurnControl::Send).unwrap();
+    cli.until(|script| script.sent == ["Read the report"]);
+}
+
 #[cfg(feature = "reach-setup")]
 #[test]
 fn access_that_ends_while_words_are_on_their_way_in_keeps_them_here() {
@@ -561,7 +603,10 @@ fn access_that_ends_while_words_are_on_their_way_in_keeps_them_here() {
             Box::new(move |rows| {
                 let lost = count.fetch_add(1, Ordering::Relaxed) >= yes;
                 let phone = |row: &&&QueuedMessage| lost && row.asked_by().next().is_some();
-                Ok(rows.iter().filter(phone).map(|row| row.id).collect())
+                Ok(crate::cli::Refused {
+                    ended: rows.iter().filter(phone).map(|row| row.id).collect(),
+                    ..Default::default()
+                })
             }),
         );
         let origin = from_device("phone", "a");
