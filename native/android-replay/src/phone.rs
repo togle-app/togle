@@ -719,6 +719,8 @@ impl eframe::App for Phone {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // egui can draw a frame twice, and the hook comes before both.
+        view::pass_begins(ctx);
         #[cfg(target_os = "android")]
         let theme = crate::android_appearance::theme().or_else(|| {
             use winit::platform::android::activity::ndk::configuration::UiModeNight;

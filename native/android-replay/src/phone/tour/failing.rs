@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_reach::DeviceAction;
-use togle_native_terminal::{lend, theme};
+use togle_native_terminal::{lend, theme, view};
 use winit::platform::android::activity::AndroidApp;
 use zeroize::Zeroizing;
 
@@ -89,6 +89,11 @@ impl Hand {
     /// Draws one frame. After one that failed this says whether the app goes
     /// on.
     fn frame(&mut self, events: Vec<Event>) -> Option<bool> {
+        self.frame_with(events, |_| {})
+    }
+
+    /// The same, with a step after each pass.
+    fn frame_with(&mut self, events: Vec<Event>, after: impl Fn(&Context)) -> Option<bool> {
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
             time: Some(self.began.elapsed().as_secs_f64()),
@@ -99,7 +104,10 @@ impl Hand {
         let (phone, ctx, frame) = (&mut self.phone, &self.ctx, &mut self.frame);
         let drawn = catch_unwind(AssertUnwindSafe(|| {
             phone.raw_input_hook(ctx, &mut input);
-            ctx.run(input, |ctx| phone.update(ctx, frame))
+            ctx.run(input, |ctx| {
+                phone.update(ctx, frame);
+                after(ctx);
+            })
         }));
         let Ok(output) = drawn else {
             self.end_pass();
@@ -456,6 +464,26 @@ fn a_press_on_back_goes_away_with_the_page_that_failed() {
     android_back::press();
     assert!(hand.phone.frame_failed(&ctx, 3) && !comes());
     assert!(hand.phone.project == Some(ProjectPage::Today));
+}
+
+/// The first pass drew the form of a goal, and the second one failed before
+/// it. The keys still belong to that form.
+#[test]
+fn a_sheet_keeps_the_keys_when_only_the_second_pass_fails() {
+    let mut hand = Hand::begin();
+    let ctx = hand.ctx.clone();
+    hand.phone.plan_goal(&ctx, WORDS, false);
+    hand.rest(0.3);
+    assert!(hand.holds(WORDS) && view::under_dialog(&ctx));
+    let again = hand.frame_with(Vec::new(), |ctx| {
+        ctx.request_discard("the test wants a second pass");
+        ctx.set_fonts(FontDefinitions::default());
+    });
+    assert_eq!(again, Some(true));
+    assert!(view::under_dialog(&ctx));
+    hand.mends();
+    hand.rest(0.3);
+    assert!(hand.holds(WORDS));
 }
 
 #[test]
