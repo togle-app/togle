@@ -160,14 +160,18 @@ impl Host {
 mod tests {
     use super::*;
     use crate::{
+        cli::scripted::screen,
         process::Process,
-        reach_setup::{Peer, Room},
+        reach_setup::{Peer, Room, TerminalAccess, Terminals, View},
+        renderer::Renderer,
         workspace::Workspace,
     };
     use anyhow::Context;
     use serde_json::{Value, json};
     use std::{
         path::PathBuf,
+        sync::{Arc, Mutex, mpsc},
+        thread,
         time::{Duration, Instant},
     };
     use togle_native_reach::{
@@ -193,16 +197,8 @@ mod tests {
         fn new() -> Result<Self> {
             let root = tempfile::tempdir()?;
             let mut host = Host::new(Workspace::open(root.path())?, root.path().to_owned())?;
-            #[cfg(windows)]
-            let (program, args) = {
-                let root = std::env::var_os("SystemRoot").context("Windows folder")?;
-                let program = PathBuf::from(root).join("System32/cmd.exe");
-                (program, vec!["/D".into(), "/Q".into()])
-            };
-            #[cfg(unix)]
-            let (program, args) = ("/bin/sh".into(), Vec::new());
             let folder = std::env::temp_dir().canonicalize()?;
-            host.insert(Process::spawn(7, program, args, std::env::temp_dir())?)?;
+            host.insert(Self::shell(7)?)?;
             let (manager, mut book) = GroupDraft::new("scope", "account", "Desk")?.preview(AT)?;
             let phone = Candidate {
                 keys: Identity::generate()?.public_keys(),
@@ -219,6 +215,83 @@ mod tests {
                 phone: device,
                 _root: root,
             })
+        }
+
+        fn shell(id: u64) -> Result<Process> {
+            #[cfg(windows)]
+            let (program, args) = {
+                let root = std::env::var_os("SystemRoot").context("Windows folder")?;
+                let program = PathBuf::from(root).join("System32/cmd.exe");
+                (program, vec!["/D".into(), "/Q".into()])
+            };
+            #[cfg(unix)]
+            let (program, args) = ("/bin/sh".into(), Vec::new());
+            Process::spawn(id, program, args, std::env::temp_dir())
+        }
+
+        /// The same with renderers, and with another terminal that this phone
+        /// follows.
+        fn two(first: Renderer, second: Renderer) -> Result<(Self, [Typed; 2])> {
+            let mut shell = Self::new()?;
+            let mut other = Self::shell(8)?;
+            let typed = other.draws_with(second);
+            shell.host.insert(other)?;
+            let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+            let typed = [state.process.draws_with(first), typed];
+            shell.as_phone(|host, peer| host.device_terminals.follow(peer, 8, true))?;
+            Ok((shell, typed))
+        }
+
+        /// One round of what the phone hears without asking. The lease of the
+        /// terminal 7 ends with this number.
+        fn hears(&mut self) -> Result<Vec<Value>> {
+            let folder = self.folder.clone();
+            let room = Room { keys: 8, rest: 8 };
+            let said = self.as_phone(|host, peer| {
+                let terminals = &mut host.device_terminals;
+                let mut asked = terminals.asks(&host.sessions, Instant::now(), room);
+                let until = Instant::now() + Duration::from_millis(20);
+                for coming in asked.values_mut() {
+                    coming.here(until);
+                }
+                let access = TerminalAccess {
+                    input: true,
+                    yolo: false,
+                    agents: &host.cli,
+                };
+                let say = |terminals: &mut Terminals, _: &View, id: &str| {
+                    let coming = asked.remove(id);
+                    terminals.news(&host.sessions, &folder, peer, &access, id, coming)
+                };
+                terminals.speak(Instant::now(), room, say)
+            })?;
+            let notes = said
+                .into_iter()
+                .flat_map(|(_, note)| note.written().notes());
+            Ok(notes.collect())
+        }
+
+        /// Goes on until the phone hears of this terminal.
+        fn hears_of(&mut self, session: u64) -> Result<Value> {
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(20) {
+                let notes = self.hears()?;
+                let mut of = notes.into_iter().filter(|note| comes_from(note, session));
+                if let Some(note) = of.next() {
+                    return Ok(note);
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            anyhow::bail!("It never heard of {session}")
+        }
+
+        /// So many letters are on the next picture of the terminal 7.
+        fn taken(&mut self) -> Result<u64> {
+            loop {
+                if let Some(taken) = self.hears_of(7)?["frame"]["taken"].as_u64() {
+                    return Ok(taken);
+                }
+            }
         }
 
         fn as_phone<T>(&mut self, run: impl FnOnce(&mut Host, &Peer<'_>) -> T) -> Result<T> {
@@ -253,6 +326,82 @@ mod tests {
         fn taken(&self, owner: Option<u64>) {
             self.host.sessions[&7].entry.hold().owner = owner;
         }
+    }
+
+    type Typed = mpsc::Receiver<Vec<u8>>;
+
+    fn comes_from(note: &Value, session: u64) -> bool {
+        let lease = note["frame"]["lease"].as_str().unwrap_or_default();
+        lease.ends_with(&session.to_string())
+    }
+
+    fn shows(words: &str) -> Renderer {
+        Renderer::drawn(Arc::new(Mutex::new(screen(words))))
+    }
+
+    #[test]
+    fn a_picture_that_takes_long_holds_up_no_other_terminal() -> Result<()> {
+        let (renderer, asked, show) = Renderer::held();
+        let (mut shell, _typed) = Followed::two(renderer, shows("\nwords"))?;
+        shell.follow(true)?;
+        for _ in 0..2 {
+            let note = shell.hears_of(8)?;
+            assert_eq!(note["frame"]["reset"], true, "{note}");
+            shell.host.sessions[&8].process.prints(b"more");
+        }
+        // It is asked only once, and it draws more in the meantime.
+        assert_eq!(asked.try_iter().count(), 1);
+        shell.host.sessions[&7].process.prints(b"more");
+        show.send(screen("\nlate"))?;
+        let note = shell.hears_of(7)?;
+        assert_eq!(note["frame"]["reset"], true, "{note}");
+        // The program does not say once more that it drew.
+        let now = Instant::now();
+        let (_, rest) = shell.host.device_terminals.due(now);
+        assert!(rest.context("Nothing to say")? <= now + SOON);
+        Ok(())
+    }
+
+    #[test]
+    fn a_picture_says_nothing_about_the_keys_that_came_after_it() -> Result<()> {
+        let (renderer, asked, show) = Renderer::held();
+        let (mut shell, _typed) = Followed::two(renderer, Renderer::unchanged())?;
+        let lease = shell.follow(true)?;
+        while asked.try_recv().is_err() {
+            shell.hears()?;
+            thread::sleep(Duration::from_millis(2));
+        }
+        let mut phone = LiveTerminal::new(lease, 1, true, Instant::now());
+        let keys = types(&mut phone, "dir")?;
+        assert_eq!(shell.hands(&keys)?, None);
+        // The program has shown them long ago when the picture comes.
+        thread::sleep(Duration::from_millis(120));
+        show.send(screen("\nearlier"))?;
+        show.send(screen("\ndir"))?;
+        assert_eq!((shell.taken()?, shell.taken()?), (0, 3));
+        Ok(())
+    }
+
+    #[test]
+    fn a_terminal_that_shows_nothing_new_uses_no_turn() -> Result<()> {
+        let (mut shell, _typed) = Followed::two(Renderer::unchanged(), shows("\nwords"))?;
+        let lease = shell.follow(true)?;
+        // By then the phone knows what else belongs to the terminal 7.
+        let note = shell.hears_of(8)?;
+        assert_eq!(note["frame"]["reset"], true, "{note}");
+        let until = Instant::now() + SOON;
+        while Instant::now() < until {
+            shell.host.sessions[&7].process.prints(b"same");
+            let notes = shell.hears()?;
+            assert!(!notes.iter().any(|note| comes_from(note, 7)), "{notes:?}");
+            thread::sleep(Duration::from_millis(2));
+        }
+        // Someone who types hears that the program has the keys.
+        let mut phone = LiveTerminal::new(lease, 1, true, Instant::now());
+        let keys = types(&mut phone, "dir")?;
+        assert_eq!(shell.hands(&keys)?, None);
+        assert_eq!(shell.taken()?, 3);
+        Ok(())
     }
 
     fn types(phone: &mut LiveTerminal, words: &str) -> Result<LiveRequest> {

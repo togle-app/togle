@@ -161,6 +161,27 @@ impl Renderer {
         Self(requests)
     }
 
+    /// Its screen is always the one that the asking one has.
+    #[cfg(test)]
+    pub fn unchanged() -> Self {
+        let (requests, queue) = mpsc::sync_channel(32);
+        thread::spawn(move || {
+            for request in queue {
+                if let Render::Snapshot(revision, _, _, reply) = request {
+                    let _ = reply.send(Ok(Snapshot::owned(Screen {
+                        revision: revision.unwrap_or_default(),
+                        frame: None,
+                        exit_code: None,
+                        history_rows: 0,
+                        kept: Some(0),
+                        view: None,
+                    })));
+                }
+            }
+        });
+        Self(requests)
+    }
+
     /// Says when someone asks for the screen, and answers with the next one
     /// that the test sends.
     #[cfg(test)]

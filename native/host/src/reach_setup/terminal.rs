@@ -1,7 +1,7 @@
 use super::reports::{Caller, Peer, in_scope, read_id, sees};
 use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
-use crate::process::{InputFull, Tell, picture::Coming};
+use crate::process::{InputFull, LookFirst, Tell, picture::Coming};
 use crate::renderer::Snapshot;
 use crate::server::SessionState;
 use crate::terminal_ansi;
@@ -27,6 +27,7 @@ use togle_session::{
     TerminalMarks,
 };
 
+mod asks;
 mod edit;
 mod live;
 mod shell;
@@ -96,6 +97,10 @@ pub struct Terminals {
     /// A terminal in which nobody types sends nothing before this.
     rest: Instant,
     tell: Tell,
+    /// What the request that goes on now waited for.
+    ready: Option<Coming>,
+    /// What a request needs first.
+    needs: Option<Coming>,
 }
 
 /// A device over one secure channel.
@@ -115,6 +120,8 @@ pub(crate) struct TerminalAccess<'a> {
 struct Lease {
     /// The device gets each new screen without asking.
     live: Option<live::Live>,
+    /// Its picture took too long for the others that were due with it.
+    coming: Option<Coming>,
     /// What it knows of all that belongs to the terminal.
     told: Value,
     /// The previous observation while the agent journal is busy.
@@ -196,6 +203,7 @@ impl Lease {
     fn followed(view: View, session: u64, now: Instant) -> Self {
         Self {
             live: Some(live::Live::new(1, now)),
+            coming: None,
             told: Value::Null,
             activity: None,
             review: None,
@@ -318,6 +326,8 @@ impl Terminals {
             ended: Vec::new(),
             rest: Instant::now(),
             tell: Arc::new(move || signal.changed()),
+            ready: None,
+            needs: None,
         }
     }
 
@@ -444,7 +454,8 @@ impl Terminals {
         notes
     }
 
-    /// What a device hears now about one terminal that it follows.
+    /// What a device hears now about one terminal that it follows. `coming` is
+    /// what `asks` asked for.
     pub(crate) fn news(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
@@ -452,8 +463,9 @@ impl Terminals {
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         id: &str,
+        coming: Option<Coming>,
     ) -> Option<Unsent> {
-        self.next(sessions, root, peer, access, id)
+        self.next(sessions, root, peer, access, id, coming)
             .unwrap_or_else(|error| {
                 self.close(id);
                 Some(turned_out(id, &error).into())
@@ -482,9 +494,9 @@ impl Terminals {
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         id: &str,
+        coming: Option<Coming>,
     ) -> Result<Option<Unsent>> {
         let now = Instant::now();
-        let tell = self.tell.clone();
         let lease = self.leases.get_mut(id).context(DISCONNECTED)?;
         let state = scoped(sessions, root, lease.primary, lease.session)?;
         if let Some(refusal) = lease.retry(state, now)? {
@@ -492,30 +504,39 @@ impl Terminals {
         }
         let (compressed, before) = (lease.compressed, lease.sent.clone());
         let here = Arc::downgrade(&lease.here);
+        let types = lease.types(now);
         let live = lease.live.as_mut().context(DISCONNECTED)?;
         let looks = live.looks(now);
         if looks && let Some(agent) = access.agents.get(&lease.session) {
             agent.viewed();
         }
-        let wants = live.wants(now);
-        if !wants && !looks {
+        // Another program or another size can have come meanwhile. That one is
+        // asked in the next round.
+        let mut coming = coming.filter(|coming| coming.shows(&state.process));
+        if coming.as_mut().is_some_and(|coming| !coming.here(now)) {
+            live.later(now);
+            lease.coming = coming.take();
+        }
+        let asked = coming.as_ref().map(|coming| coming.asked);
+        if asked.is_none() && !looks {
             return Ok(None);
         }
         let mut shown = None;
-        if wants {
-            state.process.watch(&tell);
+        if let Some(coming) = coming {
             if live.after().is_none()
                 && let Some(before) = &before
             {
                 // Something did not arrive, so nothing builds on it.
                 before.lock().unwrap().clear();
             }
-            let coming = state.process.pictures().ask(live.after(), 0);
-            let came = coming.and_then(Coming::wait);
-            match came.and_then(|came| screen(id, came.picture)) {
+            match coming.wait().and_then(|picture| screen(id, picture)) {
                 Ok((frame, picture)) => {
                     let new = picture.is_some();
                     live.drawn(frame["next"].as_u64().filter(|_| new), now);
+                    // The program said this only once.
+                    if state.process.changed() {
+                        live.changed(now);
+                    }
                     shown = new.then_some((frame, picture));
                 }
                 // A program that draws a lot keeps the screen busy.
@@ -527,7 +548,12 @@ impl Terminals {
             }
         }
         let (sent, notice) = (live.sent(), live.notice.take());
-        let taken = wants.then(|| live.tell(now));
+        // The same picture again is no news, unless someone waits for a word
+        // about their keys. The others can use this turn.
+        let says =
+            notice.is_some() || asked.is_some() && (shown.is_some() || types || live.wants(now));
+        // The picture knows nothing of the keys that came after it.
+        let taken = asked.filter(|_| says).map(|asked| live.tell(asked));
         let mut frame = lease.word(id, sent);
         let shot = shown.map(|shown| {
             let source = Source {
@@ -550,7 +576,7 @@ impl Terminals {
             frame["inputNotice"] = json!(notice);
         }
         let same = !self.dress(sessions, peer, access, &mut frame, true)?;
-        Ok((wants || !same).then(|| {
+        Ok((says || !same).then(|| {
             let note = json!({"kind": "terminal-output", "frame": frame});
             Unsent::new(vec![note], shot)
         }))
@@ -757,11 +783,15 @@ impl Terminals {
         let follows = request["live"] == true;
         let attempt = (follows && request["attempts"] == true).then_some(0);
         let builds = follows && compressed && request["changes"] == CHANGES;
-        if follows {
-            state.process.watch(&self.tell);
-        }
-        let came = state.process.pictures().ask(None, 0)?.wait()?;
-        let (mut frame, picture) = screen(&id, came.picture)?;
+        let came = self.ready.take();
+        let Some(came) = came.filter(|came| came.shows(&state.process)) else {
+            if follows {
+                state.process.watch(&self.tell);
+            }
+            self.needs = Some(state.process.pictures().ask(None, 0)?);
+            anyhow::bail!(LookFirst);
+        };
+        let (mut frame, picture) = screen(&id, came.wait()?)?;
         let live = follows.then(|| {
             frame["live"] = json!(true);
             frame["attempts"] = json!(attempt.is_some());
@@ -774,6 +804,7 @@ impl Terminals {
             id,
             Lease {
                 live,
+                coming: None,
                 told: Value::Null,
                 activity: None,
                 review: None,
@@ -802,7 +833,7 @@ impl Terminals {
     /// A view that is open already, for tests without a screen.
     #[cfg(test)]
     pub(crate) fn follow(&mut self, peer: &Peer<'_>, session: u64, attempts: bool) -> String {
-        let id = "a".repeat(22);
+        let id = format!("{session:a>22}");
         let view = View {
             device: peer.pass.keys.device.clone(),
             connection: peer.connection.to_owned(),
@@ -888,7 +919,7 @@ impl Terminals {
             let frame = json!({"lease": id});
             let shown: Later = Box::new(move || {
                 page(rows as u32, printed, |rows| {
-                    let shown = screen(&id, pictures.ask(None, rows)?.wait()?.picture)?;
+                    let shown = screen(&id, pictures.ask(None, rows)?.wait()?)?;
                     Ok((shown.0["scrolled"].as_u64().unwrap_or_default(), shown))
                 })
             });
@@ -962,7 +993,7 @@ impl Terminals {
         if let Some(note) = notice {
             frame["inputNotice"] = json!(note);
         }
-        let shown: Later = Box::new(move || screen(&id, coming.wait()?.picture));
+        let shown: Later = Box::new(move || screen(&id, coming.wait()?));
         Ok(Some((frame, Some(shown))))
     }
 }

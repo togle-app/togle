@@ -461,17 +461,30 @@ mod tests {
         Ok(told)
     }
 
-    /// An earlier phone asks for each picture. If the host kept its table
-    /// meanwhile, no picture would come in time.
+    /// If the host kept its table meanwhile, no picture would come in time.
     fn the_host_goes_on_while_a_picture_comes(phone: &mut Phone) -> Result<()> {
         let shell = phone.starts("web", "Slow")?;
-        let ready = Renderer::drawn(Arc::new(std::sync::Mutex::new(screen("\nready"))));
-        let mut table = phone.host();
-        let state = table.sessions.get_mut(&shell).context("No shell")?;
-        drop(state.process.draws_with(ready));
-        drop(table);
-        let lease = phone.opens(shell)?;
         let told = slow(phone, shell, |host| drop(host.lock().unwrap()))?;
+        let follow = json!({"op": "open", "task": shell.to_string(), "live": true});
+        let opened = phone.terminal(follow)?;
+        assert!(text(&opened["frame"])?.contains("words"), "{opened}");
+        assert!(told.try_recv()?.is_empty());
+        phone.host().sessions[&shell].process.prints(b"more");
+        let since = Instant::now();
+        let notes = loop {
+            let notes = phone.hears()?;
+            if told.try_recv().is_ok() {
+                break notes;
+            }
+            ensure!(since.elapsed() < Duration::from_secs(20), "Nobody asked it");
+            thread::sleep(Duration::from_millis(5));
+        };
+        let note = notes.first().context("The picture came too late")?;
+        assert!(text(&note["frame"])?.contains("words"), "{note}");
+
+        // An earlier phone asks for each picture.
+        let lease = phone.opens(shell)?;
+        assert!(told.try_recv()?.is_empty());
         let answer = phone.types(&lease, "dir")?;
         assert!(text(&answer["frame"])?.contains("words"), "{answer}");
         // The host asks for the picture only after the keys went in.

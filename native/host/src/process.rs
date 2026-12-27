@@ -1507,6 +1507,7 @@ impl Line {
     #[cfg(test)]
     pub(crate) fn prints(&self, bytes: &[u8]) {
         Transcript::output(&self.transcript, bytes, None);
+        self.watch.changed();
     }
 
     /// Waits for the renderer, so nobody should hold anything meanwhile.
