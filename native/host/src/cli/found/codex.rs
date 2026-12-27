@@ -68,20 +68,25 @@ fn thread(name: &str) -> Option<&str> {
     legacy_claude::valid_thread(thread).then_some(thread)
 }
 
-/// The last name of each conversation.
-fn names(index: &Path) -> Names {
+/// The last name of each conversation, and whether the index was read to its
+/// end. Another program can keep it to itself for a moment.
+fn names(index: &Path) -> (Names, bool) {
+    let mut names = Names::new();
     let Ok(file) = File::open(index) else {
-        return Names::new();
+        return (names, false);
     };
-    BufReader::new(file)
-        .lines()
-        .map_while(std::result::Result::ok)
-        .filter_map(|line| {
-            let row: Value = serde_json::from_str(&line).ok()?;
-            let name = row["thread_name"].as_str()?.trim();
-            (!name.is_empty()).then(|| Some((row["id"].as_str()?.to_owned(), name.to_owned())))?
-        })
-        .collect()
+    for line in BufReader::new(file).lines() {
+        let Ok(line) = line else {
+            return (names, false);
+        };
+        let row: Value = serde_json::from_str(&line).unwrap_or_default();
+        if let (Some(id), Some(name)) = (row["id"].as_str(), row["thread_name"].as_str())
+            && !name.trim().is_empty()
+        {
+            names.insert(id.to_owned(), name.trim().to_owned());
+        }
+    }
+    (names, true)
 }
 
 pub(super) fn rows(

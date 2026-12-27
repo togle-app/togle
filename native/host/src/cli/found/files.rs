@@ -105,8 +105,9 @@ impl Files {
         Some(stamp)
     }
 
-    /// What `read` finds in an index, until the file changes.
-    pub fn names(&mut self, path: &Path, read: impl FnOnce(&Path) -> Names) -> Names {
+    /// What `read` finds in an index, until the file changes. It also says
+    /// whether it read to the end. A part of an index isn't kept.
+    pub fn names(&mut self, path: &Path, read: impl FnOnce(&Path) -> (Names, bool)) -> Names {
         let stamp = super::stamp(path);
         if let Some(index) = self.indexes.get_mut(path)
             && Some(index.stamp) == stamp
@@ -115,8 +116,9 @@ impl Files {
             return index.names.clone();
         }
         self.indexes.remove(path);
-        let names = read(path);
-        if let Some(stamp) = stamp
+        let (names, complete) = read(path);
+        if complete
+            && let Some(stamp) = stamp
             && stamp.size <= LONGEST
             && older(self.began, stamp, SETTLED)
         {
@@ -134,7 +136,7 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{cell::Cell, fs};
 
     #[test]
     fn an_index_is_read_again_only_after_a_change() -> anyhow::Result<()> {
@@ -152,12 +154,13 @@ mod tests {
             Ok(())
         };
         let (mut files, mut reads) = (Files::default(), 0);
+        let complete = Cell::new(true);
         let mut names = |whole| {
             files.begin(whole);
             let names = files.names(&path, |path| {
                 reads += 1;
                 let text = fs::read_to_string(path).unwrap_or_default();
-                Names::from([("one".into(), text)])
+                (Names::from([("one".into(), text)]), complete.get())
             });
             files.end();
             (names["one"].clone(), reads)
@@ -175,8 +178,14 @@ mod tests {
         assert_eq!(names(false), ("A shed".into(), 6), "another size");
         assert_eq!(names(false), ("A shed".into(), 6));
         assert_eq!(names(true), ("A shed".into(), 7), "the whole again");
+        complete.set(false);
+        put("Half a", earlier)?;
+        assert_eq!(names(false), ("Half a".into(), 8), "only a part of it");
+        complete.set(true);
+        assert_eq!(names(false), ("Half a".into(), 9));
+        assert_eq!(names(false), ("Half a".into(), 9));
         fs::remove_file(&path)?;
-        assert_eq!(names(false), (String::new(), 8));
+        assert_eq!(names(false), (String::new(), 10));
         Ok(())
     }
 }

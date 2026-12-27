@@ -200,6 +200,41 @@ fn codex_lists_what_a_person_started_and_skips_its_helpers() {
     assert!(found[0].continues && found[0].created > 0);
 }
 
+/// A backup or a virus scanner can keep the index to itself for a moment.
+#[cfg(windows)]
+#[test]
+fn names_come_with_the_look_after_one_that_could_not_read_them() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Codex);
+    let file = folder
+        .join("sessions/2026/12/20")
+        .join(format!("rollout-2026-12-20T10-00-00-{ONE}.jsonl"));
+    write(
+        &file,
+        &[
+            json!({"type": "session_meta", "payload": {"id": ONE, "source": "cli",
+                "cwd": home.project, "timestamp": "2026-12-20T10:00:00Z"}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message",
+                "message": "Paint the fence"}}),
+        ],
+    );
+    let index = folder.join("session_index.jsonl");
+    write(&index, &[json!({"id": ONE, "thread_name": "A blue fence"})]);
+    // It is old enough to be remembered.
+    fs::File::options()
+        .write(true)
+        .open(&index)?
+        .set_modified(SystemTime::now() - Duration::from_secs(60))?;
+    let mut memory = Memory::default();
+    let mut title = || look(&home.root, &mut memory, false)[0].title.clone();
+    let held = fs::File::options().read(true).share_mode(0).open(&index)?;
+    assert_eq!(title(), "Paint the fence");
+    drop(held);
+    assert_eq!(title(), "A blue fence");
+    Ok(())
+}
+
 /// The same steps with a look that remembers the ones before it and with one
 /// that knows nothing. Both show the same, in the same order.
 #[test]
