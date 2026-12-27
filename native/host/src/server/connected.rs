@@ -1,7 +1,8 @@
 //! What the device connection asks of this host. It has a thread of its own,
-//! so it takes the lock of the host for each question. It writes the text of
-//! the screens without that lock, and in the order in which they came. It takes
-//! the lock again only if someone ended a view meanwhile.
+//! so it takes the lock of the host for each question. It waits for a renderer
+//! without that lock, and then asks the host once more. It also writes the text
+//! of the screens without it, and in the order in which they came. After that
+//! it takes the lock again only if someone ended a view meanwhile.
 use super::{Host, Mutex, conversations, device_shell, gate_closed, terminals};
 use crate::reach_setup::{
     Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, Written,

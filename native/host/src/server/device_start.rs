@@ -435,17 +435,21 @@ mod tests {
         })
     }
 
-    /// The renderer of this terminal waits for `meanwhile` before each
-    /// picture. Says what the program had got by then.
+    /// The renderer of this terminal, or of this agent, waits for `meanwhile`
+    /// before each picture. Says what the program had got by then.
     fn slow(
         phone: &Phone,
         shell: u64,
+        agent: Option<Provider>,
         meanwhile: impl Fn(&Mutex<Host>) + Send + 'static,
     ) -> Result<mpsc::Receiver<Vec<u8>>> {
         let (renderer, asked, show) = Renderer::held();
         let mut table = phone.host();
         let state = table.sessions.get_mut(&shell).context("No shell")?;
-        let typed = state.process.draws_with(renderer);
+        let typed = match agent {
+            Some(agent) => state.process.as_agent(agent, renderer),
+            None => state.process.draws_with(renderer),
+        };
         drop(table);
         let host = Arc::clone(&phone.host);
         let (tell, told) = mpsc::channel();
@@ -453,7 +457,7 @@ mod tests {
             for () in asked {
                 let _ = tell.send(typed.try_iter().flatten().collect());
                 meanwhile(&host);
-                if show.send(screen("\nwords")).is_err() {
+                if show.send(screen("\n❯ words")).is_err() {
                     return;
                 }
             }
@@ -464,7 +468,7 @@ mod tests {
     /// If the host kept its table meanwhile, no picture would come in time.
     fn the_host_goes_on_while_a_picture_comes(phone: &mut Phone) -> Result<()> {
         let shell = phone.starts("web", "Slow")?;
-        let told = slow(phone, shell, |host| drop(host.lock().unwrap()))?;
+        let told = slow(phone, shell, None, |host| drop(host.lock().unwrap()))?;
         let follow = json!({"op": "open", "task": shell.to_string(), "live": true});
         let opened = phone.terminal(follow)?;
         assert!(text(&opened["frame"])?.contains("words"), "{opened}");
@@ -493,9 +497,19 @@ mod tests {
         assert!(text(&answer["frame"])?.contains("words"), "{answer}");
         assert!(told.try_recv()?.is_empty());
 
+        // This key goes in because the line of the agent has words in it. The
+        // host looks at them first.
+        let agent = Some(Provider::Claude);
+        let told = slow(phone, shell, agent, |host| drop(host.lock().unwrap()))?;
+        let lease = phone.opens(shell)?;
+        assert!(told.try_recv()?.is_empty());
+        let answer = phone.types(&lease, "\u{4}")?;
+        assert_eq!(answer["frame"]["inputNotice"], Value::Null, "{answer}");
+        assert_eq!((told.try_recv()?, told.try_recv()?), (vec![], vec![4]));
+
         // Its right ends while the picture is on its way.
         let device = phone.group.device().to_owned();
-        slow(phone, shell, move |host| {
+        slow(phone, shell, None, move |host| {
             let (device, enabled) = (device.clone(), false);
             let ends = Action::SetDeviceTerminal { device, enabled };
             host.lock().unwrap().request(0, ends).unwrap();

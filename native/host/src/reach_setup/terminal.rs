@@ -1,7 +1,7 @@
 use super::reports::{Caller, Peer, in_scope, read_id, sees};
 use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
-use crate::process::{InputFull, LookFirst, Tell, picture::Coming};
+use crate::process::{InputFull, Look, LookFirst, Tell, picture::Coming};
 use crate::renderer::Snapshot;
 use crate::server::SessionState;
 use crate::terminal_ansi;
@@ -159,6 +159,9 @@ struct Burst {
     count: u64,
     retry: Instant,
     expires: Instant,
+    /// These keys depend on what the terminal shows. `look` came too late.
+    looks: bool,
+    look: Option<Look>,
 }
 
 impl Burst {
@@ -171,6 +174,8 @@ impl Burst {
             count: 1,
             retry: now + Self::RETRY,
             expires: now + Duration::from_millis(1500),
+            looks: false,
+            look: None,
         }
     }
 
@@ -241,21 +246,25 @@ impl Lease {
 
     /// The peer, access, expiry, and project scope have just been checked
     /// again. Never retry a write that might have reached the PTY.
-    fn retry(&mut self, state: &SessionState, now: Instant) -> Result<Option<Value>> {
+    /// `look` is what `asks` asked for, if they need one.
+    fn retry(
+        &mut self,
+        state: &SessionState,
+        now: Instant,
+        look: Option<Look>,
+    ) -> Result<Option<Value>> {
         let Some((guard, burst)) = self.held.as_mut() else {
             return Ok(None);
         };
         // A window here that takes the keys now waits until these are in.
         let hold = state.entry.hold();
         let ready = burst.ready(now, hold.owner.is_none());
-        if matches!(ready, Ok(false)) {
+        if matches!(ready, Ok(false)) || ready.is_ok() && burst.looks && look.is_none() {
             return Ok(None);
         }
         if ready.is_ok() {
-            match state
-                .process
-                .send_checked(burst.words.as_bytes().to_vec(), Some(guard))
-            {
+            let words = burst.words.as_bytes().to_vec();
+            match state.process.send_by(words, Some(guard), look.as_ref()) {
                 Ok(notice) => {
                     self.sequence += burst.count;
                     let live = self.live.as_mut().expect("live input");
@@ -266,6 +275,11 @@ impl Lease {
                 }
                 Err(error) if error.is::<InputFull>() => {
                     burst.retry = (now + Burst::RETRY).min(burst.expires);
+                    return Ok(None);
+                }
+                Err(error) if error.is::<LookFirst>() => {
+                    (burst.looks, burst.look) = (true, look);
+                    self.coming = None;
                     return Ok(None);
                 }
                 Err(_) => {}
@@ -499,7 +513,15 @@ impl Terminals {
         let now = Instant::now();
         let lease = self.leases.get_mut(id).context(DISCONNECTED)?;
         let state = scoped(sessions, root, lease.primary, lease.session)?;
-        if let Some(refusal) = lease.retry(state, now)? {
+        // Another program or another size can have come meanwhile. That one is
+        // asked in the next round.
+        let mut coming = coming.filter(|coming| coming.shows(&state.process));
+        if coming.as_mut().is_some_and(|coming| !coming.here(now)) {
+            lease.coming = coming.take();
+        }
+        let look = coming.take_if(|coming| coming.for_keys());
+        let look = look.and_then(|coming| coming.look(state.process.agent()));
+        if let Some(refusal) = lease.retry(state, now, look)? {
             return Ok(Some(refusal.into()));
         }
         let (compressed, before) = (lease.compressed, lease.sent.clone());
@@ -510,12 +532,8 @@ impl Terminals {
         if looks && let Some(agent) = access.agents.get(&lease.session) {
             agent.viewed();
         }
-        // Another program or another size can have come meanwhile. That one is
-        // asked in the next round.
-        let mut coming = coming.filter(|coming| coming.shows(&state.process));
-        if coming.as_mut().is_some_and(|coming| !coming.here(now)) {
+        if lease.coming.is_some() {
             live.later(now);
-            lease.coming = coming.take();
         }
         let asked = coming.as_ref().map(|coming| coming.asked);
         if asked.is_none() && !looks {
@@ -788,7 +806,7 @@ impl Terminals {
             if follows {
                 state.process.watch(&self.tell);
             }
-            self.needs = Some(state.process.pictures().ask(None, 0)?);
+            self.needs = Some(state.process.pictures().ask(None, 0));
             anyhow::bail!(LookFirst);
         };
         let (mut frame, picture) = screen(&id, came.wait()?)?;
@@ -919,7 +937,7 @@ impl Terminals {
             let frame = json!({"lease": id});
             let shown: Later = Box::new(move || {
                 page(rows as u32, printed, |rows| {
-                    let shown = screen(&id, pictures.ask(None, rows)?.wait()?)?;
+                    let shown = screen(&id, pictures.ask(None, rows).wait()?)?;
                     Ok((shown.0["scrolled"].as_u64().unwrap_or_default(), shown))
                 })
             });
@@ -949,7 +967,10 @@ impl Terminals {
             if let Some((_, burst)) = &mut lease.held {
                 burst.extend(input, now)?;
             } else {
-                match state.process.send(input.as_bytes().to_vec()) {
+                let look = self.ready.take();
+                let look = look.and_then(|coming| coming.look(state.process.agent()));
+                let words = input.as_bytes().to_vec();
+                match state.process.send_by(words, None, look.as_ref()) {
                     Ok(sent) => {
                         // A lost response cannot repeat the keys.
                         notice = sent;
@@ -957,6 +978,10 @@ impl Terminals {
                         if let Some(live) = &mut lease.live {
                             live.typed(input.len(), now);
                         }
+                    }
+                    Err(error) if error.is::<LookFirst>() => {
+                        self.needs = Some(state.process.pictures().ask_for_keys(look));
+                        return Err(error);
                     }
                     Err(error) => {
                         let full = error.downcast::<InputFull>()?;
@@ -987,7 +1012,7 @@ impl Terminals {
             return Ok((operation != "sync").then(|| (lease.word(id, sent), None)));
         }
         // The host asks after the keys went in, and nobody else waits with it.
-        let coming = state.process.pictures().ask(Some(after), 0)?;
+        let coming = state.process.pictures().ask(Some(after), 0);
         let id = id.to_owned();
         let mut frame = json!({"lease": id});
         if let Some(note) = notice {

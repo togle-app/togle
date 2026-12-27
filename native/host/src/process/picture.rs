@@ -1,13 +1,13 @@
 //! The pictures of a terminal for a device. The renderer can need a while after
 //! a burst of output or a new size. Whoever holds the session table only asks
 //! here, and waits beside it.
-use super::{Line, Process};
+use super::{Line, Look, Process, attached::Editor};
 use crate::renderer::{Snapshot, patience};
 use anyhow::{Context, Result};
 use std::{
     sync::{
         Arc,
-        mpsc::{Receiver, RecvTimeoutError},
+        mpsc::{self, Receiver, RecvTimeoutError},
     },
     time::Instant,
 };
@@ -27,7 +27,10 @@ pub(crate) struct Coming {
     /// The picture shows at least what the program had drawn then.
     pub asked: Instant,
     size: (u16, u16),
-    observed: u64,
+    observed: (u64, bool),
+    /// Only for keys: when the first look for them began, and how many there
+    /// were.
+    tries: Option<(Instant, u8)>,
     picture: Receiver<Result<Snapshot>>,
     until: Instant,
     came: Option<Result<Snapshot>>,
@@ -43,30 +46,68 @@ impl Process {
 }
 
 impl Pictures {
-    pub(crate) fn ask(&self, after: Option<u64>, rows_back: u32) -> Result<Coming> {
+    pub(crate) fn ask(&self, after: Option<u64>, rows_back: u32) -> Coming {
         self.line.looked();
-        let renderer = self.line.renderer.as_ref();
-        let renderer = renderer.context("This terminal has no screen")?;
         // A new size goes to the renderer under this lock too, so the picture
         // has this one.
         let size = self.line.size.lock().unwrap();
-        let observed = self.line.transcript.lock().unwrap().revision;
+        let output = self.line.transcript.lock().unwrap();
+        let observed = (output.revision, output.pending_input);
+        drop(output);
         let asked = Instant::now();
-        Ok(Coming {
+        let renderer = self.line.renderer.as_ref();
+        let renderer = renderer.context("This terminal has no screen");
+        let picture = renderer.and_then(|renderer| renderer.ask(after, rows_back, false));
+        let (picture, came) = match picture {
+            Ok(picture) => (picture, None),
+            Err(error) => (mpsc::channel().1, Some(Err(error))),
+        };
+        Coming {
             of: self.clone(),
             after,
             rows_back,
             asked,
             size: *size,
             observed,
-            picture: renderer.ask(after, rows_back, false)?,
+            tries: None,
+            picture,
             until: asked + patience(),
-            came: None,
-        })
+            came,
+        }
+    }
+
+    /// Asks for what some keys depend on. `earlier` came too late for them.
+    pub(crate) fn ask_for_keys(&self, earlier: Option<Look>) -> Coming {
+        let coming = self.ask(None, 0);
+        let tries = earlier.map_or((coming.asked, 0), |look| (look.began, look.count));
+        Coming {
+            tries: Some(tries),
+            ..coming
+        }
     }
 }
 
 impl Coming {
+    /// What the keys go into. Without a picture nobody knows it. None if
+    /// nobody asked for keys.
+    pub(crate) fn look(self, agent: Option<Provider>) -> Option<Look> {
+        let ((began, count), agent) = self.tries.zip(agent)?;
+        let (owner, at) = (Arc::downgrade(&self.of.line.transcript), self.observed);
+        let picture = self.wait().ok();
+        let frame = picture.as_ref().and_then(Snapshot::frame);
+        Some(Look {
+            owner,
+            at,
+            editor: frame.map(|frame| Editor::read(frame, agent)),
+            began,
+            count: count + 1,
+        })
+    }
+
+    pub(crate) fn for_keys(&self) -> bool {
+        self.tries.is_some()
+    }
+
     pub(crate) fn wait(mut self) -> Result<Snapshot> {
         self.here(self.until);
         self.came.context("Ghostty renderer did not answer")?
@@ -82,22 +123,18 @@ impl Coming {
                 Err(RecvTimeoutError::Timeout) if Instant::now() < self.until => return false,
                 came => came.context("Ghostty renderer did not answer").flatten(),
             };
-            let again = came.is_ok() && !self.fits();
-            let came = match again.then(|| self.of.ask(self.after, self.rows_back)) {
-                Some(Ok(again)) => {
-                    *self = Self {
-                        until: self.until,
-                        ..again
-                    };
-                    continue;
-                }
-                Some(Err(error)) => Err(error),
-                None => came,
-            };
+            if came.is_ok() && !self.fits() {
+                *self = Self {
+                    until: self.until,
+                    tries: self.tries,
+                    ..self.of.ask(self.after, self.rows_back)
+                };
+                continue;
+            }
             if let Ok(picture) = &came
                 && let Some(read) = self.of.line.screen_read(self.of.program)
             {
-                read.inspect(self.rows_back, self.observed, picture);
+                read.inspect(self.rows_back, self.observed.0, picture);
             }
             self.came = Some(came);
         }
@@ -121,7 +158,7 @@ fn a_picture_belongs_to_one_program_and_one_size() -> Result<()> {
     let (renderer, asked, show) = Renderer::held();
     let mut process = super::waiting()?;
     let _typed = process.draws_with(renderer);
-    let mut coming = process.pictures().ask(None, 0)?;
+    let mut coming = process.pictures().ask(None, 0);
     assert!(!coming.here(Instant::now()));
     process.resize(100, 30)?;
     show.send(screen("\nearlier"))?;

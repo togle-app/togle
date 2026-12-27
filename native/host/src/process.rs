@@ -1398,19 +1398,9 @@ impl Process {
     }
 
     pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {
-        self.send_checked(bytes, None)
-    }
-
-    pub(crate) fn send_checked(
-        &self,
-        bytes: Vec<u8>,
-        retry: Option<&InputFull>,
-    ) -> Result<Option<String>> {
         let mut look = None;
         loop {
-            let sent = self
-                .line
-                .send(self.agent(), bytes.clone(), retry, look.as_ref());
+            let sent = self.send_by(bytes.clone(), None, look.as_ref());
             match (&sent, self.agent()) {
                 (Err(error), Some(agent)) if error.is::<LookFirst>() => {
                     // Whoever calls this has the session table, so one look
@@ -1423,6 +1413,16 @@ impl Process {
                 _ => return sent,
             }
         }
+    }
+
+    /// Never waits. Some keys fail with `LookFirst` without a look.
+    pub(crate) fn send_by(
+        &self,
+        bytes: Vec<u8>,
+        retry: Option<&InputFull>,
+        look: Option<&Look>,
+    ) -> Result<Option<String>> {
+        self.line.send(self.agent(), bytes, retry, look)
     }
 
     pub fn stop(&mut self) -> Result<()> {

@@ -1,7 +1,7 @@
-//! What the host needs from a renderer before a device hears of a terminal. It
-//! only asks while it holds its table and waits beside it. Then it goes on, if
-//! everything is as it was.
-use super::{Room, SessionState, Terminals};
+//! What the host needs from a renderer before a device hears of a terminal, or
+//! before its keys go in. It only asks while it holds its table and waits
+//! beside it. Then it goes on, if everything is as it was.
+use super::{Burst, Room, SessionState, Terminals};
 use crate::process::picture::Coming;
 use std::{collections::BTreeMap, time::Instant};
 
@@ -23,22 +23,27 @@ impl Terminals {
             let process = &sessions.get(&lease.session)?.process;
             let earlier = lease.coming.take().filter(|coming| coming.shows(process));
             let new = earlier.is_none();
-            if new && !live.wants(now) {
+            let keys = lease.held.as_mut().map(|(_, burst)| burst);
+            let mut keys = keys.filter(|burst| burst.looks && burst.retry <= now);
+            if new && keys.is_none() && !live.wants(now) {
                 return None;
             }
-            let mut coming = earlier.or_else(|| {
+            let mut coming = earlier.unwrap_or_else(|| {
+                if let Some(burst) = &mut keys {
+                    return process.pictures().ask_for_keys(burst.look.take());
+                }
                 // What it draws after this is for the next picture.
                 process.watch(&tell);
-                process.pictures().ask(live.after(), 0).ok()
+                process.pictures().ask(live.after(), 0)
             });
-            if coming
-                .as_mut()
-                .is_some_and(|coming| new || coming.here(now))
-            {
-                return Some((id.to_owned(), coming?));
+            if new || coming.here(now) {
+                return Some((id.to_owned(), coming));
             }
             live.later(now);
-            lease.coming = coming;
+            if let Some(burst) = keys {
+                burst.retry = now + Burst::RETRY;
+            }
+            lease.coming = Some(coming);
             None
         });
         // Nobody heard anything yet.

@@ -177,6 +177,7 @@ mod tests {
     use togle_native_reach::{
         Candidate, DeviceKind, GroupDraft, Identity, JoinedDevice, LiveRequest, LiveTerminal,
     };
+    use togle_session::Provider;
 
     const AT: u64 = 1_800_000_000_000;
     /// A screen that is due goes out by then. Without one the host looks at a
@@ -359,6 +360,37 @@ mod tests {
         let now = Instant::now();
         let (_, rest) = shell.host.device_terminals.due(now);
         assert!(rest.context("Nothing to say")? <= now + SOON);
+        Ok(())
+    }
+
+    #[test]
+    fn keys_that_wait_for_the_program_are_looked_at_beside_the_table() -> Result<()> {
+        let (renderer, asked, show) = Renderer::held();
+        let mut shell = Followed::new()?;
+        let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+        let typed = state.process.as_agent(Provider::Claude, renderer);
+        while state.process.send(b"x".to_vec()).is_ok() {}
+        // The keys of the phone find no room, and it waits for a word.
+        state.process.prints(b"more");
+        let mut phone = LiveTerminal::new(shell.follow(true)?, 1, true, Instant::now());
+        for words in ["di", "r\r"] {
+            let keys = types(&mut phone, words)?;
+            assert_eq!(shell.hands(&keys)?, None);
+        }
+        assert!(typed.try_iter().all(|key| key == b"x"));
+        let since = Instant::now();
+        let keys = loop {
+            let notes = shell.hears()?;
+            assert!(notes.iter().all(|note| note["code"].is_null()), "{notes:?}");
+            asked
+                .try_iter()
+                .try_for_each(|()| show.send(screen("\n❯ ")))?;
+            if let Ok(keys) = typed.try_recv() {
+                break keys;
+            }
+            assert!(since.elapsed() < Duration::from_secs(10), "They wait on");
+        };
+        assert_eq!(keys, b"dir\r");
         Ok(())
     }
 
