@@ -76,6 +76,10 @@ pub(crate) struct Screen {
     /// The keyboard was here with the last frame.
     focused: Option<egui::Id>,
     focused_pane: Option<(egui::Id, egui::Rect)>,
+    /// What takes the keyboard for this screen.
+    grid: Option<egui::Id>,
+    /// Someone holds the button down beside the letters.
+    beside: bool,
     /// Someone looks for words in it.
     find: Option<find::Find>,
     /// The height of the line for that.
@@ -232,6 +236,14 @@ impl Screen {
         self.focused
     }
 
+    /// Someone pressed a button that stands over this screen, and types here
+    /// next.
+    pub fn take_keyboard(&self, ctx: &egui::Context) {
+        if let Some(grid) = self.grid {
+            ctx.memory_mut(|memory| memory.request_focus(grid));
+        }
+    }
+
     /// A key can precede drawing only when the last settled grid is still
     /// the focused widget in the very same pane. Otherwise let grid() decide.
     pub(super) fn settled_focus(&self, ui: &Ui) -> Option<egui::Id> {
@@ -353,14 +365,22 @@ impl Screen {
         touched.room = all;
         touched.scroll += wants.scroll;
         // A press beside the letters is meant for them too.
-        let beside = ui.input(|input| {
-            let pressed = input.pointer.primary_pressed();
-            input.pointer.interact_pos().filter(|_| pressed)
+        let (pressed, released, at) = ui.input(|input| {
+            let pointer = &input.pointer;
+            let (pressed, released) = (pointer.primary_pressed(), pointer.primary_released());
+            (pressed, released, pointer.interact_pos())
         });
-        let beside = beside
+        let beside = at
+            .filter(|_| pressed)
             .filter(|at| around.contains(*at) && !room.contains(*at) && !track.contains(*at))
             .is_some_and(|_| ui.is_enabled() && ui.rect_contains_pointer(around));
-        if wants.closes || beside {
+        if pressed {
+            self.beside = beside;
+        }
+        // egui takes the keyboard from the letters when that press ends.
+        let ends = released && std::mem::take(&mut self.beside);
+        let ends = ends && ui.memory(|memory| memory.focused().is_none());
+        if wants.closes || beside || ends {
             touched.response.request_focus();
         }
         // Someone can change the letters while this frame is drawn.
@@ -368,6 +388,7 @@ impl Screen {
         if look.fit {
             self.bar(ui, track, look, &mut touched);
         }
+        self.grid = Some(touched.response.id);
         self.focused = touched.response.has_focus().then_some(touched.response.id);
         self.focused_pane = (touched.rests && self.focused.is_some()).then_some((ui.id(), pane));
         ui.advance_cursor_after_rect(pane);
@@ -1217,6 +1238,25 @@ mod tests {
         // Over the button below, the wheel is not for the terminal.
         editor.frame(&long, vec![Event::PointerMoved(pos2(450., 290.))]);
         assert_eq!(editor.turn(&long, 1., none), lines(0));
+    }
+
+    #[test]
+    fn a_click_beside_the_letters_leaves_the_keyboard_here() {
+        let at = pos2(8., 150.);
+        for quick in [false, true] {
+            let mut stage = Stage::new(Wheel::History);
+            stage.screen.pad = vec2(20., 10.);
+            stage.ctx.memory_mut(|memory| memory.stop_text_input());
+            let [down, up] = [true, false].map(|pressed| button(at, pressed));
+            if quick {
+                stage.frame(&LOOK, vec![Event::PointerMoved(at), down, up]);
+            } else {
+                stage.frame(&LOOK, vec![Event::PointerMoved(at), down]);
+                stage.frame(&LOOK, vec![up]);
+            }
+            let touched = stage.frame(&LOOK, vec![Event::Text("ls".into())]);
+            assert_eq!(touched.words, "ls");
+        }
     }
 
     #[test]

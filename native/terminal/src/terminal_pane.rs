@@ -538,6 +538,9 @@ impl Pane {
                 return next.map(|button| button.action);
             }
             self.reconnect();
+            self.screen.take_keyboard(ui.ctx());
+            // Without a screen the terminal takes it with the first one.
+            self.focus_on_open = self.screen.frame.is_none();
             ui.ctx().request_repaint();
         }
         let id = ui.id().with("terminal-latest");
@@ -547,6 +550,7 @@ impl Pane {
         {
             live.history(0);
             self.keep_place(ui.ctx());
+            self.screen.take_keyboard(ui.ctx());
             ui.ctx().request_repaint();
         }
         None

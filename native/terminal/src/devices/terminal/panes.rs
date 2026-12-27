@@ -114,7 +114,12 @@ impl Terminals {
             return;
         }
         let mut viewport = layout::place(ui);
+        let broken = |pane: &Pane| pane.fault.is_some();
+        let before = self.panes.get(&None).is_some_and(broken);
         viewport.min.y = self.fault_line(ui, viewport);
+        // Someone opens a terminal again and types there next.
+        let mended = before && !self.panes.get(&None).is_some_and(broken);
+        let mut again = mended.then_some(PaneId::Primary);
         viewport.min.y = self.waits_line(ui, viewport);
         if self.layout.zoom.is_some()
             && !self.help.writes()
@@ -195,8 +200,12 @@ impl Terminals {
             pane.focus |= clicked;
             pane.focus |= active && pane.takes_keys() && enters.come(ui.ctx());
             let quiet = press.is_some() || action.is_some();
+            let before = broken(pane);
             if pane.show(&mut pane_ui, quiet, &mut keys_taken) {
                 focused = Some(id);
+            }
+            if before && !broken(pane) {
+                again = Some(id);
             }
             if let Some(bar) = bar {
                 let attach = (!pane.read_only).then(|| pane.attaches());
@@ -217,6 +226,10 @@ impl Terminals {
         {
             self.layout.current = focused;
             ui.ctx().request_repaint();
+        }
+        if let Some(id) = again {
+            self.layout.current = id;
+            enters.want(ui.ctx());
         }
         if let Some((id, command)) = action {
             self.change(id, command);

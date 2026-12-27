@@ -882,6 +882,7 @@ impl Pane {
         let id = ui.id().with("terminal-latest");
         if self.position() > 0 && latest(ui, pane, id) {
             self.seek(0);
+            response.request_focus();
             ui.ctx().request_repaint();
         }
         response.has_focus()
@@ -1218,6 +1219,27 @@ mod tests {
             self.draws(vec![egui::Event::Text(words.into())]);
         }
 
+        /// Someone presses the button with these words.
+        fn presses(&mut self, words: &str) {
+            let shapes = self.draws(Vec::new()).shapes;
+            let mut shapes = shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == words => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            let at = shapes.next().expect("the button");
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                self.draws(vec![egui::Event::PointerMoved(at), button]);
+            }
+        }
+
         fn pane(&mut self, shell: bool) -> &mut Pane {
             let key = shell.then(|| "shell".to_owned());
             self.group.panes.get_mut(&key).unwrap()
@@ -1268,6 +1290,29 @@ mod tests {
         page.pane(false).fault = None;
         page.ready();
         assert_eq!(page.input(), ["", ""]);
+    }
+
+    #[test]
+    fn a_button_over_a_terminal_gives_the_keyboard_back() {
+        let mut page = Page::new();
+        page.ready();
+        let pane = page.pane(false);
+        (pane.history, pane.above) = (5, 5);
+        page.presses("Jump to latest");
+        page.types("ls");
+        assert_eq!(page.input(), ["ls", ""]);
+
+        for shell in [false, true] {
+            let mut page = Page::new();
+            page.pane(shell).fault = Some("The connection ended.".into());
+            page.presses("Reconnect Terminal");
+            page.types("ls");
+            assert_eq!(page.input(), ["", ""]);
+            page.ready();
+            let mut expected = ["", ""];
+            expected[usize::from(shell)] = "ls";
+            assert_eq!(page.input(), expected);
+        }
     }
 
     fn open_pane() -> Pane {
