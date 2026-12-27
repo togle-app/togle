@@ -956,6 +956,28 @@ fn letters_of_a_finished_line_never_show_at_the_next_prompt() {
 }
 
 #[test]
+fn a_password_after_a_line_typed_ahead_stays_hidden() {
+    for again in [false, true] {
+        let mut desk = known();
+        let runs_on = tall(&["total 0", "me@pc:~$ sleep 5", "|"]);
+        runs(&mut desk, "sleep 5", runs_on);
+        assert_eq!(desk.types("sudo x"), "|");
+        desk.types("\r");
+        // The shell has printed its prompt and not read the line yet.
+        let next = tall(&["total 0", "me@pc:~$ sleep 5", "sudo x", "me@pc:~$ |"]);
+        let sent = desk.sent;
+        if again {
+            desk.waits(60).gets_with(next, Some(sent - 1));
+            desk.waits(60).stands(sent);
+        } else {
+            desk.waits(90).gets_with(next, Some(sent));
+        }
+        assert_eq!(desk.types("open"), "me@pc:~$ |");
+        assert!(!desk.guesses());
+    }
+}
+
+#[test]
 fn a_password_after_a_known_prompt_stays_hidden() {
     for (command, prompt) in [
         ("sudo x", "[sudo] password for me: "),

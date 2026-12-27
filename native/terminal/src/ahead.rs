@@ -72,7 +72,8 @@ pub struct Ahead {
     asked: Option<u64>,
     /// The cells of a shell prompt that has shown typed letters.
     prompt: Option<Vec<Cell>>,
-    /// All bytes up to the last Enter, if only its own line was on its way.
+    /// All bytes up to the last Enter, if someone typed its line at that
+    /// prompt and nothing else was on its way.
     entered: Option<u64>,
     /// This box has the keys of vim.
     vim: bool,
@@ -192,9 +193,11 @@ impl Ahead {
             .as_ref()
             .is_some_and(|base| base.place().is_some());
         for (key, bytes) in keys {
-            // With two lines on their way nobody knows whose prompt comes.
+            // With two lines on their way nobody knows whose prompt comes. A
+            // line that was typed while a program ran starts after the next
+            // prompt, and can ask for a password there.
             let own = |open: &Open| open.run == self.run && open.key != Key::Other;
-            let line = key == Key::Enter && self.open.iter().all(own);
+            let line = key == Key::Enter && self.beside_prompt() && self.open.iter().all(own);
             self.sent += bytes as u64;
             if self.open.len() == MOST {
                 self.forget();
@@ -438,6 +441,12 @@ impl Ahead {
     fn at_prompt(&self) -> bool {
         let prompt = self.base.as_ref().and_then(Spot::prompt);
         prompt.is_some() && prompt == self.prompt.as_deref()
+    }
+
+    /// The cursor stands in the row of that prompt, behind it or in a command.
+    fn beside_prompt(&self) -> bool {
+        let row = self.base.as_ref().zip(self.prompt.as_ref());
+        row.is_some_and(|(base, prompt)| base.cells.starts_with(prompt))
     }
 
     /// Whether that prompt is back after Enter and waits for a command. The
