@@ -282,6 +282,9 @@ impl Last {
 }
 
 #[cfg(test)]
+mod early_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

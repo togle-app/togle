@@ -1,12 +1,13 @@
 //! What someone types while the terminal that they opened has no prompt yet.
-//! It waits here and goes to that terminal, in its order, once the program
-//! shows where it takes words. Otherwise it goes nowhere. An agent that starts
-//! can throw away what came before its first screen, and a question that nobody
-//! has seen yet would take an Enter for an answer.
+//! It waits here and goes to that prompt once the program shows it. Otherwise
+//! it goes nowhere, and the terminal says so. An agent that starts can throw
+//! away what came before its first screen. An Enter never goes out from here.
+//! It could answer a question that nobody has seen, so the person presses it
+//! at the prompt.
+use super::rest::{Rest, writes, written};
 use crate::terminal_pane::PASTE;
 use eframe::egui::{
-    Context, Event, Id, ImeEvent, InputState, Key, Modifiers, Popup, Rect, TouchPhase,
-    output::IMEOutput, vec2,
+    Context, Event, Id, ImeEvent, InputState, Key, Popup, Rect, TouchPhase, output::IMEOutput, vec2,
 };
 use std::time::Duration;
 use togle_native_terminal::{Frame, ahead::Ahead, view};
@@ -14,14 +15,9 @@ use togle_session::INPUT_BYTES;
 
 /// The words wait so long, in seconds, for a terminal that opens.
 pub(crate) const OPENING: f64 = 30.;
-/// An unclear screen can still become a prompt or a question so long. A ready
-/// terminal also has the keyboard by then.
+/// A ready terminal has the keyboard by then. A note about words that wait
+/// comes after the same time.
 pub(super) const SOON: f64 = 1.;
-/// So long without a key ends a sentence that goes nowhere.
-pub(super) const PAUSE: f64 = 1.;
-/// An Enter follows the letters before it after this time. Codex counts one
-/// within 0.12 seconds as a line break in a paste.
-pub(super) const BEHIND: f64 = 0.2;
 /// The keyboard can be on its way from a field or a dialog for so many frames.
 const HANDOVER: u8 = 3;
 /// What a key counts, whatever it sends.
@@ -29,15 +25,18 @@ const KEY: usize = 8;
 
 /// The title of the note about words that went nowhere.
 pub(crate) const UNSENT: &str = "Your words were not sent.";
-pub(super) const TOO_LONG: &str = "The terminal took too long to open. Type them again.";
-pub(super) const TOO_MUCH: &str =
-    "That was too much to keep while the terminal opens. Paste it again.";
-pub(super) const ASKS: &str = "The agent asks something first. Answer it, then type them again.";
+pub(crate) const TOO_LONG: &str = "The terminal took too long to open.";
+pub(crate) const TOO_MUCH: &str = "That was too much to keep.";
+pub(crate) const ASKS: &str = "The terminal asks something first.";
+pub(crate) const SECOND: &str = "Only one line can wait.";
+pub(crate) const CHANGED: &str = "The terminal shows something else now.";
+pub(crate) const GONE: &str = "The terminal didn’t open.";
+pub(crate) const ELSEWHERE: &str = "Something else took the keyboard.";
 
 /// How far the program in a terminal is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum First {
-    /// It has no screen yet.
+    /// It has no screen of now yet.
     Opens,
     /// It runs and has drawn nothing.
     Blank,
@@ -64,22 +63,109 @@ impl First {
             None => Self::Unclear,
         }
     }
+
+    /// The same for a shell, which keeps what comes before its prompt.
+    pub fn of_shell(frame: &Frame) -> Self {
+        match Ahead::takes_words(frame) {
+            Some(false) => Self::Asks,
+            _ => Self::Takes,
+        }
+    }
+}
+
+/// The words in the row of the cursor. None while the program hides that.
+pub(crate) fn cursor_row(frame: &Frame) -> Option<String> {
+    let (_, row) = frame.cursor?;
+    let row = frame.rows.get(usize::from(row))?;
+    let words: String = row.iter().map(|cell| cell.text.as_str()).collect();
+    Some(words.trim_end().to_owned())
 }
 
 /// The terminal that gets the words, as this frame finds it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub(crate) struct Place {
     pub terminal: Id,
     /// The page around it.
     pub page: Rect,
+    /// The terminal itself, as the last frame drew it.
+    pub pane: Option<Rect>,
     /// Where the keyboard was in the last frame when this terminal had it.
     pub keyboard: Option<Id>,
     /// Nothing gives it the keyboard in this frame. A frame that does takes no
     /// letters.
     pub settled: bool,
     pub first: First,
+    /// A screen of it is in sight, also one from before.
+    pub shows: bool,
+    /// That screen is from before this shell opened again.
+    pub old: bool,
+    /// The row of the cursor in a shell.
+    pub row: Option<String>,
     /// How long the words may wait, in seconds.
     pub most: f64,
+}
+
+/// What the terminal says about words that came before its prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Says {
+    #[default]
+    Nothing,
+    /// So many letters wait. Which ones stays unsaid, because they can be a
+    /// password.
+    Waits(usize),
+    /// The same in front of a screen without a prompt. Someone who clicks it
+    /// types there at once.
+    Unclear(usize),
+    /// They are at the prompt now, without the Enter that came after them.
+    Stands,
+    /// They were not sent. What someone types goes nowhere until an Enter or a
+    /// click into the terminal.
+    Drops(&'static str),
+    /// They were not sent, and nothing waits any more.
+    Lost(&'static str),
+}
+
+impl Says {
+    /// A sentence for the text of a terminal that opens.
+    pub fn waiting(self) -> Option<String> {
+        match self {
+            Self::Waits(1) | Self::Unclear(1) => Some("1 letter waits.".to_owned()),
+            Self::Waits(count @ 2..) | Self::Unclear(count @ 2..) => {
+                Some(format!("{count} letters wait."))
+            }
+            _ => None,
+        }
+    }
+
+    /// The title and the text of a note.
+    pub fn note(self) -> Option<(String, String)> {
+        let (title, text) = match self {
+            Self::Nothing => return None,
+            Self::Waits(_) => (
+                self.waiting()?,
+                "They go to the prompt once it is there.".to_owned(),
+            ),
+            Self::Unclear(0) => (
+                "This terminal shows no prompt yet.".to_owned(),
+                "Click it to type there now.".to_owned(),
+            ),
+            Self::Unclear(_) => (
+                self.waiting()?,
+                "They go to the prompt once it is there. Click the terminal to type without them."
+                    .to_owned(),
+            ),
+            Self::Stands => (
+                "Your words are at the prompt.".to_owned(),
+                "Press Enter to send them.".to_owned(),
+            ),
+            Self::Drops(why) => (
+                UNSENT.to_owned(),
+                format!("{why} Press Enter or click the terminal before you type again."),
+            ),
+            Self::Lost(why) => (UNSENT.to_owned(), format!("{why} Type them again.")),
+        };
+        Some((title, text))
+    }
 }
 
 /// The words, and what is known about the way to their terminal.
@@ -90,59 +176,38 @@ pub(super) struct Early {
     /// The last frame that had the page of the terminal.
     shown: Option<u64>,
     since: f64,
-    /// The keys that were down then. Someone can still hold them.
+    /// The keys that were down then, and an Enter from later. Someone can
+    /// still hold them.
     held: Vec<Key>,
     terminal: Option<Id>,
     events: Vec<Event>,
+    /// Bytes of what someone typed, and of what they pasted.
     letters: usize,
     pasted: usize,
+    /// So many letters, for the note.
+    count: usize,
+    /// When the first key came.
+    typed: Option<f64>,
     /// Someone is in the middle of a word that an input method writes.
     composing: bool,
+    /// An Enter came after the words.
+    ended: bool,
+    /// More words came after that Enter. Without it, both lines would be one.
+    second: bool,
     /// So many frames in a row something else had the keyboard.
     taken: u8,
+    /// Someone pressed a button of the mouse this many frames ago or less.
+    pressed: u8,
     /// The program had no screen when the words began to wait.
     starts: bool,
-    unclear: Option<f64>,
     ready: Option<f64>,
-    /// The next part of the words goes out then.
-    next: Option<f64>,
-    /// The words go nowhere, and neither does the rest of the sentence. This
-    /// is when its last key came.
-    lost: Option<f64>,
-}
-
-pub(super) enum Step {
-    Waits,
-    Over,
-    /// They will not be sent, and the terminal says why.
-    Lost(&'static str),
-}
-
-/// What the keys of a frame were.
-#[derive(Default)]
-struct Came {
-    words: bool,
-    /// A key for the program stays in the input. What waits comes after it.
-    stays: bool,
-}
-
-/// These keys write a line, or go through what someone wrote before.
-fn writes(key: Key, modifiers: Modifiers) -> bool {
-    let own = matches!(
-        key,
-        Key::Enter
-            | Key::Backspace
-            | Key::Delete
-            | Key::Tab
-            | Key::ArrowLeft
-            | Key::ArrowRight
-            | Key::ArrowUp
-            | Key::ArrowDown
-            | Key::Home
-            | Key::End
-    );
-    // Togle uses these for its own terminals.
-    own && !(modifiers.command && modifiers.shift)
+    /// The row of the cursor before this shell opened again.
+    before: Option<Option<String>>,
+    /// Another process is in the terminal now.
+    replaced: bool,
+    rest: Rest,
+    /// What the terminal has to say once.
+    tells: Says,
 }
 
 /// A press can give the keyboard to something else.
@@ -150,11 +215,13 @@ fn writes(key: Key, modifiers: Modifiers) -> bool {
 enum Press {
     None,
     Here,
+    /// Into the terminal itself.
+    Into,
     Elsewhere,
 }
 
 impl Press {
-    fn of(input: &InputState, page: Rect) -> Self {
+    fn of(input: &InputState, place: &Place) -> Self {
         let mut found = Self::None;
         for event in &input.events {
             let at = match event {
@@ -165,19 +232,25 @@ impl Press {
                     pos,
                     phase: TouchPhase::Start,
                     ..
-                } => pos,
+                } => *pos,
                 Event::PointerButton { .. }
                 | Event::Touch { .. }
                 | Event::AccessKitActionRequest(_) => {
-                    found = Self::Here;
+                    if found == Self::None {
+                        found = Self::Here;
+                    }
                     continue;
                 }
                 _ => continue,
             };
-            if !page.contains(*at) {
+            if !place.page.contains(at) {
                 return Self::Elsewhere;
             }
-            found = Self::Here;
+            if place.pane.is_some_and(|pane| pane.contains(at)) {
+                found = Self::Into;
+            } else if found == Self::None {
+                found = Self::Here;
+            }
         }
         found
     }
@@ -208,146 +281,191 @@ impl Early {
         !self.events.is_empty()
     }
 
-    /// Runs once in a frame, before the page draws the terminal.
-    pub fn step(&mut self, ctx: &Context, place: &Place) -> Step {
+    /// Another process runs in the terminal now. The words were not for it.
+    pub fn replaced(&mut self) {
+        self.replaced = true;
+    }
+
+    /// The page has not followed that yet.
+    pub fn starts_over(&self) -> bool {
+        self.replaced
+    }
+
+    /// Runs once in a frame, before the page draws the terminal. Returns
+    /// whether it goes on, and what the terminal says.
+    pub fn step(&mut self, ctx: &Context, place: &Place) -> (bool, Says) {
         let frame = ctx.cumulative_frame_nr();
+        let (now, press) = ctx.input(|input| (input.time, Press::of(input, place)));
         if self.shown == Some(frame) {
-            return Step::Waits;
+            return (true, self.says(place, now));
         }
         if !self.current(ctx) {
-            return Step::Over;
+            return (false, Says::Nothing);
         }
         self.shown = Some(frame);
-        if self.terminal.replace(place.terminal) != Some(place.terminal) {
-            self.forget();
+        let pressed = press != Press::None || self.pressed > 0;
+        self.pressed = match press {
+            Press::None => self.pressed.saturating_sub(1),
+            _ => HANDOVER + 2,
+        };
+        let before = self.terminal.replace(place.terminal);
+        let other = before.is_some_and(|before| before != place.terminal);
+        if std::mem::take(&mut self.replaced) || other {
+            (self.starts, self.ready, self.before) = (false, None, None);
+            self.since = now;
+            if pressed {
+                self.forget();
+            } else {
+                self.lose(CHANGED);
+            }
         }
         if frame == self.began {
-            return Step::Waits;
+            return (true, Says::Nothing);
         }
-        let (now, press) = ctx.input(|input| (input.time, Press::of(input, place.page)));
         if press == Press::Elsewhere {
-            return Step::Over;
+            return (false, Says::Nothing);
         }
         if kept(ctx, place) {
             self.taken += 1;
-            return if self.taken > HANDOVER {
-                Step::Over
-            } else {
-                Step::Waits
-            };
+            if self.taken <= HANDOVER {
+                return (true, self.says(place, now));
+            }
+            // Someone who pressed something else knows why.
+            if self.holds() && !pressed {
+                return (false, Says::Lost(ELSEWHERE));
+            }
+            return (false, Says::Nothing);
         }
         self.taken = 0;
-        if self.lost.is_some_and(|last| now - last >= PAUSE) {
-            return Step::Over;
-        }
-        let came = ctx.input_mut(|input| self.take(input));
-        let step = if self.lost.is_some() {
-            if came.words {
-                self.lost = Some(now);
+        let dropped = self.rest.why().is_some();
+        let never = place.first == First::Never && press != Press::None;
+        if press == Press::Into || never {
+            self.rest.ends();
+            if place.first == First::Unclear {
+                // They see that screen, and type for it from now on.
+                return (false, Says::Nothing);
             }
-            Step::Waits
-        } else {
-            self.turn(ctx, place, now, press == Press::None && !came.stays)
-        };
-        if !matches!(step, Step::Over) {
-            self.stay(ctx, place);
         }
-        step
+        let stays = ctx.input_mut(|input| self.take(input, now));
+        if dropped && self.rest.why().is_none() {
+            // The next line can wait as long as the one before it.
+            (self.since, self.ready) = (now, None);
+        }
+        let free = press == Press::None && !stays;
+        let goes_on = self.rest.why().is_some() || self.turn(ctx, place, now, free);
+        let says = self.says(place, now);
+        // The next key of a held Enter would go to the program.
+        if goes_on || self.rest.down() || self.held.contains(&Key::Enter) {
+            self.stay(ctx, place);
+            return (true, says);
+        }
+        (false, says)
     }
 
-    /// `free` says that nothing in this frame comes before the words or takes
-    /// the keyboard away.
-    fn turn(&mut self, ctx: &Context, place: &Place, now: f64, free: bool) -> Step {
+    fn says(&mut self, place: &Place, now: f64) -> Says {
+        match (std::mem::take(&mut self.tells), self.rest.why()) {
+            (Says::Nothing, Some(_)) if place.first == First::Never => Says::Nothing,
+            (Says::Nothing, Some(why)) => Says::Drops(why),
+            (Says::Nothing, None) => match self.typed {
+                // A terminal in sight that opens at once needs no note.
+                Some(typed) if place.shows && now - typed < SOON => Says::Nothing,
+                Some(_) if place.first == First::Unclear => Says::Unclear(self.count),
+                Some(_) => Says::Waits(self.count),
+                None => Says::Nothing,
+            },
+            (tells, _) => tells,
+        }
+    }
+
+    /// Returns whether it goes on. `free` says that nothing in this frame
+    /// comes before the words or takes the keyboard away.
+    fn turn(&mut self, ctx: &Context, place: &Place, now: f64, free: bool) -> bool {
+        if self.second {
+            return self.lose(SECOND);
+        }
         if self.letters > INPUT_BYTES || self.pasted > PASTE {
-            return self.lose(now, TOO_MUCH);
+            return self.lose(TOO_MUCH);
+        }
+        if place.old {
+            self.before = Some(place.row.clone());
         }
         let ready = match place.first {
-            First::Never if self.events.is_empty() => return Step::Over,
             First::Never => {
-                // Its page says why.
-                self.lose(now, "");
-                return Step::Waits;
+                let holds = self.lose(GONE);
+                if holds {
+                    self.tells = Says::Lost(GONE);
+                }
+                return holds;
             }
-            First::Asks => return self.lose(now, ASKS),
+            First::Asks => return self.lose(ASKS),
             First::Opens | First::Blank => {
                 self.starts = true;
                 false
             }
-            First::Unclear => !self.starts || now - *self.unclear.get_or_insert(now) >= SOON,
-            First::Takes => {
-                self.unclear = None;
-                true
-            }
+            // An agent that starts can still ask something.
+            First::Unclear => !self.starts,
+            First::Takes => true,
         };
         if ready {
+            // An editor or a program that runs can be in the shell by now.
+            if let Some(before) = self.before.take()
+                && (before.is_none() || before != place.row)
+            {
+                return self.lose(CHANGED);
+            }
             let since = *self.ready.get_or_insert(now);
             let focused = ctx.memory(|memory| memory.focused());
             if place.settled && focused.is_some() && focused == place.keyboard {
-                return if free {
-                    self.hand_over(ctx, now)
-                } else {
-                    Step::Waits
-                };
+                if free {
+                    self.hand_over(ctx);
+                }
+                return !free;
             }
             if now - since >= SOON {
-                return self.lose(now, TOO_LONG);
+                return self.lose(TOO_LONG);
             }
         } else {
             self.ready = None;
         }
-        if now - self.since >= place.most {
-            return self.lose(now, TOO_LONG);
-        }
-        Step::Waits
+        now - self.since < place.most || self.lose(TOO_LONG)
     }
 
-    fn lose(&mut self, now: f64, why: &'static str) -> Step {
-        if self.events.is_empty() {
-            return Step::Over;
+    /// The words go nowhere, and neither does the rest of their line. Returns
+    /// whether there were any.
+    fn lose(&mut self, why: &'static str) -> bool {
+        let holds = self.holds();
+        if holds {
+            self.rest.begins(why);
         }
         self.forget();
-        self.lost = Some(now);
-        Step::Lost(why)
+        holds
     }
 
     fn forget(&mut self) {
         self.events.clear();
-        (self.letters, self.pasted) = (0, 0);
+        (self.letters, self.pasted, self.count) = (0, 0, 0);
+        (self.ended, self.second, self.typed) = (false, false, None);
     }
 
-    /// Hands the words to this frame. An Enter goes a moment after the letters
-    /// before it. A program takes one right behind them for a part of a paste.
-    fn hand_over(&mut self, ctx: &Context, now: f64) -> Step {
-        if self.next.is_some_and(|next| now < next) {
-            return Step::Waits;
+    /// Hands the words to this frame.
+    fn hand_over(&mut self, ctx: &Context) {
+        if self.ended {
+            self.tells = Says::Stands;
         }
-        let enter = |event: &Event| {
-            matches!(
-                event,
-                Event::Key {
-                    key: Key::Enter,
-                    ..
-                }
-            )
-        };
-        let end = match self.events.iter().position(enter) {
-            Some(0) => 1,
-            Some(enter) => enter,
-            None => self.events.len(),
-        };
-        let words: Vec<_> = self.events.drain(..end).collect();
+        let words = std::mem::take(&mut self.events);
         ctx.input_mut(|input| drop(input.events.splice(0..0, words)));
-        if self.events.is_empty() {
-            return Step::Over;
-        }
-        self.next = Some(now + BEHIND);
-        Step::Waits
+        self.forget();
     }
 
     /// Takes the words out of the input. Escape and the commands for a program
-    /// stay there, and what someone wrote before them is over.
-    fn take(&mut self, input: &mut InputState) -> Came {
-        let mut came = Came::default();
+    /// stay there, and what someone wrote before them is over. Returns whether
+    /// there was one.
+    fn take(&mut self, input: &mut InputState, now: f64) -> bool {
+        self.rest.drop(input);
+        if self.rest.why().is_some() {
+            return false;
+        }
+        let mut stays = false;
         // An Enter beside a composed word chooses that word, as in a terminal.
         let mut chooses = self.composing;
         let mut led = false;
@@ -375,65 +493,75 @@ impl Early {
                     continue;
                 }
                 // The input method has the keys until its word is there.
-                Event::Key { .. } if self.composing => {
-                    came.words = true;
-                    continue;
-                }
+                Event::Key { .. } if self.composing => continue,
                 Event::Key { key, modifiers, .. } => {
                     led = false;
                     self.held.retain(|held| held != key);
                     let chosen = std::mem::take(&mut chooses) || word;
                     let words = text || writes(*key, *modifiers);
-                    let chord = modifiers.alt || modifiers.ctrl || modifiers.command;
-                    if words && *key == Key::Enter && (chosen || self.events.is_empty()) {
-                        // Without words before it, it would answer something
-                        // else.
-                        came.words = true;
+                    if words && *key == Key::Enter {
+                        self.held.push(Key::Enter);
+                        self.ended |= !chosen && self.holds();
+                        self.typed.get_or_insert(now);
                         continue;
                     }
+                    let chord = modifiers.alt || modifiers.ctrl || modifiers.command;
                     if !words && (chord || *key == Key::Escape) {
                         self.forget();
-                        came.stays = true;
+                        stays = true;
                     }
                     words
                 }
                 Event::Text(_) if std::mem::take(&mut led) => continue,
                 Event::Text(_) | Event::Paste(_) => true,
                 Event::Ime(ime) => {
-                    let written = match ime {
-                        ImeEvent::Preedit(text) | ImeEvent::Commit(text) => !text.is_empty(),
-                        ImeEvent::Enabled | ImeEvent::Disabled => false,
-                    };
+                    let written = written(ime);
                     self.composing = written && matches!(ime, ImeEvent::Preedit(_))
                         || self.composing && matches!(ime, ImeEvent::Enabled);
                     chooses |= written;
-                    written || !self.events.is_empty()
+                    written || self.holds()
                 }
                 Event::Copy | Event::Cut => {
                     self.forget();
-                    came.stays = true;
+                    stays = true;
                     false
                 }
                 _ => false,
             };
             if words {
-                came.words = true;
-                self.keep(event);
+                self.keep(event, now);
             } else {
                 input.events.push(event);
             }
         }
-        came
+        if !input.keys_down.contains(&Key::Enter) {
+            self.held.retain(|held| *held != Key::Enter);
+        }
+        stays
     }
 
-    fn keep(&mut self, event: Event) {
-        if self.lost.is_some() {
+    fn keep(&mut self, event: Event, now: f64) {
+        self.typed.get_or_insert(now);
+        if self.ended {
+            self.second |= !matches!(&event, Event::Ime(ime) if !written(ime));
             return;
         }
         match &event {
-            Event::Paste(words) => self.pasted += words.len(),
-            Event::Text(words) | Event::Ime(ImeEvent::Preedit(words) | ImeEvent::Commit(words)) => {
+            Event::Paste(words) => {
+                self.pasted += words.len();
+                self.count += words.chars().count();
+            }
+            Event::Text(words) | Event::Ime(ImeEvent::Commit(words)) => {
                 self.letters += words.len();
+                self.count += words.chars().count();
+            }
+            Event::Ime(ImeEvent::Preedit(words)) => self.letters += words.len(),
+            Event::Key {
+                key: Key::Backspace,
+                ..
+            } => {
+                self.letters += KEY;
+                self.count = self.count.saturating_sub(1);
             }
             _ => self.letters += KEY,
         }
@@ -450,8 +578,8 @@ impl Early {
                 cursor_rect: cursor,
             });
         });
-        let rests = self.events.is_empty() && self.lost.is_none() && self.ready.is_none();
-        let wait = if rests { 500 } else { 50 };
+        let waits = self.typed.is_some() || self.ready.is_some();
+        let wait = if waits { 50 } else { 500 };
         ctx.request_repaint_after(Duration::from_millis(wait));
     }
 }

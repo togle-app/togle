@@ -377,32 +377,13 @@ fn receive(current: &mut Vec<Request>, command: Command, now: Instant) {
     }
 }
 
-/// Waits for a command, at most until this moment. On Windows a wait on a
-/// channel can end 9 ms late, and two reads are only 8 ms apart. A short
-/// sleep ends in time there. A command waits for one of them at most.
-fn wait(requests: &Receiver<Command>, until: Instant) -> Result<Command, RecvTimeoutError> {
-    const NAP: Duration = Duration::from_millis(2);
-    let left = || until.saturating_duration_since(Instant::now());
-    if !cfg!(windows) || left() > ACTIVE {
-        return requests.recv_timeout(left());
-    }
-    loop {
-        match requests.try_recv() {
-            Ok(command) => return Ok(command),
-            Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
-            Err(TryRecvError::Empty) if left().is_zero() => return Err(RecvTimeoutError::Timeout),
-            Err(TryRecvError::Empty) => std::thread::sleep(left().min(NAP)),
-        }
-    }
-}
-
 fn read(endpoint: PathBuf, requests: Receiver<Command>) {
     let mut client = None;
     let mut current: Vec<Request> = Vec::new();
     loop {
         let next = current.iter().map(|request| request.next).min();
         let incoming = match next {
-            Some(next) => wait(&requests, next),
+            Some(next) => requests.recv_timeout(next.saturating_duration_since(Instant::now())),
             None if client.is_some() => requests.recv_timeout(Duration::from_secs(2)),
             None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };

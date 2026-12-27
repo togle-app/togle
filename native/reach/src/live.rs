@@ -1,10 +1,12 @@
 //! The viewer's side of a terminal on another device whose host sends each
 //! new screen by itself. Keys go out without waiting for the ones before
 //! them. No clock, socket or thread lives here.
+use crate::rows::{Screens, without};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     time::{Duration, Instant},
 };
@@ -19,6 +21,8 @@ const TOGETHER: usize = 4;
 const CONFIRMS: Duration = Duration::from_millis(400);
 /// A host that has not answered by now is gone.
 const ANSWERS: Duration = Duration::from_secs(10);
+/// The host hears at most this often that it has to send a whole screen.
+const WHOLE: Duration = Duration::from_secs(1);
 /// The most words that wait here for their way to the host.
 const WORDS: usize = 64 * 1024;
 /// Why keys end the view when the host does not count its refusals.
@@ -54,6 +58,13 @@ pub struct LiveTerminal {
     keeps_yolo: bool,
     /// The two above, as the host knows them.
     told: (Option<(u16, u16)>, bool),
+    /// The screens on which a host builds that sends only what changed.
+    screens: Option<Screens>,
+    /// Since when nothing that it sent fits them.
+    unfit: Option<Instant>,
+    /// Whether to ask for a whole screen, and when that happened last.
+    whole: bool,
+    asked: Option<Instant>,
 }
 
 struct Waiting {
@@ -94,7 +105,53 @@ impl LiveTerminal {
             size: None,
             keeps_yolo: false,
             told: (None, false),
+            screens: None,
+            unfit: None,
+            whole: false,
+            asked: None,
         }
+    }
+
+    /// With the screen from the answer to "open", if its host sends changes.
+    pub fn with_screens(mut self, screens: Option<Screens>) -> Self {
+        self.screens = screens;
+        self
+    }
+
+    /// The frame with the whole text of its screen. If the change doesn't fit
+    /// what is here, the frame comes without a picture: the last complete one
+    /// stays, and the host never hears that this one arrived. None for a frame
+    /// from before the last screen.
+    pub fn rebuilt<'a>(&mut self, frame: &'a Value, now: Instant) -> Option<Cow<'a, Value>> {
+        // Nobody agreed on changes with the others. Their reader refuses them.
+        let ours = !frame["rows"].is_null() && frame["lease"] == self.lease.as_str();
+        let Some(screens) = self.screens.as_mut().filter(|_| ours) else {
+            return Some(Cow::Borrowed(frame));
+        };
+        match screens.take(frame) {
+            Ok(None) => None,
+            Ok(Some(whole)) => {
+                self.unfit = None;
+                self.whole = false;
+                Some(Cow::Owned(whole))
+            }
+            Err(_) => {
+                self.unfit.get_or_insert(now);
+                // Another whole one comes by itself when nobody confirms it.
+                self.whole = !frame["rows"]["base"].is_null();
+                let picture = ["rows", "compressed", "taken", "links", "wrapped"];
+                let mut rest = without(frame, &picture);
+                rest.insert("reset".into(), json!(false));
+                rest.insert("data".into(), json!(""));
+                Some(Cow::Owned(Value::Object(rest)))
+            }
+        }
+    }
+
+    /// How long until this viewer asks for a whole screen, if it needs one.
+    fn asks(&self, now: Instant) -> Option<Duration> {
+        let next = self.asked.map_or(now, |at| at + WHOLE);
+        self.whole.then(|| next.saturating_duration_since(now))
     }
 
     pub fn lease(&self) -> &str {
@@ -171,6 +228,11 @@ impl LiveTerminal {
         if let Some((cols, rows)) = self.size {
             request["size"] = json!({"cols": cols, "rows": rows});
         }
+        if self.asks(now).is_some_and(|wait| wait.is_zero()) {
+            request["whole"] = json!(true);
+            self.whole = false;
+            self.asked = Some(now);
+        }
         self.told = (self.size, self.keeps_yolo);
         self.fresh = None;
         self.spoke = now;
@@ -197,12 +259,21 @@ impl LiveTerminal {
             Some((_, since)) => beat.min(since + CONFIRMS),
             None => beat,
         };
-        next.saturating_duration_since(now)
+        let next = next.saturating_duration_since(now);
+        self.asks(now).map_or(next, |asks| asks.min(next))
     }
 
     /// Whether keys can still go out after the host turned some away.
     pub fn goes_on(&self) -> bool {
         !self.over
+    }
+
+    /// The time goes on while nobody here reads or says anything.
+    #[cfg(test)]
+    pub(crate) fn sleeps(&mut self, time: Duration) {
+        for sent in &mut self.waiting {
+            sent.at -= time;
+        }
     }
 
     /// Fails once the host answers no more, or cannot take keys any more.
@@ -212,6 +283,12 @@ impl LiveTerminal {
         ensure!(
             !self.waiting.front().is_some_and(late),
             "The other computer did not reply"
+        );
+        // Keys must not go on into a terminal that nobody sees any more.
+        let blind = |since: Instant| now.saturating_duration_since(since) >= ANSWERS;
+        ensure!(
+            !self.unfit.is_some_and(blind),
+            "The screen of the other computer did not arrive"
         );
         Ok(())
     }
@@ -290,6 +367,7 @@ impl LiveTerminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CHANGES, Sent, rows::tests as rows};
     use togle_session::INPUT_BYTES;
 
     fn ms(count: u64) -> Duration {
@@ -347,6 +425,111 @@ mod tests {
         let last = live.due(start).unwrap().unwrap();
         assert!(live.answers(&last.id));
         assert_eq!(live.pending_bytes(), 0);
+    }
+
+    /// A view of a host that sends changes, at its first screen.
+    fn building(now: Instant) -> LiveTerminal {
+        let first = rows::shown(1, 0, &["one", "two", "$ "]);
+        let mut open = rows::frame(&mut Sent::default(), &first);
+        open["changes"] = json!(CHANGES);
+        let screens = Screens::opened(&open).unwrap().1;
+        LiveTerminal::new("a".into(), 1, true, now).with_screens(screens)
+    }
+
+    /// A later screen with a mistake in it.
+    fn wrong(number: u64, whole: bool) -> Value {
+        let mut host = Sent::default();
+        rows::frame(&mut host, &rows::shown(1, 0, &["one", "two", "$ "]));
+        if !whole {
+            host.confirmed(1);
+        }
+        let next = rows::shown(number, 0, &["one", "two", "$ l"]);
+        let mut frame = rows::frame(&mut host, &next);
+        assert_eq!(frame["rows"]["base"].is_null(), whole);
+        frame["data"] = json!(format!("{}x", frame["data"].as_str().unwrap()));
+        frame["sequence"] = json!(number);
+        frame["taken"] = json!(1);
+        frame
+    }
+
+    #[test]
+    fn a_screen_that_does_not_fit_is_asked_for_at_most_once_a_second() {
+        let start = Instant::now();
+        let mut live = building(start);
+        assert_eq!(live.wait(start), BEAT);
+        let mut asked = Vec::new();
+        for step in 0..50 {
+            let now = start + ms(100 * step);
+            let frame = wrong(2 + step, false);
+            let rest = live.rebuilt(&frame, now).unwrap();
+            // All that it says beside its picture still counts.
+            assert_eq!((&rest["reset"], &rest["data"]), (&json!(false), &json!("")));
+            assert_eq!(rest["sequence"], 2 + step);
+            assert!(rest["taken"].is_null() && rest["rows"].is_null());
+            for sent in all(&mut live, now) {
+                assert_eq!(sent.request["from"], 1, "only a complete screen");
+                if sent.request["whole"] == true {
+                    asked.push(100 * step);
+                }
+                assert!(live.answers(&sent.id));
+            }
+        }
+        assert_eq!(asked, [0, 1_000, 2_000, 3_000, 4_000]);
+        // The next keys take the question with them.
+        let now = start + ms(4_950);
+        assert_eq!(live.wait(now), ms(50));
+        assert!(live.type_keys("l"));
+        assert!(live.due(now).unwrap().unwrap().request["whole"].is_null());
+        assert!(live.type_keys("s"));
+        let sent = live.due(start + ms(5_000)).unwrap().unwrap();
+        assert_eq!(
+            (&sent.request["op"], &sent.request["whole"]),
+            (&json!("sync"), &json!(true))
+        );
+
+        // The whole one ends it.
+        let last = rows::shown(60, 0, &["one", "two", "$ ls"]);
+        let frame = rows::frame(&mut Sent::default(), &last);
+        let shows = live.rebuilt(&frame, now).unwrap();
+        assert_eq!(shows["data"], last.rows.text());
+        live.came(Some(60), Some(2), now);
+        assert!(live.check(start + ms(14_000)).is_ok());
+        // One from before it says nothing.
+        assert!(live.rebuilt(&wrong(59, true), now).is_none());
+    }
+
+    #[test]
+    fn a_whole_screen_that_does_not_fit_is_never_asked_for_again() {
+        let start = Instant::now();
+        let mut live = building(start);
+        // The host sends the same one again after three seconds.
+        for at in [0, 3_000, 6_000, 9_000] {
+            let now = start + ms(at);
+            let frame = wrong(2, true);
+            assert_eq!(live.rebuilt(&frame, now).unwrap()["reset"], false);
+            for sent in all(&mut live, now) {
+                assert_eq!(sent.request["op"], "keep");
+                assert!(sent.request["whole"].is_null());
+                assert!(live.answers(&sent.id));
+            }
+            assert!(live.check(now).is_ok());
+        }
+        // Nobody types on into a terminal without its screen.
+        assert!(live.check(start + ANSWERS).is_err());
+    }
+
+    #[test]
+    fn a_change_that_nobody_agreed_on_stays_for_its_reader_to_refuse() {
+        let now = Instant::now();
+        let mut live = LiveTerminal::new("a".into(), 1, true, now);
+        let frame = wrong(2, true);
+        assert_eq!(*live.rebuilt(&frame, now).unwrap(), frame);
+        // So does one of a different view.
+        let mut live = building(now);
+        let mut other = wrong(2, false);
+        other["lease"] = json!("b");
+        assert_eq!(*live.rebuilt(&other, now).unwrap(), other);
+        assert_eq!(live.wait(now), BEAT);
     }
 
     #[test]

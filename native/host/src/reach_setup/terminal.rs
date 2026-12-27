@@ -4,7 +4,7 @@ use crate::cli::{Journal, YoloLease};
 use crate::process::{InputFull, Tell};
 use crate::renderer::Snapshot;
 use crate::server::SessionState;
-use crate::terminal_ansi::ansi;
+use crate::terminal_ansi;
 use anyhow::{Context, Result, ensure};
 use base64::{
     Engine,
@@ -18,12 +18,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write as _,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
-use togle_native_reach::DeviceKind;
+use togle_native_reach::{CHANGES, DeviceKind, Rows, Sent};
 use togle_session::{
-    CursorShape, Frame, INPUT_BYTES, SeenRequest, SharedTerminalPane, TERMINAL_SIDE, TerminalMarks,
+    CursorShape, Frame, INPUT_BYTES, ScreenView, SeenRequest, SharedTerminalPane, TERMINAL_SIDE,
+    TerminalMarks,
 };
 
 mod edit;
@@ -135,7 +136,14 @@ struct Lease {
     /// until the host actually accepts this contiguous input.
     held: Option<(InputFull, Burst)>,
     compressed: bool,
+    /// The screens on which the next one can build. Only for a viewer that
+    /// puts its screens together. The text is written without the host, so
+    /// they have a lock of their own.
+    sent: Option<Arc<Mutex<Sent>>>,
     size: Option<(u16, u16)>,
+    /// Goes with the view. Whoever writes the text of a picture sees by this
+    /// that the view is over, also without the host.
+    here: Arc<()>,
 }
 
 struct Burst {
@@ -201,7 +209,9 @@ impl Lease {
             attempt: None,
             held: None,
             compressed: true,
+            sent: None,
             size: None,
+            here: Arc::default(),
         }
     }
 }
@@ -337,7 +347,7 @@ impl Terminals {
     }
 
     /// When one of them hears something next about a terminal in which someone
-    /// types, and when about another one.
+    /// types or that waited too long, and when about another one.
     pub(crate) fn due(&self, now: Instant) -> (Option<Instant>, Option<Instant>) {
         let next = |types: bool| {
             let leases = self.leases.values();
@@ -345,8 +355,17 @@ impl Terminals {
             leases.filter_map(|lease| lease.due(now)).min()
         };
         let ended = (!self.ended.is_empty()).then_some(now);
-        let keys = next(true).into_iter().chain(ended).min();
+        // One that waits too long needs no more room than an echo.
+        let keys = [next(true), self.overdue(now), ended];
+        let keys = keys.into_iter().flatten().min();
         (keys, next(false).map(|at| at.max(self.rest)))
+    }
+
+    /// When a terminal in which nobody types goes out before the next echo.
+    fn overdue(&self, now: Instant) -> Option<Instant> {
+        let rest = self.leases.values().filter(|lease| !lease.types(now));
+        let next = rest.filter_map(|lease| Some(lease.live.as_ref()?.overdue(now)));
+        next.min().map(|at| at.max(self.rest + live::PATIENCE))
     }
 
     /// Notes which of the followed terminals drew something. A program says it
@@ -363,30 +382,37 @@ impl Terminals {
     }
 
     /// Goes through the followed terminals of all devices that are due, as far
-    /// as there is room. One in which someone types comes first. `say` returns
-    /// nothing if there is nothing new.
+    /// as there is room. One in which someone types comes first, unless another
+    /// one waits too long. `say` returns nothing if there is nothing new.
     pub(crate) fn speak<T>(
         &mut self,
         now: Instant,
         room: Room,
         mut say: impl FnMut(&mut Self, &View, &str) -> Option<T>,
     ) -> Vec<(View, T)> {
+        let overdue = self.overdue(now).is_some_and(|at| at <= now);
         let turns = self.leases.iter().filter_map(|(id, lease)| {
             let due = lease.due(now).filter(|due| *due <= now)?;
-            Some((!lease.types(now), due, id.clone(), lease.view.clone()))
+            let types = lease.types(now);
+            let later = types == overdue;
+            Some((later, due, id.clone(), lease.view.clone(), types))
         });
         let mut turns: Vec<_> = turns.collect();
         // The one that waits longest goes first when there is little room.
         turns.sort_unstable();
         let mut said = Vec::new();
-        for (rests, _, id, view) in turns {
-            // An echo never waits for another picture. That one follows at once.
-            let waits = rests && (room.rest == 0 || self.rest > now || !said.is_empty());
-            if waits || said.len() >= room.keys {
+        for (_, _, id, view, types) in turns {
+            if said.len() >= room.keys {
                 break;
             }
+            // An echo waits only for a picture that is overdue. Any other one
+            // follows at once.
+            let paced = !overdue && (room.rest == 0 || self.rest > now);
+            if !types && (paced || !said.is_empty()) {
+                continue;
+            }
             if let Some(note) = say(self, &view, &id) {
-                if rests {
+                if !types {
                     self.rest = now + live::STREAMING;
                 }
                 said.push((view, note));
@@ -464,7 +490,8 @@ impl Terminals {
         if let Some(refusal) = lease.retry(state, now)? {
             return Ok(Some(refusal.into()));
         }
-        let compressed = lease.compressed;
+        let (compressed, before) = (lease.compressed, lease.sent.clone());
+        let here = Arc::downgrade(&lease.here);
         let live = lease.live.as_mut().context(DISCONNECTED)?;
         let looks = live.looks(now);
         if looks && let Some(agent) = access.agents.get(&lease.session) {
@@ -477,6 +504,12 @@ impl Terminals {
         let mut shown = None;
         if wants {
             state.process.watch(&tell);
+            if live.after().is_none()
+                && let Some(before) = &before
+            {
+                // Something did not arrive, so nothing builds on it.
+                before.lock().unwrap().clear();
+            }
             match screen(state, id, live.after(), 0) {
                 Ok((frame, picture)) => {
                     let new = picture.is_some();
@@ -498,12 +531,14 @@ impl Terminals {
             merge(&mut frame, shown);
             let source = Source {
                 lease: id.to_owned(),
+                here,
                 request: None,
                 ends: true,
             };
             Shot {
                 source,
                 compressed,
+                before,
                 snapshot,
             }
         });
@@ -662,15 +697,21 @@ impl Terminals {
         };
         self.dress(sessions, peer, access, &mut frame, operation == "open")?;
         let lease = frame["lease"].as_str().unwrap_or_default();
-        let compressed = self.leases.get(lease).is_some_and(|own| own.compressed);
+        let own = self.leases.get(lease);
+        let compressed = own.is_some_and(|own| own.compressed);
+        // A page of the history is no screen to build on.
+        let before = own.filter(|_| operation == "open");
+        let before = before.and_then(|own| own.sent.clone());
         let source = Source {
             lease: lease.to_owned(),
+            here: own.map_or_else(Weak::new, |own| Arc::downgrade(&own.here)),
             request: Some(id.to_owned()),
             ends: operation == "open",
         };
         let shot = picture.map(|snapshot| Shot {
             source,
             compressed,
+            before,
             snapshot,
         });
         let mut notes = Vec::new();
@@ -714,6 +755,7 @@ impl Terminals {
         let size = window(peer, state, request, None);
         let follows = request["live"] == true;
         let attempt = (follows && request["attempts"] == true).then_some(0);
+        let builds = follows && compressed && request["changes"] == CHANGES;
         if follows {
             state.process.watch(&self.tell);
         }
@@ -721,6 +763,9 @@ impl Terminals {
         let live = follows.then(|| {
             frame["live"] = json!(true);
             frame["attempts"] = json!(attempt.is_some());
+            if builds {
+                frame["changes"] = json!(CHANGES);
+            }
             live::Live::new(frame["next"].as_u64().unwrap_or_default(), Instant::now())
         });
         self.leases.insert(
@@ -743,7 +788,9 @@ impl Terminals {
                 attempt,
                 held: None,
                 compressed,
+                sent: builds.then(Arc::default),
                 size,
+                here: Arc::default(),
             },
         );
         Ok(Some((frame, picture)))
@@ -891,6 +938,12 @@ impl Terminals {
         lease.size = window(peer, state, request, lease.size);
         if let Some(live) = &mut lease.live {
             live.confirmed(after);
+            if let Some(sent) = &lease.sent {
+                sent.lock().unwrap().confirmed(after);
+                if request["whole"] == true {
+                    live.whole();
+                }
+            }
             live.notice = notice.or(live.notice.take());
             let sent = live.sent();
             return Ok((operation != "sync").then(|| (lease.word(id, sent), None)));
@@ -1099,8 +1152,48 @@ impl std::fmt::Display for Unfit {
 
 impl std::error::Error for Unfit {}
 
+/// The rows of a screen and all that follows them.
+fn drawn(frame: &Frame, cursor: CursorShape, pastes: bool) -> Result<Rows> {
+    let mut end = terminal_ansi::cursor(frame);
+    // Standard DECSCUSR travels in the same snapshot on old and new
+    // devices. Each viewer schedules blinking on its own display clock.
+    if frame.cursor.is_some() {
+        end.push_str(match cursor {
+            CursorShape::Block => "\x1b[1 q",
+            CursorShape::Bar => "\x1b[5 q",
+            CursorShape::Underline => "\x1b[3 q",
+        });
+    }
+    if pastes {
+        // The viewer sends a paste the way the program takes it.
+        end.push_str("\x1b[?2004h");
+    }
+    let cols = frame.rows.first().map_or(0, Vec::len);
+    Ok(Rows::new(cols as u16, terminal_ansi::rows(frame)?, end))
+}
+
 /// A screen full of colors loses them before it is refused. This takes longer
 /// than a key may wait, so never call it while the host holds its table.
+/// `goes` puts the rows into a message and tells whether they fit.
+fn fitted(
+    frame: &Frame,
+    cursor: CursorShape,
+    pastes: bool,
+    mut goes: impl FnMut(Rows) -> Result<bool>,
+) -> Result<()> {
+    let mut frame = Cow::Borrowed(frame);
+    for plain in [false, true] {
+        if plain {
+            frame.to_mut().plain();
+        }
+        if goes(drawn(&frame, cursor, pastes)?)? {
+            return Ok(());
+        }
+    }
+    anyhow::bail!(Unfit("This terminal screen is too large"))
+}
+
+/// A screen for a viewer that shows each one by itself.
 fn picture(
     response: &mut Value,
     frame: &Frame,
@@ -1108,54 +1201,72 @@ fn picture(
     pastes: bool,
     compressed: bool,
 ) -> Result<()> {
-    #[cfg(test)]
-    unsent::writes();
-    let mut frame = Cow::Borrowed(frame);
-    for plain in [false, true] {
-        if plain {
-            frame.to_mut().plain();
+    fitted(frame, cursor, pastes, |rows| {
+        packed(response, rows.text(), compressed)
+    })
+}
+
+/// The same for a viewer that puts its screens together. It gets only the
+/// rows that changed since the last one that it confirmed. What went out
+/// without colors is compared without them too.
+fn change(
+    response: &mut Value,
+    sent: &mut Sent,
+    number: u64,
+    frame: &Frame,
+    view: ScreenView,
+) -> Result<()> {
+    let marks = shortened(view.marks);
+    fitted(frame, view.cursor, view.pastes, |rows| {
+        let new = togle_native_reach::Shown {
+            number,
+            scrolled: view.scrolled,
+            rows,
+            marks: marks.clone(),
+        };
+        let (about, text) = sent.next(&new);
+        let fits = new.rows.text().len() <= SCREEN && packed(response, text, true)?;
+        if fits {
+            if about["marks"] != true {
+                merge(response, json!(marks));
+            }
+            response["rows"] = about;
+            sent.keep(new);
         }
-        let mut viewport = ansi(&*frame)?;
-        // Standard DECSCUSR travels in the same snapshot on old and new
-        // devices. Each viewer schedules blinking on its own display clock.
-        if frame.cursor.is_some() {
-            viewport.push_str(match cursor {
-                CursorShape::Block => "\x1b[1 q",
-                CursorShape::Bar => "\x1b[5 q",
-                CursorShape::Underline => "\x1b[3 q",
-            });
-        }
-        if pastes {
-            // The viewer sends a paste the way the program takes it.
-            viewport.push_str("\x1b[?2004h");
-        }
-        if viewport.len() <= if compressed { SMALL } else { PLAIN } {
-            response["data"] = Value::String(viewport);
-            return Ok(());
-        }
-        ensure!(
-            compressed,
-            Unfit("Update this phone to display the terminal")
-        );
-        if viewport.len() > SCREEN {
-            continue;
-        }
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(viewport.as_bytes())?;
-        let data = STANDARD.encode(encoder.finish()?);
-        if data.len() <= MESSAGE {
-            response["data"] = Value::String(data);
-            response["compressed"] = json!(true);
-            return Ok(());
-        }
+        Ok(fits)
+    })
+}
+
+/// Puts this text into the message, if it fits.
+fn packed(response: &mut Value, text: String, compressed: bool) -> Result<bool> {
+    if text.len() <= if compressed { SMALL } else { PLAIN } {
+        response["data"] = Value::String(text);
+        return Ok(true);
     }
-    anyhow::bail!(Unfit("This terminal screen is too large"))
+    ensure!(
+        compressed,
+        Unfit("Update this phone to display the terminal")
+    );
+    if text.len() > SCREEN {
+        return Ok(false);
+    }
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(text.as_bytes())?;
+    let data = STANDARD.encode(encoder.finish()?);
+    let fits = data.len() <= MESSAGE;
+    if fits {
+        response["data"] = Value::String(data);
+        response["compressed"] = json!(true);
+    }
+    Ok(fits)
 }
 
 fn links(response: &mut Value, marks: TerminalMarks) {
-    if !marks.wrapped.is_empty() {
-        response["wrapped"] = json!(marks.wrapped);
-    }
+    merge(response, json!(shortened(marks)));
+}
+
+/// Only as many links as fit beside the screen.
+fn shortened(mut marks: TerminalMarks) -> TerminalMarks {
     let mut room = LINKS;
     let fits = marks.links.into_iter().take_while(|link| {
         let size = link.url.len() + 48;
@@ -1163,10 +1274,8 @@ fn links(response: &mut Value, marks: TerminalMarks) {
         room = room.saturating_sub(size);
         fits
     });
-    let links: Vec<_> = fits.collect();
-    if !links.is_empty() {
-        response["links"] = json!(links);
-    }
+    marks.links = fits.collect();
+    marks
 }
 
 /// Replies to requests such as history and tab edits travel independently
@@ -1202,8 +1311,10 @@ fn pane_session(sessions: &BTreeMap<u64, SessionState>, key: &str) -> Option<u64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reach_setup::broker::wakes;
     use flate2::read::DeflateDecoder;
     use std::{collections::VecDeque, io::Read as _};
+    use togle_native_reach::Screens;
     use togle_session::{Cell, CellStyle, ColorSource, Rgb, TerminalLink};
 
     #[test]
@@ -1226,67 +1337,136 @@ mod tests {
         assert_eq!(burst.request, "first");
     }
 
-    #[test]
-    fn a_letter_shows_at_once_beside_terminals_that_print_all_the_time() {
+    /// The terminals of several devices on one relay. Someone types in the
+    /// first one, and each device confirms its screens at once.
+    struct Shared {
+        terminals: Terminals,
+        /// The terminals with something that their devices do not have.
+        drew: BTreeSet<String>,
+        sent: VecDeque<Instant>,
+        /// A program drew, or someone typed.
+        changed: bool,
+        wakes: Option<Instant>,
+    }
+
+    impl Shared {
         /// What the relay takes from this computer in a second.
         const MESSAGES: usize = 34;
         const SECOND: Duration = Duration::from_secs(1);
-        let ms = Duration::from_millis;
-        let start = Instant::now();
-        // Someone types on one device while the others only watch.
-        for watched in [1, 2, 6] {
+
+        fn new(devices: u64, start: Instant) -> Self {
             let mut terminals = Terminals::new(&Signal::default());
             terminals.rest = start;
-            for session in 0..=watched {
+            for session in 0..devices {
                 let view = View {
-                    device: format!("device {session}"),
+                    device: session.to_string(),
                     connection: "test".into(),
                 };
                 let lease = Lease::followed(view, session, start);
                 terminals.leases.insert(session.to_string(), lease);
             }
-            let mut sent = VecDeque::new();
+            Self {
+                terminals,
+                drew: BTreeSet::new(),
+                sent: VecDeque::new(),
+                changed: true,
+                wakes: None,
+            }
+        }
+
+        fn live(&mut self, id: &str) -> &mut live::Live {
+            let lease = self.terminals.leases.get_mut(id).unwrap();
+            lease.live.as_mut().unwrap()
+        }
+
+        fn types(&mut self, now: Instant) {
+            self.live("0").typed(1, now);
+            self.changed = true;
+        }
+
+        fn draws(&mut self, session: u64, now: Instant) {
+            let id = session.to_string();
+            self.live(&id).changed(now);
+            // A program says it once, until someone looks at its screen.
+            self.changed |= self.drew.insert(id);
+        }
+
+        /// How long until the relay takes so many messages more.
+        fn spare_in(sent: &VecDeque<Instant>, now: Instant, messages: usize) -> Duration {
+            let missing = messages.saturating_sub(Self::MESSAGES - sent.len());
+            let at = missing.checked_sub(1).map(|at| sent[at]);
+            at.map_or(Duration::ZERO, |at| at + Self::SECOND - now)
+        }
+
+        /// The broker goes round once. Returns who hears something, and
+        /// whether it is a new screen.
+        fn tell(&mut self, now: Instant) -> Vec<(String, bool)> {
+            let sent = &mut self.sent;
+            while sent.front().is_some_and(|at| now >= *at + Self::SECOND) {
+                sent.pop_front();
+            }
+            for lease in self.terminals.leases.values_mut() {
+                let live = lease.live.as_mut().unwrap();
+                live.confirmed(live.sent());
+            }
+            let changed = std::mem::take(&mut self.changed);
+            if !changed && self.wakes.is_none_or(|at| at > now) {
+                return Vec::new();
+            }
+            let room = Room::of(Self::MESSAGES - sent.len());
+            if room.keys == 0 {
+                self.wakes = wakes((Some(now), None), now, |messages| {
+                    Self::spare_in(sent, now, messages)
+                });
+                return Vec::new();
+            }
+            let drew = &mut self.drew;
+            let said = self.terminals.speak(now, room, |terminals, _, id| {
+                let live = terminals.leases.get_mut(id)?.live.as_mut()?;
+                live.looks(now);
+                if !live.wants(now) {
+                    return None;
+                }
+                let drew = drew.remove(id);
+                live.drawn(drew.then_some(live.sent() + 1), now);
+                live.tell(now);
+                Some(drew)
+            });
+            sent.extend(said.iter().map(|_| now));
+            let due = self.terminals.due(now);
+            self.wakes = wakes(due, now, |messages| Self::spare_in(sent, now, messages));
+            let said = said.into_iter();
+            said.map(|(view, drew)| (view.device, drew)).collect()
+        }
+    }
+
+    #[test]
+    fn a_letter_shows_at_once_beside_terminals_that_print_all_the_time() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // Someone types on one device while the others only watch.
+        for watched in [1, 2, 6] {
+            let mut shared = Shared::new(watched + 1, start);
             let (mut echo, mut echoes, mut slowest) = (None, 0, Duration::ZERO);
             let mut others = BTreeMap::<String, usize>::new();
             for step in 0..6_000 {
                 let now = start + ms(step);
-                for (id, lease) in &mut terminals.leases {
-                    let live = lease.live.as_mut().unwrap();
-                    live.confirmed(live.sent());
-                    if id != "0" {
-                        live.changed(now);
-                        continue;
-                    }
-                    // A letter each 120 ms. The program shows it after 6 ms.
-                    match step.checked_sub(2_500).map(|step| step % 120) {
-                        Some(0) => live.typed(1, now),
-                        Some(6) => {
-                            live.changed(now);
-                            echo.get_or_insert(now);
-                        }
-                        _ => {}
-                    }
+                for session in 1..=watched {
+                    shared.draws(session, now);
                 }
-                while sent.front().is_some_and(|at| now >= *at + SECOND) {
-                    sent.pop_front();
-                }
-                let room = Room::of(MESSAGES - sent.len());
-                let said = terminals.speak(now, room, |terminals, _, id| {
-                    let live = terminals.leases.get_mut(id)?.live.as_mut()?;
-                    live.looks(now);
-                    if !live.wants(now) {
-                        return None;
+                // A letter each 120 ms. The program shows it after 6 ms.
+                match step.checked_sub(2_500).map(|step| step % 120) {
+                    Some(0) => shared.types(now),
+                    Some(6) => {
+                        shared.draws(0, now);
+                        echo.get_or_insert(now);
                     }
-                    let drew = id != "0" || echo.is_some();
-                    live.drawn(drew.then_some(live.sent() + 1), now);
-                    live.tell(now);
-                    Some(drew)
-                });
-                for (view, drew) in said {
-                    sent.push_back(now);
-                    if view.device != "device 0" {
+                    _ => {}
+                }
+                for (device, drew) in shared.tell(now) {
+                    if device != "0" {
                         if step < 2_500 {
-                            *others.entry(view.device).or_default() += 1;
+                            *others.entry(device).or_default() += 1;
                         }
                     } else if drew {
                         slowest = slowest.max(now - echo.take().unwrap());
@@ -1302,6 +1482,70 @@ mod tests {
             let least = others.values().min().unwrap();
             assert!(others.len() as u64 == watched && least * others.len() + 6 >= all);
         }
+    }
+
+    #[test]
+    fn terminals_go_on_beside_someone_who_types_into_a_program_that_never_rests() {
+        const STEPS: u64 = 6_000;
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // A wheel, a key that stays down, letters, and slow letters.
+        for every in [16, 33, 120, 300] {
+            for watched in [1, 2, 6] {
+                let mut shared = Shared::new(watched + 1, start);
+                let mut echoes = 0;
+                // When any of the others got something, and when each one did.
+                let mut any = vec![0];
+                let mut each = vec![vec![0]; watched as usize + 1];
+                for step in 0..STEPS {
+                    let now = start + ms(step);
+                    if step % every == 0 {
+                        shared.types(now);
+                    }
+                    for session in 0..=watched {
+                        shared.draws(session, now);
+                    }
+                    for (device, drew) in shared.tell(now) {
+                        if device == "0" {
+                            echoes += usize::from(drew);
+                        } else {
+                            any.push(step);
+                            each[device.parse::<usize>().unwrap()].push(step);
+                        }
+                    }
+                }
+                let longest = |mut told: Vec<u64>| {
+                    told.push(STEPS);
+                    told.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap()
+                };
+                let longest_of_all = longest(any);
+                assert!(longest_of_all < 800, "{every} {watched}: {longest_of_all}");
+                // They take turns.
+                for told in each.into_iter().skip(1) {
+                    let own = longest(told);
+                    assert!(own < 800 * watched, "{every} {watched}: {own}");
+                }
+                // The echo keeps the most of its 26 messages in a second.
+                assert!(echoes >= 120, "{every} {watched}: {echoes}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_waits_too_long_needs_no_more_room_than_an_echo() {
+        let start = Instant::now();
+        let at = |count| Some(start + Duration::from_millis(count));
+        let mut shared = Shared::new(1, start);
+        shared.draws(0, at(60).unwrap());
+        // The second time counts while there is room for all of them.
+        let due = |shared: &Shared| shared.terminals.due(at(410).unwrap());
+        assert_eq!(due(&shared), (at(415), at(65)));
+        // A program that is busy then does not have to wait all over again.
+        shared.live("0").later(at(410).unwrap());
+        assert_eq!(due(&shared), (at(425), at(425)));
+        // Another one went out before it.
+        shared.terminals.rest = at(445).unwrap();
+        assert_eq!(due(&shared), (at(795), at(445)));
     }
 
     #[test]
@@ -1373,8 +1617,165 @@ mod tests {
         Ok(())
     }
 
+    /// The message of this screen to a device that puts its screens together.
+    fn sends(sent: &mut Sent, number: u64, frame: &Frame, view: &ScreenView) -> Result<Value> {
+        let (cols, rows) = (frame.rows[0].len(), frame.rows.len());
+        let mut message = json!({"next": number, "scrolled": view.scrolled,
+            "size": {"cols": cols, "rows": rows}});
+        change(&mut message, sent, number, frame, view.clone())?;
+        Ok(message)
+    }
+
+    /// The text of a screen for a device that shows each one by itself.
+    fn alone(frame: &Frame, view: &ScreenView) -> Result<String> {
+        let mut sent = json!({});
+        picture(&mut sent, frame, view.cursor, view.pastes, true)?;
+        let data = sent["data"].as_str().context("No text")?;
+        if sent["compressed"] != true {
+            return Ok(data.to_owned());
+        }
+        let mut text = String::new();
+        DeflateDecoder::new(STANDARD.decode(data)?.as_slice()).read_to_string(&mut text)?;
+        Ok(text)
+    }
+
     #[test]
-    fn a_large_screen_reaches_another_device_even_without_its_colors() {
+    fn a_screen_from_its_changed_rows_looks_like_the_one_on_its_host() -> Result<()> {
+        let Some(path) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let load = || unsafe { togle_native_ghostty::Terminal::load(Path::new(&path), 30, 6) };
+        let (mut host, mut device) = (load()?, load()?);
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        let red = format!("\x1b[41;1m{}\x1b[0m\r\n", "x".repeat(30));
+        let first = "雪雪 x\u{301} snow\r\n\x1b[32mgreen\x1b[0m and plain\r\nthe last row";
+        let mut changes = 0;
+        const RED_IS_GREEN: &str = "\x1b]4;1;rgb:00/ff/00\x1b\\";
+        for (number, drawn) in [
+            format!("{red}{first}"),
+            // Another wide letter in color, and the row ends without one.
+            "\x1b[2;1H\x1b[44m雪\x1b[0m!".into(),
+            // A row that is full of color.
+            "\x1b[3;1H\x1b[1;7mnew words to the end of row 3!\x1b[0m".into(),
+            // Another color for the same number changes no row.
+            RED_IS_GREEN.into(),
+            "\x1b[4;9Hx\u{301}".into(),
+            "\x1b[1;1H\x1b[2K".into(),
+            // Three lines scroll out, and one comes in.
+            "\x1b[6;1H\r\n\r\n\r\nprinted".into(),
+            // A program takes the whole screen and gives it back.
+            "\x1b[?1049h\x1b[2J\x1b[1;1H\x1b[45mother\x1b[0m".into(),
+            "\x1b[?1049l".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            host.write(drawn.as_bytes());
+            let (frame, view) = host.screen()?;
+            let number = number as u64 + 1;
+            let message = sends(&mut sent, number, &frame, &view)?;
+            changes += usize::from(!message["rows"]["base"].is_null());
+            if drawn == RED_IS_GREEN {
+                assert!(message["rows"]["base"] == number - 1);
+                assert!(message["rows"]["at"].is_null(), "{message}");
+            }
+            let whole = screens.take(&message)?.context("A late screen")?;
+            sent.confirmed(number);
+            assert_eq!(whole["data"], alone(&frame, &view)?);
+            device.write(whole["data"].as_str().unwrap().as_bytes());
+            let shown = device.frame()?;
+            assert_eq!(shown.cursor, frame.cursor, "{number}");
+            for (own, other) in frame.rows.iter().flatten().zip(shown.rows.iter().flatten()) {
+                assert_eq!(own.style, other.style, "{number}");
+                assert_eq!(own.text.trim(), other.text.trim(), "{number}");
+            }
+        }
+        assert!(changes >= 5, "{changes}");
+        Ok(())
+    }
+
+    fn noise(at: usize) -> u32 {
+        ((at as u32 + 1).wrapping_mul(2_654_435_761) >> 16) % 26
+    }
+
+    #[test]
+    fn a_letter_in_a_large_window_costs_one_row() -> Result<()> {
+        let cell = |x: usize, y: usize| Cell {
+            style: CellStyle {
+                foreground: ColorSource::Palette((x / 7 % 9) as u8),
+                ..CellStyle::default()
+            },
+            // Letters that hardly repeat, as in real text.
+            text: char::from(b'a' + noise(x + 313 * y) as u8).into(),
+            foreground: Rgb::default(),
+            background: Rgb::default(),
+            selected: false,
+        };
+        let rows = (0..86).map(|y| (0..313).map(|x| cell(x, y)).collect());
+        let mut frame = Frame {
+            rows: rows.collect(),
+            background: Rgb::default(),
+            cursor: Some((4, 85)),
+        };
+        let view = ScreenView {
+            pastes: true,
+            marks: TerminalMarks {
+                links: Vec::new(),
+                wrapped: vec![3],
+            },
+            ..ScreenView::default()
+        };
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        let whole = sends(&mut sent, 7, &frame, &view)?;
+        assert_eq!(whole["wrapped"], json!([3]));
+        let shown = screens.take(&whole)?.context("A late screen")?;
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        sent.confirmed(7);
+        frame.rows[85][4].text = "!".into();
+        frame.cursor = Some((5, 85));
+        let letter = sends(&mut sent, 8, &frame, &view)?;
+        assert_eq!(letter["rows"]["at"], json!([85]));
+        assert!(letter["wrapped"].is_null());
+        let (letter_bytes, bytes) = (letter.to_string().len(), whole.to_string().len());
+        assert!(letter_bytes * 8 < bytes, "{letter_bytes} of {bytes}");
+        let shown = screens.take(&letter)?.context("A late screen")?;
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        assert_eq!(shown["wrapped"], json!([3]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_screen_without_its_colors_is_one_to_build_on() -> Result<()> {
+        let mut frame = colorful();
+        let view = ScreenView::default();
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        for number in 1..4 {
+            let message = sends(&mut sent, number, &frame, &view)?;
+            assert_eq!(message["rows"]["base"].is_null(), number == 1);
+            let shown = screens.take(&message)?.context("A late screen")?;
+            let text = shown["data"].as_str().context("No text")?;
+            assert!(!text.contains(";2;"));
+            assert_eq!(text, alone(&frame, &view)?);
+            sent.confirmed(number);
+            frame.rows[9][number as usize].text = "!".into();
+        }
+        // The colors come back with a screen that has room for them.
+        for cell in frame.rows.iter_mut().skip(1).flatten() {
+            cell.style = CellStyle::default();
+        }
+        let message = sends(&mut sent, 4, &frame, &view)?;
+        let shown = screens.take(&message)?.context("A late screen")?;
+        assert!(
+            shown["data"]
+                .as_str()
+                .is_some_and(|text| text.contains(";2;"))
+        );
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        Ok(())
+    }
+
+    /// More colors than fit one message.
+    fn colorful() -> Frame {
         let cell = |x: u32, y: u32| Cell {
             style: CellStyle {
                 foreground: ColorSource::Direct,
@@ -1387,11 +1788,16 @@ mod tests {
             selected: false,
         };
         let rows = (0..110).map(|y| (0..426).map(|x| cell(x, y)).collect());
-        let frame = Frame {
+        Frame {
             rows: rows.collect(),
             background: Rgb(0, 0, 0),
             cursor: Some((3, 4)),
-        };
+        }
+    }
+
+    #[test]
+    fn a_large_screen_reaches_another_device_even_without_its_colors() {
+        let frame = colorful();
         let mut sent = json!({});
         picture(&mut sent, &frame, CursorShape::Bar, true, true).unwrap();
         let bytes = STANDARD.decode(sent["data"].as_str().unwrap()).unwrap();

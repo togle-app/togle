@@ -172,7 +172,8 @@ impl Ahead {
             return Some(false);
         }
         let place = spot.as_ref().and_then(Spot::place);
-        if place.is_some_and(|place| place.sure && place.inserts != Some(false)) {
+        let boxed = place.is_some_and(|place| place.sure && place.inserts != Some(false));
+        if boxed || spot::open_box(frame) {
             return Some(true);
         }
         spot::asks(&frame.rows).then_some(false)
