@@ -482,6 +482,21 @@ impl Scene {
             .1
     }
 
+    /// The row of the prompt as the last frame painted it, without blanks.
+    fn prompt(&self) -> String {
+        let y = self.place("›").center().y;
+        let row = self
+            .painted
+            .iter()
+            .filter(|(_, at)| at.y_range().contains(y));
+        let mut row: Vec<_> = row.collect();
+        row.sort_by(|(_, a), (_, b)| a.left().total_cmp(&b.left()));
+        // The cursor paints the letter below it once more.
+        row.dedup();
+        let letters = row.iter().flat_map(|(text, _)| text.chars());
+        letters.filter(|letter| !letter.is_whitespace()).collect()
+    }
+
     fn got(&self, terminal: usize) -> String {
         self.net().far[terminal].cli.got.clone()
     }
@@ -568,6 +583,30 @@ fn keys_after_a_long_idle_leave_at_once_and_arrive_in_order() {
         let prompt = format!("{mark} fix the test again");
         scene.until("the prompt", |scene| scene.rows(None).contains(&prompt));
     }
+}
+
+/// Someone sees a letter in the frame that took its key, and not one frame
+/// later. That frame is drawn twice, and its key goes out once.
+#[test]
+fn a_letter_stands_in_the_frame_that_took_its_key() {
+    let Some(mut scene) = Scene::one(true, 250, 3) else {
+        return;
+    };
+    // The program has to show one letter first.
+    scene.write("a");
+    let echo = "› a".to_owned();
+    scene.until("the first echo", |scene| scene.rows(None).contains(&echo));
+    scene.rest(Duration::from_millis(100));
+    assert_eq!(scene.prompt(), "›a");
+    for (letter, row) in [("b", "›ab"), ("c", "›abc")] {
+        scene.write(letter);
+        assert_eq!(scene.prompt(), row);
+        assert!(scene.rows(None).contains(&echo), "the real one comes later");
+    }
+    scene.until("all keys", |scene| scene.got(0) == "abc");
+    scene.rest(LATE);
+    assert_eq!(scene.got(0), "abc");
+    assert_eq!(scene.prompt(), "›abc");
 }
 
 #[test]

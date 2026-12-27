@@ -870,7 +870,11 @@ impl Pane {
             self.move_by(touched.scroll);
             ui.ctx().request_repaint();
         }
-        self.write(ui.ctx(), &(touched.words + &touched.turns));
+        let words = touched.words + &touched.turns;
+        self.write(ui.ctx(), &words);
+        if !words.is_empty() {
+            self.draw_again(ui.ctx(), row.as_ref());
+        }
         if let Some(files) = touched.files {
             self.attach(files);
             if !touched.elsewhere {

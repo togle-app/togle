@@ -1,9 +1,11 @@
 //! Typed words show at once, before the other device does.
 use super::Pane;
+use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_terminal::{Cell, Frame};
 
 /// The row that takes the place of a real one while a frame is drawn.
+#[derive(PartialEq)]
 pub(super) struct Row {
     pub(super) place: usize,
     cells: Vec<Cell>,
@@ -76,6 +78,15 @@ impl Pane {
             cursor: line.cursor,
         });
         (row, self.ahead.changes_in(now))
+    }
+
+    /// Someone typed after the pane drew this `row`. The new letters show in
+    /// the same frame, because egui draws it a second time. That pass has no
+    /// keys in it, so nothing goes out twice.
+    pub(super) fn draw_again(&self, ctx: &egui::Context, row: Option<&Row>) {
+        if self.ahead().0.as_ref() != row {
+            ctx.request_discard("a typed letter");
+        }
     }
 }
 
