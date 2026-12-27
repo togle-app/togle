@@ -49,6 +49,8 @@ struct Transcript {
     exit_code: Option<u32>,
     /// The last screen that its agent's journal had, or can have next.
     looked: Option<(u64, Option<Snapshot>)>,
+    /// How often anything went to the program.
+    typed: u64,
 }
 
 impl Transcript {
@@ -93,6 +95,17 @@ impl Transcript {
         self.next += bytes.len() as u64;
         let excess = self.bytes.len().saturating_sub(OUTPUT_BYTES);
         self.bytes.drain(..excess);
+    }
+
+    /// Something goes to the program. A screen from before that says nothing
+    /// about it any more.
+    fn takes(&mut self) {
+        self.used = true;
+        self.pending_input = true;
+        self.typed += 1;
+        if let Some((_, picture)) = &mut self.looked {
+            *picture = None;
+        }
     }
 
     /// Nothing was drawn or typed since this revision.
@@ -448,6 +461,17 @@ impl AgentPort {
         Some((frame, editing))
     }
 
+    /// The newest screen that nobody has read yet, also if the terminal has
+    /// drawn since. It is good enough to show what the agent does. Nobody may
+    /// type by it.
+    pub(crate) fn earlier_frame(&self) -> Option<(togle_session::Frame, bool)> {
+        let mut output = self.transcript.lock().unwrap();
+        let picture = output.looked.as_mut()?.1.take()?;
+        let editing = output.manual_edit;
+        drop(output);
+        Some((picture.raw().frame?, editing))
+    }
+
     /// Only paste into the same unmodified prompt that was inspected. False
     /// means that no input was queued. The caller must validate a fresh
     /// screen before considering any further action.
@@ -463,8 +487,7 @@ impl AgentPort {
             anyhow::anyhow!("Terminal input is busy. Check the session and try again.")
         })?;
         output.entered = output.entered.wrapping_add(enters.into());
-        output.used = true;
-        output.pending_input = true;
+        output.takes();
         Ok(true)
     }
 }
@@ -1572,8 +1595,7 @@ impl Line {
                 }
             })?;
         output.revision = output.revision.wrapping_add(1);
-        output.used = true;
-        output.pending_input = true;
+        output.takes();
         if let (Some(monitor), Some(turn)) = (&mut output.monitor, next) {
             monitor.turn = turn;
         }

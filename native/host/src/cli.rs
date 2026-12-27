@@ -540,23 +540,24 @@ impl State {
         let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
         let new = self.observed != Some(revision);
         let read = !new || self.read_screen(port, revision, provider);
-        // Without a look at it, the last screen counts for a moment. So no
-        // state goes back only because the terminal drew something just now.
-        let kept = !read
-            && !crate::process::ahead::waits()
-            && self.observed.is_some()
-            && !self.evidence.began()
-            && self
-                .unread
-                .get_or_insert_with(std::time::Instant::now)
-                .elapsed()
-                < UNREAD;
+        let (mut earlier, mut kept) = (false, false);
         if read {
             self.unread = None;
+        } else if !crate::process::ahead::waits() {
+            let shows = !self.evidence.began();
+            earlier = shows && self.read_earlier(port, provider);
+            let now = std::time::Instant::now();
+            let since = self.unread.get_or_insert(now);
+            if earlier {
+                *since = now;
+            }
+            // Without a look at it, the last screen counts for a moment. So no
+            // state goes back only because the terminal drew something just now.
+            kept = shows && !earlier && since.elapsed() < UNREAD;
         }
         let fresh = new && !kept;
         // A busy renderer can recover without another byte of output.
-        let screen = if read || kept {
+        let screen = if read || earlier || kept {
             self.screen
         } else {
             prompt::Prompt::Unknown
@@ -630,20 +631,34 @@ impl State {
         let Some((frame, editing)) = port.frame(revision) else {
             return false;
         };
-        self.shown = provider.and_then(|provider| requests::shown(&frame, provider));
+        self.see(&frame, editing, provider);
+        self.observed = Some(revision);
+        true
+    }
+
+    /// The same with a screen that is not the last one. It never counts as
+    /// observed, so nothing is typed by it.
+    fn read_earlier(&mut self, port: &AgentPort, provider: Option<Provider>) -> bool {
+        let Some((frame, editing)) = port.earlier_frame() else {
+            return false;
+        };
+        self.see(&frame, editing, provider);
+        true
+    }
+
+    fn see(&mut self, frame: &togle_session::Frame, editing: bool, provider: Option<Provider>) {
+        self.shown = provider.and_then(|provider| requests::shown(frame, provider));
         self.screen = match provider {
             _ if self.shown.is_some() => prompt::Prompt::Waiting,
-            Some(provider) => prompt::inspect(&frame, provider, editing),
+            Some(provider) => prompt::inspect(frame, provider, editing),
             None => prompt::Prompt::Unknown,
         };
-        self.open = !editing && provider.is_some_and(|provider| prompt::open(&frame, provider));
+        self.open = !editing && provider.is_some_and(|provider| prompt::open(frame, provider));
         self.need = if self.shown.is_some() {
             togle_session::TerminalNeed::Approval
         } else {
-            prompt::need(&frame)
+            prompt::need(frame)
         };
-        self.observed = Some(revision);
-        true
     }
 }
 

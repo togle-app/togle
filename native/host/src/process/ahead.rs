@@ -32,6 +32,7 @@ pub(crate) fn waits() -> bool {
 pub(crate) struct Look {
     transcript: Arc<Mutex<Transcript>>,
     revision: u64,
+    typed: u64,
     picture: Receiver<Result<Snapshot>>,
 }
 
@@ -47,10 +48,12 @@ impl Line {
         if known || !output.still(revision) {
             return None;
         }
+        let typed = output.typed;
         drop(output);
         Some(Look {
             transcript: self.transcript.clone(),
             revision,
+            typed,
             picture: self.renderer.as_ref()?.ask(None, 0, false).ok()?,
         })
     }
@@ -63,12 +66,16 @@ impl Line {
 }
 
 impl Look {
-    /// Only a screen that is still the newest one counts.
+    /// A screen counts until a newer one comes, or until someone types.
     pub(crate) fn keep(self, until: Instant) {
         let left = until.saturating_duration_since(Instant::now());
         if let Ok(Ok(picture)) = self.picture.recv_timeout(left) {
             let mut output = self.transcript.lock().unwrap();
-            if output.still(self.revision) {
+            let newer = output
+                .looked
+                .as_ref()
+                .is_none_or(|look| look.0 < self.revision);
+            if newer && output.typed == self.typed {
                 output.looked = Some((self.revision, Some(picture)));
             }
         }
