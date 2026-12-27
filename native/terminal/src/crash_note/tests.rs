@@ -548,6 +548,8 @@ fn the_launcher_adds_the_exit_code() {
             .unwrap();
         let said = String::from_utf8_lossy(&ended.stderr).into_owned();
         assert!(ended.status.success(), "{said}");
+        // A code that could not be written down is only a warning.
+        print!("{}", String::from_utf8_lossy(&ended.stdout));
     };
     // The code of a stack overflow. A real one would leave a crash report of
     // Windows for each run of this test.

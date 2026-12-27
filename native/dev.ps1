@@ -90,7 +90,16 @@ function Add-DevWindowEnd([Diagnostics.Process] $Window) {
         $mark = Join-Path $data "open-windows\$($Window.Id)-$began"
         if (Test-Path -LiteralPath $mark -PathType Leaf) {
             $ended = [DateTimeOffset]::new($Window.ExitTime).ToUnixTimeMilliseconds()
-            [IO.File]::AppendAllText($mark, "ended $ended $($Window.ExitCode)`n")
+            # Another program, such as a virus scanner, can hold a new file for a moment.
+            for ($attempt = 1; ; $attempt++) {
+                try {
+                    [IO.File]::AppendAllText($mark, "ended $ended $($Window.ExitCode)`n")
+                    break
+                } catch [IO.IOException] {
+                    if ($attempt -ge 10) { throw }
+                    Start-Sleep -Milliseconds 50
+                }
+            }
         }
     } catch {
         Write-Warning "Native Dev could not write down how the window ended. $($_.Exception.Message)"
