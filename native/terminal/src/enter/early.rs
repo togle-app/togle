@@ -204,6 +204,10 @@ impl Early {
         ctx.cumulative_frame_nr() <= last + 1
     }
 
+    pub fn holds(&self) -> bool {
+        !self.events.is_empty()
+    }
+
     /// Runs once in a frame, before the page draws the terminal.
     pub fn step(&mut self, ctx: &Context, place: &Place) -> Step {
         let frame = ctx.cumulative_frame_nr();

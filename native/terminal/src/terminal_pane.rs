@@ -263,6 +263,8 @@ impl Pane {
             None => First::Opens,
             // A shell keeps what comes before its prompt.
             Some(_) if live.agent_pid.is_none() => First::Takes,
+            // Older lines don't show the prompt.
+            Some(_) if live.history_rows > 0 || live.shown() > 0 => First::Opens,
             Some(frame) => First::of_agent(frame),
         }
     }
@@ -556,6 +558,14 @@ impl Pane {
             ui.ctx().request_repaint();
         }
         None
+    }
+
+    /// Goes on to the newest lines.
+    pub(crate) fn to_end(&mut self, ctx: &egui::Context) {
+        if let Some(live) = self.live.as_mut().filter(|live| live.history_rows > 0) {
+            live.history(0);
+            self.keep_place(ctx);
+        }
     }
 
     /// Another look at this terminal starts at the same line.

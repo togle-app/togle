@@ -1,7 +1,7 @@
 //! Paired windows share the local layout, divider and control components.
 //! IDs in the tree are view-only. Mutations use the opaque pane IDs and
 //! the latest review token on the master lease.
-use super::{Pane, Terminals};
+use super::{Pane, Terminals, live::AGAIN};
 use crate::devices::entry::early_words;
 use crate::enter::{First, OPENING, Place, Wish};
 use crate::terminal_layout::{self as layout, Axis, Command, Controls, PaneId, Title, Tree};
@@ -260,13 +260,26 @@ impl Terminals {
     pub(in crate::devices) fn place(&self, page: Rect) -> Place {
         let front = self.front();
         let pane = self.panes.values().find(|pane| pane.view_id() == front);
+        // After a while the program can show something else than this.
+        let again = pane.is_some_and(|pane| pane.screen.frame.is_some() && !pane.shows());
         Place {
             terminal: early_words(front),
             page,
             keyboard: pane.and_then(|pane| pane.screen.keyboard()),
             settled: pane.is_some_and(|pane| !pane.focus),
             first: pane.map_or(First::Opens, Pane::first),
-            most: OPENING,
+            most: if again { AGAIN.as_secs_f64() } else { OPENING },
+        }
+    }
+
+    /// The terminal in front goes on to its newest lines.
+    pub(in crate::devices) fn to_end(&mut self) {
+        let front = self.front();
+        let mut panes = self.panes.values_mut();
+        if let Some(pane) = panes.find(|pane| pane.view_id() == front)
+            && pane.position() > 0
+        {
+            pane.seek(0);
         }
     }
 
@@ -342,13 +355,18 @@ impl Pane {
         if self.fault.is_some() || self.read_only {
             return First::Never;
         }
-        match &self.screen.frame {
-            Some(frame) if self.handle.is_some() => match self.agent {
-                Some(_) => First::of_agent(frame),
-                None => First::Takes,
-            },
+        match (&self.screen.frame, self.agent) {
+            (Some(_), None) if self.shows() => First::Takes,
+            // Older lines don't show the prompt.
+            (Some(frame), Some(_)) if self.shows() && self.history == 0 => First::of_agent(frame),
             _ => First::Opens,
         }
+    }
+
+    /// Its screen came over the connection of now. The one before can stand
+    /// there until then.
+    fn shows(&self) -> bool {
+        self.handle.is_some() && self.screen.frame.is_some() && !self.earlier
     }
 
     pub(super) fn takes_keys(&self) -> bool {

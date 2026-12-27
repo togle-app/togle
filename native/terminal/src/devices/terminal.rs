@@ -1211,6 +1211,9 @@ mod tests {
                     if let Some(why) = self.wish.follow(ctx, &place) {
                         self.group.tell_front(UNSENT, why);
                     }
+                    if self.wish.holds() {
+                        self.group.to_end();
+                    }
                     self.group.show(ui, None, &mut self.wish);
                 });
             })
@@ -1291,6 +1294,31 @@ mod tests {
         page.pane(false).fault = None;
         page.ready();
         assert_eq!(page.input(), ["", ""]);
+    }
+
+    #[test]
+    fn letters_wait_for_the_new_screen_of_a_terminal_that_opens_again() {
+        let mut page = Page::new();
+        page.ready();
+        // Someone comes back to it. The last screen stands there meanwhile,
+        // further back than its end.
+        let pane = page.pane(false);
+        (pane.handle, pane.history, pane.scroll) = (None, 5, Some(5));
+        page.opens();
+        page.types("ls");
+        assert_eq!(page.group.place(egui::Rect::EVERYTHING).most, 10.);
+        assert_eq!(page.pane(false).position(), 0);
+        // The device opened it, and its new screen is still on the way.
+        let pane = page.pane(false);
+        (pane.handle, pane.earlier) = (Some(7), true);
+        page.types(" -a");
+        page.draws(Vec::new());
+        assert_eq!(page.input(), ["", ""]);
+        let pane = page.pane(false);
+        (pane.earlier, pane.history, pane.scroll) = (false, 0, None);
+        page.ready();
+        assert_eq!(page.input(), ["ls -a", ""]);
+        assert_eq!(page.group.place(egui::Rect::EVERYTHING).most, 30.);
     }
 
     #[test]

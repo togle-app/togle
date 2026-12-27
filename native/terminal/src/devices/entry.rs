@@ -250,6 +250,9 @@ impl PairedSessions {
             if let Some(why) = keys.follow(ui.ctx(), &place) {
                 self.terminals.tell_front(UNSENT, why);
             }
+            if keys.holds() {
+                self.terminals.to_end();
+            }
             self.terminals.show(ui, provider_for(&name), keys);
             self.terminals.send_keys(&mut Line::of(client));
             if std::mem::take(&mut self.terminals.answers) {

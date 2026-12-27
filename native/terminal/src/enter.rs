@@ -80,6 +80,11 @@ impl Wish {
         }
     }
 
+    /// Someone typed already. The terminal shows its newest lines then.
+    pub fn holds(&self) -> bool {
+        self.early.as_ref().is_some_and(|early| early.holds())
+    }
+
     /// What waits goes nowhere, because its terminal is another one now.
     pub fn forget(&mut self) {
         self.early = None;
@@ -228,10 +233,16 @@ impl Window {
             first,
             most: OPENING,
         };
-        if let Some(why) = self.wants_keys.follow(ctx, &place)
-            && let Some(pane) = self.pane_mut(id)
-        {
+        let lost = self.wants_keys.follow(ctx, &place);
+        let holds = self.wants_keys.holds();
+        let Some(pane) = self.pane_mut(id) else {
+            return;
+        };
+        if let Some(why) = lost {
             pane.tell(UNSENT, why);
+        }
+        if holds {
+            pane.to_end(ctx);
         }
     }
 
