@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
-use togle_session::{Action, Reply, Request, read_frame, write_frame};
+use togle_session::{Action, Cell, CellStyle, Frame, Reply, Request, Rgb, read_frame, write_frame};
 
 /// Draws a frame like the window, which drops one that fails and goes on with
 /// the next. Returns whether this one came to its end.
@@ -26,6 +26,40 @@ pub(crate) fn frame(ctx: &Context, draw: impl FnOnce(&Context)) -> bool {
     let drawn = catch_unwind(AssertUnwindSafe(|| draw(ctx)));
     let _ = ctx.end_pass();
     drawn.is_ok()
+}
+
+/// The screen of a program. `|` is the cursor.
+pub(crate) fn drawn(rows: &[&str]) -> Frame {
+    let blank = Cell {
+        style: CellStyle::default(),
+        text: String::new(),
+        foreground: Rgb(250, 250, 250),
+        background: Rgb(20, 20, 20),
+        selected: false,
+    };
+    let mut frame = Frame {
+        rows: vec![vec![blank; 40]; 12],
+        background: Rgb(20, 20, 20),
+        cursor: None,
+    };
+    for (y, row) in rows.iter().enumerate() {
+        let mut x = 0;
+        for letter in row.chars() {
+            if letter == '|' {
+                frame.cursor = Some((x as u16, y as u16));
+            } else {
+                frame.rows[y][x].text = letter.into();
+                x += 1;
+            }
+        }
+    }
+    frame
+}
+
+/// The box in which Codex takes a message.
+pub(crate) fn codex_box() -> Frame {
+    let line = "─".repeat(40);
+    drawn(&["Done.", &line, "› |", &line, "  ? for shortcuts"])
 }
 
 pub(crate) struct MadeUpHost {

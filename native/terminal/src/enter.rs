@@ -7,10 +7,12 @@ use crate::{
 use eframe::egui::{Context, Id, Rect};
 
 mod early;
+mod rest;
 #[cfg(test)]
 mod tests;
-use early::{Early, Step};
-pub(crate) use early::{First, OPENING, Place, UNSENT};
+use early::Early;
+pub(crate) use early::{ASKS, First, OPENING, Place, SECOND, Says, TOO_MUCH, UNSENT, cursor_row};
+pub(crate) use rest::{Rest, written};
 
 /// Someone types into a terminal next. What they type before it takes any
 /// words waits here.
@@ -67,17 +69,21 @@ impl Wish {
     }
 
     /// The page calls this before it draws the terminal. The words that wait
-    /// come into the input of the frame in which that takes them. Returns why
-    /// they will not be sent, once.
-    pub fn follow(&mut self, ctx: &Context, place: &Place) -> Option<&'static str> {
-        match self.early.as_mut()?.step(ctx, place) {
-            Step::Waits => None,
-            Step::Over => {
-                self.early = None;
-                None
-            }
-            Step::Lost(why) => Some(why),
+    /// come into the input of the frame in which that takes them. Returns what
+    /// the terminal says about them.
+    pub fn follow(&mut self, ctx: &Context, place: &Place) -> Says {
+        let Some(early) = &mut self.early else {
+            return Says::Nothing;
+        };
+        let again = early.starts_over();
+        let (goes_on, says) = early.step(ctx, place);
+        if !goes_on {
+            self.early = None;
+        } else if again {
+            // The keyboard was in the terminal of the process before.
+            self.frames = 2;
         }
+        says
     }
 
     /// Someone typed already. The terminal shows its newest lines then.
@@ -85,7 +91,14 @@ impl Wish {
         self.early.as_ref().is_some_and(|early| early.holds())
     }
 
-    /// What waits goes nowhere, because its terminal is another one now.
+    /// Another process is in the terminal now. What waits was not for it.
+    pub fn replaced(&mut self) {
+        if let Some(early) = &mut self.early {
+            early.replaced();
+        }
+    }
+
+    /// Someone left the terminal. What waits goes nowhere.
     pub fn forget(&mut self) {
         self.early = None;
     }
@@ -213,6 +226,9 @@ impl Window {
     /// What someone typed while the terminal opened goes into it now, or
     /// waits on.
     pub(super) fn follow_early(&mut self, ctx: &Context, page: Rect) {
+        if !self.wants_keys.waits(ctx) {
+            return;
+        }
         let Some(workspace) = self.workspace.as_ref().filter(|all| !all.show_chat) else {
             return;
         };
@@ -228,21 +244,23 @@ impl Window {
         let place = Place {
             terminal: Id::new(("early-words", id)),
             page,
+            pane: pane.screen().place(),
             keyboard: pane.screen().keyboard(),
             settled: self.focus_pane.is_none() && !pane.takes_keyboard(),
             first,
+            shows: pane.screen().frame.is_some() && first != First::Blank,
+            old: pane.old_shell(),
+            row: pane.shell_row(),
             most: OPENING,
         };
-        let lost = self.wants_keys.follow(ctx, &place);
+        let says = self.wants_keys.follow(ctx, &place);
         let holds = self.wants_keys.holds();
         let Some(pane) = self.pane_mut(id) else {
             return;
         };
-        if let Some(why) = lost {
-            pane.tell(UNSENT, why);
-        }
+        pane.hears(says);
         if holds {
-            pane.to_end(ctx);
+            pane.go_to_end(ctx);
         }
     }
 

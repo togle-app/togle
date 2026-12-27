@@ -3,7 +3,7 @@
 //! the latest review token on the master lease.
 use super::{Pane, Terminals, live::AGAIN};
 use crate::devices::entry::early_words;
-use crate::enter::{First, OPENING, Place, Wish};
+use crate::enter::{First, OPENING, Place, Says, Wish, cursor_row};
 use crate::terminal_layout::{self as layout, Axis, Command, Controls, PaneId, Title, Tree};
 use crate::terminal_pane::{bar, pad};
 use eframe::egui::{self, Align, Key, Modifiers, Rect, Ui, UiBuilder};
@@ -260,20 +260,27 @@ impl Terminals {
     pub(in crate::devices) fn place(&self, page: Rect) -> Place {
         let front = self.front();
         let pane = self.panes.values().find(|pane| pane.view_id() == front);
+        let shows = pane.is_some_and(|pane| pane.screen.frame.is_some());
         // After a while the program can show something else than this.
-        let again = pane.is_some_and(|pane| pane.screen.frame.is_some() && !pane.shows());
+        let again = shows && pane.is_some_and(|pane| !pane.shows_now());
+        let shell = pane.filter(|pane| pane.agent.is_none());
+        let frame = shell.and_then(|pane| pane.screen.frame.as_ref());
         Place {
             terminal: early_words(front),
             page,
+            pane: pane.and_then(|pane| pane.screen.place()),
             keyboard: pane.and_then(|pane| pane.screen.keyboard()),
             settled: pane.is_some_and(|pane| !pane.focus),
             first: pane.map_or(First::Opens, Pane::first),
+            shows,
+            old: shows && shell.is_some_and(|pane| pane.handle.is_none() || pane.earlier),
+            row: frame.and_then(cursor_row),
             most: if again { AGAIN.as_secs_f64() } else { OPENING },
         }
     }
 
     /// The terminal in front goes on to its newest lines.
-    pub(in crate::devices) fn to_end(&mut self) {
+    pub(in crate::devices) fn go_to_end(&mut self) {
         let front = self.front();
         let mut panes = self.panes.values_mut();
         if let Some(pane) = panes.find(|pane| pane.view_id() == front)
@@ -283,12 +290,13 @@ impl Terminals {
         }
     }
 
-    /// A note over the terminal in front.
-    pub(in crate::devices) fn tell_front(&mut self, title: &str, text: &str) {
+    /// What became of words that came before the prompt of the terminal in
+    /// front.
+    pub(in crate::devices) fn hears(&mut self, says: Says) {
         let front = self.front();
         let mut panes = self.panes.values_mut();
         if let Some(pane) = panes.find(|pane| pane.view_id() == front) {
-            pane.screen.note(title, text);
+            pane.screen.hears(says);
         }
     }
 
@@ -356,17 +364,16 @@ impl Pane {
             return First::Never;
         }
         match (&self.screen.frame, self.agent) {
-            (Some(_), None) if self.shows() => First::Takes,
-            // Older lines don't show the prompt.
-            (Some(frame), Some(_)) if self.shows() && self.history == 0 => First::of_agent(frame),
+            (Some(frame), None) if self.shows_now() => First::of_shell(frame),
+            (Some(frame), Some(_)) if self.shows_now() => First::of_agent(frame),
             _ => First::Opens,
         }
     }
 
-    /// Its screen came over the connection of now. The one before can stand
-    /// there until then.
-    fn shows(&self) -> bool {
-        self.handle.is_some() && self.screen.frame.is_some() && !self.earlier
+    /// Its newest screen came over the connection of now. Until then the one
+    /// from before can stand there, or older lines.
+    fn shows_now(&self) -> bool {
+        self.handle.is_some() && self.screen.frame.is_some() && !self.earlier && self.history == 0
     }
 
     pub(super) fn takes_keys(&self) -> bool {

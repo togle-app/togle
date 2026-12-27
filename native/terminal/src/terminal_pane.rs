@@ -8,7 +8,7 @@ mod screen;
 
 use crate::{
     chat::{self, Go, Vacancy},
-    enter::First,
+    enter::{First, Says, cursor_row},
     terminal_layout::{self, Command, Controls, Title},
 };
 use anyhow::Result;
@@ -43,6 +43,8 @@ pub(crate) struct Pane {
     screen: Screen,
     preview: Preview,
     focus_on_open: bool,
+    /// The picture is from the connection before this one.
+    earlier: bool,
     pub(crate) live: Option<Live>,
     /// Why the program could not take a key or show its screen.
     pub(crate) message: Option<String>,
@@ -96,6 +98,7 @@ impl Pane {
             screen,
             preview: Preview::default(),
             focus_on_open: false,
+            earlier: false,
             live,
             message: None,
             shell_title: None,
@@ -178,6 +181,7 @@ impl Pane {
                 }
                 self.preview.came(live, &frame);
                 self.screen.set(frame, view);
+                self.earlier = false;
                 if let Some(line) = self.look_back.take() {
                     live.look_back_to(line);
                     if live.revision.is_none() {
@@ -259,14 +263,35 @@ impl Pane {
         let Some(live) = self.live.as_ref().filter(|_| self.runs()) else {
             return First::Never;
         };
-        match &self.screen.frame {
-            None => First::Opens,
-            // A shell keeps what comes before its prompt.
-            Some(_) if live.agent_pid.is_none() => First::Takes,
-            // Older lines don't show the prompt.
-            Some(_) if live.history_rows > 0 || live.shown() > 0 => First::Opens,
-            Some(frame) => First::of_agent(frame),
+        // Neither older lines nor a picture from the connection before show
+        // the prompt.
+        let now = !self.earlier && live.history_rows == 0 && live.shown() == 0;
+        match (&self.screen.frame, live.agent_pid) {
+            (Some(frame), Some(_)) if now => First::of_agent(frame),
+            (Some(frame), None) if now => First::of_shell(frame),
+            _ => First::Opens,
         }
+    }
+
+    /// Its connection is new, and the picture of this shell is from before.
+    pub(crate) fn old_shell(&self) -> bool {
+        let shell = |live: &Live| live.agent_pid.is_none();
+        self.earlier && self.live.as_ref().is_some_and(shell)
+    }
+
+    /// The row of the cursor in a shell.
+    pub(crate) fn shell_row(&self) -> Option<String> {
+        let shell = self.live.as_ref()?.agent_pid.is_none();
+        self.screen
+            .frame
+            .as_ref()
+            .filter(|_| shell)
+            .and_then(cursor_row)
+    }
+
+    /// What became of words that came before its prompt.
+    pub(crate) fn hears(&mut self, says: Says) {
+        self.screen.hears(says);
     }
 
     /// It takes the keyboard in the frame that has its first screen.
@@ -279,6 +304,7 @@ impl Pane {
         let again = self.live.as_mut().map(Live::reconnect);
         self.message = again.and_then(Result::err).map(|error| error.to_string());
         self.follow_failed = self.message.is_some();
+        self.earlier = self.screen.frame.is_some();
     }
 
     pub(crate) fn show(&mut self, parent: &mut Ui, bounds: Rect, view: Option<PaneView>) -> Shown {
@@ -321,7 +347,7 @@ impl Pane {
         if let Some(vacancy) = vacancy.take_if(|_| self.live.is_none()) {
             let vacant = Vacant {
                 text: &vacancy.text,
-                problem: vacancy.problem.as_deref(),
+                problem: vacancy.problem.as_deref().or(self.screen.unsent()),
                 busy: vacancy.busy,
                 buttons: vacancy.buttons,
             };
@@ -395,16 +421,23 @@ impl Pane {
             uploads: false,
         };
         let opens = self.opens.filter(|_| running).map(chat::opening);
-        let opening = |text| Vacant::<()> {
-            text,
-            problem: None,
-            busy: true,
-            buttons: Vec::new(),
+        fn opening(text: &str) -> Vacant<'_, ()> {
+            Vacant {
+                text,
+                problem: None,
+                busy: true,
+                buttons: Vec::new(),
+            }
+        }
+        let says = |screen: &mut Screen, words: &str| match screen.waiting() {
+            Some(waits) => format!("{words} {waits}"),
+            None => words.to_owned(),
         };
         if self.screen.frame.is_none() {
             self.focus_on_open = focus && running;
             let words = opens.as_deref().unwrap_or("Opening the screen…");
-            opening(words).show(ui, Density::Desktop);
+            let words = says(&mut self.screen, words);
+            opening(&words).show(ui, Density::Desktop);
             return false;
         }
         if let Some((words, id)) =
@@ -421,7 +454,8 @@ impl Pane {
             self.resize(&mut grid);
         }
         if let Some(words) = &opens {
-            opening(words).over(ui, touched.room, Density::Desktop);
+            let words = says(&mut self.screen, words);
+            opening(&words).over(ui, touched.room, Density::Desktop);
         }
         let response = touched.response;
         if response.clicked() {
@@ -561,7 +595,7 @@ impl Pane {
     }
 
     /// Goes on to the newest lines.
-    pub(crate) fn to_end(&mut self, ctx: &egui::Context) {
+    pub(crate) fn go_to_end(&mut self, ctx: &egui::Context) {
         if let Some(live) = self.live.as_mut().filter(|live| live.history_rows > 0) {
             live.history(0);
             self.keep_place(ctx);

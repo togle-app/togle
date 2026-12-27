@@ -185,7 +185,7 @@ impl Window {
                 Ok(pane) => {
                     if self.primary.runs() {
                         // Someone typed for the process before this one.
-                        self.wants_keys.forget();
+                        self.wants_keys.replaced();
                     }
                     self.primary = pane;
                     if self.focus_pane == Some(PaneId::Primary) {
