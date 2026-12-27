@@ -54,11 +54,13 @@ impl Journal {
             "Review the interrupted agent task."
         );
         let revision = self.port.activity().0;
+        // Without a confirmed conversation the next look can be a while off,
+        // and it has nothing to catch up on.
+        let known = state.archive.resume.is_some();
         if state.follow.pending.is_some()
-            || state
-                .follow
-                .last
-                .is_none_or(|(at, seen)| at.elapsed() > Duration::from_secs(4) || seen != revision)
+            || state.follow.last.is_none_or(|(at, seen)| {
+                known && (at.elapsed() > Duration::from_secs(4) || seen != revision)
+            })
         {
             return Ok(Turn::Reading);
         }

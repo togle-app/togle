@@ -645,7 +645,7 @@ impl Journal {
         let account = crate::local::account(provider, &profile.id)?;
         account.prepare()?;
         let hearing = requests::Hearing::open(root, provider, &folder, 0);
-        let (mut args, launch, thread) = match provider {
+        let (mut args, mut launch, thread) = match provider {
             Provider::Codex => {
                 let launch = resume::Launch::record(&account, &folder).ok();
                 (vec!["--no-daemon".into()], launch.map(Launch::Codex), None)
@@ -683,6 +683,9 @@ impl Journal {
         let agent = (provider, account.home.as_path());
         let key = handed.as_ref().map(|handed| &handed.key);
         let mut process = Process::spawn_agent(id, program, args, folder, agent, key)?;
+        if let Some(Launch::Codex(launch)) = &mut launch {
+            launch.runs_as(process.session.pid);
+        }
         process.session.label = Some(profile.label());
         process.session.cli = Some(profile);
         process.session.updated_at = process.updated_millis();
