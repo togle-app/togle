@@ -1,8 +1,9 @@
 //! Paired windows share the local layout, divider and control components.
 //! IDs in the tree are view-only. Mutations use the opaque pane IDs and
 //! the latest review token on the master lease.
-use super::{Pane, Terminals};
-use crate::enter::Wish;
+use super::{Pane, Terminals, live::AGAIN};
+use crate::devices::entry::early_words;
+use crate::enter::{First, OPENING, Place, Wish};
 use crate::terminal_layout::{self as layout, Axis, Command, Controls, PaneId, Title, Tree};
 use crate::terminal_pane::{bar, pad};
 use eframe::egui::{self, Align, Key, Modifiers, Rect, Ui, UiBuilder};
@@ -113,7 +114,12 @@ impl Terminals {
             return;
         }
         let mut viewport = layout::place(ui);
+        let broken = |pane: &Pane| pane.fault.is_some();
+        let before = self.panes.get(&None).is_some_and(broken);
         viewport.min.y = self.fault_line(ui, viewport);
+        // Someone opens a terminal again and types there next.
+        let mended = before && !self.panes.get(&None).is_some_and(broken);
+        let mut again = mended.then_some(PaneId::Primary);
         viewport.min.y = self.waits_line(ui, viewport);
         if self.layout.zoom.is_some()
             && !self.help.writes()
@@ -141,7 +147,7 @@ impl Terminals {
             self.layout.current = *id;
         }
         if press.is_some() {
-            *enters = Wish::default();
+            enters.end();
         }
         let mut keys_taken = false;
         let mut focused = None;
@@ -194,8 +200,12 @@ impl Terminals {
             pane.focus |= clicked;
             pane.focus |= active && pane.takes_keys() && enters.come(ui.ctx());
             let quiet = press.is_some() || action.is_some();
+            let before = broken(pane);
             if pane.show(&mut pane_ui, quiet, &mut keys_taken) {
                 focused = Some(id);
+            }
+            if before && !broken(pane) {
+                again = Some(id);
             }
             if let Some(bar) = bar {
                 let attach = (!pane.read_only).then(|| pane.attaches());
@@ -216,6 +226,10 @@ impl Terminals {
         {
             self.layout.current = focused;
             ui.ctx().request_repaint();
+        }
+        if let Some(id) = again {
+            self.layout.current = id;
+            enters.want(ui.ctx());
         }
         if let Some((id, command)) = action {
             self.change(id, command);
@@ -242,6 +256,42 @@ impl Terminals {
 }
 
 impl Terminals {
+    /// The terminal that gets what someone typed while it opened.
+    pub(in crate::devices) fn place(&self, page: Rect) -> Place {
+        let front = self.front();
+        let pane = self.panes.values().find(|pane| pane.view_id() == front);
+        // After a while the program can show something else than this.
+        let again = pane.is_some_and(|pane| pane.screen.frame.is_some() && !pane.shows());
+        Place {
+            terminal: early_words(front),
+            page,
+            keyboard: pane.and_then(|pane| pane.screen.keyboard()),
+            settled: pane.is_some_and(|pane| !pane.focus),
+            first: pane.map_or(First::Opens, Pane::first),
+            most: if again { AGAIN.as_secs_f64() } else { OPENING },
+        }
+    }
+
+    /// The terminal in front goes on to its newest lines.
+    pub(in crate::devices) fn to_end(&mut self) {
+        let front = self.front();
+        let mut panes = self.panes.values_mut();
+        if let Some(pane) = panes.find(|pane| pane.view_id() == front)
+            && pane.position() > 0
+        {
+            pane.seek(0);
+        }
+    }
+
+    /// A note over the terminal in front.
+    pub(in crate::devices) fn tell_front(&mut self, title: &str, text: &str) {
+        let front = self.front();
+        let mut panes = self.panes.values_mut();
+        if let Some(pane) = panes.find(|pane| pane.view_id() == front) {
+            pane.screen.note(title, text);
+        }
+    }
+
     /// Why the agent has no terminal now, above all of them. Returns where
     /// the terminals begin.
     fn fault_line(&mut self, ui: &mut Ui, viewport: Rect) -> f32 {
@@ -298,6 +348,25 @@ impl Pane {
     fn look_for_words(&mut self) {
         self.screen.look_for_words(self.position());
         self.focus |= !self.screen.finds_words();
+    }
+
+    /// Whether its program takes words from someone who has not seen it yet.
+    fn first(&self) -> First {
+        if self.fault.is_some() || self.read_only {
+            return First::Never;
+        }
+        match (&self.screen.frame, self.agent) {
+            (Some(_), None) if self.shows() => First::Takes,
+            // Older lines don't show the prompt.
+            (Some(frame), Some(_)) if self.shows() && self.history == 0 => First::of_agent(frame),
+            _ => First::Opens,
+        }
+    }
+
+    /// Its screen came over the connection of now. The one before can stand
+    /// there until then.
+    fn shows(&self) -> bool {
+        self.handle.is_some() && self.screen.frame.is_some() && !self.earlier
     }
 
     pub(super) fn takes_keys(&self) -> bool {

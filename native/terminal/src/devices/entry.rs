@@ -2,12 +2,12 @@
 //! keyboard. When the agent stopped there, the device opens it first.
 use super::{PairedSelection, PairedSessions, terminal::Line};
 use crate::{
-    enter::Wish,
+    enter::{First, OPENING, Place, UNSENT, Wish},
     notes::{self, Tone},
     tasks::{Shows, Visit},
-    terminal_layout::{Title, pane_header, pane_ui, place},
+    terminal_layout::{PaneId, Title, pane_header, pane_ui, place},
 };
-use eframe::egui::{Context, Ui};
+use eframe::egui::{Context, Id, Rect, Ui};
 use std::{path::Path, time::Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{
@@ -69,7 +69,7 @@ impl PairedSessions {
             }
         });
         self.entry = Entry {
-            keys: Wish::new(),
+            keys: Wish::new(ctx),
             continues,
             ..Entry::default()
         };
@@ -142,7 +142,7 @@ impl PairedSessions {
             self.take_keys(ui.ctx(), client, visit.opens);
             self.terminals.focus_master();
         }
-        self.draw();
+        self.draw(ui.ctx());
         self.switch_terminal_view(&mut Line::of(client));
         self.finish_departure(ui.ctx(), &mut Line::of(client), ghostty);
         self.settle(ui.ctx(), client);
@@ -183,7 +183,7 @@ impl PairedSessions {
 
     fn back_to_terminal(&mut self, ctx: &Context) {
         self.entry.reads = false;
-        self.entry.keys.want();
+        self.entry.keys.want(ctx);
         ctx.request_repaint();
     }
 
@@ -246,6 +246,13 @@ impl PairedSessions {
         if shows {
             self.terminals.waits = self.waits();
             let keys = &mut self.entry.keys;
+            let place = self.terminals.place(ui.max_rect());
+            if let Some(why) = keys.follow(ui.ctx(), &place) {
+                self.terminals.tell_front(UNSENT, why);
+            }
+            if keys.holds() {
+                self.terminals.to_end();
+            }
             self.terminals.show(ui, provider_for(&name), keys);
             self.terminals.send_keys(&mut Line::of(client));
             if std::mem::take(&mut self.terminals.answers) {
@@ -286,6 +293,9 @@ impl PairedSessions {
             stand = Stand::Opening;
             ui.ctx().request_repaint();
         }
+        // What someone types is for the terminal that opens here.
+        let place = opening(ui.max_rect(), &stand);
+        self.entry.keys.follow(ui.ctx(), &place);
         let agent = provider_for(agent).map_or(agent, |provider| provider.label());
         let device = self.device.as_deref().unwrap_or_default();
         let device = self.catalog.name(device).unwrap_or("the paired device");
@@ -329,7 +339,7 @@ impl PairedSessions {
         match vacant.show(&mut pane, DESKTOP) {
             Some(Go::Continue) => {
                 self.entry.continues = true;
-                self.entry.keys.want();
+                self.entry.keys.want(ui.ctx());
                 ui.ctx().request_repaint();
             }
             Some(Go::Read) => self.read_chat(),
@@ -337,6 +347,26 @@ impl PairedSessions {
         }
         true
     }
+}
+
+/// Where the first words go while nothing shows of their terminal.
+fn opening(page: Rect, stand: &Stand) -> Place {
+    Place {
+        terminal: early_words(PaneId::Primary),
+        page,
+        keyboard: None,
+        settled: false,
+        first: match stand {
+            Stand::Continue(_) | Stand::Opening => First::Opens,
+            Stand::Stopped | Stand::Chat => First::Never,
+        },
+        most: OPENING,
+    }
+}
+
+/// The name of this terminal for the words that wait.
+pub(super) fn early_words(pane: PaneId) -> Id {
+    Id::new(("early-words", pane))
 }
 
 #[cfg(test)]
@@ -350,7 +380,7 @@ mod tests {
             selected: Some(("7".into(), "Fix the menu".into())),
             ..Default::default()
         };
-        paired.entry.keys.want();
+        paired.entry.keys.want(&Context::default());
         paired.entry.continues = true;
         paired
     }
@@ -390,6 +420,20 @@ mod tests {
         assert!(matches!(paired.stand(), Stand::Stopped));
         paired.entry.continues = true;
         assert!(matches!(paired.stand(), Stand::Continue(_)));
+    }
+
+    #[test]
+    fn letters_wait_only_for_a_terminal_that_opens() {
+        let mut paired = chosen();
+        let mut first = |offered: Option<bool>| {
+            if let Some(offered) = offered {
+                report(&mut paired, offered);
+            }
+            opening(Rect::EVERYTHING, &paired.stand()).first
+        };
+        assert_eq!(first(None), First::Opens, "not read yet");
+        assert_eq!(first(Some(true)), First::Opens);
+        assert_eq!(first(Some(false)), First::Never, "only its conversation");
     }
 
     #[test]

@@ -5,14 +5,16 @@ mod find;
 mod motion;
 mod pointer;
 
+use super::PASTE;
 use crate::{
     clipboard::{self, Clip, Reading},
+    enter::UNSENT,
     file_dialog::{Choosing, FileDialog},
 };
 use anyhow::Result;
 use eframe::egui::{
-    self, Align2, Color32, Event, Id, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder,
-    Vec2, WidgetInfo, WidgetType, vec2,
+    self, Align2, Color32, Event, Id, Key, Margin, Modifiers, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, vec2,
 };
 use motion::{Bar, Fitting, HISTORY, TRACK, Turning, size_key, turned};
 use std::{
@@ -69,6 +71,9 @@ pub(crate) struct Screen {
     composing: bool,
     note: Option<Note>,
     clip: Option<Reading>,
+    /// Keys that came after a paste whose words or files are not there yet.
+    /// The program gets them behind those.
+    after: Vec<Event>,
     turning: Turning,
     fitting: Fitting,
     /// Where someone holds the handle beside the screen, from its top.
@@ -76,6 +81,10 @@ pub(crate) struct Screen {
     /// The keyboard was here with the last frame.
     focused: Option<egui::Id>,
     focused_pane: Option<(egui::Id, egui::Rect)>,
+    /// What takes the keyboard for this screen.
+    grid: Option<egui::Id>,
+    /// Someone holds the button down beside the letters.
+    beside: bool,
     /// Someone looks for words in it.
     find: Option<find::Find>,
     /// The height of the line for that.
@@ -118,6 +127,9 @@ pub(crate) struct Look<'a> {
     pub files: Option<bool>,
     /// The program runs on another computer.
     pub away: bool,
+    /// Files are on their way there. What someone types meanwhile comes after
+    /// their paths.
+    pub uploads: bool,
 }
 
 /// Pictures and files whose paths go to the program.
@@ -219,12 +231,25 @@ impl Screen {
 
     /// A person is in the middle of a word, or a paste is on its way.
     pub fn busy(&self) -> bool {
-        self.composing || self.clip.is_some()
+        self.composing || self.clip.is_some() || !self.after.is_empty()
     }
 
     /// Someone still chooses files for the program, or it did not get them yet.
     pub fn chooses(&self) -> bool {
         self.choosing.waits()
+    }
+
+    /// Where the keyboard was when it was here with the last frame.
+    pub fn keyboard(&self) -> Option<Id> {
+        self.focused
+    }
+
+    /// Someone pressed a button that stands over this screen, and types here
+    /// next.
+    pub fn take_keyboard(&self, ctx: &egui::Context) {
+        if let Some(grid) = self.grid {
+            ctx.memory_mut(|memory| memory.request_focus(grid));
+        }
     }
 
     /// A key can precede drawing only when the last settled grid is still
@@ -276,9 +301,22 @@ impl Screen {
         self.focused_pane = None;
         self.composing = false;
         self.clip = None;
+        self.forget_waiting();
         self.turning = Turning::default();
         self.grip = None;
         self.gestures = pointer::Gestures::default();
+    }
+
+    /// The keys that wait for a paste go nowhere. They must not come to the
+    /// program much later, when someone looks at it again.
+    pub fn forget_waiting(&mut self) {
+        if self.after.is_empty() {
+            return;
+        }
+        self.after.clear();
+        if self.note.as_ref().is_none_or(|note| note.until.is_none()) {
+            self.note(UNSENT, "Type them again.");
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui, look: &Look<'_>) -> Touched {
@@ -348,14 +386,22 @@ impl Screen {
         touched.room = all;
         touched.scroll += wants.scroll;
         // A press beside the letters is meant for them too.
-        let beside = ui.input(|input| {
-            let pressed = input.pointer.primary_pressed();
-            input.pointer.interact_pos().filter(|_| pressed)
+        let (pressed, released, at) = ui.input(|input| {
+            let pointer = &input.pointer;
+            let (pressed, released) = (pointer.primary_pressed(), pointer.primary_released());
+            (pressed, released, pointer.interact_pos())
         });
-        let beside = beside
+        let beside = at
+            .filter(|_| pressed)
             .filter(|at| around.contains(*at) && !room.contains(*at) && !track.contains(*at))
             .is_some_and(|_| ui.is_enabled() && ui.rect_contains_pointer(around));
-        if wants.closes || beside {
+        if pressed {
+            self.beside = beside;
+        }
+        // egui takes the keyboard from the letters when that press ends.
+        let ends = released && std::mem::take(&mut self.beside);
+        let ends = ends && ui.memory(|memory| memory.focused().is_none());
+        if wants.closes || beside || ends {
             touched.response.request_focus();
         }
         // Someone can change the letters while this frame is drawn.
@@ -363,6 +409,7 @@ impl Screen {
         if look.fit {
             self.bar(ui, track, look, &mut touched);
         }
+        self.grid = Some(touched.response.id);
         self.focused = touched.response.has_focus().then_some(touched.response.id);
         self.focused_pane = (touched.rests && self.focused.is_some()).then_some((ui.id(), pane));
         ui.advance_cursor_after_rect(pane);
@@ -396,6 +443,10 @@ impl Screen {
             });
         }
         self.pasted(&ctx, look, &mut touched);
+        if !self.after.is_empty() && self.clip.is_none() {
+            // They go out in the next frame, or when the files are there.
+            ctx.request_repaint();
+        }
         touched
     }
 
@@ -549,13 +600,28 @@ impl Screen {
             0.
         };
         self.turned(ui, look, cell, swipe, &mut touched);
+        if !look.writable {
+            self.after.clear();
+        } else if self.clip.is_none() && !look.uploads {
+            // What someone pasted is in the program now.
+            let after = std::mem::take(&mut self.after);
+            paste |= self.typed(&after, false, look, &mut touched);
+        }
         // A key that pressed a control of the pane must not reach the program.
         let typing = !look.focus && !look.quiet && !look.keys_taken && touched.response.has_focus();
         if typing && look.writable {
+            let waits = paste
+                || self.clip.is_some()
+                || look.uploads
+                || touched.files.is_some()
+                || !self.after.is_empty();
             // Only encode here. Clipboard I/O and sending stay outside the
             // input lock, without cloning a potentially large paste.
-            paste |= ui.input(|input| {
+            paste = ui.input(|input| {
                 let own = program_pastes(cfg!(target_os = "linux"), look.away, input.modifiers);
+                if waits {
+                    return !self.wait(&input.events, own, &mut touched) && paste;
+                }
                 self.typed(&input.events, own, look, &mut touched)
             });
         } else {
@@ -775,15 +841,21 @@ impl Screen {
     ) -> bool {
         let mut empty = false;
         let mut problem = None;
+        let mut done = 0;
         for part in
             events.chunk_by(|a, b| !matches!(a, Event::Paste(_)) && !matches!(b, Event::Paste(_)))
         {
+            done += part.len();
             if let [Event::Paste(words)] = part {
                 if own {
                     touched.words.push('\x16');
-                } else {
-                    empty |= words.is_empty();
-                    self.paste(words, look, touched);
+                    continue;
+                }
+                empty = words.is_empty();
+                self.paste(words, look, touched);
+                if empty || touched.files.is_some() {
+                    empty &= !self.wait(&events[done..], own, touched);
+                    break;
                 }
                 continue;
             }
@@ -800,6 +872,52 @@ impl Screen {
             self.selection.clear();
         }
         empty
+    }
+
+    /// These keys come after a paste that is not in the program yet. Ctrl+C
+    /// goes at once, and takes back all before it, as in any terminal.
+    /// Returns whether it did.
+    fn wait(&mut self, mut events: &[Event], own: bool, touched: &mut Touched) -> bool {
+        let interrupts = |event: &Event| {
+            matches!(event, Event::Key { key: Key::C, pressed: true, modifiers, .. }
+                if modifiers.ctrl && !modifiers.alt && !modifiers.shift)
+        };
+        let interrupt = events.iter().rposition(interrupts);
+        if let Some(at) = interrupt {
+            self.after.clear();
+            self.clip = None;
+            touched.files = None;
+            touched.words.push('\x03');
+            events = &events[at + 1..];
+        }
+        let writes = |event: &&Event| {
+            matches!(
+                event,
+                Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Ime(_)
+            )
+        };
+        for event in events.iter().filter(writes) {
+            self.after.push(match event {
+                // The program reads the clipboard itself then.
+                Event::Paste(_) if own => Event::Key {
+                    key: Key::V,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL,
+                },
+                event => event.clone(),
+            });
+        }
+        let size = |event: &Event| match event {
+            Event::Text(words) | Event::Paste(words) => words.len(),
+            _ => 1,
+        };
+        if self.after.iter().map(size).sum::<usize>() > PASTE {
+            self.after.clear();
+            self.note(UNSENT, "That was too much to keep. Paste it again.");
+        }
+        interrupt.is_some()
     }
 
     fn paste(&mut self, words: &str, look: &Look<'_>, touched: &mut Touched) {
@@ -991,7 +1109,7 @@ fn drop_point(ctx: &egui::Context) -> Option<Pos2> {
 mod tests {
     use super::*;
     use crate::file_dialog::MadeUp;
-    use eframe::egui::{Modifiers, MouseWheelUnit, pos2};
+    use eframe::egui::{MouseWheelUnit, pos2};
     use togle_native_terminal::{Cell, Rgb};
 
     fn screen(pastes: bool) -> Screen {
@@ -1029,6 +1147,7 @@ mod tests {
         keys_taken: false,
         files: Some(true),
         away: false,
+        uploads: false,
     };
 
     /// What a focused screen makes of these events.
@@ -1212,6 +1331,25 @@ mod tests {
         // Over the button below, the wheel is not for the terminal.
         editor.frame(&long, vec![Event::PointerMoved(pos2(450., 290.))]);
         assert_eq!(editor.turn(&long, 1., none), lines(0));
+    }
+
+    #[test]
+    fn a_click_beside_the_letters_leaves_the_keyboard_here() {
+        let at = pos2(8., 150.);
+        for quick in [false, true] {
+            let mut stage = Stage::new(Wheel::History);
+            stage.screen.pad = vec2(20., 10.);
+            stage.ctx.memory_mut(|memory| memory.stop_text_input());
+            let [down, up] = [true, false].map(|pressed| button(at, pressed));
+            if quick {
+                stage.frame(&LOOK, vec![Event::PointerMoved(at), down, up]);
+            } else {
+                stage.frame(&LOOK, vec![Event::PointerMoved(at), down]);
+                stage.frame(&LOOK, vec![up]);
+            }
+            let touched = stage.frame(&LOOK, vec![Event::Text("ls".into())]);
+            assert_eq!(touched.words, "ls");
+        }
     }
 
     #[test]
@@ -1874,6 +2012,85 @@ mod tests {
             ..LOOK
         };
         assert_eq!(typed(&mut screen(true), &quiet, &events).words, "");
+    }
+
+    #[test]
+    fn keys_after_a_paste_wait_for_its_words_or_files() {
+        let text = |words: &str| Event::Text(words.into());
+        let enter = || key(Key::Enter, Modifiers::NONE);
+        let words = |stage: &mut Stage, look: &Look<'_>, events: Vec<Event>| {
+            stage.frame(look, events).words
+        };
+        // Only the clipboard knows what this paste holds.
+        let pastes = |then: Vec<Event>| {
+            let mut stage = Stage::new(Wheel::History);
+            let mut touched = stage.frame(&LOOK, vec![]);
+            let events = [vec![text("a"), Event::Paste(String::new())], then].concat();
+            let asks = stage.screen.typed(&events, false, &LOOK, &mut touched);
+            let (send, read) = std::sync::mpsc::sync_channel(1);
+            stage.screen.clip = asks.then_some(read);
+            (stage, touched.words, send)
+        };
+        let clip = |clip| anyhow::Ok(clip);
+
+        let (mut stage, first, send) = pastes(vec![text("b")]);
+        assert_eq!(first, "a");
+        assert_eq!(words(&mut stage, &LOOK, vec![text("c")]), "");
+        send.send(clip(Clip::Words("one".into()))).unwrap();
+        let got = [vec![text("d"), enter()], vec![], vec![text("e")]]
+            .map(|events| words(&mut stage, &LOOK, events));
+        assert_eq!(got.concat(), "\x1b[200~one\x1b[201~bcd\re");
+
+        let (mut stage, _, send) = pastes(vec![text("b")]);
+        send.send(clip(Clip::Files(vec!["a.png".into()]))).unwrap();
+        let touched = stage.frame(&LOOK, vec![]);
+        assert!(touched.files.is_some() && touched.words.is_empty());
+        // The other computer gets the files first.
+        let uploads = Look {
+            uploads: true,
+            ..LOOK
+        };
+        assert_eq!(words(&mut stage, &uploads, vec![text("c")]), "");
+        assert_eq!(words(&mut stage, &LOOK, vec![text("d")]), "bcd");
+
+        // Nothing was in the clipboard.
+        let (mut stage, _, send) = pastes(vec![text("b")]);
+        drop(send);
+        stage.frame(&LOOK, vec![]);
+        assert_eq!(words(&mut stage, &LOOK, vec![]), "b");
+    }
+
+    #[test]
+    fn an_interrupt_does_not_wait_and_takes_back_what_does() {
+        let text = |words: &str| Event::Text(words.into());
+        let interrupt = key(Key::C, Modifiers::CTRL);
+        let mut stage = Stage::new(Wheel::History);
+        let (_send, read) = std::sync::mpsc::sync_channel(1);
+        stage.screen.clip = Some(read);
+        stage.frame(&LOOK, vec![text("rm")]);
+        let events = vec![text(" a"), interrupt, text("ls")];
+        assert_eq!(stage.frame(&LOOK, events).words, "\x03");
+        assert_eq!(stage.frame(&LOOK, vec![]).words, "ls");
+        assert!(!stage.screen.busy());
+
+        // The terminal is out of sight, or its program ended.
+        let locked = Look {
+            writable: false,
+            ..LOOK
+        };
+        let ways: [fn(&mut Stage, &Look<'_>); 2] = [
+            |stage, _| stage.screen.forget_waiting(),
+            |stage, locked| drop(stage.frame(locked, vec![])),
+        ];
+        for leaves in ways {
+            let uploads = Look {
+                uploads: true,
+                ..LOOK
+            };
+            stage.frame(&uploads, vec![text("rm")]);
+            leaves(&mut stage, &locked);
+            assert_eq!(stage.frame(&LOOK, vec![]).words, "");
+        }
     }
 
     #[test]

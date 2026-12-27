@@ -23,7 +23,7 @@ const TYPES: Duration = Duration::from_secs(1);
 const QUIET: Duration = Duration::from_millis(500);
 const BEHIND: Duration = Duration::from_millis(500);
 /// A terminal that got lost opens again by itself, but not over and over.
-const AGAIN: Duration = Duration::from_secs(10);
+pub(super) const AGAIN: Duration = Duration::from_secs(10);
 const LOST: &str = "The paired terminal disconnected.";
 const BROKE: &str = "The connection broke while you typed. Check the last words.";
 const LONG: &str = "The connection was away for a while. Type the last words again.";

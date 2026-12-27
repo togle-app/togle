@@ -405,7 +405,7 @@ impl Window {
         match command {
             PaneCommand::Split(axis) => {
                 workspace.split(id, axis);
-                self.settle_shells()
+                self.settle_shells(ctx)
             }
             PaneCommand::Maximize | PaneCommand::Restore => {
                 self.maximized = matches!(command, PaneCommand::Maximize).then_some(id);
@@ -427,14 +427,14 @@ impl Window {
                 };
                 let asked = live.order(ctx, Order::Stop);
                 workspace.message = asked.err().map(|error| error.to_string());
-                self.settle_shells()
+                self.settle_shells(ctx)
             }
         }
     }
 
     /// Takes the shells that opened or closed since the press on them. Returns
     /// whether the layout changed.
-    fn settle_shells(&mut self) -> bool {
+    fn settle_shells(&mut self, ctx: &egui::Context) -> bool {
         let Some(workspace) = &mut self.workspace else {
             return false;
         };
@@ -455,6 +455,7 @@ impl Window {
                 }
                 self.active_pane = id;
                 self.focus_pane = Some(id);
+                self.wants_keys.hold(ctx);
                 Ok(())
             });
             changed = shown.is_ok();
@@ -543,9 +544,10 @@ impl Window {
         let ctx = ui.ctx().clone();
         self.settle(&ctx);
         self.read(&ctx);
-        if self.settle_shells() {
+        if self.settle_shells(&ctx) {
             self.save_layout();
         }
+        self.follow_early(&ctx, ui.max_rect());
         self.keyboard = None;
         let foot = |window: &Self| window.workspace.as_ref().is_some_and(|all| all.foot);
         let before = foot(self);
@@ -628,12 +630,12 @@ impl Window {
             if let Some(live) = self.primary.live.as_mut()
                 && workspace.settle_order(live)
             {
-                self.wants_keys.want();
+                self.wants_keys.want(ui.ctx());
             }
             let order = self.primary.live.as_ref().and_then(Live::ordered);
             workspace.control_notice(ui, self.primary.ended(), order);
             if workspace.agent_terminal(ui, self.primary.live.as_mut()) {
-                self.wants_keys.want();
+                self.wants_keys.want(ui.ctx());
             }
             #[cfg(windows)]
             if self.primary.live.is_none()
@@ -657,12 +659,12 @@ impl Window {
                     && notes::line(ui, Tone::Quiet, words.unwrap_or_default(), back).is_some()
                 {
                     workspace.show_chat = false;
-                    self.wants_keys.want();
+                    self.wants_keys.want(ui.ctx());
                 }
                 chat.show(ui, &mut workspace.browser, &workspace.master);
                 if chat.take_open_terminal() && !scheduled {
                     workspace.show_chat = false;
-                    self.wants_keys.want();
+                    self.wants_keys.want(ui.ctx());
                     ui.ctx().request_repaint();
                 }
                 return;

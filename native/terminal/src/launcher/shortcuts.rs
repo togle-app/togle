@@ -233,7 +233,7 @@ impl Launcher {
         match tasks {
             Some(tasks) => self.open_task_chat(review.id.session, None, tasks)?,
             None => {
-                self.open_request(review.id)?;
+                self.open_request(ctx, review.id)?;
                 self.page = Page::Agents;
             }
         }

@@ -159,6 +159,21 @@ impl Ahead {
             && !spot.private(&frame.rows)
     }
 
+    /// Whether an agent with this screen takes a message, or asks something
+    /// first. None when the screen doesn't say. An agent also ends a message
+    /// with a question of its own, so its box counts before any words.
+    pub fn takes_words(frame: &Frame) -> Option<bool> {
+        let spot = Spot::read(frame);
+        if spot.as_ref().is_some_and(|spot| spot.private(&frame.rows)) {
+            return Some(false);
+        }
+        let place = spot.as_ref().and_then(Spot::place);
+        if place.is_some_and(|place| place.sure && place.inserts != Some(false)) {
+            return Some(true);
+        }
+        spot::asks(&frame.rows).then_some(false)
+    }
+
     /// Someone typed this into the program that shows `frame`, the newest real
     /// screen. It is on its way.
     /// `keys` is exactly what goes to the program: text, "\x7f", "\r", escape

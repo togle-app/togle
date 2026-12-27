@@ -9,9 +9,13 @@ mod tests;
 
 use line::Line;
 use screen::Editor;
+use std::time::{Duration, Instant};
 use togle_session::{Frame, Provider};
 
 const CLEAR_LINE: &[u8] = b"\x05\x15"; // End, then erase back to the start.
+/// The rest of a cursor key can follow its Escape so long. What comes later is
+/// a key of its own.
+const ESCAPE: Duration = Duration::from_millis(50);
 const NAVIGATION: &str =
     "This terminal stays on its agent session. Choose another one in Sessions.";
 
@@ -66,7 +70,8 @@ pub(super) struct Keys {
     line: Line,
     paste: bool,
     partial: Vec<u8>,
-    forwarded_escape: bool,
+    /// The first byte in `partial` is an Escape that went out then.
+    escaped: Option<Instant>,
     // The CLI can still show the last character for several input packets
     // after we deleted it. Do not let Ctrl+D or Left act on an empty editor.
     cleared: bool,
@@ -79,8 +84,9 @@ pub(super) struct Filtered {
 }
 
 impl Keys {
-    pub fn filter(
+    pub fn filter_at(
         &mut self,
+        now: Instant,
         provider: Provider,
         bytes: &[u8],
         read: impl FnOnce() -> Option<Frame>,
@@ -97,7 +103,17 @@ impl Keys {
             editing: None,
         };
         let mut prefix = std::mem::take(&mut self.partial);
-        let mut skip = usize::from(std::mem::take(&mut self.forwarded_escape));
+        let mut escaped = self.escaped.take();
+        // Nobody presses Escape in the middle of a paste. There it begins the
+        // end of that, however late the rest comes.
+        if prefix == b"\x1b"
+            && !self.paste
+            && escaped.is_some_and(|at| now.saturating_duration_since(at) > ESCAPE)
+        {
+            prefix.clear();
+            escaped = None;
+        }
+        let mut skip = usize::from(escaped.is_some());
         let mut rest = if prefix.is_empty() {
             bytes
         } else {
@@ -113,7 +129,10 @@ impl Keys {
                 if rest == b"\x1b" {
                     output.bytes.push(27);
                 }
-                self.forwarded_escape = skip != 0 || rest == b"\x1b";
+                self.escaped = match skip {
+                    0 => (rest == b"\x1b").then_some(now),
+                    _ => escaped,
+                };
                 self.partial.extend_from_slice(rest);
                 break;
             };

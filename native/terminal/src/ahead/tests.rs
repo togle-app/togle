@@ -676,6 +676,38 @@ fn a_question_shows_no_letter() {
 }
 
 #[test]
+fn a_first_screen_says_whether_an_agent_takes_a_message() {
+    let rule = "─".repeat(COLS);
+    let takes = |frame: Frame| Ahead::takes_words(&frame);
+    assert_eq!(takes(claude("|")), Some(true));
+    assert_eq!(takes(codex("|")), Some(true));
+    // The agent asked that in its last message. The box takes the answer.
+    let said = [
+        "Do you want to go on?",
+        &rule,
+        "❯ |",
+        &rule,
+        "  ? for shortcuts",
+    ];
+    assert_eq!(takes(screen(&said, true)), Some(true));
+
+    let menu = [&rule, "Do you want to proceed?", "❯ 1. Yes", "  2. No"];
+    let list = ["Which model?", "  1. Large", "❯ 2. Small"];
+    for question in [
+        screen(&menu, false),
+        screen(&list, false),
+        shell("Overwrite the file (y/n)? |"),
+        shell("Password: |"),
+        claude_with("|", "enter to confirm · esc to cancel"),
+    ] {
+        assert_eq!(takes(question), Some(false));
+    }
+    for unclear in [screen(&[""], false), shell("Loading the session|")] {
+        assert_eq!(takes(unclear), None);
+    }
+}
+
+#[test]
 fn an_editor_shows_letters_only_while_it_inserts_them() {
     let mut desk = Desk::new(screen(&["|hello", "~", "~", "a.txt"], false));
     // In normal mode x deletes a letter.

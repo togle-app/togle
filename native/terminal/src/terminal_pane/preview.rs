@@ -733,6 +733,7 @@ mod tests {
             keys_taken: false,
             files: Some(true),
             away: false,
+            uploads: false,
         }
     }
 

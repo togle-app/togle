@@ -138,7 +138,7 @@ impl Launcher {
             return;
         }
         self.desk.stay();
-        self.desk.draw();
+        self.desk.draw(ctx);
         self.mark_seen(ctx, self.in_sight());
         if let Some((_, window)) = &mut self.desk.active {
             let before = window.master_process();

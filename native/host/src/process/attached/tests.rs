@@ -23,6 +23,19 @@ fn frame(rows: &[&str]) -> Frame {
     }
 }
 
+impl Keys {
+    /// The same right after the packet before.
+    fn filter(
+        &mut self,
+        provider: Provider,
+        bytes: &[u8],
+        read: impl FnOnce() -> Option<Frame>,
+    ) -> Filtered {
+        let now = self.escaped.unwrap_or_else(Instant::now);
+        self.filter_at(now, provider, bytes, read)
+    }
+}
+
 fn enter(provider: Provider, rows: &[&str]) -> Filtered {
     Keys::default().filter(provider, b"\r", || Some(frame(rows)))
 }
@@ -166,6 +179,36 @@ fn paste_markers_and_text_can_split_anywhere() {
         let result = keys.filter(Hermes, b"\r", || None);
         assert_eq!(result.notice.is_some(), blocked);
         assert_eq!(result.bytes, if blocked { CLEAR_LINE } else { b"\r" });
+    }
+}
+
+#[test]
+fn a_letter_long_after_escape_is_no_part_of_a_cursor_key() {
+    let start = Instant::now();
+    let late = start + ESCAPE + Duration::from_millis(1);
+    for provider in [Claude, Codex, Hermes] {
+        for words in ["Ok", "[x] done"] {
+            let mut keys = Keys::default();
+            let escape = keys.filter_at(start, provider, b"\x1b", || None);
+            assert_eq!(escape.bytes, b"\x1b");
+            // Each letter goes out at once, and not with the next one.
+            for letter in words.bytes() {
+                let sent = keys.filter_at(late, provider, &[letter], || None);
+                assert_eq!(sent.bytes, [letter]);
+            }
+            assert!(!keys.line.empty());
+        }
+        // The two halves of a cursor key.
+        let mut keys = Keys::default();
+        keys.filter_at(start, provider, b"\x1b", || None);
+        keys.filter_at(start + ESCAPE, provider, b"[D", || None);
+        assert!(keys.line.empty());
+        // The end of a paste can be late.
+        let mut keys = Keys::default();
+        keys.filter_at(start, provider, b"\x1b[200~a\x1b", || None);
+        let end = keys.filter_at(late, provider, b"[201~", || None);
+        assert_eq!(end.bytes, b"[201~");
+        assert!(!keys.paste);
     }
 }
 

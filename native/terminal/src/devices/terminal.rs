@@ -843,6 +843,7 @@ impl Pane {
             keys_taken: *keys_taken,
             files: Some(self.attaches()),
             away: true,
+            uploads: self.files.is_some() || self.upload.is_some(),
         };
         let (mut row, changes) = self.ahead();
         let screen = &mut self.screen;
@@ -886,6 +887,7 @@ impl Pane {
         let id = ui.id().with("terminal-latest");
         if self.position() > 0 && latest(ui, pane, id) {
             self.seek(0);
+            response.request_focus();
             ui.ctx().request_repaint();
         }
         response.has_focus()
@@ -1005,6 +1007,7 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enter::{UNSENT, Wish};
     use togle_native_terminal::{Cell, Frame, Rgb};
 
     #[test]
@@ -1146,6 +1149,205 @@ mod tests {
         }
     }
 
+    /// A screen with one row, and the cursor behind its words.
+    fn says(words: &str) -> Frame {
+        let cell = |letter: char| Cell {
+            text: letter.to_string(),
+            foreground: Rgb(250, 250, 250),
+            background: Rgb(20, 20, 20),
+            selected: false,
+            style: Default::default(),
+        };
+        Frame {
+            rows: vec![words.chars().map(cell).collect()],
+            background: Rgb(20, 20, 20),
+            cursor: Some((words.len() as u16 - 1, 0)),
+        }
+    }
+
+    /// The page of an agent, with a shell beside it.
+    struct Page {
+        ctx: egui::Context,
+        group: Terminals,
+        wish: Wish,
+    }
+
+    impl Page {
+        fn new() -> Self {
+            let split = |handle| Pane {
+                handle: Some(handle),
+                ..Pane::default()
+            };
+            let mut group = Terminals {
+                panes: BTreeMap::from([(None, split(5)), (Some("shell".into()), split(6))]),
+                ..Terminals::default()
+            };
+            group.arrange(None);
+            let ctx = egui::Context::default();
+            togle_native_terminal::theme::apply_desktop(&ctx);
+            let mut page = Self {
+                ctx,
+                group,
+                wish: Wish::default(),
+            };
+            page.draws(Vec::new());
+            page
+        }
+
+        /// Someone opens the agent, and the page draws it in the next frame.
+        fn opens(&mut self) {
+            self.wish = Wish::new(&self.ctx);
+            self.draws(Vec::new());
+        }
+
+        fn draws(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 500.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            };
+            self.ctx.clone().run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let place = self.group.place(ui.max_rect());
+                    if let Some(why) = self.wish.follow(ctx, &place) {
+                        self.group.tell_front(UNSENT, why);
+                    }
+                    if self.wish.holds() {
+                        self.group.to_end();
+                    }
+                    self.group.show(ui, None, &mut self.wish);
+                });
+            })
+        }
+
+        fn types(&mut self, words: &str) {
+            self.draws(vec![egui::Event::Text(words.into())]);
+        }
+
+        /// Someone presses the button with these words.
+        fn presses(&mut self, words: &str) {
+            let shapes = self.draws(Vec::new()).shapes;
+            let mut shapes = shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == words => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            let at = shapes.next().expect("the button");
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                self.draws(vec![egui::Event::PointerMoved(at), button]);
+            }
+        }
+
+        fn pane(&mut self, shell: bool) -> &mut Pane {
+            let key = shell.then(|| "shell".to_owned());
+            self.group.panes.get_mut(&key).unwrap()
+        }
+
+        /// The programs draw their first screens, and the page a few times.
+        fn ready(&mut self) {
+            for shell in [false, true] {
+                self.pane(shell).screen.frame = Some(says("$ "));
+            }
+            for _ in 0..3 {
+                self.draws(Vec::new());
+            }
+        }
+
+        /// What goes to the agent and to the shell.
+        fn input(&mut self) -> [String; 2] {
+            [false, true].map(|shell| self.pane(shell).input.clone())
+        }
+    }
+
+    #[test]
+    fn letters_typed_while_it_opens_reach_only_that_terminal() {
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.types(" -a");
+        assert_eq!(page.input(), ["", ""]);
+        page.ready();
+        assert_eq!(page.input(), ["ls -a", ""]);
+        page.types("l");
+        assert_eq!(page.input(), ["ls -al", ""]);
+
+        // Someone goes to the shell beside it before there is a screen.
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.group.layout.current = page.pane(true).view_id();
+        page.ready();
+        assert_eq!(page.input(), ["", ""]);
+
+        // The device says why the terminal doesn't open.
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.pane(false).fault = Some("The folder is gone.".into());
+        page.draws(Vec::new());
+        page.pane(false).fault = None;
+        page.ready();
+        assert_eq!(page.input(), ["", ""]);
+    }
+
+    #[test]
+    fn letters_wait_for_the_new_screen_of_a_terminal_that_opens_again() {
+        let mut page = Page::new();
+        page.ready();
+        // Someone comes back to it. The last screen stands there meanwhile,
+        // further back than its end.
+        let pane = page.pane(false);
+        (pane.handle, pane.history, pane.scroll) = (None, 5, Some(5));
+        page.opens();
+        page.types("ls");
+        assert_eq!(page.group.place(egui::Rect::EVERYTHING).most, 10.);
+        assert_eq!(page.pane(false).position(), 0);
+        // The device opened it, and its new screen is still on the way.
+        let pane = page.pane(false);
+        (pane.handle, pane.earlier) = (Some(7), true);
+        page.types(" -a");
+        page.draws(Vec::new());
+        assert_eq!(page.input(), ["", ""]);
+        let pane = page.pane(false);
+        (pane.earlier, pane.history, pane.scroll) = (false, 0, None);
+        page.ready();
+        assert_eq!(page.input(), ["ls -a", ""]);
+        assert_eq!(page.group.place(egui::Rect::EVERYTHING).most, 30.);
+    }
+
+    #[test]
+    fn a_button_over_a_terminal_gives_the_keyboard_back() {
+        let mut page = Page::new();
+        page.ready();
+        let pane = page.pane(false);
+        (pane.history, pane.above) = (5, 5);
+        page.presses("Jump to latest");
+        page.types("ls");
+        assert_eq!(page.input(), ["ls", ""]);
+
+        for shell in [false, true] {
+            let mut page = Page::new();
+            page.pane(shell).fault = Some("The connection ended.".into());
+            page.presses("Reconnect Terminal");
+            page.types("ls");
+            assert_eq!(page.input(), ["", ""]);
+            page.ready();
+            let mut expected = ["", ""];
+            expected[usize::from(shell)] = "ls";
+            assert_eq!(page.input(), expected);
+        }
+    }
+
     fn open_pane() -> Pane {
         let mut pane = Pane {
             handle: Some(5),
@@ -1229,6 +1431,36 @@ mod tests {
         let line = "\x1b[200~Look at \"/there/my files/a.png\" \x1b[201~";
         assert_eq!(pane.input, line);
         assert!(pane.upload.is_none());
+    }
+
+    #[test]
+    fn a_question_after_a_picture_follows_it_to_the_other_computer() {
+        let mut page = Page::new();
+        page.opens();
+        page.ready();
+        let pane = page.pane(false);
+        (pane.takes_files, pane.screen.view.pastes) = (true, true);
+        let name = "show-2026-12-23T04-05-06-789Z.png";
+        let picture = if cfg!(windows) {
+            format!("C:\\pictures\\{name}")
+        } else {
+            format!("/pictures/{name}")
+        };
+        page.draws(vec![
+            egui::Event::Paste(picture),
+            egui::Event::Text("what".into()),
+        ]);
+        page.types(" is this?");
+        assert_eq!(page.input(), ["", ""]);
+        let mut far = Far::answers(vec![
+            Reply::DeviceReadTicket(9),
+            Reply::PairedTerminalFiles(vec!["/there/a.png".into()]),
+        ]);
+        let ctx = page.ctx.clone();
+        page.pane(false).upload(&ctx, &mut far);
+        page.draws(Vec::new());
+        let line = "\x1b[200~/there/a.png \x1b[201~what is this?";
+        assert_eq!(page.input(), [line, ""]);
     }
 
     #[test]

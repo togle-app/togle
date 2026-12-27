@@ -68,6 +68,8 @@ pub(super) struct Place {
 const FOOT: usize = 3;
 /// Claude Code lists its helper agents under that.
 const HELPERS: usize = 24;
+/// A program asks something in this many of its last rows.
+const ASKED: usize = 10;
 
 pub(super) fn blank(cell: &Cell) -> bool {
     cell.text.chars().all(char::is_whitespace)
@@ -149,6 +151,47 @@ pub(super) fn mutes<'a>(mut rows: impl Iterator<Item = &'a Vec<Cell>>) -> bool {
 fn last_row(rows: &[Vec<Cell>]) -> Option<usize> {
     rows.iter()
         .rposition(|row| row.iter().any(|cell| !blank(cell)))
+}
+
+/// Whether the last rows ask for a choice, a permission or a sign-in. The
+/// host's cli/prompt looks for the same words.
+pub(super) fn asks(rows: &[Vec<Cell>]) -> bool {
+    const WORDS: [&str; 20] = [
+        "do you trust",
+        "do you want to",
+        "yes, proceed",
+        "allow once",
+        "allow this",
+        "approve this",
+        "confirm to continue",
+        "select an option",
+        "enter to confirm",
+        "enter to continue",
+        "enter to select",
+        "enter to submit answer",
+        "esc to cancel",
+        "esc to deny",
+        "esc to reject",
+        "choose a login",
+        "sign in with",
+        "enter the code",
+        "(y/n)",
+        "[y/n]",
+    ];
+    let end = last_row(rows).map_or(0, |last| last + 1);
+    rows[end.saturating_sub(ASKED)..end].iter().any(|row| {
+        let row = line(row);
+        // The choice of a numbered list that has the mark.
+        let choice = row
+            .trim_start_matches(['│', '┃', '╎', ' '])
+            .strip_prefix(['❯', '›', '»', '>']);
+        let listed = choice.is_some_and(|choice| {
+            let mut letters = choice.trim_start().chars();
+            letters.next().is_some_and(|letter| letter.is_ascii_digit())
+                && matches!(letters.next(), Some('.' | ')'))
+        });
+        listed || WORDS.iter().any(|words| row.contains(words))
+    })
 }
 
 /// How long the line is that edges a box. It can carry a title.

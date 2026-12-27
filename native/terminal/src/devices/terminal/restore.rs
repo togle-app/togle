@@ -30,6 +30,12 @@ impl Terminals {
         self.layout.zoom = None;
     }
 
+    /// The terminal in front, also when its layout still has to come back.
+    pub(super) fn front(&self) -> PaneId {
+        let view = self.restore.as_ref();
+        view.map_or(self.layout.current, |view| view.current)
+    }
+
     pub(in crate::devices) fn layout_view(&self) -> Option<PaneLayout> {
         if let Some(view) = &self.restore {
             return Some(view.clone());

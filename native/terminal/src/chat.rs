@@ -742,6 +742,11 @@ impl ChatPanel {
         self.refused = Some(error);
     }
 
+    /// Its agent is on the way into this window.
+    pub fn opens(&self) -> bool {
+        self.opening.is_some()
+    }
+
     pub fn poll_opening(&mut self) {
         let Some(answer) = self.opening.as_ref().and_then(Opening::poll) else {
             return;

@@ -248,6 +248,7 @@ impl LocalConsole {
                 keys_taken: false,
                 files: Some(true),
                 away: false,
+                uploads: false,
             },
         );
         if let Some(bar) = bar(rect) {

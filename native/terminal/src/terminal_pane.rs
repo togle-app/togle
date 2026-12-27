@@ -8,6 +8,7 @@ mod screen;
 
 use crate::{
     chat::{self, Go, Vacancy},
+    enter::First,
     terminal_layout::{self, Command, Controls, Title},
 };
 use anyhow::Result;
@@ -25,7 +26,7 @@ use togle_session::Session;
 pub(crate) use togle_session::terminal_chunk_len as piece;
 
 /// More than anyone types, and more than an agent reads.
-const PASTE: usize = 1024 * 1024;
+pub(crate) const PASTE: usize = 1024 * 1024;
 
 /// What stays free around the letters of a terminal that is `alone` on its
 /// page, or that has others beside it.
@@ -135,6 +136,7 @@ impl Pane {
     pub(crate) fn hide(&mut self, ctx: Option<&egui::Context>) {
         self.focus_on_open = false;
         self.preview.cancel();
+        self.screen.forget_waiting();
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -250,6 +252,26 @@ impl Pane {
     /// The program is there and takes keys.
     pub(crate) fn runs(&self) -> bool {
         !self.follow_failed && self.live.as_ref().is_some_and(|live| !live.ended)
+    }
+
+    /// Whether its program takes words from someone who has not seen it yet.
+    pub(crate) fn first(&self) -> First {
+        let Some(live) = self.live.as_ref().filter(|_| self.runs()) else {
+            return First::Never;
+        };
+        match &self.screen.frame {
+            None => First::Opens,
+            // A shell keeps what comes before its prompt.
+            Some(_) if live.agent_pid.is_none() => First::Takes,
+            // Older lines don't show the prompt.
+            Some(_) if live.history_rows > 0 || live.shown() > 0 => First::Opens,
+            Some(frame) => First::of_agent(frame),
+        }
+    }
+
+    /// It takes the keyboard in the frame that has its first screen.
+    pub(crate) fn takes_keyboard(&self) -> bool {
+        self.focus_on_open
     }
 
     pub(crate) fn reconnect(&mut self) {
@@ -370,6 +392,7 @@ impl Pane {
             keys_taken: false,
             files: running.then_some(true),
             away: false,
+            uploads: false,
         };
         let opens = self.opens.filter(|_| running).map(chat::opening);
         let opening = |text| Vacant::<()> {
@@ -519,6 +542,9 @@ impl Pane {
                 return next.map(|button| button.action);
             }
             self.reconnect();
+            self.screen.take_keyboard(ui.ctx());
+            // Without a screen the terminal takes it with the first one.
+            self.focus_on_open = self.screen.frame.is_none();
             ui.ctx().request_repaint();
         }
         let id = ui.id().with("terminal-latest");
@@ -528,9 +554,18 @@ impl Pane {
         {
             live.history(0);
             self.keep_place(ui.ctx());
+            self.screen.take_keyboard(ui.ctx());
             ui.ctx().request_repaint();
         }
         None
+    }
+
+    /// Goes on to the newest lines.
+    pub(crate) fn to_end(&mut self, ctx: &egui::Context) {
+        if let Some(live) = self.live.as_mut().filter(|live| live.history_rows > 0) {
+            live.history(0);
+            self.keep_place(ctx);
+        }
     }
 
     /// Another look at this terminal starts at the same line.
