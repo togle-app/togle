@@ -6,6 +6,7 @@
 //! has the number of their look, and the first line has all the looks.
 use super::{
     Ahead,
+    caret::{Caret, Found},
     keys::{self, Key},
     spot::Spot,
     words::Words,
@@ -15,7 +16,7 @@ use std::{
     mem,
     time::{Duration, Instant},
 };
-use togle_session::{Cell, ColorSource, Frame, Rgb};
+use togle_session::{Cell, CellStyle, ColorSource, Frame, Rgb};
 
 /// In milliseconds. A key that is on its way shows up before this.
 const LATEST: f64 = 1500.;
@@ -534,6 +535,51 @@ fn codex_never_takes_a_letter_back() {
 fn hermes_never_takes_a_letter_back() {
     let seen = replay("Hermes", include_str!("recorded/hermes.jsonl"));
     assert_quick(&seen, 80);
+}
+
+/// Where the next letter appears on each screen.
+fn carets(text: &str, mut see: impl FnMut(&Frame, Found)) {
+    for recording in recordings(text) {
+        let mut caret = Caret::default();
+        let mut frame = recording.blank.clone();
+        for (at, step) in &recording.steps {
+            if let Step::Screen(change) = step {
+                change.apply(&mut frame);
+                see(&frame, caret.find(&frame, at / 1000.).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_next_letter_has_a_place_while_a_program_hides_its_cursor() {
+    let (mut hidden, mut drawn) = (0, 0);
+    carets(include_str!("recorded/claude.jsonl"), |frame, found| {
+        let (x, y) = found.at;
+        if frame.cursor.is_none() {
+            let cell = &frame.rows[usize::from(y)][usize::from(x)];
+            hidden += 1;
+            drawn += usize::from(cell.style.has(CellStyle::INVERSE));
+        } else {
+            assert_eq!(frame.cursor, Some(found.at));
+        }
+    });
+    // A list of answers has no cursor at all.
+    assert_eq!((hidden, drawn), (895, 894));
+    let mut last = None;
+    for text in [
+        include_str!("recorded/codex.jsonl"),
+        include_str!("recorded/shells.jsonl"),
+    ] {
+        carets(text, |frame, found| {
+            last = frame.cursor.or(last);
+            assert_eq!(Some(found.at), last);
+        });
+    }
+    // Its placeholder, its box, and never the edge where it draws.
+    carets(include_str!("recorded/hermes.jsonl"), |_, found| {
+        assert!(found.boxed && found.at.0 >= 3, "{found:?}");
+    });
 }
 
 #[test]
