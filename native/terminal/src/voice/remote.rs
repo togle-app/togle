@@ -57,7 +57,7 @@ impl Remote {
 
     pub fn ask(&self, order: Order) {
         self.bell.ask(match order {
-            Order::Finish => Ask::Toggle,
+            Order::Finish => Ask::Finish,
             Order::Cancel => Ask::Cancel,
             Order::CopyResult => Ask::Bar(BarAction::Copy),
             Order::Copy(text) => Ask::Copy(text),

@@ -10,7 +10,7 @@ use super::typist::{Done, Order, Typist};
 use egui::{Pos2, Rect, Vec2};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use togle_native_terminal::ui::{
@@ -30,6 +30,9 @@ const RECORDING: Duration = Duration::from_secs(30);
 /// Togle's own window answers with its next frame.
 const OWN: Duration = Duration::from_secs(2);
 const STOPPED: &str = "Dictation stopped. Try again.";
+/// A press that comes sooner after a failure was meant to end the dictation
+/// that failed.
+pub const SETTLES: Duration = Duration::from_secs(1);
 
 /// How the windows above other apps look. They are always dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,6 +123,8 @@ pub enum Ask {
     Release(Hotkey),
     /// The microphone beside a field that has the cursor.
     Toggle,
+    /// Ends a dictation and never starts one.
+    Finish,
     Cancel,
     /// The words of an earlier dictation.
     Copy(String),
@@ -264,41 +269,58 @@ pub enum Wake {
 }
 
 impl Wake {
-    /// Whether it needs a voice thread. An answer to one that failed doesn't,
-    /// and what the window says about itself comes again.
-    pub fn wants(&self) -> bool {
+    /// Whether it needs a voice thread. `settled` is false right after a
+    /// failure. An answer to the thread that failed never does, and what the
+    /// window says about itself comes again.
+    fn wants(&self, settled: bool) -> bool {
         match self {
-            Self::Key(_) => true,
-            Self::Ask(ask) => !matches!(
+            Self::Key(Hotkey::Task) | Self::Ask(Ask::Press(Hotkey::Task)) => true,
+            Self::Key(_) | Self::Ask(Ask::Press(_) | Ask::Toggle | Ask::Bar(BarAction::Toggle)) => {
+                settled
+            }
+            // An open page of Settings asks for these again and again.
+            Self::Ask(Ask::Host(
+                VoiceCommand::Read | VoiceCommand::Microphones | VoiceCommand::History,
+            )) => false,
+            Self::Ask(ask) => matches!(
                 ask,
-                Ask::Release(_)
-                    | Ask::Cancel
-                    | Ask::Look(_)
-                    | Ask::InCall(_)
-                    | Ask::Noted(..)
-                    | Ask::Entered(..)
-                    | Ask::Copied(..)
+                Ask::Copy(_) | Ask::Keys(_) | Ask::AnswerOffer | Ask::Host(_) | Ask::Bar(_)
             ),
             Self::Host(_) | Self::Typed(..) | Self::Picture(..) => false,
         }
     }
 }
 
-/// Runs the voice thread. When it fails, the window hears about it, and `rest`
-/// waits until someone needs the voice again. So a thread that fails at its
-/// start does that once for each press.
-pub fn keep_up(board: &Board, run: impl Fn(Option<Wake>), rest: impl Fn() -> Option<Wake>) {
+/// Runs the voice thread. When it fails, the window hears about it, and nothing
+/// runs until someone needs the voice again. So a thread that fails at its
+/// start does that once for each press. `rest` waits for what comes meanwhile.
+pub fn keep_up(
+    board: &Board,
+    orders: &Receiver<Wake>,
+    run: impl Fn(Option<Wake>),
+    rest: impl Fn() -> Option<Wake>,
+) {
+    let quits = |wake: &Wake| matches!(wake, Wake::Ask(Ask::Quit));
     let mut first = None;
     loop {
         let work = AssertUnwindSafe(|| run(first.take()));
         if catch_unwind(work).is_ok() {
             return;
         }
-        board.failed();
-        first = rest();
-        if matches!(first, None | Some(Wake::Ask(Ask::Quit))) {
+        let failed = Instant::now();
+        drop(catch_unwind(AssertUnwindSafe(|| board.failed())));
+        // What came before that was for the thread that failed.
+        if orders.try_iter().any(|wake| quits(&wake)) {
             return;
         }
+        first = loop {
+            let Some(wake) = rest().filter(|wake| !quits(wake)) else {
+                return;
+            };
+            if wake.wants(failed.elapsed() >= SETTLES) {
+                break Some(wake);
+            }
+        };
     }
 }
 
@@ -310,6 +332,8 @@ pub struct Service<D> {
     recording: Option<Instant>,
     /// The key that is down, with the keys it was pressed with.
     down: Option<(Hotkey, Keys)>,
+    /// The thread before this one failed, and no key went up since then.
+    restarted: bool,
     /// A key went down inside the window. It goes up there too.
     inside: Option<Hotkey>,
     pasting: bool,
@@ -455,6 +479,7 @@ impl<D: Desktop> Service<D> {
             taken: [false; 3],
             recording: None,
             down: None,
+            restarted: false,
             inside: None,
             pasting: false,
             bar: Bar::new(false),
@@ -485,7 +510,9 @@ impl<D: Desktop> Service<D> {
         let mut seen = board.seen();
         if std::mem::take(&mut seen.failed) {
             seen.restarts += 1;
+            service.restarted = true;
             service.controller.go_on(seen.restarts, seen.recent.clone());
+            service.controller.in_call(seen.view.in_call);
             // A press doesn't wait for the settings.
             if let Some(state) = &seen.state {
                 service.controller.known(state);
@@ -542,6 +569,11 @@ impl<D: Desktop> Service<D> {
     pub fn press(&mut self, what: Hotkey, now: Instant) {
         self.outside.now = now;
         if self.recording.is_some() {
+            return;
+        }
+        // The key that started this thread was registered again while someone
+        // held it. Windows can report it a second time then.
+        if self.restarted && self.down.as_ref().is_some_and(|(down, _)| *down == what) {
             return;
         }
         if let Some(keys) = self.keys.of(what) {
@@ -624,6 +656,8 @@ impl<D: Desktop> Service<D> {
                 }
             }
             Ask::Toggle => self.controller.toggle(now, outside),
+            Ask::Finish if self.controller.active() => self.controller.toggle(now, outside),
+            Ask::Finish => {}
             Ask::Cancel => self.controller.cancel(outside),
             Ask::Copy(text) => {
                 // Nothing waits for this answer: the menu that asked is gone.
@@ -818,6 +852,7 @@ impl<D: Desktop> Service<D> {
         {
             let what = *what;
             self.down = None;
+            self.restarted = false;
             self.controller.release(what, now, &mut self.outside);
         }
         self.watch_paste();
@@ -1233,6 +1268,67 @@ mod tests {
         assert_eq!(stage.board.seen().recent, ["two boxes"]);
         stage.later(1_900);
         assert_eq!(stage.bar().unwrap().0.phase, BarPhase::Idle);
+    }
+
+    #[test]
+    fn a_press_for_the_dictation_that_failed_starts_no_other() {
+        let board = Board::new(egui::Context::default());
+        let (send, orders) = mpsc::channel();
+        for ask in [Ask::Toggle, Ask::AnswerOffer] {
+            send.send(Wake::Ask(ask)).unwrap();
+        }
+        let (runs, rests) = (RefCell::new(0), RefCell::new(0));
+        keep_up(
+            &board,
+            &orders,
+            |first| {
+                *runs.borrow_mut() += 1;
+                assert!(first.is_some(), "made up");
+            },
+            || {
+                *rests.borrow_mut() += 1;
+                let rest = *rests.borrow();
+                if rest == 3 {
+                    std::thread::sleep(SETTLES);
+                }
+                Some(match rest {
+                    2 => Wake::Ask(Ask::Host(VoiceCommand::Read)),
+                    _ => Wake::Key(Hotkey::Talk),
+                })
+            },
+        );
+        assert_eq!((runs.into_inner(), rests.into_inner()), (2, 3));
+        assert!(orders.try_recv().is_err(), "it was for the old one");
+    }
+
+    #[test]
+    fn a_tray_menu_that_was_open_ends_a_dictation_and_starts_none() {
+        let mut stage = Stage::new(false, Computer::default());
+        stage.ask(Ask::Finish);
+        assert!(stage.sent().is_empty());
+        stage.ask(Ask::Toggle);
+        started(&stage.sent());
+        stage.ask(Ask::Finish);
+        assert!(matches!(stage.sent()[..], [VoiceCommand::Finish { .. }]));
+    }
+
+    #[test]
+    fn a_key_that_is_reported_twice_after_a_restart_counts_once() {
+        let mut stage = Stage::new(true, Computer::default());
+        let mut state = stage.board.seen().state.clone().unwrap();
+        state.settings.press = Press::Once;
+        stage.told(Said::Reply(VoiceReply::State(state)));
+        stage.service.restarted = true;
+        stage.computer.0.borrow_mut().down = true;
+        stage.service.press(Hotkey::Talk, stage.now);
+        stage.service.press(Hotkey::Talk, stage.now);
+        let sent = stage.sent();
+        started(&sent);
+        assert_eq!(sent.len(), 1, "it goes on");
+        stage.computer.0.borrow_mut().down = false;
+        stage.later(25);
+        stage.service.press(Hotkey::Talk, stage.now);
+        assert!(matches!(stage.sent()[..], [VoiceCommand::Finish { .. }]));
     }
 
     #[test]

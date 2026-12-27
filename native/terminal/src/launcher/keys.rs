@@ -86,6 +86,11 @@ impl Keys {
         self.held.failed(in_a_row);
     }
 
+    /// Another page opens in place of the one that failed.
+    pub fn leave_page(&mut self) {
+        self.held.leave_page();
+    }
+
     /// Egui sees the input only later, and a frame that fails before that would
     /// lose the keys that went up.
     fn note(&mut self, input: &RawInput) {

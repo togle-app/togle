@@ -11,6 +11,8 @@ pub struct Held {
     failed: bool,
     /// This frame runs without events.
     waits: bool,
+    /// Another page opened, and nobody has seen it yet.
+    left: bool,
     events: Vec<Event>,
     /// What went up in the input of this frame, until egui has it.
     ends: Vec<Event>,
@@ -21,15 +23,17 @@ impl Held {
     pub fn begin(&mut self, input: &mut RawInput) -> bool {
         self.waits = std::mem::take(&mut self.failed);
         self.ends.clear();
+        self.events.append(&mut input.events);
         if self.waits {
-            self.events.append(&mut input.events);
+            if self.left {
+                self.events.retain(ends);
+            }
             return false;
         }
-        // What waited before is not among them, so nothing comes a third time.
-        let new = input.events.iter().filter(|event| goes_up(event));
-        self.ends.extend(new.cloned());
-        self.events.append(&mut input.events);
+        self.left = false;
         std::mem::swap(&mut self.events, &mut input.events);
+        let up = input.events.iter().filter(|event| goes_up(event));
+        self.ends.extend(up.cloned());
         true
     }
 
@@ -40,15 +44,21 @@ impl Held {
         self.waits
     }
 
-    /// The frame failed, `in_a_row` counts from 1. An event reaches the window
-    /// once at most, so none can fail every frame. When the frame without
-    /// events fails too, only what ends something waits on.
+    /// The frame failed, `in_a_row` counts from 1. Egui gets an event once at
+    /// most, so none can fail every frame. When the frame without events fails
+    /// too, only what ends something waits on.
     pub fn failed(&mut self, in_a_row: u32) {
         self.failed = true;
         if in_a_row > 1 {
             self.events.retain(ends);
         }
         self.events.append(&mut self.ends);
+    }
+
+    /// Another page opens in place of the one that failed. Until it shows, what
+    /// someone clicks is still for the old one.
+    pub fn leave_page(&mut self) {
+        self.left = true;
     }
 }
 
@@ -171,23 +181,43 @@ mod tests {
     }
 
     #[test]
-    fn a_button_that_went_up_before_egui_saw_it_comes_once_more() {
+    fn a_button_that_went_up_comes_until_egui_has_it() {
         let mut held = Held::default();
-        let unseen = |held: &mut Held, events: Vec<Event>| {
-            let mut input = RawInput {
-                events,
-                ..RawInput::default()
-            };
+        // A frame that fails before egui has its input.
+        let unseen = |held: &mut Held| {
+            let mut input = RawInput::default();
             held.begin(&mut input);
             held.failed(1);
             input.events
         };
-        unseen(&mut held, vec![text("a"), button(false)]);
-        assert!(frame(&mut held, vec![]).is_empty());
-        // This frame fails as early, maybe because of it.
-        assert_eq!(unseen(&mut held, vec![]), [button(false)]);
+        held.failed(1);
+        let events = [text("a"), button(false)];
+        assert!(frame(&mut held, events.to_vec()).is_empty());
+        assert_eq!(unseen(&mut held), events);
         for _ in 0..3 {
             assert!(frame(&mut held, vec![]).is_empty());
+            assert_eq!(unseen(&mut held), [button(false)]);
         }
+        assert!(frame(&mut held, vec![]).is_empty());
+        assert_eq!(frame(&mut held, vec![]), [button(false)]);
+        assert!(frame(&mut held, vec![]).is_empty());
+    }
+
+    #[test]
+    fn a_click_for_a_page_that_closed_reaches_no_other_page() {
+        let mut held = Held::default();
+        let click = || vec![button(true), button(false)];
+        held.failed(3);
+        held.leave_page();
+        assert!(frame(&mut held, click()).is_empty());
+        // The new page fails too, so the old one is still in view.
+        held.failed(4);
+        assert!(frame(&mut held, click()).is_empty());
+        let all = [button(false), button(false), text("b")];
+        assert_eq!(frame(&mut held, vec![text("b")]), all);
+        // Now the new page is there.
+        held.failed(1);
+        assert!(frame(&mut held, click()).is_empty());
+        assert_eq!(frame(&mut held, vec![]), click());
     }
 }
