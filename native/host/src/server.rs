@@ -2049,9 +2049,9 @@ impl Host {
         device: &str,
         connection: &str,
         request: serde_json::Value,
-    ) -> Result<Vec<serde_json::Value>> {
+    ) -> Result<crate::reach_setup::Unsent> {
         if togle_native_reach::check_device_protocol(&request).is_err() {
-            return Ok(vec![serde_json::json!({"kind": "native-update-required"})]);
+            return Ok(serde_json::json!({"kind": "native-update-required"}).into());
         }
         anyhow::ensure!(
             !self.shutting_down && !gate_closed(self.update_gate.as_deref()),
@@ -2072,6 +2072,25 @@ impl Host {
             now,
             connection,
         };
+        if request["kind"] == "terminal-request" {
+            let terminal = self.reach_setup.access.terminal(book, pass)?;
+            let yolo = self.reach_setup.access.yolo(book, pass)?;
+            return self.paired_terminal(folder, &context, request, terminal, yolo);
+        }
+        self.device_answer(folder, context, request).map(Into::into)
+    }
+
+    /// The answer to all that is not about the screen of a terminal.
+    #[cfg(feature = "reach-setup")]
+    fn device_answer(
+        &mut self,
+        folder: &Path,
+        context: crate::reach_setup::Peer<'_>,
+        request: serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>> {
+        let crate::reach_setup::Peer {
+            book, pass, now, ..
+        } = context;
         #[cfg(feature = "geni-api")]
         if request["kind"] == "native-goal-sources" {
             let id = request["n"]
@@ -2286,10 +2305,6 @@ impl Host {
             return Ok(vec![
                 self.continue_from_device(folder, &context, &request, terminal),
             ]);
-        }
-        if request["kind"] == "terminal-request" {
-            let yolo = self.reach_setup.access.yolo(book, pass)?;
-            return self.paired_terminal(folder, &context, request, terminal, yolo);
         }
         #[cfg(feature = "geni-api")]
         if request["kind"] == "native-service-agent" {

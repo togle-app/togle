@@ -1,8 +1,9 @@
 //! What the device connection asks of this host. It has a thread of its own,
-//! so it takes the lock of the host for each question.
+//! so it takes the lock of the host for each question. It writes the text of
+//! the screens without that lock, and in the order in which they came.
 use super::{Host, Mutex, conversations, device_shell, gate_closed};
 use crate::reach_setup::{
-    Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, View, now,
+    Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, now,
 };
 use crate::save;
 use anyhow::{Result, ensure};
@@ -23,6 +24,15 @@ impl Paired {
     }
 }
 
+/// The host goes on meanwhile. A view whose device can't show its screen ends.
+fn written(host: &Mutex<Host>, unsent: Unsent) -> Vec<Value> {
+    let (notes, over) = unsent.written();
+    if let Some(lease) = over {
+        host.lock().unwrap().device_terminals.close(&lease);
+    }
+    notes
+}
+
 impl Service for Paired {
     fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Answers> {
         let Some(host) = self.0.upgrade() else {
@@ -36,12 +46,12 @@ impl Service for Paired {
             return Ok(vec![answer].into());
         }
         let saves = save::Scope::open();
-        let notes = {
+        let unsent = {
             let mut host = host.lock().unwrap();
             host.device_request(folder, from.book, from.device, from.connection, request)?
         };
         Ok(Answers {
-            notes,
+            notes: written(&host, unsent),
             saves: saves.later(),
         })
     }
@@ -51,7 +61,17 @@ impl Service for Paired {
             return Ok(News::default());
         };
         let _saves = save::Scope::open();
-        host.lock().unwrap().paired_news(folder, book, room)
+        let news = host.lock().unwrap().paired_news(folder, book, room)?;
+        let mut notes = Vec::new();
+        for (view, unsent) in news.notes {
+            let own = written(&host, unsent).into_iter();
+            notes.extend(own.map(|note| (view.clone(), note)));
+        }
+        Ok(News {
+            notes,
+            next: news.next,
+            rest: news.rest,
+        })
     }
 
     fn left(&self, view: &View) {
@@ -63,7 +83,7 @@ impl Service for Paired {
 
 impl Host {
     /// What paired devices hear now about the terminals that they follow.
-    fn paired_news(&mut self, folder: &Path, book: &Roster, room: Room) -> Result<News> {
+    fn paired_news(&mut self, folder: &Path, book: &Roster, room: Room) -> Result<News<Unsent>> {
         ensure!(
             !self.shutting_down && !gate_closed(self.update_gate.as_deref()),
             "The native host is restarting"
@@ -85,7 +105,10 @@ impl Host {
             let input = self.reach_setup.access.terminal(book, pass)?;
             let yolo = self.reach_setup.access.yolo(book, pass)?;
             let over = self.device_terminals.over(&peer, input);
-            notes.extend(over.into_iter().map(|note| (view.clone(), note)));
+            notes.extend(
+                over.into_iter()
+                    .map(|note| (view.clone(), Unsent::from(note))),
+            );
             views.insert(view, (pass, input, yolo));
         }
         let clock = Instant::now();

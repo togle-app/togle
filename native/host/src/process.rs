@@ -1,7 +1,7 @@
 mod attached;
 mod shell;
 mod status;
-use crate::renderer::Renderer;
+use crate::renderer::{Renderer, Snapshot};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 pub(crate) use shell::ShellRead;
@@ -186,25 +186,35 @@ impl ScreenRead {
         history_rows: u32,
         viewer_packed: Option<bool>,
     ) -> Result<Screen> {
-        let (exit_code, observed) = {
-            let output = self.transcript.lock().unwrap();
-            (output.exit_code, output.revision)
-        };
-        let snapshot = self
-            .renderer
-            .read(revision, history_rows, viewer_packed.is_some())?;
-        if history_rows == 0
-            && self.program
-            && let Some(frame) = snapshot.frame()
-        {
-            self.inspect_program(observed, frame);
-        }
+        let (snapshot, exit_code) =
+            self.snapshot(revision, history_rows, viewer_packed.is_some())?;
         let mut screen = match viewer_packed {
             Some(packed) => snapshot.sent(packed),
             None => snapshot.raw(),
         };
         screen.exit_code = exit_code;
         Ok(screen)
+    }
+
+    /// Nothing of the picture is copied yet. The exit code comes with it.
+    fn snapshot(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+        viewer: bool,
+    ) -> Result<(Snapshot, Option<u32>)> {
+        let (exit_code, observed) = {
+            let output = self.transcript.lock().unwrap();
+            (output.exit_code, output.revision)
+        };
+        let snapshot = self.renderer.read(revision, history_rows, viewer)?;
+        if history_rows == 0
+            && self.program
+            && let Some(frame) = snapshot.frame()
+        {
+            self.inspect_program(observed, frame);
+        }
+        Ok((snapshot, exit_code))
     }
 }
 
@@ -971,6 +981,19 @@ impl Process {
         self.screen_read()
             .map(|reader| reader.read(revision, history_rows, None))
             .transpose()
+    }
+
+    /// The same for someone who reads the picture later, without the host.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn snapshot(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+    ) -> Result<Option<Snapshot>> {
+        self.looked();
+        let read = self.screen_read();
+        let read = read.map(|reader| reader.snapshot(revision, history_rows, false));
+        Ok(read.transpose()?.map(|(snapshot, _)| snapshot))
     }
 
     pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {

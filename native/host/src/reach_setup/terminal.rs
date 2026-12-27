@@ -2,6 +2,7 @@ use super::reports::{Peer, in_scope, read_id, sees};
 use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
 use crate::process::{InputFull, Tell};
+use crate::renderer::Snapshot;
 use crate::server::SessionState;
 use crate::terminal_ansi::ansi;
 use anyhow::{Context, Result, ensure};
@@ -13,6 +14,7 @@ use flate2::{Compression, write::DeflateEncoder};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io::Write as _,
     path::Path,
@@ -27,8 +29,13 @@ use togle_session::{
 mod edit;
 mod live;
 mod shell;
+mod unsent;
 pub(crate) use edit::Edit as PaneEdit;
 pub(crate) use shell::Question as ShellQuestion;
+use unsent::Shot;
+pub(crate) use unsent::Unsent;
+#[cfg(test)]
+pub(crate) use unsent::while_writing;
 
 const LEASE: u64 = 24_000;
 const DISCONNECTED: &str = "The terminal was disconnected.";
@@ -424,12 +431,17 @@ impl Terminals {
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         id: &str,
-    ) -> Option<Value> {
+    ) -> Option<Unsent> {
         self.next(sessions, root, peer, access, id)
             .unwrap_or_else(|error| {
-                self.leases.remove(id);
-                Some(turned_out(id, &error))
+                self.close(id);
+                Some(turned_out(id, &error).into())
             })
+    }
+
+    /// Its device can't show this view, or needs it no more.
+    pub(crate) fn close(&mut self, id: &str) {
+        self.leases.remove(id);
     }
 
     /// The next word about one followed terminal, if it is time for one.
@@ -440,14 +452,15 @@ impl Terminals {
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         id: &str,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<Unsent>> {
         let now = Instant::now();
         let tell = self.tell.clone();
         let lease = self.leases.get_mut(id).context(DISCONNECTED)?;
         let state = scoped(sessions, root, lease.primary, lease.session)?;
         if let Some(refusal) = lease.retry(state, now)? {
-            return Ok(Some(refusal));
+            return Ok(Some(refusal.into()));
         }
+        let compressed = lease.compressed;
         let live = lease.live.as_mut().context(DISCONNECTED)?;
         let looks = live.looks(now);
         if looks && let Some(agent) = access.agents.get(&lease.session) {
@@ -460,11 +473,11 @@ impl Terminals {
         let mut shown = None;
         if wants {
             state.process.watch(&tell);
-            match screen(state, id, live.after(), 0, lease.compressed) {
-                Ok(frame) => {
-                    let new = frame["reset"] == true;
+            match screen(state, id, live.after(), 0) {
+                Ok((frame, picture)) => {
+                    let new = picture.is_some();
                     live.drawn(frame["next"].as_u64().filter(|_| new), now);
-                    shown = new.then_some(frame);
+                    shown = picture.map(|picture| (frame, picture));
                 }
                 // A program that draws a lot keeps the screen busy.
                 Err(error) if error.is::<Unfit>() => return Err(error),
@@ -477,9 +490,16 @@ impl Terminals {
         let (sent, notice) = (live.sent(), live.notice.take());
         let taken = wants.then(|| live.tell(now));
         let mut frame = lease.word(id, sent);
-        if let Some(Value::Object(shown)) = shown {
-            frame.as_object_mut().expect("a frame").extend(shown);
-        }
+        let shot = shown.map(|(shown, snapshot)| {
+            merge(&mut frame, shown);
+            Shot {
+                lease: id.to_owned(),
+                request: None,
+                ends: true,
+                compressed,
+                snapshot,
+            }
+        });
         if let Some(taken) = taken {
             frame["taken"] = json!(taken);
         }
@@ -487,7 +507,10 @@ impl Terminals {
             frame["inputNotice"] = json!(notice);
         }
         let same = !self.dress(sessions, peer, access, &mut frame, true)?;
-        Ok((wants || !same).then(|| json!({"kind":"terminal-output", "frame": frame})))
+        Ok((wants || !same).then(|| {
+            let note = json!({"kind": "terminal-output", "frame": frame});
+            Unsent::new(vec![note], shot)
+        }))
     }
 
     /// Ends a view that its device still follows.
@@ -559,9 +582,7 @@ impl Terminals {
             beside["nativeYolo"] = json!({"state": state, "controlled": controlled});
         }
         let new = announced(&mut lease.told, &beside, live_message);
-        if let Value::Object(beside) = beside {
-            frame.as_object_mut().expect("a frame").extend(beside);
-        }
+        merge(frame, beside);
         Ok(new)
     }
 
@@ -572,7 +593,7 @@ impl Terminals {
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         note: Value,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<Unsent> {
         let id = note["id"]
             .as_str()
             .filter(|id| valid_id(id))
@@ -588,31 +609,29 @@ impl Terminals {
         if !access.input || !fresh(at, peer.now) {
             self.clear(&peer.pass.keys.device);
             let refusal = Refusal::NoAccess("Terminal access is unavailable.");
-            return Ok(vec![refused(id, &refusal.into())]);
+            return Ok(refused(id, &refusal.into()).into());
         }
         if let "close" | "receipt" = operation {
             if operation == "close"
                 && let Some(id) = request["lease"].as_str()
                 && self.leases.get(id).is_some_and(|lease| owns(lease, peer))
             {
-                self.leases.remove(id);
+                self.close(id);
             }
             if operation == "close" && peer.pass.role == DeviceKind::Computer {
-                return Ok(vec![
-                    json!({"kind": "terminal-response", "id": id, "closed": true}),
-                ]);
+                return Ok(json!({"kind": "terminal-response", "id": id, "closed": true}).into());
             }
-            return Ok(Vec::new());
+            return Ok(Unsent::default());
         }
         let result = if operation == "open" {
             self.open(sessions, root, peer, request)
         } else {
             self.update(sessions, root, peer, operation, &note, access)
         };
-        let mut frame = match result {
+        let (mut frame, picture) = match result {
             // A followed terminal says with its next screen that it got them.
-            Ok(None) => return Ok(Vec::new()),
-            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(Unsent::default()),
+            Ok(Some(shown)) => shown,
             Err(mut error) => {
                 let own = request["lease"].as_str().and_then(|id| {
                     let lease = self.leases.get_mut(id);
@@ -628,19 +647,28 @@ impl Terminals {
                     }
                     let refusal = error.downcast_ref::<Refusal>();
                     if matches!(refusal, Some(Refusal::Closed | Refusal::Earlier)) {
-                        self.leases.remove(lease);
+                        self.close(lease);
                     }
                 }
-                return Ok(vec![refused(id, &error)]);
+                return Ok(refused(id, &error).into());
             }
         };
         self.dress(sessions, peer, access, &mut frame, operation == "open")?;
-        let mut response = Vec::new();
-        if !matches!(operation, "open" | "history") && frame["reset"] == true {
-            response.push(json!({"kind": "terminal-output", "frame": frame}));
+        let lease = frame["lease"].as_str().unwrap_or_default();
+        let compressed = self.leases.get(lease).is_some_and(|own| own.compressed);
+        let shot = picture.map(|snapshot| Shot {
+            lease: lease.to_owned(),
+            request: Some(id.to_owned()),
+            ends: operation == "open",
+            compressed,
+            snapshot,
+        });
+        let mut notes = Vec::new();
+        if !matches!(operation, "open" | "history") && shot.is_some() {
+            notes.push(json!({"kind": "terminal-output", "frame": frame}));
         }
-        response.push(json!({"kind": "terminal-response", "id": id, "frame": frame}));
-        Ok(response)
+        notes.push(json!({"kind": "terminal-response", "id": id, "frame": frame}));
+        Ok(Unsent::new(notes, shot))
     }
 
     fn open(
@@ -649,7 +677,7 @@ impl Terminals {
         root: &Path,
         peer: &Peer<'_>,
         request: &Value,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<Shown>> {
         let primary = read_id(request, "task").context("Invalid primary session")?;
         let session = match request["shell"].as_str() {
             None => primary,
@@ -679,7 +707,7 @@ impl Terminals {
         if follows {
             state.process.watch(&self.tell);
         }
-        let mut frame = screen(state, &id, None, 0, compressed)?;
+        let (mut frame, picture) = screen(state, &id, None, 0)?;
         let live = follows.then(|| {
             frame["live"] = json!(true);
             frame["attempts"] = json!(attempt.is_some());
@@ -708,7 +736,7 @@ impl Terminals {
                 size,
             },
         );
-        Ok(Some(frame))
+        Ok(Some((frame, picture)))
     }
 
     /// A view that is open already, for tests without a screen.
@@ -746,7 +774,7 @@ impl Terminals {
         operation: &str,
         note: &Value,
         access: &TerminalAccess<'_>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<Shown>> {
         let request = &note["request"];
         let id = request["lease"]
             .as_str()
@@ -796,7 +824,10 @@ impl Terminals {
                 .context("Invalid terminal history position")?;
             lease.until = peer.now.saturating_add(LEASE);
             let printed = request["printed"].as_u64();
-            let read = |rows| screen(state, id, None, rows, lease.compressed);
+            let read = |rows| -> Result<_> {
+                let shown = screen(state, id, None, rows)?;
+                Ok((shown.0["scrolled"].as_u64().unwrap_or_default(), shown))
+            };
             return page(rows as u32, printed, read).map(Some);
         }
         let after = request["from"]
@@ -852,13 +883,13 @@ impl Terminals {
             live.confirmed(after);
             live.notice = notice.or(live.notice.take());
             let sent = live.sent();
-            return Ok((operation != "sync").then(|| lease.word(id, sent)));
+            return Ok((operation != "sync").then(|| (lease.word(id, sent), None)));
         }
-        let mut frame = screen(state, id, Some(after), 0, lease.compressed)?;
+        let (mut frame, picture) = screen(state, id, Some(after), 0)?;
         if let Some(note) = notice {
             frame["inputNotice"] = json!(note);
         }
-        Ok(Some(frame))
+        Ok(Some((frame, picture)))
     }
 }
 
@@ -977,20 +1008,20 @@ fn window(
     }
 }
 
-fn screen(
-    state: &SessionState,
-    lease: &str,
-    after: Option<u64>,
-    rows_back: u32,
-    compressed: bool,
-) -> Result<Value> {
-    let screen = state
+/// What a device reads about a screen, and the picture if there is a new one.
+/// The text of the picture is still missing.
+type Shown = (Value, Option<Snapshot>);
+
+fn screen(state: &SessionState, lease: &str, after: Option<u64>, rows_back: u32) -> Result<Shown> {
+    let snapshot = state
         .process
-        .screen(after, rows_back)?
+        .snapshot(after, rows_back)?
         .context("This terminal has no screen")?;
+    let screen = snapshot.screen();
     let revision = screen.revision;
-    let Some(frame) = screen.frame else {
-        return Ok(json!({"lease": lease, "data": "", "next": revision, "end": revision}));
+    let Some(frame) = snapshot.frame() else {
+        let same = json!({"lease": lease, "data": "", "next": revision, "end": revision});
+        return Ok((same, None));
     };
     let cols = frame.rows.first().map_or(0, Vec::len);
     let rows = frame.rows.len();
@@ -998,34 +1029,41 @@ fn screen(
         (2..=500).contains(&cols) && (2..=500).contains(&rows),
         Unfit("Invalid terminal size")
     );
-    let view = screen.view.unwrap_or_default();
-    let mut response = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
-        "historyRows": screen.history_rows, "scrolled": view.scrolled, "kept": screen.kept,
-        "wheel": view.wheel, "size": {"cols": cols, "rows": rows}});
-    picture(&mut response, frame, view.cursor, view.pastes, compressed)?;
-    links(&mut response, view.marks);
-    Ok(response)
+    let view = screen.view.as_ref();
+    let (scrolled, wheel) = view
+        .map(|view| (view.scrolled, view.wheel))
+        .unwrap_or_default();
+    let about = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
+        "historyRows": screen.history_rows, "scrolled": scrolled, "kept": screen.kept,
+        "wheel": wheel, "size": {"cols": cols, "rows": rows}});
+    Ok((about, Some(snapshot)))
+}
+
+fn merge(frame: &mut Value, more: Value) {
+    if let Value::Object(more) = more {
+        frame.as_object_mut().expect("a frame").extend(more);
+    }
 }
 
 /// Earlier rows. The program can print while the request is on its way, and
 /// every new line pushes them further back. `printed` says how many lines
-/// there were when the device counted the `rows`.
-fn page(
+/// there were when the device counted the `rows`. `read` returns how many
+/// there are now, and the page.
+fn page<T>(
     rows: u32,
     printed: Option<u64>,
-    mut read: impl FnMut(u32) -> Result<Value>,
-) -> Result<Value> {
+    mut read: impl FnMut(u32) -> Result<(u64, T)>,
+) -> Result<T> {
     let mut back = rows;
-    let mut page = read(back)?;
+    let (mut now, mut page) = read(back)?;
     for _ in 0..3 {
-        let now = page["scrolled"].as_u64().unwrap_or_default();
         let more = printed.map_or(0, |printed| now.saturating_sub(printed));
         let exact = u64::from(rows).saturating_add(more).min(50_000) as u32;
         if rows == 0 || exact == back {
             break;
         }
         back = exact;
-        page = read(back)?;
+        (now, page) = read(back)?;
     }
     Ok(page)
 }
@@ -1042,19 +1080,23 @@ impl std::fmt::Display for Unfit {
 
 impl std::error::Error for Unfit {}
 
-/// A screen full of colors loses them before it is refused.
+/// A screen full of colors loses them before it is refused. This takes longer
+/// than a key may wait, so never call it while the host holds its table.
 fn picture(
     response: &mut Value,
-    mut frame: Frame,
+    frame: &Frame,
     cursor: CursorShape,
     pastes: bool,
     compressed: bool,
 ) -> Result<()> {
+    #[cfg(test)]
+    unsent::writes();
+    let mut frame = Cow::Borrowed(frame);
     for plain in [false, true] {
         if plain {
-            frame.plain();
+            frame.to_mut().plain();
         }
-        let mut viewport = ansi(&frame)?;
+        let mut viewport = ansi(&*frame)?;
         // Standard DECSCUSR travels in the same snapshot on old and new
         // devices. Each viewer schedules blinking on its own display clock.
         if frame.cursor.is_some() {
@@ -1251,11 +1293,10 @@ mod tests {
             let page = page(rows, printed, |back| {
                 lines += growth.pop().unwrap_or_default();
                 reads += 1;
-                Ok(json!({"scrolled": lines, "back": back}))
+                Ok((lines, (lines, back)))
             });
-            let page = page.unwrap();
-            let back = page["back"].as_u64().unwrap();
-            (page["scrolled"].as_u64().unwrap() - back, reads)
+            let (scrolled, back) = page.unwrap();
+            (scrolled - u64::from(back), reads)
         };
         assert_eq!(top(30, Some(1000), vec![]), (970, 1));
         assert_eq!(top(30, Some(1000), vec![16]), (970, 2));
@@ -1297,7 +1338,7 @@ mod tests {
         let frame = source.frame()?;
         for shape in [CursorShape::Bar, CursorShape::Underline, CursorShape::Block] {
             let mut sent = json!({});
-            picture(&mut sent, frame.clone(), shape, false, false)?;
+            picture(&mut sent, &frame, shape, false, false)?;
             let mut reader = engine.terminal(60, 12)?;
             reader.write(sent["data"].as_str().unwrap().as_bytes());
             let shown = reader.frame()?;
@@ -1333,7 +1374,7 @@ mod tests {
             cursor: Some((3, 4)),
         };
         let mut sent = json!({});
-        picture(&mut sent, frame.clone(), CursorShape::Bar, true, true).unwrap();
+        picture(&mut sent, &frame, CursorShape::Bar, true, true).unwrap();
         let bytes = STANDARD.decode(sent["data"].as_str().unwrap()).unwrap();
         let mut text = String::new();
         DeflateDecoder::new(bytes.as_slice())
@@ -1342,7 +1383,7 @@ mod tests {
         assert!(text.ends_with("\x1b[?2004h") && !text.contains(";2;"));
         assert_eq!(text.matches("abcdefghijklmnopqrstuvwxyz").count(), 110 * 16);
         assert!(text.contains("\x1b[5 q"));
-        assert!(picture(&mut json!({}), frame, CursorShape::Bar, true, false).is_err());
+        assert!(picture(&mut json!({}), &frame, CursorShape::Bar, true, false).is_err());
     }
 
     #[test]

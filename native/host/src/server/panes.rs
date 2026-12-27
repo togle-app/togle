@@ -96,7 +96,7 @@ impl Host {
         mut note: serde_json::Value,
         input: bool,
         yolo: bool,
-    ) -> Result<Vec<serde_json::Value>> {
+    ) -> Result<crate::reach_setup::Unsent> {
         let change = if input && note["request"]["op"] == "change-pane" {
             let result = self
                 .device_terminals
@@ -118,7 +118,7 @@ impl Host {
             self.device_terminals
                 .request(&self.sessions, folder, peer, &access, note)?;
         if let Some(change) = change
-            && let Some(frame) = replies.last_mut().and_then(|reply| reply.get_mut("frame"))
+            && let Some(frame) = replies.frame()
         {
             match change {
                 Ok(Some(id)) => frame["addedPane"] = serde_json::json!(id),
@@ -240,9 +240,10 @@ mod tests {
         fn hands(&mut self, sent: &LiveRequest) -> Result<Option<Value>> {
             let folder = self.folder.clone();
             let note = json!({"id": sent.id, "at": AT, "request": sent.request});
-            let answers = self
-                .as_phone(|host, peer| host.paired_terminal(&folder, peer, note, true, false))??;
-            assert!(answers.len() < 2);
+            let (answers, over) = self
+                .as_phone(|host, peer| host.paired_terminal(&folder, peer, note, true, false))??
+                .written();
+            assert!(answers.len() < 2 && over.is_none());
             Ok(answers.into_iter().next())
         }
 

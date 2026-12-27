@@ -72,8 +72,8 @@ struct Late {
 }
 
 #[derive(Default)]
-pub(crate) struct News {
-    pub notes: Vec<(View, Value)>,
+pub(crate) struct News<N = Value> {
+    pub notes: Vec<(View, N)>,
     /// When there is more to say about a terminal in which someone types.
     pub next: Option<Instant>,
     /// The same for all the others.
