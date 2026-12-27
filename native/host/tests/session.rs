@@ -875,6 +875,7 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 geni_workspace: false,
                 geni_work: false,
                 geni_sessions: false,
+                geni_rooms: false,
                 session_tools: false,
                 looks_only: false,
                 geni_threads: false,

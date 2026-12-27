@@ -377,6 +377,7 @@ impl Host {
                 geni_workspace: cfg!(feature = "geni-api"),
                 geni_work: cfg!(feature = "geni-api"),
                 geni_sessions: cfg!(feature = "geni-api"),
+                geni_rooms: false,
                 session_tools: cfg!(feature = "geni-api"),
                 looks_only: false,
                 geni_threads: cfg!(feature = "geni-api"),
@@ -794,6 +795,10 @@ impl Host {
                     let _ = request;
                     anyhow::bail!("Geni sessions are unavailable on this host.")
                 }
+            }
+            Action::GeniRoom { request } => {
+                let _ = request;
+                anyhow::bail!("Rooms are unavailable on this host.")
             }
             Action::SessionTool { ask } => {
                 #[cfg(feature = "geni-api")]

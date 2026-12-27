@@ -66,6 +66,7 @@ pub fn an_agent_may(action: &Action) -> bool {
         | Action::Shutdown => true,
         Action::Plans { .. } | Action::AccountPlan { .. } => action.only_looks(),
         Action::SessionPartners { request } => !request.decides(),
+        Action::GeniRoom { request } => request.looks(),
         Action::GeniSessions { request } => matches!(
             request,
             team::Request::List

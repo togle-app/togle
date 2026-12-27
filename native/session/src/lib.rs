@@ -33,6 +33,7 @@ mod parts;
 pub mod planner;
 pub mod plans;
 pub mod reading;
+pub mod room;
 pub use parts::{EarlierRuns, TaskChanges, TaskMark};
 pub mod schedules;
 pub mod server_setup;
@@ -548,6 +549,10 @@ pub enum Action {
     GeniSessions {
         request: team::Request,
     },
+    /// The shared timeline of a Geni session.
+    GeniRoom {
+        request: room::Request,
+    },
     /// A tool of an agent session asks about the sessions it works with.
     SessionTool {
         ask: Box<collab::Keyed>,
@@ -945,6 +950,7 @@ impl Action {
             Self::GeniSessions { request } => {
                 matches!(request, team::Request::List | team::Request::Open { .. })
             }
+            Self::GeniRoom { request } => request.looks(),
             _ => matches!(
                 self,
                 Self::HostInfo
@@ -2777,6 +2783,9 @@ pub enum Reply {
         /// An agent session can lead others.
         #[serde(default, skip_serializing_if = "is_false")]
         geni_sessions: bool,
+        /// A Geni session can have a room.
+        #[serde(default, skip_serializing_if = "is_false")]
+        geni_rooms: bool,
         /// Agent sessions work together through tools of this host.
         #[serde(default, skip_serializing_if = "is_false")]
         session_tools: bool,
@@ -2907,6 +2916,7 @@ pub enum Reply {
     GeniWorkspace(geni_workspace::Answer),
     GeniWork(geni_work::Response),
     GeniSessions(team::Response),
+    GeniRoom(room::Response),
     SessionTool(collab::Answer),
     SessionPartners(collab::Response),
     GeniHistory(geni_history::View),

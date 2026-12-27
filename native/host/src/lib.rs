@@ -266,6 +266,7 @@ pub struct Client {
     geni_workspace: bool,
     geni_work: bool,
     geni_sessions: bool,
+    geni_rooms: bool,
     session_tools: bool,
     looks_only: bool,
     geni_threads: bool,
@@ -330,6 +331,7 @@ impl Client {
             geni_workspace: false,
             geni_work: false,
             geni_sessions: false,
+            geni_rooms: false,
             session_tools: false,
             looks_only: false,
             geni_threads: false,
@@ -581,6 +583,10 @@ impl Client {
     }
 
     /// Sessions can work together through tools.
+    pub fn supports_geni_rooms(&self) -> bool {
+        self.compatible && self.geni_rooms
+    }
+
     pub fn supports_session_tools(&self) -> bool {
         self.compatible && self.session_tools
     }
@@ -800,6 +806,7 @@ impl Client {
                 geni_workspace,
                 geni_work,
                 geni_sessions,
+                geni_rooms,
                 session_tools,
                 looks_only,
                 geni_threads,
@@ -855,6 +862,7 @@ impl Client {
                 self.geni_workspace = *geni_workspace;
                 self.geni_work = *geni_work;
                 self.geni_sessions = *geni_sessions;
+                self.geni_rooms = *geni_rooms;
                 self.session_tools = *session_tools;
                 self.looks_only = *looks_only;
                 self.geni_threads = *geni_threads;
