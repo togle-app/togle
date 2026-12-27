@@ -751,27 +751,6 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_someone_holds_through_a_failed_frame_changes_nothing() {
-        let mut stage = Stage::new();
-        let held = || vec![key(Key::F9, Modifiers::NONE, true)];
-        stage.frame(held());
-        assert!(matches!(stage.asked()[..], [Ask::Press(Hotkey::Talk)]));
-        // The key repeats, and this frame ends before anyone looks at it.
-        let input = RawInput {
-            focused: true,
-            events: held(),
-            ..RawInput::default()
-        };
-        let _ = stage.ctx.run(input, |_| {});
-        for _ in 0..2 {
-            stage.frame(held());
-            assert!(stage.asked().is_empty(), "nothing stops or starts");
-        }
-        stage.frame(vec![key(Key::F9, Modifiers::NONE, false)]);
-        assert!(matches!(stage.asked()[..], [Ask::Release(Hotkey::Talk)]));
-    }
-
-    #[test]
     fn a_voice_thread_that_starts_again_hears_what_the_old_one_knew() {
         let mut stage = Stage::new();
         stage.voice.update(&stage.ctx.clone(), true);

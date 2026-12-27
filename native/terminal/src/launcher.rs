@@ -515,9 +515,10 @@ impl Launcher {
 
 impl eframe::App for Launcher {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.keys.note(input);
+        let comes = self.keys.begin(input);
         togle_native_terminal::view::pass_begins(ctx);
-        if let Some(voice) = &mut self.voice {
+        // Dictated words wait too when the events do.
+        if comes && let Some(voice) = &mut self.voice {
             voice.hook(ctx, input);
         }
         #[cfg(windows)]
@@ -529,6 +530,9 @@ impl eframe::App for Launcher {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         togle_native_terminal::view::pass_begins(ctx);
+        if self.keys.arrived() {
+            ctx.request_repaint();
+        }
         self.draw(ctx, frame);
         self.mishap.show(ctx);
         #[cfg(windows)]
@@ -537,8 +541,7 @@ impl eframe::App for Launcher {
     }
 
     fn frame_failed(&mut self, ctx: &egui::Context, in_a_row: u32) -> bool {
-        self.keys.let_go(ctx);
-        self.keys.failed(Instant::now());
+        self.keys.frame_failed(ctx, in_a_row, Instant::now());
         match self.mishap.next(in_a_row, Instant::now()) {
             mishap::Next::GoOn => {}
             mishap::Next::LeavePage => self.leave_failing_page(),
