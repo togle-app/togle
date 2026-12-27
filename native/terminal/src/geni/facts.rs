@@ -118,6 +118,8 @@ pub struct Facts {
     pub agents: Vec<Item>,
     pub working: usize,
     pub asking: usize,
+    /// Those whose turn is over while a command of theirs still runs.
+    pub left: usize,
     /// Tasks and agents that worked or waited when their computer went away.
     pub offline: usize,
     /// What starts by the clock on this computer.

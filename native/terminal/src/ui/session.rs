@@ -47,7 +47,8 @@ impl SessionStatus {
             Self::Waiting => "Waiting for you",
             Self::Failed => "Needs attention",
             Self::Working => "Working",
-            Self::Watching => "Background",
+            // For a command that it started, and for nobody.
+            Self::Watching => "Waiting",
             Self::Ready => "Ready for review",
             Self::Idle => "Idle",
             Self::Stopped => "Stopped",

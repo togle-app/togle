@@ -36,6 +36,8 @@ pub struct Work {
     pub answered: bool,
     /// Its reply has bold words and code.
     pub formats: bool,
+    /// The turn of the first agent is over, and a command of it still runs.
+    pub left: bool,
     /// The tasks that the phone added, with the computer of each.
     pub added: Vec<(String, Value)>,
     /// The first computer lets this phone schedule there, as the server does.
@@ -85,6 +87,7 @@ impl Work {
             now: now.unwrap().as_secs().try_into().unwrap(),
             answered: false,
             formats: false,
+            left: false,
             added: Vec::new(),
             schedules: false,
             access: Default::default(),
@@ -281,6 +284,9 @@ impl Work {
                 "idle",
                 120,
             );
+            if self.left {
+                store["state"] = json!("watching");
+            }
             if self.shells {
                 let pane = |letter: &str| json!({"id": format!("pane/{}", letter.repeat(22))});
                 store["nativePanes"] = json!([pane("a"), pane("b")]);

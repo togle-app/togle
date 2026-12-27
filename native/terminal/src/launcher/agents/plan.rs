@@ -298,6 +298,7 @@ impl Facts<'_> {
                 status,
                 SessionStatus::Waiting
                     | SessionStatus::Working
+                    | SessionStatus::Watching
                     | SessionStatus::Ready
                     | SessionStatus::Failed
             )
@@ -334,7 +335,9 @@ impl<'a> Maker<'a> {
         match self.shown.filter {
             Filter::All => true,
             Filter::Working => state == State::Working,
-            Filter::Waiting => matches!(state, State::Waiting | State::Paused),
+            Filter::Waiting => {
+                matches!(state, State::Waiting | State::Watching | State::Paused)
+            }
             Filter::Review => state == State::Ready,
         }
     }

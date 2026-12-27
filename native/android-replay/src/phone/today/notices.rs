@@ -178,7 +178,7 @@ impl Phone {
         let mut places = Vec::new();
         for computer in &board.computers {
             for agent in &computer.agents {
-                if !matches!(agent.state, State::Working | State::Waiting) {
+                if !agent.active() {
                     continue;
                 }
                 let folder = match &agent.place {
@@ -198,7 +198,8 @@ impl Phone {
                     question: heard
                         .map(|heard| heard.text.clone())
                         .filter(|text| !text.is_empty()),
-                    working: agent.state == State::Working,
+                    working: agent.state != State::Waiting,
+                    left: agent.state == State::Watching,
                     offline: !computer.online,
                 });
                 places.push(agent.place.clone());

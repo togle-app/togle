@@ -30,6 +30,7 @@ pub(crate) fn stands(status: TaskStatus) -> (State, &'static str) {
     let state = match status {
         TaskStatus::NeedsInput | TaskStatus::Failed => State::Waiting,
         TaskStatus::Working => State::Working,
+        TaskStatus::Watching => State::Watching,
         TaskStatus::Ready => State::Ready,
         TaskStatus::Open => State::Todo,
         TaskStatus::Resolved => State::Done,

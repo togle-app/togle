@@ -356,7 +356,7 @@ pub fn rank(status: TaskStatus) -> u8 {
         TaskStatus::Stopped => 2,
         TaskStatus::Offline => 3,
         TaskStatus::Open => 4,
-        TaskStatus::Working => 5,
+        TaskStatus::Working | TaskStatus::Watching => 5,
         TaskStatus::Resolved => 6,
     }
 }

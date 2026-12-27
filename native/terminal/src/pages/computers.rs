@@ -61,7 +61,10 @@ pub struct Reported<'a> {
 impl Agent {
     /// It works or waits, so it needs its computer now.
     pub fn active(&self) -> bool {
-        matches!(self.state, State::Working | State::Waiting)
+        matches!(
+            self.state,
+            State::Working | State::Waiting | State::Watching
+        )
     }
 
     pub fn reported(row: Reported<'_>) -> Self {
@@ -91,7 +94,8 @@ impl Agent {
 pub fn state(status: SessionStatus) -> State {
     match status {
         SessionStatus::Waiting | SessionStatus::Failed => State::Waiting,
-        SessionStatus::Working | SessionStatus::Watching => State::Working,
+        SessionStatus::Working => State::Working,
+        SessionStatus::Watching => State::Watching,
         SessionStatus::Ready => State::Ready,
         SessionStatus::Idle | SessionStatus::Stopped | SessionStatus::Offline => State::Idle,
     }
@@ -101,7 +105,7 @@ pub fn state(status: SessionStatus) -> State {
 pub fn ordered(mut agents: Vec<Agent>) -> Vec<Agent> {
     let rank = |state| match state {
         State::Waiting => 0,
-        State::Working => 1,
+        State::Working | State::Watching => 1,
         _ => 2,
     };
     agents.sort_by(|a, b| {
@@ -209,10 +213,11 @@ mod tests {
             agent(5, State::Ready),
             agent(9, State::Working),
             agent(3, State::Working),
+            agent(7, State::Watching),
             agent(20, State::Waiting),
         ]);
         let ids: Vec<_> = rows.iter().map(|row| row.place.name()).collect();
-        assert_eq!(ids, ["20", "3", "9", "5", "12"]);
+        assert_eq!(ids, ["20", "3", "7", "9", "5", "12"]);
     }
 
     #[test]
@@ -234,6 +239,13 @@ mod tests {
         assert!(agent.state == State::Ready && !agent.active());
         assert_eq!(agent.place.name(), "vps/9");
         assert!(row("codex", "Export", SessionStatus::Idle).state == State::Idle);
+        // A command of a turn that is over needs the computer, and nobody.
+        let left = row("codex", "Export", SessionStatus::Watching);
+        assert!(left.state == State::Watching && left.active());
+        assert_eq!(
+            (left.state.name(), State::Waiting.name()),
+            ("Waiting", "Needs input")
+        );
         assert_eq!(row(" ", "Export", SessionStatus::Idle).maker, "The agent");
     }
 

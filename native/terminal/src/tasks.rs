@@ -356,9 +356,10 @@ fn task_status(task: &Task, sessions: &[Session]) -> TaskStatus {
             TaskStatus::NeedsInput => 0,
             TaskStatus::Failed => 1,
             TaskStatus::Working => 2,
-            TaskStatus::Ready => 3,
-            TaskStatus::Offline | TaskStatus::Stopped => 4,
-            TaskStatus::Open | TaskStatus::Resolved => 5,
+            TaskStatus::Watching => 3,
+            TaskStatus::Ready => 4,
+            TaskStatus::Offline | TaskStatus::Stopped => 5,
+            TaskStatus::Open | TaskStatus::Resolved => 6,
         })
         .unwrap_or_else(|| {
             // A failed process no longer owns an active terminal. Preserve
@@ -934,7 +935,10 @@ impl TaskPanel {
         for row in &mut rows {
             let status = expected(&row.key(), row.reported, self.expects.as_ref());
             // Nobody knows what an agent does on a computer that doesn't answer.
-            let runs = matches!(status, TaskStatus::Working | TaskStatus::NeedsInput);
+            let runs = matches!(
+                status,
+                TaskStatus::Working | TaskStatus::Watching | TaskStatus::NeedsInput
+            );
             row.activity.status = if runs && paired.lapsed(&row.host) {
                 TaskStatus::Offline
             } else {

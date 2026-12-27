@@ -188,11 +188,16 @@ mod tests {
         assert!(!TaskStatus::Open.includes(TaskStatus::Resolved));
         assert!(TaskStatus::Open.includes(TaskStatus::Ready));
         assert!(TaskStatus::Open.includes(TaskStatus::Stopped));
+        assert!(TaskStatus::Open.includes(TaskStatus::Watching));
+        assert!(!TaskStatus::Working.includes(TaskStatus::Watching));
         assert_eq!(TaskStatus::linked("failed", false), TaskStatus::Failed);
         assert_eq!(TaskStatus::linked("failed", true), TaskStatus::Failed);
         assert_eq!(TaskStatus::linked("stopped", true), TaskStatus::Stopped);
         assert_eq!(TaskStatus::linked("offline", true), TaskStatus::Offline);
         assert_eq!(TaskStatus::linked("working", true), TaskStatus::NeedsInput);
+        let left = TaskStatus::linked("watching", false);
+        assert_eq!((left, left.summary()), (TaskStatus::Watching, "Waiting"));
+        assert_eq!(TaskStatus::linked("watching", true), TaskStatus::NeedsInput);
         assert_eq!(TaskStatus::linked("idle", false), TaskStatus::Open);
         assert_eq!(TaskStatus::linked("ready", false), TaskStatus::Ready);
     }
@@ -220,17 +225,21 @@ mod tests {
         assert_eq!((a.updated_at, b.updated_at), (16, 7));
         assert_eq!((a.moved_at, b.moved_at), (16, 7));
         // The end of a turn, and the next one, have a time but no new place.
-        for (status, now) in [(TaskStatus::Working, 17), (TaskStatus::Ready, 18)] {
+        for (status, now) in [
+            (TaskStatus::Working, 17),
+            (TaskStatus::Watching, 18),
+            (TaskStatus::Ready, 19),
+        ] {
             a.status = status;
             update(&mut a, &mut b, now);
             assert_eq!((a.updated_at, a.moved_at), (now, 16));
         }
         let mut away = TaskActivity::plain(false);
-        update(&mut away, &mut b, 19);
+        update(&mut away, &mut b, 20);
         assert_eq!((away.updated_at, away.moved_at), (0, 16));
         a.status = TaskStatus::Resolved;
-        update(&mut a, &mut b, 20);
-        assert_eq!(a.moved_at, 20);
+        update(&mut a, &mut b, 21);
+        assert_eq!(a.moved_at, 21);
         assert_eq!(task_age(0, 1), None);
         assert_eq!(task_age(1, 605_000_000).as_deref(), Some("1w"));
     }

@@ -36,6 +36,8 @@ pub struct Changes {
     /// The agent of the first task writes with formats, and someone sent it
     /// two pictures.
     formats: bool,
+    /// The turn of the first agent is over, and a command of it still runs.
+    left: bool,
 }
 
 /// Replies with formats: one line, one that wraps, and a list with code.
@@ -172,6 +174,10 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
                 }
                 if work.changes.stopped.contains(&id) {
                     row["working"] = json!(false);
+                }
+                if work.changes.left && id == 11 {
+                    row["agent_status"] = json!("watching");
+                    row["commands_running"] = json!(true);
                 }
             }
             if work.changes.started {
@@ -517,6 +523,51 @@ fn tour_of_tasks_writes_to_an_agent() {
     tour.rest(4.);
     assert_eq!(tour.count("Add a test for Paris"), 1, "{:#?}", tour.texts());
     tour.see("Stop working");
+}
+
+/// A session whose turn is over waits for the command that it started. Its
+/// task, its row and its header say so, and nothing asks a person for input.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_of_tasks_waits_for_a_command_that_still_runs() {
+    let Some(mut tour) = Tour::tasks(1440., 900.) else {
+        return;
+    };
+    // What a page says, apart from the filter with the same name.
+    let says = |tour: &Tour, words: &str| {
+        tour.nodes.iter().any(|(_, node)| {
+            let text = node.label().or_else(|| node.value());
+            !node.supports_action(Click) && text == Some(words)
+        })
+    };
+    tour.press("Fix dates in CSV exports");
+    tour.see("The fix is ready for review.");
+    assert!(!says(&tour, "Waiting"), "{:#?}", tour.texts());
+    tour.host.work.lock().unwrap().changes.left = true;
+    tour.until("the task waits", |tour| says(tour, "Waiting"));
+    // The turn is over, so someone can close the task.
+    assert!(tour.offers("Mark as done"), "{:#?}", tour.texts());
+    assert_eq!(tour.count("Working"), 0, "{:#?}", tour.texts());
+    tour.picture("tasks-waiting-command");
+    tour.session("Storefront, Linked task");
+    tour.until("the session waits", |tour| {
+        says(tour, "Waiting") && tour.offers("End the running command")
+    });
+    tour.picture("session-waiting-command");
+    tour.press("Working");
+    assert_eq!(
+        tour.count("Storefront, Linked task"),
+        0,
+        "{:#?}",
+        tour.texts()
+    );
+    tour.press("Waiting");
+    tour.see("Storefront, Linked task");
+    tour.picture("sessions-waiting-command");
+    tour.host.work.lock().unwrap().changes.left = false;
+    tour.until("the command ended", |tour| {
+        !says(tour, "Waiting") && !tour.offers("End the running command")
+    });
 }
 
 /// The question of an agent stands in the conversation with its answers.

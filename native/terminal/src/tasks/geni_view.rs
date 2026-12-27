@@ -32,6 +32,7 @@ fn rank(status: TaskStatus) -> (u8, view::State) {
         TaskStatus::Open => (4, view::State::Todo),
         TaskStatus::Resolved => (4, view::State::Done),
         TaskStatus::Working => (5, view::State::Working),
+        TaskStatus::Watching => (5, view::State::Watching),
     }
 }
 

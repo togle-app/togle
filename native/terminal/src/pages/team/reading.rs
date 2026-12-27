@@ -20,7 +20,8 @@ pub const CHOOSE_AGAIN: &str = "Choose sessions";
 pub fn state_of(status: AgentStatus) -> State {
     match status {
         AgentStatus::Waiting | AgentStatus::Failed => State::Waiting,
-        AgentStatus::Working | AgentStatus::Watching => State::Working,
+        AgentStatus::Working => State::Working,
+        AgentStatus::Watching => State::Watching,
         AgentStatus::Ready => State::Ready,
         AgentStatus::Offline => State::Offline,
         AgentStatus::Idle | AgentStatus::Stopped => State::Idle,
@@ -82,7 +83,8 @@ fn said(agent: &wire::Agent) -> String {
     match agent.status {
         AgentStatus::Waiting => "Needs your attention.",
         AgentStatus::Failed => "It failed. Check its terminal.",
-        AgentStatus::Working | AgentStatus::Watching => "Working.",
+        AgentStatus::Working => "Working.",
+        AgentStatus::Watching => "Waiting for a command to finish.",
         AgentStatus::Ready => "Ready for review.",
         AgentStatus::Idle => "No activity yet.",
         AgentStatus::Stopped => "The agent stopped.",
@@ -464,6 +466,8 @@ mod tests {
         assert_eq!(summary([]), NOBODY);
         assert_eq!(summary([ready]), LATEST);
         assert_eq!(summary([ready, working]), WORKING);
+        let left = ("Nightly build", "VEGA", AgentStatus::Watching);
+        assert_eq!(summary([ready, left]), WORKING);
         assert_eq!(
             summary([working, waiting]),
             "Welcome screen needs attention before work can continue."

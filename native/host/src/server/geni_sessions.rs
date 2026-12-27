@@ -428,18 +428,21 @@ impl Host {
         if paused || missing || !own.running {
             return (own.agent.status, missing);
         }
-        let works = |status| matches!(status, AgentStatus::Working | AgentStatus::Watching);
-        if own.agent.status == AgentStatus::Waiting || works(own.agent.status) {
+        if matches!(
+            own.agent.status,
+            AgentStatus::Waiting | AgentStatus::Working
+        ) {
             return (own.agent.status, false);
         }
-        let busy = links
-            .iter()
-            .any(|link| works(self.member(groups, link).agent.status));
-        let status = if busy {
-            AgentStatus::Working
-        } else {
-            own.agent.status
-        };
+        // An agent that works comes before one that only has a command left.
+        let mut status = own.agent.status;
+        for link in links {
+            match self.member(groups, link).agent.status {
+                AgentStatus::Working => return (AgentStatus::Working, false),
+                AgentStatus::Watching => status = AgentStatus::Watching,
+                _ => {}
+            }
+        }
         (status, false)
     }
 

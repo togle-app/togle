@@ -5,6 +5,8 @@ use super::SessionStatus;
 pub enum TaskStatus {
     NeedsInput,
     Working,
+    /// The turn of its agent is over, and a command that it started runs on.
+    Watching,
     Ready,
     Open,
     Resolved,
@@ -33,7 +35,8 @@ impl TaskStatus {
         match status {
             SessionStatus::Waiting => Self::NeedsInput,
             SessionStatus::Failed => Self::Failed,
-            SessionStatus::Working | SessionStatus::Watching => Self::Working,
+            SessionStatus::Working => Self::Working,
+            SessionStatus::Watching => Self::Watching,
             SessionStatus::Ready => Self::Ready,
             SessionStatus::Idle if idle_answer => Self::Ready,
             SessionStatus::Idle => Self::Open,
@@ -68,6 +71,7 @@ impl TaskStatus {
         match self {
             Self::NeedsInput => "Needs input",
             Self::Working => "Working",
+            Self::Watching => "Waiting",
             Self::Ready => "Ready for review",
             Self::Open => "Open tasks",
             Self::Resolved => "Resolved",

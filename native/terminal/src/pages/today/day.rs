@@ -4,7 +4,7 @@ use super::{
     attention::{self, Entry},
 };
 use crate::{
-    pages::computers::Computer,
+    pages::computers::{Agent, Computer},
     theme::Palette,
     view::{State, account_color, phase},
 };
@@ -166,16 +166,18 @@ fn rows(p: &'static Palette, events: &[Coming], clock: &Clock) -> Vec<Event> {
     .collect()
 }
 
-/// The agents that work now on a computer that answers.
+/// The agents that work now on a computer that answers, or have a command
+/// running there.
 fn working(computer: &Computer) -> usize {
     let agents = computer.agents.iter().filter(|_| computer.online);
-    agents.filter(|agent| agent.state == State::Working).count()
+    let runs = |agent: &&Agent| matches!(agent.state, State::Working | State::Watching);
+    agents.filter(runs).count()
 }
 
 fn machine(computer: &Computer) -> Machine {
     let listed = computer.agents.iter().filter(|agent| {
         if computer.online {
-            matches!(agent.state, State::Working | State::Waiting | State::Paused)
+            agent.active() || agent.state == State::Paused
         } else {
             agent.active()
         }

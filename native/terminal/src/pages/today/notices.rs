@@ -140,8 +140,10 @@ pub struct Work {
     pub folder: Option<String>,
     /// What it asks, when this window has read it.
     pub question: Option<String>,
-    /// It works. Otherwise it waits for someone.
+    /// It works, or a command of it does. Otherwise it waits for someone.
     pub working: bool,
+    /// Its turn is over, and only that command still runs.
+    pub left: bool,
     /// Its computer does not answer, so this is what it did last.
     pub offline: bool,
 }
@@ -214,6 +216,8 @@ pub fn besides(works: &[Work], at: usize, command: bool) -> Option<String> {
 pub fn running(work: &Work) -> String {
     let now = if work.offline {
         "Last known · Offline"
+    } else if work.left {
+        "Waiting"
     } else {
         "Working"
     };
@@ -303,6 +307,22 @@ mod tests {
         // It has begun, or it is more than a day away.
         assert!(!wants_brief(100, 1_000, true));
         assert!(!wants_brief(90_000, 100, true));
+    }
+
+    #[test]
+    fn an_agent_with_a_command_left_waits_and_asks_nothing() {
+        let mut works = vec![work("Nightly build", true), work("Release checks", false)];
+        assert_eq!(running(&works[0]), "My computer · Work · Working");
+        works[0].left = true;
+        works[0].question = Some("Shall I go on?".into());
+        works[1].question = works[0].question.clone();
+        assert_eq!(running(&works[0]), "My computer · Work · Waiting");
+        assert!(!asked_twice(&works, 0) && !asked_twice(&works, 1));
+        works[0].offline = true;
+        assert_eq!(
+            running(&works[0]),
+            "My computer · Work · Last known · Offline"
+        );
     }
 
     #[test]

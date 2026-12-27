@@ -226,6 +226,10 @@ fn active_work_is_stable_and_an_old_unread_result_stays_ahead_of_recent_idle_ite
     rows[3].agent_status = Some(AgentStatus::Idle);
     rows[4].waiting = 1;
     rows[5].updated_at = 150_000_000;
+    // A command of a turn that ended long ago still runs.
+    rows.push(session(7, "/work/project"));
+    rows[6].agent_status = Some(AgentStatus::Watching);
+    rows[6].updated_at = 1;
     let mut fixture = Fixture {
         rows,
         now: 151_000_000,
@@ -245,6 +249,7 @@ fn active_work_is_stable_and_an_old_unread_result_stays_ahead_of_recent_idle_ite
             "    Beta",
             "    Work 4",
             "    Work 6",
+            "    Work 7",
             "  Earlier · 1",
             "    project",
             "      Work 1",
@@ -371,11 +376,14 @@ fn a_filter_leaves_out_computers_that_do_not_answer() {
     busy.state = "working".into();
     let mut asks = shared(8);
     asks.waiting = true;
+    // Its turn is over, and a command of it still runs.
+    let mut left = shared(10);
+    left.state = "watching".into();
     let mut fixture = Fixture {
         hosts: vec![(
             host("vps", "Server"),
             Reach::Online,
-            vec![busy, asks, shared(9)],
+            vec![busy, asks, shared(9), left],
         )],
         ..Fixture::default()
     };
@@ -387,14 +395,18 @@ fn a_filter_leaves_out_computers_that_do_not_answer() {
             .count()
     };
     assert_eq!(many(&fixture, Filter::Working), 1);
-    assert_eq!(many(&fixture, Filter::Waiting), 1);
+    assert_eq!(many(&fixture, Filter::Waiting), 2);
     assert_eq!(many(&fixture, Filter::Review), 0);
+    let plan = fixture.full();
+    let waits = row(&plan, "there/vps/session/10");
+    assert_eq!(waits.state, Some(State::Watching));
+    assert!(waits.tip.ends_with("Waiting"), "{}", waits.tip);
     fixture.hosts[0].1 = Reach::Offline;
     assert_eq!(many(&fixture, Filter::Working), 0);
     assert_eq!(many(&fixture, Filter::Waiting), 0);
     // Without a filter its sessions stay in the list, and nobody says what
     // they do.
-    assert_eq!(many(&fixture, Filter::All), 3);
+    assert_eq!(many(&fixture, Filter::All), 4);
     let plan = fixture.full();
     let row = row(&plan, "there/vps/session/7");
     assert_eq!(row.state, Some(State::Offline));

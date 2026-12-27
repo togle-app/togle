@@ -160,7 +160,8 @@ pub fn standing<'a, A>(p: &'static Palette, line: Standing<'a>, open: A) -> Part
     let color = match line.state {
         SessionStatus::Waiting => p.warn,
         SessionStatus::Failed => p.bad,
-        SessionStatus::Working | SessionStatus::Watching => p.accent,
+        SessionStatus::Working => p.accent,
+        SessionStatus::Watching => p.muted,
         SessionStatus::Ready => p.ok,
         SessionStatus::Idle | SessionStatus::Stopped | SessionStatus::Offline => p.faint,
     };
@@ -317,6 +318,9 @@ pub fn waiting<'a, A>(p: &'static Palette, waits: Waits, open: A) -> Part<'a, A>
     alert(p, mark, words, button.on(open))
 }
 
+/// Why a session waits whose agent does nothing.
+const LEFT: &str = "The agent’s turn is over. A command that it started is still running.";
+
 /// `.sessiontop`
 pub fn header<'a, A: 'a>(
     p: &'static Palette,
@@ -376,7 +380,7 @@ pub fn header<'a, A: 'a>(
         };
         outline(p, words)
             .label("End the running command")
-            .tip("Stop ended the agent’s turn. The command it started is still running.")
+            .tip(LEFT)
             .on(act(Press::EndCommands))
     });
     let control = header
@@ -599,7 +603,10 @@ fn shown<'a, A>(
     width: f32,
 ) -> Part<'a, A> {
     let words = name.unwrap_or(state.name()).to_owned();
-    let el = row().fixed().label(words.clone());
+    let el = row()
+        .fixed()
+        .label(words.clone())
+        .when(state == State::Watching, |el| el.tip(LEFT));
     if width <= 600. {
         return el.kid(state_mark(p, state, 17., phase));
     }

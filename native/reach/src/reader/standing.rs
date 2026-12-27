@@ -56,7 +56,7 @@ impl DeviceTask {
         } else if let Some(words) = self.background(state) {
             Standing {
                 state: "watching",
-                says: Some(format!("Background · {words}").into()),
+                says: Some(format!("Waiting · {words}").into()),
             }
         } else {
             Standing { state, says: None }
@@ -212,18 +212,18 @@ mod tests {
             (
                 json!({"monitors": one, "shells": two}),
                 "watching",
-                "Background · 1 monitor and 2 shells",
+                "Waiting · 1 monitor and 2 shells",
             ),
             (json!({"state": "working", "monitors": one}), "working", ""),
             (
                 json!({"state": "working", "turnOver": true, "shells": one}),
                 "watching",
-                "Background · 1 shell",
+                "Waiting · 1 shell",
             ),
             (
                 json!({"state": "working", "waitingOn": {"monitors": 3, "shells": 0}}),
                 "watching",
-                "Background · 3 monitors",
+                "Waiting · 3 monitors",
             ),
             (json!({"state": "stopped", "monitors": one}), "stopped", ""),
         ] {

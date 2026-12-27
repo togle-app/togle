@@ -214,6 +214,9 @@ impl Geni {
     fn work_now<'a>(&self, draw: &Drawing<'_>) -> Parts<'a> {
         let facts = &draw.around.around.facts;
         let mut words = format!("{} working · {} need input", facts.working, facts.asking);
+        if facts.left > 0 {
+            words.push_str(&format!(" · {} waiting", facts.left));
+        }
         if facts.offline > 0 {
             words.push_str(&format!(" · {} offline", facts.offline));
         }

@@ -200,6 +200,7 @@ mod tests {
             (State::Waiting, "/updates waiting"),
             (State::Waiting, "Show updates for waiting agents"),
             (State::Working, "/updates running"),
+            (State::Watching, "/updates waiting"),
             (State::Ready, "/updates finished"),
             (State::Idle, "/updates idle"),
             (State::Offline, "/updates offline"),

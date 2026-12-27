@@ -227,6 +227,7 @@ impl Launcher {
                 };
                 facts.working = count(State::Working);
                 facts.asking = count(State::Waiting);
+                facts.left = count(State::Watching);
                 let away = self.gone_away();
                 facts.offline = away.len();
                 facts.agents = agents_of(&computers);
@@ -435,7 +436,7 @@ fn folder(session: &Session) -> String {
 fn agents_of(computers: &[Computer]) -> Vec<Item> {
     let rank = |state| match state {
         State::Waiting => 0,
-        State::Working => 1,
+        State::Working | State::Watching => 1,
         State::Ready => 2,
         _ => 3,
     };

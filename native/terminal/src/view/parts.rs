@@ -533,7 +533,10 @@ pub fn tool_mark<'a, A>(p: &'static Palette, mark: AgentMark, size: f32) -> El<'
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Working,
+    /// It needs an answer or a decision of a person.
     Waiting,
+    /// Its turn is over, and a command that it started still runs.
+    Watching,
     Ready,
     Done,
     Todo,
@@ -549,6 +552,7 @@ impl State {
         match self {
             Self::Working => "Working",
             Self::Waiting => "Needs input",
+            Self::Watching => "Waiting",
             Self::Ready => "Ready for review",
             Self::Done => "Done",
             Self::Todo => "To do",
@@ -562,6 +566,7 @@ impl State {
     pub fn words(self) -> &'static str {
         match self {
             Self::Waiting => "waiting needs input",
+            Self::Watching => "waiting for a command",
             Self::Ready => "ready for review done",
             state => state.name(),
         }
@@ -571,7 +576,7 @@ impl State {
     pub fn rank(self) -> u8 {
         match self {
             Self::Waiting => 0,
-            Self::Working => 1,
+            Self::Working | Self::Watching => 1,
             Self::Offline => 3,
             _ => 2,
         }
@@ -582,7 +587,7 @@ impl State {
             Self::Working => p.accent,
             Self::Waiting | Self::Paused => p.warn,
             Self::Ready | Self::Done => p.ok,
-            Self::Todo | Self::Idle | Self::Offline => p.muted,
+            Self::Watching | Self::Todo | Self::Idle | Self::Offline => p.muted,
         }
     }
 }
@@ -622,6 +627,7 @@ pub fn state_mark_in<'a, A>(
         }),
         State::Done => icon(Symbol::CheckCircle, size.min(16.)),
         State::Paused => icon(Symbol::Paused, size.min(16.)),
+        State::Watching => icon(Symbol::Clock, size.min(16.)),
         State::Offline => icon(Symbol::Offline, size.min(16.)),
         State::Waiting => ring(p.warn, 1.).kids([
             block()

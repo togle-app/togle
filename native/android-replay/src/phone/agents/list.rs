@@ -93,7 +93,8 @@ fn state_of(row: &DeviceTask, link: DeviceLink) -> State {
     }
     match SessionStatus::from_report(row.standing().state, false) {
         SessionStatus::Waiting | SessionStatus::Failed => State::Waiting,
-        SessionStatus::Working | SessionStatus::Watching => State::Working,
+        SessionStatus::Working => State::Working,
+        SessionStatus::Watching => State::Watching,
         SessionStatus::Ready => State::Ready,
         SessionStatus::Offline => State::Offline,
         SessionStatus::Idle | SessionStatus::Stopped => State::Idle,
@@ -104,7 +105,7 @@ fn takes(show: Filter, state: State) -> bool {
     match show {
         Filter::All => true,
         Filter::Working => state == State::Working,
-        Filter::Waiting => matches!(state, State::Waiting | State::Paused),
+        Filter::Waiting => matches!(state, State::Waiting | State::Watching | State::Paused),
         Filter::Review => state == State::Ready,
     }
 }

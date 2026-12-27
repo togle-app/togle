@@ -175,7 +175,8 @@ impl Connection {
         match state {
             SessionStatus::Waiting => p.warn,
             SessionStatus::Failed => p.bad,
-            SessionStatus::Working | SessionStatus::Watching => p.accent,
+            SessionStatus::Working => p.accent,
+            SessionStatus::Watching => p.muted,
             SessionStatus::Ready | SessionStatus::Idle if !reads => p.ok,
             _ => p.faint,
         }
@@ -498,6 +499,7 @@ mod tests {
         assert_eq!(live(SessionStatus::Idle, None, true), "Read only");
         assert_eq!(live(SessionStatus::Working, None, true), "Working");
         assert_eq!(live(SessionStatus::Waiting, None, false), "Waiting for you");
+        assert_eq!(live(SessionStatus::Watching, None, false), "Waiting");
         let says = Some("Signed out");
         assert_eq!(live(SessionStatus::Failed, says, false), "Signed out");
         assert_eq!(Connection::Offline.words(), "Offline");

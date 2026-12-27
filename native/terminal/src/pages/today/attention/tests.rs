@@ -116,6 +116,8 @@ fn questions_come_first_and_reviews_last() {
         agent(2, State::Waiting),
         agent(3, State::Working),
         agent(4, State::Idle),
+        // It waits for a command and asks nobody.
+        agent(5, State::Watching),
     ])];
     let rows = entries(
         Waiting {

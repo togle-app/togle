@@ -365,8 +365,43 @@ fn tour_of_new_tasks_for_a_computer() {
     tour.picture("new-started");
 }
 
-/// A task of this phone goes to an agent only after someone reviews it, and
-/// the earlier app's tasks come in the same kind of dialog.
+/// An agent whose turn is over waits for the command that it started. The
+/// task says so and can be closed, and the Waiting list has its session.
+#[test]
+#[ignore = "it draws pictures"]
+fn tour_of_a_task_with_a_command_that_still_runs() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.work.lock().unwrap().left = true;
+    tour.rest(2.);
+    tour.press("Tasks");
+    tour.press("Fix dates in CSV exports");
+    tour.see("Waiting");
+    tour.see("Mark as done");
+    tour.picture("tasks-waiting-command");
+    tour.press("Back");
+    tour.press("Today");
+    tour.press("Browse sessions");
+    tour.rest(1.5);
+    tour.press("Working");
+    tour.rest(0.5);
+    let listed = |tour: &Tour| {
+        let nodes = tour.nodes.iter().map(|(_, node)| node);
+        let names = nodes.filter_map(|node| node.label());
+        names.filter(|name| name.starts_with("Storefront")).count()
+    };
+    assert_eq!(listed(&tour), 0);
+    tour.press("Waiting");
+    tour.rest(0.5);
+    assert!(listed(&tour) > 0);
+    tour.picture("sessions-waiting-command");
+    tour.press("Storefront");
+    tour.see("Open terminal");
+    tour.see("Waiting");
+    tour.picture("session-waiting-command");
+}
+
 /// A reply with bold words and code uses the width of the phone.
 #[test]
 #[ignore = "it draws pictures"]
@@ -395,6 +430,8 @@ fn tour_of_a_task_with_formats() {
     );
 }
 
+/// A task of this phone goes to an agent only after someone reviews it, and
+/// the earlier app's tasks come in the same kind of dialog.
 #[test]
 #[ignore = "it draws pictures"]
 fn tour_of_a_task_on_this_phone() {

@@ -676,7 +676,7 @@ fn todo_progress<'a>(
         .collect();
     Some(if stands.contains(&TaskStatus::NeedsInput) {
         TodoProgress::Waits
-    } else if stands.contains(&TaskStatus::Working) {
+    } else if stands.contains(&TaskStatus::Working) || stands.contains(&TaskStatus::Watching) {
         TodoProgress::Works
     } else {
         TodoProgress::Ready
