@@ -698,6 +698,34 @@ fn a_first_screen_says_whether_an_agent_takes_a_message() {
     }
 }
 
+/// Codex draws its box without lines on some screens.
+#[test]
+fn codex_takes_a_message_behind_a_bold_mark_too() {
+    let open = |message: &[&str], foot: [&str; 2], bold: bool| {
+        let mut rows = vec!["● Done.", ""];
+        rows.extend(message);
+        rows.extend([""; ROWS]);
+        rows.truncate(ROWS - 2);
+        rows.extend(foot);
+        let mut frame = screen(&rows, false);
+        if bold {
+            frame.rows[2][0].style.flags = CellStyle::BOLD;
+        }
+        Ahead::takes_words(&frame)
+    };
+    let state = ["  gpt-5.4 · D:/plan", ""];
+    assert_eq!(open(&["› |"], state, true), Some(true));
+    assert_eq!(open(&["› one", "  two|"], state, true), Some(true));
+    let help = ["", "  ? for shortcuts"];
+    assert_eq!(open(&["› |"], help, true), Some(true));
+    // It says nothing about its state yet, or the mark is one of a list.
+    assert_eq!(open(&["› |"], ["", ""], true), None);
+    assert_eq!(open(&["› |"], state, false), None);
+    assert_eq!(open(&["› |1. Yes", "  2. No"], state, true), Some(false));
+    let asks = ["", "  enter to confirm · esc to cancel"];
+    assert_eq!(open(&["› |"], asks, true), Some(false));
+}
+
 #[test]
 fn an_editor_shows_letters_only_while_it_inserts_them() {
     let mut desk = Desk::new(screen(&["|hello", "~", "~", "a.txt"], false));
