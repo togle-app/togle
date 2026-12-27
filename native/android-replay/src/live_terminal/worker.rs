@@ -440,6 +440,9 @@ impl Worker {
         let end = Instant::now() + ARRIVES;
         while reading.stream.typing() && Instant::now() < end {
             self.tell_chat(reading);
+            // Nobody shows an answer of a shell any more, and one that waits
+            // would let every look return at once.
+            reading.stream.take_shell();
             match reading.stream.follow(Duration::from_millis(50)) {
                 Err(error) if error.is::<TerminalInUse>() => self.refused(reading, &error),
                 Err(error) if error.is::<NoTerminalAccess>() => return Err(error),
