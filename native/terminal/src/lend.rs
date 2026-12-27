@@ -65,13 +65,14 @@ pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Runs the work of a thread that the window waits for, until a step says that
 /// it is over. A panic ends only its own step. `failed` then tells everyone who
-/// waits for that step, or they would wait forever.
+/// waits for that step, or they would wait forever. The work goes on also when
+/// that fails.
 pub fn steps<W>(worker: &mut W, step: impl Fn(&mut W) -> Option<()>, failed: impl Fn(&mut W)) {
     loop {
         match catch_unwind(AssertUnwindSafe(|| step(worker))) {
             Ok(Some(())) => {}
             Ok(None) => return,
-            Err(_) => failed(worker),
+            Err(_) => drop(catch_unwind(AssertUnwindSafe(|| failed(worker)))),
         }
     }
 }
@@ -196,6 +197,21 @@ mod tests {
             |log| log.push("failed"),
         );
         assert_eq!(log, ["step", "step", "failed", "step"]);
+    }
+
+    #[test]
+    fn the_work_goes_on_when_nobody_can_be_told_either() {
+        let mut count = 0;
+        assert!(!fails(|| steps(
+            &mut count,
+            |count| {
+                *count += 1;
+                assert!(*count > 2, "made up");
+                None
+            },
+            |_| panic!("made up"),
+        )));
+        assert_eq!(count, 3);
     }
 
     #[test]

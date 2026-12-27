@@ -2,10 +2,13 @@
 //! drawn, so a key that the window takes reaches nothing else. A terminal
 //! keeps its keys, except the ones for Geni, for its commands and for the
 //! focus mode.
+mod held;
+
 use super::{Launcher, Page};
 use eframe::egui::{
     Context, Event, InputState, Key, Modifiers, Popup, RawInput, Rect, text_edit::TextEditState,
 };
+use held::Held;
 use std::time::{Duration, Instant};
 use togle_native_terminal::{pages::frame::Tab, ui::typing::cursor, view};
 
@@ -46,6 +49,7 @@ pub(super) struct Keys {
     /// A frame failed, and since then someone types on without a break. This
     /// is the last time.
     types_on: Option<Instant>,
+    held: Held,
 }
 
 /// So long without a key ends a sentence that began before a failure.
@@ -61,9 +65,30 @@ enum Press {
 }
 
 impl Keys {
-    /// Runs first in a frame. Egui sees the input only later, and a frame that
-    /// fails before that would lose the keys that went up.
-    pub fn note(&mut self, input: &RawInput) {
+    /// Runs first in a frame. False when its events wait for the next frame,
+    /// because the one before failed.
+    pub fn begin(&mut self, input: &mut RawInput) -> bool {
+        let comes = self.held.begin(input);
+        self.note(input);
+        comes
+    }
+
+    /// Egui has the input of this frame. Returns whether the next one has to
+    /// come soon.
+    pub fn arrived(&mut self) -> bool {
+        self.held.arrived()
+    }
+
+    /// Runs after a frame that failed. `in_a_row` counts from 1.
+    pub fn frame_failed(&mut self, ctx: &Context, in_a_row: u32, now: Instant) {
+        self.let_go(ctx);
+        self.failed(now);
+        self.held.failed(in_a_row);
+    }
+
+    /// Egui sees the input only later, and a frame that fails before that would
+    /// lose the keys that went up.
+    fn note(&mut self, input: &RawInput) {
         self.up.clear();
         for event in &input.events {
             match event {
@@ -80,9 +105,9 @@ impl Keys {
         }
     }
 
-    /// Runs after a frame that failed. A key that someone still holds stays
-    /// down, or its next repeat would count as another press.
-    pub fn let_go(&self, ctx: &Context) {
+    /// A key that someone still holds stays down, or its next repeat would
+    /// count as another press.
+    fn let_go(&self, ctx: &Context) {
         ctx.input_mut(|input| input.keys_down.retain(|key| !self.up.contains(key)));
     }
 
@@ -103,7 +128,7 @@ impl Keys {
 
     /// The field where someone was typing can be gone now. The rest of the
     /// sentence is no shortcut.
-    pub fn failed(&mut self, now: Instant) {
+    fn failed(&mut self, now: Instant) {
         self.types_on = Some(now);
     }
 
@@ -282,6 +307,8 @@ mod tests {
         press: Option<Press>,
         /// What the terminal gets to see.
         left: Vec<Key>,
+        /// Someone clicked on the terminal.
+        clicked: bool,
         /// Escape closes something of the window.
         closes: bool,
     }
@@ -304,6 +331,29 @@ mod tests {
         event
     }
 
+    fn button(pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: pos2(400., 400.),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn input(events: Vec<Event>) -> RawInput {
+        let modifiers = events.iter().find_map(|event| match event {
+            Event::Key { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        });
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 700.))),
+            modifiers: modifiers.unwrap_or_default(),
+            focused: true,
+            events,
+            ..Default::default()
+        }
+    }
+
     impl Window {
         fn new(holder: Holder) -> Self {
             let mut window = Self::default();
@@ -321,21 +371,12 @@ mod tests {
         }
 
         fn frame(&mut self, events: Vec<Event>) -> Frame {
-            let modifiers = events.iter().find_map(|event| match event {
-                Event::Key { modifiers, .. } => Some(*modifiers),
-                _ => None,
-            });
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 700.))),
-                modifiers: modifiers.unwrap_or_default(),
-                focused: true,
-                events,
-                ..Default::default()
-            };
-            self.keys.note(&input);
+            let mut input = input(events);
+            self.keys.begin(&mut input);
             self.keys.watch(&self.ctx, &input);
             let mut frame = Frame::default();
             let _ = self.ctx.run(input, |ctx| {
+                self.keys.arrived();
                 frame.press = self.keys.take(ctx);
                 frame.left = ctx.input(|input| {
                     let keys = input.events.iter().filter_map(|event| match event {
@@ -347,7 +388,8 @@ mod tests {
                 CentralPanel::default().show(ctx, |ui| {
                     ui.add(TextEdit::singleline(&mut self.text).id(Id::new("field")));
                     let id = Id::new("terminal");
-                    ui.interact(ui.max_rect(), id, Sense::click());
+                    let terminal = ui.interact(ui.max_rect(), id, Sense::click());
+                    frame.clicked = terminal.clicked();
                     takes(ctx, id, Takes::Words);
                     // A terminal keeps Escape and the arrows for itself.
                     let all = EventFilter {
@@ -375,6 +417,23 @@ mod tests {
                 frame.closes = self.keys.escape(ctx);
             });
             frame
+        }
+
+        /// A frame that fails before it draws anything. When it isn't `seen`,
+        /// egui doesn't even get its input.
+        fn fails(&mut self, events: Vec<Event>, seen: bool, in_a_row: u32) {
+            let mut input = input(events);
+            self.keys.begin(&mut input);
+            if seen {
+                let _ = self.ctx.run(input, |ctx| {
+                    self.keys.arrived();
+                    // Our eframe leaves the keyboard where it is, like this.
+                    if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+                        ctx.check_for_id_clash(focused, Rect::ZERO, "");
+                    }
+                });
+            }
+            self.keys.frame_failed(&self.ctx, in_a_row, Instant::now());
         }
 
         fn escape(&mut self) -> bool {
@@ -503,35 +562,82 @@ mod tests {
     #[test]
     fn a_failed_frame_lets_go_of_the_keys_that_went_up_and_of_no_other() {
         // The frame fails before egui has the input, or while it draws.
-        for draws in [false, true] {
+        for seen in [false, true] {
             let mut window = Window::new(Holder::Nobody);
-            let fails = |window: &mut Window, events: Vec<Event>| {
-                let input = RawInput {
-                    focused: true,
-                    events,
-                    ..Default::default()
-                };
-                window.keys.note(&input);
-                if draws {
-                    let _ = window.ctx.run(input, |_| {});
-                }
-                window.keys.let_go(&window.ctx);
+            let press = |window: &mut Window| {
+                let press = window.frame(vec![key(Key::K, COMMAND)]).press;
+                // Right after a failure it counts one frame later.
+                press.or(window.frame(vec![]).press)
             };
-            let press = |window: &mut Window| window.frame(vec![key(Key::K, COMMAND)]).press;
             assert_eq!(press(&mut window), Some(Press::Jump));
             // Someone still holds it, and it repeats.
-            fails(&mut window, vec![]);
-            assert_eq!(press(&mut window), None, "{draws}");
-            fails(&mut window, vec![key(Key::K, COMMAND)]);
-            assert_eq!(press(&mut window), None, "{draws}");
+            window.fails(vec![], seen, 1);
+            assert_eq!(press(&mut window), None, "{seen}");
+            window.fails(vec![key(Key::K, COMMAND)], seen, 1);
+            assert_eq!(press(&mut window), None, "{seen}");
             let up = released(Key::K, COMMAND);
-            fails(&mut window, vec![up.clone(), key(Key::K, COMMAND)]);
-            assert_eq!(press(&mut window), None, "{draws}");
+            window.fails(vec![up.clone(), key(Key::K, COMMAND)], seen, 1);
+            assert_eq!(press(&mut window), None, "{seen}");
 
             for up in [up, Event::WindowFocused(false)] {
-                fails(&mut window, vec![up]);
-                assert_eq!(press(&mut window), Some(Press::Jump), "{draws}");
+                window.fails(vec![up.clone()], seen, 1);
+                assert_eq!(press(&mut window), Some(Press::Jump), "{seen}");
+                // It goes up while the events wait, and the frame fails again.
+                window.fails(vec![], seen, 1);
+                window.fails(vec![up.clone()], seen, 2);
+                assert_eq!(press(&mut window), Some(Press::Jump), "{seen}");
             }
+        }
+    }
+
+    #[test]
+    fn a_mouse_button_that_goes_up_around_a_failed_frame_is_up() {
+        for seen in [false, true] {
+            let mut window = Window::new(Holder::Nobody);
+            let down = |window: &Window| window.ctx.input(|input| input.pointer.any_down());
+            window.frame(vec![button(true)]);
+            assert!(down(&window));
+            window.fails(vec![button(false)], seen, 1);
+            window.frame(vec![]);
+            window.frame(vec![]);
+            assert!(!down(&window), "{seen}");
+
+            window.frame(vec![button(true)]);
+            window.fails(vec![], seen, 1);
+            window.fails(vec![button(false)], seen, 2);
+            window.fails(vec![], seen, 3);
+            window.frame(vec![]);
+            window.frame(vec![]);
+            assert!(!down(&window), "{seen}");
+        }
+    }
+
+    /// Someone presses Enter in a dialog. It must not run a command in the
+    /// terminal below it.
+    #[test]
+    fn what_someone_types_after_a_failed_frame_goes_into_the_dialog() {
+        let mut window = Window::new(Holder::Terminal);
+        window.dialog = true;
+        window.fails(vec![], true, 1);
+        let enter = vec![key(Key::Enter, Modifiers::NONE)];
+        let frame = window.frame(enter);
+        assert!(frame.left.is_empty(), "the terminal still has the keyboard");
+        assert!(!terminal_types(&window.ctx));
+        assert_eq!(window.frame(vec![]).left, [Key::Enter]);
+    }
+
+    /// Nothing can be clicked in the frame after a failed one.
+    #[test]
+    fn a_click_after_a_failed_frame_still_counts() {
+        for dialog in [false, true] {
+            let mut window = Window::new(Holder::Nobody);
+            window.dialog = dialog;
+            window.frame(vec![]);
+            window.fails(vec![], true, 1);
+            let first = window.frame(vec![button(true), button(false)]);
+            assert!(!first.clicked);
+            // A dialog covers the terminal.
+            assert_eq!(window.frame(vec![]).clicked, !dialog);
         }
     }
 
