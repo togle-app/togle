@@ -5,6 +5,7 @@
 use std::{
     mem,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 /// Takes a part out of its owner, lets `draw` use both, and puts the part
@@ -54,6 +55,12 @@ pub fn open<O: ?Sized, T>(
         resume_unwind(panic);
     }
     None
+}
+
+/// Takes a lock, also after some code failed while it held it. Otherwise one
+/// failure would end every later frame that needs the lock.
+pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -161,5 +168,17 @@ mod tests {
 
         lend_dialog(&mut page, |_, _| false);
         assert_eq!(page.dialog, None);
+    }
+
+    #[test]
+    fn a_lock_opens_again_after_a_failure_while_it_was_held() {
+        let count = Mutex::new(1);
+        assert!(fails(|| {
+            let _held = lock(&count);
+            panic!("made up");
+        }));
+        assert!(count.is_poisoned());
+        *lock(&count) += 1;
+        assert_eq!(*lock(&count), 2);
     }
 }
