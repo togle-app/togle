@@ -268,6 +268,14 @@ impl LiveTerminal {
         !self.over
     }
 
+    /// The time goes on while nobody here reads or says anything.
+    #[cfg(test)]
+    pub(crate) fn sleeps(&mut self, time: Duration) {
+        for sent in &mut self.waiting {
+            sent.at -= time;
+        }
+    }
+
     /// Fails once the host answers no more, or cannot take keys any more.
     pub fn check(&self, now: Instant) -> Result<()> {
         ensure!(self.goes_on(), OLD_HOST);

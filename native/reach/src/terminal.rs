@@ -728,6 +728,14 @@ impl TerminalStream {
         while updates.is_empty() && self.agent_status == status && self.pending_bytes() == pending {
             let now = Instant::now();
             let live = self.live.as_mut().context(REOPEN)?;
+            if live.terminal.goes_on() && live.terminal.check(now).is_err() {
+                // A phone that was in the background did not read yet what the
+                // host answered in time.
+                self.take_all(updates)?;
+                let live = self.live.as_ref().context(REOPEN)?;
+                live.terminal.check(now)?;
+                continue;
+            }
             live.terminal.check(now)?;
             let due = live.wait(now).max(self.reader.room_in(SPARE + 1));
             if live.answered(now) {
@@ -748,10 +756,16 @@ impl TerminalStream {
             }
         }
         // All that is here already belongs to the same picture.
+        self.take_all(updates)?;
+        self.say()
+    }
+
+    /// Hears what is here already.
+    fn take_all(&mut self, updates: &mut Vec<TerminalUpdate>) -> Result<()> {
         while let Some(note) = self.reader.listen(Duration::ZERO)? {
             self.hear(&note, updates)?;
         }
-        self.say()
+        Ok(())
     }
 
     fn hear(&mut self, note: &Value, updates: &mut Vec<TerminalUpdate>) -> Result<()> {
@@ -2061,6 +2075,31 @@ mod tests {
         assert_eq!(error.to_string(), OLD_HOST);
         // Nothing that is typed now could take a number twice.
         assert!(stream.type_keys("x").is_err());
+    }
+
+    #[test]
+    fn a_phone_from_the_background_reads_what_waits_before_it_gives_up() {
+        let (says, said) = std::sync::mpsc::channel();
+        let mut stream = open(move |computer| {
+            assert_eq!(computer.hears()["request"]["input"], "l");
+            computer.strays();
+            let more = json!({"sequence": 1, "taken": 1});
+            sends(computer, shows(2, "$ l", more));
+            says.send(()).unwrap();
+        });
+        let sleeps = |stream: &mut TerminalStream| {
+            let live = stream.live.as_mut().unwrap();
+            live.terminal.sleeps(Duration::from_secs(11));
+        };
+        stream.type_keys("l").unwrap();
+        said.recv_timeout(Duration::from_secs(5)).unwrap();
+        sleeps(&mut stream);
+        assert_eq!(follow(&mut stream).unwrap(), [("$ l".to_owned(), Some(1))]);
+        // Without an answer the view ends as before.
+        stream.type_keys("s").unwrap();
+        sleeps(&mut stream);
+        let error = stream.follow(Duration::ZERO).unwrap_err().to_string();
+        assert_eq!(error, "The other computer did not reply");
     }
 
     #[test]
