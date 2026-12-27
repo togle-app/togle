@@ -8,6 +8,8 @@
 //! What is different here:
 //! * `taken` holds the picture of a surface until it is shown. `let_go` frees it before a surface
 //!   ends, in `set_window` without a window, in `gc_viewports` and when the painter goes.
+//! * `shows` holds what a surface shows, until it ends or gets a new size. `capturing` counts the
+//!   screenshots that are on their way.
 //! * A surface is never larger than the device can draw, also when it is new.
 //! * `paint_and_update_textures` tells when there is nothing to draw on.
 //! * `set_window_unsafe` and `destroy` are gone, because nothing here uses them.
@@ -23,12 +25,17 @@ use egui_wgpu::{
 };
 use std::{num::NonZeroU32, sync::Arc};
 
+use super::shown::Picture;
+
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
     width: u32,
     height: u32,
     resizing: bool,
+
+    /// Togle: the last picture that came here, if nothing went wrong with it since.
+    shows: Option<Picture>,
 }
 
 /// Everything you need to paint egui with [`wgpu`] on [`winit`].
@@ -55,6 +62,9 @@ pub struct Painter {
 
     /// Togle: the picture of a surface from when it is taken until it is shown.
     taken: Option<wgpu::Texture>,
+
+    /// Togle: a screenshot comes back only while pictures go to the device.
+    capturing: usize,
 }
 
 impl Painter {
@@ -97,6 +107,7 @@ impl Painter {
             capture_rx,
 
             taken: None,
+            capturing: 0,
         }
     }
 
@@ -105,6 +116,35 @@ impl Painter {
     /// Will return [`None`] if the render state has not been initialized yet.
     pub fn render_state(&self) -> Option<RenderState> {
         self.render_state.clone()
+    }
+
+    /// Togle: the egui that all windows share.
+    pub fn context(&self) -> Context {
+        self.context.clone()
+    }
+
+    /// Togle: what this window shows, if that is certain.
+    pub fn shown(&self, id: ViewportId) -> Option<&Picture> {
+        self.surfaces.get(&id)?.shows.as_ref()
+    }
+
+    /// Togle: this window shows this now, or something unknown.
+    pub fn set_shown(&mut self, id: ViewportId, picture: Option<Picture>) {
+        if let Some(surface) = self.surfaces.get_mut(&id) {
+            surface.shows = picture;
+        }
+    }
+
+    /// Togle: an image changed, and any window can show it.
+    pub fn forget_shown(&mut self) {
+        for surface in self.surfaces.values_mut() {
+            surface.shows = None;
+        }
+    }
+
+    /// Togle: whether a screenshot is on its way.
+    pub fn is_capturing(&self) -> bool {
+        self.capturing > 0
     }
 
     fn configure_surface(
@@ -230,6 +270,7 @@ impl Painter {
                 height: size.height,
                 alpha_mode,
                 resizing: false,
+                shows: None,
             },
         );
         let Some(width) = NonZeroU32::new(size.width) else {
@@ -273,6 +314,7 @@ impl Painter {
 
         surface_state.width = width;
         surface_state.height = height;
+        surface_state.shows = None;
 
         Self::configure_surface(surface_state, render_state, &self.configuration);
 
@@ -557,6 +599,7 @@ impl Painter {
         if let Some(capture_buffer) = capture_buffer
             && let Some(screen_capture_state) = &mut self.screen_capture_state
         {
+            self.capturing += 1;
             screen_capture_state.read_screen_rgba(
                 self.context.clone(),
                 capture_buffer,
@@ -579,8 +622,9 @@ impl Painter {
     }
 
     /// Call this at the beginning of each frame to receive the requested screenshots.
-    pub fn handle_screenshots(&self, events: &mut Vec<Event>) {
+    pub fn handle_screenshots(&mut self, events: &mut Vec<Event>) {
         for (viewport_id, user_data, screenshot) in self.capture_rx.try_iter() {
+            self.capturing = self.capturing.saturating_sub(1);
             let screenshot = Arc::new(screenshot);
             for data in user_data {
                 events.push(Event::Screenshot {

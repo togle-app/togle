@@ -196,6 +196,16 @@ impl Graphics {
         self.drawn.take() == Some(id)
     }
 
+    /// The same, for a look at it in between.
+    pub fn has_drawn(&self, id: ViewportId) -> bool {
+        self.drawn == Some(id)
+    }
+
+    /// Whether the device has to hear of a texture with the next picture.
+    pub fn has_news(&self) -> bool {
+        !self.unsent.is_empty()
+    }
+
     /// Runs what can only panic because of the graphics.
     pub fn guard<T>(&mut self, id: ViewportId, work: impl FnOnce(&TexturesDelta) -> T) -> T {
         self.painting = Some(id);
@@ -491,6 +501,25 @@ mod tests {
         graphics.hand_out(textures(&[6], &[]));
         assert!(graphics.unsent.set.is_empty());
         assert!(graphics.images.contains_key(&TextureId::Managed(6)));
+    }
+
+    #[test]
+    fn a_frame_without_a_new_picture_hears_of_late_errors_too() {
+        let mut graphics = Graphics::default();
+        graphics.hand_out(textures(&[1], &[]));
+        assert!(graphics.has_news());
+        paint(&mut graphics, ROOT, |_| {});
+        assert!(!graphics.has_news() && graphics.has_drawn(ROOT));
+        // The window shows the same picture still, and that counts as a good one.
+        graphics.paint(ROOT, |_| Some(()));
+        assert!(graphics.has_drawn(ROOT) && !graphics.has_drawn(ViewportId::from_hash_of("other")));
+        assert!(graphics.take_drawn(ROOT) && !graphics.take_again());
+        error(&graphics);
+        graphics.paint(ROOT, |_| Some(()));
+        assert!(!graphics.has_drawn(ROOT) && graphics.take_again());
+        graphics.give_up(ROOT);
+        graphics.paint(ROOT, |_| Some(()));
+        assert!(!graphics.has_drawn(ROOT));
     }
 
     #[test]

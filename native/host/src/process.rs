@@ -1,7 +1,7 @@
 mod attached;
 mod shell;
 mod status;
-use crate::renderer::Renderer;
+use crate::renderer::{Renderer, Snapshot};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 pub(crate) use shell::ShellRead;
@@ -186,25 +186,35 @@ impl ScreenRead {
         history_rows: u32,
         viewer_packed: Option<bool>,
     ) -> Result<Screen> {
-        let (exit_code, observed) = {
-            let output = self.transcript.lock().unwrap();
-            (output.exit_code, output.revision)
-        };
-        let snapshot = self
-            .renderer
-            .read(revision, history_rows, viewer_packed.is_some())?;
-        if history_rows == 0
-            && self.program
-            && let Some(frame) = snapshot.frame()
-        {
-            self.inspect_program(observed, frame);
-        }
+        let (snapshot, exit_code) =
+            self.snapshot(revision, history_rows, viewer_packed.is_some())?;
         let mut screen = match viewer_packed {
             Some(packed) => snapshot.sent(packed),
             None => snapshot.raw(),
         };
         screen.exit_code = exit_code;
         Ok(screen)
+    }
+
+    /// Nothing of the picture is copied yet. The exit code comes with it.
+    fn snapshot(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+        viewer: bool,
+    ) -> Result<(Snapshot, Option<u32>)> {
+        let (exit_code, observed) = {
+            let output = self.transcript.lock().unwrap();
+            (output.exit_code, output.revision)
+        };
+        let snapshot = self.renderer.read(revision, history_rows, viewer)?;
+        if history_rows == 0
+            && self.program
+            && let Some(frame) = snapshot.frame()
+        {
+            self.inspect_program(observed, frame);
+        }
+        Ok((snapshot, exit_code))
     }
 }
 
@@ -523,6 +533,155 @@ struct LiveProcess {
     job: std::os::windows::io::OwnedHandle,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
+    /// How often the host looked whether the program ended.
+    #[cfg(test)]
+    looks: u64,
+}
+
+/// The end of a program. Whoever waits here sleeps until the system tells it.
+struct End {
+    #[cfg(windows)]
+    process: Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(unix)]
+    process: Option<libc::id_t>,
+}
+
+impl End {
+    fn of(child: &(dyn Child + Send + Sync)) -> Self {
+        #[cfg(windows)]
+        let process = child.as_raw_handle().and_then(|handle| {
+            // SAFETY: The child keeps its handle open during this call.
+            let handle = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle) };
+            handle.try_clone_to_owned().ok()
+        });
+        #[cfg(unix)]
+        let process = child.process_id();
+        Self { process }
+    }
+
+    /// Returns when the program ended, or when it is time to look once more.
+    /// `true` means that the system told the end. A system that can't tell it
+    /// returns at once.
+    #[cfg(windows)]
+    fn wait(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        /// Windows can know the exit code of a program that still hangs in a
+        /// driver and doesn't end.
+        const LOOK: u32 = 1000;
+        self.process.as_ref().is_some_and(|process| {
+            // SAFETY: The handle is owned and stays open meanwhile.
+            let told = unsafe { WaitForSingleObject(process.as_raw_handle(), LOOK) };
+            told == WAIT_OBJECT_0
+        })
+    }
+
+    #[cfg(unix)]
+    fn wait(&self) -> bool {
+        let Some(process) = self.process else {
+            return false;
+        };
+        // The child stays a zombie, so its number can't pass to another
+        // program before the caller takes the exit code.
+        let how = libc::WEXITED | libc::WNOWAIT;
+        loop {
+            // SAFETY: The system only fills in the record.
+            let told = unsafe {
+                let mut told: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(libc::P_PID, process, &mut told, how)
+            };
+            let error = std::io::Error::last_os_error();
+            if told == 0 || error.kind() != std::io::ErrorKind::Interrupted {
+                return told == 0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn whoever_waits_for_the_end_of_a_program_sleeps_until_then() -> Result<()> {
+    use std::process::{Command, Stdio};
+    // It ends when its input does.
+    let mut program = if cfg!(windows) {
+        let mut program = Command::new("cmd");
+        program.args(["/d", "/c", "set /p line="]);
+        program
+    } else {
+        Command::new("cat")
+    };
+    let program = program.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut child = program.spawn()?;
+    let input = child.stdin.take();
+    let end = End::of(&child);
+    let (tell, waits) = mpsc::channel();
+    let waiting = thread::spawn(move || {
+        let start = Instant::now();
+        tell.send(()).unwrap();
+        end.wait();
+        (end, start.elapsed())
+    });
+    waits.recv()?;
+    let pause = Duration::from_millis(100);
+    thread::sleep(pause);
+    anyhow::ensure!(child.try_wait()?.is_none(), "it ended too early");
+    drop(input);
+    let (end, slept) = waiting.join().unwrap();
+    assert!(slept >= pause, "it returned after {slept:?}");
+    // On a busy computer the end can come after the first look.
+    while child.try_wait()?.is_none() {
+        end.wait();
+    }
+    // Afterwards nobody waits any more.
+    end.wait();
+    Ok(())
+}
+
+/// Windows gives this code for a program that still runs too.
+#[cfg(all(windows, test))]
+#[test]
+fn a_program_that_ends_with_259_has_ended() -> Result<()> {
+    let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
+    let args = ["/D", "/C", "exit 259"].map(String::from).to_vec();
+    let process = Process::spawn(7, program, args, std::env::temp_dir())?;
+    let began = Instant::now();
+    let code = loop {
+        if let Some(code) = process.read(0)?.exit_code {
+            break code;
+        }
+        anyhow::ensure!(
+            began.elapsed() < Duration::from_secs(60),
+            "It still counts as running"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(code, 259);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_quiet_session_is_hardly_looked_at() -> Result<()> {
+    // Both wait for input that never comes.
+    let (program, args) = if cfg!(windows) {
+        let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
+        (program, vec!["/D".into(), "/Q".into()])
+    } else {
+        (PathBuf::from("/bin/cat"), Vec::new())
+    };
+    let process = Process::spawn(7, program, args, std::env::temp_dir())?;
+    let looks = || {
+        let live = process.live.lock().unwrap();
+        live.as_ref().map(|live| live.looks).context("It ended")
+    };
+    let (start, before) = (Instant::now(), looks()?);
+    thread::sleep(Duration::from_millis(700));
+    let more = looks()? - before;
+    // Windows looks once a second. Without a wait it would be 50 times.
+    let most = 2 + start.elapsed().as_secs();
+    assert!(more <= most, "{more} looks");
+    Ok(())
 }
 
 /// PowerShell renders verbatim paths as provider-qualified prompts. Use the
@@ -795,11 +954,14 @@ impl Process {
                 return Err(error);
             }
         };
+        let end = End::of(&*child);
         let live = LiveProcess {
             master: pair.master,
             child,
             #[cfg(windows)]
             job,
+            #[cfg(test)]
+            looks: 0,
         };
         let live = Arc::new(Mutex::new(Some(live)));
         let transcript = Arc::new(Mutex::new(Transcript {
@@ -863,10 +1025,22 @@ impl Process {
         let output = Arc::clone(&transcript);
         let watched = watch.clone();
         thread::spawn(move || {
+            let mut ended = false;
             let code = loop {
                 {
                     let mut active = active.lock().unwrap();
-                    let status = active.as_mut().unwrap().child.try_wait();
+                    let live = active.as_mut().unwrap();
+                    #[cfg(test)]
+                    {
+                        live.looks += 1;
+                    }
+                    // A program can end with 259. Windows gives the same code
+                    // for one that still runs, so `try_wait` never sees its end.
+                    let status = if ended {
+                        live.child.wait().map(Some)
+                    } else {
+                        live.child.try_wait()
+                    };
                     match status {
                         Ok(None) => {}
                         Ok(Some(status)) => {
@@ -879,6 +1053,9 @@ impl Process {
                         }
                     }
                 }
+                // The last output can still be on its way to the PTY, so it
+                // stays open for a moment after the end.
+                ended = end.wait();
                 thread::sleep(Duration::from_millis(20));
             };
             // Close the PTY before joining its reader so final output precedes exit.
@@ -971,6 +1148,19 @@ impl Process {
         self.screen_read()
             .map(|reader| reader.read(revision, history_rows, None))
             .transpose()
+    }
+
+    /// The same for someone who reads the picture later, without the host.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn snapshot(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+    ) -> Result<Option<Snapshot>> {
+        self.looked();
+        let read = self.screen_read();
+        let read = read.map(|reader| reader.snapshot(revision, history_rows, false));
+        Ok(read.transpose()?.map(|(snapshot, _)| snapshot))
     }
 
     pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {

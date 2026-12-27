@@ -647,3 +647,24 @@ fn group_edits_drain_an_older_catalog_read_without_dropping_the_active_master() 
     paired.sync_selection(at + POLL * 2);
     assert_eq!(paired.selected.unwrap().0, "1");
 }
+
+/// Paired computers for the tests of the list of sessions.
+impl PairedSessions {
+    pub(crate) fn pair(&mut self, hosts: Vec<PairedHost>) {
+        self.replace_hosts(hosts);
+    }
+
+    /// The computer answers with these sessions now.
+    pub(crate) fn say(&mut self, device: &str, rows: Vec<SharedSession>) {
+        let entry = self.catalog.entries.get_mut(device);
+        report(entry.expect("it is paired"), Instant::now(), rows);
+    }
+
+    /// The computer does not answer any more.
+    pub(crate) fn lose(&mut self, device: &str) {
+        let entry = self.catalog.entries.get_mut(device);
+        let entry = entry.expect("it is paired");
+        entry.drop_report();
+        entry.failed = true;
+    }
+}

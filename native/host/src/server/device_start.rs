@@ -49,18 +49,25 @@ mod tests {
     use super::*;
     use crate::{
         reach_setup::{
-            Caller, Permission,
+            Caller, Permission, Room, Service,
             standing::fixture::{self, Group},
+            while_writing,
         },
-        server::{Mutex, device_shell, table::MutexGuard},
+        server::{Mutex, connected::Paired, table::MutexGuard},
         workspace::Workspace,
     };
     use anyhow::Context;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use flate2::read::DeflateDecoder;
     use serde_json::{Value, json};
     use std::{
+        cell::RefCell,
         env, fs,
+        io::Read as _,
         path::PathBuf,
         process::Command,
+        rc::Rc,
+        sync::{Arc, mpsc},
         thread,
         time::{Duration, Instant},
     };
@@ -77,6 +84,8 @@ mod tests {
             ensure!(env::var_os("TOGLE_NATIVE_DEV_DATA").as_deref() == Some(root.as_os_str()));
             let mut phone = Phone::new(&root)?;
             starts(&mut phone)?;
+            the_host_goes_on_while_it_writes_a_screen(&mut phone)?;
+            a_right_ends_while_a_screen_is_written(&mut phone)?;
             types(&mut phone)?;
             asks_about_its_output(&mut phone)?;
             return Ok(fs::write(root.join("completed"), b"")?);
@@ -101,7 +110,7 @@ mod tests {
     }
 
     struct Phone {
-        host: Mutex<Host>,
+        host: Arc<Mutex<Host>>,
         group: Group,
         shared: PathBuf,
         /// How many requests it sent.
@@ -115,7 +124,7 @@ mod tests {
             let group = Group::new(root)?;
             group.pair()?;
             Ok(Self {
-                host: Mutex::new(host),
+                host: Arc::new(Mutex::new(host)),
                 group,
                 shared: shared.canonicalize()?,
                 asked: 0,
@@ -128,8 +137,12 @@ mod tests {
 
         /// Sends a note as it comes over the secure channel.
         fn sends(&mut self, note: impl FnOnce(u64) -> Value) -> Result<Value> {
-            let (host, shared) = (&self.host, &self.shared);
-            let notes = self.group.connected(|peer| {
+            let notes = self.answers(note)?;
+            notes.into_iter().next_back().context("No answer")
+        }
+
+        fn answers(&mut self, note: impl FnOnce(u64) -> Value) -> Result<Vec<Value>> {
+            let answers = self.group.connected(|peer| {
                 let mut note = note(peer.now);
                 stamp_device_protocol(&mut note);
                 let from = Caller {
@@ -137,13 +150,19 @@ mod tests {
                     device: &peer.pass.keys.device,
                     connection: peer.connection,
                 };
-                if let Some(answer) = device_shell::answer(host, shared, &from, &note) {
-                    return Ok(vec![answer]);
-                }
-                let mut host = host.lock().unwrap();
-                host.device_request(shared, from.book, from.device, from.connection, note)
+                Paired::new(&self.host).respond(&self.shared, &from, note)
             })??;
-            notes.into_iter().next_back().context("No answer")
+            answers.saves.wait()?;
+            Ok(answers.notes)
+        }
+
+        /// What it hears without asking, while the relay is free.
+        fn hears(&self) -> Result<Vec<Value>> {
+            let news = self.group.connected(|peer| {
+                let paired = Paired::new(&self.host);
+                paired.news(&self.shared, peer.book, Room::of(34))
+            })??;
+            Ok(news.notes.into_iter().map(|(_, note)| note).collect())
         }
 
         fn asks(&mut self, request: &DeviceAgentRequest) -> Result<DeviceAgentResult> {
@@ -277,6 +296,133 @@ mod tests {
         phone.starts("", "")?;
         assert_eq!(phone.host().sessions.len(), 2);
         Ok(())
+    }
+
+    /// The text of a picture, as the phone unpacks it.
+    fn text(frame: &Value) -> Result<String> {
+        let data = frame["data"].as_str().context("No picture")?;
+        if frame["compressed"] != true {
+            return Ok(data.into());
+        }
+        let mut text = String::new();
+        DeflateDecoder::new(STANDARD.decode(data)?.as_slice()).read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    /// The text of a large screen takes a while. Someone here types meanwhile.
+    fn the_host_goes_on_while_it_writes_a_screen(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let shell = phone.starts("web", "Print")?;
+        let free = Rc::new(RefCell::new(Vec::new()));
+        let (host, seen) = (Arc::clone(&phone.host), Rc::clone(&free));
+        let look = move || {
+            let host = Arc::clone(&host);
+            let (send, came) = mpsc::channel();
+            thread::spawn(move || {
+                drop(host.lock().unwrap());
+                let _ = send.send(());
+            });
+            let came = came.recv_timeout(Duration::from_secs(10));
+            seen.borrow_mut().push(came.is_ok());
+        };
+        while_writing(look, || -> Result<()> {
+            let opened = phone.terminal(json!({
+                "op": "open", "task": shell.to_string(), "screenCompression": true,
+                "live": true, "attempts": true,
+            }))?;
+            assert!(!text(&opened["frame"])?.is_empty(), "{opened}");
+            let mut last = opened["frame"]["next"].as_u64().context("A screen")?;
+            let lease = opened["frame"]["lease"].clone();
+            let id = "k".repeat(22);
+            let keys = json!({"op": "sync", "lease": lease, "from": last, "sequence": 1,
+                "attempt": 0, "input": "echo in-order\r"});
+            let answers = phone.answers(
+                |at| json!({"kind": "terminal-request", "id": id, "at": at, "request": keys}),
+            )?;
+            assert!(answers.is_empty(), "{answers:?}");
+            let since = Instant::now();
+            loop {
+                for note in phone.hears()? {
+                    let frame = &note["frame"];
+                    let next = frame["next"].as_u64().with_context(|| note.to_string())?;
+                    if frame["reset"] != true {
+                        // A receipt speaks of the screen that went out before.
+                        assert_eq!((next, &frame["data"]), (last, &json!("")), "{note}");
+                        continue;
+                    }
+                    // Nobody confirms them, so the last one can come again.
+                    assert!(next >= last, "{note}");
+                    last = next;
+                    if text(frame)?.contains("in-order") {
+                        return Ok(());
+                    }
+                }
+                ensure!(since.elapsed() < Duration::from_secs(20), "No echo");
+                thread::sleep(Duration::from_millis(5));
+            }
+        })?;
+        let free = free.borrow();
+        assert!(free.len() > 1 && free.iter().all(|free| *free), "{free:?}");
+        Ok(())
+    }
+
+    /// The picture was taken while the phone still had the right to see it.
+    fn a_right_ends_while_a_screen_is_written(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let shell = phone.starts("web", "Secret")?;
+        let (host, device) = (Arc::clone(&phone.host), phone.group.device().to_owned());
+        let ends = move || {
+            let (host, device) = (Arc::clone(&host), device.clone());
+            let (send, came) = mpsc::channel();
+            thread::spawn(move || {
+                let enabled = false;
+                let ends = Action::SetDeviceTerminal { device, enabled };
+                let _ = send.send(host.lock().unwrap().request(0, ends).is_ok());
+            });
+            assert_eq!(came.recv_timeout(Duration::from_secs(10)), Ok(true));
+        };
+        let open = json!({"op": "open", "task": shell.to_string(), "screenCompression": true,
+            "live": true, "attempts": true});
+        let opened = while_writing(ends.clone(), || phone.terminal(open.clone()))?;
+        assert_eq!(opened["code"], "no-access", "{opened}");
+        assert!(opened["frame"].is_null(), "{opened}");
+        assert!(phone.hears()?.is_empty());
+
+        // The same with a screen that the host sends by itself.
+        phone.may_use_terminals()?;
+        let opened = phone.terminal(open)?;
+        let lease = opened["frame"]["lease"].clone();
+        let id = "s".repeat(22);
+        let keys = json!({"op": "sync", "lease": lease, "from": 0, "sequence": 1,
+            "attempt": 0, "input": "echo hidden\r"});
+        let sent = |at| json!({"kind": "terminal-request", "id": id, "at": at, "request": keys});
+        assert!(phone.answers(sent)?.is_empty());
+        let since = Instant::now();
+        let told = while_writing(ends, || -> Result<Value> {
+            loop {
+                for note in phone.hears()? {
+                    if !note["error"].is_null() {
+                        return Ok(note);
+                    }
+                    assert!(note["frame"]["reset"] != true, "{note}");
+                }
+                ensure!(since.elapsed() < Duration::from_secs(20), "No echo");
+                thread::sleep(Duration::from_millis(5));
+            }
+        })?;
+        assert_eq!(
+            (&told["lease"], &told["code"]),
+            (&lease, &json!("no-access"))
+        );
+        assert!(
+            told["frame"].is_null() && phone.hears()?.is_empty(),
+            "{told}"
+        );
+        phone.may_use_terminals()
     }
 
     fn types(phone: &mut Phone) -> Result<()> {

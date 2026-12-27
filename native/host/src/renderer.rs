@@ -209,8 +209,14 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    fn owned(screen: Screen) -> Self {
+    pub(crate) fn owned(screen: Screen) -> Self {
         Self { screen, live: None }
+    }
+
+    /// All of it but the pixels.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn screen(&self) -> &Screen {
+        &self.screen
     }
 
     pub(crate) fn frame(&self) -> Option<&Frame> {

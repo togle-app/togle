@@ -63,12 +63,16 @@ pub(super) struct Response {
     pub sequence: Option<u64>,
     /// The bytes of this window that the program had time to show.
     pub taken: Option<u64>,
+    /// The host looked again for this receipt, and the newest screen here is
+    /// still the one that it has.
+    pub still: bool,
 }
 
 impl Response {
     /// Goes on with what came later. Nothing that a window has to know once
     /// gets lost.
     pub fn add(&mut self, later: Self) {
+        let same = later.screen.is_none();
         let earlier = std::mem::replace(self, later);
         self.screen = self.screen.take().or(earlier.screen);
         self.agent_status = self.agent_status.or(earlier.agent_status);
@@ -88,10 +92,17 @@ impl Response {
         self.sequence = self.sequence.or(earlier.sequence);
         // The newest receipt can come without any pixels. The count for
         // the screen stays with it even when the two arrive out of order.
+        self.still = same
+            && match self.taken {
+                Some(_) => self.still && self.taken >= earlier.taken,
+                None => earlier.still,
+            };
         self.taken = self.taken.max(earlier.taken);
     }
 
     fn view(self, handle: u64) -> Reply {
+        // The window has not drawn a screen that goes with its receipt yet.
+        let still = self.still && self.screen.is_none();
         Reply::PairedTerminal(PairedTerminalView {
             handle,
             screen: self.screen,
@@ -107,6 +118,7 @@ impl Response {
             shell_help: self.shell_help,
             live: self.live,
             taken: self.taken,
+            still,
         })
     }
 }
@@ -575,6 +587,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
         live: frame["live"] == true,
         sequence: frame["sequence"].as_u64(),
         taken,
+        still: false,
     })
 }
 
@@ -658,7 +671,43 @@ mod tests {
         assert_eq!(wire["screen"]["taken"], 0);
         let view: PairedTerminalView = serde_json::from_value(wire).unwrap();
         assert_eq!(view.taken, Some(1));
+        assert!(!view.still);
         assert_eq!(view.screen.unwrap().taken, Some(0));
+    }
+
+    #[test]
+    fn a_screen_that_still_stands_is_only_said_without_a_newer_one() {
+        let mut packet = frame();
+        packet["taken"] = json!(3);
+        let receipt = |still| Response {
+            still,
+            ..response(&packet).unwrap()
+        };
+        let view = |news: Response| match news.view(7) {
+            Reply::PairedTerminal(view) => (view.still, view.taken, view.screen.is_some()),
+            _ => panic!(),
+        };
+        // A status after the receipt changes nothing about it.
+        let mut news = receipt(true);
+        news.add(response(&frame()).unwrap());
+        assert_eq!(view(news), (true, Some(3), false));
+        // A later count that says nothing about the screen does.
+        let mut news = receipt(true);
+        news.add(receipt(false));
+        assert_eq!(view(news), (false, Some(3), false));
+        let mut drawn = packet.clone();
+        drawn["reset"] = json!(true);
+        drawn["size"] = json!({"cols":20,"rows":4});
+        drawn["historyRows"] = json!(0);
+        for screen_first in [true, false] {
+            let mut pair = [response(&drawn).unwrap(), receipt(true)];
+            if !screen_first {
+                pair.reverse();
+            }
+            let [mut news, later] = pair;
+            news.add(later);
+            assert_eq!(view(news), (false, Some(3), true));
+        }
     }
 
     #[test]

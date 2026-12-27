@@ -732,7 +732,7 @@ impl Pane {
         // A receipt can arrive before its echo. The pixels we already have
         // predate that receipt and cannot say what the host did with the keys.
         if read && (view.screen.is_none() || skip) && self.history == 0 {
-            self.ahead.receipt(self.live.taken, Instant::now());
+            self.receipt(view.still && !skip);
         }
         if let Some(screen) = view.screen.filter(|_| !skip) {
             let screen = Arc::new(screen);
@@ -885,7 +885,11 @@ impl Pane {
                 self.screen.progress_over();
             }
         }
-        self.write(ui.ctx(), &(touched.words + &touched.turns));
+        let words = touched.words + &touched.turns;
+        self.write(ui.ctx(), &words);
+        if !words.is_empty() {
+            self.draw_again(ui.ctx(), row.as_ref());
+        }
         if let Some(files) = touched.files {
             self.attach(files);
             if !touched.elsewhere {

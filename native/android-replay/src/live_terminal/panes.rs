@@ -30,6 +30,7 @@ pub(super) struct Rendered {
     pub place: Option<ScreenPlace>,
     /// Byte count that accompanied the actual pixels. A later receipt
     /// can arrive in the same batch, before the phone paints this screen.
+    /// Without a frame it says that the last one still stood by then.
     pub frame_taken: Option<u64>,
     /// Latest input receipt, even if there is no new screen.
     pub taken: Option<u64>,
@@ -67,8 +68,11 @@ impl Mailbox {
             && next.pane == previous.pane
             && next.history == previous.history
         {
+            // A screen that nobody has painted yet keeps its own count.
+            if previous.frame.is_some() || next.frame_taken.is_none() {
+                next.frame_taken = previous.frame_taken;
+            }
             next.frame = previous.frame;
-            next.frame_taken = previous.frame_taken;
             next.place = previous.place;
             next.marks = previous.marks;
             next.taken = next.taken.max(previous.taken);
@@ -214,6 +218,8 @@ impl LiveTerminal {
                     }
                     self.live = true;
                     self.history = render.history;
+                } else if render.history == 0 {
+                    self.still(render.frame_taken);
                 }
                 if render.history == 0 {
                     self.receipt(render.taken);

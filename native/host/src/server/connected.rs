@@ -1,11 +1,16 @@
 //! What the device connection asks of this host. It has a thread of its own,
-//! so it takes the lock of the host for each question.
+//! so it takes the lock of the host for each question. It writes the text of
+//! the screens without that lock, and in the order in which they came.
 use super::{Host, Mutex, conversations, device_shell, gate_closed};
-use crate::reach_setup::{Answers, Caller, News, Peer, Service, TerminalAccess, View, now};
+use crate::reach_setup::{
+    Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, Written,
+    now,
+};
 use crate::save;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Arc, Weak},
     time::Instant,
@@ -18,6 +23,29 @@ impl Paired {
     pub fn new(host: &Arc<Mutex<Host>>) -> Self {
         Self(Arc::downgrade(host))
     }
+}
+
+/// Writes the text of the screens while the host goes on. After that the host
+/// looks once more, because someone can end a view in that time.
+fn written(host: &Mutex<Host>, book: &Roster, notes: Vec<(View, Unsent)>) -> Vec<(View, Value)> {
+    let notes = notes.into_iter();
+    let notes: Vec<_> = notes.map(|(view, note)| (view, note.written())).collect();
+    let shows = notes.iter().any(|(_, note)| note.lease().is_some());
+    let mut host = shows.then(|| host.lock().unwrap());
+    let mut out = Vec::new();
+    for (view, note) in notes {
+        let from = Caller {
+            book,
+            device: &view.device,
+            connection: &view.connection,
+        };
+        let note = match &mut host {
+            Some(host) => host.still_shown(&from, note),
+            None => note.notes(),
+        };
+        out.extend(note.into_iter().map(|note| (view.clone(), note)));
+    }
+    out
 }
 
 impl Service for Paired {
@@ -33,22 +61,32 @@ impl Service for Paired {
             return Ok(vec![answer].into());
         }
         let saves = save::Scope::open();
-        let notes = {
+        let unsent = {
             let mut host = host.lock().unwrap();
             host.device_request(folder, from.book, from.device, from.connection, request)?
         };
+        let view = View {
+            device: from.device.to_owned(),
+            connection: from.connection.to_owned(),
+        };
+        let notes = written(&host, from.book, vec![(view, unsent)]);
         Ok(Answers {
-            notes,
+            notes: notes.into_iter().map(|(_, note)| note).collect(),
             saves: saves.later(),
         })
     }
 
-    fn news(&self, folder: &Path, book: &Roster, room: usize) -> Result<News> {
+    fn news(&self, folder: &Path, book: &Roster, room: Room) -> Result<News> {
         let Some(host) = self.0.upgrade() else {
             return Ok(News::default());
         };
         let _saves = save::Scope::open();
-        host.lock().unwrap().paired_news(folder, book, room)
+        let news = host.lock().unwrap().paired_news(folder, book, room)?;
+        Ok(News {
+            notes: written(&host, book, news.notes),
+            next: news.next,
+            rest: news.rest,
+        })
     }
 
     fn left(&self, view: &View) {
@@ -59,14 +97,35 @@ impl Service for Paired {
 }
 
 impl Host {
+    /// The notes, if the device still has the view of the screen in them.
+    /// Its right only decides which refusal it hears instead.
+    fn still_shown(&mut self, from: &Caller<'_>, note: Written) -> Vec<Value> {
+        let Some(lease) = note.lease() else {
+            return note.notes();
+        };
+        if self.device_terminals.holds(lease, from) {
+            if note.ends() {
+                self.device_terminals.close(lease);
+            }
+            return note.notes();
+        }
+        let pass = now().ok().and_then(|at| from.book.trusted(from.device, at));
+        let input = pass.is_some_and(|pass| {
+            let may = self.reach_setup.access.terminal(from.book, pass);
+            may.unwrap_or(false)
+        });
+        note.withheld(input)
+    }
+
     /// What paired devices hear now about the terminals that they follow.
-    fn paired_news(&mut self, folder: &Path, book: &Roster, room: usize) -> Result<News> {
+    fn paired_news(&mut self, folder: &Path, book: &Roster, room: Room) -> Result<News<Unsent>> {
         ensure!(
             !self.shutting_down && !gate_closed(self.update_gate.as_deref()),
             "The native host is restarting"
         );
         let now = now()?;
         let mut notes = Vec::new();
+        let mut views = BTreeMap::new();
         for view in self.device_terminals.views() {
             let Some(pass) = book.trusted(&view.device, now) else {
                 self.device_terminals.left(&view);
@@ -78,18 +137,35 @@ impl Host {
                 now,
                 connection: &view.connection,
             };
+            let input = self.reach_setup.access.terminal(book, pass)?;
+            let yolo = self.reach_setup.access.yolo(book, pass)?;
+            let over = self.device_terminals.over(&peer, input);
+            notes.extend(
+                over.into_iter()
+                    .map(|note| (view.clone(), Unsent::from(note))),
+            );
+            views.insert(view, (pass, input, yolo));
+        }
+        let clock = Instant::now();
+        self.device_terminals.notice(&self.sessions, clock);
+        let room = room.less(notes.len());
+        let say = |terminals: &mut Terminals, view: &View, id: &str| {
+            let &(pass, input, yolo) = views.get(view)?;
+            let peer = Peer {
+                book,
+                pass,
+                now,
+                connection: &view.connection,
+            };
             let access = TerminalAccess {
-                input: self.reach_setup.access.terminal(book, pass)?,
-                yolo: self.reach_setup.access.yolo(book, pass)?,
+                input,
+                yolo,
                 agents: &self.cli,
             };
-            let room = room.saturating_sub(notes.len());
-            let news = self
-                .device_terminals
-                .news(&self.sessions, folder, &peer, &access, room);
-            notes.extend(news.into_iter().map(|note| (view.clone(), note)));
-        }
-        let next = self.device_terminals.due(Instant::now());
-        Ok(News { notes, next })
+            terminals.news(&self.sessions, folder, &peer, &access, id)
+        };
+        notes.extend(self.device_terminals.speak(clock, room, say));
+        let (next, rest) = self.device_terminals.due(Instant::now());
+        Ok(News { notes, next, rest })
     }
 }

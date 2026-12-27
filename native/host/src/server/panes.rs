@@ -96,7 +96,7 @@ impl Host {
         mut note: serde_json::Value,
         input: bool,
         yolo: bool,
-    ) -> Result<Vec<serde_json::Value>> {
+    ) -> Result<crate::reach_setup::Unsent> {
         let change = if input && note["request"]["op"] == "change-pane" {
             let result = self
                 .device_terminals
@@ -118,7 +118,7 @@ impl Host {
             self.device_terminals
                 .request(&self.sessions, folder, peer, &access, note)?;
         if let Some(change) = change
-            && let Some(frame) = replies.last_mut().and_then(|reply| reply.get_mut("frame"))
+            && let Some(frame) = replies.frame()
         {
             match change {
                 Ok(Some(id)) => frame["addedPane"] = serde_json::json!(id),
@@ -159,15 +159,25 @@ impl Host {
 #[cfg(all(test, feature = "reach-setup"))]
 mod tests {
     use super::*;
-    use crate::{process::Process, reach_setup::Peer, workspace::Workspace};
+    use crate::{
+        process::Process,
+        reach_setup::{Peer, Room},
+        workspace::Workspace,
+    };
     use anyhow::Context;
     use serde_json::{Value, json};
-    use std::{path::PathBuf, time::Instant};
+    use std::{
+        path::PathBuf,
+        time::{Duration, Instant},
+    };
     use togle_native_reach::{
         Candidate, DeviceKind, GroupDraft, Identity, JoinedDevice, LiveRequest, LiveTerminal,
     };
 
     const AT: u64 = 1_800_000_000_000;
+    /// A screen that is due goes out by then. Without one the host looks at a
+    /// terminal once a second.
+    const SOON: Duration = Duration::from_millis(200);
 
     /// A shell on this computer that a paired phone follows. The test is the
     /// relay between them.
@@ -230,8 +240,11 @@ mod tests {
         fn hands(&mut self, sent: &LiveRequest) -> Result<Option<Value>> {
             let folder = self.folder.clone();
             let note = json!({"id": sent.id, "at": AT, "request": sent.request});
-            let answers = self
-                .as_phone(|host, peer| host.paired_terminal(&folder, peer, note, true, false))??;
+            let written = self
+                .as_phone(|host, peer| host.paired_terminal(&folder, peer, note, true, false))??
+                .written();
+            assert!(!written.ends());
+            let answers = written.notes();
             assert!(answers.len() < 2);
             Ok(answers.into_iter().next())
         }
@@ -271,6 +284,23 @@ mod tests {
         let enter = types(&mut phone, "\r")?;
         assert_eq!(enter.request["sequence"], 2);
         assert_eq!(shell.hands(&enter)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_terminal_that_waits_for_room_does_not_forget_that_it_drew() -> Result<()> {
+        let mut shell = Followed::new()?;
+        shell.follow(true)?;
+        let now = Instant::now();
+        let (typed, rest) = shell.as_phone(|host, _| {
+            let terminals = &mut host.device_terminals;
+            terminals.notice(&host.sessions, now);
+            let none = Room { keys: 1, rest: 0 };
+            let said = terminals.speak(now + SOON, none, |_, _, _| Some(()));
+            assert!(said.is_empty());
+            terminals.due(now + SOON)
+        })?;
+        assert!(typed.is_none() && rest.context("Nothing to say")? <= now + SOON);
         Ok(())
     }
 

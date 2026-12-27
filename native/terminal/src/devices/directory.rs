@@ -1,10 +1,13 @@
 //! What the paired computers list. A press opens a session only against a fresh
 //! report of exactly the computer where its row stands.
-use super::{Client, PairedHost, PairedSessions, SharedSession};
-use crate::agent_group::{paired::Target, places::Report};
+use super::{Client, PairedHost, PairedSessions, SharedSession, catalog::Entry};
+use crate::agent_group::{
+    paired::Target,
+    places::{Places, Report},
+};
 use std::time::Instant;
 use togle_native_terminal::ui::{Icon, SessionNames, SessionStatus, is_agent_report};
-use togle_session::SessionPage;
+use togle_session::{GroupAccess, SessionPage};
 
 /// A session of a paired computer, by its key there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +70,91 @@ pub(crate) struct Listed<'a> {
     pub starts: bool,
 }
 
+/// All that the list of sessions has from a paired computer.
+#[derive(PartialEq, Eq)]
+struct Says<'a> {
+    host: &'a PairedHost,
+    reach: Reach,
+    rows: &'a [SharedSession],
+    places: &'a Places<String>,
+    /// What this computer may do with the groups there.
+    access: Option<&'a GroupAccess>,
+    history: Option<SessionPage>,
+    starts: bool,
+}
+
+impl Entry {
+    fn says(&self, now: Instant) -> Says<'_> {
+        let report = self.current(now).filter(|report| report.can_setup);
+        Says {
+            host: &self.host,
+            reach: self.reach(now),
+            rows: self.rows(),
+            places: &self.places,
+            access: report.and_then(|report| report.group_access.as_ref()),
+            history: self.history(now),
+            starts: report.is_some(),
+        }
+    }
+}
+
+impl<'a> Says<'a> {
+    fn listed(self) -> Listed<'a> {
+        let host = self.host;
+        let mut rows: Vec<_> = self.rows.iter().collect();
+        rows.sort_by_key(|row| self.places.of(&row.key));
+        let targets = self
+            .access
+            .map(|access| Target::collect(&host.device, &host.name, self.rows, access));
+        Listed {
+            host,
+            reach: self.reach,
+            rows,
+            names: SessionNames::paired(self.rows),
+            targets: targets.unwrap_or_default(),
+            history: self.history,
+            starts: self.starts,
+        }
+    }
+}
+
+/// A copy of what a paired computer said.
+pub(crate) struct Told {
+    host: PairedHost,
+    reach: Reach,
+    rows: Vec<SharedSession>,
+    places: Places<String>,
+    access: Option<GroupAccess>,
+    history: Option<SessionPage>,
+    starts: bool,
+}
+
+impl Told {
+    fn of(says: Says<'_>) -> Self {
+        Self {
+            host: says.host.clone(),
+            reach: says.reach,
+            rows: says.rows.to_vec(),
+            places: says.places.clone(),
+            access: says.access.cloned(),
+            history: says.history,
+            starts: says.starts,
+        }
+    }
+
+    fn says(&self) -> Says<'_> {
+        Says {
+            host: &self.host,
+            reach: self.reach,
+            rows: &self.rows,
+            places: &self.places,
+            access: self.access.as_ref(),
+            history: self.history,
+            starts: self.starts,
+        }
+    }
+}
+
 fn standing(row: &SharedSession) -> Report<String> {
     Report {
         key: row.key.clone(),
@@ -120,38 +208,40 @@ impl PairedSessions {
     /// stands, because someone is about to press one.
     pub(crate) fn listed(&mut self, held: bool) -> Vec<Listed<'_>> {
         let now = Instant::now();
+        self.take_places(now, held);
+        self.list(now)
+    }
+
+    /// Gives each session its place after what the computers said.
+    pub(crate) fn take_places(&mut self, now: Instant, held: bool) {
         for entry in self.catalog.entries.values_mut() {
             if let Some(report) = entry.current(now) {
                 let agents: Vec<_> = report.rows.iter().map(standing).collect();
                 entry.places.follow(agents, held);
             }
         }
-        let mut list: Vec<_> = self
-            .catalog
-            .entries
-            .iter()
-            .map(|(id, entry)| {
-                let report = entry.current(now);
-                let all = entry.rows();
-                let mut rows: Vec<_> = all.iter().collect();
-                rows.sort_by_key(|row| entry.places.of(&row.key));
-                let access = report.filter(|report| report.can_setup);
-                let access = access.and_then(|report| report.group_access.as_ref());
-                Listed {
-                    host: &entry.host,
-                    reach: entry.reach(now),
-                    rows,
-                    names: SessionNames::paired(all),
-                    targets: access
-                        .map(|access| Target::collect(id, &entry.host.name, all, access))
-                        .unwrap_or_default(),
-                    history: entry.history(now),
-                    starts: report.is_some_and(|report| report.can_setup),
-                }
-            })
-            .collect();
+    }
+
+    /// The paired computers by name, with every session in its place.
+    pub(crate) fn list(&self, now: Instant) -> Vec<Listed<'_>> {
+        let entries = self.catalog.entries.values();
+        let mut list: Vec<_> = entries.map(|entry| entry.says(now).listed()).collect();
         list.sort_by_cached_key(|one| (one.host.name.to_lowercase(), one.host.device.clone()));
         list
+    }
+
+    /// A copy of everything that [`Self::list`] is made of.
+    pub(crate) fn told(&self, now: Instant) -> Vec<Told> {
+        let entries = self.catalog.entries.values();
+        entries.map(|entry| Told::of(entry.says(now))).collect()
+    }
+
+    /// Whether the computers still say the same.
+    pub(crate) fn repeats(&self, now: Instant, told: &[Told]) -> bool {
+        let entries = self.catalog.entries.values();
+        entries
+            .map(|entry| entry.says(now))
+            .eq(told.iter().map(Told::says))
     }
 
     /// A project of a paired computer that takes a new agent now.

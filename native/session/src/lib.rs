@@ -1016,7 +1016,7 @@ pub struct UpdateBlocker {
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub id: u64,
     pub pid: u32,
@@ -3171,7 +3171,7 @@ pub enum WorkspaceView {
     CalendarChanges,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedHost {
     pub device: String,
     pub name: String,
@@ -3229,7 +3229,7 @@ impl SessionPage {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedSession {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3337,6 +3337,10 @@ pub struct PairedTerminalView {
     /// Latest input receipt. A later one can overtake this view's screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<u64>,
+    /// The program had these bytes for a while, and the screen from before is
+    /// still its newest one. Only a view without a screen says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

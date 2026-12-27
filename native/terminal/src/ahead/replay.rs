@@ -19,6 +19,8 @@ use togle_session::{Cell, ColorSource, Frame, Rgb};
 
 /// In milliseconds. A key that is on its way shows up before this.
 const LATEST: f64 = 1500.;
+/// The other computer looks again this long after a key.
+const LOOKS: f64 = 81.;
 
 struct Recording {
     name: String,
@@ -38,6 +40,15 @@ enum Step {
         hidden: bool,
     },
     Screen(Change),
+}
+
+/// What reaches the person who types, or leaves there.
+enum Event {
+    /// The step with this number.
+    Step(usize),
+    /// The other computer looked at this time. It says so only when its screen
+    /// was still the one that it sent last.
+    Still(f64),
 }
 
 struct Change {
@@ -222,6 +233,26 @@ impl Recording {
         events
     }
 
+    /// The same steps, and the looks of a computer that counts the keys.
+    fn everything(&self, way: Way) -> Vec<(f64, Event)> {
+        let steps = self.events(way).into_iter();
+        let mut events: Vec<_> = steps.map(|(at, step)| (at, Event::Step(step))).collect();
+        for (at, step) in &self.steps {
+            if way.counts && matches!(step, Step::Keys { .. }) {
+                let at = at + LOOKS;
+                events.push((at + way.delay / 2., Event::Still(at)));
+            }
+        }
+        events.sort_by(|a, b| a.0.total_cmp(&b.0));
+        events
+    }
+
+    /// Whether the last of so many steps is the newest screen at this time.
+    fn stands(&self, steps: usize, at: f64) -> bool {
+        let screen = |(time, step): &(f64, Step)| *time <= at && matches!(step, Step::Screen(_));
+        self.steps.iter().rposition(screen).map(|step| step + 1) == Some(steps)
+    }
+
     /// How many bytes the program has had for 80 ms at this time.
     fn taken(&self, at: f64) -> u64 {
         let sent = self.steps.iter().take_while(|(key, _)| *key <= at - 80.);
@@ -306,7 +337,7 @@ impl Real {
 fn play(recording: &Recording, way: Way) -> Outcome {
     let start = Instant::now();
     let clock = |at: f64| start + Duration::from_secs_f64((at + 5000.) / 1000.);
-    let mut events = recording.events(way).into_iter().peekable();
+    let mut events = recording.everything(way).into_iter().peekable();
     let mut real = Real {
         screens: recording.real.clone(),
         now: 0,
@@ -322,10 +353,23 @@ fn play(recording: &Recording, way: Way) -> Outcome {
     loop {
         // The picture also changes when a guess is given up.
         let next = events.peek().map(|(at, _)| *at);
-        let (now, step) = match (wake, next) {
+        let (now, event) = match (wake, next) {
             (Some(at), Some(next)) if at < next => (at, None),
-            (_, Some(next)) => (next, events.next().map(|(_, step)| step)),
+            (_, Some(next)) => (next, events.next().map(|(_, event)| event)),
             (_, None) => break,
+        };
+        let step = match event {
+            Some(Event::Step(step)) => Some(step),
+            Some(Event::Still(at)) => {
+                if recording.stands(steps, at) {
+                    let taken = Some(recording.taken(at));
+                    ahead.still(&frame, taken, clock(now));
+                    // It also starts the timeout of the keys that it counts.
+                    ahead.receipt(taken, clock(now));
+                }
+                None
+            }
+            None => None,
         };
         let mut letters = 0;
         let mut secret = false;

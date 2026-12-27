@@ -164,6 +164,7 @@ impl Live {
             history_rows: self.history_rows,
             scrolled: self.view.as_ref().map(|view| view.scrolled),
             previous: None,
+            typing: self.recent_input(),
         }
     }
 
