@@ -540,14 +540,25 @@ fn tour_of_tasks_waits_for_a_command_that_still_runs() {
             !node.supports_action(Click) && text == Some(words)
         })
     };
+    // How many things wait for a person.
+    let asks = |tour: &Tour| {
+        let mut texts = tour.texts().into_iter();
+        texts.find(|text| text.starts_with("Today, "))
+    };
     tour.press("Fix dates in CSV exports");
     tour.see("The fix is ready for review.");
+    tour.see("Storefront, Linked task, Codex, Work, Idle");
     assert!(!says(&tour, "Waiting"), "{:#?}", tour.texts());
+    let before = asks(&tour);
+    assert!(before.is_some(), "{:#?}", tour.texts());
     tour.host.work.lock().unwrap().changes.left = true;
     tour.until("the task waits", |tour| says(tour, "Waiting"));
+    tour.see("Storefront, Linked task, Codex, Work, Waiting");
+    tour.rest(1.);
+    assert_eq!(asks(&tour), before);
     // The turn is over, so someone can close the task.
     assert!(tour.offers("Mark as done"), "{:#?}", tour.texts());
-    assert_eq!(tour.count("Working"), 0, "{:#?}", tour.texts());
+    assert!(!tour.offers("Stop working"), "{:#?}", tour.texts());
     tour.picture("tasks-waiting-command");
     tour.session("Storefront, Linked task");
     tour.until("the session waits", |tour| {
