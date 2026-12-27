@@ -78,7 +78,7 @@ impl Mishap {
             return;
         };
         ctx.request_repaint_after(left);
-        let seen = view::toast(ctx, view::narrow(ctx), words, None, ());
+        let seen = view::warning(ctx, view::narrow(ctx), words, ());
         if !seen.actions.is_empty() {
             self.says = None;
         }

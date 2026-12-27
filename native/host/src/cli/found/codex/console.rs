@@ -2,13 +2,40 @@
 //! A second independent root, a missing child record or an unrecognized
 //! worker on the same process must not be treated as the selected screen.
 use super::{FAR, main_thread, open, records};
+use crate::cli::transcript::codex_writer;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader, Read},
     path::Path,
+    time::{Duration, Instant},
 };
+
+/// A program and when it began.
+type Owner = (u32, u64);
+
+/// Whoever holds the first lock can have changed when the last question took
+/// longer than this.
+const SLOW: Duration = Duration::from_secs(10);
+
+/// The only terminal that writes to this conversation. Somebody types into
+/// it, so each call proves it from the start and nothing is kept for the
+/// next one. A slow, unclear or failed proof gives none.
+pub(in crate::cli::found) fn console_for_input(
+    home: &Path,
+    file: &Path,
+    root: &str,
+) -> Option<Owner> {
+    prove(home, file, root, SLOW)
+}
+
+fn prove(home: &Path, file: &Path, root: &str, slow: Duration) -> Option<Owner> {
+    let start = Instant::now();
+    let workers = console_children(home, file, root)?;
+    let owner = codex_writer(home, root, &workers)?;
+    (start.elapsed() < slow).then_some(owner)
+}
 
 fn header(home: &Path, path: &Path, id: &str) -> Option<Value> {
     if !path.symlink_metadata().ok()?.is_file()
@@ -28,11 +55,7 @@ fn header(home: &Path, path: &Path, id: &str) -> Option<Value> {
     (row["type"] == "session_meta" && meta["id"] == id).then(|| meta.clone())
 }
 
-pub(in crate::cli::found) fn console_children(
-    home: &Path,
-    file: &Path,
-    root: &str,
-) -> Option<HashSet<String>> {
+fn console_children(home: &Path, file: &Path, root: &str) -> Option<HashSet<String>> {
     let meta = header(home, &home.join(file), root)?;
     if !main_thread(&meta, false) || !(meta["session_id"].is_null() || meta["session_id"] == root) {
         return None;
@@ -85,6 +108,56 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{fs, os::windows::fs::OpenOptionsExt};
+
+    #[test]
+    fn keys_never_go_by_an_earlier_answer() -> anyhow::Result<()> {
+        use crate::cli::transcript::{
+            pretend::{Agent, id},
+            questions,
+        };
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let sessions = home.join("sessions/2026/10/30");
+        let folder = home.join("thread-writer-locks");
+        fs::create_dir_all(&sessions)?;
+        fs::create_dir(&folder)?;
+        let put = |number: u32, source: Value| {
+            let path = sessions.join(format!("rollout-today-{}.jsonl", id(number)));
+            let meta = json!({"type":"session_meta","payload":{"source":source,
+                "id":id(number), "session_id":id(1)}});
+            fs::write(&path, meta.to_string()).map(|()| path)
+        };
+        let path = put(1, json!("cli"))?;
+        put(
+            2,
+            json!({"subagent":{"thread_spawn":{"parent_thread_id":id(1)}}}),
+        )?;
+        let (mut first, mut second) = (Agent::new(&folder)?, Agent::new(&folder)?);
+        let (p, q) = (Some(first.child.id()), Some(second.child.id()));
+        let target = || console_for_input(home, &path, &id(1)).map(|(pid, _)| pid);
+        first.act("lock", 1)?;
+        first.act("lock", 2)?;
+        second.act("lock", 3)?;
+        assert_eq!((target(), questions(&folder)), (p, 2), "not its worker");
+        assert_eq!((target(), questions(&folder)), (p, 2), "asked again");
+        assert_eq!(prove(home, &path, &id(1), Duration::ZERO), None, "too slow");
+        // Both go on, and nobody looks while a lock is free. The second
+        // conversation of the one that is watched comes from the other.
+        second.act("free", 3)?;
+        first.act("lock", 3)?;
+        assert_eq!(target(), None);
+        first.act("free", 3)?;
+        assert_eq!(target(), p);
+        // The watched conversation itself goes to the other.
+        first.act("free", 1)?;
+        second.act("lock", 1)?;
+        assert_eq!(target(), q);
+        second.act("lock", 3)?;
+        assert_eq!(target(), None);
+        second.act("free", 1)?;
+        assert_eq!(target(), None);
+        Ok(())
+    }
 
     #[test]
     fn only_workers_with_a_proven_chain_to_the_open_interactive_root_are_ignored() {

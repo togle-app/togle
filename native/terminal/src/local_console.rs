@@ -1,6 +1,7 @@
 //! Follow one already-running Windows terminal. The screen and keys travel
 //! only between this desktop and its viewer. This never starts an agent.
 mod frame;
+mod proof;
 mod protocol;
 mod reader;
 mod windows;
