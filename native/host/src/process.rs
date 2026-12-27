@@ -507,6 +507,7 @@ impl Stage {
     }
 
     /// Somebody presses Enter in it.
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn enter(&self) {
         self.transcript.lock().unwrap().entered += 1;
     }

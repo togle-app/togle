@@ -66,6 +66,7 @@ fn other_locks_shorten_the_pause() {
 }
 
 /// Set for the test that runs with a data folder of its own.
+#[cfg(any(windows, target_os = "linux"))]
 const OWN_DATA: &str = "TOGLE_TEST_SEARCH_FOLDER";
 
 #[test]
