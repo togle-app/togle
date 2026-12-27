@@ -1,9 +1,9 @@
 use crate::{
-    DeviceReader, LiveRequest, LiveTerminal,
+    DeviceChat, DeviceReader, LiveRequest, LiveTerminal,
     live::OLD_HOST,
-    reader::{now, random_id, reported_status},
+    reader::{chat_report, chat_request, now, random_id, reported_status},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -34,6 +34,8 @@ const ECHO: Duration = Duration::from_millis(80);
 const REOPEN: &str = "Reopen the terminal";
 /// The host gets this long to answer beside the keys and screens.
 const ANSWERS: Duration = Duration::from_secs(10);
+/// The same for a whole conversation, as without a terminal.
+const READS: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 pub struct ClosedPane;
@@ -173,6 +175,7 @@ impl Frame {
             place: self.place(),
             above: self.above(),
             taken: None,
+            still: false,
             marks: self.into_marks(),
         })
     }
@@ -247,6 +250,9 @@ pub struct TerminalUpdate {
     /// How many of the bytes that were typed here the program had time to
     /// show, or never got. Only a host that sends its screens knows it.
     pub taken: Option<u64>,
+    /// The host looked again for this count, and the last screen that came is
+    /// still the one that it has.
+    pub still: bool,
 }
 
 pub struct TerminalStream {
@@ -271,6 +277,7 @@ struct Live {
     keys_until: Instant,
     history: History,
     question: Question,
+    conversation: Conversation,
     /// The newest full screen and newest receipt-only report, in arrival order.
     kept: Vec<Frame>,
     /// Updates that were there before the host turned keys away.
@@ -309,6 +316,32 @@ enum Question {
     Ready(Result<Helped, String>),
 }
 
+/// A read of a conversation beside the keys and screens. It has an id of its
+/// own, so the answer to an earlier read goes nowhere.
+#[derive(Default)]
+enum Conversation {
+    #[default]
+    Idle,
+    Queued(String),
+    Waiting {
+        id: String,
+        task: String,
+        deadline: Instant,
+    },
+    Ready(Box<Result<DeviceChat>>),
+}
+
+impl Conversation {
+    /// The same read beside another terminal. Its answer can have come while
+    /// that one opened, and then nobody took it.
+    fn again(self) -> Self {
+        match self {
+            Self::Waiting { task, .. } => Self::Queued(task),
+            other => other,
+        }
+    }
+}
+
 /// A refusal that ends the view of the terminal, whatever was asked.
 fn ends_view(error: &anyhow::Error) -> bool {
     error.is::<NoTerminalAccess>() || error.is::<ClosedPane>()
@@ -345,6 +378,7 @@ impl Live {
             keys_until: now,
             history: History::Idle,
             question: Question::Idle,
+            conversation: Conversation::Idle,
             kept: Vec::new(),
             ready: Vec::new(),
             refused: false,
@@ -358,6 +392,7 @@ impl Live {
                 .saturating_sub(BURST)
         } else if matches!(self.history, History::Queued(_))
             || matches!(self.question, Question::Queued(_))
+            || matches!(self.conversation, Conversation::Queued(_))
         {
             Duration::ZERO
         } else {
@@ -401,6 +436,28 @@ impl Live {
         Ok(Some(LiveRequest { id, request }))
     }
 
+    /// The note that asks for the conversation. All keys go before it.
+    fn read_chat(&mut self, now: Instant) -> Option<Value> {
+        let Conversation::Queued(task) = &mut self.conversation else {
+            return None;
+        };
+        if self.terminal.unsent() {
+            return None;
+        }
+        let task = std::mem::take(task);
+        match chat_request(&task, None) {
+            Ok((id, request)) => {
+                let deadline = now + READS;
+                self.conversation = Conversation::Waiting { id, task, deadline };
+                Some(request)
+            }
+            Err(error) => {
+                self.conversation = Conversation::Ready(Box::new(Err(error)));
+                None
+            }
+        }
+    }
+
     /// Until when the host can answer what it was asked.
     fn deadline(&self) -> Option<Instant> {
         let page = match self.history {
@@ -411,7 +468,11 @@ impl Live {
             Question::Waiting { deadline, .. } => Some(deadline),
             _ => None,
         };
-        page.into_iter().chain(shell).min()
+        let chat = match self.conversation {
+            Conversation::Waiting { deadline, .. } => Some(deadline),
+            _ => None,
+        };
+        page.into_iter().chain(shell).chain(chat).min()
     }
 
     /// Someone can take an answer, or learn that none came in time.
@@ -422,7 +483,13 @@ impl Live {
         if matches!(self.question, Question::Waiting { deadline, .. } if deadline <= now) {
             self.question = Question::Ready(Err(UNCLEAR.to_owned()));
         }
-        matches!(self.history, History::Ready(_)) || matches!(self.question, Question::Ready(_))
+        if matches!(self.conversation, Conversation::Waiting { deadline, .. } if deadline <= now) {
+            let late = anyhow!("The host did not reply");
+            self.conversation = Conversation::Ready(Box::new(Err(late)));
+        }
+        matches!(self.history, History::Ready(_))
+            || matches!(self.question, Question::Ready(_))
+            || matches!(self.conversation, Conversation::Ready(_))
     }
 
     /// Nobody waits for what was asked any more.
@@ -439,6 +506,15 @@ impl Live {
             Some("terminal-output") => {
                 let lease = note["frame"]["lease"].as_str().or(note["lease"].as_str());
                 lease == Some(self.terminal.lease())
+            }
+            Some("phone-report") => {
+                if let Conversation::Waiting { id, task, .. } = &self.conversation
+                    && note["n"] == id.as_str()
+                {
+                    let said = chat_report(task, note);
+                    self.conversation = Conversation::Ready(Box::new(said));
+                }
+                return Ok(None);
             }
             Some("terminal-response") => {
                 let id = note["id"].as_str().unwrap_or_default();
@@ -593,7 +669,11 @@ impl TerminalStream {
         self.sequence = 0;
         self.yolo = open.yolo;
         self.shell_help = open.shell_help;
-        self.live = open.live.then(|| Live::new(&open));
+        let before = self.live.take().map(|live| live.conversation.again());
+        self.live = open.live.then(|| Live {
+            conversation: before.unwrap_or_default(),
+            ..Live::new(&open)
+        });
         let mut updates = Vec::new();
         self.apply(open, &mut updates)?;
         if self.live.is_none() {
@@ -670,11 +750,17 @@ impl TerminalStream {
         };
         let keeps = self.visible && self.yolo.is_some_and(|yolo| yolo.controlled);
         live.terminal.keep_yolo(keeps);
-        while self.reader.room_in(SPARE + 1).is_zero()
-            && let Some(next) = live.next(Instant::now(), self.visible)?
-        {
-            self.reader.post(&json!({"kind": "terminal-request",
-                "id": next.id, "at": now()?, "request": next.request}))?;
+        while self.reader.room_in(SPARE + 1).is_zero() {
+            let at = Instant::now();
+            let note = if let Some(next) = live.next(at, self.visible)? {
+                json!({"kind": "terminal-request",
+                    "id": next.id, "at": now()?, "request": next.request})
+            } else if let Some(read) = live.read_chat(at) {
+                read
+            } else {
+                break;
+            };
+            self.reader.post(&note)?;
         }
         Ok(())
     }
@@ -789,6 +875,8 @@ impl TerminalStream {
                 place: None,
                 above: None,
                 taken: frame.taken,
+                // The number is a later one when a screen got lost.
+                still: frame.next == self.next,
             });
         }
         Ok(())
@@ -975,6 +1063,28 @@ impl TerminalStream {
         }
     }
 
+    /// Reads the conversation of a session alongside keys and live output.
+    /// Follow the stream as usual and collect the answer with take_chat. A
+    /// later question takes the place of an earlier one, and the answer to
+    /// that one goes nowhere.
+    pub fn ask_chat(&mut self, task: &str) -> Result<()> {
+        let live = self.live.as_mut().context(REOPEN)?;
+        live.conversation = Conversation::Queued(task.to_owned());
+        self.say()
+    }
+
+    /// A read that went wrong leaves the live screen intact.
+    pub fn take_chat(&mut self) -> Option<Result<DeviceChat>> {
+        let live = self.live.as_mut()?;
+        match std::mem::take(&mut live.conversation) {
+            Conversation::Ready(said) => Some(*said),
+            open => {
+                live.conversation = open;
+                None
+            }
+        }
+    }
+
     pub fn cancel_history(&mut self) {
         if let Some(live) = &mut self.live {
             live.history = History::Idle;
@@ -1112,6 +1222,7 @@ impl TerminalStream {
             place: frame.place().filter(|_| frame.reset),
             above: frame.above().filter(|_| frame.reset),
             taken: frame.taken,
+            still: false,
             marks: frame.into_marks(),
         });
         Ok(())
@@ -1440,6 +1551,28 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_says_whether_the_last_screen_still_stands() {
+        let mut stream = open(|_| {});
+        let mut updates = Vec::new();
+        let count = |taken| json!({"reset": false, "taken": taken});
+        for frame in [
+            shows(2, "$ ", json!({"taken": 0})),
+            shows(2, "", count(1)),
+            // Its screen got lost on the way.
+            shows(3, "", count(2)),
+        ] {
+            stream
+                .accept_live(serde_json::from_value(frame).unwrap(), &mut updates)
+                .unwrap();
+        }
+        let seen: Vec<_> = updates
+            .iter()
+            .map(|news| (news.taken, news.still))
+            .collect();
+        assert_eq!(seen, [(Some(0), false), (Some(1), true), (Some(2), false)]);
+    }
+
+    #[test]
     fn a_denial_during_a_chat_read_still_closes_the_terminal() {
         let mut stream = open(|computer| {
             assert_eq!(computer.hears()["kind"], "want");
@@ -1687,6 +1820,129 @@ mod tests {
         assert!(stream.take_shell().is_none());
         // An answer about a shell says nothing about the keys.
         assert_eq!(stream.pending_bytes(), 1);
+    }
+
+    /// The host answers a read of the conversation.
+    fn reports(computer: &mut Computer, asked: &Value, progress: &str) {
+        let report = json!({"task": "7", "activity": [], "progress": progress});
+        computer.says(json!({"kind": "phone-report", "n": asked["n"], "report": report}));
+    }
+
+    fn progress(said: Option<Result<DeviceChat>>) -> String {
+        said.expect("no answer").unwrap().progress.unwrap()
+    }
+
+    #[test]
+    fn keys_and_screens_go_on_while_the_host_reads_the_conversation() {
+        let mut stream = open(|computer| {
+            let asked = computer.hears();
+            assert_eq!(asked["kind"], "phone-read");
+            assert_eq!(asked["query"]["task"], "7");
+            assert_eq!(asked["query"]["view"], "chat");
+            assert_eq!(computer.hears()["request"]["input"], "x");
+            sends(
+                computer,
+                shows(2, "$ x", json!({"sequence": 1, "taken": 1})),
+            );
+            assert_eq!(computer.hears()["request"]["input"], "y");
+            reports(computer, &asked, "Reads the files");
+        });
+        stream.ask_chat("7").unwrap();
+        stream.type_keys("x").unwrap();
+        assert_eq!(follow(&mut stream).unwrap(), [("$ x".to_owned(), Some(1))]);
+        assert!(stream.take_chat().is_none());
+        stream.type_keys("y").unwrap();
+        assert!(follow(&mut stream).unwrap().is_empty());
+        assert_eq!(progress(stream.take_chat()), "Reads the files");
+        assert!(stream.take_chat().is_none());
+        // The conversation says nothing about the keys.
+        assert_eq!(stream.pending_bytes(), 1);
+    }
+
+    #[test]
+    fn keys_that_wait_for_their_turn_go_before_a_read_of_the_conversation() {
+        let mut live = Live::new(&frame(json!({})));
+        let start = Instant::now();
+        for _ in 0..4 {
+            assert!(live.terminal.type_keys("x"));
+            assert!(live.next(start, true).unwrap().is_some());
+        }
+        assert!(live.terminal.type_keys("y"));
+        live.conversation = Conversation::Queued("7".into());
+        assert!(live.next(start, true).unwrap().is_none());
+        assert!(live.read_chat(start).is_none());
+        let later = start + KEY_SLOT;
+        let keys = live.next(later, true).unwrap().unwrap();
+        assert_eq!(keys.request["input"], "y");
+        assert_eq!(live.read_chat(later).unwrap()["kind"], "phone-read");
+        assert!(live.read_chat(later).is_none());
+    }
+
+    #[test]
+    fn an_answer_to_an_earlier_read_of_the_conversation_goes_nowhere() {
+        let mut stream = open(|computer| {
+            let asked = [computer.hears(), computer.hears()];
+            assert_ne!(asked[0]["n"], asked[1]["n"]);
+            for (asked, words) in asked.iter().zip(["earlier", "later"]) {
+                reports(computer, asked, words);
+            }
+            // This one stays without an answer.
+            let lost = computer.hears();
+            let next = computer.hears();
+            reports(computer, &lost, "late");
+            reports(computer, &next, "next");
+        });
+        stream.ask_chat("7").unwrap();
+        stream.ask_chat("7").unwrap();
+        assert!(follow(&mut stream).unwrap().is_empty());
+        assert_eq!(progress(stream.take_chat()), "later");
+        stream.ask_chat("7").unwrap();
+        let live = stream.live.as_mut().unwrap();
+        let Conversation::Waiting { deadline, .. } = &mut live.conversation else {
+            panic!("the read was not posted");
+        };
+        *deadline = Instant::now();
+        assert!(stream.follow(Duration::ZERO).unwrap().is_empty());
+        assert!(stream.take_chat().unwrap().is_err());
+        stream.ask_chat("7").unwrap();
+        assert!(follow(&mut stream).unwrap().is_empty());
+        assert_eq!(progress(stream.take_chat()), "next");
+    }
+
+    #[test]
+    fn a_read_of_the_conversation_goes_on_in_the_next_pane() {
+        let mut stream = open(|computer| {
+            let lost = computer.hears();
+            assert_eq!(computer.hears()["request"]["op"], "close");
+            let asked = computer.hears();
+            assert_eq!(asked["request"]["op"], "open");
+            reports(computer, &lost, "nobody takes it");
+            answers(
+                computer,
+                &asked,
+                json!({"frame": shows(1, "$ ", json!({"attempts": true}))}),
+            );
+            let again = computer.hears();
+            assert_eq!(again["kind"], "phone-read");
+            assert_ne!(again["n"], lost["n"]);
+            reports(computer, &again, "here");
+        });
+        stream.ask_chat("7").unwrap();
+        assert_eq!(stream.select("7", None, 80, 24).unwrap().len(), 1);
+        assert!(follow(&mut stream).unwrap().is_empty());
+        assert_eq!(progress(stream.take_chat()), "here");
+    }
+
+    #[test]
+    fn a_denial_while_the_host_reads_the_conversation_ends_the_terminal() {
+        let mut stream = open(|computer| {
+            assert_eq!(computer.hears()["kind"], "phone-read");
+            computer.says(json!({"kind": "terminal-output", "lease": LEASE,
+                "code": "no-access", "error": "Terminal access is unavailable."}));
+        });
+        stream.ask_chat("7").unwrap();
+        assert!(follow(&mut stream).unwrap_err().is::<NoTerminalAccess>());
+        assert!(stream.take_chat().is_none());
     }
 
     #[test]

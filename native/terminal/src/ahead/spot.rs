@@ -139,6 +139,12 @@ fn credential_prompt(text: &str) -> bool {
             .any(|word| matches!(word, "pin" | "otp" | "2fa" | "mfa" | "token"))
 }
 
+/// Whether a command on these rows can have switched the echo off. The prompt
+/// of the shell looks the same after it.
+pub(super) fn mutes<'a>(mut rows: impl Iterator<Item = &'a Vec<Cell>>) -> bool {
+    rows.any(|row| line(row).contains("stty"))
+}
+
 /// The last row that has something in it.
 fn last_row(rows: &[Vec<Cell>]) -> Option<usize> {
     rows.iter()
@@ -512,6 +518,20 @@ impl Spot {
         // when it has said nothing. An editor has something below.
         let silent = words.trim().is_empty() && self.last;
         self.place().is_none() && (silent || asks.iter().any(|ask| words.contains(ask)))
+    }
+
+    /// The cells of a shell prompt with nothing behind it. Many programs have
+    /// a bare `$` or `>`, so only one with a name or a folder counts.
+    pub fn prompt(&self) -> Option<&[Cell]> {
+        let known = self.place().is_none() && self.last && !self.secret();
+        let col = self.col.filter(|_| known)?;
+        let (prompt, rest) = (self.cells.get(..col)?, self.cells.get(col..)?);
+        let mark = prompt.iter().rfind(|cell| !blank(cell))?;
+        let named = |cell: &&Cell| cell.text.chars().any(char::is_alphanumeric);
+        (matches!(mark.text.as_str(), "$" | "%" | "#" | ">" | "❯")
+            && prompt.iter().filter(named).count() >= 3
+            && rest.iter().all(blank))
+        .then_some(prompt)
     }
 
     fn stand(&mut self, rows: &[Vec<Cell>], y: usize) {

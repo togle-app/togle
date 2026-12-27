@@ -1,9 +1,11 @@
 //! Typed words show at once, before the other device does.
 use super::Pane;
+use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_terminal::{Cell, Frame};
 
 /// The row that takes the place of a real one while a frame is drawn.
+#[derive(PartialEq)]
 pub(super) struct Row {
     pub(super) place: usize,
     cells: Vec<Cell>,
@@ -34,6 +36,22 @@ impl Pane {
             // now. It cannot tell us that this screen already shows Enter.
             self.ahead.receipt(self.live.taken, now);
         }
+    }
+
+    /// The program has had more keys. `still` says that the other device has
+    /// no newer screen than the last one it sent. That says something about
+    /// the letters here only when this is the screen that the person sees.
+    pub(super) fn receipt(&mut self, still: bool) {
+        let now = Instant::now();
+        let newest = still
+            && self.position() == 0
+            && !self.earlier
+            && !self.live.stale
+            && self.decoder.target().is_none();
+        if let Some(frame) = self.screen.frame.as_ref().filter(|_| newest) {
+            self.ahead.still(frame, self.live.taken, now);
+        }
+        self.ahead.receipt(self.live.taken, now);
     }
 
     /// Follows the waiting words that are new. They all pass here before they
@@ -77,12 +95,22 @@ impl Pane {
         });
         (row, self.ahead.changes_in(now))
     }
+
+    /// Someone typed after the pane drew this `row`. The new letters show in
+    /// the same frame, because egui draws it a second time. That pass has no
+    /// keys in it, so nothing goes out twice.
+    pub(super) fn draw_again(&self, ctx: &egui::Context, row: Option<&Row>) {
+        if self.ahead().0.as_ref() != row {
+            ctx.request_discard("a typed letter");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use togle_session::Rgb;
+    use std::path::Path;
+    use togle_session::{PairedTerminalView, Rgb};
 
     fn prompt(words: &str) -> Frame {
         let background = Rgb(0, 0, 0);
@@ -150,6 +178,36 @@ mod tests {
             pane.input.push_str("yes");
             pane.foresee();
             assert_eq!(pane.ahead().0.is_some(), taken == Some(1), "{taken:?}");
+        }
+    }
+
+    #[test]
+    fn a_receipt_for_enter_shows_the_next_answer_when_its_screen_is_the_one_here() {
+        for (still, stale) in [(true, false), (false, false), (true, true)] {
+            let mut pane = Pane {
+                handle: Some(5),
+                ..Pane::default()
+            };
+            pane.live.on = true;
+            pane.screen.frame = Some(prompt("run"));
+            pane.real(Some(0));
+            pane.input.push('\r');
+            pane.foresee();
+            pane.screen.frame = Some(prompt(""));
+            pane.real(Some(0));
+            pane.live.stale = stale;
+            let view = PairedTerminalView {
+                handle: 5,
+                live: true,
+                taken: Some(1),
+                still,
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            pane.accept(&ctx, Path::new("unused"), view, true).unwrap();
+            pane.input.push_str("yes");
+            pane.foresee();
+            assert_eq!(pane.ahead().0.is_some(), still && !stale);
         }
     }
 

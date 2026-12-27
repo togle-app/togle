@@ -264,6 +264,9 @@ impl Follow {
             return;
         }
         self.live.came(screen, news.sequence, now);
+        // The number is a later one when a screen got lost on its way.
+        let same = screen.is_none() && news.revision == self.live.seen();
+        news.still = same && news.taken.is_some();
         news.taken = news.taken.map(|taken| self.live.read(taken));
         if let Some(screen) = &mut news.screen {
             // Include locally counted refusals before merging other pushes.
@@ -369,6 +372,33 @@ mod tests {
             let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
             assert_eq!(news.screen.unwrap().taken, Some(1));
         }
+    }
+
+    #[test]
+    fn a_receipt_says_whether_the_newest_screen_here_still_stands() {
+        let now = Instant::now();
+        let follows = follows(now);
+        let news = || follows.take(LEASE, None, now).unwrap().0.unwrap();
+        let receipt = |number: u64, more: Value| {
+            let mut note = json!({"kind":"terminal-output", "frame":{
+                "lease":LEASE, "next":number, "end":number, "data":"", "live":true
+            }});
+            for (name, value) in more.as_object().unwrap() {
+                note["frame"][name] = value.clone();
+            }
+            assert!(follows.receive(DEVICE, &note, now));
+        };
+        assert!(follows.receive(DEVICE, &screen(2, "$ ", json!({"taken": 0})), now));
+        assert!(!news().still);
+        receipt(2, json!({"taken": 1}));
+        let same = news();
+        assert!(same.still && same.screen.is_none());
+        assert_eq!(same.taken, Some(1));
+        receipt(2, json!({"agentStatus": "working"}));
+        assert!(!news().still, "it counts nothing");
+        // The host has sent a later screen that never got here.
+        receipt(3, json!({"taken": 2}));
+        assert!(!news().still);
     }
 
     #[test]

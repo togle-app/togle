@@ -1,7 +1,7 @@
 //! The thread that holds the connection of a terminal. The page tells it what
 //! someone does, and finds in a mailbox what the host says.
 use super::{
-    Connection, Help, KeptScreens, Message, Stream,
+    Answer, Connection, Help, KeptScreens, Message, Operation, Stream, chat_update,
     commands::{Bell, Delivery},
     connect_device, new_renderer,
     pace::Pace,
@@ -17,7 +17,7 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender},
     },
     time::{Duration, Instant},
 };
@@ -136,6 +136,24 @@ pub(super) struct Worker {
     pub input: Receiver<Delivery>,
     pub shared: Shared,
     pub generation: u32,
+    /// The conversation that the host reads right now.
+    pub chat: Option<ChatRead>,
+}
+
+/// A read of the conversation beside the keys, and who waits for it.
+pub(super) struct ChatRead {
+    host: String,
+    task: String,
+    reply: SyncSender<Answer>,
+}
+
+/// The conversation that this asks for, when the host can answer it while
+/// keys and screens go on. An older host does one thing after another.
+fn beside(operation: &Operation, live: bool) -> Option<(&String, &String)> {
+    match operation {
+        Operation::Chat(host, task) if live => Some((host, task)),
+        _ => None,
+    }
 }
 
 /// An open stream, and what the page does not know of it yet.
@@ -210,6 +228,8 @@ impl Writes {
 struct Batch {
     changed: bool,
     marks: TerminalMarks,
+    /// The count of the newest screen. Without a new one it says that the one
+    /// from before still stands.
     frame_taken: Option<u64>,
     taken: Option<u64>,
 }
@@ -230,6 +250,8 @@ fn apply_batch(
             batch.frame_taken = update.taken;
             batch.marks = update.marks;
             batch.changed = true;
+        } else if update.still && !batch.changed {
+            batch.frame_taken = batch.frame_taken.max(update.taken);
         }
     }
     Ok(batch)
@@ -239,6 +261,7 @@ impl Worker {
     /// Hands on the connection of a page that was put away.
     pub fn run(mut self) -> Option<Box<Connection>> {
         let ended = self.serve();
+        let chat = self.chat.take();
         let connection = ended.unwrap_or_else(|error| {
             // A closed split already fell back to the master. If the master
             // is also closed, refresh the item and its grants instead of
@@ -253,6 +276,10 @@ impl Worker {
                 );
             } else {
                 self.shared.mailbox().result = Some(Err(error.to_string()));
+            }
+            // Its page learns why, for example that the host is offline.
+            if let Some(chat) = chat {
+                let _ = chat.reply.send(Err(error));
             }
             None
         });
@@ -333,6 +360,7 @@ impl Worker {
                 self.publish_lines(&reading, update.ok())?;
             }
             self.ask_shell(&mut reading)?;
+            self.tell_chat(&mut reading);
             let command = self.command(&mut reading);
             if self.paused() {
                 reading.stream.close();
@@ -342,7 +370,8 @@ impl Worker {
                 Ok((message, receipt)) => self.answer(&mut reading, message, receipt),
                 Err(RecvTimeoutError::Timeout) => reading.live(),
                 Err(RecvTimeoutError::Disconnected) => {
-                    let works = self.settle(&mut reading)?;
+                    let arrived = self.settle(&mut reading)?;
+                    let works = self.finish_chat(&mut reading)? && arrived;
                     let host = self.host.clone();
                     let reader = reading.stream.into_connection();
                     return Ok(works.then(|| Box::new(Connection { host, reader })));
@@ -404,10 +433,11 @@ impl Worker {
 
     /// Keys on their way arrive before their terminal closes. Returns whether
     /// the host has them all.
-    fn settle(&self, reading: &mut Reading) -> Result<bool> {
+    fn settle(&mut self, reading: &mut Reading) -> Result<bool> {
         reading.stream.cancel_history();
         let end = Instant::now() + ARRIVES;
         while reading.stream.typing() && Instant::now() < end {
+            self.tell_chat(reading);
             match reading.stream.follow(Duration::from_millis(50)) {
                 Err(error) if error.is::<TerminalInUse>() => self.refused(reading, &error),
                 Err(error) if error.is::<NoTerminalAccess>() => return Err(error),
@@ -497,6 +527,43 @@ impl Worker {
             reading.asked = true;
         }
         Ok(())
+    }
+
+    /// Hands over the conversation once the host has read it.
+    fn tell_chat(&mut self, reading: &mut Reading) {
+        if self.chat.is_none() {
+            return;
+        }
+        let said = match reading.stream.take_chat() {
+            Some(said) => said,
+            None if reading.stream.is_live() => return,
+            None => Err(anyhow!("The terminal changed during the request.")),
+        };
+        if let Some(ChatRead { host, task, reply }) = self.chat.take() {
+            let update = chat_update(host, task, said);
+            // Nobody may wait for it any more.
+            let _ = reply.send(update.map(|update| (update, None)));
+            self.shared.wake();
+        }
+    }
+
+    /// The page was put away while the host reads the conversation. Another
+    /// page can still wait for it. Returns whether the connection works.
+    fn finish_chat(&mut self, reading: &mut Reading) -> Result<bool> {
+        loop {
+            self.tell_chat(reading);
+            if self.chat.is_none() {
+                return Ok(true);
+            }
+            if self.paused() {
+                return Ok(false);
+            }
+            match reading.stream.follow(LISTENS) {
+                Err(error) if error.is::<TerminalInUse>() => self.refused(reading, &error),
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+        }
     }
 
     /// Reads the selected terminal from its beginning.
@@ -617,6 +684,15 @@ impl Worker {
                 Ok(Vec::new())
             }
             Message::Query(operation, reply) => {
+                if let Some((host, task)) = beside(&operation, reading.stream.is_live()) {
+                    self.chat = Some(ChatRead {
+                        host: host.clone(),
+                        task: task.clone(),
+                        reply,
+                    });
+                    reading.stream.ask_chat(task)?;
+                    return Ok(Vec::new());
+                }
                 let (result, updates) = reading
                     .stream
                     .with_connection(|reader| remote_operation(reader, *operation))?;
@@ -777,6 +853,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_read_of_the_conversation_goes_beside_the_keys() {
+        use togle_native_reach::DeviceAction;
+        let names = || ("pc".to_owned(), "7".to_owned());
+        let (host, task) = names();
+        let read = Operation::Chat(host, task);
+        let (host, task) = names();
+        assert_eq!(beside(&read, true), Some((&host, &task)));
+        assert_eq!(beside(&read, false), None, "an older host");
+        let action = DeviceAction::reply("Go on".into()).unwrap();
+        let act = Operation::Act(host, task, None, action);
+        assert_eq!(beside(&act, true), None, "its order counts");
+    }
+
+    #[test]
     fn an_ambiguous_write_is_never_queued_for_retry() {
         let mut writes = Writes::default();
         let result = writes.offer(None, "run\r".into(), None, |_| {
@@ -795,6 +885,7 @@ mod tests {
             place: None,
             above: None,
             taken,
+            still: false,
         }
     }
 
@@ -822,6 +913,25 @@ mod tests {
         let only = apply_batch(vec![update("", Some(2))], |_| panic!()).unwrap();
         assert!(!only.changed);
         assert_eq!((only.frame_taken, only.taken), (None, Some(2)));
+    }
+
+    #[test]
+    fn a_receipt_counts_for_the_screen_from_before_when_it_still_stands() {
+        let still = |taken| TerminalUpdate {
+            still: true,
+            ..update("", Some(taken))
+        };
+        let only = apply_batch(vec![still(2), update("", Some(3))], |_| panic!()).unwrap();
+        assert!(!only.changed);
+        assert_eq!((only.frame_taken, only.taken), (Some(2), Some(3)));
+        // A new screen in the same batch keeps its own count.
+        for updates in [
+            vec![still(2), update("$ ", Some(1))],
+            vec![update("$ ", Some(1)), still(2)],
+        ] {
+            let batch = apply_batch(updates, |_| Ok(())).unwrap();
+            assert_eq!((batch.frame_taken, batch.taken), (Some(1), Some(2)));
+        }
     }
 
     #[test]

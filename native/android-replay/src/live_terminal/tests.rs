@@ -1063,6 +1063,64 @@ fn a_quick_receipt_never_overwrites_an_unpainted_screen_or_crosses_tabs() {
     assert_eq!(other.frame_taken, None);
 }
 
+/// A receipt of a host that looked again. With a count for the screen it says
+/// that the last one still stands.
+fn receipt(frame_taken: Option<u64>, taken: u64) -> Rendered {
+    Rendered {
+        pane: None,
+        frame: None,
+        marks: Default::default(),
+        place: None,
+        frame_taken,
+        taken: Some(taken),
+        instant: true,
+        helps: false,
+        history: 0,
+        yolo: None,
+        offer: Some(offer(&["a", "b"])),
+        agent_status: None,
+    }
+}
+
+#[test]
+fn the_word_that_a_screen_still_stands_waits_for_the_page() {
+    let mut queued = panes::Mailbox::default();
+    let count = |queued: &panes::Mailbox| {
+        let latest = queued.result.as_ref().unwrap().as_ref().unwrap();
+        (latest.frame.is_some(), latest.frame_taken, latest.taken)
+    };
+    queued.publish(receipt(Some(2), 2));
+    queued.publish(receipt(Some(3), 3));
+    queued.publish(receipt(None, 4));
+    assert_eq!(count(&queued), (false, Some(3), Some(4)));
+    // A screen that nobody has painted keeps its own count.
+    queued.publish(Rendered {
+        frame: Some(screen(1_000)),
+        ..receipt(Some(4), 4)
+    });
+    queued.publish(receipt(Some(5), 5));
+    assert_eq!(count(&queued), (true, Some(4), Some(5)));
+}
+
+#[test]
+fn a_known_prompt_shows_the_next_command_once_its_screen_stands() {
+    for still in [true, false] {
+        let mut page = Page::connected(&KeptScreens::default());
+        page.prints("me@pc:~$ ", 0);
+        page.types("l");
+        assert!(!page.shows("me@pc:~$ l"));
+        page.prints("me@pc:~$ l", 1);
+        page.types("\r");
+        // The next prompt comes too early to count Enter.
+        page.prints("me@pc:~$ ", 1);
+        let next = receipt(still.then_some(2), 2);
+        page.page.shared.mailbox().publish(next);
+        page.draw(Vec::new());
+        page.types("p");
+        assert_eq!(page.shows("me@pc:~$ p"), still, "{:?}", page.seen);
+    }
+}
+
 #[test]
 fn a_burst_stays_in_the_mobile_prompt_as_the_host_draws_one_letter_at_a_time() {
     let mut page = Page::typing(&KeptScreens::default());

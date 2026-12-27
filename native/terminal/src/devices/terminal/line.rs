@@ -21,8 +21,16 @@ use togle_session::{Action, PairedTerminalRequest, Reply};
 /// How often the thread looks for the echo of a key, and for more output.
 const ECHO: Duration = Duration::from_millis(6);
 const OUTPUT: Duration = Duration::from_millis(16);
+/// The same in a quiet terminal that someone can see but left alone.
+const QUIET: Duration = Duration::from_millis(80);
 /// Someone types, or a program writes, for this long after the last time.
 const LIVELY: Duration = Duration::from_secs(1);
+/// What someone typed can start an answer this much later. The same goes for
+/// a terminal that just came into view.
+const RECENT: Duration = Duration::from_secs(60);
+/// A pane in view asks much more often than this. A window that nobody can
+/// see draws no pane.
+const GONE: Duration = Duration::from_secs(3);
 /// How often it looks for the answer to a request, at first and later.
 const SOON: Duration = Duration::from_millis(10);
 const LATER: Duration = Duration::from_millis(50);
@@ -53,7 +61,11 @@ enum Job {
 /// What this window knows of one terminal.
 #[derive(Default)]
 struct Lease {
+    /// Only of a terminal in view.
     size: Option<(u16, u16)>,
+    /// When it came into view, and when its pane last asked.
+    shown: Option<Instant>,
+    asked: Option<Instant>,
     /// A pane asked since the thread last looked.
     wanted: bool,
     typed: Option<Instant>,
@@ -69,7 +81,9 @@ struct Lease {
 impl Lease {
     /// When the thread looks again, never later than `now` if a pane waits.
     fn next(&self, last: Option<Instant>, now: Instant) -> Option<Instant> {
-        let lively = |at: &Instant| now.saturating_duration_since(*at) < LIVELY;
+        let within = |at: Option<Instant>, time: Duration| {
+            at.is_some_and(|at| now.saturating_duration_since(at) < time)
+        };
         if self.news.is_some() || self.left.is_some() {
             return None;
         }
@@ -78,13 +92,15 @@ impl Lease {
         }
         // A terminal behind another one only answers its pane.
         self.size?;
-        let every = match (
-            self.typed.filter(lively).is_some(),
-            self.came.filter(lively).is_some(),
-        ) {
-            (true, _) => ECHO,
-            (false, true) => OUTPUT,
-            (false, false) => return None,
+        if !within(self.asked, GONE) {
+            return None;
+        }
+        let every = if within(self.typed, LIVELY) {
+            ECHO
+        } else if within(self.came, LIVELY) || within(self.typed.max(self.shown), RECENT) {
+            OUTPUT
+        } else {
+            QUIET
         };
         Some(last.map_or(now, |last| last + every))
     }
@@ -219,7 +235,12 @@ impl TerminalClient for Line {
         match request {
             PairedTerminalRequest::Follow { size } => {
                 let lease = shared.leases.entry(handle).or_default();
+                let now = Some(Instant::now());
+                if lease.size.is_none() && size.is_some() {
+                    lease.shown = now;
+                }
                 lease.size = size;
+                lease.asked = now;
                 let news = lease.news.take();
                 // The thread rests while something waits here, even if the pane
                 // asked for more by then.
