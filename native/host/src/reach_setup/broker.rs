@@ -1,8 +1,8 @@
 use super::{
     Caller, Connection, Setup, Signal, View,
     manager::{Manager, Owner},
-    now,
-    reads::{Follows, Read, ReadProgress},
+    now, pace,
+    reads::{FOR_ANSWERS, Follows, Read, ReadProgress, Way},
     signed_in,
     vault::{Record, Vault},
 };
@@ -30,12 +30,14 @@ const SAVING: Duration = Duration::from_millis(15);
 /// Nothing waits longer than this for a look at the rest.
 const IDLE: Duration = Duration::from_millis(500);
 /// The relay takes so many messages in a second. Screens leave this room for
-/// answers and keys, and keys leave some for answers.
+/// answers and keys.
 const FOR_OTHERS: usize = 8;
-const FOR_ANSWERS: usize = 3;
 /// A terminal in which nobody types leaves this room for the others, so a
 /// letter shows at once beside a program that prints all the time.
 const FOR_KEYS: usize = 3;
+/// Echoes that go out evenly leave another place for a terminal that waited
+/// too long. It takes its turn between two of them.
+const FOR_TURNS: usize = 1;
 /// A connection that held this long comes back at once.
 const STEADY: Duration = Duration::from_secs(30);
 
@@ -88,6 +90,8 @@ pub(crate) struct Room {
     pub keys: usize,
     /// For all the others.
     pub rest: usize,
+    /// How far apart echoes go so that each of them finds room.
+    pub apart: Duration,
 }
 
 impl Room {
@@ -95,13 +99,31 @@ impl Room {
     pub fn of(spare: usize) -> Self {
         let keys = spare.saturating_sub(FOR_OTHERS);
         let rest = keys.saturating_sub(FOR_KEYS);
-        Self { keys, rest }
+        Self {
+            keys,
+            rest,
+            apart: Duration::ZERO,
+        }
+    }
+
+    /// The same with a look at the second that comes. As long as echoes could
+    /// not go out evenly in it, terminals in which nobody types wait.
+    pub fn ahead(spare: usize, spare_in: impl FnMut(usize) -> Duration) -> Self {
+        let room = Self::of(spare);
+        let apart = pace::apart(FOR_OTHERS + FOR_TURNS, spare_in);
+        let rest = if apart > pace::EVEN { 0 } else { room.rest };
+        Self {
+            rest,
+            apart,
+            ..room
+        }
     }
 
     pub fn less(self, sent: usize) -> Self {
         Self {
             keys: self.keys.saturating_sub(sent),
             rest: self.rest.saturating_sub(sent),
+            ..self
         }
     }
 }
@@ -119,6 +141,8 @@ pub(super) fn wakes(
         |due: Option<Instant>, others: usize| due.map(|at| at.max(now + spare_in(others + 1)));
     let next = once(due.0, FOR_OTHERS);
     let rest = once(due.1, FOR_OTHERS + FOR_KEYS);
+    let calm = now + pace::calm(FOR_OTHERS + FOR_TURNS, spare_in);
+    let rest = rest.map(|at| at.max(calm));
     next.into_iter().chain(rest).min()
 }
 
@@ -595,12 +619,13 @@ impl Link<'_> {
     fn follow(&mut self) -> Result<Option<Instant>> {
         let follows = &self.work.follows;
         let clock = Instant::now();
-        let room = self.relay.spare().saturating_sub(FOR_ANSWERS);
+        let spare = self.relay.spare();
+        let way = Way::of(spare, |messages| self.relay.spare_in(messages));
         let at = now()?;
         let roster = &self.joined.roster;
         let me = self.identity.public_keys().device;
         let account = self.joined.relay_pass.account_id();
-        let due = follows.due(clock, room, |binding| {
+        let due = follows.due(clock, way, |binding| {
             binding.matches(roster, &me, account, at)
         })?;
         for (device, id, request) in due {
@@ -625,7 +650,8 @@ impl Link<'_> {
         if !changed && self.news.is_none_or(|at| at > clock) {
             return Ok(self.news);
         }
-        let room = Room::of(self.relay.spare());
+        let spare = self.relay.spare();
+        let room = Room::ahead(spare, |messages| self.relay.spare_in(messages));
         if room.keys == 0 {
             let due = (Some(clock), None);
             self.news = wakes(due, clock, |messages| self.relay.spare_in(messages));
@@ -816,15 +842,17 @@ pub(crate) mod tests {
         let now = at(900);
         // So many messages went out, one each 20 ms.
         for sent in 0..=MESSAGES {
-            let spare_in = |messages: usize| {
+            let spare_in = |when: Instant, messages: usize| {
                 let missing = messages.saturating_sub(MESSAGES - sent);
-                let last = missing.checked_sub(1);
-                last.map_or(Duration::ZERO, |last| at(1_000 + last * 20) - now)
+                let last = missing.checked_sub(1).map(|last| at(1_000 + last * 20));
+                last.map_or(Duration::ZERO, |last| last.saturating_duration_since(when))
             };
             let room = |when: Instant| {
                 let gone = (0..sent).filter(|sent| at(1_000 + sent * 20) <= when);
-                Room::of(MESSAGES - sent + gone.count())
+                let spare = MESSAGES - sent + gone.count();
+                Room::ahead(spare, |messages| spare_in(when, messages))
             };
+            let spare_in = |messages: usize| spare_in(now, messages);
             for due in [at(700), at(1_110)] {
                 let first = due.max(now);
                 let echo = wakes((Some(due), None), now, spare_in).unwrap();

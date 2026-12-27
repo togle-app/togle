@@ -295,7 +295,7 @@ mod tests {
         let (typed, rest) = shell.as_phone(|host, _| {
             let terminals = &mut host.device_terminals;
             terminals.notice(&host.sessions, now);
-            let none = Room { keys: 1, rest: 0 };
+            let none = Room::of(9);
             let said = terminals.speak(now + SOON, none, |_, _, _| Some(()));
             assert!(said.is_empty());
             terminals.due(now + SOON)

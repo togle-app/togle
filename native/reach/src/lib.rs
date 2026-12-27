@@ -48,8 +48,8 @@ pub use reader::{
     reported_status as reported_agent_status, rests, session_rows,
 };
 pub use relay::{
-    AccountRefused, Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization,
-    RelayEndpoint, RoomEvent, Waker,
+    AccountRefused, Courier, DevicePresence, InvitationRoom, MESSAGES as RELAY_MESSAGES,
+    MemberPass, RelayAuthorization, RelayEndpoint, RoomEvent, Waker,
 };
 pub use roster::{BookData, Pass, PresenceKey, Removal, Roster};
 pub use rows::{CHANGES, Rows, Screens, Sent, Shown};

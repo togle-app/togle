@@ -1,3 +1,4 @@
+use super::pace::{EVEN, Pace};
 use super::reports::{Caller, Peer, in_scope, read_id, sees};
 use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
@@ -95,6 +96,9 @@ pub struct Terminals {
     ended: Vec<(View, String)>,
     /// A terminal in which nobody types sends nothing before this.
     rest: Instant,
+    /// The time between two echoes. All terminals in which someone types share
+    /// it, because they share the relay.
+    echo: Pace,
     tell: Tell,
 }
 
@@ -317,6 +321,7 @@ impl Terminals {
             leases: BTreeMap::new(),
             ended: Vec::new(),
             rest: Instant::now(),
+            echo: Pace::default(),
             tell: Arc::new(move || signal.changed()),
         }
     }
@@ -352,13 +357,22 @@ impl Terminals {
         let next = |types: bool| {
             let leases = self.leases.values();
             let leases = leases.filter(|lease| lease.types(now) == types);
-            leases.filter_map(|lease| lease.due(now)).min()
+            leases.filter_map(|lease| self.turn(lease, now)).min()
         };
         let ended = (!self.ended.is_empty()).then_some(now);
         // One that waits too long needs no more room than an echo.
         let keys = [next(true), self.overdue(now), ended];
         let keys = keys.into_iter().flatten().min();
         (keys, next(false).map(|at| at.max(self.rest)))
+    }
+
+    /// When this one has its turn. An echo waits until the ones after it find
+    /// room as well. Keys that the program did not take yet never wait.
+    fn turn(&self, lease: &Lease, now: Instant) -> Option<Instant> {
+        let due = lease.due(now)?;
+        let echo = lease.types(now) && lease.held.is_none();
+        let next = self.echo.next().filter(|_| echo);
+        Some(next.map_or(due, |next| due.max(next)))
     }
 
     /// When a terminal in which nobody types goes out before the next echo.
@@ -383,7 +397,8 @@ impl Terminals {
 
     /// Goes through the followed terminals of all devices that are due, as far
     /// as there is room. One in which someone types comes first, unless another
-    /// one waits too long. `say` returns nothing if there is nothing new.
+    /// one waits too long. Of two such ones the one that waits longer comes
+    /// first. `say` returns nothing if there is nothing new.
     pub(crate) fn speak<T>(
         &mut self,
         now: Instant,
@@ -411,8 +426,19 @@ impl Terminals {
             if !types && (paced || !said.is_empty()) {
                 continue;
             }
+            // Of two echoes only the first one can have its turn now.
+            let turn = self.leases.get(&id);
+            let turn = turn.and_then(|lease| self.turn(lease, now));
+            if turn.is_none_or(|at| at > now) {
+                continue;
+            }
             if let Some(note) = say(self, &view, &id) {
-                if !types {
+                if types {
+                    let live = self.leases.get(&id);
+                    let live = live.and_then(|lease| lease.live.as_ref());
+                    let drew = live.is_some_and(|live| live.drew(now));
+                    self.echo.went(now, room.apart.max(EVEN), drew);
+                } else {
                     self.rest = now + live::STREAMING;
                 }
                 said.push((view, note));
@@ -1347,6 +1373,8 @@ mod tests {
         /// A program drew, or someone typed.
         changed: bool,
         wakes: Option<Instant>,
+        /// How often the broker looked for something to say.
+        rounds: usize,
     }
 
     impl Shared {
@@ -1371,6 +1399,7 @@ mod tests {
                 sent: VecDeque::new(),
                 changed: true,
                 wakes: None,
+                rounds: 0,
             }
         }
 
@@ -1379,8 +1408,8 @@ mod tests {
             lease.live.as_mut().unwrap()
         }
 
-        fn types(&mut self, now: Instant) {
-            self.live("0").typed(1, now);
+        fn types(&mut self, session: u64, now: Instant) {
+            self.live(&session.to_string()).typed(1, now);
             self.changed = true;
         }
 
@@ -1413,7 +1442,10 @@ mod tests {
             if !changed && self.wakes.is_none_or(|at| at > now) {
                 return Vec::new();
             }
-            let room = Room::of(Self::MESSAGES - sent.len());
+            self.rounds += 1;
+            let room = Room::ahead(Self::MESSAGES - sent.len(), |messages| {
+                Self::spare_in(sent, now, messages)
+            });
             if room.keys == 0 {
                 self.wakes = wakes((Some(now), None), now, |messages| {
                     Self::spare_in(sent, now, messages)
@@ -1456,7 +1488,7 @@ mod tests {
                 }
                 // A letter each 120 ms. The program shows it after 6 ms.
                 match step.checked_sub(2_500).map(|step| step % 120) {
-                    Some(0) => shared.types(now),
+                    Some(0) => shared.types(0, now),
                     Some(6) => {
                         shared.draws(0, now);
                         echo.get_or_insert(now);
@@ -1500,7 +1532,7 @@ mod tests {
                 for step in 0..STEPS {
                     let now = start + ms(step);
                     if step % every == 0 {
-                        shared.types(now);
+                        shared.types(0, now);
                     }
                     for session in 0..=watched {
                         shared.draws(session, now);
@@ -1519,14 +1551,130 @@ mod tests {
                     told.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap()
                 };
                 let longest_of_all = longest(any);
-                assert!(longest_of_all < 800, "{every} {watched}: {longest_of_all}");
+                assert!(longest_of_all < 450, "{every} {watched}: {longest_of_all}");
                 // They take turns.
                 for told in each.into_iter().skip(1) {
                     let own = longest(told);
-                    assert!(own < 800 * watched, "{every} {watched}: {own}");
+                    assert!(own < 450 * watched, "{every} {watched}: {own}");
                 }
                 // The echo keeps the most of its 26 messages in a second.
                 assert!(echoes >= 120, "{every} {watched}: {echoes}");
+            }
+        }
+    }
+
+    /// What a relay has to carry while someone types.
+    struct Held {
+        /// The terminals in which someone types, and how often.
+        typed: u64,
+        every: u64,
+        /// The terminals of the others. All programs draw all the time.
+        watched: u64,
+        /// The first key comes then.
+        first: u64,
+        /// The time between two answers that go out as well.
+        answers: Option<u64>,
+    }
+
+    impl Held {
+        const STEPS: u64 = 6_000;
+
+        /// When each of the typed terminals showed something, and the longest
+        /// time in which one of them did not.
+        fn echoes(&self) -> (Vec<Vec<u64>>, u64) {
+            let start = Instant::now();
+            let mut shared = Shared::new(self.typed + self.watched, start);
+            let mut echoes = vec![Vec::new(); self.typed as usize];
+            let mut all = Vec::new();
+            for step in 0..Self::STEPS {
+                let now = start + Duration::from_millis(step);
+                let typed = if step < self.first { 0 } else { self.typed };
+                if step.wrapping_sub(self.first).is_multiple_of(self.every) {
+                    (0..typed).for_each(|session| shared.types(session, now));
+                }
+                let watched = self.typed..self.typed + self.watched;
+                for session in (0..typed).chain(watched) {
+                    shared.draws(session, now);
+                }
+                if self.answers.is_some_and(|every| step.is_multiple_of(every)) {
+                    shared.sent.push_back(now);
+                }
+                for (device, drew) in shared.tell(now) {
+                    all.push(step);
+                    let echoes = echoes.get_mut(device.parse::<usize>().unwrap());
+                    if let Some(echoes) = echoes.filter(|_| drew) {
+                        echoes.push(step);
+                    }
+                }
+            }
+            // The relay takes 34 in a second, and 8 of them are for others.
+            assert!(all.windows(27).all(|some| some[26] - some[0] >= 1_000));
+            // The broker does not look again and again while one waits.
+            let seconds = Self::STEPS as usize / 1_000;
+            assert!(shared.rounds < 150 * seconds, "{}", shared.rounds);
+            let longest = echoes.iter().flat_map(|echoes| {
+                let next = echoes[1..].iter().chain([&Self::STEPS]);
+                echoes.iter().zip(next).map(|(one, next)| next - one)
+            });
+            let longest = longest.max().unwrap();
+            (echoes, longest)
+        }
+    }
+
+    #[test]
+    fn echoes_of_programs_that_draw_all_the_time_come_evenly() {
+        // A wheel, a key that stays down, and letters.
+        for every in [16, 33, 120] {
+            for (typed, watched) in [(1, 0), (1, 1), (1, 6), (2, 0), (2, 2)] {
+                // At once, and after the others had the relay for a while.
+                for first in [0, 3_000] {
+                    let answers = None;
+                    let name = format!("{every} {typed} {watched} {first}");
+                    let held = Held {
+                        typed,
+                        every,
+                        watched,
+                        first,
+                        answers,
+                    };
+                    let (echoes, longest) = held.echoes();
+                    // One terminal never waits for 60 ms, and two of them
+                    // share the room.
+                    assert!(longest < 60 * typed, "{name}: {longest}");
+                    let counts = echoes.iter().map(Vec::len);
+                    let (most, least) = (counts.clone().max(), counts.min());
+                    assert!(most.unwrap() - least.unwrap() <= 1, "{name}");
+                    // Every second has its share.
+                    for from in (first..Held::STEPS - 1_000).step_by(100) {
+                        let second = from..from + 1_000;
+                        let echoes = echoes.iter().flatten();
+                        let count = echoes.filter(|at| second.contains(*at)).count();
+                        assert!(count >= 19, "{name}: {count} from {from}");
+                    }
+                    if typed == 1 {
+                        // The first ones after a pause follow the display.
+                        let first = &echoes[0][..4];
+                        let quick = first.windows(2).all(|pair| pair[1] - pair[0] == 16);
+                        assert!(quick, "{name}: {first:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_in_between_holds_up_no_echo_for_long() {
+        for every in [700, 1_000] {
+            for watched in [0, 1] {
+                let held = Held {
+                    typed: 1,
+                    every: 33,
+                    watched,
+                    first: 0,
+                    answers: Some(every),
+                };
+                let longest = held.echoes().1;
+                assert!(longest < 110, "{every} {watched}: {longest}");
             }
         }
     }
