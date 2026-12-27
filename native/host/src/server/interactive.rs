@@ -2,7 +2,9 @@
 //! protects admission and identity, but no renderer or editor waits on it.
 use super::table::MutexGuard;
 use super::{Host, Mutex, Reply, Result, terminals::Terminals};
-use anyhow::ensure;
+use crate::cli::Outgoing;
+use anyhow::{Context, ensure};
+use std::path::Path;
 use togle_session::Action;
 
 /// Autosave and history need the committed journal. Release the table until
@@ -50,13 +52,84 @@ pub(super) fn send(
     quote: Option<togle_session::Quote>,
     interrupt: bool,
 ) -> Result<Reply> {
+    let outgoing = reserve(host.lock().unwrap(), session)?;
+    outgoing.send(text, version, quote, interrupt)?;
+    Ok(Reply::Queued)
+}
+
+/// The table is free again after this. Only the agent's own editor is taken.
+fn reserve(mut host: MutexGuard<'_, Host>, session: u64) -> Result<Outgoing> {
+    host.admit(false)?;
+    host.ensure_job_idle(session)?;
+    host.journal(session)?.outgoing()
+}
+
+/// Sends a picture now, or not at all.
+pub(super) fn send_picture(
+    host: &Mutex<Host>,
+    session: u64,
+    text: String,
+    source: &Path,
+) -> Result<Reply> {
+    #[cfg(feature = "reach-setup")]
+    {
+        let image = crate::codex::images::selected(source)?;
+        let outgoing = reserve(after_send(host, session)?, session)?;
+        outgoing.send_image(text, image.name(), &image.bytes)?;
+        Ok(Reply::Queued)
+    }
+    #[cfg(not(feature = "reach-setup"))]
+    {
+        let _ = (host, session, text, source);
+        anyhow::bail!("This build of Togle can’t send pictures")
+    }
+}
+
+/// Answers what the agent asked. A second answer waits for the first one, and
+/// finds no question then.
+pub(super) fn answer(
+    host: &Mutex<Host>,
+    session: u64,
+    request: u64,
+    answers: &[(String, String)],
+) -> Result<Reply> {
     let outgoing = {
-        let mut host = host.lock().unwrap();
+        let mut host = after_send(host, session)?;
         host.admit(false)?;
-        host.ensure_job_idle(session)?;
         host.journal(session)?.outgoing()?
     };
-    outgoing.send(text, version, quote, interrupt)?;
+    outgoing.answer(request, answers)?;
+    Ok(Reply::Ok)
+}
+
+/// Types the command that ends the agent. Nobody else types into its terminal
+/// or starts it again before that is over.
+pub(super) fn finish(
+    host: &Mutex<Host>,
+    client: u64,
+    session: u64,
+    sequence: u64,
+    pid: u32,
+) -> Result<Reply> {
+    let (outgoing, keys) = {
+        let mut host = after_send(host, session)?;
+        host.admit(false)?;
+        let state = host.writer(session, client)?;
+        ensure!(
+            state.entry.hold().next_input == sequence && state.process.session.pid == pid,
+            "The agent terminal changed. Review the current session."
+        );
+        ensure!(
+            state.process.session.agent_item() && !state.process.ended(),
+            "Choose a running agent session"
+        );
+        let keys = state.entry.keys();
+        let agent = host.cli.get(&session);
+        let agent = agent.context("This session has no attached agent")?;
+        (agent.outgoing()?, keys)
+    };
+    outgoing.finish()?;
+    keys.lock().unwrap().next_input += 1;
     Ok(Reply::Queued)
 }
 
@@ -66,12 +139,7 @@ pub(super) fn control(
     session: u64,
     control: togle_session::TurnControl,
 ) -> Result<Reply> {
-    let outgoing = {
-        let mut host = after_send(host, session)?;
-        host.admit(false)?;
-        host.ensure_job_idle(session)?;
-        host.journal(session)?.outgoing()?
-    };
+    let outgoing = reserve(after_send(host, session)?, session)?;
     let draft = outgoing.control(control)?;
     Ok(draft.map_or(Reply::Ok, Reply::Draft))
 }
@@ -119,7 +187,7 @@ pub(super) fn states(
 /// A host that runs this agent in a terminal.
 #[cfg(test)]
 pub(super) fn host_with(
-    root: &std::path::Path,
+    root: &Path,
     cli: crate::cli::scripted::Cli,
 ) -> Result<(Host, crate::cli::scripted::Program)> {
     let workspace = crate::workspace::Workspace::open(root)?;
@@ -179,6 +247,75 @@ fn whoever_shows_the_agents_waits_for_their_screens_beside_the_table() -> Result
         program.act(|script| script.mode = Mode::Idle);
         host.lock().unwrap().cli[&7].stays();
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn an_agent_finishes_beside_the_table_and_starts_again_only_after_that() -> Result<()> {
+    use crate::cli::scripted::{Cli, Mode};
+    use std::{thread, time::Duration};
+
+    for ends in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (host, program) = host_with(root.path(), Cli::new(Mode::Idle))?;
+        let line = host.sessions[&7].process.line();
+        host.sessions[&7].entry.hold().take(1)?;
+        let host = Mutex::new(host);
+        thread::scope(|scope| -> Result<()> {
+            // Its prompt has to be read again, and that does not come yet.
+            let held = program.hold();
+            line.prints(b"more");
+            let work = scope.spawn(|| finish(&host, 1, 7, 0, 21));
+            let start = std::time::Instant::now();
+            while !host
+                .try_lock()
+                .is_ok_and(|table| table.cli[&7].pending_send().is_some())
+            {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "The table was taken while the agent finished"
+                );
+                thread::yield_now();
+            }
+            if ends {
+                program.end();
+                assert!(!line.ended(), "It could start again already");
+            }
+            drop(held);
+            assert_eq!(work.join().unwrap().is_err(), ends);
+            Ok(())
+        })?;
+        assert_eq!(line.ended(), ends);
+        let next = host.lock().unwrap().sessions[&7].entry.hold().next_input;
+        assert_eq!(next, u64::from(!ends));
+        if !ends {
+            program.until(|script| script.sent == ["/exit"]);
+        }
+        // The same keys never count twice.
+        assert!(finish(&host, 1, 7, 0, 21).is_err());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_first_of_two_answers_reaches_the_agent() -> Result<()> {
+    use crate::cli::scripted::{Cli, Mode};
+
+    let root = tempfile::tempdir()?;
+    let (host, _program) = host_with(root.path(), Cli::new(Mode::Working))?;
+    let ask = serde_json::json!({"questions": [
+        {"question": "Which one?", "options": [{"label": "First"}]}]});
+    let request = host.cli[&7].asks_for("AskUserQuestion", ask);
+    let host = Mutex::new(host);
+    let answers = |words: &str| answer(&host, 7, request, &[("0".into(), words.into())]);
+    let (first, second) = std::thread::scope(|scope| {
+        let other = scope.spawn(|| answers("First").is_ok());
+        (answers("Another").is_ok(), other.join().unwrap())
+    });
+    assert!(first != second, "{first} {second}");
+    assert!(answers("Again").is_err());
     Ok(())
 }
 

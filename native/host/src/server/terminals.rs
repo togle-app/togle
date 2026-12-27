@@ -109,6 +109,11 @@ impl Entry {
     pub fn hold(&self) -> MutexGuard<'_, Hold> {
         self.hold.lock().unwrap()
     }
+
+    /// For whoever counts its keys without the session table.
+    pub fn keys(&self) -> Arc<Mutex<Hold>> {
+        self.hold.clone()
+    }
 }
 
 impl Drop for Entry {

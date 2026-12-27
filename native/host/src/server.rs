@@ -959,12 +959,6 @@ impl Host {
                 self.workspace.import_markdown_tasks(&source, apply)
             }
             Action::PreviousTasks { review } => self.previous_tasks(review.as_deref()),
-            Action::QueueAgentTask {
-                session,
-                pid,
-                text,
-                image,
-            } => self.queue_agent_task(session, pid, text, image),
             Action::StartAgentTask { start } => self.start_agent_task(*start, None),
             Action::Plans { command } => Ok(Reply::Plans(self.plans(command)?)),
             Action::AskWindow { request, program } => {
@@ -1591,25 +1585,11 @@ impl Host {
                     None => Reply::Ok,
                 })
             }
-            Action::SendChatImage {
-                session,
-                text,
-                source,
-            } => {
-                #[cfg(feature = "reach-setup")]
-                {
-                    self.ensure_job_idle(session)?;
-                    let image = crate::codex::images::selected(&source)?;
-                    let name = image.name().to_owned();
-                    self.journal(session)?
-                        .send_image(text, name, &image.bytes)?;
-                    Ok(Reply::Queued)
-                }
-                #[cfg(not(feature = "reach-setup"))]
-                {
-                    let _ = (session, text, source);
-                    anyhow::bail!("This build of Togle can’t send pictures")
-                }
+            Action::SendChatImage { .. }
+            | Action::QueueAgentTask { .. }
+            | Action::CodexAnswer { .. }
+            | Action::FinishAgent { .. } => {
+                anyhow::bail!("This request waits beside the session table.")
             }
             Action::CodexDraft {
                 session,
@@ -1655,14 +1635,6 @@ impl Host {
             }
             Action::RemoveCodexMessage { session, message } => {
                 self.journal(session)?.remove(message)?;
-                Ok(Reply::Ok)
-            }
-            Action::CodexAnswer {
-                session,
-                request,
-                answers,
-            } => {
-                self.journal(session)?.answer(request, &answers)?;
                 Ok(Reply::Ok)
             }
             Action::CodexDecide {
@@ -1752,28 +1724,6 @@ impl Host {
                 let state = self.session(session)?;
                 let send = |bytes| state.process.send(bytes);
                 state.entry.hold().send(client, sequence, bytes, send)
-            }
-            Action::FinishAgent {
-                session,
-                sequence,
-                pid,
-            } => {
-                let state = self.writer(session, client)?;
-                let next = state.entry.hold().next_input;
-                anyhow::ensure!(
-                    next == sequence && state.process.session.pid == pid,
-                    "The agent terminal changed. Review the current session."
-                );
-                anyhow::ensure!(
-                    state.process.session.agent_item() && !state.process.ended(),
-                    "Choose a running agent session"
-                );
-                self.cli
-                    .get(&session)
-                    .context("This session has no attached agent")?
-                    .finish_terminal()?;
-                self.session(session)?.entry.hold().next_input += 1;
-                Ok(Reply::Queued)
             }
             Action::Resize {
                 session,
@@ -3734,6 +3684,27 @@ fn answer(
             session,
             control: control @ (TurnControl::Stop | TurnControl::StopAndSend | TurnControl::Send),
         } => interactive::control(host, session, control),
+        Action::SendChatImage {
+            session,
+            text,
+            source,
+        } => interactive::send_picture(host, session, text, &source),
+        Action::CodexAnswer {
+            session,
+            request,
+            answers,
+        } => interactive::answer(host, session, request, &answers),
+        Action::FinishAgent {
+            session,
+            sequence,
+            pid,
+        } => interactive::finish(host, client, session, sequence, pid),
+        Action::QueueAgentTask {
+            session,
+            pid,
+            text,
+            image,
+        } => quick_task::queue(host, session, pid, text, image),
         #[cfg(feature = "geni-api")]
         Action::PreviousGeniHistory { request } => previous_geni::read(host, request),
         Action::ResumeCodex { session } => continuation::resume(host, session),

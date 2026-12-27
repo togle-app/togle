@@ -360,7 +360,7 @@ impl PendingSend {
 
 pub(crate) struct Outgoing {
     journal: Journal,
-    _write: crate::process::ChatWrite,
+    write: Option<crate::process::ChatWrite>,
 }
 
 impl Outgoing {
@@ -372,6 +372,25 @@ impl Outgoing {
         interrupt: bool,
     ) -> Result<()> {
         self.journal.send_or_wait(text, version, quote, interrupt)
+    }
+
+    /// Sends now, or fails without typing anything.
+    pub(crate) fn send_now(self, text: String) -> Result<()> {
+        self.journal.send(text, None, None)
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn send_image(self, text: String, name: &str, bytes: &[u8]) -> Result<()> {
+        self.journal.send_image(text, name.to_owned(), bytes)
+    }
+
+    pub(crate) fn answer(self, request: u64, answers: &[(String, String)]) -> Result<()> {
+        self.journal.answer(request, answers)
+    }
+
+    /// Ends the program. Its session cannot start again before this is over.
+    pub(crate) fn finish(self) -> Result<()> {
+        self.journal.finish_terminal()
     }
 
     /// Sends what waited for the agent, unless it does something else by now.
@@ -390,7 +409,12 @@ impl Outgoing {
 
 impl Drop for Outgoing {
     fn drop(&mut self) {
-        if let Some(send) = self.journal.sending.lock().unwrap().take() {
+        let mut sending = self.journal.sending.lock().unwrap();
+        // Whoever waited for this one can begin at once.
+        self.write = None;
+        let send = sending.take();
+        drop(sending);
+        if let Some(send) = send {
             let _ = send.pending.done.set(());
         }
     }
@@ -884,7 +908,7 @@ impl Journal {
                 since: self.since,
                 bound: self.bound.clone(),
             },
-            _write: write,
+            write: Some(write),
         })
     }
 

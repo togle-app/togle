@@ -57,6 +57,10 @@ pub(crate) struct Cli {
 }
 
 impl Program {
+    pub fn end(&self) {
+        self.stage.end();
+    }
+
     /// Its screen does not come until this value goes away.
     pub fn hold(&self) -> std::sync::MutexGuard<'_, Frame> {
         self.stage.hold()
