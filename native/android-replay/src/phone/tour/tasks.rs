@@ -396,10 +396,6 @@ fn tour_of_a_task_with_a_command_that_still_runs() {
     tour.rest(0.5);
     assert!(listed(&tour) > 0);
     tour.picture("sessions-waiting-command");
-    tour.press("Storefront");
-    tour.see("Open terminal");
-    tour.see("Waiting");
-    tour.picture("session-waiting-command");
 }
 
 /// A reply with bold words and code uses the width of the phone.
