@@ -1,7 +1,7 @@
 //! One Codex TUI holds a lock for its conversation and for its subagents.
 //! A second independent root, a missing child record or an unrecognized
 //! worker on the same process must not be treated as the selected screen.
-use super::{FAR, main_thread, open, records};
+use super::{FAR, listed, main_thread, open, stamp};
 use crate::cli::transcript::codex_writer;
 use serde_json::Value;
 use std::{
@@ -70,17 +70,18 @@ fn console_children(home: &Path, file: &Path, root: &str) -> Option<HashSet<Stri
     }
     let mut parents = HashMap::new();
     let mut seen = HashSet::new();
-    for record in records(home) {
-        let id = record.thread;
-        if !locked.contains(&id) {
-            continue;
+    // Somebody waits to type, and a home can hold thousands of files. Only
+    // the ones of a locked conversation are opened.
+    listed(home, |path, id| {
+        if !locked.contains(&id) || stamp(&path).is_none() {
+            return;
         }
         if !seen.insert(id.clone()) {
             parents.remove(&id);
-            continue;
+            return;
         }
-        let Some(child) = header(home, &record.path, &id) else {
-            continue;
+        let Some(child) = header(home, &path, &id) else {
+            return;
         };
         if child["session_id"] == root
             && let Some(parent) =
@@ -88,7 +89,7 @@ fn console_children(home: &Path, file: &Path, root: &str) -> Option<HashSet<Stri
         {
             parents.insert(id, parent.to_owned());
         }
-    }
+    });
     // A complete chain to this root is required, including nested workers.
     loop {
         let before = workers.len();
@@ -192,8 +193,27 @@ mod tests {
         put(child, root, sub(root));
         put(nested, root, sub(child));
         put(other, other, sub(root));
+        // Nobody has these open, so nobody asks about them.
+        for number in 4..9 {
+            let id = format!("{number}1234567-89ab-cdef-0123-456789abcdef");
+            put(&id, root, sub(root));
+        }
         let check = || console_children(home, &path, root).unwrap();
-        assert_eq!(check(), [child.to_owned(), nested.to_owned()].into());
+        let workers: HashSet<_> = [child.to_owned(), nested.to_owned()].into();
+        let before = crate::cli::found::ASKED.get();
+        assert_eq!(check(), workers);
+        assert_eq!(crate::cli::found::ASKED.get() - before, 3);
+        // Two files of one conversation make it unclear. A folder is no file.
+        let again = sessions.join(format!("rollout-again-{child}.jsonl"));
+        fs::copy(
+            sessions.join(format!("rollout-today-{child}.jsonl")),
+            &again,
+        )
+        .unwrap();
+        assert!(check().is_empty());
+        fs::remove_file(&again).unwrap();
+        fs::create_dir(&again).unwrap();
+        assert_eq!(check(), workers);
         put(child, root, sub(nested));
         assert!(check().is_empty());
         put(child, root, json!("cli"));

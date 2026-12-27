@@ -259,7 +259,15 @@ fn heads(
         .collect()
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    /// How many files this thread opened only to ask for their size.
+    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn stamp(path: &Path) -> Option<Stamp> {
+    #[cfg(all(test, windows))]
+    ASKED.set(ASKED.get() + 1);
     let data = path.metadata().ok().filter(|data| data.is_file())?;
     Some(Stamp {
         size: data.len(),

@@ -19,8 +19,8 @@ use togle_session::{AgentProfile, Provider};
 /// How far into a file the first request can be.
 const FAR: u64 = 16 * 1024 * 1024;
 
-fn records(home: &Path) -> Vec<Record> {
-    let mut found = Vec::new();
+/// Every conversation file, as its folder lists it. This opens none of them.
+fn listed(home: &Path, mut found: impl FnMut(PathBuf, String)) {
     let mut folders = vec![(home.join("sessions"), 0)];
     while let Some((folder, depth)) = folders.pop() {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -36,17 +36,24 @@ fn records(home: &Path) -> Vec<Record> {
                 }
                 continue;
             }
-            if let Some(thread) = thread(name).map(str::to_owned)
-                && let Some(stamp) = stamp(&path)
-            {
-                found.push(Record {
-                    path,
-                    thread,
-                    stamp,
-                });
+            if let Some(thread) = thread(name).map(str::to_owned) {
+                found(path, thread);
             }
         }
     }
+}
+
+fn records(home: &Path) -> Vec<Record> {
+    let mut found = Vec::new();
+    listed(home, |path, thread| {
+        if let Some(stamp) = stamp(&path) {
+            found.push(Record {
+                path,
+                thread,
+                stamp,
+            });
+        }
+    });
     found
 }
 
