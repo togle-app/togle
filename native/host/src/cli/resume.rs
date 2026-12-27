@@ -47,7 +47,7 @@ impl Launch {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(super) fn known(&self) -> bool {
         self.process.is_some()
     }
