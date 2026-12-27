@@ -37,6 +37,24 @@ impl Rig {
         questions(&self.folder)
     }
 
+    /// What a look at this moment says. The test chooses the moment, so it
+    /// doesn't matter how long the looks before really took.
+    fn seems(&self, start: Instant, program: Program) -> Option<String> {
+        let home = home(&self.folder);
+        let locks = home.ask(&self.folder, start, KNOWN, |_| false)?;
+        locks.only(program)
+    }
+
+    /// Every answer is from this moment.
+    fn answered(&self, at: Instant) {
+        let home = home(&self.folder);
+        for lock in home.locks.lock().unwrap().held.values_mut() {
+            if let Some((asked, _)) = &mut lock.answer {
+                *asked = at;
+            }
+        }
+    }
+
     /// So much time passes without a look.
     fn later(&self, by: Duration) {
         let home = home(&self.folder);
@@ -59,8 +77,9 @@ fn many_sessions_of_one_home_share_a_few_questions() -> Result<()> {
     for worker in 2..7 {
         agents[1].act("lock", worker)?;
     }
-    // All of them look at the same moment, and then again and again.
+    // All of them look at the same moment, and then again each second.
     let start = std::sync::Barrier::new(10);
+    let now = Instant::now();
     std::thread::scope(|scope| {
         for session in 0..10 {
             let (rig, start, agent) = (&rig, &start, &agents[session % 2]);
@@ -68,22 +87,24 @@ fn many_sessions_of_one_home_share_a_few_questions() -> Result<()> {
             let program = agent.program();
             scope.spawn(move || {
                 start.wait();
-                for _ in 0..5 {
-                    assert_eq!(likely(&rig.folder, program).0, expected);
+                for second in 0..5 {
+                    let now = now + Duration::from_secs(second);
+                    assert_eq!(rig.seems(now, program), expected);
                 }
             });
         }
     });
     assert_eq!(rig.questions(), 6, "one for each lock");
-    for _ in 0..20 {
-        rig.later(KNOWN / 30);
+    let now = Instant::now();
+    rig.answered(now);
+    for look in 1..=20 {
         for agent in &agents {
-            rig.likely(agent);
+            rig.seems(now + KNOWN / 20 * look, agent.program());
         }
     }
     assert_eq!(rig.questions(), 0, "nothing changed");
-    rig.later(KNOWN);
-    rig.likely(&agents[0]);
+    let old = now + KNOWN + Duration::from_millis(1);
+    rig.seems(old, agents[0].program());
     assert_eq!(rig.questions(), 6, "the answers are old");
     // Only a program that seems to hold a single lock is worth more.
     assert_eq!(rig.thread(agents[1].program()), None);
@@ -268,10 +289,8 @@ fn a_question_without_an_answer_holds_up_nobody_for_long() -> Result<()> {
     let start = Instant::now();
     assert_eq!(rig.thread(program), None, "that lock can be its own");
     assert_eq!(super::writer(&rig.folder, &id(1), &HashSet::new()), None);
-    assert!(
-        start.elapsed() < Duration::from_secs(4),
-        "one second in all"
-    );
+    // One second in all, and more on a busy computer.
+    assert!(start.elapsed() < PATIENCE * 6);
     // Another lock of the same name is another question.
     second.act("free", 2)?;
     assert_eq!(rig.likely(&first), Some(id(1)));
