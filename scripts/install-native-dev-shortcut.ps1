@@ -13,6 +13,24 @@ $files = 'dev.ps1', 'dev-services.ps1', 'update-windows.ps1', 'dev-host-cache.ps
     'togle-native-terminal.exe', 'togle-native-host.exe', 'ghostty-vt.dll'
 $launcher = Join-Path $install 'open-native-dev.ps1'
 $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "' + $launcher + '" -ShowErrors'
+$shell = New-Object -ComObject WScript.Shell
+$links = 'DesktopDirectory', 'Programs' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Togle Native.lnk' }
+
+# The shared folder that these shortcuts have now. Without it, phones and other
+# computers would lose their access to this PC with the next start of the host.
+function Get-SharedFolder([string[]]$Links) {
+    foreach ($link in $Links) {
+        if ((Test-Path -LiteralPath $link) -and $shell.CreateShortcut($link).Arguments -match ' -SharedFolder "([^"]+)"') {
+            return $Matches[1] -replace '\\\\$', '\'
+        }
+    }
+}
+if (!$PSBoundParameters.ContainsKey('SharedFolder')) {
+    $SharedFolder = Get-SharedFolder $links
+    if ($SharedFolder -and !(Test-Path -LiteralPath $SharedFolder -PathType Container)) {
+        throw 'The shared folder of the existing shortcut is gone. Choose one with -SharedFolder, or give an empty one to share none.'
+    }
+}
 if ($SharedFolder) {
     $shared = Get-Item -LiteralPath $SharedFolder
     if (!$shared.PSIsContainer -or $shared.PSProvider.Name -ne 'FileSystem') { throw 'Choose an existing shared directory.' }
@@ -52,9 +70,7 @@ try {
 Copy-Item -LiteralPath (Join-Path $root 'build\icon.ico') -Destination $install -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'open-native-dev.ps1') -Destination $launcher -Force
 
-$shell = New-Object -ComObject WScript.Shell
-foreach ($location in 'DesktopDirectory', 'Programs') {
-    $path = Join-Path ([Environment]::GetFolderPath($location)) 'Togle Native.lnk'
+foreach ($path in $links) {
     $shortcut = $shell.CreateShortcut($path)
     $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $shortcut.Arguments = $arguments

@@ -90,6 +90,8 @@ use anyhow::{Context, Result};
 use eframe::egui;
 use live_terminal::LiveTerminal;
 use std::collections::BTreeMap;
+#[cfg(target_os = "android")]
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -719,6 +721,8 @@ impl eframe::App for Phone {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // egui can draw a frame twice, and the hook comes before both.
+        view::pass_begins(ctx);
         #[cfg(target_os = "android")]
         let theme = crate::android_appearance::theme().or_else(|| {
             use winit::platform::android::activity::ndk::configuration::UiModeNight;
@@ -1055,16 +1059,21 @@ fn android_main(app: AndroidApp) {
     );
     failed::log_places();
     let options = crate::android_options(app.clone());
-    if let Err(error) = eframe::run_native(
-        window_name(),
-        options,
-        Box::new(move |context| {
-            context.egui_ctx.set_theme(egui::Theme::Light);
-            togle_native_terminal::theme::apply(&context.egui_ctx);
-            crate::android_appearance::register(&context.egui_ctx);
-            Ok(Box::new(Phone::new(app, &context.egui_ctx)?))
-        }),
-    ) {
+    let run = || {
+        eframe::run_native(
+            window_name(),
+            options,
+            Box::new(move |context| {
+                context.egui_ctx.set_theme(egui::Theme::Light);
+                togle_native_terminal::theme::apply(&context.egui_ctx);
+                crate::android_appearance::register(&context.egui_ctx);
+                Ok(Box::new(Phone::new(app, &context.egui_ctx)?))
+            }),
+        )
+    };
+    // The last panic ends here. The activity would write its text into the log,
+    // and that can hold what someone wrote. It finishes either way.
+    if let Ok(Err(error)) = catch_unwind(AssertUnwindSafe(run)) {
         log::error!("Could not open the native workspace: {error}");
     }
 }

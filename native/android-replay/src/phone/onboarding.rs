@@ -299,7 +299,7 @@ impl Forms {
             Screen::SignIn {
                 service: Service::Ready { mailbox },
                 development,
-            } if self.pending != Some(Request::Restore) && !self.restore_failed => {
+            } if !self.restores() => {
                 if self.sent || self.pending == Some(Request::EmailCode) {
                     self.code_page(mailbox, focused)
                 } else {
@@ -310,6 +310,10 @@ impl Forms {
                 service,
                 development,
             } => self.closed_page(service, development),
+            // It can be paired already, and only this page does not know it.
+            Screen::Pair { home, .. } if home != Home::Devices && self.restores() => {
+                self.restore_page()
+            }
             Screen::Pair {
                 replacement,
                 home,
@@ -336,19 +340,28 @@ impl Forms {
         }
     }
 
-    /// Nobody can type anything here.
-    fn closed_page(&self, service: Service, development: bool) -> Welcome<'static, Press> {
-        if self.pending == Some(Request::Restore) {
+    /// Nobody knows yet what this phone has on its disk.
+    fn restores(&self) -> bool {
+        self.pending == Some(Request::Restore) || self.restore_failed
+    }
+
+    fn restore_page(&self) -> Welcome<'static, Press> {
+        if !self.restore_failed {
             return plain(
                 "Opening your account",
                 "This phone checks who is signed in.",
             );
         }
-        if self.restore_failed {
-            let words = "The account on this phone did not open.";
-            let mut page = plain("Could not open your account", words);
-            page.buttons = vec![Choice::new("Try again", Press::Retry)];
-            return page;
+        let words = "The account on this phone did not open.";
+        let mut page = plain("Could not open your account", words);
+        page.buttons = vec![Choice::new("Try again", Press::Retry)];
+        page
+    }
+
+    /// Nobody can type anything here.
+    fn closed_page(&self, service: Service, development: bool) -> Welcome<'static, Press> {
+        if self.restores() {
+            return self.restore_page();
         }
         if service == Service::Missing && development {
             let words = "To sign in, configure a local or team Dev account service on your computer, then rebuild this app.";
@@ -854,6 +867,21 @@ mod tests {
         assert!(phone.has_text(kept) && phone.has_text("Paste invitation"));
         phone.forms.elsewhere = None;
         assert!(!phone.has_text(kept));
+    }
+
+    /// Pairing it again would be refused, because its disk has a pairing.
+    #[test]
+    fn a_phone_that_could_not_read_its_pairing_offers_to_try_again() {
+        let mut phone = Fixture::new(true);
+        phone.forms.started(Request::Restore);
+        assert!(phone.has_text("Opening your account"));
+        phone.forms.finished(true);
+        assert!(phone.has_text("Could not open your account"));
+        assert!(!phone.has_text("Paste invitation"));
+        assert!(matches!(phone.tap("Try again"), Some(Action::RetryAccount)));
+        phone.forms.started(Request::Restore);
+        phone.forms.finished(false);
+        assert!(phone.has_text("Paste invitation"));
     }
 
     /// Someone who signed in with the wrong account has no other page yet.
