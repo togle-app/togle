@@ -18,8 +18,9 @@ const TYPING: Duration = Duration::from_millis(16);
 /// Someone types for this long after a key.
 const TYPES: Duration = Duration::from_secs(1);
 /// A quiet terminal should not ask again on every redraw of another pane.
-/// The host continuously follows the remote lease in the background.
-const QUIET: Duration = Duration::from_millis(80);
+/// The thread of the line looks for it and wakes the window when something
+/// came. So this only says that the terminal is still in view.
+const QUIET: Duration = Duration::from_millis(500);
 const BEHIND: Duration = Duration::from_millis(500);
 /// A terminal that got lost opens again by itself, but not over and over.
 const AGAIN: Duration = Duration::from_secs(10);
