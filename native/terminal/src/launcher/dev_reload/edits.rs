@@ -117,6 +117,9 @@ impl Launcher {
         if self.preparation.is_recording() {
             return Some(Blocker::Wait("Finish recording"));
         }
+        if crate::file_dialog::is_open(ctx) {
+            return Some(Blocker::Wait("Close the file dialog"));
+        }
         if self.voice.as_ref().is_some_and(crate::voice::Voice::busy) {
             return Some(Blocker::Wait("Finish dictation"));
         }

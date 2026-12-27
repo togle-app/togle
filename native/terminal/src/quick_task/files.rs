@@ -1,12 +1,14 @@
 //! Files that go with a task. An agent on this computer looks at pictures
-//! and gets every other file as its path. The dialogs that choose them have
-//! their own thread, so the box and the main window go on.
-use crate::clipboard::Pasting;
+//! and gets every other file as its path. The dialogs that choose them don't
+//! stand over the main window, so that one goes on too.
+use crate::{
+    clipboard::Pasting,
+    file_dialog::{Choosing, FileDialog},
+};
 use anyhow::{Result, ensure};
 use eframe::egui::Context;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 use tempfile::TempPath;
 
@@ -142,62 +144,40 @@ pub(super) enum Choice {
     Nothing,
 }
 
+/// What a dialog of the box asks for.
+enum Wants {
+    Files,
+    Folder,
+}
+
 /// A dialog of the system, or a paste, that is not done yet.
 #[derive(Default)]
 pub(super) struct Picking {
-    dialog: Option<Receiver<Choice>>,
+    dialog: Choosing<Wants>,
     paste: Pasting,
 }
 
 impl Picking {
     /// While a dialog is open the box stays, although it lost the keyboard.
     pub fn has_dialog(&self) -> bool {
-        self.dialog.is_some()
+        self.dialog.waits()
     }
 
     pub fn busy(&self) -> bool {
-        self.dialog.is_some() || self.paste.busy()
+        self.dialog.waits() || self.paste.busy()
     }
 
-    pub fn choose_files(&mut self) {
-        self.open(|| {
-            let files = rfd::FileDialog::new()
-                .set_title("Attach files")
-                .pick_files();
-            files.map_or(Choice::Nothing, Choice::Files)
-        });
+    pub fn choose_files(&mut self, ctx: &Context) {
+        let dialog = FileDialog::files().title("Attach files").apart();
+        self.dialog.open(ctx, dialog, Wants::Files);
     }
 
-    pub fn choose_folder(&mut self, start: Option<PathBuf>) {
-        self.open(move || {
-            let mut dialog = rfd::FileDialog::new().set_title("Choose a folder");
-            if let Some(start) = start.filter(|path| path.is_dir()) {
-                dialog = dialog.set_directory(start);
-            }
-            dialog.pick_folder().map_or(Choice::Nothing, Choice::Folder)
-        });
-    }
-
-    fn open(&mut self, ask: impl FnOnce() -> Choice + Send + 'static) {
-        if self.dialog.is_some() {
-            return;
+    pub fn choose_folder(&mut self, ctx: &Context, start: PathBuf) {
+        let mut dialog = FileDialog::folder().title("Choose a folder").apart();
+        if start.is_dir() {
+            dialog = dialog.starts_in(start);
         }
-        let (send, receive) = mpsc::sync_channel(1);
-        // macOS shows its dialogs only from the main thread.
-        if cfg!(target_os = "macos") {
-            let _ = send.send(ask());
-            self.dialog = Some(receive);
-            return;
-        }
-        let thread = std::thread::Builder::new().name("togle-choose".into());
-        if thread
-            .spawn(move || {
-                let _ = send.send(ask());
-            })
-            .is_ok()
-        {
-            self.dialog = Some(receive);
-        }
+        self.dialog.open(ctx, dialog, Wants::Folder);
     }
 
     pub fn paste(&mut self) -> Result<()> {
@@ -209,14 +189,12 @@ impl Picking {
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
-        if let Some(dialog) = &self.dialog {
-            match dialog.try_recv() {
-                Err(TryRecvError::Empty) => {}
-                answer => {
-                    self.dialog = None;
-                    return Some(Ok(answer.unwrap_or(Choice::Nothing)));
-                }
-            }
+        if let Some(answer) = self.dialog.take() {
+            return Some(Ok(match (answer.place, answer.paths.as_slice()) {
+                (_, []) => Choice::Nothing,
+                (Wants::Files, files) => Choice::Files(files.to_vec()),
+                (Wants::Folder, [folder, ..]) => Choice::Folder(folder.clone()),
+            }));
         }
         self.paste.poll(ctx).map(|files| files.map(Choice::Files))
     }
@@ -309,19 +287,31 @@ mod tests {
     #[test]
     fn an_answer_of_a_dialog_arrives_once() {
         let ctx = Context::default();
+        let dialog = crate::file_dialog::MadeUp::over(&ctx);
         let mut picking = Picking::default();
         assert!(picking.poll(&ctx).is_none() && !picking.busy());
-        let folder = PathBuf::from("Project");
-        let chosen = folder.clone();
-        picking.open(move || Choice::Folder(chosen));
-        assert!(picking.has_dialog());
-        let answer = loop {
-            if let Some(answer) = picking.poll(&ctx) {
-                break answer.unwrap();
-            }
-            std::thread::yield_now();
-        };
-        assert_eq!(answer, Choice::Folder(folder));
+        let start = tempfile::tempdir().unwrap();
+        picking.choose_folder(&ctx, start.path().to_owned());
+        assert!(picking.has_dialog() && picking.poll(&ctx).is_none());
+        dialog.choose(["Project"]);
+        let answer = picking.poll(&ctx).unwrap().unwrap();
+        assert_eq!(answer, Choice::Folder("Project".into()));
         assert!(!picking.has_dialog() && picking.poll(&ctx).is_none());
+
+        picking.choose_files(&ctx);
+        dialog.choose(["first.txt", "second.txt"]);
+        let answer = picking.poll(&ctx).unwrap().unwrap();
+        let files = ["first.txt", "second.txt"].map(PathBuf::from);
+        assert_eq!(answer, Choice::Files(files.into()));
+        picking.choose_folder(&ctx, PathBuf::from("gone"));
+        dialog.cancel();
+        assert_eq!(picking.poll(&ctx).unwrap().unwrap(), Choice::Nothing);
+
+        // Both say what they are for, and neither stands over the window.
+        let asked: [String; 3] = dialog.asked().try_into().unwrap();
+        let [folder, files, gone] = asked;
+        assert!(folder.contains("Choose a folder") && files.contains("Attach files"));
+        assert!(folder.contains("folder: Some") && gone.contains("folder: None"));
+        assert!(folder.contains("apart: true") && files.contains("apart: true"));
     }
 }
