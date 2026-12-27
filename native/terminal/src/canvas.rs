@@ -1,5 +1,6 @@
 mod blink;
 mod colors;
+mod composed;
 mod cursor;
 mod links;
 mod paint;
@@ -12,6 +13,7 @@ mod shapes;
 use crate::Rgb;
 use crate::{Frame, terminal_look::TerminalLook, ui::Density};
 pub(crate) use colors::readable;
+pub use composed::{draw_composed, words_at};
 use egui::{FontId, Pos2, Vec2};
 pub use links::LinkAction;
 pub use reflow::Reflow;
@@ -276,25 +278,7 @@ pub fn draw_interactive_terminal(
         link: &mut link,
     };
     let response = drawing.show(ui, hands);
-    if grid.typing && response.has_focus() {
-        words_at_cursor(ui, grid, response.rect);
-    }
     (response, link)
-}
-
-/// Where the system shows the words that a person is still composing.
-fn words_at_cursor(ui: &egui::Ui, grid: &Grid<'_>, rect: egui::Rect) {
-    let Some((x, y)) = grid.frame.cursor else {
-        return;
-    };
-    let cell = grid.cell(ui);
-    let place = rect.min + Vec2::new(f32::from(x), f32::from(y)) * cell;
-    ui.ctx().output_mut(|output| {
-        output.ime = Some(egui::output::IMEOutput {
-            rect,
-            cursor_rect: egui::Rect::from_min_size(place, Vec2::new(1., cell.y)),
-        });
-    });
 }
 
 /// As wide as the page, and as high as it needs to be.

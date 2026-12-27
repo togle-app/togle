@@ -610,7 +610,7 @@ impl Early {
         let cursor = Rect::from_min_size(place.page.left_bottom() - vec2(0., size.y), size);
         ctx.output_mut(|output| {
             output.ime.get_or_insert(IMEOutput {
-                rect: place.page,
+                rect: cursor,
                 cursor_rect: cursor,
             });
         });

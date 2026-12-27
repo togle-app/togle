@@ -1,6 +1,7 @@
 //! The screen of one terminal in the window, on this computer or on a paired
 //! one. It draws, marks and scrolls, and collects what a person types, pastes
 //! and drops on it. The pane around it decides where that goes.
+mod composed;
 mod find;
 mod motion;
 mod pointer;
@@ -12,6 +13,7 @@ use crate::{
     file_dialog::{Choosing, FileDialog},
 };
 use anyhow::Result;
+use composed::Composed;
 use eframe::egui::{
     self, Align2, Color32, Event, Id, ImeEvent, Key, Margin, Modifiers, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, vec2,
@@ -24,7 +26,7 @@ use std::{
 };
 use togle_native_terminal::{
     Frame,
-    ahead::Ahead,
+    ahead::{Ahead, caret::secret},
     canvas::{self, Grid, Selection, draw_interactive_terminal, draw_selectable_terminal},
     keyboard,
     terminal_look::{self, TerminalLook},
@@ -80,6 +82,8 @@ pub(crate) struct Screen {
     gestures: pointer::Gestures,
     selection: Selection,
     composing: bool,
+    /// The same word with its place, for the input method.
+    composed: Composed,
     note: Option<Note>,
     clip: Option<Reading>,
     /// Keys that came after a paste whose words or files are not there yet.
@@ -363,6 +367,7 @@ impl Screen {
     pub fn stop_typing(&mut self) {
         self.focused_pane = None;
         self.composing = false;
+        self.composed.ends();
         self.clip = None;
         self.forget_waiting();
         self.turning = Turning::default();
@@ -641,6 +646,7 @@ impl Screen {
             cursor: self.view.cursor,
         };
         let cell = grid.cell(ui);
+        let fits = grid.room;
         let wheel = self.wheel(look);
         let mut paste = false;
         let selection = &mut self.selection;
@@ -741,6 +747,7 @@ impl Screen {
         } else {
             self.composing = false;
         }
+        self.compose(ui, look, fits, typing, &touched.response);
         if touched.response.has_focus() {
             // What is left of these keys would change the size of the window.
             ui.input_mut(|input| input.events.retain(|event| !zooms(event)));
@@ -749,6 +756,51 @@ impl Screen {
             self.read_clipboard();
         }
         touched
+    }
+
+    /// The input method stays on while this program takes keys, also when it
+    /// hides its cursor. `fits` is the room of the drawn screen.
+    fn compose(
+        &mut self,
+        ui: &Ui,
+        look: &Look<'_>,
+        fits: Option<Vec2>,
+        typing: bool,
+        response: &egui::Response,
+    ) {
+        let older = look.back > 0 || look.shown > 0;
+        let takes = look.writable && response.has_focus();
+        if !typing || !takes || older || self.rest.why().is_some() {
+            self.composed.ends();
+        }
+        let Some(frame) = self.frame.as_ref().filter(|_| takes) else {
+            return;
+        };
+        let grid = Grid {
+            frame,
+            marks: &self.view.marks,
+            room: fits,
+            title: look.title,
+            typing: true,
+            cursor: self.view.cursor,
+        };
+        if older {
+            // They have no place for a letter. The cursor can still be in view.
+            if let Some(at) = frame.cursor {
+                canvas::words_at(ui, &grid, response.rect, at);
+            }
+            return;
+        }
+        let places = ui.input(|input| {
+            let events = if typing { &input.events[..] } else { &[] };
+            self.composed.follow(frame, events, input.time)
+        });
+        let Some(places) = places else { return };
+        canvas::words_at(ui, &grid, response.rect, places.list);
+        let word = self.composed.word();
+        if !word.is_empty() && !secret(frame, places.word) {
+            canvas::draw_composed(ui, &grid, response.rect, places.word, word);
+        }
     }
 
     fn wheel(&self, look: &Look<'_>) -> Wheel {
@@ -1366,7 +1418,7 @@ fn drop_point(ctx: &egui::Context) -> Option<Pos2> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file_dialog::MadeUp;
+    use crate::{file_dialog::MadeUp, made_up_host::drawn};
     use eframe::egui::{MouseWheelUnit, pos2};
     use togle_native_terminal::{Cell, Rgb};
 
@@ -1435,6 +1487,9 @@ mod tests {
         time: f64,
         window: Vec2,
         shapes: Vec<egui::epaint::ClippedShape>,
+        /// The corner of its screen, and where the input method has its list.
+        corner: Pos2,
+        ime: Option<Rect>,
         opened: Vec<String>,
         copied: Vec<String>,
         preview: Option<usize>,
@@ -1450,6 +1505,8 @@ mod tests {
                 time: 0.,
                 window: vec2(500., 300.),
                 shapes: Vec::new(),
+                corner: Pos2::ZERO,
+                ime: None,
                 opened: Vec::new(),
                 copied: Vec::new(),
                 preview: None,
@@ -1488,6 +1545,7 @@ mod tests {
                 });
             });
             self.shapes = output.shapes;
+            self.ime = output.platform_output.ime.map(|ime| ime.rect);
             self.opened.extend(
                 output
                     .platform_output
@@ -1502,7 +1560,33 @@ mod tests {
                         _ => None,
                     }),
             );
-            touched.unwrap()
+            let touched = touched.unwrap();
+            self.corner = touched.response.rect.min;
+            touched
+        }
+
+        fn shows(&mut self, frame: Frame) {
+            let view = self.screen.view.clone();
+            self.screen.set(frame, view);
+        }
+
+        /// The column and the row of the list of an input method.
+        fn list(&self) -> Option<(u16, u16)> {
+            self.ime.map(|list| self.cell(list.min))
+        }
+
+        /// The same for this word on the screen.
+        fn word(&self, word: &str) -> Option<(u16, u16)> {
+            let shape = self.shapes.iter().find(|shape| match &shape.shape {
+                egui::Shape::Text(text) => text.galley.text() == word,
+                _ => false,
+            })?;
+            Some(self.cell(shape.clip_rect.min))
+        }
+
+        fn cell(&self, at: Pos2) -> (u16, u16) {
+            let cell = (at - self.corner) / self.ime.unwrap().size();
+            (cell.x.round() as u16, cell.y.round() as u16)
         }
 
         fn rest(&mut self) {
@@ -1543,6 +1627,136 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    /// The box of Claude Code below this many rows. It hides the cursor and
+    /// draws its own.
+    fn claude(above: usize) -> Frame {
+        let line = "─".repeat(40);
+        let mut rows = vec!["● Works"; above];
+        rows.extend([&line, "❯ fix", &line, "  ? for shortcuts"]);
+        let mut frame = drawn(&rows);
+        frame.rows[above + 1][5].style.flags = togle_session::CellStyle::INVERSE;
+        frame
+    }
+
+    fn part(word: &str) -> Event {
+        Event::Ime(ImeEvent::Preedit(word.into()))
+    }
+
+    fn whole(word: &str) -> Event {
+        Event::Ime(ImeEvent::Commit(word.into()))
+    }
+
+    #[test]
+    fn the_input_method_stays_on_while_a_program_hides_its_cursor() {
+        // The last one hides the cursor and draws none.
+        for (frame, at) in [
+            (drawn(&["$ |"]), (2, 0)),
+            (claude(1), (5, 2)),
+            (drawn(&["$ ", "Works"]), (2, 0)),
+        ] {
+            let mut stage = Stage::new(Wheel::History);
+            stage.shows(drawn(&["$ |"]));
+            stage.rest();
+            stage.shows(frame);
+            stage.rest();
+            stage.rest();
+            assert_eq!((stage.list(), stage.word("한")), (Some(at), None));
+            for event in [Event::Ime(ImeEvent::Enabled), part("ㅎ"), part("한")] {
+                assert_eq!(stage.frame(&LOOK, vec![event]).words, "");
+                assert_eq!(stage.list(), Some(at));
+            }
+            // The program doesn't know this word, so it isn't on its screen.
+            assert_eq!(stage.word("한"), Some(at));
+            assert_eq!(stage.frame(&LOOK, vec![part(""), whole("한")]).words, "한");
+            assert_eq!(stage.word("한"), None);
+            // The next letter comes behind it.
+            assert_eq!(stage.list(), Some((at.0 + 2, at.1)));
+        }
+    }
+
+    #[test]
+    fn a_moving_cursor_leaves_the_list_of_a_composed_word_alone() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.shows(drawn(&["$ |"]));
+        stage.frame(&LOOK, vec![part("に")]);
+        let mut screens = Vec::new();
+        for step in 0..12 {
+            let mut frame = drawn(&["$ ", "Works"]);
+            frame.cursor = (step % 3 > 0).then_some((step * 3, step % 5));
+            screens.push(frame);
+        }
+        for frame in screens {
+            stage.shows(frame);
+            stage.frame(&LOOK, vec![]);
+            assert_eq!(
+                (stage.list(), stage.word("に")),
+                (Some((2, 0)), Some((2, 0)))
+            );
+        }
+        stage.frame(&LOOK, vec![Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!((stage.list(), stage.word("に")), (Some((33, 1)), None));
+
+        // An agent that works moves its box. The word goes with it.
+        stage.shows(claude(1));
+        stage.rest();
+        stage.rest();
+        stage.frame(&LOOK, vec![part("に")]);
+        for above in 2..7 {
+            stage.shows(claude(above));
+            stage.frame(&LOOK, vec![]);
+            assert_eq!(stage.list(), Some((5, 2)));
+            assert_eq!(stage.word("に"), Some((5, above as u16 + 1)));
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_takes_no_keys_has_no_input_method() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.shows(claude(1));
+        stage.frame(&LOOK, vec![part("に")]);
+        assert!(stage.ime.is_some() && stage.word("に").is_some());
+        let locked = Look {
+            writable: false,
+            ..LOOK
+        };
+        let older = Look {
+            back: 5,
+            shown: 5,
+            above: Some(100),
+            ..LOOK
+        };
+        for look in [locked, older] {
+            stage.frame(&look, vec![]);
+            assert_eq!(stage.ime, None);
+            stage.frame(&LOOK, vec![]);
+            assert!(stage.ime.is_some() && stage.word("に").is_none());
+        }
+        // A dialog has the keyboard.
+        let ctx = stage.ctx.clone();
+        for _ in 0..2 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| stage.screen.show(ui, &LOOK));
+                egui::Modal::new("dialog".into()).show(ctx, |ui| ui.label("Sure?"));
+            });
+            stage.ime = output.platform_output.ime.map(|ime| ime.rect);
+        }
+        assert_eq!(stage.ime, None);
+    }
+
+    #[test]
+    fn a_composed_word_stays_off_the_screen_when_it_is_a_secret_or_goes_nowhere() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.shows(drawn(&["Password: |"]));
+        stage.frame(&LOOK, vec![part("に")]);
+        assert_eq!((stage.list(), stage.word("に")), (Some((10, 0)), None));
+        // This line has lost its beginning.
+        let mut stage = Stage::new(Wheel::History);
+        stage.shows(drawn(&["$ |"]));
+        stage.screen.rest.begins(SLOW);
+        stage.frame(&LOOK, vec![part("に")]);
+        assert_eq!((stage.list(), stage.word("に")), (Some((2, 0)), None));
     }
 
     #[test]

@@ -1319,6 +1319,36 @@ mod tests {
     }
 
     #[test]
+    fn an_input_method_writes_in_a_paired_agent_without_a_cursor() {
+        let mut page = Page::new();
+        page.opens();
+        page.ready();
+        let mut frame = codex_box();
+        let (x, y) = frame.cursor.take().unwrap();
+        frame.rows[usize::from(y)][usize::from(x)].style.flags = togle_session::CellStyle::INVERSE;
+        page.shows(false, frame);
+        let composes = |page: &mut Page, word: &str| {
+            let event = egui::Event::Ime(egui::ImeEvent::Preedit(word.into()));
+            let output = page.draws(vec![event]);
+            let ime = output.platform_output.ime?;
+            let mut shapes = output.shapes.iter();
+            let word = shapes.find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == word => Some(shape.clip_rect.min),
+                _ => None,
+            });
+            Some((ime.rect.min, word?))
+        };
+        let (list, word) = composes(&mut page, "한").expect("the word at its place");
+        assert!(list.distance(word) < 1., "{list} {word}");
+        assert_eq!(page.input(), ["", ""]);
+        page.draws(vec![egui::Event::Ime(egui::ImeEvent::Commit("한".into()))]);
+        assert_eq!(page.input(), ["한", ""]);
+        page.pane(false).read_only = true;
+        page.draws(Vec::new());
+        assert_eq!(composes(&mut page, "글"), None);
+    }
+
+    #[test]
     fn letters_typed_while_it_opens_reach_only_that_terminal() {
         let mut page = Page::new();
         page.opens();

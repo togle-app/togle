@@ -172,20 +172,13 @@ mod tests {
                 let showing = ctx.tessellate(output.shapes, output.pixels_per_point)
                     .iter().any(|p| matches!(&p.primitive, Primitive::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == cursor)));
                 let delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
-                (
-                    showing,
-                    delay,
-                    output.platform_output.ime.map(|i| i.cursor_rect),
-                )
+                (showing, delay)
             };
             render(0., true, vec![], true);
             render(0.01, true, vec![], true);
-            let (start, _, location) = render(0.05, true, vec![], true);
-            assert!(start);
-            let (blink, delay, after) = render(0.56, true, vec![], true);
+            assert!(render(0.05, true, vec![], true).0);
+            let (blink, delay) = render(0.56, true, vec![], true);
             assert!(!blink, "cursor stayed visible, touch={touch}");
-            assert_eq!(location, after, "a blink moved the composition anchor");
-            assert_eq!(location.is_some(), !touch);
             assert!(
                 delay >= Duration::from_millis(300) && delay <= Duration::from_millis(500),
                 "{delay:?}"
@@ -197,7 +190,7 @@ mod tests {
             assert!(!render(2.2, true, vec![], true).0);
             // Inactive windows and read-only panes retain a quiet outline.
             for (t, focus, typing) in [(2.3, false, true), (2.9, true, false)] {
-                let (outline, delay, _) = render(t, focus, vec![], typing);
+                let (outline, delay) = render(t, focus, vec![], typing);
                 assert!(outline);
                 assert!(
                     delay > Duration::from_secs(1) || delay.is_zero(),
