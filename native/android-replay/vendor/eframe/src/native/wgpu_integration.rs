@@ -36,6 +36,7 @@ use super::{
     epi_integration, event_loop_context,
     lost_device::{Graphics, Renewal},
     painter::Painter,
+    triangles::Triangles,
     winit_integration,
     winit_integration::{WinitApp, nobody_sees},
 };
@@ -85,6 +86,8 @@ pub struct SharedState {
     painter: Painter,
     /// Togle: whether the painter can still draw, and the images for the next one.
     graphics: Graphics,
+    /// Togle: the memory of the last pictures, for the next ones.
+    triangles: Triangles,
     viewport_from_window: HashMap<WindowId, ViewportId>,
     focused_viewport: Option<ViewportId>,
     resized_viewport: Option<ViewportId>,
@@ -389,6 +392,7 @@ impl<'app> WgpuWinitApp<'app> {
             viewports,
             painter,
             graphics,
+            triangles: Triangles::default(),
             focused_viewport: Some(ViewportId::ROOT),
             resized_viewport: None,
             #[cfg(all(target_os = "ios", feature = "accesskit"))]
@@ -886,6 +890,7 @@ impl WgpuWinitRunning<'_> {
             viewports,
             painter,
             graphics,
+            triangles,
             viewport_from_window,
             ..
         } = &mut *shared_mut;
@@ -921,7 +926,7 @@ impl WgpuWinitRunning<'_> {
             ios_accesskit::update(viewport.ios_accesskit.as_ref(), platform_output);
         tell_system(egui_winit, viewport_id, window, platform_output);
 
-        let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+        let clipped_primitives = triangles.make(egui_ctx, viewport_id, shapes, pixels_per_point);
 
         let mut screenshot_commands = vec![];
         viewport.actions_requested.retain(|cmd| {
@@ -948,6 +953,7 @@ impl WgpuWinitRunning<'_> {
                 screenshot_commands,
             )
         });
+        triangles.keep(viewport_id, clipped_primitives);
 
         for action in viewport.actions_requested.drain(..) {
             match action {
@@ -990,6 +996,7 @@ impl WgpuWinitRunning<'_> {
         viewports.retain(|id, _| active_viewports_ids.contains(id));
         viewport_from_window.retain(|_, id| active_viewports_ids.contains(id));
         painter.gc_viewports(&active_viewports_ids);
+        triangles.retain(&active_viewports_ids);
 
         let window = viewport_from_window
             .get(&window_id)
@@ -1337,6 +1344,7 @@ fn render_immediate_viewport(
         viewports,
         painter,
         graphics,
+        triangles,
         viewport_from_window,
         ..
     } = &mut *shared_mut;
@@ -1365,7 +1373,7 @@ fn render_immediate_viewport(
         }
     }
 
-    let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+    let clipped_primitives = triangles.make(&egui_ctx, ids.this, shapes, pixels_per_point);
     // Togle: a minimized window has no size, and a surface without one can't be drawn on.
     let size = window.inner_size();
     let unseen = size.width == 0 || size.height == 0;
@@ -1383,6 +1391,7 @@ fn render_immediate_viewport(
             vec![],
         );
     });
+    triangles.keep(ids.this, clipped_primitives);
 
     #[cfg(all(target_os = "ios", feature = "accesskit"))]
     let platform_output = ios_accesskit::update(viewport.ios_accesskit.as_ref(), platform_output);
