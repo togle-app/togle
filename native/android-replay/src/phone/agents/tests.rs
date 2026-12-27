@@ -9,7 +9,7 @@ use togle_native_terminal::{
     Cell, Frame, Rgb,
     canvas::TerminalKey,
     pages::tree::{Branch, Filter, Tree},
-    ui::roster::UpdateHelp,
+    ui::{AgentMark, Symbol, roster::UpdateHelp},
     view::State,
 };
 
@@ -773,6 +773,56 @@ fn rows(tree: &Tree) -> Vec<(&str, &str, Option<State>)> {
         }
     }
     rows
+}
+
+#[test]
+fn a_session_shows_the_mark_of_its_agent() {
+    let kinds = [
+        ("claude", Some("claude"), Symbol::Bot),
+        ("codex", Some("codex"), Symbol::Bot),
+        ("hermes", Some("hermes"), Symbol::Bot),
+        ("Antigravity CLI", Some("antigravity-acp"), Symbol::Bot),
+        ("AGY", Some("antigravity-acp"), Symbol::Bot),
+        ("Grok", Some("grok-build"), Symbol::Bot),
+        ("Gemini CLI", Some("gemini"), Symbol::Bot),
+        // It has the first letter of its name.
+        ("My helper", Some("M"), Symbol::Bot),
+        ("archive", None, Symbol::Bot),
+        ("terminal", None, Symbol::Terminal),
+    ];
+    let tasks = kinds.iter().enumerate().flat_map(|(index, (agent, ..))| {
+        [false, true].map(|linked| {
+            serde_json::json!({
+                "key": format!("{index}-{linked}"), "title": "Work", "folder": "/app",
+                "state": "idle", "canRead": *agent != "terminal", "remoteTerminal": true,
+                "agent": agent, "nativeLinkedTask": linked,
+            })
+        })
+    });
+    let tasks = serde_json::json!({"tasks": tasks.collect::<Vec<_>>()});
+    let mut agents = hosts();
+    agents.receive("pc", &serde_json::from_value(tasks).unwrap());
+    let look = Look::default();
+    let (all, _) = tree(&agents.hosts, &look, Instant::now(), None);
+    let Branch::Folder(folder) = &all.computers[0].branches[0] else {
+        panic!("a folder")
+    };
+    assert_eq!(folder.branches.len(), 2 * kinds.len());
+    for (branch, index) in folder.branches.iter().zip(0..) {
+        let Branch::Session(row) = branch else {
+            panic!("only sessions")
+        };
+        let (agent, mark, symbol) = kinds[index / 2];
+        let mark = mark.map(|mark| AgentMark::of(mark, mark));
+        assert!(row.mark == mark, "the mark of {agent}");
+        // A linked task has its symbol beside the mark.
+        let symbol = if index % 2 == 0 {
+            symbol
+        } else {
+            Symbol::Tasks
+        };
+        assert!(row.symbol == symbol, "the symbol of {agent}");
+    }
 }
 
 #[test]

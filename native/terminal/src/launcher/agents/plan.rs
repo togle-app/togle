@@ -730,6 +730,8 @@ impl<'a> Maker<'a> {
             .targets
             .insert(key.clone(), Target::Session(place.clone()));
         Branch::Session(togle_native_terminal::pages::tree::Session {
+            // A sign-in runs in a terminal and is no agent yet.
+            mark: agent.mark.filter(|_| !matches!(kind, Kind::Terminal)),
             symbol: kind.symbol(),
             title,
             account,

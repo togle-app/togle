@@ -11,7 +11,9 @@ use togle_native_terminal::{
         Branch, Computer, Filter, Folder, Line, List, Room, Session, Tree, TreeAction, list,
         search_id,
     },
-    ui::{self, SessionStatus, Symbol, UsageReading, queued_replies, roster::DeviceLink},
+    ui::{
+        self, AgentMark, SessionStatus, Symbol, UsageReading, queued_replies, roster::DeviceLink,
+    },
     view::{self, State, phase},
 };
 use togle_session::geni_workspace::progress::{fits, wanted};
@@ -218,6 +220,7 @@ pub(super) fn tree(
                 () => Symbol::Terminal,
             };
             let row = Branch::Session(Session {
+                mark: AgentMark::reported(&task.agent).filter(|_| agent_item(task)),
                 symbol,
                 title: title.to_owned(),
                 account: account.to_owned(),
