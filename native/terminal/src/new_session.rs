@@ -791,7 +791,7 @@ impl NewSession {
             names: list.names.clone(),
             up: !list.path.is_empty(),
             more: list.next.is_some(),
-            name: list.name.take(),
+            name: list.name.clone(),
             waits,
             problem: list.problem.clone(),
         };

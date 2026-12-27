@@ -14,6 +14,7 @@ use std::{
 };
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     pages::inbox::{InboxFields, Mailbox, show_inbox},
     theme::palette,
     view,
@@ -350,8 +351,9 @@ impl ServicePanel {
         };
         let shown = self.shown(p, window);
         let key = self.desk.open.as_ref().map(|kept| kept.key.clone());
-        let paper = key.as_ref().and_then(|key| self.desk.papers.remove(key));
-        let mut paper = paper.unwrap_or_default();
+        // It stays there as well, so a frame that fails loses no words.
+        let paper = key.as_ref().and_then(|key| self.desk.papers.get(key));
+        let mut paper = paper.cloned().unwrap_or_default();
         let before = paper.reply.clone();
         let mut search = self.desk.search.clone().unwrap_or_default();
         let actions = view::page(ctx, |ui| {
@@ -365,10 +367,11 @@ impl ServicePanel {
             paper.typed();
             self.desk.chosen = true;
         }
-        if let Some(key) = key
-            && !paper.is_blank()
-        {
-            self.desk.papers.insert(key, paper);
+        if let Some(key) = key {
+            match paper.is_blank() {
+                true => self.desk.papers.remove(&key),
+                false => self.desk.papers.insert(key, paper),
+            };
         }
         if let Some(words) = &mut self.desk.search
             && *words != search
@@ -447,33 +450,31 @@ impl ServicePanel {
         client: &mut Client,
         around: Around<'_>,
     ) -> Option<ServiceDestination> {
-        match self.desk.sheet.take()? {
-            Sheet::Review(kept) => {
-                self.show_review(ctx, kept, around.workers);
-                None
-            }
-            Sheet::Edit(kept) => {
-                self.show_edit(ctx, kept);
-                None
-            }
-            Sheet::Compose(mail) => {
-                self.show_compose(ctx, mail);
-                None
-            }
-            Sheet::Sending(mail) => {
-                self.show_sending(ctx, mail);
-                None
-            }
-            Sheet::Snooze(kept) => {
-                self.show_snooze(ctx, kept);
-                None
-            }
-            Sheet::Task(kept, title) => {
-                self.show_task(ctx, client, kept, title);
-                None
-            }
-            Sheet::Connect(draft) => self.show_connect(ctx, client, draft, around),
-        }
+        let mut next = None;
+        lend::open(
+            self,
+            |panel| &mut panel.desk.sheet,
+            |panel, sheet| {
+                match sheet {
+                    Sheet::Connect(draft) => {
+                        let (stays, to) = panel.show_connect(ctx, client, draft, around);
+                        next = to;
+                        return stays;
+                    }
+                    Sheet::Review(kept) => panel.show_review(ctx, kept.clone(), around.workers),
+                    Sheet::Edit(kept) => panel.show_edit(ctx, kept.clone()),
+                    Sheet::Compose(mail) => panel.show_compose(ctx, mail.clone()),
+                    Sheet::Sending(mail) => panel.show_sending(ctx, mail.clone()),
+                    Sheet::Snooze(kept) => panel.show_snooze(ctx, kept.clone()),
+                    Sheet::Task(kept, title) => {
+                        panel.show_task(ctx, client, kept.clone(), title.clone());
+                    }
+                }
+                // Each of these has put the next sheet in its place.
+                false
+            },
+        );
+        next
     }
 
     /// The time zone of the reports.

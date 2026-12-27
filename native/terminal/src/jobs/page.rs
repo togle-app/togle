@@ -13,6 +13,7 @@ use eframe::egui::{Id, Ui};
 use std::cell::Cell;
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     pages::{
         computers::routine,
         tasks::{
@@ -106,8 +107,6 @@ impl JobPanel {
         let filter = self.filter_id();
         let sorted = Id::new(("schedules", filter, self.folds.state(filter)));
         let open = self.reads();
-        let mut front = std::mem::take(&mut self.front);
-        let canvas = Canvas::new(ui, &mut front, list, sorted, open, geni);
         let done = Done::default();
         let scene = Scene {
             p: view::colors(ui),
@@ -116,15 +115,21 @@ impl JobPanel {
             client,
             done: &done,
         };
-        let shown = target.as_ref().filter(|_| canvas.shows_entry());
-        let (detail, choices) = shown
-            .and_then(|target| self.entry(target, scene))
-            .map_or_else(
-                || (Detail::Empty, Vec::new()),
-                |(entry, choices)| (Detail::Entry(Box::new(entry)), choices),
-            );
-        let actions = canvas.draw(ui, detail);
-        self.front = front;
+        let (actions, choices) = lend::part(
+            self,
+            |panel| &mut panel.front,
+            |panel, front| {
+                let canvas = Canvas::new(ui, front, list, sorted, open, geni);
+                let shown = target.as_ref().filter(|_| canvas.shows_entry());
+                let (detail, choices) = shown
+                    .and_then(|target| panel.entry(target, scene))
+                    .map_or_else(
+                        || (Detail::Empty, Vec::new()),
+                        |(entry, choices)| (Detail::Entry(Box::new(entry)), choices),
+                    );
+                (canvas.draw(ui, detail), choices)
+            },
+        );
 
         let mut rest = Vec::new();
         for action in actions {
@@ -162,20 +167,24 @@ impl JobPanel {
 
     /// The menus that the controls of this frame opened.
     fn menus(&mut self, workers: Workers<'_>) {
-        let shown = std::mem::take(&mut self.front.shown);
-        shown.filter(|ui| self.filters(ui));
-        let row = shown.row().and_then(|key| {
-            let mut rows = self.rows(workers).into_iter();
-            let row = rows.find(|row| row.key() == key)?;
-            row.target.clone().map(|target| (target, row.can))
-        });
-        if let Some((target, can)) = row.filter(|(_, can)| can.any()) {
-            let choice = shown.row_menu(|ui| can.menu(ui)).flatten();
-            if let Some(choice) = choice {
-                self.choose(target, choice);
-            }
-        }
-        self.front.shown = shown;
+        lend::part(
+            self,
+            |panel| &mut panel.front.shown,
+            |panel, shown| {
+                shown.filter(|ui| panel.filters(ui));
+                let row = shown.row().and_then(|key| {
+                    let mut rows = panel.rows(workers).into_iter();
+                    let row = rows.find(|row| row.key() == key)?;
+                    row.target.clone().map(|target| (target, row.can))
+                });
+                if let Some((target, can)) = row.filter(|(_, can)| can.any()) {
+                    let choice = shown.row_menu(|ui| can.menu(ui)).flatten();
+                    if let Some(choice) = choice {
+                        panel.choose(target, choice);
+                    }
+                }
+            },
+        );
     }
 
     fn filters(&mut self, ui: &mut Ui) {

@@ -528,7 +528,9 @@ impl Areas {
         };
         let key = context.key.clone();
         let editor = Id::new(("area-draft", &key));
-        let mut draft = self.drafts.remove(&key).unwrap_or_default();
+        // The words stay here as well until the frame is done, so a frame
+        // that fails loses none.
+        let mut draft = self.drafts.get(&key).cloned().unwrap_or_default();
         let sends = Self::enter(ui, editor);
         let asked = self.chats.talk(&key);
         let count = asked.len();
@@ -625,9 +627,14 @@ impl Areas {
             self.say(&context, &words);
             ui.ctx().request_repaint();
         }
-        if !draft.is_empty() {
-            self.drafts.insert(key, draft);
-        }
+        self.keep_draft(key, draft);
+    }
+
+    fn keep_draft(&mut self, key: String, draft: String) {
+        match draft.is_empty() {
+            true => self.drafts.remove(&key),
+            false => self.drafts.insert(key, draft),
+        };
     }
 
     fn press(&mut self, context: &Context, press: Press) {
@@ -850,7 +857,7 @@ impl Areas {
         let mut presses = Vec::new();
         let ticket = direct.ticket.clone().unwrap_or_default();
         let editor = Id::new(("account-draft", &ticket));
-        let mut draft = self.drafts.remove(&ticket).unwrap_or_default();
+        let mut draft = self.drafts.get(&ticket).cloned().unwrap_or_default();
         let sends = Self::enter(ui, editor);
         let mut suggested = Vec::new();
         let body = match (&recipient, chosen) {
@@ -1027,9 +1034,7 @@ impl Areas {
         if send && !draft.trim().is_empty() && self.tell(&draft) {
             draft.clear();
         }
-        if !draft.is_empty() {
-            self.drafts.insert(ticket, draft);
-        }
+        self.keep_draft(ticket, draft);
     }
 }
 

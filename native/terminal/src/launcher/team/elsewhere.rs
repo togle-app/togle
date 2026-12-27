@@ -12,6 +12,7 @@ use std::{
 };
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     new_session::{Around, Asker, Carried, Done, Fixed, NewSession},
     pages::tree::start::Kind,
 };
@@ -157,27 +158,32 @@ impl Launcher {
     /// Shows the dialog. It stays until the computer says that the session
     /// runs, so nothing that someone chose gets lost.
     pub(super) fn show_elsewhere(&mut self, ctx: &Context) {
-        let Some(mut open) = self.leading.elsewhere.take() else {
-            return;
-        };
+        lend::open(
+            self,
+            |window| &mut window.leading.elsewhere,
+            |window, open| window.draw_elsewhere(ctx, open),
+        );
+    }
+
+    /// Returns whether the dialog stays.
+    fn draw_elsewhere(&mut self, ctx: &Context, open: &mut Elsewhere) -> bool {
         let device = open.dialog.host().to_owned();
         if let Some(key) = open.follow(ctx, &mut self.client) {
             // Someone went on meanwhile and stays there.
             if open.closed {
                 let words = format!("Session started on {}", open.computer);
                 self.leading.say(words);
-                return;
+                return false;
             }
             self.reveal_session(ctx);
             self.paired.reveal(&mut self.client, device, key);
             self.suspend_local();
-            return;
+            return false;
         }
         ctx.request_repaint_after(LOOK);
         open.closed &= open.dialog.starting();
         if open.closed {
-            self.leading.elsewhere = Some(open);
-            return;
+            return true;
         }
         let project = open.dialog.project();
         let target = project.and_then(|member| self.paired.project(&device, member));
@@ -231,10 +237,10 @@ impl Launcher {
             taken: &taken,
         };
         match open.dialog.show(ctx, &around) {
-            None => self.leading.elsewhere = Some(open),
+            None => return true,
             Some(Done::Closed) if open.dialog.starting() => {
                 open.closed = true;
-                self.leading.elsewhere = Some(open);
+                return true;
             }
             Some(Done::Closed) => {}
             Some(Done::Profiles) => self.open_profiles(ctx, Some(device)),
@@ -250,5 +256,6 @@ impl Launcher {
                 }
             }
         }
+        false
     }
 }

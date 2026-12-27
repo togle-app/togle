@@ -27,7 +27,7 @@ use self::plain as system;
 #[cfg(windows)]
 use self::windows as system;
 pub use controller::Page;
-use egui::{Context, Event as Input, Frame, Margin, RawInput, TopBottomPanel, Ui};
+use egui::{Context, Event as Input, Frame, Key, Margin, RawInput, TopBottomPanel, Ui};
 use own::{Own, Put};
 #[cfg_attr(not(windows), allow(unused_imports))]
 pub use remote::{Dictating, Order, Remote};
@@ -75,8 +75,8 @@ pub struct Voice {
     own: Own,
     look: Option<Look>,
     in_call: bool,
-    /// The key that is down in this window.
-    down: Option<Hotkey>,
+    /// The key that is down in this window, and how egui names it.
+    down: Option<(Hotkey, Key)>,
     keys: KeyEditor,
     refused: Option<(Hotkey, String)>,
     form: VoiceForm,
@@ -204,14 +204,18 @@ impl Voice {
         let terminal = matches!(cursor(ctx), Some((_, Takes::Line)));
         let mut pressed = None;
         let mut released = false;
+        let (what, held) = self.down.unzip();
         // Its main key. Ctrl or Shift may go up first.
         let down = rows
             .iter()
-            .find(|row| Some(row.what) == self.down)
+            .find(|row| Some(row.what) == what)
             .and_then(|row| row.keys.as_ref())
             .map(|keys| keys.key.clone());
         ctx.input_mut(|input| {
-            released = down.is_some() && !input.focused;
+            // A frame that failed before it came here can have had the event
+            // of the key that went up. egui still knows that it is up.
+            let up = held.is_some_and(|key| !input.key_down(key));
+            released = down.is_some() && (up || !input.focused);
             input.events.retain(|event| {
                 let Input::Key {
                     key,
@@ -233,16 +237,16 @@ impl Voice {
                     return true;
                 };
                 if !repeat {
-                    pressed = Some(what);
+                    pressed = Some((what, *key));
                 }
                 false
             });
         });
-        if let Some(what) = pressed {
-            self.down = Some(what);
+        if let Some((what, key)) = pressed {
+            self.down = Some((what, key));
             self.bell.ask(Ask::Press(what));
         }
-        if released && let Some(what) = self.down.take() {
+        if released && let Some((what, _)) = self.down.take() {
             self.bell.ask(Ask::Release(what));
         }
     }
@@ -717,6 +721,27 @@ mod tests {
         // Ctrl goes up first. The key itself ends it.
         stage.frame(vec![key(Key::F9, Modifiers::SHIFT, false)]);
         assert!(matches!(stage.asked()[..], [Ask::Release(Hotkey::Talk)]));
+    }
+
+    /// Nobody keeps talking to a microphone that they think is off.
+    #[test]
+    fn a_key_that_went_up_in_a_failed_frame_counts_as_up_in_the_next_one() {
+        let mut stage = Stage::new();
+        stage.frame(vec![key(Key::F9, Modifiers::NONE, true)]);
+        assert!(matches!(stage.asked()[..], [Ask::Press(Hotkey::Talk)]));
+        stage.frame(Vec::new());
+        assert!(stage.asked().is_empty(), "it is still down");
+        // This frame ends before anyone looks at the keys.
+        let input = RawInput {
+            focused: true,
+            events: vec![key(Key::F9, Modifiers::NONE, false)],
+            ..RawInput::default()
+        };
+        let _ = stage.ctx.run(input, |_| {});
+        stage.frame(Vec::new());
+        assert!(matches!(stage.asked()[..], [Ask::Release(Hotkey::Talk)]));
+        stage.frame(Vec::new());
+        assert!(stage.asked().is_empty());
     }
 
     #[test]

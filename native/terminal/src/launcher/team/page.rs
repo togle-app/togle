@@ -8,6 +8,7 @@ use crate::{
 };
 use eframe::egui::{self, Context, Frame, Id, Key, Modifiers, SidePanel, TopBottomPanel};
 use togle_native_terminal::{
+    lend,
     pages::session::{self, Leads, Press},
     pages::team::{
         self as shown, TeamAction,
@@ -152,20 +153,28 @@ impl Launcher {
         if kept.member.as_ref().is_some_and(gone) {
             kept.member = None;
         }
-        // The focus mode is one of its terminal.
-        let actions = if self.focused() {
-            self.show_lead_terminal(ctx, &view, &mut kept, back)
-        } else if let Some(member) = kept.member.clone() {
-            self.show_member(ctx, &view, &member, kept.from_page)
-        } else if kept.shows_terminal(self.over().is_some()) {
-            self.show_lead_terminal(ctx, &view, &mut kept, back)
-        } else {
-            self.show_lead_chat(ctx, &view, &mut kept, back)
-        };
-        for action in actions {
-            self.follow_team(ctx, &view, &mut kept, action);
-        }
-        self.leading.kept.insert(key, kept);
+        lend::taken(
+            self,
+            kept,
+            |window, kept| {
+                // The focus mode is one of its terminal.
+                let actions = if window.focused() {
+                    window.show_lead_terminal(ctx, &view, kept, back)
+                } else if let Some(member) = kept.member.clone() {
+                    window.show_member(ctx, &view, &member, kept.from_page)
+                } else if kept.shows_terminal(window.over().is_some()) {
+                    window.show_lead_terminal(ctx, &view, kept, back)
+                } else {
+                    window.show_lead_chat(ctx, &view, kept, back)
+                };
+                for action in actions {
+                    window.follow_team(ctx, &view, kept, action);
+                }
+            },
+            |window, kept| {
+                window.leading.kept.insert(key, kept);
+            },
+        );
     }
 
     /// Where the Geni session on the page is.
@@ -250,7 +259,6 @@ impl Launcher {
         let entered = focused
             && !kept.draft.trim().is_empty()
             && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
-        let mut draft = std::mem::take(&mut kept.draft);
         let mut seen = room(ctx, self.leading.dock, |ui| {
             let rect = ui.max_rect();
             let room = shown::Room::new(ui.ctx(), rect.width());
@@ -263,7 +271,7 @@ impl Launcher {
                 to,
                 one: kept.scope.is_some(),
                 alone,
-                text: &mut draft,
+                text: &mut kept.draft,
             };
             let body = shown::Body::Chat(Box::new(chat), composer);
             view::show(
@@ -280,7 +288,6 @@ impl Launcher {
                 ),
             )
         });
-        kept.draft = draft;
         let names: Vec<_> = std::iter::once(EVERYONE.to_owned())
             .chain(
                 view.members

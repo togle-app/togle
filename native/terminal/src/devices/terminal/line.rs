@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
+use togle_native_terminal::lend::lock;
 use togle_session::{Action, PairedTerminalRequest, Reply};
 
 /// How often the thread looks for the echo of a key, and for more output.
@@ -149,7 +150,7 @@ pub(in crate::devices) struct Line {
 impl Line {
     pub fn of(client: &Client) -> Self {
         static WAYS: LazyLock<Mutex<BTreeMap<PathBuf, Way>>> = LazyLock::new(Mutex::default);
-        let mut ways = WAYS.lock().unwrap();
+        let mut ways = lock(&WAYS);
         let endpoint = client.endpoint();
         let way = match ways.get(endpoint) {
             Some(way) => Ok(way.clone()),
@@ -180,7 +181,7 @@ impl Line {
     }
 
     fn shared(&self) -> Option<MutexGuard<'_, Shared>> {
-        Some(self.way.as_ref().ok()?.shared.lock().unwrap())
+        Some(lock(&self.way.as_ref().ok()?.shared))
     }
 
     fn lease<T>(&self, handle: u64, read: impl FnOnce(&Lease) -> T) -> Option<T> {
@@ -200,7 +201,7 @@ impl TerminalClient for Line {
         };
         let gone = || io::Error::new(io::ErrorKind::NotFound, "The terminal connection is over.");
         let send = |job| way.jobs.send(job).map_err(|_| gone());
-        let mut shared = way.shared.lock().unwrap();
+        let mut shared = lock(&way.shared);
         let (handle, request) = match action {
             Action::DeviceRead { ticket } => {
                 if shared.tickets.get(&ticket).ok_or_else(gone)?.is_none() {
@@ -351,7 +352,7 @@ impl Worker {
     }
 
     fn shared(&self) -> MutexGuard<'_, Shared> {
-        self.shared.lock().unwrap()
+        lock(&self.shared)
     }
 
     /// When there is something to do without a new job.
@@ -430,7 +431,7 @@ impl Worker {
     fn lose(&mut self, handle: u64, answer: Answer) {
         let mut keys = self.keys.remove(&handle).unwrap_or_default();
         let shared = self.shared.clone();
-        let mut shared = shared.lock().unwrap();
+        let mut shared = lock(&shared);
         // The pane can have handed over keys that this thread didn't see yet.
         self.later.extend(self.queue.try_iter());
         let jobs = std::mem::take(&mut self.later).into_iter();
@@ -503,7 +504,7 @@ impl Worker {
     fn follow(&mut self) {
         let now = Instant::now();
         let mut due = Vec::new();
-        for (handle, lease) in &mut self.shared.lock().unwrap().leases {
+        for (handle, lease) in &mut lock(&self.shared).leases {
             let next = lease.next(self.looked.get(handle).copied(), now);
             if next.is_some_and(|at| at <= now) {
                 lease.wanted = false;
