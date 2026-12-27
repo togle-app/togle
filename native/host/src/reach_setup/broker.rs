@@ -370,6 +370,8 @@ impl Work {
             work: self,
         };
         link.refresh_peers()?;
+        // Whether all that came was heard.
+        let mut heard = false;
         while running.load(Ordering::Acquire) {
             if signal.take_left() {
                 return Ok(());
@@ -388,7 +390,7 @@ impl Work {
                 link.refresh_peers()?;
             }
             // A terminal closes before the same one opens again.
-            let follows_on = link.follow()?;
+            let follows_on = link.follow(heard)?;
             link.send_reads(reads)?;
             let news = match folder {
                 Some(folder) => link.tell(folder, signal.take_changed())?,
@@ -400,6 +402,7 @@ impl Work {
                 at.saturating_duration_since(Instant::now()).min(IDLE)
             });
             let packet = link.relay.wait(wait)?;
+            heard = packet.is_none();
             while let Some(device) = link.relay.undelivered() {
                 trace(|| "A device did not get a message".into());
                 link.lose(&device);
@@ -614,13 +617,14 @@ impl Link<'_> {
         self.refresh = self.refresh.min(Instant::now() + SEARCH);
     }
 
-    /// Says what the terminals need that a window here follows. Returns when
-    /// there is more to say.
-    fn follow(&mut self) -> Result<Option<Instant>> {
+    /// Says what the terminals need that a window here follows. `heard`
+    /// says that nothing waits in the connection. Returns when there is more to
+    /// say.
+    fn follow(&mut self, heard: bool) -> Result<Option<Instant>> {
         let follows = &self.work.follows;
         let clock = Instant::now();
         let spare = self.relay.spare();
-        let way = Way::of(spare, |messages| self.relay.spare_in(messages));
+        let way = Way::of(spare, |messages| self.relay.spare_in(messages), heard);
         let at = now()?;
         let roster = &self.joined.roster;
         let me = self.identity.public_keys().device;

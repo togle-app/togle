@@ -33,15 +33,18 @@ pub struct Way {
     room: usize,
     /// How far apart keys go so that all of them find room.
     apart: Duration,
+    /// Nothing waits in the connection that a terminal did not hear yet.
+    heard: bool,
 }
 
 impl Way {
     /// `spare` is what the relay takes now, and `spare_in` says how long until
     /// it takes so many messages more.
-    pub fn of(spare: usize, spare_in: impl FnMut(usize) -> Duration) -> Self {
+    pub fn of(spare: usize, spare_in: impl FnMut(usize) -> Duration, heard: bool) -> Self {
         Self {
             room: spare.saturating_sub(FOR_ANSWERS),
             apart: apart(FOR_ANSWERS + FOR_WORDS, spare_in),
+            heard,
         }
     }
 }
@@ -67,6 +70,9 @@ struct Follow {
     asked: Instant,
     /// When keys last went out.
     typed: Option<Instant>,
+    /// The other device did not answer in time. Its answer can still wait in
+    /// the connection.
+    late: bool,
     /// The window is done with it. Its last keys may still wait.
     closing: bool,
 }
@@ -86,6 +92,7 @@ impl Follows {
             fault: None,
             asked: now,
             typed: None,
+            late: false,
             closing: false,
         };
         self.all().follows.insert(lease, follow);
@@ -164,6 +171,12 @@ impl Follows {
                 continue;
             }
             if let Err(error) = follow.live.check(now) {
+                // After a long sleep the answer is often here already. It is
+                // too late only once nothing waits in the connection.
+                let again = std::mem::replace(&mut follow.late, true);
+                if follow.live.goes_on() && !(again && way.heard) {
+                    continue;
+                }
                 follow.fault = Some(error.to_string());
                 // An earlier host keeps the terminal for this view until it
                 // hears that the view ended. Then it can open again at once.
@@ -173,6 +186,7 @@ impl Follows {
                 }
                 continue;
             }
+            follow.late = false;
             let forgotten = now.saturating_duration_since(follow.asked) >= FORGOTTEN;
             if !forgotten && !follow.wait(now, keys).is_zero() {
                 continue;
@@ -269,7 +283,7 @@ impl Follows {
 
 impl Follow {
     fn wait(&self, now: Instant, keys: &Pace) -> Duration {
-        if self.closing || !self.live.goes_on() {
+        if self.closing || self.late || !self.live.goes_on() {
             return Duration::ZERO;
         }
         if self.live.unsent()
@@ -368,11 +382,12 @@ mod tests {
         follows
     }
 
-    /// A connection with room for so many messages.
+    /// A connection in which nothing waits, with room for so many messages.
     fn way(room: usize) -> Way {
         Way {
             room,
             apart: Duration::ZERO,
+            heard: true,
         }
     }
 
@@ -731,7 +746,7 @@ mod tests {
                 let last = missing.checked_sub(1).map(|last| at(sent[last] + 1_000));
                 last.map_or(Duration::ZERO, |last| last - at(step))
             };
-            let way = Way::of(MESSAGES - sent.len(), spare_in);
+            let way = Way::of(MESSAGES - sent.len(), spare_in, true);
             for (_, _, request) in follows.due(at(step), way, |_| true).unwrap() {
                 if !request["input"].is_null() {
                     let lease = leases.iter().position(|lease| request["lease"] == **lease);
@@ -782,6 +797,38 @@ mod tests {
             assert!(longest(went) <= 90, "{went:?}");
         }
         assert!(went[0].len().abs_diff(went[1].len()) <= 1);
+    }
+
+    #[test]
+    fn a_window_keeps_a_terminal_until_all_that_came_was_heard() {
+        let start = Instant::now();
+        let follows = follows(start);
+        follows.type_keys(LEASE, "l").unwrap();
+        assert_eq!(due(&follows, start).len(), 1);
+        // This computer slept. The answer waits behind something else.
+        let slept = start + Duration::from_secs(11);
+        let behind = Way {
+            heard: false,
+            ..way(9)
+        };
+        for way in [way(9), behind] {
+            assert!(follows.due(slept, way, |_| true).unwrap().is_empty());
+            assert_eq!(follows.wait(slept), Some(Duration::ZERO));
+        }
+        let answer = screen(2, "$ l", json!({"sequence": 1, "taken": 1}));
+        assert!(follows.receive(DEVICE, &answer, slept));
+        due(&follows, slept);
+        let (news, _) = follows.take(LEASE, None, slept).unwrap();
+        assert_eq!(news.unwrap().screen.unwrap().ansi, "$ l");
+        // This time nothing came.
+        follows.type_keys(LEASE, "s").unwrap();
+        assert_eq!(due(&follows, slept).len(), 1);
+        let late = slept + Duration::from_secs(11);
+        assert!(due(&follows, late).is_empty());
+        assert!(follows.take(LEASE, None, late).is_ok());
+        assert!(due(&follows, late).is_empty());
+        let error = follows.take(LEASE, None, late).unwrap_err().to_string();
+        assert_eq!(error, "The other computer did not reply");
     }
 
     #[test]
