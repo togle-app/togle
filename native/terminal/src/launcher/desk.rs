@@ -32,7 +32,7 @@ fn panes(window: &Window) -> usize {
 
 fn unfinished(window: &Window) -> bool {
     let chat = window.workspace.as_ref().and_then(|w| w.codex.as_ref());
-    chat.is_some_and(ChatPanel::has_unfinished_input) || window.typing()
+    chat.is_some_and(ChatPanel::has_unfinished_input) || window.typing() || window.chooses()
 }
 
 /// The places of the ones that close, when each has this many terminals.

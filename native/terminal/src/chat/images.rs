@@ -2,10 +2,11 @@
 //! an imported session, and a person can save them.
 mod previews;
 use super::{Pressed, Request};
+use crate::file_dialog::FileDialog;
 use eframe::egui::Ui;
 pub(super) use previews::Pictures;
 use togle_native_terminal::ui::{FileAction, FileTag, file_tags, file_tags_width};
-use togle_session::{Action, ImageAttachment};
+use togle_session::ImageAttachment;
 
 /// Files that a dialog or the agent accepts.
 const TYPES: [&str; 3] = ["png", "jpg", "jpeg"];
@@ -77,21 +78,15 @@ pub(super) fn taken_out(ui: &mut Ui, files: &[std::path::PathBuf]) -> Option<usi
 }
 
 fn save(image: &ImageAttachment, session: u64, pressed: &mut Pressed) {
-    let dialog = rfd::FileDialog::new()
-        .set_file_name(&image.name)
-        .add_filter("Images", &TYPES);
-    if let Some(destination) = dialog.save_file() {
-        pressed.act(Action::SaveCopiedImage {
-            session,
-            image: image.id,
-            destination,
-        });
-    }
+    pressed.copy = Some((session, image.clone()));
 }
 
-/// Asks for pictures to send, four at most.
-pub(super) fn choose() -> Vec<std::path::PathBuf> {
-    let dialog = rfd::FileDialog::new().add_filter("Images", &TYPES);
-    let files = dialog.pick_files().unwrap_or_default();
-    files.into_iter().take(4).collect()
+/// Asks where a copy of this picture goes.
+pub(super) fn place_of(image: &ImageAttachment) -> FileDialog {
+    FileDialog::save(&image.name).only("Images", &TYPES)
+}
+
+/// Asks for pictures to send.
+pub(super) fn choose() -> FileDialog {
+    FileDialog::files().only("Images", &TYPES)
 }

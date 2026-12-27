@@ -44,7 +44,10 @@ impl Chats {
         if self.open.len() <= KEPT {
             return;
         }
-        let first = self.open.remove(0);
+        // A dialog of one still brings its files there.
+        let mut open = self.open.iter();
+        let first = open.position(|chat| !chat.panel.chooses()).unwrap_or(0);
+        let first = self.open.remove(first);
         if let Some(input) = first.panel.take_unfinished_input() {
             self.input.insert(first.session, input);
         }

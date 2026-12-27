@@ -5,7 +5,7 @@ mod echo;
 use super::{Dock, PICTURES, dropped, keeps_draft};
 use crate::{
     chat::{
-        Asked, ChatPanel, Pressed, Request, Reveal, images, provider, requests, sending,
+        Asked, ChatPanel, Pressed, Request, Reveal, Wants, images, provider, requests, sending,
         thread::{Thread, WITHHELD, before},
     },
     tasks::{About, Answered, REPLY_HINT, heading_brief},
@@ -663,7 +663,10 @@ impl Dock<'_> {
             Err(error) => self.panel.error = Some(error.to_string()),
         }
         match action {
-            Some(MessageAction::Attach) => self.pressed.files.extend(images::choose()),
+            Some(MessageAction::Attach) => {
+                let choosing = &mut self.panel.choosing;
+                choosing.open(ui.ctx(), images::choose(), Wants::Reply);
+            }
             Some(MessageAction::Send) => {
                 self.pressed.request = Some(match writing.answers {
                     Some(request) => Request::Answer(request),
@@ -721,7 +724,10 @@ impl Dock<'_> {
             Err(error) => console.message = Some(error.to_string()),
         }
         match action {
-            Some(MessageAction::Attach) => files.extend(images::choose()),
+            Some(MessageAction::Attach) => {
+                let choosing = &mut self.panel.choosing;
+                choosing.open(ui.ctx(), images::choose(), Wants::Original);
+            }
             Some(MessageAction::Send) if ready => {
                 match crate::local_console::reply(&console.draft, &console.files) {
                     Ok(keys) => {
@@ -738,11 +744,7 @@ impl Dock<'_> {
             Some(MessageAction::Talk) => press_talk(ui.ctx(), field),
             _ => {}
         }
-        for file in files {
-            if console.files.len() < PICTURES && !console.files.contains(&file) {
-                console.files.push(file);
-            }
-        }
+        console.attach(files, PICTURES);
     }
 }
 
