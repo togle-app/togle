@@ -1,6 +1,6 @@
 import React,{useState} from 'react'
 import {accounts,agentPane,canControlTask,canWrite,compatible,linkTask,profilesFor,taskGroup,uid,unlinkTask} from './model'
-import {coordinatorTitle,sessionVisible} from './coordination.js'
+import {sessionVisible} from './session-state.js'
 import {fullPath,openProject,sessionTitle} from './projects'
 import {useDesk,Btn,Field,I,Modal,ToolMark} from './ui'
 
@@ -24,7 +24,7 @@ function Location({host,account,folder}){
  <span className="ellipsis" title={fullPath(host,folder)}>{folder}</span></div>
 }
 
-// All three modes share the same project, title and profile in SessionEditor.
+// Both modes share the same project, title and profile in SessionEditor.
 export function RegularSession({project,target,options,sessions,chooseProject,shell,title,setTitle,chosen,setProfile,children}){
  const {s,device,go,close,change}=useDesk()
  const profile=profilesFor(target.host,target.account,s).find(p=>p.id===chosen)
@@ -53,7 +53,7 @@ export function MasterChoice({group,host,account,value,set}){
  const {s}=useDesk()
  const agent=agentPane(group)
  const profile=agent&&profilesFor(host,account,s).find(p=>p.id===agent.profile)
- return agent?<div className="row fixed-master"><ToolMark name={agent.type} s={20}/><span className="grow"><b>{agent.type}{profile?.label?' · '+profile.label:''}</b><small>{group.geni?'This task belongs to the Geni session. You review any messages to linked agents.':'This running agent will work on the task.'}</small></span></div>:
+ return agent?<div className="row fixed-master"><ToolMark name={agent.type} s={20}/><span className="grow"><b>{agent.type}{profile?.label?' · '+profile.label:''}</b><small>This running agent will work on the task.</small></span></div>:
  <ProfileChoice master {...{host,account,value,set}}/>
 }
 
@@ -61,13 +61,13 @@ export function LinkTask({groupId}){
  const {s,device,change,run,close,go,notify}=useDesk()
  const group=s.sessions.find(x=>x.id===groupId&&sessionVisible(s,device,x))
  const [id,pick]=useState('')
- const [title,setTitle]=useState(group?coordinatorTitle(group):'')
- const [prompt,setPrompt]=useState(group?.geni?.purpose||'')
+ const [title,setTitle]=useState(group?group.title:'')
+ const [prompt,setPrompt]=useState('')
  const [chosen,setProfile]=useState(()=>group&&profilesFor(group.host,group.account,s)[0]?.id)
- const [initial]=useState(()=>group&&[group.host,group.account,group.project,agentPane(group)?.profile,group.geni?.revision])
+ const [initial]=useState(()=>group&&[group.host,group.account,group.project,agentPane(group)?.profile])
  if(!group||group.taskId)return <Modal title="Link task" close={close}><p>This group is already linked or unavailable. Reopen the session to check it.</p></Modal>
  const {host,account,project}=group
- if(!initial||[host,account,project,agentPane(group)?.profile,group.geni?.revision].some((value,i)=>value!==initial[i]))return <Modal title="Link task" close={close}><p>The session changed while you were reviewing it. Reopen the link to confirm its current settings.</p></Modal>
+ if(!initial||[host,account,project,agentPane(group)?.profile].some((value,i)=>value!==initial[i]))return <Modal title="Link task" close={close}><p>The session changed while you were reviewing it. Reopen the link to confirm its current settings.</p></Modal>
  const choices=s.tasks.filter(t=>compatible(t,group))
  const existing=choices.find(t=>t.id===id)
  const profiles=profilesFor(host,account,s)
@@ -81,11 +81,6 @@ export function LinkTask({groupId}){
   const createTask=id?undefined:{id:taskId,account,host,title:title.trim(),prompt:instruction,status:'todo',time:'now'}
   change(d=>linkTask(d,device,{taskId,groupId,profile,createTask}))
   run(taskId,instruction,undefined,groupId)
-  if(group.geni){
-   close()
-   notify('Task linked to '+coordinatorTitle(group))
-   return
-  }
   go('agents',groupId,{focusPrompt:groupId})
   notify('Task started in '+group.title,()=>go('tasks',taskId),'Open task')
  }
@@ -121,6 +116,6 @@ export function UnlinkTask({groupId,taskId}){
  }
  return <Modal title="Task link" close={close} footer={<><Btn onClick={close}>Cancel</Btn>
  {busy||stopped?<Btn kind="soft" onClick={()=>go('tasks',taskId)}>Open task</Btn>:<Btn kind="primary" onClick={detach} disabled={!canControlTask(s,device,t)}>Unlink task</Btn>}</>}>
- <div className="rows"><div className="reviewbox"><b>{t.title}</b><small>{coordinatorTitle(x)} · {agentPane(x).profile}</small></div>
- <p>{stopped?'Resume checks from this task and finish staging before unlinking.':busy?t.id==='api'?'Finish staging before unlinking.':'Finish or stop the current work in Tasks before unlinking.':x.geni?'The task stays in Tasks. Your Geni session and its linked agents stay together.':'The task and its conversation stay in Tasks. The agent stays open in this group as an independent tab.'}</p></div></Modal>
+ <div className="rows"><div className="reviewbox"><b>{t.title}</b><small>{x.title} · {agentPane(x).profile}</small></div>
+ <p>{stopped?'Resume checks from this task and finish staging before unlinking.':busy?t.id==='api'?'Finish staging before unlinking.':'Finish or stop the current work in Tasks before unlinking.':'The task and its conversation stay in Tasks. The agent stays open in this group as an independent tab.'}</p></div></Modal>
 }

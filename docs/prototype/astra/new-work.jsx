@@ -2,7 +2,7 @@ import React,{useState} from 'react'
 import {fullPath} from './projects'
 import {computers,accounts,agentPane,canControlTask,compatible,linkTask,newSession,profilesFor,uid,visible} from './model'
 import {useDesk,Modal,Btn,Field,Toggle,Badge,I,Host} from './ui'
-import {coordinatorTitle,sessionVisible} from './coordination.js'
+import {sessionVisible} from './session-state.js'
 import {addChecklistTask,canReadRecap} from './goals.js'
 import {inspect,kindOf,serviceAllowed} from './mcp.js'
 import {MasterChoice} from './groups'
@@ -140,10 +140,10 @@ export function NewWork({name,task,text,mailId,suggestion,host,localTaskId,initi
  </div></details></>}
  {withAgent&&<>
  <details className="task-options-toggle" open={!profile||!group&&!folder.trim()}>
- <summary>{group?coordinatorTitle(group):'New session · '+(folder.trim()||'Choose folder')}</summary>
+ <summary>{group?group.title:'New session · '+(folder.trim()||'Choose folder')}</summary>
  <div className="rows">
  {!!groups.length&&<Field title="Terminal group"><select aria-label="Terminal group" value={groupId} onChange={e=>setGroup(e.target.value)}>
- <option value="">New group</option>{groups.map(x=><option key={x.id} value={x.id}>{x.geni?'Geni · ':''}{coordinatorTitle(x)} · {x.project} · {x.tool}</option>)}</select></Field>}
+ <option value="">New group</option>{groups.map(x=><option key={x.id} value={x.id}>{x.title} · {x.project} · {x.tool}</option>)}</select></Field>}
  {!groupId&&<Field title="Project folder" help={fullPath(target,folder)}><input value={folder} list={'folders-'+device} onChange={e=>setFolder(e.target.value)}/><datalist id={'folders-'+device}>{pins.filter(p=>p.host===target&&p.account===account).map(p=><option key={p.folder} value={p.folder}/>)}</datalist></Field>}
  <MasterChoice group={group} host={target} account={account} value={profile} set={setProfile}/>
  </div></details>

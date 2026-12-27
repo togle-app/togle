@@ -93,7 +93,7 @@ function turnVisible(s,device,t){
  if(t.receipt?.jobId&&(!s.grants[t.receipt.host]?.schedule||!s.grants[t.receipt.host]?.tasks))return false
  const group=t.agentId&&s.sessions.find(x=>x.id===t.agentId)
  const task=t.taskId&&s.tasks.find(x=>x.id===t.taskId)
- if(t.agentId&&(!s.grants[group?.host]?.tasks||group?.geni&&hostAccess(s,device,group.host)==='denied'))return false
+ if(t.agentId&&!s.grants[group?.host]?.tasks)return false
  if(t.taskId&&!s.grants[task?.host]?.tasks)return false
  if(t.mailId&&!s.inbox?.some(m=>m.id===t.mailId&&!m.summaryOnly))return false
  if(t.eventId&&!s.events?.some(e=>e.id===t.eventId))return false

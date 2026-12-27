@@ -8,7 +8,7 @@ import {changeMembership,phoneMember,signIn,connectStudio,microphoneChoices} fro
 import {geniAccess} from './host-geni.js'
 import {commandList,normalCommand,expandSkill,validSkill,preferenceIssue,savePreferenceReview} from './assistant-commands.js'
 import {sections} from './preferences.js'
-import {sampleCommand} from './coordination.js'
+import {sampleCommand} from './session-state.js'
 import {staticCases} from './static-cases.mjs'
 import {reviewRecord,embeddedReview} from './review-copy.js'
 import {attention,dependencies,finishRelease,watchRelease} from './attention.js'
@@ -41,15 +41,15 @@ test('each business case has a stable route, an owner for the decision, a starti
   if(c.playable)assert.deepEqual(caseRoute('#try/'+c.id),{id:c.id,run:true})
   assert.equal(findCases(c.code).length,1,c.code)
  }
- assert.equal(caseRoute('#coordinate'),null)
+ assert.equal(caseRoute('#rooms'),null)
  assert.equal(caseRoute('#research'),null)
- assert.deepEqual(caseRoute('#TRY/GENI-ISOLATION'),{id:'geni-isolation',run:true})
+ assert.deepEqual(caseRoute('#TRY/ROOM-SHARED'),{id:'room-shared',run:true})
  assert.deepEqual(caseRoute('#cases'),{id:'',run:false})
  assert.equal(findCases('','', 'play').length,playable.length)
  assert.deepEqual(findCases('','', 'open').map(c=>c.id),cases.filter(c=>c.type==='open').map(c=>c.id))
 })
 test('every playable case initializes with an actual workspace, both device views and a replayable fixture',()=>{
- const known=new Set(['tasks','new-geni','terminal','coordinate','sessions','geni','offline','today','failed','goal','inbox','checks','scheduled','email','calendar','meeting-prep','live-setup','live','start','settings','devices'])
+ const known=new Set(['rooms','tasks','terminal','history','geni','offline','today','failed','goal','inbox','checks','scheduled','email','calendar','meeting-prep','live-setup','live','start','settings','devices'])
  for(const c of playable){
   assert.ok(known.has(c.entry),c.id)
   if(c.settings)assert.ok(sections.some(s=>s.id===c.settings),c.id)
@@ -75,7 +75,7 @@ test('every playable case initializes with an actual workspace, both device view
  assert.throws(()=>sampleState('daily','today','desk',{id:'unknown',fixture:'never-defined'}),/Invalid case setup/)
 })
 test('review export includes every case once and only the explicit review record',()=>{
- const id='geni-isolation'
+ const id='room-shared'
  const notes={[id]:{status:'issue',text:'Check both screens.\n<source> & notes'},other:{text:'not from the case library'}}
  const md=reviewText(notes)
  assert.equal((md.match(/^### /gm)||[]).length,cases.length)
@@ -94,7 +94,7 @@ test('review export includes every case once and only the explicit review record
  for(const c of cases)assert.ok(archive.includes('id="record-'+c.id+'"'),c.id)
 })
 test('portable reviews keep only the current case ID, valid marks and bounded plain text',()=>{
- const id='geni-isolation',text='Your review\n</noscript> & <b>example</b>'
+ const id='room-shared',text='Your review\n</noscript> & <b>example</b>'
  const record=reviewRecord({[id]:{status:'issue',text,draft:'never export'},unknown:{text:'never export'}},id)
  assert.deepEqual(record,{selected:id,entries:{[id]:{text,status:'issue'}}})
  assert.deepEqual(embeddedReview(encodeURIComponent(JSON.stringify(record))),record)

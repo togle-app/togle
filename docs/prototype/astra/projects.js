@@ -1,5 +1,5 @@
 import {hosts,newSession,uid,canWrite,profilesFor,computers,visible} from './model.js'
-import {sessionVisible} from './coordination.js'
+import {sessionVisible} from './session-state.js'
 
 export const defaults=[
  {host:'pc',folder:'storefront',account:'work'},
@@ -26,17 +26,17 @@ export function projectTree(pins,sessions,host){
  return [...groups.values()]
 }
 // Build choices from the same visible sessions as the sidebar. A hidden
-// coordinator must not reveal an unpinned folder or affect suggested titles.
+// session must not reveal an unpinned folder or affect suggested titles.
 export function sessionProjects(s,device,pins){
  const sessions=s.sessions.filter(x=>sessionVisible(s,device,x))
  const folders=computers(s).filter(h=>visible(s,device,h)).flatMap(h=>projectTree(pins,sessions,h))
  return {sessions,folders}
 }
-export function sessionTitle(s,host,folder,team=false){
+export function sessionTitle(s,host,folder){
  const label=labelOf(folder.trim())
- const base=team?label.slice(0,1).toUpperCase()+label.slice(1,70)+' team':label.slice(0,75)
+ const base=label.slice(0,75)
  let title=base
- for(let i=2;s.sessions.some(x=>x.host===host&&(x.geni?.name||x.title).toLowerCase()===title.toLowerCase());i++)title=base+' '+i
+ for(let i=2;s.sessions.some(x=>x.host===host&&x.title.toLowerCase()===title.toLowerCase());i++)title=base+' '+i
  return title
 }
 export function openProject(s,project,{title,profile},device,id=uid()){

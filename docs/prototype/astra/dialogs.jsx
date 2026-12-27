@@ -18,8 +18,9 @@ import {LinkTask,UnlinkTask} from './groups'
 import {ProjectPicker} from './project-ui'
 import {NewWork} from './new-work'
 import {GoalPlanner,GoalDetails} from './goals.jsx'
-import {SessionEditor,MessageReview,CommandReview} from './coordinator'
-import {coordinatorTitle,sessionVisible} from './coordination.js'
+import {SessionEditor,CommandReview} from './session-editor'
+import {RoomSetup} from './team-chat.jsx'
+import {sessionVisible} from './session-state.js'
 
 function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=''}){
  const {s,device,change,close,notify,show,go}=useDesk()
@@ -129,8 +130,8 @@ function Palette(){
  const items=[
   ['geniSpark','Ask Geni','Alt G',()=>ask()],
   ['branch','Plan a goal','Geni',()=>show('planGoal')],
-  ['geniSpark','New Geni session','Coordinate agents',()=>show('teamEditor')],
-  ['history','Geni sessions','Ask Geni → Sessions',()=>browseGeni()],
+  ...(device==='desk'?[['hash','New room','Rooms',()=>show('roomSetup')]]:[]),
+  ['history','Conversation history','Ask Geni → History',()=>browseGeni()],
   ['plus','New task','Tasks',()=>show('newTask')],
   ['terminal','New terminal','Shell',()=>show('newSession',{plain:true})],
   ['bot','Start agent','Sessions',()=>show('newSession')],
@@ -141,14 +142,15 @@ function Palette(){
   ['mail','Sent messages','Inbox',()=>show('sent')],
   ['keyboard','Keyboard shortcuts','Guide',()=>show('commands')],
   ...pages.map(([id,label,icon],i)=>[icon,'Open '+label,'Alt '+(i+1),()=>go(id)]),
-  ...s.sessions.filter(e=>sessionVisible(s,device,e)).map(x=>[x.geni?'geniSpark':'terminal',coordinatorTitle(x)+(x.geni?' · Geni':'')+' · '+x.tool,s.devices[x.host].name,()=>go('agents',x.id,{named:false})]),
+  ...(s.rooms||[]).map(r=>['hash','#'+r.name,'Rooms',()=>go('rooms',r.id)]),
+  ...s.sessions.filter(e=>sessionVisible(s,device,e)).map(x=>['terminal',x.title+' · '+x.tool,s.devices[x.host].name,()=>go('agents',x.id)]),
   ...s.tasks.filter(e=>visible(s,device,e.host)).map(t=>['tasks',t.title,s.devices[t.host].name,()=>go('tasks',t.id)]),
   ...s.inbox.map(m=>[kindOf(m),m.subject,(m.channel||'Email')+' · '+people[m.who].name,()=>go('inbox',m.id)]),
   ...appointments(s).map(e=>['calendar2',e.title,niceDate(e.day),()=>go('meetings',e.id)])
  ].filter(([icon,name,detail])=>(name+' '+detail).toLowerCase().includes(q.toLowerCase()))
  const choose=index=>{highlight(index);document.getElementById('suggest-'+device+'-'+index)?.scrollIntoView({block:'nearest'})}
  return <Modal title="Search and commands" close={close} className="palette">
- <label className="inline-search"><I n="search"/><input aria-label="Find commands, tasks, people or sessions" data-start placeholder="Find a command, task, person or session…" value={q} onChange={e=>{set(e.target.value);highlight(0)}} onKeyDown={e=>{
+ <label className="inline-search"><I n="search"/><input aria-label="Find commands, rooms, tasks, people or sessions" data-start placeholder="Find a command, room, task, person or session…" value={q} onChange={e=>{set(e.target.value);highlight(0)}} onKeyDown={e=>{
    if(e.key==='Enter'){e.preventDefault();if(items[idx])items[idx][3]();else ask(q)}
    if(items.length&&['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();choose((idx+(e.key==='ArrowUp'?-1:1)+items.length)%items.length)}
  }}/></label>
@@ -160,16 +162,15 @@ function Palette(){
 export function Dialogs(){
  const {s,dialog:d,change,close,show,notify,device,go,openLive}=useDesk()
  const {name}=d
- if(name==='teamEditor')return <SessionEditor {...d}/>
  if(name==='commandReview')return <CommandReview {...d}/>
- if(name==='teamMessage')return <MessageReview {...d}/>
+ if(name==='roomSetup')return <RoomSetup {...d}/>
  if(name==='planGoal')return <GoalPlanner {...d}/>
  if(name==='checkStatus')return <CheckStatus {...d}/>
  if(name==='notices')return <NoticeList {...d}/>
  if(name==='sessionPermission')return <SessionPermission {...d}/>
  if(name==='assistantReview')return <AssistantReview {...d}/>
  if(name==='goalDetails')return <GoalDetails {...d}/>
- if(name==='newSession')return <SessionEditor {...d} initialMode={d.plain?'terminal':'agent'} inWorkspace/>
+ if(name==='newSession')return <SessionEditor {...d} initialMode={d.plain?'terminal':'agent'}/>
  if(name==='linkTask')return <LinkTask {...d}/>
  if(name==='unlinkTask')return <UnlinkTask {...d}/>
  if(name==='folders')return <ProjectPicker {...d}/>

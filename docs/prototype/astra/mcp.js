@@ -2,6 +2,7 @@
 // A binding is a specific device, CLI profile and verified resource, never a display name.
 import {historyShared,hostAccess,phoneAssistants} from './host-geni.js'
 import {phoneMember} from './access.js'
+import {roomVisible} from './team-chat.js'
 import {serviceAllowed,inboxKinds} from './account-scope.js'
 export {serviceAllowed,inboxKinds}
 import {canEditJob,jobVisible} from './scheduled-job.js'
@@ -241,6 +242,15 @@ export function agentView(s,device='desk'){
  const inbox=inboxItems(view),events=readFeed(view,'cal')
  Object.assign(view,{access,inbox,mail:inbox.filter(m=>kindOf(m)==='mail'),events})
  if(device==='desk')return view
+ // Membership and input access are independent. Exclude the owner's
+ // earlier discussions, private replies and the agent's delivery context.
+ view.rooms=(s.rooms||[]).filter(r=>roomVisible(s,device,r)).map(({prior,seen,pending,...r})=>{
+  if(pending){
+   const {mark,context,...safe}=pending
+   r.pending=s.grants.pc?.terminal?safe:{id:safe.id,stage:'restricted'}
+  }
+  return r
+ })
  // The phone has no live transcript, private Q&A, preparation conversation or
  // source selection. Only a reviewed excerpt belongs in the shared agenda.
  const eventIds=new Set(events.map(e=>e.id))
@@ -254,7 +264,9 @@ export function agentView(s,device='desk'){
  }))
  const subset=(record,ids)=>Object.fromEntries(Object.entries(record||{}).filter(([key])=>ids.has(key)))
  const call=s.call&&eventIds.has(s.call.id)?{id:s.call.id,device:s.call.device}:null
- const drafts=Object.fromEntries(Object.entries(s.drafts).filter(([key])=>inboxIds.has(key)||key.startsWith(device+':')))
+ const roomDrafts=view.rooms.map(r=>device+':room:'+r.id+':'+r.version+':')
+ const drafts=Object.fromEntries(Object.entries(s.drafts).filter(([key])=>key.startsWith(device+':room:')?
+  roomDrafts.some(prefix=>key.startsWith(prefix)):inboxIds.has(key)||key.startsWith(device+':')))
  const assistants=phoneAssistants(view)
  const temporaryExpiry=Math.min(...Object.values(s.assistants).map(a=>a.transient?.expires??Infinity),...Object.values(view.accountChats).map(a=>a.expires??Infinity))
  const sharedIds=new Set(Object.keys(s.sharedBriefs||{}).filter(id=>eventIds.has(id)&&briefStatus(view,device,id).shared))

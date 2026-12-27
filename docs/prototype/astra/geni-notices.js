@@ -8,7 +8,7 @@ import {jobVisible} from './scheduled-job.js'
 import {scheduleTiming} from './task-views.js'
 import {sourceRows} from './check-status.js'
 import {checkReserve} from './task-checks.js'
-import {sessionVisible} from './coordination.js'
+import {sessionVisible} from './session-state.js'
 
 const plain=value=>value?.trim().toLowerCase().replace(/\s+/g,' ')
 const toTask=t=>({page:'tasks',id:t.id})

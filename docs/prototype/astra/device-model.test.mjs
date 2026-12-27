@@ -5,7 +5,7 @@ import {sampleState} from './case-seeds.js'
 import {scheduleIntent} from './scheduled-job.js'
 import {releaseSource} from './goal-access.js'
 import {openProject} from './projects.js'
-import {saveTeam,sessionById} from './coordination.js'
+import {sessionById} from './session-state.js'
 import {changeMembership} from './access.js'
 import {applyChecks,checkCandidates,checkContext,checkReference,checkSettings,checksProblem,queuePosition} from './task-checks.js'
 
@@ -23,7 +23,7 @@ test('first launch and solo previews have one computer and no phone access',()=>
  }
 })
 
-test('user named computers retain sessions, Geni links and job routing after a rename',()=>{
+test('user named computers retain sessions and job routing after a rename',()=>{
  const s=seed('local')
  assert.equal(addComputer(s,'desk','  '),null)
  assert.equal(addComputer(s,'phone','Server'),null)
@@ -37,7 +37,6 @@ test('user named computers retain sessions, Geni links and job routing after a r
  const profile=profilesFor(host,'work',s)[0].id
  const session=openProject(s,{host,folder:'workspace',account:'work'},{profile,title:'Inspect build'},'desk')
  assert.ok(session)
- assert.ok(saveTeam(s,'desk',{id:'test-team',title:'Review',host:'pc',account:'work',project:'storefront',profile:'work-codex',members:[session.id]}))
  const target=suffix=>scheduleIntent(s,'desk','Review builds every weekday at 9 AM'+suffix).host
  assert.equal(target(''),'pc')
  assert.equal(target(' on Build server'),host)
@@ -49,7 +48,7 @@ test('user named computers retain sessions, Geni links and job routing after a r
  assert.ok(renameDevice(s,'desk',second,'PC'))
  assert.equal(target(' on PC'),second)
  assert.equal(scheduleIntent(s,'desk','Check builds','pc').host,'pc')
- assert.equal(sessionById(s,sessionById(s,'test-team').geni.members[0]).host,host)
+ assert.equal(sessionById(s,session.id).host,host)
  assert.equal(profilesFor(host,'work',s)[0].id,profile)
  assert.deepEqual(deviceList(seed('local')),['pc'])
 })

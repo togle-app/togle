@@ -7,7 +7,6 @@ import {inspect,serviceAllowed} from './mcp.js'
 export function releaseSource(s,device){
  const task=s.tasks.find(t=>t.id==='api'&&t.link==='ship'&&t.account==='work'&&t.host===s.release.host&&visible(s,device,t.host))
  const session=taskGroup(s,task)
- if(session?.geni&&hostAccess(s,device,session.host)==='denied')return null
  return session&&{task,session}
 }
 
@@ -68,7 +67,7 @@ export function stepAvailable(s,g){
   const session=taskGroup(s,task)
   return task?.status===(role===g.phase?'working':'done')&&!task.job&&canControlTask(s,g.device,task)&&
    session?.id===g.id+'-'+role+'-session'&&session.host===g.host&&session.account===g.account&&
-   !session.geni&&session.project===g.project&&agentPane(session).profile===g[role==='implement'?'writer':'reviewer']&&
+   session.project===g.project&&agentPane(session).profile===g[role==='implement'?'writer':'reviewer']&&
    s.profiles.some(p=>p.id===agentPane(session).profile&&p.tool===agentPane(session).type)
  })
 }

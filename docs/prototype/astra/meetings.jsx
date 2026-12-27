@@ -1,5 +1,5 @@
 import React,{useState} from 'react'
-import {ThreadLink} from './session-library'
+import {ThreadLink} from './conversation-history'
 import {ManageArea} from './account-panel'
 import {RouteLine,problem} from './agents'
 import {canAct,inspect,execute,prepareBrief,briefStatus,shareBrief,calendarVersion,writeReview} from './mcp'

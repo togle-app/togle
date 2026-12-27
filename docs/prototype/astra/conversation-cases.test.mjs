@@ -33,7 +33,7 @@ test('Inbox and Calendar each coordinate one participant per authorized account'
  assert.deepEqual(areaReport(view,calendar).messages,[])
  assert.deepEqual(areaReport(view,inbox,'work','slack').messages.map(x=>x.id),['chat-launch'])
  assert.equal(s.threads.length,0)
- assert.equal(s.sessions.length,6)
+ assert.equal(s.sessions.length,5)
  assert.equal(routeText('What needs a reply in Work and Personal?','inbox').account,undefined)
  assert.equal(routeText('Find 30 minutes of free time across both calendars','meetings').intent,'free')
 })

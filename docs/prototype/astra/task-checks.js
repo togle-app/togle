@@ -109,7 +109,7 @@ export function checksProblem(s,device,plan,action){
  if(changed)return changed
  const previous=matchingTask(s,q.previous)
  const group=taskGroup(s,previous)
- if(!group||group.id!==q.previous.groupId||group.project!==q.project||group.geni||agentPane(group)?.profile!==q.profile||
+ if(!group||group.id!==q.previous.groupId||group.project!==q.project||agentPane(group)?.profile!==q.profile||
    agentPane(group)?.type!==q.tool)return 'The previous task or session changed. Ask again to continue.'
  const log=previous.log||[]
  if(previous.job||!['ready','done'].includes(previous.status)||log.length!==q.previous.logSize+2||
