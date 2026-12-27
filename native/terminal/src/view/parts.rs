@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     theme::Palette,
-    ui::{AgentMark, GeniMark, Symbol},
+    ui::{AgentMark, GeniMark, Symbol, activity::clock},
 };
 use egui::{Align, Color32, Rect, Stroke, StrokeKind, WidgetType, pos2, vec2};
 use taffy::prelude::{AlignItems, AlignSelf, JustifyContent};
@@ -609,12 +609,7 @@ pub fn state_mark_in<'a, A>(
     let el = match state {
         State::Working => widget(move |ui| {
             let rect = ui.max_rect();
-            let time = if ui.style().animation_time > 0. {
-                ui.ctx().request_repaint();
-                ui.input(|input| input.time)
-            } else {
-                0.
-            };
+            let time = clock(ui, rect).unwrap_or_default();
             let turn = ((time / 1.4).fract() as f32 + phase) * std::f32::consts::TAU;
             Symbol::WorkingDots.paint(ui.painter(), rect, ink);
             Symbol::WorkingArc.paint_turned(ui.painter(), rect, ink, turn);
@@ -976,6 +971,43 @@ mod tests {
         ui::{Density, probe::Probe},
         view::{block, colors, show_flow},
     };
+
+    #[test]
+    fn a_working_mark_takes_slow_steps_and_only_for_someone_who_sees_it() {
+        use std::time::Duration;
+        let wait = |motion: f32, focused: bool, top: f32| {
+            let ctx = egui::Context::default();
+            ctx.style_mut(|style| style.animation_time = motion);
+            let frame = |time: f64| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 300.))),
+                    time: Some(time),
+                    focused,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let p = colors(ui);
+                        let marks =
+                            [0., 0.3].map(|phase| state_mark(p, State::Working, 16., phase));
+                        let page: El<()> = block().kid(block().h(top)).kids(marks);
+                        show_flow(ui, page);
+                    });
+                })
+            };
+            // egui asks for some frames of its own at first.
+            for at in 1..5 {
+                frame(f64::from(at));
+            }
+            frame(5.).viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        let step = wait(0.2, true, 0.);
+        assert!((30..50).contains(&step.as_millis()), "{step:?}");
+        let rests = |wait: Duration| wait > Duration::from_secs(60);
+        assert!(rests(wait(0.2, false, 0.)), "without the focus");
+        assert!(rests(wait(0.2, true, 900.)), "out of sight");
+        assert!(rests(wait(0., true, 0.)), "without motion");
+    }
 
     #[test]
     fn a_field_says_its_name_and_the_words_in_it() {
