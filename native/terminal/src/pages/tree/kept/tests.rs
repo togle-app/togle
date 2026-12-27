@@ -77,6 +77,10 @@ impl Window {
     fn made(&self) -> usize {
         self.kept.as_ref().expect("it keeps its page").0.made
     }
+
+    fn placed(&self) -> usize {
+        self.kept.as_ref().expect("it keeps its page").0.placed()
+    }
 }
 
 fn focus(ui: &Ui, seen: &Seen<TreeAction>, tree: &Tree) -> Option<String> {
@@ -340,6 +344,63 @@ fn a_kept_tree_looks_and_acts_like_one_that_is_made_in_each_frame() {
         }
         assert_eq!(both.kept.made(), made, "it was laid out for nothing");
     }
+}
+
+#[test]
+fn the_letters_of_a_row_are_placed_once_while_it_rests() {
+    let mut both = Both::new();
+    let tree = Rc::new(work(200));
+    let first = both.frame(&tree, vec![]);
+    let placed = both.kept.placed();
+    assert!((15..60).contains(&placed), "{placed} texts are in sight");
+    for row in 0..8 {
+        both.frame(&tree, vec![Event::PointerMoved(first.at(row))]);
+    }
+    assert_eq!(both.kept.placed(), placed, "nothing moved");
+    let turn = Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0., -90.),
+        modifiers: Modifiers::NONE,
+    };
+    both.frame(&tree, vec![turn]);
+    for _ in 0..20 {
+        both.frame(&tree, vec![]);
+    }
+    let after = both.kept.placed();
+    assert!(after > placed, "the rows moved");
+    for _ in 0..5 {
+        both.frame(&tree, vec![]);
+    }
+    assert_eq!(both.kept.placed(), after, "they rest again");
+}
+
+/// egui begins with an empty picture of all letters when the old one is
+/// almost full. The letters of a page that stays must not point into the old
+/// one.
+#[test]
+fn the_letters_are_right_after_egui_made_their_picture_anew() {
+    let mut both = Both::new();
+    let tree = Rc::new(work(40));
+    for _ in 0..3 {
+        both.frame(&tree, vec![]);
+    }
+    let full = |ctx: &Context| ctx.fonts(|fonts| fonts.font_atlas_fill_ratio());
+    both.each(|ctx| {
+        let mut size = 60.;
+        while full(ctx) <= 0.8 {
+            let all: String = ('!'..='~').collect();
+            let font = egui::FontId::proportional(size);
+            ctx.fonts_mut(|fonts| fonts.layout_no_wrap(all, font, Color32::WHITE));
+            size += 1.;
+        }
+    });
+    let (made, placed) = (both.kept.made(), both.kept.placed());
+    both.frame(&tree, vec![]);
+    assert!(full(&both.kept.ctx) < 0.8, "it is still the old picture");
+    assert_eq!(both.kept.made(), made, "the boxes are where they were");
+    assert_eq!(both.kept.placed(), 2 * placed, "each text had to be placed");
+    both.frame(&tree, vec![]);
+    assert_eq!(both.kept.placed(), 2 * placed);
 }
 
 #[test]

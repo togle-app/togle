@@ -218,6 +218,45 @@ pub(super) struct Words {
     seen: Arc<Measured>,
 }
 
+/// Words in their place, as they were painted in an earlier frame.
+#[derive(Debug)]
+pub(super) struct Placed {
+    atlas: Arc<Galley>,
+    area: Rect,
+    at: Pos2,
+    galley: Arc<Galley>,
+}
+
+impl Placed {
+    /// Something that egui looks up again in each frame. It is another one
+    /// after egui made its picture of all letters anew. Letters from before
+    /// that point to the wrong places in the new picture.
+    pub fn atlas(ctx: &Context) -> Arc<Galley> {
+        let nothing =
+            LayoutJob::simple_singleline(String::new(), FontId::default(), Color32::PLACEHOLDER);
+        ctx.fonts_mut(|fonts| fonts.layout_job(nothing))
+    }
+
+    pub fn new(words: &Words, ctx: &Context, area: Rect, atlas: Arc<Galley>) -> Self {
+        let (at, galley) = words.place(ctx, area);
+        Self {
+            atlas,
+            area,
+            at,
+            galley,
+        }
+    }
+
+    /// Whether the words would come out the same in this place.
+    pub fn fits(&self, area: Rect, atlas: &Arc<Galley>) -> bool {
+        self.area == area && Arc::ptr_eq(&self.atlas, atlas)
+    }
+
+    pub fn get(&self) -> (Pos2, Arc<Galley>) {
+        (self.at, self.galley.clone())
+    }
+}
+
 /// A browser stores widths in steps of 1/64 and rounds them up.
 fn up(width: f32) -> f32 {
     (width * 64.).ceil() / 64.
@@ -533,9 +572,15 @@ impl Words {
         own(&self.kind, span)
     }
 
-    pub fn paint(&self, painter: &Painter, area: Rect, ink: Color32) {
+    /// Paints the letters that [`Self::place`] put into this area.
+    pub fn paint(
+        &self,
+        painter: &Painter,
+        area: Rect,
+        ink: Color32,
+        (origin, galley): (Pos2, Arc<Galley>),
+    ) {
         self.note(painter, area, ink);
-        let (origin, galley) = self.place(painter.ctx(), area);
         if self.spans.iter().any(|span| span.underline) {
             self.underline(painter, area, ink);
         }

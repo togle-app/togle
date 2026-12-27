@@ -57,6 +57,14 @@ impl<S, A> Default for Stay<S, A> {
     }
 }
 
+#[cfg(test)]
+impl<S, A> Stay<S, A> {
+    /// How often this page had to place the letters of a text.
+    pub(crate) fn placed(&self) -> usize {
+        self.page.as_ref().map_or(0, |page| page.laid.placed)
+    }
+}
+
 impl<S: PartialEq, A: Clone> Stay<S, A> {
     /// Shows the page in this place, all of which it fills. `make` says what
     /// the page is when `shows` is not what it was.

@@ -2,7 +2,7 @@
 use super::{
     Body, El, Node, Scroll,
     boxes::{self, Skin, Tone, snap},
-    text::{Type, Words, Wrap, span},
+    text::{Placed, Type, Words, Wrap, span},
 };
 use crate::{
     theme::{SELECTED, on_phone, palette},
@@ -12,8 +12,9 @@ use crate::{
     },
 };
 use egui::{
-    Align, Color32, Context, CornerRadius, CursorIcon, Id, Layout, Painter, Pos2, Rect, Response,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2,
+    Align, Color32, Context, CornerRadius, CursorIcon, Galley, Id, Layout, Painter, Pos2, Rect,
+    Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
+    pos2,
     scroll_area::{ScrollBarVisibility, State},
     style::ScrollAnimation,
     text_selection::LabelSelectionState,
@@ -76,6 +77,9 @@ pub struct Laid<'a, A> {
     memory: Memory,
     /// Something wants to scroll into view, so nothing may be left out.
     reveals: bool,
+    /// How often a page that stays had to place its letters.
+    #[cfg(test)]
+    pub(super) placed: usize,
 }
 
 struct Slot<'a, A> {
@@ -84,6 +88,8 @@ struct Slot<'a, A> {
     tree: NodeId,
     kind: Type,
     words: Option<Words>,
+    /// The words in the place that they had in the last frame.
+    placed: Option<Placed>,
     kids: Vec<usize>,
     /// The height of egui widgets, from the last time they were drawn.
     tall: f32,
@@ -104,6 +110,8 @@ pub fn lay<'a, A>(ui: &Ui, el: El<'a, A>, width: Option<f32>, height: Option<f32
         root,
         memory: Memory::of(ctx),
         reveals: false,
+        #[cfg(test)]
+        placed: 0,
     };
     laid.tree.disable_rounding();
     let mut el = el;
@@ -220,6 +228,7 @@ impl<'a, A> Laid<'a, A> {
             tree: tree.expect("a new box fits into the tree"),
             kind,
             words,
+            placed: None,
             kids,
             tall,
             gutter,
@@ -323,6 +332,7 @@ impl<'a, A> Laid<'a, A> {
                 answers: HashMap::new(),
             },
             again,
+            atlas: again.map(|_| Placed::atlas(ui.ctx())),
             laid: self,
         };
         pass.paint(ui, root, &place);
@@ -435,6 +445,8 @@ struct Pass<'p, 'a, A> {
     laid: &'p mut Laid<'a, A>,
     /// The page stays, so nothing may be taken out of it.
     again: Option<fn(&A) -> A>,
+    /// The letters that egui has now, for a page that stays.
+    atlas: Option<Arc<Galley>>,
     /// Also draws what is out of sight.
     whole: bool,
     seen: Seen<A>,
@@ -568,7 +580,7 @@ impl<A> Pass<'_, '_, A> {
         match node.body.take() {
             Body::Kids(_) => {
                 if let Some(words) = slot.words.take() {
-                    self.words(ui, id, &words, area, &next, selectable);
+                    self.words(ui, index, &words, area, &next, selectable);
                     self.laid.slots[index].words = Some(words);
                     if alert {
                         announce(ui, id.with("words"));
@@ -866,15 +878,41 @@ impl<A> Pass<'_, '_, A> {
         }
     }
 
+    /// The letters of a text. In a page that stays they are the ones from the
+    /// last frame, unless they moved or egui has other pictures of them.
+    fn letters(
+        &mut self,
+        ctx: &Context,
+        index: usize,
+        words: &Words,
+        area: Rect,
+    ) -> (Pos2, Arc<Galley>) {
+        let Some(atlas) = &self.atlas else {
+            return words.place(ctx, area);
+        };
+        let known = &mut self.laid.slots[index].placed;
+        if let Some(placed) = known.as_ref().filter(|known| known.fits(area, atlas)) {
+            return placed.get();
+        }
+        #[cfg(test)]
+        {
+            self.laid.placed += 1;
+        }
+        known
+            .insert(Placed::new(words, ctx, area, atlas.clone()))
+            .get()
+    }
+
     fn words(
         &mut self,
         ui: &mut Ui,
-        id: Id,
+        index: usize,
         words: &Words,
         area: Rect,
         place: &Place,
         selectable: bool,
     ) {
+        let id = self.laid.slots[index].id;
         let ink = place.tone.of(place.ink);
         if selectable {
             // Marking text with a finger would keep the page from scrolling.
@@ -889,7 +927,7 @@ impl<A> Pass<'_, '_, A> {
             let name = || WidgetInfo::labeled(WidgetType::Label, true, words.plain());
             response.widget_info(name);
             words.note(ui.painter(), area, ink);
-            let (at, galley) = words.place(ui.ctx(), area);
+            let (at, galley) = self.letters(ui.ctx(), index, words, area);
             // Selected words keep their color, as in a browser.
             let around = ui.visuals().selection;
             let selection = &mut ui.visuals_mut().selection;
@@ -904,7 +942,8 @@ impl<A> Pass<'_, '_, A> {
             let name = || WidgetInfo::labeled(WidgetType::Label, true, words.plain());
             response.widget_info(name);
         }
-        words.paint(ui.painter(), area, ink);
+        let placed = self.letters(ui.ctx(), index, words, area);
+        words.paint(ui.painter(), area, ink, placed);
     }
 }
 
