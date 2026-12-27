@@ -226,7 +226,8 @@ impl Launcher {
                     agents.filter(|agent| agent.state == state).count()
                 };
                 facts.working = count(State::Working);
-                facts.asking = count(State::Waiting);
+                let agents = computers.iter().flat_map(|one| &one.agents);
+                facts.asking = agents.filter(|agent| agent.asks()).count();
                 facts.left = count(State::Watching);
                 let away = self.gone_away();
                 facts.offline = away.len();
@@ -263,6 +264,7 @@ impl Launcher {
     fn follow_tasks(&mut self, ctx: &egui::Context) {
         let sources = SessionSources {
             local: &self.sessions,
+            archived: self.agents.archived(),
             names: &self.agents.names,
             paired: &mut self.paired,
         };
@@ -302,7 +304,7 @@ impl Launcher {
         }
         for computer in computers {
             for agent in &computer.agents {
-                if agent.state == State::Waiting && !known.contains(&agent.place) {
+                if agent.asks() && !known.contains(&agent.place) {
                     asks.push(item(computer, agent));
                     known.push(agent.place.clone());
                 }

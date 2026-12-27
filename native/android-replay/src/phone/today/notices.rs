@@ -178,7 +178,8 @@ impl Phone {
         let mut places = Vec::new();
         for computer in &board.computers {
             for agent in &computer.agents {
-                if !agent.active() {
+                let put_away = agent.state == State::Waiting && !agent.asks();
+                if !agent.active() || put_away {
                     continue;
                 }
                 let folder = match &agent.place {

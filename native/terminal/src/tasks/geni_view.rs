@@ -82,7 +82,7 @@ impl TaskPanel {
             (order, item)
         };
         let local = self.tasks.iter().filter(|task| !task.done).map(|task| {
-            let status = task_status(task, sessions);
+            let status = task_status(task, sessions, &self.archived);
             row(TaskTarget::Local(task.id), &task.title, host, status)
         });
         let shared = self.shared.iter().filter_map(|task| {

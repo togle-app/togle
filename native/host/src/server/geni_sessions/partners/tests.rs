@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_session::{
-    Action, GroupChange,
+    Action, GroupChange, Reply,
     collab::{EMPTY, STEPS, TOO_LONG},
     team::{Child, Link, Request as Team, Response as Told, Settings},
 };
@@ -685,6 +685,11 @@ fn a_deleted_session_is_like_none(desk: &mut Desk, one: u64, two: u64) -> Result
     desk.asks(two);
     let waits = gone(send(desk, one, two, "Never read", "gone-1"));
     assert_eq!(waits.receipt, Receipt::Waiting);
+    let asks = |desk: &mut Desk| match desk.host.request(0, Action::Attention) {
+        Ok(Reply::Attention(rows)) => rows.iter().any(|row| row.id.session == two),
+        other => panic!("Expected the questions, got {other:?}"),
+    };
+    assert!(asks(desk));
     let version = desk.host.groups.read()?.version;
     let change = GroupChange::Archive {
         session: two,
@@ -692,6 +697,7 @@ fn a_deleted_session_is_like_none(desk: &mut Desk, one: u64, two: u64) -> Result
     };
     let action = Action::ChangeAgentGroups { version, change };
     desk.host.request(0, action)?;
+    assert!(!asks(desk), "An archived session asks for nothing.");
     assert_eq!(no(send(desk, one, two, "Hello", "gone-2")), UNKNOWN);
     desk.host.tick_partners();
     assert_eq!(receipt(desk, one, &waits.message), Receipt::Withdrawn);

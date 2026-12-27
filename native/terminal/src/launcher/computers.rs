@@ -49,6 +49,7 @@ pub(super) fn local(session: &Session, names: &SessionNames, tasks: &TaskPanel) 
         } else {
             state(status)
         },
+        archived: tasks.is_archived(session.id),
         reads: session.has_chat(),
         title,
     }
@@ -62,6 +63,7 @@ pub(super) fn paired(device: &str, row: &SharedSession, names: &SessionNames) ->
         title: names.display(&row.key, &row.title),
         account: row.profile_label.as_deref(),
         status: SessionStatus::from_report(&row.state, row.waiting),
+        archived: row.archived,
         reads: row.can_read,
     })
 }

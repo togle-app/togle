@@ -1017,6 +1017,7 @@ fn reported(one: &Listed<'_>, row: &SharedSession, gone: bool) -> Agent {
         title: one.names.display(&row.key, &row.title),
         account: row.profile_label.as_deref(),
         status: SessionStatus::from_report(&row.state, row.waiting),
+        archived: row.archived,
         reads: row.can_read,
     });
     if gone {

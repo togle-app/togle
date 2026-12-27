@@ -95,7 +95,8 @@ fn a_task_ignores_stale_links_to_shells_and_scheduled_runs() {
     assert_eq!(panel.linked_session(&task, &rows), Some(3));
     assert_eq!(task_session(&task, &rows).unwrap().id, 3);
     assert_eq!(panel.linked_session(&task, &rows[..2]), None);
-    assert_eq!(task_status(&task, &rows), TaskStatus::Open);
+    let archived = Default::default();
+    assert_eq!(task_status(&task, &rows, &archived), TaskStatus::Open);
 }
 
 /// The place of a task in the list, with its neighbors.

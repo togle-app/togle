@@ -177,6 +177,7 @@ mod tests {
             can_send: true,
             terminal: true,
             elsewhere: false,
+            archived: false,
             mine: true,
         };
         let last = [

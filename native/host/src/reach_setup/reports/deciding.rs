@@ -46,6 +46,15 @@ impl Computer {
     }
 }
 
+/// A phone leaves an archived session out of what needs its person.
+#[test]
+fn a_phone_learns_that_a_session_is_archived() {
+    let mut computer = Computer::new(Mode::Idle);
+    assert!(computer.shown()[0]["nativeArchived"].is_null());
+    computer.groups.archived.insert(7);
+    assert_eq!(computer.shown()[0]["nativeArchived"], true);
+}
+
 /// CMD-02, CMD-03: one decision counts, and history can't open it again.
 #[test]
 fn a_command_is_decided_once() {

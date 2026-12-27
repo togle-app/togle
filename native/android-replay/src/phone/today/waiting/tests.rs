@@ -84,6 +84,29 @@ fn a_question_comes_before_a_result_and_the_latest_before_the_others() {
 }
 
 #[test]
+fn a_task_of_an_archived_session_needs_nobody() {
+    let archived = |key, state| {
+        let mut row = session(key, state, HOUR);
+        row["nativeArchived"] = json!(true);
+        row
+    };
+    let agents = agents(json!([
+        archived("1", "ready"),
+        archived("2", "waiting"),
+        session("3", "ready", HOUR),
+    ]));
+    let own = personal(json!([
+        own(1, "Put away", false, Some("1")),
+        own(2, "Asked", false, Some("2")),
+        own(3, "Result", false, Some("3")),
+    ]));
+    let found = tasks(&Feeds::default(), Some(&own), &agents);
+    let (waiting, _) = Memory::default().follow(found, &clock(5 * HOUR), HOUR);
+    let titles: Vec<_> = waiting.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles, ["Result"]);
+}
+
+#[test]
 fn what_a_computer_asked_stays_while_it_is_away() {
     let mut agents = agents(json!([
         session("2", "waiting", HOUR),

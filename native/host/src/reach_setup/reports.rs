@@ -357,6 +357,12 @@ pub fn response(
                 if let Some(group) = sections.get(&session.id) {
                     row["nativeGroup"] = json!(group);
                 }
+                if shared
+                    .groups
+                    .is_some_and(|groups| groups.archived.contains(&session.id))
+                {
+                    row["nativeArchived"] = json!(true);
+                }
                 if session.agent_item()
                     && let Some(open) = linked.get(&session.id)
                 {

@@ -26,6 +26,7 @@ fn agent(id: u64, state: State) -> Agent {
         maker: "Codex".into(),
         account: Some("Work".into()),
         state,
+        archived: false,
         reads: true,
     }
 }
@@ -229,6 +230,17 @@ fn an_offline_computer_takes_no_answers() {
     keys.leads("Open task", Press::Devices);
     let enabled: Vec<_> = keys.buttons.iter().map(|button| button.enabled).collect();
     assert_eq!(enabled, [false, false, true]);
+}
+
+#[test]
+fn an_archived_agent_asks_for_nothing() {
+    let mut away = agent(1, State::Waiting);
+    away.archived = true;
+    assert!(!away.asks() && away.active());
+    let computers = [here(vec![away, agent(2, State::Waiting)])];
+    let rows: Vec<Row> = entries(waiting(&computers), &Deaf);
+    let titles: Vec<_> = rows.iter().map(|row| row.request.title.as_str()).collect();
+    assert_eq!(titles, ["Agent 2"]);
 }
 
 #[test]

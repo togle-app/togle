@@ -1,5 +1,5 @@
 use super::*;
-use crate::tasks::{TaskPanel, review::Pager, task_groups, task_status, wall_millis};
+use crate::tasks::{self, TaskPanel, review::Pager, task_groups, wall_millis};
 use eframe::egui;
 use togle_session::{Outside, Session, Task};
 
@@ -25,6 +25,11 @@ fn agent(id: u64, at: u64) -> Session {
     .unwrap();
     row.updated_at = at;
     row
+}
+
+/// How a task stands while nobody has archived a session.
+fn task_status(task: &Task, sessions: &[Session]) -> TaskStatus {
+    tasks::task_status(task, sessions, &Default::default())
 }
 
 /// The place of a task in the list of the page.
@@ -83,6 +88,36 @@ fn a_failed_exit_stays_visible_until_the_next_attempt() {
     );
     task.done = true;
     assert_eq!(task_status(&task, &[failed]), TaskStatus::Resolved);
+}
+
+#[test]
+fn an_archived_session_asks_for_nothing_and_still_works() {
+    use togle_session::AgentStatus::{Failed, Idle, Ready, Waiting, Watching, Working};
+    let task = task(7);
+    let mut row = agent(7, 1_000);
+    let archived = [7].into();
+    for (says, shows) in [
+        (Waiting, TaskStatus::Open),
+        (Failed, TaskStatus::Open),
+        (Ready, TaskStatus::Open),
+        (Idle, TaskStatus::Open),
+        (Working, TaskStatus::Working),
+        (Watching, TaskStatus::Watching),
+    ] {
+        row.set_agent_status(says);
+        let rows = std::slice::from_ref(&row);
+        assert_eq!(
+            tasks::task_status(&task, rows, &archived),
+            shows,
+            "{says:?}"
+        );
+    }
+    // It ended with an error before someone archived it.
+    row.ended = true;
+    row.set_agent_status(Failed);
+    let rows = std::slice::from_ref(&row);
+    assert_eq!(task_status(&task, rows), TaskStatus::Failed);
+    assert_eq!(tasks::task_status(&task, rows, &archived), TaskStatus::Open);
 }
 
 #[test]

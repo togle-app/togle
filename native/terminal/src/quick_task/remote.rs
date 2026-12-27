@@ -415,6 +415,7 @@ mod tests {
             can_send: true,
             terminal: false,
             elsewhere: false,
+            archived: false,
             mine: true,
         });
         remote

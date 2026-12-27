@@ -3153,6 +3153,8 @@ impl Host {
         if !alerts.is_empty()
             && let Ok(groups) = self.groups.read()
         {
+            // Someone put these away.
+            alerts.retain(|alert| !groups.archived.contains(&alert.id.session));
             for alert in &mut alerts {
                 if let Some(title) = groups.titles.get(&alert.id.session) {
                     alert.label.clone_from(title);

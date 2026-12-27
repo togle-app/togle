@@ -23,6 +23,7 @@ fn desk() -> Desk {
         can_send: true,
         terminal: true,
         elsewhere: false,
+        archived: false,
         mine: true,
     }];
     desk

@@ -155,6 +155,7 @@ mod tests {
             maker: "Codex".into(),
             account: None,
             state: *state,
+            archived: false,
             reads: true,
         });
         Computer {

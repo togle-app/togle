@@ -37,6 +37,7 @@ pub(super) fn agent(device: &str, host: &SessionHost<'_>, row: &DeviceTask) -> A
         title: host.title(row),
         account: row.profile_label.as_deref(),
         status: status(row),
+        archived: row.archived,
         reads: row.can_read,
     })
 }

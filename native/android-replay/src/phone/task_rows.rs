@@ -59,7 +59,7 @@ fn activity(done: bool, agent: Option<&DeviceTask>) -> TaskActivity {
     let status = if done {
         TaskStatus::Resolved
     } else {
-        TaskStatus::linked(&agent.state, !agent.pending.is_empty())
+        TaskStatus::linked(&agent.state, !agent.pending.is_empty()).kept(agent.archived)
     };
     TaskActivity::agent(
         status,

@@ -73,6 +73,9 @@ pub struct DeviceTask {
     /// only read along.
     #[serde(default, rename = "nativeElsewhere")]
     pub elsewhere: bool,
+    /// Someone archived it on its computer.
+    #[serde(default, rename = "nativeArchived")]
+    pub archived: bool,
     #[serde(default)]
     background: bool,
     /// The last words of the session, from a computer that shares no more.

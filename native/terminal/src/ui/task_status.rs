@@ -45,6 +45,16 @@ impl TaskStatus {
         }
     }
 
+    /// What the task shows when its session may be archived. Such a session
+    /// asks for nothing and has no result to look at. It can still work.
+    pub fn kept(self, archived: bool) -> Self {
+        match self {
+            Self::Working | Self::Watching | Self::Resolved => self,
+            _ if archived => Self::Open,
+            _ => self,
+        }
+    }
+
     pub fn includes(self, status: Self) -> bool {
         self == status
             || (self == Self::Open && !matches!(status, Self::Resolved | Self::NeedsInput))

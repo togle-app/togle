@@ -131,6 +131,8 @@ pub struct Geni {
     #[cfg(windows)]
     earlier: earlier::Earlier,
     attention: Vec<Attention>,
+    /// Sessions that someone archived. Their questions stay out of it.
+    archived: std::collections::BTreeSet<u64>,
     attention_read: Read,
     /// What someone saw, while the host still notes it, and what it did not
     /// note.
@@ -366,6 +368,7 @@ impl Geni {
         match result {
             Ok(Reply::Attention(attention)) => {
                 self.attention = attention;
+                self.leave_out_archived();
                 self.show_seen();
                 self.error = None;
             }
@@ -374,6 +377,21 @@ impl Geni {
                 self.error = Some("Could not read agent notices.".into());
             }
         }
+    }
+
+    /// Takes the sessions that are archived now. An earlier host still lists
+    /// their questions.
+    pub(crate) fn put_away(&mut self, archived: &std::collections::BTreeSet<u64>) {
+        if self.archived != *archived {
+            self.archived.clone_from(archived);
+            self.leave_out_archived();
+        }
+    }
+
+    fn leave_out_archived(&mut self) {
+        let archived = &self.archived;
+        self.attention
+            .retain(|alert| !archived.contains(&alert.id.session));
     }
 
     /// Returns to the panel after a reload without taking the focus.

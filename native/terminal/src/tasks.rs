@@ -9,7 +9,7 @@ use crate::{
 };
 use eframe::egui;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use togle_native_host::Client;
@@ -155,6 +155,8 @@ pub struct TaskPanel {
     /// Why the last read failed.
     unread: Option<String>,
     status_stamps: BTreeMap<u64, TaskStamp>,
+    /// The archived sessions of this computer. Their tasks need nobody.
+    archived: BTreeSet<u64>,
     latest_change: u64,
     refreshed: Option<Instant>,
     reads: refresh::Pending,
@@ -238,6 +240,7 @@ impl Default for TaskPanel {
             listed: false,
             unread: None,
             status_stamps: BTreeMap::new(),
+            archived: BTreeSet::new(),
             latest_change: 0,
             refreshed: None,
             reads: refresh::Pending::default(),
@@ -343,7 +346,7 @@ pub(crate) fn active_agent(session: &Session) -> bool {
             || session.outside.is_none() && !session.ended)
 }
 
-fn task_status(task: &Task, sessions: &[Session]) -> TaskStatus {
+fn task_status(task: &Task, sessions: &[Session], archived: &BTreeSet<u64>) -> TaskStatus {
     if task.done {
         return TaskStatus::Resolved;
     }
@@ -351,7 +354,7 @@ fn task_status(task: &Task, sessions: &[Session]) -> TaskStatus {
     sessions
         .iter()
         .filter(|row| task.sessions.contains(&row.id) && active_agent(row))
-        .map(TaskStatus::local)
+        .map(|row| TaskStatus::local(row).kept(archived.contains(&row.id)))
         .min_by_key(|status| match status {
             TaskStatus::NeedsInput => 0,
             TaskStatus::Failed => 1,
@@ -371,7 +374,11 @@ fn task_status(task: &Task, sessions: &[Session]) -> TaskStatus {
                     task.sessions.contains(&row.id) && row.agent_item() && row.outside.is_none()
                 })
                 .max_by_key(|row| (row.updated_at, row.id));
-            if last.is_some_and(|row| row.agent_status() == togle_session::AgentStatus::Failed) {
+            let failed = last.is_some_and(|row| {
+                row.agent_status() == togle_session::AgentStatus::Failed
+                    && !archived.contains(&row.id)
+            });
+            if failed {
                 TaskStatus::Failed
             } else {
                 TaskStatus::Open
@@ -493,6 +500,7 @@ impl<'a> Around<'a> {
 
 pub(crate) struct SessionSources<'a> {
     pub local: &'a [Session],
+    pub archived: &'a BTreeSet<u64>,
     pub names: &'a components::SessionNames,
     pub paired: &'a mut PairedSessions,
 }
@@ -873,6 +881,9 @@ impl TaskPanel {
             self.selected = Some(TaskTarget::Shared(host, id));
         }
         self.refresh(ctx, client);
+        if self.archived != *sources.archived {
+            self.archived.clone_from(sources.archived);
+        }
         self.observe_status(sources.local, attention);
         self.here = sources.paired.computer_name().unwrap_or(HERE).to_owned();
         self.load_shared(sources.paired);
@@ -970,7 +981,7 @@ impl TaskPanel {
         match task {
             TaskTarget::Local(id) => {
                 let task = self.tasks.iter().find(|task| task.id == *id)?;
-                Some(task_status(task, sessions))
+                Some(task_status(task, sessions, &self.archived))
             }
             TaskTarget::Shared(..) => {
                 let task = self.shared.iter().find(|row| row.key() == *task)?;
@@ -1016,7 +1027,7 @@ impl TaskPanel {
             if !task.done && !task.sessions.is_empty() && task_session(task, sessions).is_none() {
                 continue;
             }
-            let status = task_status(task, sessions);
+            let status = task_status(task, sessions, &self.archived);
             let request = if status == TaskStatus::NeedsInput {
                 attention
                     .iter()
@@ -1081,6 +1092,7 @@ impl TaskPanel {
             project: self.project.as_deref(),
             query: self.front.find.text(),
             stamps: Some(&self.status_stamps),
+            archived: Some(&self.archived),
             sent: self.expects.as_ref(),
         }
     }
@@ -1327,6 +1339,7 @@ struct TaskScope<'a> {
     project: Option<&'a str>,
     query: &'a str,
     stamps: Option<&'a BTreeMap<u64, TaskStamp>>,
+    archived: Option<&'a BTreeSet<u64>>,
     /// The task whose agent just got something to do.
     sent: Option<&'a (TaskTarget, Instant)>,
 }
@@ -1366,12 +1379,15 @@ fn task_groups<'a>(
     scope: TaskScope<'_>,
 ) -> (TaskRows<'a>, TaskRows<'a>) {
     let query = scope.query.trim().to_lowercase();
+    let none = BTreeSet::new();
+    let archived = scope.archived.unwrap_or(&none);
     let mut ordered: Vec<_> = tasks
         .iter()
         .rev()
         .filter_map(|task| {
             let target = TaskTarget::Local(task.id);
-            let status = expected(&target, task_status(task, sessions), scope.sent);
+            let status = task_status(task, sessions, archived);
+            let status = expected(&target, status, scope.sent);
             if scope.status.is_some_and(|filter| !filter.includes(status)) {
                 return None;
             }

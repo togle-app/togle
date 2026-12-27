@@ -67,7 +67,7 @@ fn speaks<'a>(
 }
 
 fn status(row: &DeviceTask) -> TaskStatus {
-    TaskStatus::linked(&row.state, !row.pending.is_empty())
+    TaskStatus::linked(&row.state, !row.pending.is_empty()).kept(row.archived)
 }
 
 fn activity(done: bool, agent: Option<&DeviceTask>) -> TaskActivity {

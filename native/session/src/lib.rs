@@ -3198,6 +3198,9 @@ pub struct SharedSession {
     /// Its agent runs in a window that Togle did not open.
     #[serde(default, skip_serializing_if = "is_false")]
     pub elsewhere: bool,
+    /// Someone archived it on that device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
     /// Togle runs its agent on that device.
     #[serde(default, skip_serializing_if = "is_false")]
     pub mine: bool,

@@ -57,6 +57,7 @@ impl Launcher {
             },
             SessionSources {
                 local: &self.sessions,
+                archived: self.agents.archived(),
                 names: &self.agents.names,
                 paired: &mut self.paired,
             },

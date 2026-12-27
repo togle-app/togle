@@ -162,6 +162,10 @@ impl AgentList {
         self.groups.archived.contains(&session)
     }
 
+    pub(super) fn archived(&self) -> &BTreeSet<u64> {
+        &self.groups.archived
+    }
+
     /// What someone calls a session, also when no agent runs in it.
     pub(super) fn title(&self, session: &Session) -> String {
         self.groups.title(session)

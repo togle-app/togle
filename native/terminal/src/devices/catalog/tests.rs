@@ -23,6 +23,7 @@ fn row(key: &str) -> SharedSession {
         can_send: true,
         terminal: true,
         elsewhere: false,
+        archived: false,
         mine: true,
     }
 }

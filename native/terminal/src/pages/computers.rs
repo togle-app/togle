@@ -42,6 +42,8 @@ pub struct Agent {
     pub maker: String,
     pub account: Option<String>,
     pub state: State,
+    /// Someone put it away, so it asks for nothing.
+    pub archived: bool,
     /// Togle can read what it says.
     pub reads: bool,
 }
@@ -55,10 +57,16 @@ pub struct Reported<'a> {
     pub title: &'a str,
     pub account: Option<&'a str>,
     pub status: SessionStatus,
+    pub archived: bool,
     pub reads: bool,
 }
 
 impl Agent {
+    /// It asks its person something.
+    pub fn asks(&self) -> bool {
+        self.state == State::Waiting && !self.archived
+    }
+
     /// It works or waits, so it needs its computer now.
     pub fn active(&self) -> bool {
         matches!(
@@ -83,6 +91,7 @@ impl Agent {
             },
             account: account_badge(row.account, &title, provider).map(str::to_owned),
             state: state(row.status),
+            archived: row.archived,
             reads: row.reads,
             title,
         }
@@ -206,6 +215,7 @@ mod tests {
             maker: String::new(),
             account: None,
             state,
+            archived: false,
             reads: true,
         };
         let rows = ordered(vec![
@@ -230,6 +240,7 @@ mod tests {
                 title,
                 account: Some("Work"),
                 status,
+                archived: false,
                 reads: true,
             })
         };

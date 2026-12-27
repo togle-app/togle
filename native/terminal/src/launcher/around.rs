@@ -244,8 +244,10 @@ impl Launcher {
     /// current behind the one that shows.
     fn follow_work(&mut self, ctx: &Context) {
         self.refresh_sessions(ctx);
+        self.geni.put_away(self.agents.archived());
         let sources = SessionSources {
             local: &self.sessions,
+            archived: self.agents.archived(),
             names: &self.agents.names,
             paired: &mut self.paired,
         };

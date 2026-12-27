@@ -104,6 +104,11 @@ impl TaskPanel {
         }
     }
 
+    /// Whether someone archived this session here.
+    pub(crate) fn is_archived(&self, session: u64) -> bool {
+        self.archived.contains(&session)
+    }
+
     /// The open task that an agent works on, with its title.
     pub(crate) fn linked(
         &self,
@@ -275,6 +280,40 @@ mod tests {
         assert!(panel.has_open_task(Some("server"), 46));
         assert!(!panel.has_open_task(Some("other"), 46));
         assert!(panel.has_open_task(None, 13) && !panel.has_open_task(None, 46));
+    }
+
+    #[test]
+    fn a_task_of_an_archived_session_needs_nobody() {
+        let mut panel = TaskPanel {
+            tasks: vec![
+                task(1, &[11], false, 100),
+                task(2, &[12, 13], false, 90),
+                task(3, &[14], false, 80),
+            ],
+            ..Default::default()
+        };
+        let sessions = [
+            agent(11, 0, false),
+            agent(12, 0, false),
+            agent(13, 1, false),
+            agent(14, 0, true),
+        ];
+        let seen = |panel: &TaskPanel| -> Vec<_> {
+            let rows = panel.pending(&sessions).into_iter();
+            rows.map(|row| (row.title, row.waits, row.session))
+                .collect()
+        };
+        assert_eq!(seen(&panel).len(), 2);
+        // Its other session still has a result.
+        panel.archived = [11, 13].into();
+        assert_eq!(seen(&panel), [("Task 2".into(), false, Some(12))]);
+        panel.archived = [11, 12, 13, 14].into();
+        assert!(seen(&panel).is_empty());
+        let status = |id| panel.status(&TaskTarget::Local(id), &sessions);
+        assert_eq!(status(1), Some(TaskStatus::Open));
+        assert_eq!(status(3), Some(TaskStatus::Working));
+        panel.archived.clear();
+        assert_eq!(seen(&panel).len(), 2);
     }
 
     #[test]

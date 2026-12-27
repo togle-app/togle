@@ -125,7 +125,7 @@ pub fn entries<T: Clone, L: Clone>(
     for computer in computers {
         let agents = computer.agents.iter();
         let alone = agents
-            .filter(|agent| agent.state == State::Waiting && !known.contains(&&agent.place))
+            .filter(|agent| agent.asks() && !known.contains(&&agent.place))
             .map(|agent| of_agent(computer, many, agent, ears));
         rows.extend(alone);
     }

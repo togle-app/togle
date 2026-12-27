@@ -1000,6 +1000,7 @@ fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
                 && note["nativeDesktopTerminal"] == true
                 && row["remoteTerminal"] == true,
             elsewhere: row["nativeElsewhere"] == true,
+            archived: row["nativeArchived"] == true,
             mine: row["mine"] == true,
         });
     }

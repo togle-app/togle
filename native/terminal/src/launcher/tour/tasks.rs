@@ -38,6 +38,10 @@ pub struct Changes {
     formats: bool,
     /// The turn of the first agent is over, and a command of it still runs.
     left: bool,
+    /// The sessions that someone archived.
+    archived: BTreeSet<u64>,
+    /// How often someone changed the groups.
+    groups: u64,
 }
 
 /// Replies with formats: one line, one that wraps, and a list with code.
@@ -262,6 +266,25 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
         "control_turn" => {
             work.changes.stopped.insert(number(action, "session"));
             ok()
+        }
+        "agent_groups" | "change_agent_groups" => {
+            let change = &action["change"];
+            let Changes {
+                archived, groups, ..
+            } = &mut work.changes;
+            if change["kind"] == "archive" {
+                let session = number(change, "session");
+                *groups += 1;
+                if change["archived"] == true {
+                    archived.insert(session);
+                } else {
+                    archived.remove(&session);
+                }
+            }
+            reply(
+                "agent_groups",
+                json!({"version": 1 + *groups, "archived": archived}),
+            )
         }
         "launch_profile" => {
             work.changes.started = true;
@@ -525,6 +548,17 @@ fn tour_of_tasks_writes_to_an_agent() {
     tour.see("Stop working");
 }
 
+/// How many things wait for a person.
+#[track_caller]
+fn asks(tour: &Tour) -> usize {
+    let texts = tour.texts();
+    let mut counts = texts.iter().filter_map(|text| {
+        let text = text.strip_prefix("Today, ")?;
+        text.strip_suffix(" waiting for you")?.parse().ok()
+    });
+    counts.next().unwrap_or_else(|| panic!("{texts:#?}"))
+}
+
 /// A session whose turn is over waits for the command that it started. Its
 /// task, its row and its header say so, and nothing asks a person for input.
 #[test]
@@ -539,15 +573,6 @@ fn tour_of_tasks_waits_for_a_command_that_still_runs() {
             let text = node.label().or_else(|| node.value());
             !node.supports_action(Click) && text == Some(words)
         })
-    };
-    // How many things wait for a person.
-    let asks = |tour: &Tour| -> usize {
-        let texts = tour.texts();
-        let mut counts = texts.iter().filter_map(|text| {
-            let text = text.strip_prefix("Today, ")?;
-            text.strip_suffix(" waiting for you")?.parse().ok()
-        });
-        counts.next().unwrap_or_else(|| panic!("{texts:#?}"))
     };
     tour.press("Fix dates in CSV exports");
     tour.see("The fix is ready for review.");
@@ -584,6 +609,36 @@ fn tour_of_tasks_waits_for_a_command_that_still_runs() {
         !says(tour, "Waiting") && !tour.offers("End the running command")
     });
     tour.until("the result counts again", |tour| asks(tour) == before);
+}
+
+/// Someone archives a session whose result waits for them. Today stops asking
+/// for it, and its task stays in the list.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_of_today_leaves_out_archived_sessions() {
+    let Some(mut tour) = Tour::tasks(1440., 900.) else {
+        return;
+    };
+    let result = "Fix dates in CSV exports";
+    tour.press("Today");
+    tour.see("Needs your attention");
+    tour.see(result);
+    let before = asks(&tour);
+    tour.picture("today-before-archive");
+    tour.session("Storefront, Linked task");
+    tour.press("Manage session");
+    tour.press("Archive session");
+    tour.until("nobody has to look at it", |tour| asks(tour) == before - 1);
+    tour.press("Today");
+    tour.see("Needs your attention");
+    assert_eq!(tour.count(result), 0, "{:#?}", tour.texts());
+    tour.see("Review the welcome screen");
+    tour.picture("today-after-archive");
+    // The task stays in its list, and it has nothing to review.
+    tour.press("Tasks");
+    tour.see(result);
+    assert_eq!(tour.count("Ready for review"), 0, "{:#?}", tour.texts());
+    tour.picture("tasks-after-archive");
 }
 
 /// The question of an agent stands in the conversation with its answers.

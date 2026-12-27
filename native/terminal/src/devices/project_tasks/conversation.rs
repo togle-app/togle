@@ -56,7 +56,7 @@ fn status(task: &PairedProjectTask, row: Option<&SharedSession>) -> TaskStatus {
     if task.done {
         TaskStatus::Resolved
     } else if let Some(row) = row {
-        TaskStatus::linked(&row.state, row.waiting)
+        TaskStatus::linked(&row.state, row.waiting).kept(row.archived)
     } else {
         TaskStatus::Open
     }
