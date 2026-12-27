@@ -471,8 +471,15 @@ impl State {
         let presses = port.interrupts().wrapping_add(self.hold.stops);
         let working = self.status == prompt::Prompt::Working;
         self.stopped.watch(working, presses, asked);
-        let said = self.evidence.commands_since().is_some();
-        self.status.rests() && (said || self.stopped.left(agent))
+        if self.evidence.commands_since().is_some() {
+            // The program says it itself. A screen that Togle can't read for
+            // a moment doesn't change that.
+            return !matches!(
+                self.status,
+                prompt::Prompt::Waiting | prompt::Prompt::Working
+            );
+        }
+        self.status.rests() && self.stopped.left(agent)
     }
 
     /// Someone ended the last turn. An agent does not start the next one.

@@ -984,7 +984,17 @@ mod tests {
         show(Mode::Working);
         assert_eq!(says("idle"), rests);
         show(Mode::Idle);
-        assert_eq!(says("shell"), (false, 0, true), "a command still runs");
+        let left = (false, 0, true);
+        assert_eq!(says("shell"), left, "a command still runs");
+        // The screen shows no prompt that Togle knows. The command still runs.
+        show(Mode::Working);
+        assert_eq!(says("shell"), left);
+        let status = cli.journal.live().agent_status;
+        assert_eq!(status, Some(togle_session::AgentStatus::Watching));
+        show(Mode::Asking);
+        assert_eq!(says("shell"), (false, 1, false), "a question comes first");
+        show(Mode::Idle);
+        assert_eq!(says("shell"), left);
         assert_eq!(says("idle"), rests);
         assert!(cli.journal.take_finished_turn());
         assert!(!cli.journal.take_finished_turn(), "one turn, one notice");
