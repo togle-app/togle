@@ -119,6 +119,8 @@ fn tree(scene: Scene) -> Tree {
                 };
                 Branch::Session(Session {
                     key: one.key.into(),
+                    // The design shows only what kind of session it is.
+                    mark: None,
                     symbol: one.symbol,
                     title: one.title.into(),
                     account: one.account.into(),

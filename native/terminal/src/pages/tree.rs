@@ -1,6 +1,10 @@
 //! The sessions of every computer: a tree in the sidebar, and a wide list of
 //! them with a search and filters.
-use crate::{theme::Palette, ui::Symbol, view::*};
+use crate::{
+    theme::Palette,
+    ui::{AgentMark, Symbol},
+    view::*,
+};
 use egui::{Color32, Id};
 use taffy::prelude::{AlignItems, JustifyContent};
 
@@ -99,6 +103,11 @@ pub struct Starters {
 
 pub struct Session {
     pub key: String,
+    /// The agent in it. A terminal has none, and neither has an agent that
+    /// nobody can name.
+    pub mark: Option<AgentMark>,
+    /// Stands in the place of a missing mark. The one of a linked task stays
+    /// beside a mark.
     pub symbol: Symbol,
     pub title: String,
     /// Only the wide list has room for it.
@@ -499,6 +508,7 @@ fn starters<'a, A>(
 
 fn session<'a>(p: &'static Palette, one: &'a Session, look: Look) -> Part<'a> {
     let chosen = one.chosen;
+    let ink = if chosen { p.accent } else { p.muted };
     press(p)
         .wide()
         .min_h(look.hit)
@@ -530,12 +540,21 @@ fn session<'a>(p: &'static Palette, one: &'a Session, look: Look) -> Part<'a> {
         })
         .on(TreeAction::Session(one.key.clone()))
         .kids([
-            icon(one.symbol, 15.).ink(if chosen { p.accent } else { p.muted }),
+            match one.mark {
+                Some(mark) => draw(15., 15., move |painter, place, ink| {
+                    mark.draw(painter, place, mark.row_ink(ink));
+                })
+                .ink(ink),
+                None => icon(one.symbol, 15.).ink(ink),
+            },
             text(&one.title)
                 .when(chosen, |el| el.weight(610))
                 .ellipsis()
                 .grow(),
         ])
+        .kid_if(one.mark.is_some() && one.symbol == Symbol::Tasks, || {
+            icon(Symbol::Tasks, 13.).ink(ink)
+        })
         .kid_if(one.geni, || geni_tag(p, chosen))
         .kid_if(!one.geni && look.roomy && !one.account.is_empty(), || {
             small(p, &one.account).nowrap()
