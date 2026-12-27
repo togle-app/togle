@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Rgb, terminal_look::TerminalLook};
-use egui::{Context, Pos2, Visuals, pos2, vec2};
+use egui::{Context, Pos2, Visuals, epaint::ClippedShape, pos2, vec2};
 use togle_session::ColorSource;
 
 fn cell(text: &str) -> Cell {
@@ -149,6 +149,22 @@ fn a_moved_line_keeps_its_letters_at_every_scale_of_a_screen() {
     }
 }
 
+/// The lines of a box and below letters, apart from everything else. Egui draws
+/// a rectangle of up to two pixels as a line and a thicker one as an area. Both
+/// cover the same pixels, but the last digits decide it for exactly two.
+fn thin_lines(shapes: Vec<ClippedShape>, scale: f32) -> (Vec<(Rect, Color32)>, Vec<ClippedShape>) {
+    let mut thin = Vec::new();
+    let mut rest = shapes;
+    rest.retain(|shape| match &shape.shape {
+        Shape::Rect(line) if line.rect.size().min_elem() * scale < 2.5 => {
+            thin.push((line.rect, line.fill));
+            false
+        }
+        _ => true,
+    });
+    (thin, rest)
+}
+
 #[test]
 fn a_moved_line_lies_on_the_same_pixels_as_a_new_one() {
     for scale in [1., 1.25, 1.5, 1.75, 2.] {
@@ -157,12 +173,21 @@ fn a_moved_line_lies_on_the_same_pixels_as_a_new_one() {
             screen.draw();
             screen.frame.rows.rotate_left(lines);
             let (moved, shapes) = screen.draw();
+            let (thin, shapes) = thin_lines(shapes, scale);
             let shown = screen.ctx.tessellate(shapes, scale);
             screen
                 .ctx
                 .memory_mut(|memory| memory.caches.cache::<cache::Pages>().evict_cache());
             let (new, shapes) = screen.draw();
+            let (new_thin, shapes) = thin_lines(shapes, scale);
             let fresh = screen.ctx.tessellate(shapes, scale);
+            assert!(!thin.is_empty());
+            assert_eq!(thin.len(), new_thin.len());
+            for ((a, ink), (b, new_ink)) in thin.iter().zip(&new_thin) {
+                let apart = (a.min - b.min).abs().max((a.max - b.max).abs()).max_elem();
+                assert!(apart * scale < 0.01, "{a} and {b} at a scale of {scale}");
+                assert_eq!(ink, new_ink);
+            }
             assert!(
                 !Arc::ptr_eq(&moved.rows[0], &new.rows[0]),
                 "it is laid out anew"
