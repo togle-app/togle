@@ -3,7 +3,7 @@
 //! screen takes longer than a key may wait, so it is written after that.
 use super::{Later, change, gone, links, picture, refused, turned_out};
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::{Arc, Mutex, Weak};
 use togle_native_reach::Sent;
 
@@ -186,6 +186,7 @@ fn writes() {
 mod tests {
     use super::*;
     use crate::renderer::Snapshot;
+    use serde_json::json;
     use togle_session::{Cell, CellStyle, Frame, Rgb, Screen};
 
     /// `here` belongs to the view that it comes from.

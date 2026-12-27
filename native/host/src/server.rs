@@ -3534,7 +3534,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
             let _doing = doing("tick");
             // Nobody waits for the saves of the clock.
             let _saves = save::Scope::open();
-            terminals.look(None);
+            terminals.look_ahead(None);
             let mut host = host.lock().unwrap();
             if !gate_closed(host.update_gate.as_deref()) && host.recover_workspace().is_ok() {
                 timed("tick_jobs", || ahead::only(|| host.tick_jobs()));

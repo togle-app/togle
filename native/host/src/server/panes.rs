@@ -247,7 +247,11 @@ mod tests {
         /// terminal 7 ends with this number.
         fn hears(&mut self) -> Result<Vec<Value>> {
             let folder = self.folder.clone();
-            let room = Room { keys: 8, rest: 8 };
+            let room = Room {
+                keys: 8,
+                rest: 8,
+                apart: Duration::ZERO,
+            };
             let said = self.as_phone(|host, peer| {
                 let terminals = &mut host.device_terminals;
                 let mut asked = terminals.asks(&host.sessions, Instant::now(), room);
@@ -287,7 +291,7 @@ mod tests {
         }
 
         /// So many letters are on the next picture of the terminal 7.
-        fn taken(&mut self) -> Result<u64> {
+        fn shown(&mut self) -> Result<u64> {
             loop {
                 if let Some(taken) = self.hears_of(7)?["frame"]["taken"].as_u64() {
                     return Ok(taken);
@@ -372,23 +376,27 @@ mod tests {
         while state.process.send(b"x".to_vec()).is_ok() {}
         // The keys of the phone find no room, and it waits for a word.
         state.process.prints(b"more");
-        let mut phone = LiveTerminal::new(shell.follow(true)?, 1, true, Instant::now());
+        let lease = shell.follow(true)?;
+        let mut phone = LiveTerminal::new(lease.clone(), 1, true, Instant::now());
         for words in ["di", "r\r"] {
             let keys = types(&mut phone, words)?;
             assert_eq!(shell.hands(&keys)?, None);
+            let terminals = &mut shell.host.device_terminals;
+            terminals.keep_keys(&lease, Duration::from_secs(20));
         }
         assert!(typed.try_iter().all(|key| key == b"x"));
         let since = Instant::now();
         let keys = loop {
             let notes = shell.hears()?;
             assert!(notes.iter().all(|note| note["code"].is_null()), "{notes:?}");
-            asked
-                .try_iter()
-                .try_for_each(|()| show.send(screen("\n❯ ")))?;
+            // It comes only after a round, so nobody waits in one for it.
+            let open = asked.try_iter().count();
             if let Ok(keys) = typed.try_recv() {
+                assert_eq!(open, 0, "The host waited for a picture");
                 break keys;
             }
-            assert!(since.elapsed() < Duration::from_secs(10), "They wait on");
+            (0..open).try_for_each(|_| show.send(screen("\n❯ ")))?;
+            assert!(since.elapsed() < Duration::from_secs(20), "They wait on");
         };
         assert_eq!(keys, b"dir\r");
         Ok(())
@@ -410,7 +418,10 @@ mod tests {
         thread::sleep(Duration::from_millis(120));
         show.send(screen("\nearlier"))?;
         show.send(screen("\ndir"))?;
-        assert_eq!((shell.taken()?, shell.taken()?), (0, 3));
+        assert_eq!(shell.shown()?, 0);
+        // It went out in a later round, and still counts as an echo of now.
+        assert!(shell.host.device_terminals.echoed());
+        assert_eq!(shell.shown()?, 3);
         Ok(())
     }
 
@@ -418,9 +429,16 @@ mod tests {
     fn a_terminal_that_shows_nothing_new_uses_no_turn() -> Result<()> {
         let (mut shell, _typed) = Followed::two(Renderer::unchanged(), shows("\nwords"))?;
         let lease = shell.follow(true)?;
-        // By then the phone knows what else belongs to the terminal 7.
-        let note = shell.hears_of(8)?;
-        assert_eq!(note["frame"]["reset"], true, "{note}");
+        // The first word says what else belongs to a terminal.
+        let since = Instant::now();
+        let mut heard = [false; 2];
+        while heard != [true; 2] {
+            for note in shell.hears()? {
+                heard[0] |= comes_from(&note, 7);
+                heard[1] |= comes_from(&note, 8) && note["frame"]["reset"] == true;
+            }
+            assert!(since.elapsed() < Duration::from_secs(20), "{heard:?}");
+        }
         let until = Instant::now() + SOON;
         while Instant::now() < until {
             shell.host.sessions[&7].process.prints(b"same");
@@ -432,7 +450,7 @@ mod tests {
         let mut phone = LiveTerminal::new(lease, 1, true, Instant::now());
         let keys = types(&mut phone, "dir")?;
         assert_eq!(shell.hands(&keys)?, None);
-        assert_eq!(shell.taken()?, 3);
+        assert_eq!(shell.shown()?, 3);
         Ok(())
     }
 
@@ -476,7 +494,7 @@ mod tests {
         let (typed, rest) = shell.as_phone(|host, _| {
             let terminals = &mut host.device_terminals;
             terminals.notice(&host.sessions, now);
-            let none = Room { keys: 1, rest: 0 };
+            let none = Room::of(9);
             let said = terminals.speak(now + SOON, none, |_, _, _| Some(()));
             assert!(said.is_empty());
             terminals.due(now + SOON)

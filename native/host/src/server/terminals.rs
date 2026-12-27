@@ -173,7 +173,7 @@ impl Terminals {
     /// Looks at the agents that drew something, for whoever shows next what
     /// they do. All are asked at once, so their waits do not add up. `session`
     /// is the only one that counts.
-    pub fn look(&self, session: Option<u64>) {
+    pub fn look_ahead(&self, session: Option<u64>) {
         let until = Instant::now() + patience();
         // One that draws again meanwhile gets another look.
         for _ in 0..2 {
@@ -194,7 +194,7 @@ impl Terminals {
     /// The same for `work`, which takes the session table then and waits for
     /// no renderer.
     pub fn ahead<T>(&self, session: Option<u64>, work: impl FnOnce() -> T) -> T {
-        self.look(session);
+        self.look_ahead(session);
         ahead::only(work)
     }
 
@@ -352,7 +352,7 @@ mod tests {
         cli::scripted::screen,
         renderer::{Renderer, with_patience},
     };
-    use std::{sync::mpsc, thread};
+    use std::{sync::mpsc, thread, time::Duration};
     use togle_session::Screen;
 
     fn terminal(id: u64) -> Result<Process> {

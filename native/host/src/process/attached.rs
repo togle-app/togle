@@ -10,7 +10,7 @@ mod tests;
 use line::Line;
 pub(super) use screen::Editor;
 use std::time::{Duration, Instant};
-use togle_session::{Frame, Provider};
+use togle_session::Provider;
 
 const CLEAR_LINE: &[u8] = b"\x05\x15"; // End, then erase back to the start.
 /// The rest of a cursor key can follow its Escape so long. What comes later is

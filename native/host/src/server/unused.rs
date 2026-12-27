@@ -75,7 +75,7 @@ mod tests {
         // It can be a question.
         host.sessions[&7].process.prints(b"more");
         assert!(!ahead::only(|| host.rests(7)));
-        host.terminals.look(None);
+        host.terminals.look_ahead(None);
         assert!(ahead::only(|| host.rests(7)));
         Ok(())
     }

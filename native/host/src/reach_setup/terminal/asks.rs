@@ -1,7 +1,7 @@
 //! What the host needs from a renderer before a device hears of a terminal, or
 //! before its keys go in. It only asks while it holds its table and waits
 //! beside it. Then it goes on, if everything is as it was.
-use super::{Burst, Room, SessionState, Terminals};
+use super::{Burst, Room, SessionState, Terminals, View};
 use crate::process::picture::Coming;
 use std::{collections::BTreeMap, time::Instant};
 
@@ -16,8 +16,8 @@ impl Terminals {
         room: Room,
     ) -> BTreeMap<String, Coming> {
         self.notice(sessions, now);
-        let (rest, tell) = (self.rest, self.tell.clone());
-        let asked = self.speak(now, room, |terminals, _, id| {
+        let tell = self.tell.clone();
+        let asked = self.asking(now, room, |terminals, _, id| {
             let lease = terminals.leases.get_mut(id)?;
             let live = lease.live.as_mut()?;
             let process = &sessions.get(&lease.session)?.process;
@@ -46,9 +46,21 @@ impl Terminals {
             lease.coming = Some(coming);
             None
         });
-        // Nobody heard anything yet.
-        self.rest = rest;
         asked.into_iter().map(|(_, asked)| asked).collect()
+    }
+
+    /// `speak` for whoever only asks. Nobody hears anything yet, so this uses
+    /// up no turn.
+    pub(super) fn asking<T>(
+        &mut self,
+        now: Instant,
+        room: Room,
+        ask: impl FnMut(&mut Self, &View, &str) -> Option<T>,
+    ) -> Vec<(View, T)> {
+        let turns = (self.rest, self.echo.clone());
+        let asked = self.speak(now, room, ask);
+        (self.rest, self.echo) = turns;
+        asked
     }
 
     /// Before a request that waited goes through the table again.

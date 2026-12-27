@@ -1,5 +1,6 @@
 //! When a viewer hears of a terminal that it follows. It gets each new screen
 //! without asking, and with it which of its keys the program has.
+use crate::reach_setup::pace::EVEN;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -9,11 +10,12 @@ use std::{
 const DRAWS: Duration = Duration::from_millis(5);
 /// While a key, wheel or pointer event is being drawn, let the first
 /// few replies follow the display. If a viewer falls one acknowledgement
-/// batch behind, coalesce again instead of filling its entire window.
+/// batch behind, coalesce again instead of filling its entire window. Only a
+/// few go out like this after each other, see `Pace`.
 const INTERACTIVE: Duration = Duration::from_millis(16);
 const INTERACTIVE_WINDOW: usize = 4;
 /// The time between two screens while someone types there.
-const TYPING: Duration = Duration::from_millis(40);
+const TYPING: Duration = EVEN;
 /// Streaming output can use up to 23 of the 26 unsolicited messages
 /// available each second. Back off after one unconfirmed batch so slow
 /// viewers see the latest output rather than a queue of intermediate frames.
@@ -193,6 +195,11 @@ impl Live {
         }
         let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
         due(self.screen(now)) || due(self.word())
+    }
+
+    /// Whether a screen went out at this time or later.
+    pub fn drew(&self, now: Instant) -> bool {
+        self.at >= now
     }
 
     /// The program was asked for its screen. None says that it is the same.

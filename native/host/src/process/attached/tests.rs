@@ -1,5 +1,6 @@
 use super::*;
 use Provider::*;
+use togle_session::Frame;
 use togle_session::{Cell, Rgb};
 
 fn frame(rows: &[&str]) -> Frame {
