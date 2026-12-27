@@ -493,9 +493,16 @@ impl Screen {
             let (pressed, released) = (pointer.primary_pressed(), pointer.primary_released());
             (pressed, released, pointer.interact_pos())
         });
+        // The rows seldom fill the room. A screen for a smaller pane leaves
+        // even more of it empty.
+        let rows = if look.fit {
+            room.intersect(touched.response.rect)
+        } else {
+            room
+        };
         let beside = at
             .filter(|_| pressed)
-            .filter(|at| around.contains(*at) && !room.contains(*at) && !track.contains(*at))
+            .filter(|at| around.contains(*at) && !rows.contains(*at) && !track.contains(*at))
             .is_some_and(|_| ui.is_enabled() && ui.rect_contains_pointer(around));
         if pressed {
             self.beside = beside;
@@ -1002,6 +1009,9 @@ impl Screen {
             // Files can take longer on their way to another computer.
             self.since = now;
         } else if !self.after.is_empty() && now - self.since >= BEHIND {
+            // The next line must not wait for it, and a late answer is for
+            // nobody.
+            self.clip = None;
             self.lose_waiting(SLOW);
         }
         if self.clip.is_some() || look.uploads {
@@ -1583,8 +1593,9 @@ mod tests {
 
     #[test]
     fn a_click_beside_the_letters_leaves_the_keyboard_here() {
-        let at = pos2(8., 150.);
-        for quick in [false, true] {
+        // The second one is below the last row.
+        let places = [pos2(8., 50.), pos2(50., 150.)];
+        for (at, quick) in places.into_iter().flat_map(|at| [(at, false), (at, true)]) {
             let mut stage = Stage::new(Wheel::History);
             stage.screen.pad = vec2(20., 10.);
             stage.ctx.memory_mut(|memory| memory.stop_text_input());
@@ -2428,7 +2439,7 @@ mod tests {
             ..LOOK
         };
         let mut stage = Stage::new(Wheel::History);
-        let (_send, read) = std::sync::mpsc::sync_channel(1);
+        let (send, read) = std::sync::mpsc::sync_channel(1);
         stage.screen.clip = Some(read);
         stage.frame(&LOOK, vec![text("hi")]);
         assert_eq!(stage.screen.rest.why(), None);
@@ -2436,6 +2447,13 @@ mod tests {
         stage.frame(&LOOK, vec![]);
         assert_eq!(stage.screen.rest.why(), Some(SLOW));
         assert_eq!(stage.frame(&LOOK, vec![text("s")]).words, "");
+        // The next line does not wait for that clipboard.
+        let enter = key(Key::Enter, Modifiers::NONE);
+        assert_eq!(stage.frame(&LOOK, vec![enter]).words, "");
+        assert_eq!(stage.frame(&LOOK, vec![text("ls")]).words, "ls");
+        // Its late answer goes nowhere.
+        assert!(send.send(Ok(Clip::Words("late".into()))).is_err());
+        assert_eq!(stage.frame(&LOOK, vec![]).words, "");
 
         // Large files can take longer to the other computer.
         let mut stage = behind_a_paste(&[vec![text("hi")]]);
