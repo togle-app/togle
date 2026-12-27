@@ -228,6 +228,8 @@ impl Writes {
 struct Batch {
     changed: bool,
     marks: TerminalMarks,
+    /// The count of the newest screen. Without a new one it says that the one
+    /// from before still stands.
     frame_taken: Option<u64>,
     taken: Option<u64>,
 }
@@ -248,6 +250,8 @@ fn apply_batch(
             batch.frame_taken = update.taken;
             batch.marks = update.marks;
             batch.changed = true;
+        } else if update.still && !batch.changed {
+            batch.frame_taken = batch.frame_taken.max(update.taken);
         }
     }
     Ok(batch)
@@ -881,6 +885,7 @@ mod tests {
             place: None,
             above: None,
             taken,
+            still: false,
         }
     }
 
@@ -908,6 +913,25 @@ mod tests {
         let only = apply_batch(vec![update("", Some(2))], |_| panic!()).unwrap();
         assert!(!only.changed);
         assert_eq!((only.frame_taken, only.taken), (None, Some(2)));
+    }
+
+    #[test]
+    fn a_receipt_counts_for_the_screen_from_before_when_it_still_stands() {
+        let still = |taken| TerminalUpdate {
+            still: true,
+            ..update("", Some(taken))
+        };
+        let only = apply_batch(vec![still(2), update("", Some(3))], |_| panic!()).unwrap();
+        assert!(!only.changed);
+        assert_eq!((only.frame_taken, only.taken), (Some(2), Some(3)));
+        // A new screen in the same batch keeps its own count.
+        for updates in [
+            vec![still(2), update("$ ", Some(1))],
+            vec![update("$ ", Some(1)), still(2)],
+        ] {
+            let batch = apply_batch(updates, |_| Ok(())).unwrap();
+            assert_eq!((batch.frame_taken, batch.taken), (Some(1), Some(2)));
+        }
     }
 
     #[test]

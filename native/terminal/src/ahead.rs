@@ -4,7 +4,8 @@
 //! Only what is sure to come is shown. The input box of an agent program shows
 //! what someone types. Every other program has to show one letter first, and
 //! again after each key that can change what typing means. So a password
-//! stays hidden.
+//! stays hidden. A shell prompt that has shown letters is known again when it
+//! comes back after Enter.
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -66,6 +67,13 @@ pub struct Ahead {
     proven: Option<u32>,
     /// A guess was wrong. Not even the box of an agent is trusted now.
     doubt: bool,
+    /// The end of an Enter that left an empty box behind. Until the program
+    /// surely had it, this can be the redraw in front of a question.
+    asked: Option<u64>,
+    /// The cells of a shell prompt that has shown typed letters.
+    prompt: Option<Vec<Cell>>,
+    /// All bytes up to the last Enter, if only its own line was on its way.
+    entered: Option<u64>,
     /// This box has the keys of vim.
     vim: bool,
     /// The end of a key that the program has read and not shown, and since
@@ -184,6 +192,9 @@ impl Ahead {
             .as_ref()
             .is_some_and(|base| base.place().is_some());
         for (key, bytes) in keys {
+            // With two lines on their way nobody knows whose prompt comes.
+            let own = |open: &Open| open.run == self.run && open.key != Key::Other;
+            let line = key == Key::Enter && self.open.iter().all(own);
             self.sent += bytes as u64;
             if self.open.len() == MOST {
                 self.forget();
@@ -199,6 +210,13 @@ impl Ahead {
             let words = matches!(key, Key::Letter(_) | Key::Wide(_) | Key::Back | Key::Left);
             let same = words || matches!(key, Key::Right | Key::Still);
             self.run += u32::from(!same);
+            if key == Key::Enter {
+                self.entered = line.then_some(self.sent);
+                let row = self.picture.as_ref().map(|picture| &picture.cells);
+                if spot::mutes(frame.rows.iter().chain(row)) {
+                    self.prompt = None;
+                }
+            }
         }
         self.draw(now);
     }
@@ -232,6 +250,22 @@ impl Ahead {
             self.late = Some((open.end, now));
             let due = self.due(&open, now);
             self.until = Some(self.until.map_or(due, |until| until.min(due)));
+        }
+    }
+
+    /// The other computer looked again when the program had `taken` bytes for
+    /// a while, and `frame` still was its newest screen. The receipt for them
+    /// comes after this. A slow program can still be busy with these keys, so
+    /// one that nothing shows yet waits for its echo as before.
+    pub fn still(&mut self, frame: &Frame, taken: Option<u64>, now: Instant) {
+        if self.answered(taken) {
+            self.draw(now);
+        }
+        // Only a prompt that can have all keys counts as a new screen.
+        let whole = self.ways.iter().any(|way| way.keys == self.open.len());
+        let entered = self.entered == Some(self.sent) && taken >= self.entered;
+        if whole && entered && self.at_prompt() {
+            self.came(frame, taken, now);
         }
     }
 
@@ -380,7 +414,55 @@ impl Ahead {
     /// Whether the keys surely go into this box, and show up in it.
     fn trusts(&self, spot: &Spot) -> bool {
         let sure = |place: &spot::Place| place.sure && place.inserts.unwrap_or(!self.vim);
-        !self.doubt && spot.place().is_some_and(sure)
+        !self.doubts() && spot.place().is_some_and(sure)
+    }
+
+    fn doubts(&self) -> bool {
+        self.doubt || self.asked.is_some()
+    }
+
+    /// The box is still empty, and the program has had Enter for a while. So
+    /// it was no redraw in front of a question. A key that the program had as
+    /// long and that is not there speaks against it.
+    fn answered(&mut self, shown: Option<u64>) -> bool {
+        let empty = |base: &Spot| base.place().is_some() && base.words.is_empty();
+        let over = self.asked.is_some_and(|end| shown >= Some(end))
+            && self.base.as_ref().is_some_and(empty)
+            && self.late.is_none()
+            && self.open.front().is_none_or(|open| Some(open.end) > shown);
+        if over {
+            self.asked = None;
+        }
+        over
+    }
+
+    /// The cursor stands at the prompt that has shown letters before.
+    fn at_prompt(&self) -> bool {
+        let prompt = self.base.as_ref().and_then(Spot::prompt);
+        prompt.is_some() && prompt == self.prompt.as_deref()
+    }
+
+    /// Whether that prompt is back after Enter and waits for a command. The
+    /// screen has to count every key, because one that is still on its way can
+    /// start a program that asks for a password.
+    fn recalls(&self, frame: &Frame) -> bool {
+        self.proven != Some(self.run)
+            && !self.doubt
+            && self.open.is_empty()
+            && self.entered == Some(self.sent)
+            && self.shown >= self.entered
+            && self.at_prompt()
+            && !spot::mutes(frame.rows.iter())
+    }
+
+    /// The rows below the old prompt can belong to another program. What stays
+    /// is the prompt that showed letters, and what this screen counts.
+    fn leave_prompt(&mut self) {
+        let (prompt, entered, shown) = (self.prompt.take(), self.entered, self.shown);
+        self.clear();
+        self.prompt = prompt;
+        self.entered = entered;
+        self.shown = shown;
     }
 
     /// A split can move the editor before a burst arrives. Keep only an
@@ -450,7 +532,7 @@ impl Ahead {
             && row.iter().zip(&old.cells).all(|(a, b)| a.text == b.text)
             && below.iter().flatten().any(|cell| !spot::blank(cell))
         {
-            self.clear();
+            self.leave_prompt();
         }
         let mut next = Spot::read(frame).or_else(|| self.again(frame));
         if next.as_ref().is_some_and(|spot| spot.private(&frame.rows)) {
@@ -545,18 +627,25 @@ impl Ahead {
         // An empty box may only be the redraw between Enter and a question.
         // Without a receipt for Enter, an answer needs its own echo even
         // when it was typed just after that empty frame arrived.
-        if (used < self.open.len() || next.words.is_empty())
-            && self.open.range(..used).any(|open| {
-                open.key == Key::Enter && self.shown.is_none_or(|shown| shown < open.end)
-            })
+        let uncounted = |open: &&Open| open.key == Key::Enter && self.shown < Some(open.end);
+        let enter = self.open.range(..used).rev().find(uncounted).copied();
+        if let Some(enter) = enter
+            && (used < self.open.len() || next.words.is_empty())
         {
-            self.doubt = true;
+            self.asked = Some(enter.end);
             self.proven = None;
         }
         self.base = Some(next);
         self.open.drain(..used);
         for way in &mut self.ways {
             way.keys -= used;
+        }
+        self.answered(self.shown);
+        if self.doubt {
+            self.prompt = None;
+        } else if self.recalls(frame) {
+            self.proven = Some(self.run);
+            self.asked = None;
         }
         true
     }
@@ -641,7 +730,7 @@ impl Ahead {
         // it until the host confirms that position or the whole run fits.
         // After a mismatch only the very next byte can restore confidence
         // without another receipt. Earlier, unseen input may be its echo.
-        let gap = self.doubt
+        let gap = self.doubts()
             && self.taken.is_some_and(|read| {
                 self.open
                     .front()
@@ -698,6 +787,13 @@ impl Ahead {
                 }
                 self.proven = run;
                 self.doubt = false;
+                self.asked = None;
+                if start.keys == 0
+                    && start.words.typed == 0
+                    && let Some(prompt) = base.prompt()
+                {
+                    self.prompt = Some(prompt.to_vec());
+                }
             } else if let Some(keys) = unsure {
                 // A key whose effect is not known can lead here as well.
                 self.ways.extend(self.any(next, read.max(keys + 1)));
@@ -786,6 +882,7 @@ impl Ahead {
         if let Some(way) = found.first() {
             self.proven = self.open.get(way.keys - 1).map(|open| open.run);
             self.doubt = false;
+            self.asked = None;
             self.ways = found;
             return;
         }

@@ -175,6 +175,7 @@ impl Frame {
             place: self.place(),
             above: self.above(),
             taken: None,
+            still: false,
             marks: self.into_marks(),
         })
     }
@@ -249,6 +250,9 @@ pub struct TerminalUpdate {
     /// How many of the bytes that were typed here the program had time to
     /// show, or never got. Only a host that sends its screens knows it.
     pub taken: Option<u64>,
+    /// The host looked again for this count, and the last screen that came is
+    /// still the one that it has.
+    pub still: bool,
 }
 
 pub struct TerminalStream {
@@ -871,6 +875,8 @@ impl TerminalStream {
                 place: None,
                 above: None,
                 taken: frame.taken,
+                // The number is a later one when a screen got lost.
+                still: frame.next == self.next,
             });
         }
         Ok(())
@@ -1216,6 +1222,7 @@ impl TerminalStream {
             place: frame.place().filter(|_| frame.reset),
             above: frame.above().filter(|_| frame.reset),
             taken: frame.taken,
+            still: false,
             marks: frame.into_marks(),
         });
         Ok(())
@@ -1541,6 +1548,28 @@ mod tests {
         assert!(stream.panes().unwrap().master_ended);
         assert!(stream.yolo().is_none());
         assert_eq!(stream.input_notice(), Some("Closed"));
+    }
+
+    #[test]
+    fn a_receipt_says_whether_the_last_screen_still_stands() {
+        let mut stream = open(|_| {});
+        let mut updates = Vec::new();
+        let count = |taken| json!({"reset": false, "taken": taken});
+        for frame in [
+            shows(2, "$ ", json!({"taken": 0})),
+            shows(2, "", count(1)),
+            // Its screen got lost on the way.
+            shows(3, "", count(2)),
+        ] {
+            stream
+                .accept_live(serde_json::from_value(frame).unwrap(), &mut updates)
+                .unwrap();
+        }
+        let seen: Vec<_> = updates
+            .iter()
+            .map(|news| (news.taken, news.still))
+            .collect();
+        assert_eq!(seen, [(Some(0), false), (Some(1), true), (Some(2), false)]);
     }
 
     #[test]
