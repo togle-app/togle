@@ -285,6 +285,41 @@ fn a_moving_echo_keeps_the_rest_of_its_burst_on_screen() {
 }
 
 #[test]
+fn a_box_keeps_letters_until_a_slow_agent_paints_them() {
+    for program in [claude, codex] {
+        // The other computer usually is fast.
+        let fast = || {
+            let mut desk = Desk::new(program("|"));
+            desk.types("x");
+            desk.waits(20).gets(program("x|"));
+            desk
+        };
+        let mut desk = fast();
+        desk.types("seg");
+        let row = desk.types("ment");
+        let sent = desk.sent;
+        assert_eq!(desk.waits(90).stands(sent), row);
+        assert_eq!(desk.waits(1100).sees(), row);
+        assert_eq!(desk.gets(program("xsegment|")), row);
+        assert!(!desk.guesses());
+        // A letter that never comes goes away a little later.
+        let mut desk = fast();
+        desk.types("y");
+        desk.waits(90).stands(2);
+        assert!(desk.waits(1190).guesses());
+        assert!(!desk.waits(20).guesses());
+    }
+    // Any program can hide the letters in its row.
+    let mut desk = Desk::new(shell("$ |"));
+    desk.types("e");
+    desk.waits(20).gets(shell("$ e|"));
+    assert_eq!(desk.types("c"), "$ ec|");
+    desk.waits(90).stands(2);
+    assert!(desk.waits(390).guesses());
+    assert!(!desk.waits(20).guesses());
+}
+
+#[test]
 fn stalled_echoes_and_receipts_dont_postpone_expiry() {
     let mut desk = Desk::new(codex("|"));
     desk.types("abcde");

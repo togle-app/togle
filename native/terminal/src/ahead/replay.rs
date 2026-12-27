@@ -233,8 +233,7 @@ impl Recording {
         events
     }
 
-    /// The same steps, and the looks of a computer that counts the keys. The
-    /// timeout that a receipt starts is not played.
+    /// The same steps, and the looks of a computer that counts the keys.
     fn everything(&self, way: Way) -> Vec<(f64, Event)> {
         let steps = self.events(way).into_iter();
         let mut events: Vec<_> = steps.map(|(at, step)| (at, Event::Step(step))).collect();
@@ -363,7 +362,10 @@ fn play(recording: &Recording, way: Way) -> Outcome {
             Some(Event::Step(step)) => Some(step),
             Some(Event::Still(at)) => {
                 if recording.stands(steps, at) {
-                    ahead.still(&frame, Some(recording.taken(at)), clock(now));
+                    let taken = Some(recording.taken(at));
+                    ahead.still(&frame, taken, clock(now));
+                    // It also starts the timeout of the keys that it counts.
+                    ahead.receipt(taken, clock(now));
                 }
                 None
             }

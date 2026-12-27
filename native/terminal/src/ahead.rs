@@ -31,6 +31,9 @@ use words::{Effect, Words};
 
 /// A busy program has had a key for a while before it shows it.
 const BUSY: Duration = Duration::from_millis(400);
+/// An agent that works can take longer than a second. Letters in its box go
+/// nowhere else.
+const WORKS: Duration = Duration::from_millis(1200);
 /// A program draws its screen in steps, often without a cursor. Another
 /// computer can send a screen from the middle of that.
 const DRAWS: Duration = Duration::from_millis(300);
@@ -247,9 +250,10 @@ impl Ahead {
         self.taken = Some(read);
         if let Some(open) = self.guess.filter(|open| open.end <= read)
             && self.late.is_none_or(|(end, _)| end != open.end)
+            && let Some(base) = &self.base
         {
+            let due = self.due(base, &open, now);
             self.late = Some((open.end, now));
-            let due = self.due(&open, now);
             self.until = Some(self.until.map_or(due, |until| until.min(due)));
         }
     }
@@ -840,7 +844,7 @@ impl Ahead {
                 && short.len() == 1
                 && short[0].keys > 0
                 && self.confirmed(base, next, short[0].keys, now).is_some());
-        if patient && now < self.due(&open, since) {
+        if patient && now < self.due(next, &open, since) {
             self.ways = short;
             return true;
         }
@@ -855,9 +859,10 @@ impl Ahead {
 
     /// When a key that the program has read since then is given up. A redraw
     /// or a progressing echo can keep the rest of a burst alive.
-    fn due(&self, open: &Open, since: Instant) -> Instant {
+    fn due(&self, spot: &Spot, open: &Open, since: Instant) -> Instant {
+        let busy = if self.trusts(spot) { WORKS } else { BUSY };
         let due = match self.taken {
-            Some(_) => (since + BUSY).max(open.at + self.pace.confirmed()),
+            Some(_) => (since + busy).max(open.at + self.pace.confirmed()),
             None => since + DRAWS,
         };
         self.echo_limit(open, due)
@@ -1011,7 +1016,7 @@ impl Ahead {
         let hint = base.place().is_some_and(|place| place.hint);
         let until = match (first, self.hidden) {
             (Some(open), _) => match (self.taken, self.late) {
-                (_, Some((end, since))) if end == open.end => Some(self.due(&open, since)),
+                (_, Some((end, since))) if end == open.end => Some(self.due(base, &open, since)),
                 (None, _) => Some(self.limit(&open)),
                 _ => None,
             },
