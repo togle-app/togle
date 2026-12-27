@@ -59,6 +59,8 @@ struct Seen {
     look: Option<(Arc<ColorImage>, f32, [Rect; 2])>,
     /// Whether the field of each window still has the keyboard at the end.
     keyboard: [bool; 2],
+    /// What the field of the main window holds.
+    text: String,
     /// The width of the window before it came to a larger scale, and after.
     widths: Vec<i32>,
     /// The frames of the window beside this one, and how many of them there
@@ -100,6 +102,8 @@ struct App {
     picture: Option<TextureHandle>,
     halved: bool,
     forgets: bool,
+    /// Someone types a letter right after a frame that failed.
+    types: bool,
     /// It belongs to one device. A device itself equals the one after it.
     renderer: Option<Arc<RwLock<Renderer>>>,
     text: String,
@@ -121,6 +125,7 @@ impl App {
             picture: None,
             halved: false,
             forgets: false,
+            types: false,
             renderer: None,
             text: String::new(),
         }
@@ -274,12 +279,20 @@ impl eframe::App for App {
             let mut seen = self.seen.lock().unwrap();
             seen.kept = self.picture.is_some();
             seen.keyboard = keyboard;
+            seen.text.clone_from(&self.text);
             seen.ended = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
 
+    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        if std::mem::take(&mut self.types) {
+            input.events.push(egui::Event::Text("x".to_owned()));
+        }
+    }
+
     fn frame_failed(&mut self, _ctx: &Context, in_a_row: u32) -> bool {
+        self.types = true;
         let mut seen = self.seen.lock().unwrap();
         seen.failed.push(in_a_row);
         let beside = seen.beside;
@@ -465,6 +478,8 @@ fn a_window_outlives_failed_frames_and_graphics() {
         assert_eq!(seen.failed, [1, 2, 1], "inside: {inside}");
         assert!(seen.kept && seen.ended);
         assert_eq!(seen.keyboard, [true, inside], "inside: {inside}");
+        // The letter after the first failure went with the second one.
+        assert_eq!(seen.text, "xx", "inside: {inside}");
     }
 
     // egui can panic before it asks the app to draw.
