@@ -26,6 +26,10 @@ If something goes wrong in the window or it ends by itself, look in `window-note
 
 To open directly from the checkout, run `.\scripts\open-native-dev.ps1 -Bundle <folder-name>`. Add `-Vps <SSH-alias> -AndroidUser <profile-number>` to start the local services, tunnel and previously paired LDPlayer profile after the desktop opens. Add `-CheckOnly` to check the desktop and any requested tunnel and local services without starting them.
 
+### Install the Dev build on another computer
+
+Clone the repository there, stay on the `build` branch and run `node scripts/install-dev-fleet.mjs --settings <file> --check`. The file has the three public `TOGLE_DEV_…` values of the shared Dev service and nothing else. The check says what is missing, such as a compiler or a blocked script policy on Windows. Without `--check` it builds the newest commit of GitHub and installs it for your user. On an Apple Silicon Mac, `--iphone` also installs the app in an iPhone simulator. It changes no checkout, stops no session and signs nobody in.
+
 ### Read an earlier Ask Geni conversation on Windows
 
 If the account cannot be matched, keep the conversation separate. With the owner’s approval, use a disposable copy of the earlier desktop’s encrypted `geni.bin` and its matching `Local State` in a private directory. Set `TOGLE_NATIVE_DEV_DATA` to the existing Native Dev data directory. From the checkout run the local preview with the same Windows user.
