@@ -241,7 +241,7 @@ impl Graphics {
         if let Some(rested) = rested.filter(|rested| now < *rested) {
             return Renewal::At(rested);
         }
-        self.outage().wait(now).map_or(Renewal::Now, Renewal::At)
+        self.outage(now).wait(now).map_or(Renewal::Now, Renewal::At)
     }
 
     /// The processor draws now, and a graphics card did before. The card may only need a moment.
@@ -249,9 +249,8 @@ impl Graphics {
         self.card && on_processor(state)
     }
 
-    pub fn outage(&mut self) -> &mut Outage {
-        self.outage
-            .get_or_insert_with(|| Outage::new(Instant::now()))
+    pub fn outage(&mut self, now: Instant) -> &mut Outage {
+        self.outage.get_or_insert_with(|| Outage::new(now))
     }
 
     /// Takes what egui changed about the textures. The next picture sends it to the device.

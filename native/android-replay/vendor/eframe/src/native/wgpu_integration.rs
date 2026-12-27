@@ -734,7 +734,8 @@ impl WgpuWinitRunning<'_> {
             }
             Ok::<_, egui_wgpu::WgpuError>(())
         }));
-        let too_long = graphics.outage().is_too_long(Instant::now());
+        let now = Instant::now();
+        let too_long = graphics.outage(now).is_too_long(now);
         let state = match (&made, painter.render_state()) {
             (Ok(Ok(())), Some(state)) if too_long || !graphics.is_poorer(&state) => state,
             _ if too_long => {
@@ -746,7 +747,7 @@ impl WgpuWinitRunning<'_> {
             }
             _ => {
                 empty(painter);
-                let next = graphics.outage().next();
+                let next = graphics.outage(now).next();
                 return Ok(Some(EventResult::RepaintAt(window_id, next)));
             }
         };
