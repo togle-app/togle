@@ -42,7 +42,7 @@ use super::{
     epi_integration, event_loop_context,
     lost_device::{Graphics, Renewal},
     painter::Painter,
-    shown::Picture,
+    shown::{Picture, Sight, Step},
     triangles::Triangles,
     winit_integration,
     winit_integration::{WinitApp, nobody_sees},
@@ -987,7 +987,14 @@ impl WgpuWinitRunning<'_> {
             }
         });
         let clear_color = app.clear_color(&egui_ctx.style().visuals);
-        let unseen = integration.has_painted() && nobody_sees(window);
+        let sight = if !nobody_sees(window) {
+            Sight::Seen
+        } else if integration.has_painted() {
+            Sight::Unseen
+        } else {
+            // The main window comes to the screen with its first picture.
+            Sight::Hidden
+        };
         let picture = Picture {
             shapes,
             pixels_per_point,
@@ -1002,7 +1009,7 @@ impl WgpuWinitRunning<'_> {
             triangles,
             viewport_id,
             picture,
-            unseen,
+            sight,
             screenshot_commands,
         );
         *still = waited.is_none();
@@ -1442,7 +1449,13 @@ fn render_immediate_viewport(
 
     // Togle: a minimized window has no size, and a surface without one can't be drawn on.
     let size = window.inner_size();
-    let unseen = size.width == 0 || size.height == 0;
+    let sight = if size.width == 0 || size.height == 0 {
+        Sight::Unseen
+    } else if nobody_sees(window) {
+        Sight::Hidden
+    } else {
+        Sight::Seen
+    };
     let picture = Picture {
         shapes,
         pixels_per_point,
@@ -1457,7 +1470,7 @@ fn render_immediate_viewport(
         triangles,
         ids.this,
         picture,
-        unseen,
+        sight,
         vec![],
     );
 
@@ -1555,13 +1568,16 @@ fn show(
     triangles: &mut Triangles,
     id: ViewportId,
     mut picture: Picture,
-    unseen: bool,
+    sight: Sight,
     screenshots: Vec<egui::UserData>,
 ) -> Option<f32> {
+    if graphics.has_news() {
+        painter.forget_shown();
+    }
+    let needed = !screenshots.is_empty() || painter.is_capturing();
     // Other systems can ask for a picture again that they lost, and nothing here would know.
-    let keeps = cfg!(target_os = "windows") && !unseen;
-    let news = !keeps || !screenshots.is_empty() || painter.is_capturing() || graphics.has_news();
-    if picture.is_on_screen(painter.shown(id), news) {
+    let kept = cfg!(target_os = "windows");
+    let Step::Draw { lasts } = picture.step(painter.shown(id), sight, needed, kept) else {
         // The device can still have something to say about the picture that is there.
         graphics.paint(id, |_| Some(()));
         if graphics.has_drawn(id) {
@@ -1569,17 +1585,17 @@ fn show(
         }
         painter.set_shown(id, None);
         return Some(0.0);
-    }
+    };
 
     painter.set_shown(id, None);
-    let shapes = if keeps {
+    let shapes = if lasts {
         picture.shapes.clone()
     } else {
         std::mem::take(&mut picture.shapes)
     };
     let made = triangles.make(&painter.context(), id, shapes, picture.pixels_per_point);
     let waited = graphics.paint(id, |textures| {
-        if unseen {
+        if sight == Sight::Unseen {
             return update_textures(painter, textures).map(|()| 0.0);
         }
         painter.paint_and_update_textures(
@@ -1592,7 +1608,7 @@ fn show(
         )
     });
     triangles.keep(id, made);
-    if keeps && graphics.has_drawn(id) {
+    if lasts && graphics.has_drawn(id) {
         painter.set_shown(id, Some(picture));
     }
     Some(waited)

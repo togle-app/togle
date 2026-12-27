@@ -2,7 +2,11 @@
 //! frame that brings a picture, so frames run no faster than the screen. Without a picture nothing
 //! holds them up, and an app that always asks for the next frame would keep the processor busy.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    hash::Hash,
+    time::{Duration, Instant},
+};
 
 /// So many frames may follow each other at once. egui makes three for a key, and the window should
 /// be ready again when the letter comes.
@@ -10,6 +14,39 @@ const AT_ONCE: u32 = 4;
 
 /// A window can move to another screen, but asking for its rate takes time.
 const RATE_HOLDS: Duration = Duration::from_secs(1);
+
+/// Each window counts on its own.
+pub struct Paces<W>(HashMap<W, Pace>);
+
+impl<W> Default for Paces<W> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<W: Eq + Hash> Paces<W> {
+    pub fn of(&mut self, window: W) -> &mut Pace {
+        self.0.entry(window).or_default()
+    }
+
+    pub fn forget(&mut self, window: W) {
+        self.0.remove(&window);
+    }
+
+    /// Someone pressed a key, and that is worth a frame at once.
+    pub fn hurry(&mut self, window: W) {
+        if let Some(pace) = self.0.get_mut(&window) {
+            pace.next = None;
+        }
+    }
+
+    /// Moves a frame that is due to a later time when it is too early for it.
+    pub fn hold(&self, window: W, now: Instant, frame: &mut Instant) -> bool {
+        let next = self.0.get(&window).and_then(|pace| pace.wait(now));
+        *frame = next.unwrap_or(*frame);
+        next.is_some()
+    }
+}
 
 #[derive(Default)]
 pub struct Pace {
@@ -43,7 +80,7 @@ impl Pace {
     }
 
     /// The time of the next frame, if it is too early for it.
-    pub fn wait(&self, now: Instant) -> Option<Instant> {
+    fn wait(&self, now: Instant) -> Option<Instant> {
         self.next.filter(|next| now < *next)
     }
 }
@@ -91,6 +128,33 @@ mod tests {
             assert_eq!(pace.wait(now + PICTURE), None);
             now += PICTURE * AT_ONCE;
         }
+    }
+
+    #[test]
+    fn a_window_holds_its_own_frames_and_none_for_a_key() {
+        let [one, other] = [1, 2];
+        let mut paces = Paces::default();
+        let now = Instant::now();
+        for _ in 0..AT_ONCE {
+            paces.of(one).frame(now, true, || RATE);
+        }
+        paces.of(other).frame(now, true, || RATE);
+        let hold = |paces: &Paces<i32>, window, at| {
+            let mut frame = now;
+            (paces.hold(window, at, &mut frame), frame)
+        };
+        assert_eq!(hold(&paces, one, now), (true, now + PICTURE));
+        assert_eq!(hold(&paces, one, now + PICTURE), (false, now));
+        assert_eq!(hold(&paces, other, now), (false, now));
+        paces.hurry(other);
+        assert!(hold(&paces, one, now).0);
+        paces.hurry(one);
+        assert_eq!(hold(&paces, one, now), (false, now));
+        // The frame for the key changed nothing, and the loop goes on as before.
+        paces.of(one).frame(now, true, || RATE);
+        assert!(hold(&paces, one, now).0);
+        paces.forget(one);
+        assert!(!hold(&paces, one, now).0);
     }
 
     #[test]

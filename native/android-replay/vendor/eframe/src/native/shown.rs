@@ -15,6 +15,25 @@ use egui::{
 /// one goes to the screen again with the next frame.
 const LONGEST: Duration = Duration::from_secs(1);
 
+/// Who can see a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sight {
+    Seen,
+    /// It gets a picture for the moment when it comes. The system may drop that one.
+    Hidden,
+    /// It gets no picture.
+    Unseen,
+}
+
+/// What happens to the picture of a frame.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The window shows the same one already.
+    Skip,
+    /// `lasts` says that the window shows it from now on for sure.
+    Draw { lasts: bool },
+}
+
 /// All that makes a picture, except for its images. Each change of them goes to the device.
 pub struct Picture {
     pub shapes: Vec<ClippedShape>,
@@ -26,12 +45,18 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Whether the window shows the same already. `news` says that the device has to hear from this
-    /// frame in any case.
-    pub fn is_on_screen(&self, shown: Option<&Self>, news: bool) -> bool {
-        let Some(shown) = shown.filter(|_| !news) else {
-            return false;
-        };
+    /// `shown` is what the window shows, if that is certain. `needed` says that this picture has to
+    /// go out in any case, and `kept` that the system never loses one without a new size.
+    pub fn step(&self, shown: Option<&Self>, sight: Sight, needed: bool, kept: bool) -> Step {
+        let lasts = kept && sight == Sight::Seen;
+        if lasts && !needed && shown.is_some_and(|shown| self.is_same(shown)) {
+            Step::Skip
+        } else {
+            Step::Draw { lasts }
+        }
+    }
+
+    fn is_same(&self, shown: &Self) -> bool {
         self.made.saturating_duration_since(shown.made) < LONGEST
             && self.size == shown.size
             && self.pixels_per_point == shown.pixels_per_point
@@ -152,11 +177,11 @@ mod tests {
         let ctx = context();
         let shown = picture(page(&ctx, "one"));
         let next = picture(page(&ctx, "one"));
-        assert!(next.is_on_screen(Some(&shown), false));
+        assert!(next.is_same(&shown));
         // The same letters, laid out anew.
         let other = picture(page(&context(), "one"));
-        assert!(other.is_on_screen(Some(&shown), false));
-        assert!(picture(vec![]).is_on_screen(Some(&picture(vec![])), false));
+        assert!(other.is_same(&shown));
+        assert!(picture(vec![]).is_same(&picture(vec![])));
     }
 
     #[test]
@@ -191,11 +216,30 @@ mod tests {
             changed.push(next);
         }
         for (at, next) in changed.iter().enumerate() {
-            assert!(!next.is_on_screen(Some(&shown), false), "change {at}");
+            assert!(!next.is_same(&shown), "change {at}");
         }
-        // A new surface shows nothing, and an image or a screenshot needs the device.
-        assert!(!next().is_on_screen(None, false));
-        assert!(!next().is_on_screen(Some(&shown), true));
+    }
+
+    #[test]
+    fn only_a_window_that_someone_sees_keeps_its_picture() {
+        let draw = |lasts| Step::Draw { lasts };
+        let ctx = context();
+        let next = picture(page(&ctx, "one"));
+        let same = Some(&next);
+        assert_eq!(next.step(same, Sight::Seen, false, true), Step::Skip);
+        // A new surface shows nothing yet.
+        assert_eq!(next.step(None, Sight::Seen, false, true), draw(true));
+        // Someone waits for a screenshot.
+        assert_eq!(next.step(same, Sight::Seen, true, true), draw(true));
+        // A box that draws before it is there gets its picture again when it comes.
+        for sight in [Sight::Hidden, Sight::Unseen] {
+            assert_eq!(next.step(None, sight, false, true), draw(false));
+            assert_eq!(next.step(same, sight, false, true), draw(false));
+        }
+        // This system asks for lost pictures, and nobody here would know.
+        assert_eq!(next.step(same, Sight::Seen, false, false), draw(false));
+        let other = picture(page(&ctx, "two"));
+        assert_eq!(other.step(same, Sight::Seen, false, true), draw(true));
     }
 
     #[test]
@@ -219,7 +263,7 @@ mod tests {
         ] {
             let shown = picture(vec![Shape::Vec(vec![shape.clone()])]);
             let next = picture(vec![Shape::Vec(vec![shape])]);
-            assert!(!next.is_on_screen(Some(&shown), false));
+            assert!(!next.is_same(&shown));
         }
     }
 }

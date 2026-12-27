@@ -9,7 +9,7 @@ use winit::{
 use ahash::HashMap;
 
 use super::{
-    pace::Pace,
+    pace::Paces,
     winit_integration::{UserEvent, WinitApp, nobody_sees},
 };
 use crate::{
@@ -73,7 +73,7 @@ struct WinitAppWrapper<T: WinitApp> {
     /// Togle: when a window that nobody sees last ran.
     unseen_runs: HashMap<WindowId, Instant>,
     /// Togle: how soon a window that shows nothing new makes its next frame.
-    paces: HashMap<WindowId, Pace>,
+    paces: Paces<WindowId>,
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
@@ -84,7 +84,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         Self {
             windows_next_repaint_times: HashMap::default(),
             unseen_runs: HashMap::default(),
-            paces: HashMap::default(),
+            paces: Paces::default(),
             winit_app,
             return_result: Ok(()),
             run_and_return,
@@ -96,13 +96,16 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         let began = Instant::now();
         let result = self.winit_app.run_ui_and_paint(event_loop, window_id);
         let still = self.winit_app.stood_still();
+        // Every frame of another system brings a picture.
+        if !cfg!(target_os = "windows") {
+            return result;
+        }
         if let Some(window) = self.winit_app.window(window_id) {
-            let pace = self.paces.entry(window_id).or_default();
-            pace.frame(began, still, || {
+            self.paces.of(window_id).frame(began, still, || {
                 window.current_monitor()?.refresh_rate_millihertz()
             });
         } else {
-            self.paces.remove(&window_id);
+            self.paces.forget(window_id);
         }
         result
     }
@@ -265,9 +268,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                     return false;
                 }
 
-                let pace = self.paces.get(window_id);
-                if let Some(next) = pace.and_then(|pace| pace.wait(now)) {
-                    *repaint_time = next;
+                if self.paces.hold(*window_id, now, repaint_time) {
                     return true;
                 }
 
@@ -396,6 +397,14 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         event: winit::event::WindowEvent,
     ) {
         profiling::function_scope!(egui_winit::short_window_event_description(&event));
+
+        // Togle: a letter doesn't wait for frames that changed nothing.
+        if matches!(
+            event,
+            winit::event::WindowEvent::KeyboardInput { .. } | winit::event::WindowEvent::Ime(_)
+        ) {
+            self.paces.hurry(window_id);
+        }
 
         // Nb: Make sure this guard is dropped after this function returns.
         event_loop_context::with_event_loop_context(event_loop, move || {

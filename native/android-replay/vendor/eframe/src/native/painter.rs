@@ -135,6 +135,13 @@ impl Painter {
         }
     }
 
+    /// Togle: an image changed, and any window can show it.
+    pub fn forget_shown(&mut self) {
+        for surface in self.surfaces.values_mut() {
+            surface.shows = None;
+        }
+    }
+
     /// Togle: whether a screenshot is on its way.
     pub fn is_capturing(&self) -> bool {
         self.capturing > 0
