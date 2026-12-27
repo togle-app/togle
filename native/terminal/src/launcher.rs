@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{
+    mishap::{Mishap, Next},
     pages::tree::Filter,
     ui::Symbol,
     view::{self, Look, btn, col, empty, icon},
@@ -176,7 +177,7 @@ pub struct Launcher {
     arguments: String,
     folder: String,
     error: Option<String>,
-    mishap: mishap::Mishap,
+    mishap: Mishap,
 }
 
 impl Launcher {
@@ -263,7 +264,7 @@ impl Launcher {
             arguments: String::new(),
             folder: std::env::current_dir()?.display().to_string(),
             error: None,
-            mishap: mishap::Mishap::default(),
+            mishap: Mishap::default(),
         };
         window.restore_view();
         window.reload_directory();
@@ -540,9 +541,9 @@ impl eframe::App for Launcher {
         self.keys.let_go(ctx);
         self.keys.failed(Instant::now());
         match self.mishap.next(in_a_row, Instant::now()) {
-            mishap::Next::GoOn => {}
-            mishap::Next::LeavePage => self.leave_failing_page(),
-            mishap::Next::End => {
+            Next::GoOn => {}
+            Next::LeavePage => self.leave_failing_page(),
+            Next::End => {
                 // The host still gets what was on its way.
                 crate::parting::finish(Duration::from_secs(2));
                 return false;

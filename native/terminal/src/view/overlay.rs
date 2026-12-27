@@ -130,7 +130,9 @@ pub fn keep_dialogs(ctx: &Context) {
 /// are. Otherwise what someone types next would go to the page below them.
 pub fn pass_begins(ctx: &Context) {
     let half = half(ctx.viewport_id());
-    ctx.data_mut(|data| data.insert_temp(half, true));
+    let dialog = ctx.memory(|memory| memory.top_modal_layer().is_some());
+    // It is still true after a pass that failed below a dialog.
+    ctx.data_mut(|data| *data.get_temp_mut_or_default::<bool>(half) |= dialog);
 }
 
 /// The window drew all that it has.
@@ -139,13 +141,22 @@ pub fn pass_is_whole(ctx: &Context) {
     ctx.data_mut(|data| data.remove::<bool>(half));
 }
 
+/// A dialog has the keys, so the page below it takes none. egui knows only the
+/// dialogs that the last pass drew. After a failed pass the ones before count.
+pub fn under_dialog(ctx: &Context) -> bool {
+    let half = half(ctx.viewport_id());
+    ctx.memory(|memory| memory.top_modal_layer().is_some())
+        || ctx.data(|data| data.get_temp::<bool>(half).unwrap_or_default())
+}
+
+/// Known while a pass is half done: whether it began below a dialog.
 fn half(window: ViewportId) -> Id {
     Id::new(("pass-half-done", window))
 }
 
 fn give_back_keys(ctx: &Context) {
     let half = half(ctx.viewport_id());
-    if ctx.data(|data| data.get_temp::<bool>(half).unwrap_or_default()) {
+    if ctx.data(|data| data.get_temp::<bool>(half).is_some()) {
         keep_dialogs(ctx);
         return;
     }
@@ -691,6 +702,8 @@ mod tests {
                 ctx.check_for_id_clash(field, Rect::ZERO, "");
             });
             assert_eq!(focused(), Some(field));
+            // egui itself knows of no dialog now.
+            assert!(under_dialog(&ctx));
         }
         // It is the same dialog, so its field isn't the first one again.
         let other = Id::new("one").with("veil");
@@ -699,6 +712,7 @@ mod tests {
         assert_ne!(focused(), Some(field));
         settle(&[]);
         assert_eq!(focused(), Some(page));
+        assert!(!under_dialog(&ctx));
     }
 
     #[test]
