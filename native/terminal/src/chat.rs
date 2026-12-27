@@ -14,6 +14,7 @@ mod thread;
 mod usage;
 
 use crate::{
+    file_dialog::Choosing,
     launcher::steady::Working,
     notes::{self, Tone},
     pane_sync::Opening,
@@ -32,11 +33,12 @@ use togle_native_host::Client;
 #[cfg(windows)]
 use togle_native_terminal::view;
 use togle_native_terminal::{
+    lend,
     pages::team::command,
     ui::{self as shared, Density, Earlier, ReplyDock},
 };
 use togle_session::{
-    Action, Chat, ChatPage, Prompt, Provider, Quote, Reply, SeenRequest, Session,
+    Action, Chat, ChatPage, ImageAttachment, Prompt, Provider, Quote, Reply, SeenRequest, Session,
     in_another_folder, keep_older,
 };
 
@@ -118,10 +120,27 @@ pub struct ChatPanel {
     queue_box: bool,
     /// The keys go into the reply box in the next frame.
     focus_reply: bool,
+    /// What the box had when the frame that is drawn now began. It is still
+    /// here after a frame that failed, which could not save what someone wrote
+    /// in it.
+    began: Option<Said>,
     screenshot: crate::screenshot::Screenshot,
     pictures: images::Pictures,
     /// A picture on its way from the clipboard into the reply.
     pasting: crate::clipboard::Pasting,
+    /// A dialog of the system that someone opened from here.
+    choosing: Choosing<Wants>,
+}
+
+/// What a dialog of a conversation asks for.
+enum Wants {
+    /// Pictures for the reply.
+    Reply,
+    /// The same for the terminal of the earlier app.
+    #[cfg(windows)]
+    Original,
+    /// The place of a copy of this picture.
+    Copy { session: u64, image: u64 },
 }
 
 /// What the host gets after a frame. The draft is saved first.
@@ -169,6 +188,8 @@ struct Pressed {
     /// Saves the words of this window over the ones of another.
     keep: bool,
     files: Vec<PathBuf>,
+    /// Someone wants a copy of this picture, which this session has.
+    copy: Option<(u64, ImageAttachment)>,
 }
 
 impl Pressed {
@@ -287,6 +308,15 @@ impl ChatPanel {
             || self.requests.answering()
     }
 
+    /// Someone still chooses a file for it.
+    pub fn chooses(&self) -> bool {
+        #[cfg(windows)]
+        if self.console.chooses() {
+            return true;
+        }
+        self.choosing.waits()
+    }
+
     /// Brings a request into view.
     pub fn review(&mut self, request: u64) {
         self.review_after_read = Some(request);
@@ -346,31 +376,33 @@ impl ChatPanel {
         if !self.view.as_ref().is_some_and(shows) {
             return;
         }
-        let Some(view) = self.view.take() else {
-            return;
-        };
         let mut pressed = Pressed::default();
-        let pending = requests::over_terminal(agent, &view.pending, above);
-        let asked = Asked {
-            session: original.id,
-            folder: &original.folder,
-            agent,
-            pending: &pending,
-            reveal: self.requests.reveal(&view.pending),
-        };
-        egui::ScrollArea::vertical()
-            .id_salt("terminal-requests")
-            .max_height(ui.available_height() * 0.45)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.;
-                self.requests.show(ui, asked, &mut pressed);
-            });
-        if let Some(error) = &self.error {
-            shared::foot_problem(ui, error);
-        }
-        drop(pending);
-        self.view = Some(view);
+        lend::open(
+            self,
+            |chat| &mut chat.view,
+            |chat, view| {
+                let pending = requests::over_terminal(agent, &view.pending, above);
+                let asked = Asked {
+                    session: original.id,
+                    folder: &original.folder,
+                    agent,
+                    pending: &pending,
+                    reveal: chat.requests.reveal(&view.pending),
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("terminal-requests")
+                    .max_height(ui.available_height() * 0.45)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.;
+                        chat.requests.show(ui, asked, &mut pressed);
+                    });
+                if let Some(error) = &chat.error {
+                    shared::foot_problem(ui, error);
+                }
+                true
+            },
+        );
         self.apply(ui.ctx(), client, original.id, pressed);
     }
 
@@ -412,6 +444,10 @@ impl ChatPanel {
                 self.view = None;
                 self.history = None;
                 self.pictures = images::Pictures::default();
+                // The number of a picture can mean another one now.
+                if matches!(self.choosing.place(), Some(Wants::Copy { .. })) {
+                    self.choosing = Choosing::default();
+                }
             }
         }
         self.steady = (!terminal && !client.knows_agent_states())
@@ -423,10 +459,50 @@ impl ChatPanel {
             session: session.id,
         };
         self.collect(line, client);
+        self.chosen(line, client);
         if let Some(snapshot) = self.reads.poll(ctx, self.post.version()) {
             self.snapshot(snapshot);
         }
         self.figures.follow(session, self.view.as_ref());
+    }
+
+    /// Takes what someone chose in a dialog that they opened from here. The
+    /// conversation doesn't have to be on the screen for it.
+    fn chosen(&mut self, line: Line<'_>, client: &Client) {
+        let later = match self.choosing.place() {
+            // The person decides first which words stay.
+            Some(Wants::Reply) => self.draft.conflict,
+            // What is on its way goes as it is.
+            #[cfg(windows)]
+            Some(Wants::Original) => self.console.sending,
+            Some(Wants::Copy { .. }) | None => false,
+        };
+        if later {
+            return;
+        }
+        let Some(answer) = self.choosing.take() else {
+            return;
+        };
+        let mut paths = answer.paths.into_iter();
+        match answer.place {
+            Wants::Reply => {
+                for file in paths.take(reply::PICTURES) {
+                    self.order(line, client, Order::Attach(Picture::File(file)));
+                }
+            }
+            #[cfg(windows)]
+            Wants::Original => self.console.attach(paths, reply::PICTURES),
+            Wants::Copy { session, image } => {
+                if let Some(destination) = paths.next() {
+                    let copy = Action::SaveCopiedImage {
+                        session,
+                        image,
+                        destination,
+                    };
+                    self.order(line, client, Order::Act(Box::new(copy)));
+                }
+            }
+        }
     }
 
     fn snapshot(&mut self, snapshot: Result<Chat, ()>) {
@@ -491,15 +567,23 @@ impl ChatPanel {
     pub fn show(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) {
         self.poll_screenshot(ui, client, original.id);
         self.poll_opening();
-        let Some(view) = self.view.take() else {
+        let late = self.began.take();
+        self.began = Some(late.clone().unwrap_or_else(|| self.draft.words()));
+        let pressed = lend::part(
+            self,
+            |chat| &mut chat.view,
+            |chat, view| Some(chat.draw(ui, client, original, view.as_ref()?)),
+        );
+        self.began = None;
+        let Some(mut pressed) = pressed else {
             match &self.error {
                 Some(error) => shared::foot_problem(ui, error),
                 None => shared::foot_note(ui, "Reading the conversation…"),
             }
             return;
         };
-        let pressed = self.draw(ui, client, original, &view);
-        self.view = Some(view);
+        let unsaved = late.is_some_and(|before| before != self.draft.words());
+        pressed.changed |= unsaved && !self.draft.conflict;
         self.apply(ui.ctx(), client, original.id, pressed);
     }
 
@@ -687,6 +771,12 @@ impl ChatPanel {
         };
         if let Some(before) = pressed.earlier {
             self.order(line, client, Order::Earlier(before));
+        }
+        if let Some((session, picture)) = pressed.copy {
+            let image = picture.id;
+            let dialog = images::place_of(&picture);
+            self.choosing
+                .open(ctx, dialog, Wants::Copy { session, image });
         }
         if pressed.keep || pressed.changed {
             self.error = None;

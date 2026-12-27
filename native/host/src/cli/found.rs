@@ -25,6 +25,8 @@ mod open;
 pub(super) fn started(pid: u32) -> Option<u64> {
     open::alive(pid).filter(|at| *at > 0)
 }
+#[cfg(windows)]
+pub(in crate::cli) use open::began;
 pub(in crate::cli) use open::{program, said};
 pub(in crate::cli) mod pictures;
 mod reader;
@@ -489,8 +491,9 @@ pub(crate) fn refresh_external(root: &Path, sessions: &mut [Session]) {
 
 /// An earlier desktop can still own this CLI. Only the exact conversation
 /// from the local finder may be followed. A saved label is not an identity.
+/// Whoever gets this answer may type there, so it is proven at each call.
 #[cfg(windows)]
-pub(crate) fn console_owner(root: &Path, id: u64) -> Option<(u32, u64)> {
+pub(crate) fn console_for_input(root: &Path, id: u64) -> Option<(u32, u64)> {
     if !accounts::enabled() || !outside(root, id) {
         return None;
     }
@@ -498,8 +501,7 @@ pub(crate) fn console_owner(root: &Path, id: u64) -> Option<(u32, u64)> {
     if row.profile.provider != Provider::Codex || row.open?.how == Outside::Background {
         return None;
     }
-    let children = codex::console_children(&row.home, row.file.as_deref()?, &row.thread)?;
-    super::transcript::codex_writer(&row.home, &row.thread, &children)
+    codex::console_for_input(&row.home, row.file.as_deref()?, &row.thread)
 }
 
 /// The conversation as Chat shows it, or `None` when Togle has its own record.

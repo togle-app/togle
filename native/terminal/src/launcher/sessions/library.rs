@@ -2,6 +2,7 @@
 use super::super::{Launcher, Page, computers, computers::Place};
 use eframe::egui::{self, Context, Key, Modifiers};
 use togle_native_terminal::{
+    lend,
     pages::{
         accounts::Area,
         library::{self, Library, LibraryAction, Mark, Row, Section},
@@ -122,20 +123,25 @@ impl Launcher {
     }
 
     pub(in crate::launcher) fn show_library(&mut self, ctx: &Context) {
-        let Some(mut shelf) = self.agents.dialogs.library.take() else {
-            return;
-        };
+        lend::open(
+            self,
+            |window| &mut window.agents.dialogs.library,
+            |window, shelf| window.draw_library(ctx, shelf),
+        );
+    }
+
+    /// Returns whether the library stays.
+    fn draw_library(&mut self, ctx: &Context, shelf: &mut Shelf) -> bool {
         self.geni.read_older();
-        let Lists { rows, pinned, rest } = self.library_rows(&shelf);
+        let Lists { rows, pinned, rest } = self.library_rows(shelf);
         let choosing = !shelf.choices.is_empty();
         let meeting = self.preparation.is_recording();
         let narrow = view::narrow(ctx);
         let typing = ctx.memory(|memory| memory.has_focus(library::search_id()));
-        let mut query = std::mem::take(&mut shelf.query);
         let page = Library {
             section: shelf.section,
             live: true,
-            query: &mut query,
+            query: &mut shelf.query,
             convert: shelf.convert,
             converts: self.client.supports_geni_sessions(),
             task: choosing,
@@ -157,14 +163,13 @@ impl Launcher {
         if !busy && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             actions.push(LibraryAction::Back);
         }
-        shelf.query = query;
         for action in actions {
             ctx.request_repaint();
             match action {
-                LibraryAction::Back => return,
+                LibraryAction::Back => return false,
                 LibraryAction::Close => {
                     self.geni.close();
-                    return;
+                    return false;
                 }
                 LibraryAction::Section(section) => {
                     shelf.section = section;
@@ -179,12 +184,11 @@ impl Launcher {
                 // The page stays, with its terminal and what is typed there.
                 LibraryAction::Ask(section) => {
                     self.geni.open_area(area_of(section));
-                    return;
+                    return false;
                 }
                 LibraryAction::Accounts(section) => {
                     self.geni.open_picker_from_list(area_of(section));
-                    self.agents.dialogs.library = Some(shelf);
-                    return;
+                    return true;
                 }
                 LibraryAction::Live => {
                     self.page = Page::Meetings;
@@ -192,14 +196,14 @@ impl Launcher {
                 LibraryAction::Open(key) => {
                     if let Some(topic) = self.talk(&key) {
                         self.open_conversation(ctx, &topic);
-                        return;
+                        return false;
                     }
                     let place = self.library_place(&key);
                     if let Some(place) = place {
                         if choosing {
                             self.geni.close();
                             self.open_lead(ctx, place);
-                            return;
+                            return false;
                         }
                         if shelf.convert {
                             self.make_lead(ctx, place);
@@ -209,7 +213,7 @@ impl Launcher {
                         }
                         if narrow {
                             self.geni.close();
-                            return;
+                            return false;
                         }
                     }
                 }
@@ -226,7 +230,7 @@ impl Launcher {
                 }
             }
         }
-        self.agents.dialogs.library = Some(shelf);
+        true
     }
 
     fn library_place(&self, key: &str) -> Option<Place> {

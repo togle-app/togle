@@ -97,7 +97,8 @@ impl Launcher {
         let options = Which::options(&self.here(), &self.paired);
         let which = |(_, which): &(String, Which)| *which == self.agents.which;
         let at = options.iter().position(which).unwrap_or_default();
-        let mut search = std::mem::take(&mut self.session_search);
+        // A frame that fails leaves the search as it was.
+        let mut search = self.session_search.clone();
         let list = List {
             profiles: true,
             empty: plan.tree.computers.is_empty(),

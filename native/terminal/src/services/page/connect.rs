@@ -1,5 +1,5 @@
 //! The form for one more agent that reads a service.
-use super::{Around, ServicePanel, Sheet};
+use super::{Around, ServicePanel};
 use crate::{
     jobs::account_name,
     launcher::refresh::Watch,
@@ -35,13 +35,14 @@ const AWAY: &str =
     "GitHub CLI can’t be used for this check now. Choose another source or try again soon.";
 
 impl ServicePanel {
+    /// Returns whether the form stays, and where the window goes.
     pub(super) fn show_connect(
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
-        mut draft: ConnectionDraft,
+        draft: &mut ConnectionDraft,
         around: Around<'_>,
-    ) -> Option<ServiceDestination> {
+    ) -> (bool, Option<ServiceDestination>) {
         let workers = around.workers;
         if draft.profile.is_empty()
             && let [worker] = workers
@@ -52,8 +53,8 @@ impl ServicePanel {
         let chosen = workers.iter().position(place);
         let names: Vec<_> = workers.iter().map(|worker| account_name(worker)).collect();
         let worker = chosen.and_then(|at| workers.get(at)).copied();
-        self.read_github(ctx, client, &mut draft, around.folder, worker);
-        let mut sources = sources(&draft, worker);
+        self.read_github(ctx, client, draft, around.folder, worker);
+        let mut sources = sources(draft, worker);
         let offered = sources.iter().any(|(_, one)| *one == draft.repository);
         if draft.service != Service::Github {
             draft.repository = None;
@@ -141,7 +142,7 @@ impl ServicePanel {
                 ConnectionAction::Check => {
                     let folder = PathBuf::from(around.folder);
                     let connect = match draft.repository {
-                        Some(_) => through_github(&draft, folder, worker),
+                        Some(_) => through_github(draft, folder, worker),
                         None => Some(Action::ConnectService {
                             service: draft.service,
                             profile: draft.profile.clone(),
@@ -178,10 +179,7 @@ impl ServicePanel {
             // What the host offers can be another one now.
             draft.read.again();
         }
-        if open {
-            self.desk.sheet = Some(Sheet::Connect(draft));
-        }
-        next
+        (open, next)
     }
 
     /// Asks the host which sources a check of GitHub can have here.

@@ -455,6 +455,22 @@ pub fn toast<A>(
     offer: Option<(&str, A)>,
     dismiss: A,
 ) -> Seen<A> {
+    told(ctx, narrow, words, offer, dismiss, true)
+}
+
+/// A `toast` about something that went wrong.
+pub fn warning<A>(ctx: &Context, narrow: bool, words: &str, dismiss: A) -> Seen<A> {
+    told(ctx, narrow, words, None, dismiss, false)
+}
+
+fn told<A>(
+    ctx: &Context,
+    narrow: bool,
+    words: &str,
+    offer: Option<(&str, A)>,
+    dismiss: A,
+    good: bool,
+) -> Seen<A> {
     let screen = ctx.content_rect();
     let id = Id::new("toast");
     let area = Area::new(id)
@@ -470,7 +486,7 @@ pub fn toast<A>(
         ui.set_clip_rect(screen);
         let laid = super::lay(
             ui,
-            note(p, narrow, words, label, screen).opacity(part),
+            note(p, narrow, words, label, screen, good).opacity(part),
             None,
             None,
         );
@@ -505,7 +521,12 @@ fn note<'a>(
     words: &str,
     offer: Option<&str>,
     screen: Rect,
+    good: bool,
 ) -> El<'a, Note> {
+    let (symbol, ink) = match good {
+        true => (Symbol::CheckCircle, p.ok),
+        false => (Symbol::Alert, p.warn),
+    };
     let offer = offer.map(|words| {
         let press = press(p).pad(5.).ink(p.accent);
         press.kid(text(words)).on(Note::Offer)
@@ -521,7 +542,7 @@ fn note<'a>(
         .pad((10., 11., 10., 15.))
         .floating(p)
         .kids([
-            icon(Symbol::CheckCircle, 16.).ink(p.ok),
+            icon(symbol, 16.).ink(ink),
             text(words).words(Wrap::Normal).text_align(Align::Min),
         ])
         .maybe(offer)

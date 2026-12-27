@@ -43,6 +43,10 @@ pub(super) struct ChatControls {
     queue_box: bool,
     /// The keys go into the reply box in the next frame.
     focus_reply: bool,
+    /// What the box had when the frame that is drawn now began, and whether
+    /// the host was behind already. It is still here after a frame that
+    /// failed, which could not save what someone wrote in it.
+    pub began: Option<(Words, bool)>,
 }
 
 #[derive(Default)]

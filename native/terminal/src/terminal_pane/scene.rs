@@ -221,7 +221,9 @@ impl Scene {
             }
         };
         let ctx = eframe::egui::Context::default();
-        togle_native_terminal::theme::apply_desktop(&ctx);
+        // The scenes of a test change the size of the letters. That stays here.
+        togle_native_terminal::theme::apply_desktop_style(&ctx);
+        ctx.set_theme(eframe::egui::Theme::Dark);
         let mut scene = Self {
             ctx,
             began: Instant::now(),

@@ -5,6 +5,7 @@ use super::{Launcher, Page as Tab, show};
 use crate::services::{AgentDialog, Assign, Reader, Standing};
 use eframe::egui::{Context, Id};
 use togle_native_terminal::{
+    lend,
     pages::{
         accounts::{Area, symbol},
         limits::Limits,
@@ -381,16 +382,28 @@ impl Launcher {
             }
             ctx.request_repaint();
         }
-        match self.settings.tools.open.take() {
+        match self.settings.tools.open {
             None => {}
-            Some(Open::Plan(plan)) => self.show_plan(ctx, plan, &accounts),
+            Some(Open::Plan(_)) => {
+                lend::open(
+                    self,
+                    |window| &mut window.settings.tools.open,
+                    |window, open| match open {
+                        Open::Plan(plan) => window.show_plan(ctx, plan, &accounts),
+                        Open::Agent => true,
+                    },
+                );
+            }
             Some(Open::Agent) => {
                 let workers = self.setup.known_profiles();
                 let computers = self.computers_can_read();
                 let client = &mut self.client;
-                match self.inbox.agent_dialog(ctx, client, &workers, computers) {
-                    AgentDialog::Open => self.settings.tools.open = Some(Open::Agent),
-                    AgentDialog::Closed => {}
+                let left = self.inbox.agent_dialog(ctx, client, &workers, computers);
+                if !matches!(left, AgentDialog::Open) {
+                    self.settings.tools.open = None;
+                }
+                match left {
+                    AgentDialog::Open | AgentDialog::Closed => {}
                     AgentDialog::Talk(area) => {
                         self.leave_settings();
                         self.page = match area {
@@ -409,9 +422,10 @@ impl Launcher {
         close
     }
 
-    fn show_plan(&mut self, ctx: &Context, mut plan: Plan, accounts: &[Account]) {
+    /// Returns whether the dialog stays.
+    fn show_plan(&mut self, ctx: &Context, plan: &mut Plan, accounts: &[Account]) -> bool {
         let Some(account) = accounts.iter().find(|account| account.name == plan.account) else {
-            return;
+            return false;
         };
         let workers = self.setup.known_profiles();
         let candidates: Vec<_> = workers
@@ -426,7 +440,7 @@ impl Launcher {
             .position(|worker| worker.schedule_key() == plan.agent)
             .unwrap_or_default();
         let Some(worker) = candidates.get(at).copied() else {
-            return;
+            return false;
         };
         let names: Vec<_> = candidates
             .iter()
@@ -484,7 +498,7 @@ impl Launcher {
             ctx.request_repaint();
         }
         if apply {
-            (plan.sent, plan.error) = match self.apply_plan(&plan, account) {
+            (plan.sent, plan.error) = match self.apply_plan(plan, account) {
                 Ok(sent) => (Some(sent), None),
                 Err(words) => (None, Some(words)),
             };
@@ -497,9 +511,7 @@ impl Launcher {
             }
             Some(Err(words)) => plan.error = Some(words),
         }
-        if open {
-            self.settings.tools.open = Some(Open::Plan(plan));
-        }
+        open
     }
 
     /// Gives the chosen tools to the agent. A tool that another agent reads

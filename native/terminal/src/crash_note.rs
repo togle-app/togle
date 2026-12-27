@@ -19,12 +19,12 @@ use std::{
     ffi::OsStr,
     fs::{self, File, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Write as _},
     panic::PanicHookInfo,
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -127,6 +127,8 @@ const LAST: [&str; 2] = [
 static NOTES: OnceLock<Notes> = OnceLock::new();
 /// How many threads write a note now.
 static WRITERS: AtomicUsize = AtomicUsize::new(0);
+/// A thread looks for the names of functions.
+static NAMING: AtomicBool = AtomicBool::new(false);
 /// What got a note within the last second.
 static RECENT: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
 
@@ -177,14 +179,28 @@ pub(crate) fn watch() -> Option<OpenWindow> {
     };
     let _ = NOTES.set(notes.clone());
     let own = notes.clone();
-    let earlier = std::panic::take_hook();
+    // A developer who asks for the whole text of a panic gets it.
+    let earlier = std::env::var_os("RUST_BACKTRACE").map(|_| std::panic::take_hook());
     std::panic::set_hook(Box::new(move |panic| {
         own.panicked(panic);
-        earlier(panic);
+        match &earlier {
+            Some(earlier) => earlier(panic),
+            None => tell(panic),
+        }
     }));
     let _ = notes.settle();
     let mark = notes.mark().ok();
     Some(OpenWindow { notes, mark })
+}
+
+/// The line that Rust prints for a panic, without the text. The launcher keeps
+/// what the window prints in a file.
+fn tell(panic: &PanicHookInfo<'_>) {
+    let thread = std::thread::current();
+    let thread = thread.name().unwrap_or("<unnamed>");
+    if let Some(place) = panic.location() {
+        let _ = writeln!(io::stderr(), "\nthread '{thread}' panicked at {place}");
+    }
 }
 
 /// Writes down an error of the graphics. The window goes on, so this waits for
@@ -200,6 +216,21 @@ pub(crate) fn graphics(kind: &'static str) {
         let note = note(&now(), std::process::id(), what, &lines);
         let _ = notes.complete("", &note);
     });
+}
+
+/// One thread at a time looks for the names of functions.
+struct Naming;
+
+impl Naming {
+    fn begin() -> Option<Self> {
+        (!NAMING.swap(true, Ordering::Acquire)).then_some(Self)
+    }
+}
+
+impl Drop for Naming {
+    fn drop(&mut self) {
+        NAMING.store(false, Ordering::Release);
+    }
 }
 
 /// Runs `work` on a thread of its own. The program waits for it at its end.
@@ -294,7 +325,10 @@ impl Notes {
         let thread = thread.to_owned();
         let place = place.map(|at| (at.file().to_owned(), at.line(), at.column()));
         let kind = kind(panic.payload_as_str());
-        let stack = Backtrace::force_capture();
+        // The search for the names holds a lock that the next panic would wait
+        // for. That one goes without its names.
+        let names = Naming::begin();
+        let stack = names.as_ref().map(|_| Backtrace::force_capture());
         let notes = self.clone();
         let (safe, wait) = mpsc::sync_channel(1);
         let writes = beside(move || {
@@ -315,15 +349,19 @@ impl Notes {
             }
             // The hook from before prints now. The search for the names holds
             // a lock that it needs.
+            let Some(stack) = stack else {
+                return;
+            };
             std::thread::sleep(AGAIN);
             let stack = stack.to_string();
-            let names = way(&stack);
-            let names = if names.is_empty() {
+            drop(names);
+            let way = way(&stack);
+            let way = if way.is_empty() {
                 "this build has no names".to_owned()
             } else {
-                names.join("\n       ")
+                way.join("\n       ")
             };
-            let _ = notes.complete(&note, &format!("{note}\n  way: {names}"));
+            let _ = notes.complete(&note, &format!("{note}\n  way: {way}"));
         });
         if writes {
             let _ = wait.recv_timeout(MOMENT);

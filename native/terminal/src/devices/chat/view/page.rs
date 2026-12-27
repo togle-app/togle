@@ -4,6 +4,7 @@ use super::{ChatPane, Pressed, Report, again};
 use crate::tasks::{About, Answered, REPLY_HINT};
 use eframe::egui::{Id, Ui};
 use togle_native_terminal::{
+    lend,
     pages::tasks::{self as page, Conversation, Foot, Remark, Spoken, TasksAction},
     ui::{
         Earlier, MessageAction, Ticks, foot_note, foot_problem,
@@ -29,6 +30,14 @@ struct Sent {
     dismiss: bool,
 }
 
+/// What was said so far.
+struct Past<'a> {
+    earlier: Earlier,
+    /// What someone asked for. The device doesn't send it all the time.
+    older: &'a [PairedChatMessage],
+    latest: &'a [PairedChatMessage],
+}
+
 /// A question goes into the conversation, with its answers below it.
 struct Asked {
     request: String,
@@ -46,15 +55,46 @@ impl ChatPane<'_> {
         about: About<'_>,
         draw: impl FnOnce(&mut Ui, Conversation<'_>) -> Vec<TasksAction>,
     ) -> (Pressed, Answered) {
+        let earlier = self.chat.history.state(&self.chat.view);
+        // The parts of the page borrow these while the foot changes the rest.
+        lend::part(
+            &mut self,
+            |pane| &mut pane.chat.history,
+            |pane, history| {
+                lend::part(
+                    pane,
+                    |pane| &mut pane.chat.view.messages,
+                    |pane, messages| {
+                        let past = Past {
+                            earlier,
+                            older: history.messages(),
+                            latest: messages,
+                        };
+                        pane.draw_page(ui, field, about, past, draw)
+                    },
+                )
+            },
+        )
+    }
+
+    fn draw_page(
+        &mut self,
+        ui: &mut Ui,
+        field: Id,
+        about: About<'_>,
+        past: Past<'_>,
+        draw: impl FnOnce(&mut Ui, Conversation<'_>) -> Vec<TasksAction>,
+    ) -> (Pressed, Answered) {
         let mut pressed = Pressed::default();
         let fresh = self.fresh();
         let asked = self.asked();
-        let earlier = self.chat.history.state(&self.chat.view);
-        // The parts of the page borrow these while the foot changes the rest.
-        let history = std::mem::take(&mut self.chat.history);
-        let messages = std::mem::take(&mut self.chat.view.messages);
+        let Past {
+            earlier,
+            older,
+            latest,
+        } = past;
         let sent = self.sent();
-        let rows = || history.messages().iter().chain(&messages).enumerate();
+        let rows = || older.iter().chain(latest).enumerate();
 
         let mut thread = page::Thread::new(earlier, about.first, self.can_quote(), about.small);
         let opening = rows().next().map(|(_, row)| row);
@@ -91,7 +131,7 @@ impl ChatPane<'_> {
                 },
             );
         }
-        let last = messages.last().filter(|row| !row.user);
+        let last = latest.last().filter(|row| !row.user);
         let repeats = |asked: &Asked| {
             last.is_some_and(|row| row.text.trim().ends_with(asked.question.trim()))
         };
@@ -159,7 +199,7 @@ impl ChatPane<'_> {
         };
         let needed = self.has_above(asked.is_some(), writes);
         let above = needed.then(|| {
-            let (pane, pressed) = (&mut self, &mut pressed);
+            let (pane, pressed) = (&mut *self, &mut pressed);
             let skips = usize::from(asked.is_some());
             Box::new(move |ui: &mut Ui| pane.above(ui, skips, writes, pressed)) as page::Slot<'_>
         });
@@ -223,8 +263,6 @@ impl ChatPane<'_> {
                 other => rest.push(other),
             }
         }
-        self.chat.history = history;
-        self.chat.view.messages = messages;
         // A press can have put the saved draft back.
         if text != before {
             self.chat.local.draft = text;
@@ -343,11 +381,15 @@ impl ChatPane<'_> {
             pressed.refresh = again(ui);
         }
         if self.fresh() {
-            let mut answers = std::mem::take(&mut self.chat.local.answers);
-            for request in self.chat.view.pending.iter().skip(skips) {
-                self.request(ui, request, &mut answers, pressed);
-            }
-            self.chat.local.answers = answers;
+            lend::part(
+                self,
+                |pane| &mut pane.chat.local.answers,
+                |pane, answers| {
+                    for request in pane.chat.view.pending.iter().skip(skips) {
+                        pane.request(ui, request, answers, pressed);
+                    }
+                },
+            );
         }
         let reopens = self.reopens();
         if reopens {

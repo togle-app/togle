@@ -10,6 +10,7 @@ use eframe::egui::{Context, Id, Key, Modifiers, Ui};
 use std::time::Instant;
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     pages::{
         jobs::{
             Cadence, Change, Checks, Plan, PlanKey, PlanState, RunState,
@@ -377,9 +378,8 @@ impl TaskPanel {
         let open = view.open && current.is_some();
 
         let edit_id = Id::new("new words for a schedule");
-        let mut edited = view.edit.take();
         // A paired computer says what a schedule is after someone asks.
-        if let (Some((key, words)), Some(plan)) = (&mut edited, current)
+        if let (Some((key, words)), Some(plan)) = (&mut view.edit, current)
             && *key == plan.key
             && !view.filled
             && plan.instructions.is_some()
@@ -387,7 +387,8 @@ impl TaskPanel {
             *words = edit_text(plan);
             view.filled = true;
         }
-        let problem = edited.as_ref().and_then(|(_, words)| {
+        let edited = view.edit.as_ref();
+        let problem = edited.and_then(|(_, words)| {
             let problem = view.problem.as_ref().filter(|(said, _)| said == words);
             let changed = current
                 .zip(view.began.as_ref())
@@ -400,9 +401,7 @@ impl TaskPanel {
                 problem.map(|(_, problem)| problem.clone())
             }
         });
-        let editing = edited
-            .as_ref()
-            .is_some_and(|(key, _)| current.is_some_and(|plan| plan.key == *key));
+        let editing = edited.is_some_and(|(key, _)| current.is_some_and(|plan| plan.key == *key));
         let saving = editing && current.is_some_and(|plan| view.saves(&plan.key));
         let entered = editing
             && !saving
@@ -412,33 +411,44 @@ impl TaskPanel {
             ui.memory_mut(|memory| memory.request_focus(edit_id));
         }
 
-        let mut front = std::mem::take(&mut view.front);
-        let canvas = Canvas::new(ui, &mut front, list, sorted, open, around.geni);
         let place = at.map(|at| (at + 1, order.len()));
         let focused = ui.memory(|memory| memory.has_focus(edit_id));
-        let detail = match current {
-            Some(plan) => {
-                let edit = edited
-                    .as_mut()
-                    .filter(|_| editing)
-                    .map(|(_, words)| Request {
+        let draw = |view: &ScheduledView,
+                    front: &mut Front,
+                    edited: &mut Option<(PlanKey, String)>| {
+            let canvas = Canvas::new(ui, front, list, sorted, open, around.geni);
+            let detail = match current {
+                Some(plan) => {
+                    let edited = edited.as_mut().filter(|_| editing);
+                    let edit = edited.map(|(_, words)| Request {
                         id: edit_id,
                         words,
                         focused,
                         problem,
                         waits: saving.then_some(SAVING),
                     });
-                match &plan.checks {
-                    Some(checks) => Detail::Source(Box::new(source(plan, checks, place, view))),
-                    None => Detail::Plan(Box::new(page(plan, place, view, edit))),
+                    match &plan.checks {
+                        Some(checks) => Detail::Source(Box::new(source(plan, checks, place, view))),
+                        None => Detail::Plan(Box::new(page(plan, place, view, edit))),
+                    }
                 }
-            }
-            None => Detail::Empty,
+                None => Detail::Empty,
+            };
+            let actions = canvas.draw(ui, detail);
+            front.shown.filter(|ui| devices.menu(ui));
+            actions
         };
-        let mut actions = canvas.draw(ui, detail);
-        front.shown.filter(|ui| devices.menu(ui));
-        view.front = front;
-        view.edit = edited;
+        let mut actions = lend::part(
+            view,
+            |view| &mut view.front,
+            |view, front| {
+                lend::part(
+                    view,
+                    |view| &mut view.edit,
+                    |view, edited| draw(view, front, edited),
+                )
+            },
+        );
         if entered {
             actions.push(TasksAction::Plan(PlanPress::Save));
         }

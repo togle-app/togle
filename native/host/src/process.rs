@@ -36,6 +36,8 @@ struct Transcript {
     /// Hold manual input for this PTY only, without advancing its sequence.
     chat_write: bool,
     manual_edit: bool,
+    /// How often Enter went to the program.
+    entered: u64,
     /// How often a person pressed Escape or Ctrl+C.
     interrupts: u64,
     interrupted: Option<std::time::SystemTime>,
@@ -346,6 +348,19 @@ impl AgentPort {
         self.transcript.lock().unwrap().interrupts
     }
 
+    /// How often Enter went to the program, by hand or with a message.
+    pub(crate) fn entered(&self) -> u64 {
+        self.transcript.lock().unwrap().entered
+    }
+
+    /// Does this while Togle still holds the program. Its number belongs to no
+    /// other one until then, even when it just ended.
+    pub(crate) fn while_held<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let live = self.live.upgrade()?;
+        let _open = live.hold()?;
+        Some(work())
+    }
+
     pub(crate) fn frame(&self, observed: u64) -> Option<(togle_session::Frame, bool)> {
         let transcript = self.transcript.lock().unwrap();
         if observed != transcript.revision || transcript.pending_input || transcript.feeding {
@@ -369,12 +384,41 @@ impl AgentPort {
         if output.revision != observed || output.pending_input || output.feeding || output.stopped {
             return Ok(false);
         }
+        let enters = enters(&bytes);
         self.input.try_send(bytes).map_err(|_| {
             anyhow::anyhow!("Terminal input is busy. Check the session and try again.")
         })?;
+        output.entered = output.entered.wrapping_add(enters.into());
         output.used = true;
         output.pending_input = true;
         Ok(true)
+    }
+}
+
+/// Whether Enter is in there. A terminal that is attached from outside can also
+/// send it as the number of the key, see `attached::encoding`.
+fn enters(bytes: &[u8]) -> bool {
+    bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n'))
+        || bytes
+            .windows(4)
+            .any(|part| part == b"\x1b[13" || part == b";13~")
+}
+
+#[cfg(test)]
+#[test]
+fn enter_counts_in_each_form_that_a_terminal_sends() {
+    for keys in [
+        "\r",
+        "/new\r",
+        "\n",
+        "\x1b[13u",
+        "\x1b[13;1:2u",
+        "\x1b[27;1;13~",
+    ] {
+        assert!(enters(keys.as_bytes()), "{keys:?}");
+    }
+    for keys in ["", "a", "13", "\x1b", "\x1b[1;3A", "\x1b[113u"] {
+        assert!(!enters(keys.as_bytes()), "{keys:?}");
     }
 }
 
@@ -460,6 +504,11 @@ impl Stage {
     pub(crate) fn fail(&self, code: u32) {
         assert_ne!(code, 0);
         self.finish(code);
+    }
+
+    /// Somebody presses Enter in it.
+    pub(crate) fn enter(&self) {
+        self.transcript.lock().unwrap().entered += 1;
     }
 
     fn finish(&self, code: u32) {
@@ -1073,6 +1122,7 @@ impl Line {
     ) -> Result<()> {
         // A longer sequence that starts with Escape is another key.
         let interrupts = bytes == b"\x1b" || bytes.contains(&3);
+        let enters = enters(&bytes);
         let mut output = self.transcript.lock().unwrap();
         self.check_input(&output, retry)?;
         let next = output
@@ -1095,6 +1145,7 @@ impl Line {
         if let (Some(monitor), Some(turn)) = (&mut output.monitor, next) {
             monitor.turn = turn;
         }
+        output.entered = output.entered.wrapping_add(enters.into());
         if interrupts {
             output.interrupts = output.interrupts.wrapping_add(1);
             output.interrupted = Some(std::time::SystemTime::now());

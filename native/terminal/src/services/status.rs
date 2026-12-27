@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{
     areas::Check,
+    lend,
     pages::{
         accounts::{Area, account},
         inbox::Here,
@@ -285,7 +286,27 @@ impl ServicePanel {
         client: &mut Client,
         workers: &[&AgentProfile],
     ) -> Option<ServiceDestination> {
-        let mut shown = self.status.take()?;
+        let mut next = None;
+        lend::open(
+            self,
+            |panel| &mut panel.status,
+            |panel, shown| {
+                let (stays, to) = panel.draw_status(ctx, client, shown, workers);
+                next = to;
+                stays
+            },
+        );
+        next
+    }
+
+    /// Returns whether the dialog stays, and where the window goes.
+    fn draw_status(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut Client,
+        shown: &mut Shown,
+        workers: &[&AgentProfile],
+    ) -> (bool, Option<ServiceDestination>) {
         if let Some(end) = self.changes.end(shown.sent)
             && let Some(job) = end.job
             && shown.selected == Some(Key::Job(job))
@@ -297,14 +318,14 @@ impl ServicePanel {
                 ..Review::asked(job)
             });
         }
-        self.read_review(ctx, client, &mut shown, workers);
+        self.read_review(ctx, client, shown, workers);
         let rows = self.source_rows(shown.calendar);
-        let page = self.status_page(&shown, &rows, workers);
+        let page = self.status_page(shown, &rows, workers);
         let p = palette(&ctx.style().visuals);
         let (app, narrow) = (ctx.content_rect().width(), view::narrow(ctx));
         let id = Id::new("check-status");
         let seen = view::dialog(ctx, id, narrow, page::status(p, &page, app));
-        let listed = Self::listed(&shown, &rows);
+        let listed = Self::listed(shown, &rows);
         let mut next = None;
         let mut open = true;
         for action in seen.actions {
@@ -317,9 +338,9 @@ impl ServicePanel {
                     shown.review = None;
                 }
                 StatusAction::Refresh => shown.review = None,
-                StatusAction::Once => self.check_change(ctx, client, &mut shown, workers, true),
+                StatusAction::Once => self.check_change(ctx, client, shown, workers, true),
                 StatusAction::Primary => {
-                    self.check_change(ctx, client, &mut shown, workers, false);
+                    self.check_change(ctx, client, shown, workers, false);
                 }
                 StatusAction::Agent => {
                     let selected = shown.selected.as_ref();
@@ -350,10 +371,7 @@ impl ServicePanel {
             }
             ctx.request_repaint();
         }
-        if open {
-            self.status = Some(shown);
-        }
-        next
+        (open, next)
     }
 
     /// The rows that the list has, in its order.

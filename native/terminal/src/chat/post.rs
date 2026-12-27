@@ -8,11 +8,12 @@ use std::{
     collections::VecDeque,
     io, mem,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 use tempfile::TempPath;
 use togle_native_host::Client;
+use togle_native_terminal::lend::lock;
 use togle_session::{ChatPage, TurnControl, quote::reply_words};
 
 #[cfg(test)]
@@ -432,7 +433,7 @@ impl Post {
     /// Hands `order` over, unless words came back that belong into the box
     /// before it.
     pub fn push(&self, line: Line<'_>, order: Order) -> Result<(), Order> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = lock(&self.0.state);
         if state.returns() {
             return Err(order);
         }
@@ -471,28 +472,28 @@ impl Post {
 
     /// What happened since the last look.
     pub fn take(&self) -> Vec<Event> {
-        mem::take(&mut self.0.state.lock().unwrap().events)
+        mem::take(&mut lock(&self.0.state).events)
     }
 
     /// Whether the host still has to answer, or words wait to come back.
     pub fn open(&self) -> bool {
-        let state = self.0.state.lock().unwrap();
+        let state = lock(&self.0.state);
         state.busy() || state.returns()
     }
 
     /// The version of the words that the host has from this window.
     pub fn version(&self) -> u64 {
-        self.0.state.lock().unwrap().version
+        lock(&self.0.state).version
     }
 
     /// The window shows the host's words of this version now.
     pub fn follow(&self, version: u64) {
-        self.0.state.lock().unwrap().version = version;
+        lock(&self.0.state).version = version;
     }
 
     /// What to say when the host does not answer.
     pub fn late(&self) -> Option<&'static str> {
-        let state = self.0.state.lock().unwrap();
+        let state = lock(&self.0.state);
         let out = state.out.as_ref()?;
         if out.since.elapsed() < LATE {
             return None;
@@ -508,10 +509,11 @@ impl Post {
 impl Desk {
     fn work(&self, ctx: &Context, endpoint: &Path, session: u64) {
         let mut client = None;
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         loop {
             let Some(order) = state.waiting.pop_front() else {
-                let (next, waited) = self.changed.wait_timeout(state, IDLE).unwrap();
+                let waited = self.changed.wait_timeout(state, IDLE);
+                let (next, waited) = waited.unwrap_or_else(PoisonError::into_inner);
                 state = next;
                 if waited.timed_out() && state.waiting.is_empty() {
                     state.running = false;
@@ -526,7 +528,7 @@ impl Desk {
             let (action, asked) = order.split(session, state.version);
             drop(state);
             let reply = call(&mut client, endpoint, action);
-            state = self.state.lock().unwrap();
+            state = lock(&self.state);
             state.out = None;
             state.answered(asked, reply);
             if !state.busy() {

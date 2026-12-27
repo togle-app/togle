@@ -22,6 +22,7 @@ mod owner;
 mod part;
 #[cfg(feature = "geni-api")]
 pub(super) mod review;
+mod search;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -31,9 +32,11 @@ pub(super) use hermes::{
 pub(super) use jsonl::codex_request;
 use merge::Message;
 pub(super) use merge::Progress;
-pub(super) use owner::thread as codex_thread;
 #[cfg(windows)]
 pub(super) use owner::writer as codex_writer;
+pub(super) use owner::{Program, thread as codex_thread};
+#[cfg(all(test, windows))]
+pub(super) use owner::{pretend, questions};
 pub(crate) use part::Older;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,10 +231,17 @@ impl Read {
 }
 
 impl Launch {
-    fn active(&self, pid: u32) -> Option<ResumeRecord> {
+    /// Reads the conversation that its agent has open right now. For Codex the
+    /// proof comes last, so a record that can't be read never leads to one.
+    /// `locks` becomes what was seen on the way.
+    fn active(
+        &self,
+        locks: &mut Vec<String>,
+        read: impl FnOnce(ResumeRecord) -> Option<Read>,
+    ) -> Option<Read> {
         match self {
-            Self::Codex(launch) => launch.active(pid),
-            Self::Hermes(launch) => launch.active(),
+            Self::Codex(launch) => launch.active(locks, read),
+            Self::Hermes(launch) => launch.active().and_then(read),
         }
     }
 
@@ -259,10 +269,18 @@ impl ResumeRecord {
     }
 }
 
+/// What one look at the record brought.
+struct Looked {
+    read: Option<Read>,
+    ended: Instant,
+    locks: Vec<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Follower {
-    pending: Option<Receiver<Result<Read>>>,
+    pending: Option<Receiver<Looked>>,
     last: Option<(Instant, u64)>,
+    search: search::Search,
     finished: bool,
     #[cfg(feature = "geni-api")]
     verified: bool,
@@ -273,7 +291,8 @@ pub(super) struct Follower {
 const AFTER_A_TURN: Duration = Duration::from_secs(3);
 
 impl Follower {
-    /// Reads the record again without waiting.
+    /// Reads the record again without waiting. This doesn't speed up the
+    /// search for a conversation, since a flickering screen asks for it too.
     pub(super) fn now(&mut self) {
         self.last = None;
     }
@@ -287,8 +306,14 @@ impl State {
         if let Some(reader) = self.follow.pending.as_ref() {
             let result = match reader.try_recv() {
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => None,
-                Ok(result) => result.ok(),
+                Err(TryRecvError::Disconnected) => {
+                    self.follow.search.ended(Instant::now(), Vec::new());
+                    None
+                }
+                Ok(looked) => {
+                    self.follow.search.ended(looked.ended, looked.locks);
+                    looked.read
+                }
             };
             self.follow.pending = None;
             if let Some(read) = result
@@ -307,7 +332,22 @@ impl State {
                 }
             }
         }
-        if let Some((last, previous)) = self.follow.last {
+        if self.archive.resume.is_none() {
+            // Nothing is known to be read yet, however often the screen
+            // changes. A look can cost more than all other work of the host.
+            let pid = self.archive.session.pid;
+            let sign = search::Sign {
+                pid,
+                entered: port.entered(),
+                turn: self.turns.newest(),
+            };
+            if self.launch.is_none() || !self.follow.search.due(sign, Instant::now()) {
+                return;
+            }
+            if let Some(Launch::Codex(launch)) = &mut self.launch {
+                launch.runs_in(port, pid);
+            }
+        } else if let Some((last, previous)) = self.follow.last {
             let busy = previous != revision
                 || self.last_sent == Some(revision)
                 || self.status == super::prompt::Prompt::Working
@@ -324,9 +364,6 @@ impl State {
             }
         }
         let known = self.archive.resume.clone();
-        if known.is_none() && self.launch.is_none() {
-            return;
-        }
         let launch = self.launch.clone();
         let cursor = self.archive.progress.cursor.clone();
         let session = self.archive.session.clone();
@@ -341,11 +378,17 @@ impl State {
         let task = std::thread::Builder::new()
             .name("togle-cli-history".into())
             .spawn(move || {
-                let record = known.or_else(|| launch?.active(session.pid));
-                let result = record
-                    .context("No verified conversation yet")
-                    .and_then(|record| Read::next(&session, record, cursor));
-                let _ = tx.send(result);
+                let mut locks = Vec::new();
+                let next = |record| Read::next(&session, record, cursor).ok();
+                let read = match known {
+                    Some(record) => next(record),
+                    None => launch.and_then(|launch| launch.active(&mut locks, next)),
+                };
+                let _ = tx.send(Looked {
+                    read,
+                    ended: Instant::now(),
+                    locks,
+                });
             });
         if task.is_ok() {
             self.follow.pending = Some(rx);

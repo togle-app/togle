@@ -5,7 +5,7 @@ mod echo;
 use super::{Dock, PICTURES, dropped, keeps_draft};
 use crate::{
     chat::{
-        Asked, ChatPanel, Pressed, Request, Reveal, images, provider, requests, sending,
+        Asked, ChatPanel, Pressed, Request, Reveal, Wants, images, provider, requests, sending,
         thread::{Thread, WITHHELD, before},
     },
     tasks::{About, Answered, REPLY_HINT, heading_brief},
@@ -15,6 +15,7 @@ use eframe::egui::{Id, Ui};
 use std::cell::RefCell;
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     pages::tasks::{self as page, Conversation, Foot, Remark, Spoken, TasksAction, Turn},
     ui::{
         self as shared, Earlier, MessageAction, Reopen, ReplyBox, TalkKey, Ticks,
@@ -23,8 +24,8 @@ use togle_native_terminal::{
     },
 };
 use togle_session::{
-    Chat, ChatMeta, ChatRequest, Delivery, PairedQueue, Prompt, Question, QueuedMessage, Session,
-    TurnControl, whole,
+    Chat, ChatMeta, ChatPage, ChatRequest, Delivery, PairedQueue, Prompt, Question, QueuedMessage,
+    Session, TurnControl, whole,
 };
 
 /// The reply box of a session under its task.
@@ -204,6 +205,25 @@ fn outgoing(row: &QueuedMessage) -> String {
     format!("outgoing {}", row.id)
 }
 
+/// What the conversation shows. The page borrows it while the parts over the
+/// reply box change the rest.
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+    original: &'a Session,
+    view: &'a Chat,
+    history: Option<&'a ChatPage>,
+    sending: &'a [sending::Sending],
+}
+
+/// What someone did there.
+#[derive(Default)]
+struct Drawn {
+    pressed: Pressed,
+    /// Everything that is not about the conversation.
+    actions: Vec<TasksAction>,
+    focused: bool,
+}
+
 /// How the reply box stands in this frame.
 #[derive(Clone, Copy)]
 struct Writing<'a> {
@@ -235,7 +255,7 @@ impl ChatPanel {
     ) -> Answered {
         self.poll_screenshot(ui, client, original.id);
         self.poll_opening();
-        let Some(view) = self.view.take() else {
+        if self.view.is_none() {
             let words = self.error.as_deref();
             let words = words.unwrap_or("Reading the conversation…").to_owned();
             let shown = Conversation {
@@ -247,15 +267,71 @@ impl ChatPanel {
                 actions: draw(ui, shown),
                 ..Answered::default()
             };
-        };
+        }
         #[cfg(windows)]
         self.console.update(ui.ctx(), client, original, false);
-        let arrived = std::mem::take(&mut self.arrived);
+        let arrived = self.arrived;
         // One that waits stands over the reply box after the next look.
         let taken = self
             .sending
             .extract_if(.., |sending| sending.taken && !sending.waits);
         echoes.arrive(taken);
+        let mut drawn = Drawn::default();
+        let show = |panel: &mut Self, shown: Shown<'_>| {
+            drawn = panel.draw_page(ui, client, shown, about, echoes, draw);
+        };
+        lend::open(
+            self,
+            |panel| &mut panel.view,
+            |panel, view| {
+                lend::part(
+                    panel,
+                    |panel| &mut panel.history,
+                    |panel, history| {
+                        lend::part(
+                            panel,
+                            |panel| &mut panel.sending,
+                            |panel, sending| {
+                                let shown = Shown {
+                                    original,
+                                    view,
+                                    history: history.as_ref(),
+                                    sending,
+                                };
+                                show(panel, shown);
+                            },
+                        );
+                    },
+                );
+                true
+            },
+        );
+        self.arrived = false;
+        self.apply(ui.ctx(), client, original.id, drawn.pressed);
+        let view = self.view.as_ref().filter(|_| self.error.is_none());
+        Answered {
+            actions: drawn.actions,
+            sent: echoes.settle(view) || arrived,
+            terminal: self.take_open_terminal(),
+            focused: drawn.focused,
+        }
+    }
+
+    fn draw_page(
+        &mut self,
+        ui: &mut Ui,
+        client: &Client,
+        shown: Shown<'_>,
+        about: About<'_>,
+        echoes: &mut Echoes,
+        draw: impl FnOnce(&mut Ui, Conversation<'_>) -> Vec<TasksAction>,
+    ) -> Drawn {
+        let Shown {
+            original,
+            view,
+            history,
+            sending,
+        } = shown;
         let reveal = self.requests.reveal(&view.pending);
         if reveal == Reveal::Expired && !view.disconnected {
             self.error = Some("That request is no longer pending.".into());
@@ -265,7 +341,7 @@ impl ChatPanel {
         let answers = requests::question(&view.pending).map(|(request, _)| request);
         let writing = Writing {
             field: reply_field(original.id),
-            writes: console || self.writes(&view, false),
+            writes: console || self.writes(view, false),
             console,
             answers: answers.filter(|_| !console),
             cards,
@@ -276,15 +352,13 @@ impl ChatPanel {
             ui.memory_mut(|memory| memory.request_focus(writing.field));
         }
 
-        let history = self.history.take();
-        let more = history.as_ref().map_or(view.earlier, |page| page.earlier);
-        let sending = std::mem::take(&mut self.sending);
-        let unseen = sending::unseen(&sending, &view);
+        let more = history.map_or(view.earlier, |page| page.earlier);
+        let unseen = sending::unseen(sending, view);
         let thread = Thread {
             sending: &unseen,
             session: original,
-            view: &view,
-            loaded: history.as_ref().map_or(&[], |page| &page.messages[..]),
+            view,
+            loaded: history.map_or(&[], |page| &page.messages[..]),
             earlier: match more {
                 false => Earlier::Complete,
                 true if self.history_failed => Earlier::Failed,
@@ -324,7 +398,7 @@ impl ChatPanel {
 
         let voice = talk(ui.ctx());
         let mut text = self.words(console).to_owned();
-        let rules = self.rules(original, &view, writing, voice.as_ref());
+        let rules = self.rules(original, view, writing, voice.as_ref());
         let kind = if rules.can_attach && !console {
             Takes::Files
         } else {
@@ -350,9 +424,8 @@ impl ChatPanel {
             page::answers_to(reply, quoting.as_ref(), stale);
         }
         let mut last = None;
-        let above = self.has_above(original, &view, writing).then(|| {
-            let (host, last): (&Client, _) = (client, &mut last);
-            let (panel, view) = (&mut *self, &view);
+        let above = self.has_above(original, view, writing).then(|| {
+            let (panel, last) = (&mut *self, &mut last);
             Box::new(|ui: &mut Ui| {
                 let mut dock = Dock {
                     panel,
@@ -362,7 +435,7 @@ impl ChatPanel {
                     writes: writing.writes,
                     pressed: &mut pressed.borrow_mut(),
                 };
-                *last = dock.above(ui, host, writing);
+                *last = dock.above(ui, client, writing);
             }) as page::Slot<'_>
         });
         let shown = Conversation {
@@ -434,24 +507,18 @@ impl ChatPanel {
                 other => rest.push(other),
             }
         }
-        self.history = history;
-        self.sending = sending;
         let mut dock = Dock {
             panel: self,
             original,
-            view: &view,
+            view,
             task: true,
             writes: writing.writes,
             pressed: &mut pressed,
         };
         dock.written(ui, writing, text, written, last, echoes);
-        self.view = Some(view);
-        self.apply(ui.ctx(), client, original.id, pressed);
-        let view = self.view.as_ref().filter(|_| self.error.is_none());
-        Answered {
+        Drawn {
+            pressed,
             actions: rest,
-            sent: echoes.settle(view) || arrived,
-            terminal: self.take_open_terminal(),
             focused,
         }
     }
@@ -663,7 +730,10 @@ impl Dock<'_> {
             Err(error) => self.panel.error = Some(error.to_string()),
         }
         match action {
-            Some(MessageAction::Attach) => self.pressed.files.extend(images::choose()),
+            Some(MessageAction::Attach) => {
+                let choosing = &mut self.panel.choosing;
+                choosing.open(ui.ctx(), images::choose(), Wants::Reply);
+            }
             Some(MessageAction::Send) => {
                 self.pressed.request = Some(match writing.answers {
                     Some(request) => Request::Answer(request),
@@ -721,7 +791,10 @@ impl Dock<'_> {
             Err(error) => console.message = Some(error.to_string()),
         }
         match action {
-            Some(MessageAction::Attach) => files.extend(images::choose()),
+            Some(MessageAction::Attach) => {
+                let choosing = &mut self.panel.choosing;
+                choosing.open(ui.ctx(), images::choose(), Wants::Original);
+            }
             Some(MessageAction::Send) if ready => {
                 match crate::local_console::reply(&console.draft, &console.files) {
                     Ok(keys) => {
@@ -738,11 +811,7 @@ impl Dock<'_> {
             Some(MessageAction::Talk) => press_talk(ui.ctx(), field),
             _ => {}
         }
-        for file in files {
-            if console.files.len() < PICTURES && !console.files.contains(&file) {
-                console.files.push(file);
-            }
-        }
+        console.attach(files, PICTURES);
     }
 }
 

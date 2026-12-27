@@ -19,6 +19,7 @@ pub(super) struct Launch {
     binding: profile::Binding,
     folder: PathBuf,
     started: u64,
+    process: Option<super::transcript::Program>,
 }
 
 impl Launch {
@@ -32,7 +33,23 @@ impl Launch {
             binding: profile::Binding::record(account)?,
             folder: folder.canonicalize()?,
             started,
+            process: None,
         })
+    }
+
+    /// Notes which program came from this start. A later one with the same
+    /// number is not this one. Windows can fail to say when it began, so this
+    /// is tried before each look until it does.
+    pub(super) fn runs_in(&mut self, port: &crate::process::AgentPort, pid: u32) {
+        if self.process.is_none() {
+            let running = || super::transcript::Program::running(pid);
+            self.process = port.while_held(running).flatten();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn known(&self) -> bool {
+        self.process.is_some()
     }
 
     #[cfg(feature = "geni-api")]
@@ -41,10 +58,15 @@ impl Launch {
         Ok(&self.folder)
     }
 
-    pub(super) fn active(&self, pid: u32) -> Option<ResumeRecord> {
+    pub(super) fn active<T>(
+        &self,
+        locks: &mut Vec<String>,
+        read: impl FnOnce(ResumeRecord) -> Option<T>,
+    ) -> Option<T> {
         let home = crate::local::home(Provider::Codex, &self.binding.id).ok()?;
-        let thread = super::transcript::codex_thread(&home, pid)?;
-        self.bind(thread, super::transcript::now())
+        super::transcript::codex_thread(&home, self.process?, locks, |thread| {
+            read(self.bind(thread, super::transcript::now())?)
+        })
     }
 
     pub fn resolve(&self, tail: &[u8], ended: u64) -> Option<ResumeRecord> {

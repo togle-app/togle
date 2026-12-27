@@ -5,7 +5,10 @@ mod find;
 mod motion;
 mod pointer;
 
-use crate::clipboard::{self, Clip, Reading};
+use crate::{
+    clipboard::{self, Clip, Reading},
+    file_dialog::{Choosing, FileDialog},
+};
 use anyhow::Result;
 use eframe::egui::{
     self, Align2, Color32, Event, Id, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder,
@@ -34,6 +37,7 @@ use togle_session::{ScreenView, Wheel};
 const NOTE: Duration = Duration::from_secs(15);
 /// The row of the buttons under the screen.
 const FOOT: f32 = togle_native_terminal::pages::terminal::desk::FOOT;
+const NOT_ATTACHED: &str = "Couldn’t attach the file.";
 
 /// The height of that row. A low pane needs all of its room for the screen.
 fn foot(pane: Rect) -> f32 {
@@ -80,6 +84,8 @@ pub(crate) struct Screen {
     pub pad: Vec2,
     /// Someone wants to choose files for the program.
     pub wants_files: bool,
+    /// The dialog for that. Its files come here, whatever shows meanwhile.
+    choosing: Choosing,
     /// The pane with its foot in the last frame, and where its notes ended.
     pub free: Option<(Rect, f32)>,
 }
@@ -156,6 +162,9 @@ pub(crate) struct Touched {
     /// Turns of the wheel that the program asked for.
     pub turns: String,
     pub files: Option<Files>,
+    /// Someone works in another field by now. It keeps the keyboard when the
+    /// files come.
+    pub elsewhere: bool,
     /// Rows to look further back, or forward below zero.
     pub scroll: i32,
     /// The place of the screen without what stands beside and under it.
@@ -211,6 +220,11 @@ impl Screen {
     /// A person is in the middle of a word, or a paste is on its way.
     pub fn busy(&self) -> bool {
         self.composing || self.clip.is_some()
+    }
+
+    /// Someone still chooses files for the program, or it did not get them yet.
+    pub fn chooses(&self) -> bool {
+        self.choosing.waits()
     }
 
     /// A key can precede drawing only when the last settled grid is still
@@ -359,8 +373,21 @@ impl Screen {
             dropped = dropped_on(&ctx, pane);
         }
         if std::mem::take(&mut self.wants_files) && look.files == Some(true) {
-            dropped = rfd::FileDialog::new().pick_files().unwrap_or_default();
+            self.choosing.open(&ctx, FileDialog::files(), ());
             touched.response.request_focus();
+        }
+        if let Some(answer) = self.choosing.take()
+            && !answer.paths.is_empty()
+        {
+            if look.files.is_some() {
+                let own = touched.response.id;
+                let focused = ctx.memory(|memory| memory.focused());
+                touched.elsewhere = focused.is_some_and(|id| id != own);
+                dropped.extend(answer.paths);
+            } else {
+                // Its program ended while the dialog was open.
+                self.note(NOT_ATTACHED, "This terminal takes no files now.");
+            }
         }
         if !dropped.is_empty() {
             touched.files = Some(Files {
@@ -509,6 +536,7 @@ impl Screen {
             words: String::new(),
             turns: String::new(),
             files: None,
+            elsewhere: false,
             scroll: 0,
             room,
             rests: false,
@@ -962,6 +990,7 @@ fn drop_point(ctx: &egui::Context) -> Option<Pos2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_dialog::MadeUp;
     use eframe::egui::{Modifiers, MouseWheelUnit, pos2};
     use togle_native_terminal::{Cell, Rgb};
 
@@ -1905,6 +1934,71 @@ mod tests {
         let elsewhere = "https%3A%2F%2Fexample.test%2Fauth%2Fcallback";
         assert!(!answers_there(&format!("{page}{elsewhere}")));
         assert!(!answers_there("https://example.test/"));
+    }
+
+    #[test]
+    fn chosen_files_come_to_the_terminal_that_asked_after_someone_went_to_another() {
+        let mut stage = Stage::new(Wheel::History);
+        let dialog = MadeUp::over(&stage.ctx);
+        let mut other = screen(true);
+        stage.screen.wants_files = true;
+        assert!(stage.frame(&LOOK, vec![]).files.is_none());
+        assert!(stage.screen.chooses() && !other.chooses());
+        // The terminal goes on while the dialog is open.
+        let typed = stage.frame(&LOOK, vec![Event::Text("a".into())]);
+        assert_eq!(typed.words, "a");
+        assert!(typed.files.is_none());
+
+        // Another one shows in its place, and asks for files too.
+        std::mem::swap(&mut stage.screen, &mut other);
+        stage.screen.wants_files = true;
+        stage.frame(&LOOK, vec![]);
+        dialog.choose(["plan.txt", "notes.txt"]);
+        assert!(stage.frame(&LOOK, vec![]).files.is_none());
+        assert!(!stage.screen.chooses() && other.chooses());
+
+        std::mem::swap(&mut stage.screen, &mut other);
+        let touched = stage.frame(&LOOK, vec![]);
+        assert!(!touched.elsewhere);
+        let files = touched.files.expect("the files");
+        assert_eq!(files.paths, ["plan.txt", "notes.txt"].map(PathBuf::from));
+        assert!(stage.frame(&LOOK, vec![]).files.is_none());
+        assert_eq!(dialog.asked().len(), 1);
+    }
+
+    #[test]
+    fn files_that_nobody_chose_and_files_that_come_late_change_nothing_else() {
+        let mut stage = Stage::new(Wheel::History);
+        let dialog = MadeUp::over(&stage.ctx);
+        let ask = |stage: &mut Stage| {
+            stage.screen.wants_files = true;
+            stage.frame(&LOOK, vec![]);
+        };
+        ask(&mut stage);
+        dialog.cancel();
+        let touched = stage.frame(&LOOK, vec![]);
+        assert!(touched.files.is_none() && touched.words.is_empty());
+        assert!(!stage.screen.chooses() && stage.screen.note.is_none());
+
+        // Someone writes in another field by now.
+        ask(&mut stage);
+        dialog.choose(["plan.txt"]);
+        let field = Id::new("another field");
+        stage.ctx.memory_mut(|memory| memory.request_focus(field));
+        let touched = stage.frame(&LOOK, vec![]);
+        assert!(touched.files.is_some() && touched.elsewhere);
+
+        // The program ended by now.
+        ask(&mut stage);
+        dialog.choose(["plan.txt"]);
+        let ended = Look {
+            files: None,
+            ..LOOK
+        };
+        assert!(stage.frame(&ended, vec![]).files.is_none());
+        let note = stage.screen.note.as_ref().expect("the note");
+        assert_eq!(note.title, NOT_ATTACHED);
+        assert!(!stage.screen.chooses());
     }
 
     #[test]

@@ -3,7 +3,10 @@ use super::{
     eligible, launch_terminal, valid_assignment_prompt,
     view::{folder_name, recent_folders},
 };
-use crate::launcher::refresh::{Course, Watch};
+use crate::{
+    file_dialog::{Choosing, FileDialog},
+    launcher::refresh::{Course, Watch},
+};
 use eframe::egui;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -136,6 +139,8 @@ pub(crate) struct TaskAssignment {
     group: Option<(u64, u32)>,
     /// The folder as someone wrote or chose it.
     folder: Option<String>,
+    /// The dialog for it.
+    choosing: Choosing,
     progress: AssignmentProgress,
     /// Whether the agent takes words by now.
     ready_read: Watch,
@@ -173,6 +178,7 @@ impl TaskAssignment {
             profile: None,
             group: None,
             folder: None,
+            choosing: Choosing::default(),
             progress: AssignmentProgress::Review,
             ready_read: Watch::default(),
             work: None,
@@ -279,6 +285,7 @@ impl TaskAssignment {
             shown.closes = true;
             return shown;
         }
+        self.take_folder();
         let review = matches!(self.progress, AssignmentProgress::Review);
         let account = self.task.account;
         let groups = match review {
@@ -423,13 +430,11 @@ impl TaskAssignment {
                     self.error = None;
                 }
                 TaskAction::Folder(Took::More(_)) => {
-                    let mut picker = rfd::FileDialog::new();
+                    let mut dialog = FileDialog::folder();
                     if let Some(path) = &place {
-                        picker = picker.set_directory(path);
+                        dialog = dialog.starts_in(path);
                     }
-                    if let Some(path) = picker.pick_folder() {
-                        self.folder = Some(path.display().to_string());
-                    }
+                    self.choosing.open(ctx, dialog, ());
                 }
                 TaskAction::AddAgent => shown.add_agent = true,
                 TaskAction::Start if ready => {
@@ -469,6 +474,16 @@ impl TaskAssignment {
             self.progress = AssignmentProgress::Retry(session);
         }
         shown
+    }
+
+    /// Takes the folder that someone chose. An agent that starts now has its
+    /// folder already.
+    fn take_folder(&mut self) {
+        if self.work.is_none()
+            && let Some(((), path)) = self.choosing.take_path()
+        {
+            self.folder = Some(path.display().to_string());
+        }
     }
 
     /// Gives the task to an agent that is open, as the session list does.
@@ -694,6 +709,22 @@ mod tests {
             provider,
             id: id.into(),
             name: name.into(),
+        }
+    }
+
+    #[test]
+    fn a_folder_counts_once_someone_chose_it() {
+        let ctx = egui::Context::default();
+        let dialog = crate::file_dialog::MadeUp::over(&ctx);
+        let mut assignment = TaskAssignment::new(task());
+        for (chosen, folder) in [(None, None), (Some("project"), Some("project"))] {
+            assignment.choosing.open(&ctx, FileDialog::folder(), ());
+            assignment.take_folder();
+            assert_eq!(assignment.folder, None);
+            dialog.choose(chosen);
+            assignment.take_folder();
+            assert_eq!(assignment.folder.as_deref(), folder);
+            assert!(!assignment.choosing.waits());
         }
     }
 

@@ -98,6 +98,7 @@ impl Geni {
             self.assistant = Default::default();
             self.checks.interrupt();
             self.check_folder = None;
+            self.check_choosing = Default::default();
             let available = self.goals.available();
             self.goals = Goals::default();
             self.goals.configure(available);

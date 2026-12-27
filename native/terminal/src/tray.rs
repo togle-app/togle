@@ -1,8 +1,12 @@
 use crate::voice::{Dictating, Order, Remote};
 use eframe::egui;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle,
+    Win32WindowHandle, WindowHandle,
+};
 use std::{
     io::Write,
+    num::NonZeroIsize,
     os::windows::ffi::OsStrExt,
     ptr::{null, null_mut},
     sync::{
@@ -41,8 +45,8 @@ pub(crate) struct WorkspaceWindow {
 }
 
 impl WorkspaceWindow {
-    pub(crate) fn of(frame: &eframe::Frame) -> Option<Self> {
-        let RawWindowHandle::Win32(raw) = frame.window_handle().ok()?.as_raw() else {
+    pub(crate) fn of(window: &impl HasWindowHandle) -> Option<Self> {
+        let RawWindowHandle::Win32(raw) = window.window_handle().ok()?.as_raw() else {
             return None;
         };
         Self::new(raw.hwnd.get() as HWND)
@@ -90,6 +94,24 @@ impl WorkspaceWindow {
     fn hidden(self) -> bool {
         self.handle()
             .is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd) == 0 })
+    }
+}
+
+/// A dialog of the system stands over it. A window that is gone has no handle.
+impl HasWindowHandle for WorkspaceWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let hwnd = self.handle().ok_or(HandleError::Unavailable)?;
+        let hwnd = NonZeroIsize::new(hwnd as isize).ok_or(HandleError::Unavailable)?;
+        let raw = RawWindowHandle::Win32(Win32WindowHandle::new(hwnd));
+        // SAFETY: The window was there just now. Windows itself refuses a
+        // handle whose window has gone since then.
+        Ok(unsafe { WindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl HasDisplayHandle for WorkspaceWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Ok(DisplayHandle::windows())
     }
 }
 
