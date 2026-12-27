@@ -1,9 +1,11 @@
 // All trials get a new copy of the same model used by Design. Fixtures only
 // establish the starting condition. The normal UI still performs each action.
-import {seed,agentPane,linkTask,setPhoneGrant,newSession} from './model.js'
+import {seed,agentPane,setPhoneGrant,newSession} from './model.js'
 import {agentView,bind,threadRef,prepareBrief,postThread,shareBrief,briefStatus} from './mcp.js'
 import {startMeeting,finishMeeting} from './live.js'
-import {sampleCommand,saveTeam} from './coordination.js'
+import {sampleCommand,sessionById} from './session-state.js'
+import {saveRoom,roomAsk,settleRooms,reviewRoomPost} from './team-chat.js'
+import {sessionPermissionReview,beginSessionPermission,enableSessionPermission} from './session-permission.js'
 import {applySourceCheck,reviewSourceCheck} from './check-status.js'
 import {changeMembership,planAction,signIn} from './access.js'
 import {newPlan,setSync} from './plans.js'
@@ -25,6 +27,60 @@ function extraTask(s){
 }
 export const fixtures={
  freeGuest:s=>{s.liveAI=null;signIn(s,'desk',false)},
+ directTeam:s=>{
+  fixtures.freeGuest(s)
+  const task=s.tasks.find(t=>t.id===sessionById(s,'api').taskId)
+  task.status='ready'
+  task.progress='A staging report is available for an earlier build.'
+ },
+ localTeam:s=>{
+  fixtures.directTeam(s)
+  const x=newSession('planner','Product','pc','Claude Code','work','storefront',undefined,'local-claude',s)
+  s.sessions.push(x)
+  saveRoom(s,'desk',{name:'website',topic:'Landing page copy',members:['store'],roles:{store:'Reviewer'}},[],'website')
+  return saveRoom(s,'desk',{name:'release',topic:'Check the CSV export and staging results before Maya’s call',
+   members:['planner','store','api'],roles:{planner:'Product manager',store:'Engineer',api:'Reviewer'},reply:'planner'},[],'release')
+ },
+ teamHistory:(s,choice='once')=>{
+  if(!fixtures.localTeam(s))return false
+  const r=s.rooms[0],time=Date.now()-10000
+  roomAsk(s,'desk',r.id,r.version,'planner','Compare the local CSV result with staging before Maya’s call.',time)
+  for(let n=1;n<=8&&r.pending;n++){
+   const now=time+n*1000
+   settleRooms(s,now)
+   if(r.pending?.stage==='review')reviewRoomPost(s,'desk',r.id,r.pending.id,choice,now)
+  }
+  return !r.pending&&r.posts.length===6
+ },
+ teamTrusted:s=>fixtures.teamHistory(s,'goal'),
+ teamMixed:s=>{
+  if(!fixtures.localTeam(s))return false
+  const r=s.rooms[0]
+  roomAsk(s,'desk',r.id,r.version,'store','Check the CSV dates.',Date.now()-2000)
+  agentPane(sessionById(s,'store')).log.push({cmd:'Private question',lines:['Private draft for tomorrow']})
+  settleRooms(s,Date.now())
+  return r.pending?.reason==='mixed'
+ },
+ teamNoTools:s=>{
+  if(!fixtures.localTeam(s))return false
+  sessionById(s,'store').noRoomTool=true
+ },
+ teamBusy:s=>{
+  if(!fixtures.localTeam(s))return false
+  s.tasks.find(t=>t.id===sessionById(s,'api').taskId).status='working'
+ },
+ teamYolo:s=>{
+  if(!fixtures.localTeam(s))return false
+  const review=sessionPermissionReview(s,'desk','store','sample-terminal')
+  return !!review&&beginSessionPermission(s,'desk',review)&&enableSessionPermission(s,'desk',review)
+ },
+ teamPaired:s=>{
+  if(!saveRoom(s,'desk',{name:'release',topic:'Verify the CSV dates',members:['store','web'],roles:{store:'Engineer',web:'Designer'}},[],'release'))return false
+  const r=s.rooms[0]
+  roomAsk(s,'desk',r.id,r.version,'store','@Storefront Which dates did the local CSV test use?',Date.now()-1500)
+  settleRooms(s,Date.now())
+  return !r.pending
+ },
  waitlist:s=>{s.plan.waitlisted=true},
  backup:s=>{
   setSync(s,'desk',true)
@@ -60,13 +116,6 @@ export const fixtures={
  phoneOffline:s=>{s.live.phone=false},
  readOnly:s=>{s.prefs.shared.worker='Read only'},
  reader:s=>bind(s,'work',{mail:'reader'}),
- paused:s=>{s.sessions.find(x=>x.id==='friday').geni.paused=true},
- readMember:s=>{s.sessions.find(x=>x.id==='friday').geni.readOnly=['api']},
- hiddenWorker:s=>{
-  s.sessions.find(x=>x.id==='friday').geni.readOnly=['api']
-  return setPhoneGrant(s,'desk','vps','tasks',false)
- },
- missingCoordinatorCLI:s=>{s.profiles.find(p=>p.id==='local-claude').hidden=true},
  commandPending:s=>sampleCommand(s),
  commandDraft:s=>{
   s.drafts['desk:release:root']='Keep this question for later.'
@@ -74,9 +123,6 @@ export const fixtures={
  },
  commandLocalOnly:s=>sampleCommand(s,true),
  commandReadOnly:s=>setPhoneGrant(s,'desk','vps','terminal',false)&&sampleCommand(s),
- onlyChild:s=>{s.sessions.find(x=>x.id==='friday').geni.members=['store']},
- linked:s=>linkTask(s,'desk',{groupId:'friday',taskId:'checkout',profile:agentPane(s.sessions.find(x=>x.id==='friday')).profile}),
- twoTeams:s=>saveTeam(s,'desk',{id:'audit',title:'Export audit',purpose:'Verify the three export examples.',host:'pc',account:'work',project:'storefront',profile:'work-codex',members:['store'],readOnly:[],existing:false}),
  privateTask:s=>s.tasks.unshift({id:'phone-list',title:'Check the launch copy',prompt:'Review the new labels.',status:'todo',time:'now',host:'phone',account:'personal'}),
  overlapping:s=>{
   const question=s.tasks.find(t=>t.id==='review')
@@ -155,11 +201,12 @@ export function sampleState(mode,preview,layout,trial){
  // The single-computer design opens on Free. Existing guided scenarios
  // that exercise paired devices or live answers use a sample Pro account.
  if(trial?.tier)state.plan=newPlan(trial.tier)
- if(!trial&&['local','setup'].includes(mode)&&!['sessions','live','live-setup'].includes(preview)){
+ if(!trial&&['local','setup'].includes(mode)&&!['history','live','live-setup'].includes(preview)){
   state.plan=newPlan()
   fixtures.freeGuest(state)
  }
- if(preview==='sessions')library(state)
+ if(!trial&&preview==='rooms'&&mode==='local')fixtures.teamHistory(state)
+ if(preview==='history')library(state)
  if(preview==='checks'||mode==='local')extraTask(state)
  if(preview==='live-setup')state.liveAI=null
  if(preview==='live'&&layout!=='phone')startMeeting(state,agentView(state).events.find(e=>e.id==='standup'),'desk',Date.now()-24000)

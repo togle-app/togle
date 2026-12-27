@@ -7,6 +7,7 @@ use eframe::egui::Context;
 use std::{
     collections::VecDeque,
     io, mem,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -220,6 +221,8 @@ pub(super) enum Event {
 struct Out {
     since: Instant,
     sends: bool,
+    /// Its words are still here when the thread fails.
+    asked: Asked,
 }
 
 #[derive(Default)]
@@ -453,7 +456,10 @@ impl Post {
             let endpoint = line.endpoint.to_owned();
             let started = std::thread::Builder::new()
                 .name("togle-chat-post".into())
-                .spawn(move || desk.work(&ctx, &endpoint, session));
+                .spawn(move || {
+                    let mut client = None;
+                    desk.run(&ctx, session, |action| call(&mut client, &endpoint, action));
+                });
             if let Err(error) = started {
                 state.running = false;
                 if let Some(order) = state.waiting.pop_back() {
@@ -507,8 +513,31 @@ impl Post {
 }
 
 impl Desk {
-    fn work(&self, ctx: &Context, endpoint: &Path, session: u64) {
-        let mut client = None;
+    /// Works until nothing is left to do. `call` asks the host.
+    fn run(&self, ctx: &Context, session: u64, call: impl FnMut(Action) -> io::Result<Reply>) {
+        let work = AssertUnwindSafe(|| self.work(ctx, session, call));
+        if catch_unwind(work).is_err() {
+            self.failed(ctx);
+        }
+    }
+
+    /// The thread failed. Nobody knows whether the host got what was out, the
+    /// same as after a lost connection. All words go back into the box, and the
+    /// person decides about them. The next order starts another thread.
+    fn failed(&self, ctx: &Context) {
+        let mut state = lock(&self.state);
+        state.running = false;
+        match state.out.take() {
+            Some(out) => state.answered(out.asked, Err(io::Error::other(UNCONFIRMED))),
+            None => state.lost(),
+        }
+        if !state.busy() {
+            state.open = None;
+        }
+        ctx.request_repaint();
+    }
+
+    fn work(&self, ctx: &Context, session: u64, mut call: impl FnMut(Action) -> io::Result<Reply>) {
         let mut state = lock(&self.state);
         loop {
             let Some(order) = state.waiting.pop_front() else {
@@ -521,16 +550,19 @@ impl Desk {
                 }
                 continue;
             };
+            let sends = order.sends();
+            let (action, asked) = order.split(session, state.version);
             state.out = Some(Out {
                 since: Instant::now(),
-                sends: order.sends(),
+                sends,
+                asked,
             });
-            let (action, asked) = order.split(session, state.version);
             drop(state);
-            let reply = call(&mut client, endpoint, action);
+            let reply = call(action);
             state = lock(&self.state);
-            state.out = None;
-            state.answered(asked, reply);
+            if let Some(out) = state.out.take() {
+                state.answered(out.asked, reply);
+            }
             if !state.busy() {
                 state.open = None;
             }

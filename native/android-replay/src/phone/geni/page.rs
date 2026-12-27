@@ -183,8 +183,10 @@ impl Panel {
         let free = !working || self.flight == super::Flight::Refresh || agents.reading();
         let host = selected.as_ref().map_or("", |(_, name)| name.as_str());
         let last = self.last_turn();
-        let mut draft = std::mem::take(&mut self.draft.text);
-        let before = draft.clone();
+        // The panel keeps the draft while the page works on this copy, because
+        // a frame that fails never gives it back.
+        let before = self.draft.text.clone();
+        let mut draft = before.clone();
         let body = match scene {
             Scene::Switch => Body::Ask(self.switch_page(p, host)),
             Scene::Clear => Body::Ask(self.clear_page(p, host)),

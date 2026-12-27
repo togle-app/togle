@@ -4,7 +4,7 @@ use jni::{JNIEnv, JavaVM};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::PathBuf;
-use togle_native_reach::{AccountSession, JoinedDevice};
+use togle_native_reach::{AccountSession, JoinedDevice, service_folders};
 use zeroize::Zeroizing;
 
 use super::EXPO_BETA_SCOPE;
@@ -24,6 +24,16 @@ pub enum Record {
 }
 
 impl Record {
+    /// The ones that the device key seals for good.
+    const KEPT: [Self; 6] = [
+        Self::Account,
+        Self::Drafts,
+        Self::PictureDrafts,
+        Self::PersonalTasks,
+        Self::GeniDesktop,
+        Self::Membership,
+    ];
+
     fn name(self) -> &'static str {
         match self {
             Self::Account => "studio-account",
@@ -64,10 +74,7 @@ impl Vault {
         let mut bytes = Vec::new();
         let limit = record.limit();
         file.take((limit + 29) as u64).read_to_end(&mut bytes)?;
-        ensure!(
-            (28..=limit + 28).contains(&bytes.len()),
-            "The saved device data is invalid"
-        );
+        ensure!((28..=limit + 28).contains(&bytes.len()), damaged());
         let (nonce, ciphertext) = bytes.split_at(12);
         let plaintext = self.cipher(record, ciphertext, Some(nonce))?;
         Ok(Some(Zeroizing::new(String::from_utf8(plaintext)?)))
@@ -174,22 +181,40 @@ impl Vault {
         // Android initializes this VM handle before opening the app window.
         let vm = unsafe { JavaVM::from_raw(ndk_context::android_context().vm().cast()) }?;
         let mut env = vm.attach_current_thread()?;
-        let create = nonce.is_none()
-            && !self.0.join(Record::Account.name()).try_exists()?
-            && !self.0.join(Record::Drafts.name()).try_exists()?
-            && !self.0.join(Record::PictureDrafts.name()).try_exists()?
-            && !self.0.join(Record::PersonalTasks.name()).try_exists()?
-            && !self.0.join(Record::GeniDesktop.name()).try_exists()?
-            && !self.0.join(Record::Membership.name()).try_exists()?;
+        let create = nonce.is_none() && self.empty()?;
         let result = env.with_local_frame(32, |env| transform(env, input, record, nonce, create));
         if env.exception_check()? {
+            let problem = env.exception_occurred()?;
             env.exception_clear()?;
+            if nonce.is_some()
+                && env.is_instance_of(&problem, "javax/crypto/AEADBadTagException")?
+            {
+                return Err(damaged().into());
+            }
             return Err(anyhow!(
                 "Android could not open the device's encrypted storage"
             ));
         }
         result
     }
+
+    /// The records of every Togle service need the same key, so none of them
+    /// may lose it to a new one.
+    fn empty(&self) -> Result<bool> {
+        for folder in service_folders(&self.0)? {
+            for record in Record::KEPT {
+                if folder.join(record.name()).try_exists()? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// The record is there and the key too, and they do not fit.
+fn damaged() -> std::io::Error {
+    std::io::Error::new(ErrorKind::InvalidData, "The saved device data is invalid")
 }
 
 type ExpoPairing = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);

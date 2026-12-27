@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 
 #[cfg(feature = "geni-api")]
 mod rows;
+#[cfg(feature = "reach-setup")]
+mod services;
 
 const MAX: usize = 256 * 1024;
 
@@ -33,6 +35,9 @@ pub enum Refused {
 pub struct Vault {
     root: PathBuf,
     device_key: String,
+    /// Stands in the names of the records of one Togle service, when they are
+    /// not the first ones here.
+    mark: Option<String>,
     #[cfg(test)]
     system: bool,
 }
@@ -77,6 +82,23 @@ impl Record {
             #[cfg(all(target_os = "linux", feature = "geni-api"))]
             Self::GeniConnection => "geni-connection",
         }
+    }
+
+    /// Whether every Togle service has one of its own. The others belong to
+    /// this computer.
+    fn of_a_service(self) -> bool {
+        matches!(
+            self,
+            Self::Account
+                | Self::GroupDraft
+                | Self::Membership
+                | Self::ChatGrants
+                | Self::ProjectTaskGrants
+                | Self::GeniGrants
+                | Self::ReplyReceipts
+                | Self::PairedChatDrafts
+                | Self::ServerRegistration
+        )
     }
 }
 
@@ -164,6 +186,7 @@ impl Vault {
         Ok(Self {
             root,
             device_key,
+            mark: None,
             #[cfg(test)]
             system: false,
         })
@@ -223,7 +246,7 @@ impl Vault {
                 &Nonce::from(nonce),
                 Payload {
                     msg: &body,
-                    aad: record.name().as_bytes(),
+                    aad: self.label(record).as_bytes(),
                 },
             )
             .map_err(|_| anyhow!("Could not verify the saved pairing record"))?;
@@ -240,7 +263,7 @@ impl Vault {
                 &Nonce::from(nonce),
                 Payload {
                     msg: value.as_bytes(),
-                    aad: record.name().as_bytes(),
+                    aad: self.label(record).as_bytes(),
                 },
             )
             .map_err(|_| anyhow!("Could not protect the pairing record"))?;
@@ -261,13 +284,23 @@ impl Vault {
         }
     }
 
+    /// The name of a record, in its file name and in its seal.
+    fn label(&self, record: Record) -> String {
+        let name = record.name();
+        match &self.mark {
+            Some(mark) if record.of_a_service() => format!("{name}-{mark}"),
+            _ => name.into(),
+        }
+    }
+
     fn path(&self, record: Record) -> PathBuf {
         #[cfg(feature = "geni-api")]
         if let Record::GeniHistory(owner) | Record::GeniWork(owner) = record {
             let name = record.name();
             return self.root.join(format!("{name}-{owner:x}.sealed"));
         }
-        self.root.join(format!("reach-{}.sealed", record.name()))
+        let label = self.label(record);
+        self.root.join(format!("reach-{label}.sealed"))
     }
 
     fn key(&self, create: bool) -> Result<Zeroizing<[u8; 32]>> {
@@ -326,34 +359,18 @@ impl Vault {
 
     fn empty(&self) -> Result<bool> {
         // A pairing-only build must also preserve the existing key when the
-        // workspace contains only a saved conversation.
+        // workspace contains only a saved conversation. A pairing record
+        // counts under every name, because they all need this key.
         for entry in std::fs::read_dir(&self.root)? {
             let name = entry?.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("geni-") && name.ends_with(".sealed") {
+            let kept = name.starts_with("geni-") || name.starts_with("reach-");
+            if kept && name.ends_with(".sealed") {
                 return Ok(false);
             }
             if name == "calendars.sealed"
                 || name == "calls" && sealed_inside(&self.root.join("calls"))
             {
-                return Ok(false);
-            }
-        }
-        for record in [
-            Record::Account,
-            Record::GroupDraft,
-            Record::Membership,
-            Record::ChatGrants,
-            Record::ProjectTaskGrants,
-            Record::GeniGrants,
-            Record::ReplyReceipts,
-            Record::PairedChatDrafts,
-            Record::PairedConversationKey,
-            Record::ServerRegistration,
-            #[cfg(all(target_os = "linux", feature = "geni-api"))]
-            Record::GeniConnection,
-        ] {
-            if self.path(record).try_exists()? {
                 return Ok(false);
             }
         }

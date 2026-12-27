@@ -121,7 +121,7 @@ impl Links {
 
     pub fn membership(&self) -> Result<(Identity, JoinedDevice, u64)> {
         let connection = Connection::configured().context("Device connections are unavailable")?;
-        let data = Vault::new(&self.root)?
+        let data = Vault::of(&self.root, &connection.service())?
             .read(Record::Membership)?
             .context("Pair this computer first")?;
         let at = now()?;

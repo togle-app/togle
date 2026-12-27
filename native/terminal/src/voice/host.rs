@@ -1,6 +1,7 @@
 //! The voice thread's own connection to the host. The microphone belongs to
 //! the connection that opened it, so the window can hide, reload its lists or
 //! wait for something else without ending a sentence.
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -50,35 +51,39 @@ impl Host {
         }
     }
 
-    fn client(&mut self) -> Result<&mut Client, Problem> {
-        if self.client.is_none() {
-            let gone = |error: std::io::Error| Problem::Gone(error.to_string());
-            let mut client = Client::connect(&self.endpoint).map_err(gone)?;
-            match client.call(Action::HostInfo).map_err(gone)? {
-                Reply::HostInfo { .. } => {}
-                Reply::Error(error) => return Err(Problem::Gone(error)),
-                _ => return Err(Problem::Unsupported),
-            }
-            // An older host ends the connection on an action it doesn't know.
-            if !client.supports_voice() {
-                return Err(Problem::Unsupported);
-            }
-            self.client = Some(client);
+    /// Takes the connection out. A call that fails on its way leaves none
+    /// behind then, and the host closes the microphone.
+    fn client(&mut self) -> Result<Client, Problem> {
+        if let Some(client) = self.client.take() {
+            return Ok(client);
         }
-        self.client.as_mut().ok_or(Problem::Unsupported)
+        let gone = |error: std::io::Error| Problem::Gone(error.to_string());
+        let mut client = Client::connect(&self.endpoint).map_err(gone)?;
+        match client.call(Action::HostInfo).map_err(gone)? {
+            Reply::HostInfo { .. } => {}
+            Reply::Error(error) => return Err(Problem::Gone(error)),
+            _ => return Err(Problem::Unsupported),
+        }
+        // An older host ends the connection on an action it doesn't know.
+        if !client.supports_voice() {
+            return Err(Problem::Unsupported);
+        }
+        Ok(client)
     }
 }
 
 impl Link for Host {
     fn call(&mut self, command: VoiceCommand) -> Result<VoiceReply, Problem> {
-        match self.client()?.call(Action::Voice(command)) {
+        let mut client = self.client()?;
+        let answer = client.call(Action::Voice(command));
+        if answer.is_ok() {
+            self.client = Some(client);
+        }
+        match answer {
             Ok(Reply::Voice(reply)) => Ok(*reply),
             Ok(Reply::Error(error)) => Err(Problem::Refused(error)),
             Ok(_) => Err(Problem::Unsupported),
-            Err(error) => {
-                self.client = None;
-                Err(Problem::Gone(error.to_string()))
-            }
+            Err(error) => Err(Problem::Gone(error.to_string())),
         }
     }
 }
@@ -111,7 +116,10 @@ pub fn run(link: &mut dyn Link, orders: &Receiver<VoiceCommand>, say: &dyn Fn(Sa
                 | VoiceCommand::AsHeard { .. }
                 | VoiceCommand::Dictation { .. }
         );
-        match link.call(order) {
+        // Without this thread the bar would listen to nobody from then on.
+        let answer = catch_unwind(AssertUnwindSafe(|| link.call(order)));
+        let answer = answer.unwrap_or_else(|_| Err(Problem::Gone("The call failed.".into())));
+        match answer {
             Ok(VoiceReply::Dictation(status)) => {
                 if !status.phase.active() {
                     dictation = None;
@@ -196,6 +204,36 @@ mod tests {
         assert_eq!(said.borrow().len(), 4);
         assert_eq!(link.1.len(), 4);
         assert!(link.1[1].starts_with("Dictation"));
+    }
+
+    /// Fails with every dictation.
+    struct Fails;
+
+    impl Link for Fails {
+        fn call(&mut self, command: VoiceCommand) -> Result<VoiceReply, Problem> {
+            assert!(!matches!(command, VoiceCommand::Dictate { .. }), "made up");
+            Ok(VoiceReply::Done)
+        }
+    }
+
+    #[test]
+    fn a_call_that_fails_ends_the_dictation_and_later_commands_go_on() {
+        let (send, orders) = mpsc::channel();
+        let dictate = || VoiceCommand::Dictate {
+            id: 4,
+            picture: false,
+        };
+        for command in [dictate(), VoiceCommand::Read, dictate()] {
+            send.send(command).unwrap();
+        }
+        drop(send);
+        let said = RefCell::new(Vec::new());
+        run(&mut Fails, &orders, &|what| said.borrow_mut().push(what));
+        let said = said.into_inner();
+        let lost = |said: &Said| matches!(said, Said::Lost(_));
+        assert!(lost(&said[0]) && lost(&said[2]), "{said:?}");
+        assert_eq!(said[1], Said::Reply(VoiceReply::Done));
+        assert_eq!(said.len(), 3);
     }
 
     #[test]

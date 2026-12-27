@@ -118,7 +118,8 @@ pub(super) struct Led {
 #[derive(Default)]
 pub(super) struct Feeds {
     sources: BTreeMap<String, Source>,
-    pending: Option<(String, bool)>,
+    /// The computer that has not answered yet, and whether it gets a change.
+    pub(super) pending: Option<(String, bool)>,
     last: Option<Instant>,
     queued: Option<(String, Edit)>,
     pub error: Option<String>,

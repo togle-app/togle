@@ -18,6 +18,7 @@ CHANNELS = {
 }
 BETA_ACCOUNT = "https://ipqnsfzjepjhdbbpwjfu.supabase.co"
 BETA_RELAY = "wss://togle-courier.togle.app/v1"
+PRODUCTION_RELAY = "wss://prod-relay.togle.app/v1"
 TEAM_ID = r"[A-Z0-9]{10}"
 VERSION_COMPONENT = r"(?:0|[1-9][0-9]*)"
 
@@ -82,11 +83,8 @@ def release_config(env):
     account_url = endpoint(account, "https", ("", "/"))
     relay_url = endpoint(relay, "wss", ("/v1",))
     origin = f"https://{account_url.hostname}"
-    if not relay_url.hostname.endswith(".togle.app") or (
-        channel == "beta" and origin != BETA_ACCOUNT
-    ) or (
-        channel == "production" and (origin == BETA_ACCOUNT or relay_url.hostname == urlsplit(BETA_RELAY).hostname)
-    ):
+    own_relay = BETA_RELAY if channel == "beta" else PRODUCTION_RELAY
+    if relay_url.hostname != urlsplit(own_relay).hostname or (channel == "beta") != (origin == BETA_ACCOUNT):
         raise ValueError("Use the account origin and relay for the selected release channel.")
     if not public_client_key(public):
         raise ValueError("Use the release account service publishable or anon client key.")

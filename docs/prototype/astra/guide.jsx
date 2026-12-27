@@ -1,10 +1,9 @@
 import React,{useState} from 'react'
 import {Btn,I,Orb} from './ui'
 const trials=[
- ['branch','Coordinate two computers','Geni sessions','Choose Assign work, review the two messages and send them. Compare Received with Queued. In the Release checks terminal run pnpm test, then return to Friday release to see the updated receipt.','coordinate','desk'],
- ['geniSpark','Choose who Geni can message','New session','Select Geni and add at least one child. Start a new agent or reuse an existing one. Set each child’s access. The same choices are available when converting a running agent.','new-geni','desk'],
- ['history','Find a conversation','Ask Geni → Sessions','Choose Inbox or Calendar, then pin a conversation. Return to the Geni tab to find the pin. Open it beside your work. Live keeps private questions with the finished call on desktop.','sessions','desk'],
- ['mail','Keep each reply in its own chat','Inbox','Start a reply with Geni. Pin the conversation, switch to another email and ask Geni a question about it. Choose Sessions in the Geni panel to find both conversations.','inbox','desk'],
+ ['hash','Share a conversation','Rooms','In #release, open Members to see who is involved. Use @Storefront to ask one agent about the CSV dates. Read the answer in the room.','rooms','desk'],
+ ['history','Find a conversation','Ask Geni → History','Choose Inbox or Calendar and pin a conversation. Select All to find it at the top. Live keeps questions with the finished call on desktop.','history','desk'],
+ ['mail','Keep each reply in its own chat','Inbox','Start a reply with Geni. Pin the conversation, switch to another email and ask Geni a question about it. Choose History in the Geni panel to find both conversations.','inbox','desk'],
  ['mic','Keep live questions private','Live meeting','Connect the sample account, start support and ask a question. Finish the call and compare Private session with the shared calendar recap.','live-setup','desk'],
  ['branch','Repair a failed release','Failed release check','Choose Plan a fix. Review who will implement and who will check the change. Start the plan, pause it from the phone, then resume and inspect the result on Remote PC.','failed','both'],
  ['geniSpark','Give two agents a goal','Today','Choose Plan a goal. Ask for a checkout layout fix. Use Customize plan to swap the two agents or start with the suggested plan. Open each task from View plan before marking the result done.','today','desk'],
@@ -46,36 +45,39 @@ export function Guide({close,jump,openCases}){
  <h1>What is Geni handling for you?</h1>
  <p>Tell Geni the outcome you want. Check the proposed scope and change the agents only if you need to. Today keeps the next decision near the evidence, whether it came from a terminal, a meeting or a message.</p>
  {[
- ['Let one session coordinate others','Choose a CLI, link agents on different computers and review their instructions. Keep each inbox reply and meeting brief with its source.','Open Friday release','coordinate'],
+ ['Invite agents to a room','Give each agent a role in this conversation. Post a note, ask one agent or follow an exchange between members.','Explore Rooms','rooms'],
  ['Follow a goal across agents','A failed export check needs a change, an independent review and another staging run. Inspect each step before approving the reply to Maya.','Try the failed check','failed'],
  ['Start with the terminal','A list of setup fields delays the first command. Show a working shell and a plan you can edit or skip.','Try first launch','setup'],
  ['Answer once','The same question can surface in a task, a terminal and on your phone. Give it one place in Today.','Compare both screens','phone'],
  ['Connect the reply to the work','When a customer asks about Friday, use the release checks from Remote PC to prepare a reply. Wait for approval before sending.','Try the inbox','inbox'],
  ['Keep the account and computer separate','Work mail follows the person. A specific profile on a specific computer handles each requested action through MCP.','Inspect devices','devices']
- ].map(([title,description,label,id])=><section key={id}><h3>{title}</h3><p>{description}</p><Btn kind="text" onClick={()=>jump(id,id==='phone'?'both':'desk')}>{label}<I n="arrowNE" s={14}/></Btn></section>)}
+ ].map(([title,description,label,id])=><section key={id}><h3>{title}</h3><p>{description}</p><Btn kind="text" onClick={()=>id==='rooms'?openCases('room-shared',true):jump(id,id==='phone'?'both':'desk')}>{label}<I n="arrowNE" s={14}/></Btn></section>)}
  </section>
  <div id="design-try"><h2>Try the flows</h2><p>Each example starts with fresh sample data. No mail, meetings or shell commands leave this page.</p>
- <div className="trials">{trials.map(([icon,title,label,body,page,mode])=><button key={title} onClick={()=>jump(page,mode)}><div className="row"><I n={icon} s={19}/><b>{label}</b><span className="grow"/><I n="arrowNE" s={15}/></div><h3>{title}</h3><p>{body}</p></button>)}</div></div>
+ <div className="trials">{trials.map(([icon,title,label,body,page,mode])=><button key={title} onClick={()=>page==='rooms'?openCases('room-shared',true):jump(page,mode)}><div className="row"><I n={icon} s={19}/><b>{label}</b><span className="grow"/><I n="arrowNE" s={15}/></div><h3>{title}</h3><p>{body}</p></button>)}</div></div>
  <div id="design-model" className="research">
  <h2>Business rules and decisions</h2>
  <p>Explore the decisions behind each workflow. Try the normal path, a blocked action or a recovery in a separate sample workspace.</p>
  <div className="row wrap"><Btn kind="soft" icon="tasks" onClick={()=>openCases()}>Browse cases</Btn>
- <Btn kind="outline" icon="book" onClick={()=>openCases('rules')}>Decision index</Btn></div>
+ <Btn kind="outline" icon="book" onClick={()=>openCases('rules')}>Decision index</Btn>
+ <Btn kind="outline" icon="branch" onClick={()=>openCases('room-shared',true)}>Explore Rooms</Btn>
+ <Btn kind="outline" icon="play" onClick={()=>openCases('room-handoff',true)}>Try a handoff</Btn></div>
  <h2>What belongs where</h2>
- <p>Ask Geni coordinates the agents on your computers. They read messages, check calendars and carry out approved changes with their own MCP tools. Togle brings results together on desktop and phone. Tasks and terminals keep their specific host.</p>
+ <p>Rooms keep the conversation between you and your agents in one place. Each agent runs on its own computer. Ask Geni helps with tasks, messages and calendars through your connected accounts.</p>
  {[
  ['Today · What needs me','Ask Geni a question or give agents a goal. While Geni watches a release, the request moves below urgent questions and leaves the count on both devices. It returns when the reply needs approval or the check needs help.'],
  ['Geni · When to interrupt','Geni shows questions, problems and approvals in Decisions. Check Activity for routine reports and optional preparation. If several conversations or meetings match, Geni asks you to choose.'],
+ ['Rooms · Shared conversations','A room keeps messages for you and the agents you invite. Start empty or add an existing or new agent. Roles vary by room and leave session permissions unchanged. Post a note, ask one member with @ or choose a default responder. No coordinator session is required.'],
  ['Goals · Who does what','Geni suggests two roles on one project. Customize plan lets you change either role. Review starts after implementation. A linked release also needs staging evidence from the selected computer. You can pause a plan, inspect each session or stop the next step. Sending the final email is a separate decision.'],
  ['Devices · Where work lives','Start with one computer. Rename it or add another computer. If you pair a phone, choose what it can see and control on each computer.'],
  ['Tasks · All','Your open and completed work lives here. Create a to-do or link an agent. Ask Geni to “Work through my to-dos” to handle eligible Work tasks one at a time. Phone-only tasks stay private.'],
  ['Tasks · Suggested','Geni explains each follow-up using its original message or meeting. Add to Tasks creates one to-do in All. Dismiss hides the idea with an option to undo. Neither action sends a message or starts an agent.'],
  ['Tasks · Scheduled','Give Geni a time, such as “Review builds every weekday at 9 AM”. Check the next run, pause it or review the history here. Add follow-up turns a ready report into a task in All. Background checks stay with their schedules.'],
- ['Sessions · Where code runs','New session offers Terminal, Agent and Geni. Geni requires at least one child. Create a child or reuse an existing agent, including on another computer in the same account. Each opens in its own terminal. Make Geni keeps the original tabs and task. Open Geni on a task lets you consult the coordinator beside the task.'],
+ ['Sessions · Where code runs','Choose Terminal or Agent. Each agent keeps its terminal, task and private history. Use Add to room to share a conversation with other agents. Open agent on a task returns directly to that session.'],
  ['Inbox · What needs a response','One Inbox coordinator combines email, Slack and Jira using one internal agent per account. Narrow a question by account or service. Read messages or type manually without starting an agent. Ask about a thread to open its own conversation. Review the recipient, channel or issue before posting.'],
  ['Calendar · When we meet','A separate Calendar coordinator combines results from each authorized account. Browse events without switching conversations. Prepare one event on demand and go back to your Calendar question. Private commitments can block a time without disclosing their titles to another account.'],
  ['Direct account access · Who answers','Manage Inbox and Manage Calendar open Geni for the whole area. Open All accounts to talk to one account directly or review its checks and connections. Filtering the list keeps the coordinator in charge. Account agents stay out of the project list.'],
- ['Ask Geni · How to get it done','Use the chosen CLI profile for everyday chat. Each named coordinator, conversation and event has its own context. A paired phone asks the selected computer. Live meeting runs on desktop and keeps private questions and notes separate. A finished recap can become a task.'],
+ ['Ask Geni · How to get it done','Use the chosen CLI profile for everyday chat. Each conversation and event has its own context. A paired phone asks the selected computer. Live meeting runs on desktop and keeps private questions and notes separate. A finished recap can become a task.'],
  ['Settings · One place for each control','Search by name or feature. Shortcuts from the terminal, Geni, Inbox, Calendar and Devices open the matching section.']
  ].map(([h,b])=><section key={h}><h3>{h}</h3><p>{b}</p></section>)}
  <section><h3>One agent for an account</h3><p>Ask “Use one agent for my Work tools.” Check the account and select the tools you want. Open Connection settings to change the suggested computer or profile. Geni checks each tool before connecting. You can keep mail, Slack, Jira and Calendar together or change one tool in Settings. Personal uses its own profile.</p><p>A message stays tied to its original mailbox, thread or issue. You review the exact destination and agent for each action. If the agent goes offline, its tools pause. Reassigning a tool invalidates pending approvals for that tool. Coding sessions and their master agents stay independent.</p></section>

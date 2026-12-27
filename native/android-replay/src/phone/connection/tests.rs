@@ -9,6 +9,9 @@ use togle_native_reach::{
     GroupDraft, Identity, Invitation, InviteExchange, InviteProgress, JoinExchange, JoinProgress,
 };
 
+#[path = "tests/other_service.rs"]
+mod other_service;
+
 const USER: &str = "fixture-account";
 const DAY: u64 = 86_400_000;
 const TASK: &str = "thread/one";

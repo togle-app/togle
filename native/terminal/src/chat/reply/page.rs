@@ -6,7 +6,7 @@ use super::{Dock, PICTURES, dropped, keeps_draft};
 use crate::{
     chat::{
         Asked, ChatPanel, Pressed, Request, Reveal, Wants, images, provider, requests, sending,
-        thread::{Thread, WITHHELD, before},
+        thread::{Thread, before, kept_back},
     },
     tasks::{About, Answered, REPLY_HINT, heading_brief},
 };
@@ -52,9 +52,9 @@ fn uncertain(thread: Thread<'_>, row: &QueuedMessage) -> Option<Uncertain> {
     if let Some(receipt) = row.legacy_receipt {
         return Some((before(receipt), dismiss.into_iter().collect()));
     }
-    if row.withheld {
+    if let Some(why) = kept_back(row) {
         let edit = connected.then_some(("Edit", Next::Edit));
-        return Some((WITHHELD, edit.into_iter().chain(dismiss).collect()));
+        return Some((why, edit.into_iter().chain(dismiss).collect()));
     }
     if row.state != Delivery::Unconfirmed {
         return None;

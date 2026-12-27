@@ -1,7 +1,10 @@
 //! A page or a dialog that fails in each frame. Today opens, and what someone
 //! wrote stays.
 use super::{Page, Tour};
-use eframe::{App, egui::Event};
+use eframe::{
+    App,
+    egui::{Event, Key, Modifiers},
+};
 
 const WORDS: &str = "Check the export of the storefront";
 
@@ -18,10 +21,19 @@ fn tour_leaves_a_page_that_fails_and_keeps_the_words() {
     tour.frame(vec![Event::Text(WORDS.to_owned())]);
     assert!(tour.window.quick_task.has_unfinished_input());
 
+    // Someone holds a key all the time.
+    tour.frame(vec![Event::Key {
+        key: Key::F20,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
     let ctx = tour.ctx.clone();
     for nth in 1..=2 {
         assert!(tour.window.frame_failed(&ctx, nth));
         assert!(tour.window.page == Page::Sessions, "{nth}");
+        assert!(ctx.input(|input| input.key_down(Key::F20)), "{nth}");
     }
     assert!(tour.window.frame_failed(&ctx, 3));
     assert!(tour.window.page == Page::Today);

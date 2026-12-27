@@ -4,6 +4,7 @@ mod accounts;
 mod calendar;
 mod checks;
 mod earlier;
+mod failing;
 mod first_use;
 mod geni;
 mod geni_computers;
@@ -69,6 +70,17 @@ pub(super) fn answer(store: &Path, operation: Operation) -> Result<Update> {
     work.answer(operation)
 }
 
+/// Made-up computers for one phone, and the folder where it keeps its records.
+fn computers(stage: Stage) -> (tempfile::TempDir, PathBuf, World) {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("devices");
+    let work = World::new(Mutex::new(Work::new(stage, store.clone())));
+    // Held any longer, the lock keeps the computers of every other phone from
+    // answering while this one gets its painter.
+    WORLDS.lock().unwrap().insert(store.clone(), work.clone());
+    (folder, store, work)
+}
+
 struct Tour {
     phone: Phone,
     frame: eframe::Frame,
@@ -99,12 +111,7 @@ impl Tour {
     fn begin_at(stage: Stage) -> Option<Self> {
         let pictures = PathBuf::from(std::env::var_os("TOGLE_TOUR")?);
         std::fs::create_dir_all(&pictures).unwrap();
-        let folder = tempfile::tempdir().unwrap();
-        let store = folder.path().join("devices");
-        let work = World::new(Mutex::new(Work::new(stage, store.clone())));
-        // Held any longer, the lock keeps the computers of every other phone
-        // from answering while this one gets its painter.
-        WORLDS.lock().unwrap().insert(store.clone(), work.clone());
+        let (folder, store, work) = computers(stage);
         let android = AndroidApp::made_up(folder.path().to_owned());
         let ctx = Context::default();
         ctx.enable_accesskit();

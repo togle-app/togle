@@ -1,7 +1,7 @@
 import React,{useState} from 'react'
 import {accounts,canWrite} from './model'
 import {folderKey,fullPath} from './projects'
-import {sessionVisible} from './coordination.js'
+import {sessionVisible} from './session-state.js'
 import {useDesk,Btn,Modal,I} from './ui'
 
 export function Starters({project}){

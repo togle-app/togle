@@ -76,7 +76,7 @@ pub(crate) use profile::replace_generation;
 #[cfg(feature = "geni-api")]
 pub(crate) use profile::{assistant_generation, worker_binding};
 #[cfg(feature = "reach-setup")]
-pub(crate) use queue::Senders;
+pub(crate) use queue::{Refused, Senders};
 pub(crate) use requests::Seen;
 pub(crate) use transcript::Older;
 
@@ -930,7 +930,7 @@ impl Journal {
             "Wait for the agent to finish and return to an empty prompt"
         );
         ensure!(
-            state.archive.queue.iter().all(|row| row.withheld)
+            state.archive.queue.iter().all(QueuedMessage::kept_back)
                 && state.archive.progress.queued().is_empty(),
             "The agent still has queued messages"
         );

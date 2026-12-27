@@ -443,35 +443,32 @@ impl Phone {
     /// of it.
     pub(super) fn follow_schedule(&mut self, ctx: &Context) {
         task_list::give_back(ctx, self.personal_tasks.as_ref(), &self.task_feeds);
-        let Some(scheduling) = self.geni.scheduling.take() else {
-            return;
+        let waits = match &self.geni.scheduling {
+            None => return,
+            Some(Scheduling::Reading { since, .. }) => {
+                !self.task_feeds.settled() && since.elapsed() < SETTLES
+            }
+            Some(Scheduling::Saving { .. }) => self.task_feeds.saving(),
         };
         ctx.request_repaint_after(Duration::from_millis(250));
-        // The list doesn't read while Geni is open.
-        let free = self.pending.is_none() && self.resume_view.is_none();
-        self.geni.scheduling = match scheduling {
-            Scheduling::Reading { words, since } => {
-                if !self.task_feeds.settled() && since.elapsed() < SETTLES {
-                    if free {
-                        self.read_tasks(ctx, Instant::now());
-                    }
-                    Some(Scheduling::Reading { words, since })
-                } else {
-                    self.save_sentence(words)
-                }
+        if waits {
+            // The list doesn't read while Geni is open.
+            if self.pending.is_none() && self.resume_view.is_none() {
+                self.read_tasks(ctx, Instant::now());
             }
-            Scheduling::Saving { words, receipt } => {
-                if self.task_feeds.saving() {
-                    if free {
-                        self.read_tasks(ctx, Instant::now());
-                    }
-                    Some(Scheduling::Saving { words, receipt })
-                } else {
-                    let problem = self.task_feeds.error.clone();
-                    self.geni.scheduled(words, problem.map_or(Ok(receipt), Err));
-                    None
-                }
+            return;
+        }
+        // The sentence is out of here before it goes to its computer, so a
+        // frame that fails can't send it again. Its words are still in the
+        // draft.
+        self.geni.scheduling = match self.geni.scheduling.take() {
+            Some(Scheduling::Reading { words, .. }) => self.save_sentence(words),
+            Some(Scheduling::Saving { words, receipt }) => {
+                let problem = self.task_feeds.error.clone();
+                self.geni.scheduled(words, problem.map_or(Ok(receipt), Err));
+                None
             }
+            None => None,
         };
     }
 
@@ -622,9 +619,8 @@ impl Phone {
             }
             Some(task_list::Navigation::Refresh) => self.task_feeds.refresh(),
             Some(task_list::Navigation::Retry) => {
-                let vault = Vault::new(self.store.clone());
                 if let Some(tasks) = &mut self.personal_tasks {
-                    restore_personal_tasks(&vault, tasks);
+                    restore_personal_tasks(&self.store, tasks);
                 }
             }
             Some(task_list::Navigation::OpenSession(link)) => {

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{
+    mishap::{Mishap, Next},
     pages::tree::Filter,
     ui::Symbol,
     view::{self, Look, btn, col, empty, icon},
@@ -176,7 +177,7 @@ pub struct Launcher {
     arguments: String,
     folder: String,
     error: Option<String>,
-    mishap: mishap::Mishap,
+    mishap: Mishap,
 }
 
 impl Launcher {
@@ -263,7 +264,7 @@ impl Launcher {
             arguments: String::new(),
             folder: std::env::current_dir()?.display().to_string(),
             error: None,
-            mishap: mishap::Mishap::default(),
+            mishap: Mishap::default(),
         };
         window.restore_view();
         window.reload_directory();
@@ -515,8 +516,10 @@ impl Launcher {
 
 impl eframe::App for Launcher {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let comes = self.keys.begin(input);
         togle_native_terminal::view::pass_begins(ctx);
-        if let Some(voice) = &mut self.voice {
+        // Dictated words wait too when the events do.
+        if comes && let Some(voice) = &mut self.voice {
             voice.hook(ctx, input);
         }
         #[cfg(windows)]
@@ -528,6 +531,9 @@ impl eframe::App for Launcher {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         togle_native_terminal::view::pass_begins(ctx);
+        if self.keys.arrived() {
+            ctx.request_repaint();
+        }
         self.draw(ctx, frame);
         self.mishap.show(ctx);
         #[cfg(windows)]
@@ -536,13 +542,14 @@ impl eframe::App for Launcher {
     }
 
     fn frame_failed(&mut self, ctx: &egui::Context, in_a_row: u32) -> bool {
-        // The frame can have missed that someone let go of a key.
-        ctx.input_mut(|input| input.keys_down.clear());
-        self.keys.failed(Instant::now());
+        self.keys.frame_failed(ctx, in_a_row, Instant::now());
         match self.mishap.next(in_a_row, Instant::now()) {
-            mishap::Next::GoOn => {}
-            mishap::Next::LeavePage => self.leave_failing_page(),
-            mishap::Next::End => {
+            Next::GoOn => {}
+            Next::LeavePage => {
+                self.leave_failing_page();
+                self.keys.leave_page();
+            }
+            Next::End => {
                 // The host still gets what was on its way.
                 crate::parting::finish(Duration::from_secs(2));
                 return false;

@@ -24,7 +24,7 @@ test('opening an account agent is quiet and direct chat never enters project, it
  }
  assert.deepEqual(conversation(s,'desk'),[])
  assert.deepEqual(s.threads,[])
- assert.equal(s.sessions.length,6)
+ assert.equal(s.sessions.length,5)
  assert.equal(s.agentRuns.length,0)
 })
 

@@ -6,7 +6,7 @@ use super::super::{
 };
 use anyhow::{Context, Result};
 use std::{path::Path, process::Command, thread, time::Duration};
-use togle_native_reach::{Candidate, DeviceKind, GroupDraft, Identity, JoinedDevice};
+use togle_native_reach::{Candidate, DeviceKind, GroupDraft, Identity, JoinedDevice, Service};
 use togle_session::WorkspaceView;
 
 /// Gives the test in another process this group and this shared folder.
@@ -46,9 +46,34 @@ impl Group {
         Self::with(root, DeviceKind::Computer, other)
     }
 
+    /// A phone in the group that another Togle service has on this computer.
+    pub fn of_another_service(root: &Path) -> Result<Self> {
+        let origin = "http://127.0.0.1:9";
+        let scope = format!("native-dev|{origin}|ws://127.0.0.1:10/v1");
+        let vault = Vault::of(root, &Service::new(&scope, origin))?;
+        let group = Self::saved_in(vault, scope, DeviceKind::Phone, "Old phone")?;
+        group.pair()?;
+        Ok(group)
+    }
+
+    /// The host sees this group from now on, as it does after a start with the
+    /// address of its service.
+    #[cfg(feature = "geni-api")]
+    pub fn is_in_use(&mut self, root: &Path) -> Result<()> {
+        let at = now()?;
+        let book = self.book(at)?;
+        self.scope = Connection::configured().context("No services")?.scope();
+        self.vault = Vault::new(root)?;
+        let saved = book.store_payload(&self.manager, &self.scope, at)?;
+        self.vault.save(Record::Membership, &saved)
+    }
+
     fn with(root: &Path, kind: DeviceKind, name: &str) -> Result<Self> {
         let scope = Connection::configured().context("No services")?.scope();
-        let vault = Vault::new(root)?;
+        Self::saved_in(Vault::new(root)?, scope, kind, name)
+    }
+
+    fn saved_in(vault: Vault, scope: String, kind: DeviceKind, name: &str) -> Result<Self> {
         let at = now()?;
         let (manager, book) = GroupDraft::new(&scope, "fixture-account", "Desk")?.preview(at)?;
         let saved = book.store_payload(&manager, &scope, at)?;
@@ -113,6 +138,19 @@ impl Group {
             now: at,
             connection: "test",
         }))
+    }
+
+    /// The pass of the device ran out. The record still names the device, the
+    /// group that the host opens does not, and nobody removed it.
+    #[cfg(feature = "geni-api")]
+    pub fn pass_runs_out(&self) -> Result<()> {
+        let saved = self.vault.read(Record::Membership)?.context("No group")?;
+        let mut saved: serde_json::Value = serde_json::from_str(&saved)?;
+        let members = saved["roster"]["members"].as_array_mut();
+        let mut members = members.context("No members")?.iter_mut();
+        let own = members.find(|pass| pass["device"] == self.device());
+        own.context("No device")?["expiresAt"] = (now()? - 1).into();
+        self.vault.save(Record::Membership, &saved.to_string())
     }
 
     /// Nobody can read the group until it is whole again.

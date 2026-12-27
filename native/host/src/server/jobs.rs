@@ -19,7 +19,7 @@ use togle_session::{
     JobRun, JobState, ScheduledJob,
     github::Trouble,
     reading,
-    schedules::{ACCESS_CHANGED, MISSED},
+    schedules::{ACCESS_CHANGED, MISSED, OTHER_SERVICE},
 };
 
 pub(super) struct JobDispatch {
@@ -100,6 +100,24 @@ impl Host {
         current
     }
 
+    /// Whether the phone that saved a schedule is in the group of another Togle
+    /// service. That group comes back with its service, so the schedule stays on.
+    fn phone_job_apart(&self, id: u64, version: u64) -> bool {
+        #[cfg(feature = "reach-setup")]
+        {
+            let found = self.workspace.phone_job(id, version).ok().flatten();
+            found.is_some_and(|(owner, _)| {
+                let standing = self.reach_setup.standing();
+                standing.is_ok_and(|standing| !standing.knows(&owner.device))
+            })
+        }
+        #[cfg(not(feature = "reach-setup"))]
+        {
+            let _ = (id, version);
+            false
+        }
+    }
+
     /// A stored job from a phone is a delegation, not an unrestricted
     /// desktop job. Resume and immediate Run must use the same binding as
     /// a scheduled launch, even after a restart or a new phone pairing.
@@ -108,6 +126,7 @@ impl Host {
             return Ok(());
         };
         if !self.phone_job_current(id, version) {
+            anyhow::ensure!(!self.phone_job_apart(id, version), OTHER_SERVICE);
             if job.enabled || job.enable_on_success {
                 self.workspace.enable_job(id, version, false, now)?;
             }
@@ -430,10 +449,12 @@ impl Host {
             // Dispatch validates it again after any asynchronous read.
             if !self.phone_job_current(job.id, job.version) {
                 // The time passes without a run, and the schedule pauses.
-                let skip = Some(ACCESS_CHANGED.into());
+                let apart = self.phone_job_apart(job.id, job.version);
+                let why = if apart { OTHER_SERVICE } else { ACCESS_CHANGED };
+                let skip = Some(why.into());
                 if let Ok((_, run)) = self.workspace.claim(job.id, job.version, at, true, skip) {
                     let version = self.workspace.job_version(job.id);
-                    if let Some(version) = version {
+                    if let Some(version) = version.filter(|_| !apart) {
                         let _ = self.workspace.enable_job(job.id, version, false, at);
                     }
                     debug_assert!(!run.state.active());

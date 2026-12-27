@@ -2,7 +2,6 @@ import React,{useState} from 'react'
 import {computers,accounts,canWrite,agentPane,profilesFor,uid,visible,taskGroup} from './model.js'
 import {geniHost} from './host-geni.js'
 import {grantProof} from './access.js'
-import {coordinatorTitle,leaders,linkedAgents} from './coordination.js'
 import {canStopWatch,releaseState,stopWatch,watchRelease} from './attention.js'
 import {setReplyDraft} from './release-drafts.js'
 import {canControlGoal,canLinkRecap,controlGoal,goalInstruction,goalProblem,goalProfiles,goalRunning,goalTask,goalVisible,linkRecap,releaseGoal,releasePrompt,startGoal,stepAvailable} from './goals.js'
@@ -225,7 +224,6 @@ export function GoalDetails({id,release,back}){
  if(!g&&!check||id&&!g||g?.release&&!check&&!goalRunning(g))return <Frame title="Plan unavailable" close={close}><p>Check your project access and open the plan again.</p></Frame>
  const {label,body}=describe(s,g,check)
  const local=s.tasks.find(t=>t.id==='export'&&visible(s,device,t.host))
- const team=check&&leaders(s,device).find(x=>linkedAgents(s,device,x).includes(check.session))
  const email=s.inbox.find(m=>m.id==='ship'&&!m.summaryOnly)
  const stagingState=!check||!check.online?'waiting':check.complete?'done':goalRunning(g)?'queued':check.failed||!check.ready?'waiting':'working'
  return <Frame title={check?'Friday release':'Goal progress'} close={close} className="goal-dialog"
@@ -250,7 +248,6 @@ export function GoalDetails({id,release,back}){
   </ol>
   {check&&<div className="row wrap plan-sources">
    <Btn kind="soft" icon="tasks" onClick={()=>go('tasks',check.task.id)}>Release task</Btn>
-   {team&&<Btn kind="text" icon="geniSpark" label={'Open '+coordinatorTitle(team)+' coordinator'} onClick={()=>go('agents',team.id)}>Open Geni session</Btn>}
    {email&&<Btn kind="text" icon="mail" onClick={()=>go('inbox','ship')}>Open email</Btn>}
    {s.release.meetings.map(e=>s.recaps[e]&&s.events.some(x=>x.id===e)&&<Btn key={e} kind="text" icon="calendar2" onClick={()=>go('meetings',e)}>{s.recaps[e].event.title}</Btn>)}
   </div>}

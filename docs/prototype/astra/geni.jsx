@@ -2,7 +2,7 @@ import {taskView,taskTabs,scheduleState,scheduleTiming} from './task-views.js'
 import {taskStatus} from './goal-access.js'
 import {taskScope,assistantProfile,clearConversation,clearTransient,conversation,conversationKey,conversationReview,geniAccess,geniHost,historyShared,postToGeni} from './host-geni'
 import {LiveMeeting} from './live.jsx'
-import {sessionVisible,sessionStatus} from './coordination.js'
+import {sessionVisible,sessionStatus} from './session-state.js'
 import {NoticeLinks} from './geni-notices.jsx'
 import {workCounts} from './geni-notices.js'
 import {jobVisible,scheduleFromText} from './scheduled-job.js'
@@ -271,14 +271,14 @@ export function Geni({hidden}){
  }
  return <aside className={'geni'+(inTasks?' tasks-geni':'')} aria-label="Ask Geni" hidden={hidden}>
   <header className={'row'+(taskManager?' task-manager-head':'')}><Orb s={28}/><h2 className="grow ellipsis">{taskManager?'Manage Tasks':'Ask '+(enabled&&prefs.name||'Geni')}</h2>
-   <Btn icon="history" className="browse-geni" label="Geni sessions" onClick={()=>browseGeni({section:meeting?'live':sourceRef?.page||area?.page||'teams'})}><span>Sessions</span></Btn>
+   <Btn icon="history" className="browse-geni" label="Conversation history" onClick={()=>browseGeni({section:meeting?'live':sourceRef?.page||area?.page||'all'})}><span>History</span></Btn>
    <Btn icon="settings" label="Geni settings" onClick={()=>show('settings',{tab:'geni',host})}/>
    <Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)} size={19}/></header>
   {phone?scoped?null:<div className="geni-computer row">
    <Choice label="Geni computer" icon={s.devices[host].icon} value={host} options={computers(s).map(id=>[id,s.devices[id].name])} set={switchHost}/>
    <span className="grow"/><Dot color={enabled?'teal':'grey'}/><small>{enabled?'Connected':access==='offline'?'Offline':'Access off'}</small>
   </div>:!taskManager&&(meeting||active)&&<div className={'geni-modes'+(active?' in-call':'')}>
-   <Seg label="Geni mode" className="fill" value={geniMode} set={setGeniMode} options={[['normal','Normal','geniSpark'],['meeting','Live meeting','mic']]}/>
+   <Seg label="Assistant view" className="fill" value={geniMode} set={setGeniMode} options={[['normal','Normal','geniSpark'],['meeting','Live meeting','mic']]}/>
   </div>}
   {decision?.target?<section className="live-body scroller" aria-label="Switch Geni computer">
    <h3>Switch to {s.devices[decision.target].name}?</h3>
@@ -617,7 +617,7 @@ function Answer({entry:q,append}){
    return words.every(w=>[x.title,x.project,x.tool,s.devices[x.host].name,sessionStatus(s,device,x)].join(' ').toLowerCase().includes(w))
   })
   return <><p>{matches.length?matches.length+' matching session'+(matches.length===1?'':'s'):'No matching sessions. Try a project, agent or computer name.'}</p>
-   {matches.map(x=><button key={x.id} className="g-result" onClick={()=>go('agents',x.id)}><I n={x.geni?'geniSpark':'terminal'}/><span className="grow">{x.title}<small>{s.devices[x.host].name} · {x.tool}</small></span><I n="right"/></button>)}
+   {matches.map(x=><button key={x.id} className="g-result" onClick={()=>go('agents',x.id)}><I n={'terminal'}/><span className="grow">{x.title}<small>{s.devices[x.host].name} · {x.tool}</small></span><I n="right"/></button>)}
   </>
  }
  if(intent==='work'){
@@ -630,7 +630,7 @@ function Answer({entry:q,append}){
  }
  if(['terminal','explain','linked'].includes(intent)){
   if(!session&&!q.taskId&&!q.agentId)return <><p>Open a shell directly or choose a session to continue.</p><Btn kind="soft" icon="terminal" onClick={()=>show('newSession',{plain:true})}>New terminal</Btn>
-  {s.sessions.filter(x=>sessionVisible(s,device,x)&&!x.geni).slice(0,5).map(x=><button key={x.id} className="g-result" onClick={()=>go('agents',x.id)}><I n="terminal"/><span className="grow">{x.title}<small>{s.devices[x.host].name} · {x.tool}</small></span><I n="right"/></button>)}</>
+  {s.sessions.filter(x=>sessionVisible(s,device,x)).slice(0,5).map(x=><button key={x.id} className="g-result" onClick={()=>go('agents',x.id)}><I n="terminal"/><span className="grow">{x.title}<small>{s.devices[x.host].name} · {x.tool}</small></span><I n="right"/></button>)}</>
   if(!session&&task)return <><p>There’s no agent attached to {task.title} yet.</p><Btn kind="soft" onClick={()=>show('linkAgent',{task})}>Add agent</Btn></>
   if(!session)return <><p>No session is linked here. You can choose a device and open one.</p><Btn kind="soft" onClick={()=>show('newSession')}>New session</Btn></>
   const pane=session.tabs.find(t=>t.id===q.paneId)||session.tabs[0]

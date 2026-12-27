@@ -10,6 +10,7 @@ mod connection;
 mod dispatch;
 #[path = "phone/drafts.rs"]
 mod drafts;
+mod failed;
 #[path = "phone/first_use.rs"]
 mod first_use;
 mod focus;
@@ -69,6 +70,7 @@ mod plan;
 #[cfg(target_os = "android")]
 #[path = "phone/scanner.rs"]
 mod scanner;
+mod services;
 #[path = "phone/settings.rs"]
 mod settings;
 #[path = "phone/task_feeds.rs"]
@@ -88,6 +90,8 @@ use anyhow::{Context, Result};
 use eframe::egui;
 use live_terminal::LiveTerminal;
 use std::collections::BTreeMap;
+#[cfg(target_os = "android")]
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -97,8 +101,10 @@ use togle_native_reach::{
     ProjectInboxItem, ProjectTasks, Way,
 };
 use togle_native_terminal::{
+    mishap::Mishap,
     theme::Palette,
     ui::{Edges, set_edges, thread::thread_page},
+    view,
 };
 use togle_session::{DeviceAgentRequest, DeviceAgentResult, DeviceMeetingResult, group_reports};
 use vault::{Record, Vault};
@@ -223,6 +229,8 @@ enum Update {
         drafts: Option<Drafts>,
         picture_drafts: Option<attachment::Drafts>,
         membership_saved: bool,
+        /// What another Togle service has on this phone.
+        elsewhere: Option<togle_session::Elsewhere>,
         recovery_failed: bool,
     },
     CodeSent,
@@ -419,6 +427,7 @@ pub struct Phone {
     replacing_group: bool,
     membership_saved: bool,
     error: Option<String>,
+    mishap: Mishap,
 }
 
 impl Phone {
@@ -550,6 +559,7 @@ impl Phone {
             replacing_group: false,
             membership_saved: false,
             error: None,
+            mishap: Mishap::default(),
         };
         if ACCOUNT.is_some() && PUBLIC.is_some() && RELAY.is_some() {
             app.run(Operation::Status);
@@ -560,7 +570,6 @@ impl Phone {
     fn observe_foreground(&mut self, ctx: &egui::Context) -> bool {
         let generation = crate::foreground::generation();
         if generation != self.foreground_generation {
-            self.foreground_generation = generation;
             let unsent = self.outbox.away();
             self.unsent(unsent);
             self.open_after_chat = None;
@@ -592,6 +601,8 @@ impl Phone {
                 // changed since then.
                 self.contact.remembered();
             }
+            // A frame that fails before this does all of it once more.
+            self.foreground_generation = generation;
         }
         generation.is_multiple_of(2)
     }
@@ -671,7 +682,7 @@ impl Phone {
             return;
         }
         if let Some(problem) = &self.error {
-            let seen = togle_native_terminal::view::toast(ctx, true, problem, None, ());
+            let seen = view::toast(ctx, true, problem, None, ());
             if !seen.actions.is_empty() {
                 self.error = None;
             }
@@ -693,6 +704,7 @@ impl Drop for Phone {
 impl eframe::App for Phone {
     #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        view::pass_begins(ctx);
         self.keyboard
             .apply(&self.android, ctx, input, self.terminal_visible);
         crate::android_back::apply(ctx, input);
@@ -700,10 +712,17 @@ impl eframe::App for Phone {
 
     #[cfg(target_os = "ios")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        view::pass_begins(ctx);
         self.keyboard.apply(ctx, input);
     }
 
+    fn frame_failed(&mut self, ctx: &egui::Context, in_a_row: u32) -> bool {
+        self.goes_on(ctx, in_a_row)
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // egui can draw a frame twice, and the hook comes before both.
+        view::pass_begins(ctx);
         #[cfg(target_os = "android")]
         let theme = crate::android_appearance::theme().or_else(|| {
             use winit::platform::android::activity::ndk::configuration::UiModeNight;
@@ -818,6 +837,9 @@ impl eframe::App for Phone {
                 || self.devices.is_empty() && self.project != Some(ProjectPage::Tasks));
         let colors = togle_native_terminal::theme::palette(&ctx.style().visuals);
         let session = self.shows_session(ctx);
+        let on_today = self.project == Some(ProjectPage::Today)
+            && !(session || self.geni.open || self.account_open);
+        let dialogs = !self.mishap.hides_dialogs(on_today);
         let fill = if first_use || offline {
             colors.paper
         } else if self.covered(ctx) {
@@ -877,10 +899,11 @@ impl eframe::App for Phone {
                 return;
             }
             if self.geni.open {
-                let vault = Vault::new(self.store.clone());
                 let around = self.around_geni(ctx);
                 let working = self.pending.is_some();
-                let asked = self.geni.show(ui, &vault, &self.agents, working, around);
+                let asked = self
+                    .geni
+                    .show(ui, &self.store, &self.agents, working, around);
                 if let Some(command) = asked {
                     self.run_geni(ctx, command);
                 } else if self.account.is_some()
@@ -972,8 +995,13 @@ impl eframe::App for Phone {
         // previous result. Keep polling even when that frame had no new touch
         // input, e.g. a queued action just released by a background refresh.
         if active {
-            self.show_problem(ctx, session || first_use || offline);
-            self.show_invitation(ctx, frame);
+            // Both notes have the same place.
+            if !self.mishap.show(ctx) {
+                self.show_problem(ctx, session || first_use || offline);
+            }
+            if dialogs {
+                self.show_invitation(ctx, frame);
+            }
             if !offline {
                 self.read_on(ctx);
             }
@@ -989,6 +1017,7 @@ impl eframe::App for Phone {
             self.keyboard.show_again(&self.android, ctx);
             self.report_reload_state(ctx);
         }
+        view::pass_is_whole(ctx);
     }
 }
 
@@ -1028,17 +1057,23 @@ fn android_main(app: AndroidApp) {
             .with_tag("TogleNative")
             .with_max_level(log::LevelFilter::Info),
     );
+    failed::log_places();
     let options = crate::android_options(app.clone());
-    if let Err(error) = eframe::run_native(
-        window_name(),
-        options,
-        Box::new(move |context| {
-            context.egui_ctx.set_theme(egui::Theme::Light);
-            togle_native_terminal::theme::apply(&context.egui_ctx);
-            crate::android_appearance::register(&context.egui_ctx);
-            Ok(Box::new(Phone::new(app, &context.egui_ctx)?))
-        }),
-    ) {
+    let run = || {
+        eframe::run_native(
+            window_name(),
+            options,
+            Box::new(move |context| {
+                context.egui_ctx.set_theme(egui::Theme::Light);
+                togle_native_terminal::theme::apply(&context.egui_ctx);
+                crate::android_appearance::register(&context.egui_ctx);
+                Ok(Box::new(Phone::new(app, &context.egui_ctx)?))
+            }),
+        )
+    };
+    // The last panic ends here. The activity would write its text into the log,
+    // and that can hold what someone wrote. It finishes either way.
+    if let Ok(Err(error)) = catch_unwind(AssertUnwindSafe(run)) {
         log::error!("Could not open the native workspace: {error}");
     }
 }

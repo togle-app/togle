@@ -62,7 +62,7 @@ impl Host {
             }
         }
         for device in schedules {
-            if !standing.has(&device) {
+            if !standing.has(&device) && standing.knows(&device) {
                 let _ = self.workspace.pause_all_from_device(&device);
             }
         }
@@ -95,7 +95,7 @@ mod tests {
     };
     use togle_session::{
         Action, DeviceSignIn, DeviceSignInState, ManageDevices, PairedReply, Repeat, Schedule,
-        WorkspaceView,
+        TurnControl, WorkspaceView, schedules,
     };
 
     const NAME: &str =
@@ -108,6 +108,9 @@ mod tests {
             let root = PathBuf::from(root);
             ensure!(env::var_os("TOGLE_NATIVE_DEV_DATA").as_deref() == Some(root.as_os_str()));
             exercise(&root)?;
+            let beside = root.join("beside");
+            fs::create_dir(&beside)?;
+            ends_with_its_pass(Work::new(&beside)?)?;
             return Ok(fs::write(root.join("completed"), b"")?);
         }
         let dir = tempfile::tempdir()?;
@@ -138,6 +141,7 @@ mod tests {
     /// A phone with one of each.
     struct Work {
         host: Host,
+        root: PathBuf,
         group: Group,
         shared: PathBuf,
         /// They run as long as the test keeps them.
@@ -156,6 +160,7 @@ mod tests {
                 agent: None,
                 login: None,
                 host,
+                root: root.to_owned(),
                 group,
                 shared: shared.canonicalize()?,
                 goals: 0,
@@ -415,6 +420,106 @@ mod tests {
         phone.group.mends(&saved)?;
         phone.clock();
         assert_eq!(phone.goes(), ALL);
+        waits_for_its_service(phone)
+    }
+
+    /// The work of a phone in the group of another Togle service. While that
+    /// group is not in use, nothing of the work goes on and nothing of it ends.
+    fn waits_for_its_service(mut phone: Work) -> Result<()> {
+        phone.begins()?;
+        let mut old = Group::of_another_service(&phone.root)?;
+        let from = old.connected(|peer| peer.sender())?;
+        let journal = &phone.host.cli[&SESSION];
+        let origin = PairedReply {
+            device: from.device.clone(),
+            membership: from.membership,
+            request: "b".into(),
+        };
+        ensure!(journal.reply("Read the report".into(), None, origin, None)?);
+        let schedule = Schedule {
+            title: "Read the report".into(),
+            instructions: "Read the report".into(),
+            profile: "profile-7".into(),
+            folder: phone.shared.clone(),
+            time: "12:00".into(),
+            first_day: "2020-01-08".into(),
+            timezone: "UTC".into(),
+            repeat: Repeat::Daily,
+            service: None,
+            meeting: None,
+        };
+        let owner = PhoneJob {
+            device: from.device,
+            binding: "b".repeat(64),
+            profile: schedule.profile.clone(),
+        };
+        let days_ago = now() - 3 * 86_400;
+        let workspace = &mut phone.host.workspace;
+        let job = workspace.save_phone_job(owner, schedule, days_ago)?;
+        ensure!(job.next_at.is_some_and(|at| at < now()), "It is not due");
+        let schedule = |phone: &Work| {
+            let jobs = phone.host.workspace.scheduled_jobs(now()).jobs;
+            jobs.into_iter().find(|one| one.id == job.id).unwrap()
+        };
+        let message = |phone: &Work| {
+            let rows = phone.host.cli[&SESSION].chat().queued;
+            rows.into_iter().find(|row| row.text == "Read the report")
+        };
+
+        phone.clock();
+        let row = message(&phone).context("Its message is gone")?;
+        assert!(row.apart && !row.withheld && !row.waits());
+        // The time passed without a run. The next one comes, and it stays on.
+        let after = schedule(&phone);
+        assert!(after.enabled && after.next_at.is_some_and(|at| at > now()));
+        let run = after.latest.as_ref().context("No word about the time")?;
+        assert_eq!(run.notice.as_deref(), Some(schedules::OTHER_SERVICE));
+        // Nobody can start it by hand either, and that does not end it.
+        let started = phone
+            .host
+            .dispatch_job(after.id, after.version, now(), false, None);
+        assert_eq!(started.unwrap_err().to_string(), schedules::OTHER_SERVICE);
+        assert!(schedule(&phone).enabled);
+        // The phone of this group has all of its own work, and its message is
+        // not behind the other one.
+        assert_eq!(phone.goes(), ALL);
+        phone.due()?.release();
+        let words = |script: &Script| script.sent == ["Delete the old export"];
+        phone.agent.as_ref().unwrap().until(words);
+
+        // The host uses that service again. The message waits as after every
+        // start of the host, until someone sends it.
+        old.is_in_use(&phone.root)?;
+        for right in [Permission::Chat, Permission::Terminal] {
+            let device = old.device();
+            phone.host.reach_setup.set_control(device, true, right)?;
+        }
+        phone.clock();
+        assert!(schedule(&phone).enabled);
+        let row = message(&phone).context("Its message is gone")?;
+        assert!(row.waits());
+        let agent = phone.agent.as_ref().unwrap();
+        agent.act(|script| script.mode = Mode::Idle);
+        let journal = &phone.host.cli[&SESSION];
+        journal.stays();
+        journal.control(TurnControl::Send)?;
+        agent.until(|script| script.sent == ["Delete the old export", "Read the report"]);
+        Ok(())
+    }
+
+    /// The other service changes nothing for a phone of this one, also when its
+    /// pass ran out and this group does not name it any more.
+    fn ends_with_its_pass(mut phone: Work) -> Result<()> {
+        phone.begins()?;
+        let other = Group::of_another_service(&phone.root)?;
+        phone.clock();
+        assert_eq!(phone.goes(), ALL);
+        phone.group.pass_runs_out()?;
+        let standing = phone.host.reach_setup.standing()?;
+        assert!(!standing.has(phone.group.device()) && standing.knows(phone.group.device()));
+        assert!(!standing.knows(other.device()));
+        phone.clock();
+        assert_eq!(phone.goes(), NONE);
         Ok(())
     }
 }

@@ -11,8 +11,8 @@ const sources=r=>r.inputs.map(i=>roles[i.kind]).join(' · ')
 const stateLabel=r=>r.access==='offline'?'Offline':!r.ready?'Unavailable':r.inputs.some(i=>i.issue)?'Partial access':'Connected'
 
 export function ManageArea({page}){
- const {geni,geniMode,ask,setGeni,areaOverride,sourceRef,accountPane,openedSession}=useDesk()
- const active=geni&&geniMode==='normal'&&areaOverride===page&&!sourceRef&&!accountPane&&!openedSession
+ const {geni,geniMode,ask,setGeni,areaOverride,sourceRef,accountPane}=useDesk()
+ const active=geni&&geniMode==='normal'&&areaOverride===page&&!sourceRef&&!accountPane
  // The area coordinator opens immediately. An account picker is only needed
  // for a direct question or explicit changes to a connection.
  return <Btn kind="soft" className="manage-area" aria-expanded={active} onClick={()=>active?setGeni(false):ask(null,{areaPage:page})}>
@@ -154,7 +154,7 @@ export function AccountPanel({hidden,fromLibrary}){
  const {page,recipient,controls,manage,returnClosed}=accountPane
  const r=accountRecipient(s,device,recipient)
  const label=r?titleFor(r):manage?'Manage '+areaNames[page]:areaNames[page]+' agents'
- const backLabel=manage&&recipient?'Back to Manage '+areaNames[page]:fromLibrary?'Back to Geni sessions':(areaOverride||v.page)===page?'Back to '+areaNames[page]+' Geni':'Back to Ask Geni'
+ const backLabel=manage&&recipient?'Back to Manage '+areaNames[page]:fromLibrary?'Back to conversation history':(areaOverride||v.page)===page?'Back to '+areaNames[page]+' Geni':'Back to Ask Geni'
  return <aside className="geni direct-agent" aria-label={label}>
   <header className="row">{(!returnClosed||recipient)&&<Btn autoFocus icon="back" label={backLabel} onClick={backFromAccount}/>}
    <h2 className="grow ellipsis" title={label}>{label}</h2>

@@ -2,13 +2,13 @@
 //! shows, so a page with an arrow needs no rule of its own. The platform hands
 //! it over as the browser's Back key.
 use super::Density;
+use crate::view::under_dialog;
 use egui::{Context, Event, Key, Modifiers, Popup, RawInput, Response, Ui, response::Flags};
 
 /// Adds a press on the system's Back to what the phone reports.
 pub fn press_back(ctx: &Context, input: &mut RawInput) {
     // An open sheet or menu closes the way it does with Escape.
-    let covered =
-        Popup::is_any_open(ctx) || ctx.memory(|memory| memory.top_modal_layer().is_some());
+    let covered = Popup::is_any_open(ctx) || under_dialog(ctx);
     let key = if covered {
         Key::Escape
     } else {
@@ -45,6 +45,7 @@ mod tests {
     use crate::{
         theme,
         ui::{dialog, page::Page},
+        view::{pass_begins, pass_is_whole},
     };
     use egui::{Id, vec2};
 
@@ -129,6 +130,33 @@ mod tests {
         assert!((screen.page, screen.left) == (false, false));
         screen.back();
         assert!(screen.left);
+    }
+
+    /// The frame before failed, so egui knows of no sheet anymore. The press
+    /// is still not one for the page below it.
+    #[test]
+    fn back_right_after_a_failed_frame_leaves_no_page_below_a_sheet() {
+        let ctx = Context::default();
+        theme::apply(&ctx);
+        let mut screen = Screen {
+            ctx,
+            page: true,
+            sheet: true,
+            saving: false,
+            left: false,
+        };
+        for _ in 0..3 {
+            screen.draw(false);
+        }
+        pass_begins(&screen.ctx);
+        let _ = screen.ctx.run(RawInput::default(), |_| {});
+        screen.back();
+        assert!((screen.page, screen.left) == (true, false));
+        pass_is_whole(&screen.ctx);
+        screen.back();
+        assert!((screen.page, screen.sheet, screen.left) == (true, false, false));
+        screen.back();
+        assert!((screen.page, screen.left) == (false, false));
     }
 
     #[test]

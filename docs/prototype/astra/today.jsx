@@ -7,17 +7,17 @@ import {useDesk,MobileActions,Avatar,Badge,Btn,Dot,I,Orb,Status,ToolMark} from '
 import {geniAccess,geniHost} from './host-geni.js'
 import {goalVisible,releaseGoal,goalRunning,isReleaseRequest,taskControl} from './goals.js'
 import {GoalCard} from './goals.jsx'
-import {sessionStatus,sessionVisible,taskTarget} from './coordination.js'
+import {sessionStatus,sessionVisible,taskTarget} from './session-state.js'
 import {phoneMember} from './access.js'
 import {serviceReady} from './plans.js'
-import {TaskSessionLink} from './session-library'
+import {TaskSessionLink} from './conversation-history'
 import {routeText} from './intents'
 import {normalCommand} from './assistant-commands.js'
 import {useMonitorRequest} from './inbox'
 
 export function DayComposer({welcome=false}){
  const requestMonitor=useMonitorRequest()
- const {s,device,narrow,ask,show,change,geni,geniMode,sourceRef,areaOverride,openedSession}=useDesk()
+ const {s,device,narrow,ask,show,change,geni,geniMode,sourceRef,areaOverride}=useDesk()
  const host=geniHost(s,device)
  const key=device+':goal:'+host
  const text=s.drafts[key]||''
@@ -48,7 +48,7 @@ export function DayComposer({welcome=false}){
  }
  const action=planning?'Review plan':cmd?.kind==='newTask'?'New task':cmd?.kind==='job'?'Schedule':cmd?.kind==='checks'&&!cmd.stop&&!cmd.cadence?'Start work':'Ask '+name
  // Keep a typed draft visible. Otherwise the open sidebar is the composer.
- if(!welcome&&geni&&!request&&geniMode==='normal'&&!sourceRef&&!areaOverride&&!openedSession)return null
+ if(!welcome&&geni&&!request&&geniMode==='normal'&&!sourceRef&&!areaOverride)return null
  if(!enabled)return <button className="day-compose muted" onClick={()=>ask()}><Orb s={28}/>{name} is unavailable on {s.devices[host].name}<I n="right"/></button>
  return <div className={'day-compose'+(welcome?' welcome-compose':'')}>
   {!welcome&&<button className="day-orb" aria-label="Open conversation" onClick={()=>ask()}><Orb s={narrow?29:34}/></button>}
@@ -84,7 +84,7 @@ function Request({entry,expanded,toggle}){
  <div className="row wrap">
  {t?.agent&&t.choices?.map((c,i)=><Btn key={c} kind={i?'outline':'primary'} disabled={!allowed} onClick={()=>{if(allowed)run(t.id,c,undefined,session.id)}}>{c}</Btn>)}
  <Btn kind={t?.choices?'text':'primary'} onClick={open}>{r?r.issue==='offline'?'View device':'Check connection':m?m.summaryOnly?'View summary':check?.complete?'Review reply':m.channel?'Open '+roles[m.kind]:'Open email':t.choices?'Open task':'Review task'}<I n="arrowRight" s={14}/></Btn>
- {t?.agent&&(!t.choices||target.action==='geni'||target.action==='plan')&&<TaskSessionLink task={t} target={target} compact/>}
+ {t?.agent&&(!t.choices||target.action==='plan')&&<TaskSessionLink task={t} target={target} compact/>}
  {m&&!m.summaryOnly&&<Btn kind="quiet" onClick={()=>ask('Draft a reply',{intent:'reply',mailId:m.id,account:m.account})}>Draft with Geni</Btn>}
  </div></div>}
  </article>

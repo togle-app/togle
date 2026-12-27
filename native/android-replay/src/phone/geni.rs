@@ -1,7 +1,8 @@
-use super::vault::{Record, Vault};
+use super::{services, vault::Record};
 use eframe::egui::{self, Id, Ui, UiBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use togle_native_terminal::ui::{
     Density,
@@ -237,15 +238,15 @@ impl Panel {
 
     pub fn configure(
         &mut self,
-        vault: &Vault,
+        store: &Path,
         pairing: Option<&[String; 3]>,
         hosts: Vec<(String, String)>,
     ) {
         if self.pairing.as_ref() != pairing {
             *self = Self::default();
             self.pairing = pairing.cloned();
-            self.chosen = vault
-                .read(Record::GeniDesktop)
+            self.chosen = services::vault(store)
+                .and_then(|vault| vault.read(Record::GeniDesktop))
                 .ok()
                 .flatten()
                 .and_then(|data| serde_json::from_str::<Preference>(&data).ok())
@@ -496,7 +497,7 @@ impl Panel {
         None
     }
 
-    fn select(&mut self, vault: &Vault, host: String) {
+    fn select(&mut self, store: &Path, host: String) {
         if self.chosen.as_ref() != Some(&host) {
             self.draft = PromptDraft::default();
             self.error = None;
@@ -516,7 +517,7 @@ impl Panel {
                 desktop: host.clone(),
             })
             .map_err(anyhow::Error::from)
-            .and_then(|record| vault.save(Record::GeniDesktop, &record))
+            .and_then(|record| services::vault(store)?.save(Record::GeniDesktop, &record))
             .is_err()
         {
             self.error = Some("Could not save the computer for Geni".into());
@@ -658,7 +659,9 @@ impl Panel {
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.ticket.as_ref() == Some(&ticket)
                 {
-                    if let Some(prompt) = self.submitted.take() {
+                    // The question stays until its answer is in the
+                    // conversation.
+                    if let Some(prompt) = self.submitted.clone() {
                         self.previous =
                             matches!(self.messages.revision(), Ok(None)).then_some(ticket);
                         self.messages.delivered(
@@ -668,6 +671,7 @@ impl Panel {
                             receipt,
                             work.filter(|_| self.tracking_work && self.work.available()),
                         );
+                        self.submitted = None;
                     }
                     self.ticket = None;
                     self.progress = None;
@@ -681,12 +685,13 @@ impl Panel {
                 {
                     self.ticket = None;
                     self.progress = None;
-                    if let Some(prompt) = self.submitted.take() {
+                    if let Some(prompt) = self.submitted.clone() {
                         let target = self.messages.workspace_answer(
                             display_input(prompt.trim()).into(),
                             data,
                             self.model.clone(),
                         );
+                        self.submitted = None;
                         if let Some(target) = target {
                             self.open_requested(scope, target, prompt.trim());
                         }
@@ -928,7 +933,7 @@ impl Panel {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        vault: &Vault,
+        store: &Path,
         agents: &super::agents::Agents,
         working: bool,
         around: Around,
@@ -943,7 +948,7 @@ impl Panel {
             })
             .inner;
         if let Some(host) = self.wanted.take() {
-            self.select(vault, host);
+            self.select(store, host);
             ui.ctx().request_repaint();
         }
         command

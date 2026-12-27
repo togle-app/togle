@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
-use togle_native_terminal::lend::lock;
+use togle_native_terminal::lend::{self, lock};
 use togle_session::{Action, PairedTerminalRequest, Reply};
 
 /// How often the thread looks for the echo of a key, and for more output.
@@ -136,7 +136,7 @@ impl Way {
         };
         std::thread::Builder::new()
             .name("paired-terminals".into())
-            .spawn(move || while worker.step().is_some() {})?;
+            .spawn(move || lend::steps(&mut worker, Worker::step, Worker::failed))?;
         Ok(Self { jobs, shared })
     }
 }
@@ -353,6 +353,35 @@ impl Worker {
 
     fn shared(&self) -> MutexGuard<'_, Shared> {
         lock(&self.shared)
+    }
+
+    /// A step failed. The panes hear the same as after a lost connection,
+    /// because nobody knows what the host still did. The next job gets another
+    /// connection.
+    fn failed(&mut self) {
+        self.host = None;
+        self.running.clear();
+        let handles: Vec<_> = self.shared().leases.keys().copied().collect();
+        for handle in handles {
+            self.lose(handle, Err(lost()));
+        }
+        // The rest belongs to terminals whose pane is closed.
+        self.keys.clear();
+        let shared = self.shared.clone();
+        let mut shared = lock(&shared);
+        // A request that still waits here goes out later and gets its own
+        // answer.
+        self.later.extend(self.queue.try_iter());
+        let waits = |ticket: u64| {
+            let mut later = self.later.iter();
+            later.any(|job| matches!(job, Job::Ask(asked, _) if *asked == ticket))
+        };
+        for (ticket, answer) in &mut shared.tickets {
+            if answer.is_none() && !waits(*ticket) {
+                *answer = Some(Err(lost()));
+            }
+        }
+        shared.wake();
     }
 
     /// When there is something to do without a new job.

@@ -6,7 +6,7 @@ mod phone;
 mod sharing;
 use super::{
     broker::{shared_folder, shares_everything},
-    vault::{Record, Vault},
+    vault::{self, Record, Vault},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -212,7 +212,7 @@ impl Access {
 
     fn grants(&mut self) -> Result<&BTreeMap<String, Grant>> {
         if self.grants.is_none() {
-            let vault = Vault::new(&self.root)?;
+            let vault = vault::open(&self.root)?;
             let mut grants: BTreeMap<String, Grant> = read(&vault, Record::ChatGrants)?;
             if self.scope.is_some() {
                 let mut older = grants.values_mut().filter(|grant| grant.scope.is_none());
@@ -280,7 +280,7 @@ impl Access {
 
     fn project_grants(&mut self) -> Result<&BTreeMap<String, ProjectGrant>> {
         if self.project.is_none() {
-            self.project = Some(read(&Vault::new(&self.root)?, Record::ProjectTaskGrants)?);
+            self.project = Some(read(&vault::open(&self.root)?, Record::ProjectTaskGrants)?);
         }
         Ok(self.project.as_ref().expect("project grants loaded"))
     }
@@ -513,7 +513,7 @@ impl Access {
         next.get_mut(id)
             .context("Calendar access changed")?
             .preparation_epoch = Some(epoch.clone());
-        Vault::new(&self.root)?.save(Record::ProjectTaskGrants, &serde_json::to_string(&next)?)?;
+        vault::open(&self.root)?.save(Record::ProjectTaskGrants, &serde_json::to_string(&next)?)?;
         self.project = Some(next);
         Ok(Some(epoch))
     }
@@ -792,13 +792,13 @@ impl Access {
             self.revoke_checks(id)?;
         }
         self.server_review = None;
-        Vault::new(&self.root)?.save(Record::ProjectTaskGrants, &serde_json::to_string(&next)?)?;
+        vault::open(&self.root)?.save(Record::ProjectTaskGrants, &serde_json::to_string(&next)?)?;
         self.project = Some(next);
         Ok(())
     }
 
     fn save_geni(&mut self, grants: BTreeMap<String, GeniGrant>) -> Result<()> {
-        Vault::new(&self.root)?.save(Record::GeniGrants, &serde_json::to_string(&grants)?)?;
+        vault::open(&self.root)?.save(Record::GeniGrants, &serde_json::to_string(&grants)?)?;
         self.geni = Some(grants);
         // Even a grant followed by revocation must expire an earlier
         // review of the same phone when it had no permission yet.
@@ -811,7 +811,7 @@ impl Access {
 
     fn geni_grants(&mut self) -> Result<&BTreeMap<String, GeniGrant>> {
         if self.geni.is_none() {
-            self.geni = Some(read(&Vault::new(&self.root)?, Record::GeniGrants)?);
+            self.geni = Some(read(&vault::open(&self.root)?, Record::GeniGrants)?);
         }
         Ok(self.geni.as_ref().expect("Geni grants loaded"))
     }
@@ -1020,7 +1020,7 @@ impl Access {
                 }
             }
         }
-        Vault::new(&self.root)?.save(Record::ChatGrants, &serde_json::to_string(&next)?)?;
+        vault::open(&self.root)?.save(Record::ChatGrants, &serde_json::to_string(&next)?)?;
         self.grants = Some(next);
         Ok(())
     }
@@ -1037,7 +1037,7 @@ impl Access {
             at.saturating_sub(created) <= MAX_REPLY_AGE && created <= at.saturating_add(10_000),
             "This message expired"
         );
-        let vault = Vault::new(&self.root)?;
+        let vault = vault::open(&self.root)?;
         if self.replies.is_none() {
             self.replies = Some(read(&vault, Record::ReplyReceipts)?);
         }
@@ -1068,7 +1068,7 @@ impl Access {
             return Ok(());
         };
         replies.remove(&format!("{}:{id}", pass.keys.device));
-        save_replies(&Vault::new(&self.root)?, replies)
+        save_replies(&vault::open(&self.root)?, replies)
     }
 }
 

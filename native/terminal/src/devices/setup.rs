@@ -31,6 +31,8 @@ const NAME: &str = "Name for this computer";
 const DEVICE_NAME: &str = "Device name";
 const INVITATION: &str = "Invitation";
 const RECOVERY: &str = "Saved recovery key";
+const USE_THIS_ONE: &str = "Sign in to use this one too.";
+const START_HERE: &str = "To use this one too, choose Add device or join a group below.";
 const ONE_PHONE: &str = "You already have a paired phone. Remove it before pairing another.";
 
 /// What a press asks for.
@@ -766,6 +768,7 @@ impl Devices {
         if busy {
             return block.line(Line::Small("Working on device setup…".into()));
         }
+        block = block.lines(kept_elsewhere(status).map(Line::Small));
         if let Some(notice) = &status.notice {
             block = block.line(Line::Small(notice.clone()));
         }
@@ -785,6 +788,17 @@ impl Devices {
         lines.push(Line::Buttons(buttons));
         block.line(Line::Review(lines))
     }
+}
+
+/// What this computer has from another Togle service, and how to use this one.
+fn kept_elsewhere(status: &DeviceSetup) -> Option<String> {
+    let words = status.elsewhere?.words("computer");
+    let next = if status.email.is_some() {
+        START_HERE
+    } else {
+        USE_THIS_ONE
+    };
+    Some(format!("{words} {next}"))
 }
 
 /// The device that answers an invitation and waits for a yes.

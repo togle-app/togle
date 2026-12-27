@@ -35,10 +35,9 @@ test('task replies, stop and mark recheck input permission, job and reciprocal s
  assert.equal(changeTask(s,'desk',t,'stop'),false)
 })
 
-test('a private Geni link and read-only scheduled task stay protected on phone',()=>{
+test('a restricted session and read-only scheduled task stay protected on phone',()=>{
  const s=seed(),t=task(s,'export'),r=s.routines[0]
- taskGroup(s,t).geni={name:'Private'}
- grant(s,'geni',false)
+ grant(s,'terminal',false)
  assert.equal(taskControl(s,'phone',t,'reply'),false)
  assert.equal(changeTask(s,'phone',t,'mark'),false)
  assert.ok(taskControl(s,'desk',t,'reply'))
@@ -293,7 +292,7 @@ test('an approved queue stays bound to its original phone grant, task snapshot, 
   s=>{task(s,'summary').account='personal'},
   s=>{task(s,'checkout').prompt='Different'},
   s=>{s.sessions.find(x=>x.id==='one').project='other'},
-  s=>{taskGroup(s,task(s,'copy')).geni={name:'New coordinator'}},
+  s=>{taskGroup(s,task(s,'copy')).tabs[0].profile='other'},
   s=>{task(s,'copy').log[1].text=''},
   s=>{s.checkAllowance={pc:{profile:'work-codex',remaining:9,fresh:true}}}
  ]){

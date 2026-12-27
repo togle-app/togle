@@ -1,7 +1,8 @@
 use super::{
     ChatDraft,
     chat_draft::{Scope, same_group},
-    vault::{Record, Vault},
+    services,
+    vault::Record,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -211,7 +212,7 @@ pub(super) struct Drafts {
 
 impl Drafts {
     pub fn restore(root: &Path, scope: &Scope) -> Result<Self> {
-        let stored = Vault::new(root.into())
+        let stored = services::vault(root)?
             .read(Record::PictureDrafts)?
             .map(|data| serde_json::from_str::<Self>(&data))
             .transpose()?;
@@ -318,6 +319,6 @@ impl Drafts {
     fn save(&self, root: &Path) -> Result<()> {
         self.check_limits()?;
         let data = Zeroizing::new(serde_json::to_string(self)?);
-        Vault::new(root.into()).save(Record::PictureDrafts, &data)
+        services::vault(root)?.save(Record::PictureDrafts, &data)
     }
 }

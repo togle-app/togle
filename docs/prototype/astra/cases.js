@@ -1,6 +1,7 @@
 // The case record is data shared by the reader, the preview, exports and tests.
 // Slugs remain stable when a case is reordered. The code is a short reading aid.
 import {sessionCases} from './cases-sessions.js'
+import {teamChatCases} from './cases-team-chat.js'
 import {workCases} from './cases-work.js'
 import {sourceCases} from './cases-sources.js'
 import {statusCases} from './cases-status.js'
@@ -11,7 +12,7 @@ import {planCases} from './cases-plans.js'
 export const kindName={flow:'Workflow',guard:'Access & recovery',reference:'Implementation note',open:'Decision needed'}
 export const deviceName={desk:'Desktop',phone:'Phone',both:'Both devices'}
 export const reviewName={pending:'Unreviewed',reviewed:'Reviewed',issue:'Needs work'}
-export const areas=[...sessionCases,...workCases,...sourceCases,...statusCases,...assistantCases,...planCases,...platformCases]
+export const areas=[...sessionCases,...teamChatCases,...workCases,...sourceCases,...statusCases,...assistantCases,...planCases,...platformCases]
 export const cases=areas.flatMap(({key,code,title,basis,rule,reason,source,items})=>items.map(([slug,name,trial,given,steps,outcome,recovery],i)=>{
  const {type='flow',layout='desk',...options}=trial
  const id=key+'-'+slug

@@ -17,6 +17,17 @@ fn unchecked(name: &str) -> String {
     format!("Togle can’t check the access of {name} now. The plan goes on after that check.")
 }
 
+/// Whether the answer stays the same until this host starts again.
+fn is_apart(error: &anyhow::Error) -> bool {
+    #[cfg(feature = "reach-setup")]
+    return error.is::<crate::reach_setup::standing::Apart>();
+    #[cfg(not(feature = "reach-setup"))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 impl Starter {
     fn name(&self) -> &str {
         match self {
@@ -47,10 +58,20 @@ impl Host {
         let Some(by) = kept.by.clone() else {
             return false;
         };
-        let text = match self.still_starts(&by, Path::new(&kept.plan.folder)) {
-            Ok(true) => return true,
-            Ok(false) => lost(by.name()),
-            Err(_) => unchecked(by.name()),
+        let id = &kept.plan.id;
+        let text = if self.plans.apart.contains(id) {
+            unchecked(by.name())
+        } else {
+            match self.still_starts(&by, Path::new(&kept.plan.folder)) {
+                Ok(true) => return true,
+                Ok(false) => lost(by.name()),
+                Err(error) => {
+                    if is_apart(&error) {
+                        self.plans.apart.insert(id.clone());
+                    }
+                    unchecked(by.name())
+                }
+            }
         };
         kept.hold(role, text);
         false
@@ -89,6 +110,7 @@ impl Host {
     /// Someone resumes a plan that stopped. What the owner started stays the
     /// owner's.
     pub(super) fn go_on_for(&mut self, kept: &mut Kept, by: Starter) {
+        self.plans.apart.remove(&kept.plan.id);
         let waits = kept.plan.paused || matches!(kept.plan.held, Some(Held::NotStarted { .. }));
         if !waits || kept.by == Some(Starter::Owner) {
             return;

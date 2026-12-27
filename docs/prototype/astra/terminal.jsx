@@ -1,12 +1,11 @@
 import React,{useRef,useState,useEffect,useLayoutEffect} from 'react'
 import {accounts,uid,isAI,agentPane,canWrite,newPane,tabName,prepareOutput,taskGroup} from './model'
-import {Desk,useDesk,MobileActions,ToolMark,Btn,Empty,Top,Status,Host,Dot,Orb,I,Seg} from './ui'
+import {useDesk,MobileActions,ToolMark,Btn,Empty,Top,Status,Host,Dot,Orb,I} from './ui'
 import {finishRelease,releaseState} from './attention'
 import {Explorer} from './explorer'
 import {fullPath} from './projects'
 import {Devices} from './tasks'
-import {TeamView} from './coordinator'
-import {commandOffer,coordinatorTitle,linkedAgents,sessionStatus,sessionVisible,sessionView,updateSessionView} from './coordination.js'
+import {commandOffer,sessionStatus,sessionVisible} from './session-state.js'
 import {SessionPermissionSwitch} from './session-permission.jsx'
 import {supportsSessionPermission} from './session-permission.js'
 
@@ -17,7 +16,7 @@ export function Agents(){
  const rows=all.filter(x=>{
   const state=status(x)
   const match=v.agentFilter==='all'||v.agentFilter===state||v.agentFilter==='waiting'&&state==='paused'
-  return match&&[coordinatorTitle(x),x.title,x.geni?'Geni':'',x.project,...x.tabs.map(t=>t.type),s.devices[x.host].name].join(' ').toLowerCase().includes(v.agentQuery.trim().toLowerCase())
+  return match&&[x.title,x.project,...x.tabs.map(t=>t.type),s.devices[x.host].name].join(' ').toLowerCase().includes(v.agentQuery.trim().toLowerCase())
  })
  // Filters affect the browser. Selecting any row opens that project session.
  const current=all.find(x=>x.id===v.agentId)||all[0]
@@ -37,162 +36,41 @@ export function Agents(){
  </div>
  <div className="listfoot"><button className="row" onClick={()=>show('usage')}><I n="usage"/>Agent usage <span className="grow"/><I n="right" s={14}/></button></div>
  </section>
- <section className="detail terminal-detail">{current?<WorkspaceSession key={current.id} x={current} status={status(current)}/>:<><Top><span className="grow">Sessions</span></Top><Empty icon="terminal" title="Open a terminal" text="Choose an agent or start with a plain shell."/></>}</section>
+ <section className="detail terminal-detail">{current?<><SessionHeader x={current} status={status(current)}/><Terminal key={current.id} x={current}/></>:<><Top><span className="grow">Sessions</span></Top><Empty icon="terminal" title="Open a terminal" text="Choose an agent or start with a plain shell."/></>}</section>
  </>
 }
 
-// The right panel keeps its own CLI tab, recipient and linked terminal.
-export function SessionDetail({x,back,backLabel}){
- const desk=useDesk()
- const v=sessionView(desk.v,x.id)
- const navigate=patch=>desk.navigate(old=>updateSessionView(old,x.id,patch))
- const member=v.memberId&&linkedAgents(desk.s,desk.device,x).find(item=>item.id===v.memberId)
- const returnToChat=()=>navigate({memberId:null})
- useEffect(()=>{if(v.memberId&&!member)returnToChat()},[v.memberId,member])
- return <Desk.Provider value={{...desk,v,navigate,narrow:true,focus:false}}>
-  <section className="detail terminal-detail session-detail" aria-label={member?.title||coordinatorTitle(x)}>
-   <GeniSession x={x} hidden={!!member} back={<Btn autoFocus icon="back" label={backLabel} onClick={back}/>}/>
-   {member&&<LinkedTerminal key={member.id} x={member} lead={x} onBack={returnToChat}/>}
-  </section>
- </Desk.Provider>
-}
-
-function LinkedTerminal({x,lead,onBack,workspace=false}){
- const desk=useDesk()
- const [v,setView]=useState(()=>({page:'agents',agentId:x.id,detail:true,paneId:agentPane(x)?.id}))
- const navigate=patch=>setView(old=>({...old,...(typeof patch==='function'?patch(old):patch)}))
- const back=<div className="return-lead row"><button autoFocus className="grow" onClick={onBack}><I n="left" s={15}/><span className="ellipsis">Back to {coordinatorTitle(lead)}</span></button>
-  {!workspace&&<Btn icon="smallX" label="Close Ask Geni" onClick={()=>desk.setGeni(false)}/>}</div>
- return <Desk.Provider value={{...desk,v,navigate}}>
-  <Terminal x={x} status={sessionStatus(desk.s,desk.device,x)} back={back}/>
- </Desk.Provider>
-}
 function SessionTaskActions({x,task}){
  const {s,device,show,go}=useDesk()
  const writer=canWrite(s,x.host,device)
- if(!task)return (writer||x.geni)?<Btn kind="outline" icon="link" label="Link task" disabled={!writer} onClick={()=>show('linkTask',{groupId:x.id})}><span className={x.geni?'task-label':'link-text'}>Link task</span></Btn>:null
+ if(!task)return writer?<Btn kind="outline" icon="link" label="Link task" disabled={!writer} onClick={()=>show('linkTask',{groupId:x.id})}><span className="link-text">Link task</span></Btn>:null
  return <div className="row task-link">
-  <Btn kind="soft" icon="tasks" label="Open task" onClick={()=>go('tasks',task.id)}><span className={x.geni?'task-label':'optional'}>Open task</span></Btn>
+  <Btn kind="soft" icon="tasks" label="Open task" onClick={()=>go('tasks',task.id)}><span className="optional">Open task</span></Btn>
   {writer&&<Btn kind="soft" icon="chevron" size={14} label="Manage task link" onClick={()=>show('unlinkTask',{groupId:x.id,taskId:task.id})}/>}
  </div>
 }
 
-const childCount=count=>!count?'View children':count===1?'1 linked session':count+' linked sessions'
-function SessionSwitch({chat,set}){
- return <Seg label="Geni session view" className="co-switch" options={[['chat','Chat','geniSpark'],['terminal','Terminal','terminal']]} value={chat?'chat':'terminal'} set={set}/>
-}
-
-function GeniSession({x,back,hidden}){
- const {s,device,v,navigate,show,setGeni}=useDesk()
- const [open,setOpen]=useState(false)
- const terminal=!!v.terminalOnly
- const count=linkedAgents(s,device,x).length
- const task=s.tasks.find(t=>t.id===x.taskId&&taskGroup(s,t)===x)
- function switchView(view){
-  setOpen(false)
-  const terminalOnly=view==='terminal'
-  if(terminalOnly!==terminal)navigate({terminalOnly})
- }
- function closeList(e){
-  if(e.key!=='Escape'||!open)return
-  e.stopPropagation()
-  setOpen(false)
-  e.currentTarget.querySelector('.co-mini')?.focus({preventScroll:true})
- }
- return <section className="co-page grow" hidden={hidden} onKeyDown={closeList}>
-  <Top className="co-bar" detail={false}>
-   {back}
-   <Orb s={26}/><div className="grow co-name">
-    <strong className="ellipsis">{coordinatorTitle(x)}</strong>
-    <small className="ellipsis">Geni session · {s.devices[x.host].name} · {accounts[x.account].name}</small>
-    <button className="co-mini" onClick={()=>setOpen(!open)} aria-expanded={open}>{childCount(count)}<I n={open?'up':'chevron'} s={13}/></button>
-   </div>
-   <div className="row co-controls">
-    <SessionSwitch chat={!terminal} set={switchView}/>
-    <SessionTaskActions x={x} task={task}/>
-   </div>
-   <Btn icon="sliders" kind="quiet" label="Manage Geni session" onClick={()=>show('teamEditor',{groupId:x.id})}/>
-   <Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)}/>
-  </Top>
-  <TeamView lead={x} open={open}>
-   {terminal&&<Terminal x={x} status={sessionStatus(s,device,x)}/>}
-  </TeamView>
- </section>
-}
-
-// A Geni role adds coordination to the same session and terminal. An explicit
-// Open Geni from a task can still inspect it alongside the user's work.
-function WorkspaceSession({x,status}){
- const desk=useDesk()
- const {s,v,device,navigate,focus}=desk
- const view=sessionView(v,x.id)
- const chat=!!(x.geni&&view.workspaceChat&&!focus)
- const [links,setLinks]=useState(false)
- const [memberId,setMember]=useState(null)
- const member=x.geni&&memberId&&linkedAgents(s,device,x).find(y=>y.id===memberId)
- const update=patch=>navigate(old=>updateSessionView(old,x.id,patch))
- function switchView(mode){
-  setLinks(false)
-  setMember(null)
-  update({workspaceChat:mode==='chat'})
- }
- function navigateTeam(patch){
-  if(patch.memberId)return setMember(patch.memberId)
-  if(patch.terminalOnly)return switchView('terminal')
-  update(patch)
- }
- function escape(e){
-  if(e.key!=='Escape'||focus||!member&&!links)return
-  e.stopPropagation()
-  if(member)setMember(null)
-  else setLinks(false)
- }
- const count=x.geni?linkedAgents(s,device,x).length:0
- const controls=x.geni&&<div className="row workspace-co-actions" onKeyDown={escape}>
-  <SessionSwitch chat={chat} set={switchView}/>
-  <Btn kind={links?'soft':'quiet'} icon="branch" aria-expanded={links} onClick={()=>setLinks(open=>!open)}>
-   {childCount(count)}
-  </Btn>
- </div>
- if(member)return <div className="workspace-member grow" onKeyDown={escape}>
-  <LinkedTerminal workspace x={member} lead={x} onBack={()=>setMember(null)}/>
- </div>
- return <>
-  <SessionHeader x={x} status={status} controls={controls}/>
-  {x.geni?<Desk.Provider value={{...desk,v:view,navigate:navigateTeam}}>
-   <section className="co-page workspace-team grow" aria-label={coordinatorTitle(x)} onKeyDown={escape}>
-    <TeamView lead={x} open={links&&!focus} inWorkspace>
-     {/* Tabs, split panes and terminal input belong to the workspace. */}
-     {!chat&&<Desk.Provider value={desk}><Terminal x={x} status={status} workspace/></Desk.Provider>}
-    </TeamView>
-   </section>
-  </Desk.Provider>:<Terminal x={x} status={status} workspace/>}
- </>
-}
-
-function SessionHeader({x,status,back,controls}){
+function SessionHeader({x,status}){
  const {s,device,show,narrow,focus,setFocus,panel,setPanel}=useDesk()
  const agent=agentPane(x)
- const editRole=()=>show('teamEditor',{groupId:x.id,inWorkspace:!back})
+ const invite=agent&&device==='desk'&&x.host==='pc'
  const task=s.tasks.find(t=>t.id===x.taskId&&taskGroup(s,t)===x)
- return <Top className={'sessiontop'+(controls?' workspace-co-header':'')} detail={!back}>
-  {!back&&!narrow&&!focus&&<Btn icon="sidebar" label={panel?'Hide session list':'Show session list'} onClick={()=>setPanel(!panel)}/>}
-  <div className="grow headtitle"><strong className="ellipsis">{coordinatorTitle(x)}</strong>
-   <div className="meta">{x.geni&&<span className="geni-tag">Geni</span>}<Host id={x.host}/><span>·</span>{accounts[x.account].name}{agent&&!narrow&&<span className="ellipsis agent-profile">· {s.profiles.find(p=>p.id===agent.profile)?.label||agent.profile}</span>}</div>
+ return <Top className="sessiontop">
+  {!narrow&&!focus&&<Btn icon="sidebar" label={panel?'Hide session list':'Show session list'} onClick={()=>setPanel(!panel)}/>}
+  <div className="grow headtitle"><strong className="ellipsis">{x.title}</strong>
+   <div className="meta"><Host id={x.host}/><span>·</span>{accounts[x.account].name}{agent&&!narrow&&<span className="ellipsis agent-profile">· {s.profiles.find(p=>p.id===agent.profile)?.label||agent.profile}</span>}</div>
   </div>
   {!focus&&<>
    {!narrow&&task&&<span className="sessioninfo row"><Status value={status}/></span>}
-   {narrow&&!back&&<MobileActions/>}
-   {controls}
-   {x.geni?<Btn icon="sliders" label="Manage Geni session" onClick={editRole}/>:
-    agent&&<Btn icon="geniSpark" kind="soft" label="Make Geni session" disabled={!canWrite(s,x.host,device)} onClick={editRole}><span className="optional">Make Geni</span></Btn>}
+   {narrow&&<MobileActions/>}
+   {invite&&<Btn icon="hash" label="Add to room" disabled={!canWrite(s,x.host,device)} onClick={()=>show('roomSetup',{invite:x.id})}/>}
    <SessionTaskActions x={x} task={task}/>
   </>}
-  {!back&&<Btn icon={focus?'shrink':'expand'} label={focus?'Leave focus mode':'Focus terminal'} onClick={()=>setFocus(!focus)}/>}
+  <Btn icon={focus?'shrink':'expand'} label={focus?'Leave focus mode':'Focus terminal'} onClick={()=>setFocus(!focus)}/>
  </Top>
 }
 
-function Terminal({x,status,back,workspace=false}){
+function Terminal({x}){
  const {s,v,device,change,show,go,narrow,navigate,remain,focus,setFocus,notify}=useDesk()
  const tab=v.paneId||x.tabs[0].id
  const setTab=paneId=>navigate(old=>({paneId,focusPrompt:x.id,lastPane:{...old.lastPane,[x.id]:paneId}}))
@@ -254,7 +132,6 @@ function Terminal({x,status,back,workspace=false}){
  }
  useEffect(()=>{
   function handle(e){
-   // A worker can be open both in the workspace and beside its coordinator.
    if(!wrap.current?.offsetWidth||!wrap.current.closest('.terminal-detail').contains(document.activeElement))return
    if(!(e.ctrlKey||e.metaKey)||!e.shiftKey)return
    const k=e.key.toLowerCase()
@@ -264,7 +141,7 @@ function Terminal({x,status,back,workspace=false}){
     if(k==='e')toggleSplit('down')
     if(k==='t')add()
     if(k==='f')setFind(x=>!x)
-    if(k==='m'&&workspace)setFocus(!focus)
+    if(k==='m')setFocus(!focus)
    }
   }
   window.addEventListener('keydown',handle)
@@ -276,8 +153,6 @@ function Terminal({x,status,back,workspace=false}){
   notify('Output added to your draft. Review it before sending.')
  }
  return <>
- {back&&<SessionHeader x={x} status={status} back/>}
- {back}
  {!writer&&<div className="terminal-alert row"><I n={!online?'offline':'lock'}/><div className="grow">{!online?'Offline · Last screen only.':'Read only · Terminal input is off.'}</div><Btn kind="text" onClick={()=>show('settings',{tab:'devices',host:x.host})}>Devices</Btn></div>}
  {writer&&question&&shown.includes(agent)&&<div role="status" className="terminal-alert row"><div className="grow">The agent needs an answer before it can continue.</div><Btn kind="text" onClick={()=>go('tasks',task.id)}>Open question</Btn></div>}
  {writer&&stopped&&shown.includes(agent)&&<div role="status" className="terminal-alert row"><div className="grow">Resume staging from the original task before sending another request.</div><Btn kind="text" onClick={()=>go('tasks',task.id)}>Review checks</Btn></div>}
@@ -341,8 +216,7 @@ function Pane({x,pane,write,active,activate,patch,term,split}){
  function setText(value){change(d=>{d.drafts[key]=value})}
  const lines=pane.clear?[]:example(x,pane,s)
  for(const log of pane.log){
-  const receipt={queued:'Queued',unconfirmed:'Delivery unconfirmed',received:'Received'}[log.receipt]
-  lines.push([receipt&&log.receipt!=='received'?'accent-line':'prompt-line',(receipt?receipt+' · ':'› ')+log.cmd],
+  lines.push(['prompt-line','› '+log.cmd],
    ...log.lines.map(t=>[t.startsWith('✓')||t.startsWith('+')?'ok-line':t.startsWith('-')?'red':'',t]))
  }
  useLayoutEffect(()=>{if(node.current)node.current.scrollTop=node.current.scrollHeight},[pane.log.length,pane.log.at(-1)?.lines.length,pane.clear,write,split])

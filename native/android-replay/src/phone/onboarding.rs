@@ -5,6 +5,7 @@ use togle_native_terminal::{
     ui::{Symbol, take_back},
     view,
 };
+use togle_session::Elsewhere;
 use zeroize::Zeroizing;
 
 const DEV_GUIDE: &str =
@@ -95,7 +96,7 @@ pub(super) struct Forms {
     code: Zeroizing<String>,
     invitation: Zeroizing<String>,
     name: String,
-    pending: Option<Request>,
+    pub(super) pending: Option<Request>,
     canceling: bool,
     sent: bool,
     show_invitation: bool,
@@ -103,6 +104,8 @@ pub(super) struct Forms {
     focus_invitation: bool,
     resent: bool,
     restore_failed: bool,
+    /// What another Togle service has on this phone.
+    pub(super) elsewhere: Option<Elsewhere>,
 }
 
 impl Forms {
@@ -125,6 +128,7 @@ impl Forms {
             focus_invitation: false,
             resent: false,
             restore_failed: false,
+            elsewhere: None,
         }
     }
 
@@ -295,7 +299,7 @@ impl Forms {
             Screen::SignIn {
                 service: Service::Ready { mailbox },
                 development,
-            } if self.pending != Some(Request::Restore) && !self.restore_failed => {
+            } if !self.restores() => {
                 if self.sent || self.pending == Some(Request::EmailCode) {
                     self.code_page(mailbox, focused)
                 } else {
@@ -306,6 +310,10 @@ impl Forms {
                 service,
                 development,
             } => self.closed_page(service, development),
+            // It can be paired already, and only this page does not know it.
+            Screen::Pair { home, .. } if home != Home::Devices && self.restores() => {
+                self.restore_page()
+            }
             Screen::Pair {
                 replacement,
                 home,
@@ -332,19 +340,28 @@ impl Forms {
         }
     }
 
-    /// Nobody can type anything here.
-    fn closed_page(&self, service: Service, development: bool) -> Welcome<'static, Press> {
-        if self.pending == Some(Request::Restore) {
+    /// Nobody knows yet what this phone has on its disk.
+    fn restores(&self) -> bool {
+        self.pending == Some(Request::Restore) || self.restore_failed
+    }
+
+    fn restore_page(&self) -> Welcome<'static, Press> {
+        if !self.restore_failed {
             return plain(
                 "Opening your account",
                 "This phone checks who is signed in.",
             );
         }
-        if self.restore_failed {
-            let words = "The account on this phone did not open.";
-            let mut page = plain("Could not open your account", words);
-            page.buttons = vec![Choice::new("Try again", Press::Retry)];
-            return page;
+        let words = "The account on this phone did not open.";
+        let mut page = plain("Could not open your account", words);
+        page.buttons = vec![Choice::new("Try again", Press::Retry)];
+        page
+    }
+
+    /// Nobody can type anything here.
+    fn closed_page(&self, service: Service, development: bool) -> Welcome<'static, Press> {
+        if self.restores() {
+            return self.restore_page();
         }
         if service == Service::Missing && development {
             let words = "To sign in, configure a local or team Dev account service on your computer, then rebuild this app.";
@@ -372,7 +389,9 @@ impl Forms {
             "Sign in with your computer’s Togle account to use the shared workspace. Remote access comes with Pro, an active trial or an invitation."
         };
         let ready = self.pending.is_none() && !self.email.trim().is_empty();
+        let kept = self.elsewhere.map(|kept| kept.words("phone"));
         Welcome {
+            note: kept.map(|words| format!("{words} Sign in to use this one too.")),
             fields: vec![Entry::Email.field(&mut self.email, focused)],
             buttons: vec![Choice::new("Email me a code", Press::SendCode).ready(ready)],
             ..plain("Signed out", words)
@@ -470,6 +489,7 @@ impl Forms {
         };
         let (title, words) = note.unwrap_or((title, words));
         let mut page = plain(title, words);
+        page.note = self.elsewhere.map(|kept| kept.words("phone"));
         #[cfg(target_os = "android")]
         {
             page.fields = vec![Entry::Name.field(&mut self.name, focused)];
@@ -726,7 +746,8 @@ mod tests {
             let egui::Shape::Text(text) = &shape.shape else {
                 return None;
             };
-            (text.galley.text() == label).then(|| {
+            // A long text has its line breaks in it.
+            (text.galley.text().replace('\n', " ") == label).then(|| {
                 let target = text.visual_bounding_rect();
                 assert!(shape.clip_rect.contains_rect(target), "{label} is clipped");
                 target.center()
@@ -831,6 +852,35 @@ mod tests {
         phone.note = Some(("Remote access is off", "Check Account & plan."));
         assert!(phone.has_text("Remote access is off") && phone.has_text("Check Account & plan."));
         assert!(!phone.has_text("Pair this phone"));
+        assert!(phone.has_text("Paste invitation"));
+    }
+
+    #[test]
+    fn a_phone_says_that_the_pairing_of_another_service_is_kept() {
+        let kept = "This phone is paired through another Togle service. That pairing is kept. After more than a day without it, this phone may have to pair again.";
+        let mut phone = Fixture::new(false);
+        let signs_in = format!("{kept} Sign in to use this one too.");
+        assert!(!phone.has_text(&signs_in));
+        phone.forms.elsewhere = Some(Elsewhere::Pairing);
+        assert!(phone.has_text(&signs_in) && phone.has_text("Email me a code"));
+        phone.paired_screen = true;
+        assert!(phone.has_text(kept) && phone.has_text("Paste invitation"));
+        phone.forms.elsewhere = None;
+        assert!(!phone.has_text(kept));
+    }
+
+    /// Pairing it again would be refused, because its disk has a pairing.
+    #[test]
+    fn a_phone_that_could_not_read_its_pairing_offers_to_try_again() {
+        let mut phone = Fixture::new(true);
+        phone.forms.started(Request::Restore);
+        assert!(phone.has_text("Opening your account"));
+        phone.forms.finished(true);
+        assert!(phone.has_text("Could not open your account"));
+        assert!(!phone.has_text("Paste invitation"));
+        assert!(matches!(phone.tap("Try again"), Some(Action::RetryAccount)));
+        phone.forms.started(Request::Restore);
+        phone.forms.finished(false);
         assert!(phone.has_text("Paste invitation"));
     }
 

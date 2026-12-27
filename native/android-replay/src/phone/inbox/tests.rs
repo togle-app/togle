@@ -1,6 +1,7 @@
 use super::*;
 use crate::phone::chat_draft::Drafts;
 use eframe::egui::accesskit::{Action, ActionRequest, Node, NodeId};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use togle_native_reach::{ProjectInbox, ProjectInboxAgent, ProjectInboxItem};
 use togle_native_terminal::{
     areas::talk,
@@ -116,6 +117,8 @@ struct Screen {
     plans: bool,
     /// The computer stopped to answer.
     away: bool,
+    /// The page draws nothing of itself.
+    only_sheet: bool,
     /// What the computer says when the phone looks for news of the open
     /// message by itself. That happens in any frame of a slow test.
     news: Option<InboxDiscussion>,
@@ -137,6 +140,7 @@ impl Screen {
             withheld: false,
             plans: false,
             away: false,
+            only_sheet: false,
             news: None,
         }
     }
@@ -155,7 +159,7 @@ impl Screen {
             events,
             ..Default::default()
         };
-        let (inbox, data) = (&mut self.inbox, &self.data);
+        let (inbox, data, only_sheet) = (&mut self.inbox, &self.data, self.only_sheet);
         let (shares, withheld) = (self.shares, self.withheld);
         let agent = inbox.agent().filter(|(on, access)| {
             let mut agents = data.agents.iter();
@@ -189,6 +193,10 @@ impl Screen {
                     rows: 0,
                 });
                 let checks: Vec<_> = checks.collect();
+                if only_sheet {
+                    let shown = data::shown(inbox, ui, &report, &checks, &around);
+                    return sheets::show(inbox, ctx, &shown);
+                }
                 let next = show(inbox, ui, &report, &checks, &around);
                 effect = next.or(effect.take());
             });
@@ -877,6 +885,37 @@ fn a_new_email_stays_until_someone_is_done_with_it() {
     inbox.sheet = Some(sheets::Sheet::Compose(Default::default()));
     inbox.close();
     assert!(inbox.mail.is_none());
+}
+
+/// The page below it is fine, and the frame fails at the first word of the
+/// sheet, because the letters for it are gone.
+#[test]
+fn a_new_email_is_still_open_after_a_frame_that_failed() {
+    let mut screen = Screen::new();
+    let mail = || sheets::Mail {
+        accounts: vec!["Work".into()],
+        words: "Can we meet on Friday?".into(),
+        ..Default::default()
+    };
+    for sheet in [
+        sheets::Sheet::Compose(mail()),
+        sheets::Sheet::Sending(mail()),
+    ] {
+        screen.inbox.sheet = Some(sheet);
+        screen.only_sheet = true;
+        screen.ctx.set_fonts(egui::FontDefinitions::default());
+        let drawn = catch_unwind(AssertUnwindSafe(|| screen.frame(Vec::new())));
+        assert!(drawn.is_err());
+        let _ = screen.ctx.end_pass();
+        let open = screen.inbox.sheet.as_ref().and_then(sheets::Sheet::mail);
+        assert_eq!(open.map(|mail| mail.words.clone()), Some(mail().words));
+        // The next frame shows it again.
+        theme::register_fonts(&screen.ctx);
+        screen.only_sheet = false;
+        screen.rest();
+        let open = screen.inbox.sheet.as_ref().and_then(sheets::Sheet::mail);
+        assert_eq!(open.map(|mail| mail.words.clone()), Some(mail().words));
+    }
 }
 
 #[test]
