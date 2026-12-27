@@ -8,6 +8,8 @@
 //! What is different here:
 //! * `taken` holds the picture of a surface until it is shown. `let_go` frees it before the surfaces
 //!   end, in `set_window` without a window and when the painter goes.
+//! * A surface is never larger than the device can draw, also when it is new.
+//! * `paint_and_update_textures` tells when there is nothing to draw on.
 //! * `set_window_unsafe` and `destroy` are gone, because nothing here uses them.
 //! * The code for `macos-window-resize-jitter-fix` is gone. eframe doesn't have this feature.
 //! * The names come from `egui_wgpu` and not from `crate`.
@@ -261,10 +263,12 @@ impl Painter {
     ) {
         profiling::function_scope!();
 
-        let width = width_in_pixels.get();
-        let height = height_in_pixels.get();
-
         let render_state = self.render_state.as_ref().unwrap();
+        // Togle: wgpu refuses a surface that is larger than the device can draw.
+        let most = render_state.device.limits().max_texture_dimension_2d;
+        let width = width_in_pixels.get().min(most);
+        let height = height_in_pixels.get().min(most);
+
         let surface_state = self.surfaces.get_mut(&viewport_id).unwrap();
 
         surface_state.width = width;
@@ -371,10 +375,9 @@ impl Painter {
         }
     }
 
-    /// Returns two things:
+    /// Returns the approximate number of seconds spent on vsync-waiting.
     ///
-    /// The approximate number of seconds spent on vsync-waiting (if any),
-    /// and the captures captured screenshot if it was requested.
+    /// Togle: `None` when there is nothing to draw on. No texture is updated then.
     ///
     /// If `capture_data` isn't empty, a screenshot will be captured.
     pub fn paint_and_update_textures(
@@ -385,18 +388,14 @@ impl Painter {
         clipped_primitives: &[epaint::ClippedPrimitive],
         textures_delta: &epaint::textures::TexturesDelta,
         capture_data: Vec<UserData>,
-    ) -> f32 {
+    ) -> Option<f32> {
         profiling::function_scope!();
 
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
 
-        let Some(render_state) = self.render_state.as_mut() else {
-            return vsync_sec;
-        };
-        let Some(surface_state) = self.surfaces.get(&viewport_id) else {
-            return vsync_sec;
-        };
+        let render_state = self.render_state.as_mut()?;
+        let surface_state = self.surfaces.get(&viewport_id)?;
 
         let mut encoder =
             render_state
@@ -448,10 +447,10 @@ impl Painter {
             Err(err) => match (*self.configuration.on_surface_error)(err) {
                 SurfaceErrorAction::RecreateSurface => {
                     Self::configure_surface(surface_state, render_state, &self.configuration);
-                    return vsync_sec;
+                    return Some(vsync_sec);
                 }
                 SurfaceErrorAction::SkipFrame => {
-                    return vsync_sec;
+                    return Some(vsync_sec);
                 }
             },
         };
@@ -576,7 +575,7 @@ impl Painter {
             vsync_sec += start.elapsed().as_secs_f32();
         }
 
-        vsync_sec
+        Some(vsync_sec)
     }
 
     /// Call this at the beginning of each frame to receive the requested screenshots.

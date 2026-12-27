@@ -165,17 +165,34 @@ thread_local! {
     static OPEN_PASSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// Togle: what each pass changed about the textures. A frame can have several passes, and egui
+/// forgets what the finished ones changed when a later one panics.
+#[derive(Default)]
+struct Changed(egui::TexturesDelta);
+
+impl egui::Plugin for Changed {
+    fn debug_name(&self) -> &'static str {
+        "changed textures"
+    }
+
+    fn output_hook(&mut self, output: &mut egui::FullOutput) {
+        self.0.append(std::mem::take(&mut output.textures_delta));
+    }
+}
+
 /// Togle: runs a frame of egui, and knows when a panic left its pass open.
 pub fn run_passes(
     ctx: &egui::Context,
     input: egui::RawInput,
     mut run_ui: impl FnMut(&egui::Context),
 ) -> egui::FullOutput {
+    let changed = ctx.plugin_or_default::<Changed>();
     let around = OPEN_PASSES.get();
     // egui can also panic while it begins the pass.
     OPEN_PASSES.set(around + 1);
-    let output = ctx.run(input, |ctx| run_ui(ctx));
+    let mut output = ctx.run(input, |ctx| run_ui(ctx));
     OPEN_PASSES.set(around);
+    output.textures_delta = std::mem::take(&mut changed.lock().0);
     output
 }
 
@@ -195,6 +212,9 @@ fn end_open_passes(ctx: &egui::Context) -> Option<egui::FullOutput> {
             ctx.end_pass()
         }));
         left.append(ended.ok()?);
+    }
+    if let Some(changed) = ctx.plugin_opt::<Changed>() {
+        left.textures_delta = std::mem::take(&mut changed.lock().0);
     }
     Some(left)
 }

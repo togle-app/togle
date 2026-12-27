@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ahash::HashMap;
+use ahash::{HashMap, HashSet};
 use egui::{ColorImage, ImageData, TextureId, TextureOptions, TexturesDelta, ViewportId, epaint};
 use egui_wgpu::{RenderState, WgpuConfiguration, wgpu};
 
@@ -19,14 +19,17 @@ const PAUSE: Duration = Duration::from_millis(500);
 /// So long the window waits for it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// When nobody tried for so long, the computer slept or the window had no turn.
+const ASLEEP: Duration = Duration::from_secs(10);
+
 /// After so many failed pictures of a window in a row the device counts as lost.
 const FAILED: u32 = 10;
 
 /// A panic says more than an error.
 const PANIC: u32 = FAILED / 2;
 
-/// So many new devices are enough within [`SPAN`]. More of them wouldn't help either.
-const DEVICES: u32 = 3;
+/// So many new devices are enough within [`SPAN`].
+const DEVICES: usize = 3;
 const SPAN: Duration = Duration::from_secs(60);
 
 /// A device gets more time after each one that didn't help.
@@ -67,16 +70,24 @@ pub struct Graphics {
     /// A picture failed, and nobody asked for the next one yet.
     again: bool,
 
+    /// The window that failed too often on this device. `None` when wgpu itself lost it.
+    gave_up: Option<ViewportId>,
+
+    /// Windows inside the main one that a new device didn't help. They get no picture any more.
+    without: HashSet<ViewportId>,
+
     /// While no device can be made.
     outage: Option<Outage>,
 
-    /// When the last devices were made.
-    renewed: Vec<Instant>,
+    /// When the last devices were made, and which window gave up the one before.
+    renewed: Vec<(Instant, Option<ViewportId>)>,
 }
 
 #[derive(Default)]
 struct Device {
     lost: AtomicBool,
+    /// wgpu said so.
+    reported: AtomicBool,
     errors: AtomicU32,
 }
 
@@ -91,7 +102,7 @@ struct Surfaces {
 pub enum Renewal {
     Now,
     At(Instant),
-    /// It didn't help too often.
+    /// The main window fails on every new one.
     Never,
 }
 
@@ -122,6 +133,7 @@ impl Graphics {
         self.failed.clear();
         let device = Arc::clone(&self.device);
         state.device.set_device_lost_callback(move |_, _| {
+            device.reported.store(true, Ordering::Release);
             device.lost.store(true, Ordering::Release);
         });
         let device = Arc::clone(&self.device);
@@ -145,10 +157,30 @@ impl Graphics {
         self.device.lost.load(Ordering::Acquire)
     }
 
-    /// The device can't be used any more, whatever wgpu says.
-    pub fn give_up(&mut self) {
+    /// This window can't use the device any more, whatever wgpu says. A window inside the main one
+    /// costs only a single device. If that doesn't help, it goes on without a picture.
+    pub fn give_up(&mut self, id: ViewportId) {
         self.again = true;
+        let is_new = |(at, _): &&(Instant, _)| at.elapsed() < SPAN;
+        let recent: Vec<_> = self.renewed.iter().filter(is_new).collect();
+        let helped = recent.iter().all(|(_, cause)| *cause != Some(id));
+        if id != ViewportId::ROOT && (!helped || recent.len() >= DEVICES) {
+            self.without.insert(id);
+            return;
+        }
+        self.gave_up = Some(id);
         self.device.lost.store(true, Ordering::Release);
+    }
+
+    /// Whether this window can get a picture now.
+    pub fn draws(&self, id: ViewportId) -> bool {
+        !self.is_lost() && !self.without.contains(&id)
+    }
+
+    /// A window that is gone can come back as a new one.
+    pub fn forget_closed(&mut self, is_open: impl Fn(&ViewportId) -> bool) {
+        self.without.retain(&is_open);
+        self.failed.retain(|id, _| is_open(id));
     }
 
     /// Whether the last frame needs another one, because a picture failed.
@@ -170,14 +202,15 @@ impl Graphics {
     }
 
     /// Makes a picture of a window. The textures stay here until a device has them for sure.
+    /// `paint` says `None` when there is nothing to draw on.
     pub fn paint<T: Default>(
         &mut self,
         id: ViewportId,
-        paint: impl FnOnce(&TexturesDelta) -> T,
+        paint: impl FnOnce(&TexturesDelta) -> Option<T>,
     ) -> T {
         self.drawn = None;
-        if self.is_lost() {
-            // The next frame gets a new device, and all images with it.
+        if !self.draws(id) {
+            // A new device gets all images. Otherwise they wait for the main window.
             return T::default();
         }
         self.surfaces.skipped.store(false, Ordering::Relaxed);
@@ -188,6 +221,8 @@ impl Graphics {
             // The kept images have it all.
         } else if errors > 0 || self.surfaces.failed.load(Ordering::Relaxed) {
             self.picture_failed(id, 1);
+        } else if result.is_none() {
+            // Nobody took the images.
         } else if self.surfaces.skipped.load(Ordering::Relaxed) {
             // The images are there, but freeing one waits for a picture.
             self.unsent.set.clear();
@@ -196,7 +231,7 @@ impl Graphics {
             self.failed.remove(&id);
             self.drawn = Some(id);
         }
-        result
+        result.unwrap_or_default()
     }
 
     fn picture_failed(&mut self, id: ViewportId, times: u32) {
@@ -205,7 +240,8 @@ impl Graphics {
         let failed = self.failed.entry(id).or_default();
         *failed += times;
         if *failed >= FAILED {
-            self.give_up();
+            self.failed.remove(&id);
+            self.give_up(id);
         }
     }
 
@@ -232,12 +268,25 @@ impl Graphics {
 
     /// Whether and when a new device may replace the lost one.
     pub fn may_renew(&mut self, now: Instant) -> Renewal {
-        self.renewed.retain(|at| now.duration_since(*at) < SPAN);
-        let made = self.renewed.len() as u32;
-        if made >= DEVICES {
-            return Renewal::Never;
+        self.renewed
+            .retain(|(at, _)| now.duration_since(*at) < SPAN);
+        // An old device also says that it is lost when it goes for the next one.
+        if self.outage.is_none() && self.device.reported.load(Ordering::Acquire) {
+            self.gave_up = None;
         }
-        let rested = self.renewed.last().map(|last| *last + REST * made);
+        let made = self.renewed.len();
+        if made >= DEVICES {
+            // A driver can restart several times after the computer wakes up. That ends some time,
+            // but the errors of a window that no device helps do not.
+            let is_same = |(_, cause): &(Instant, Option<ViewportId>)| {
+                cause.is_some() && *cause == self.gave_up
+            };
+            return match self.renewed.iter().all(is_same) {
+                true => Renewal::Never,
+                false => Renewal::At(self.renewed[0].0 + SPAN),
+            };
+        }
+        let rested = self.renewed.last().map(|(at, _)| *at + REST * made as u32);
         if let Some(rested) = rested.filter(|rested| now < *rested) {
             return Renewal::At(rested);
         }
@@ -285,7 +334,11 @@ impl Graphics {
     pub fn renew(&mut self, ctx: &egui::Context, state: &RenderState, now: Instant) {
         self.watch(state);
         self.outage = None;
-        self.renewed.push(now);
+        let cause = self.gave_up.take();
+        if cause.is_none() {
+            self.without.clear();
+        }
+        self.renewed.push((now, cause));
         // The very same atlas, because the app can hold texts that are already laid out.
         let letters = (ctx.cumulative_pass_nr() > 0).then(|| {
             let options = epaint::TextureAtlas::texture_options();
@@ -340,6 +393,9 @@ impl Outage {
         if now < self.next {
             return Some(self.next);
         }
+        if now.duration_since(self.next) > ASLEEP {
+            self.since = now;
+        }
         self.next = now + PAUSE;
         None
     }
@@ -385,7 +441,7 @@ mod tests {
             let id = |(id, _): &(TextureId, _)| match id {
                 TextureId::Managed(id) | TextureId::User(id) => *id,
             };
-            textures.set.iter().map(id).collect()
+            Some(textures.set.iter().map(id).collect())
         })
     }
 
@@ -414,6 +470,12 @@ mod tests {
         });
         assert!(!graphics.take_drawn(ROOT) && !graphics.take_again());
         assert_eq!(graphics.unsent.free, [TextureId::Managed(1)]);
+
+        // Without a surface nobody took the images either.
+        graphics.hand_out(textures(&[5], &[]));
+        graphics.paint(ROOT, |_| None::<()>);
+        assert!(!graphics.take_drawn(ROOT) && !graphics.take_again());
+        assert_eq!(paint(&mut graphics, ROOT, |_| {}), [5]);
     }
 
     #[test]
@@ -435,6 +497,25 @@ mod tests {
             paint(&mut graphics, ROOT, |_| {});
         }
         assert!(!graphics.is_lost());
+        // The errors of a window inside the main one cost one device and then its picture.
+        for lost in [true, false] {
+            for _ in 0..FAILED {
+                assert!(graphics.draws(other));
+                paint(&mut graphics, other, error);
+            }
+            assert_eq!((graphics.is_lost(), graphics.draws(other)), (lost, false));
+            if lost {
+                graphics.device = Arc::default();
+                let cause = graphics.gave_up.take();
+                graphics.renewed.push((Instant::now(), cause));
+            }
+        }
+        // What it needs goes to the device with the main window.
+        graphics.hand_out(textures(&[4], &[]));
+        assert_eq!(paint(&mut graphics, other, |_| {}), [0; 0]);
+        assert_eq!(paint(&mut graphics, ROOT, |_| {}), [4]);
+        graphics.forget_closed(|id| *id == ROOT);
+        assert!(graphics.draws(other));
         // A panic of the app says nothing about the device. One during a picture does.
         assert!(!graphics.panicked(TexturesDelta::default()) && !graphics.is_lost());
         for lost in [false, true] {
@@ -448,26 +529,42 @@ mod tests {
     fn devices_that_do_not_help_come_later_and_then_no_more() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
-        let mut graphics = Graphics::default();
-        let mut made = |now, next: Option<u64>| {
+        let made = |graphics: &mut Graphics, cause: Option<ViewportId>, now, next: Option<u64>| {
+            graphics.gave_up = cause;
             let answer = graphics.may_renew(now);
-            assert_eq!(
-                answer,
-                next.map_or(Renewal::Now, |next| Renewal::At(at(next)))
-            );
+            let expected = next.map_or(Renewal::Now, |next| Renewal::At(at(next)));
+            assert_eq!(answer, expected);
             if next.is_none() {
                 graphics.outage = None;
-                graphics.renewed.push(now);
+                graphics.renewed.push((now, graphics.gave_up.take()));
             }
         };
-        made(at(0), None);
-        made(at(1), Some(2));
-        made(at(2), None);
-        made(at(5), Some(6));
-        made(at(6), None);
+        let thrice = |cause| {
+            let mut graphics = Graphics::default();
+            made(&mut graphics, cause, at(0), None);
+            made(&mut graphics, cause, at(1), Some(2));
+            made(&mut graphics, cause, at(2), None);
+            made(&mut graphics, cause, at(5), Some(6));
+            made(&mut graphics, cause, at(6), None);
+            graphics
+        };
+        // The main window fails on every device.
+        let mut graphics = thrice(Some(ROOT));
+        graphics.gave_up = Some(ROOT);
         assert_eq!(graphics.may_renew(at(20)), Renewal::Never);
-        // A single loss later is a new one.
-        assert_eq!(graphics.may_renew(at(66)), Renewal::Now);
+        // A single failure later is a new one.
+        made(&mut graphics, Some(ROOT), at(66), None);
+
+        // The driver took them away. The next one waits until the first is a minute old.
+        let mut graphics = thrice(None);
+        made(&mut graphics, None, at(7), Some(60));
+        made(&mut graphics, None, at(60), None);
+        // Errors after that say nothing yet either.
+        made(&mut graphics, Some(ROOT), at(61), Some(62));
+        // wgpu can say that a device is lost after a window gave it up.
+        let mut graphics = thrice(Some(ROOT));
+        graphics.device.reported.store(true, Ordering::Release);
+        made(&mut graphics, Some(ROOT), at(20), Some(60));
     }
 
     #[test]
@@ -521,5 +618,9 @@ mod tests {
         assert_eq!(outage.next(), at(1120));
         assert!(!outage.is_too_long(at(29_999)));
         assert!(outage.is_too_long(at(30_000)));
+        // The computer slept, and nobody tried meanwhile.
+        assert_eq!(outage.wait(at(3_600_000)), None);
+        assert!(!outage.is_too_long(at(3_600_000)));
+        assert!(outage.is_too_long(at(3_630_000)));
     }
 }
