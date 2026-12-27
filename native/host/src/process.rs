@@ -523,6 +523,9 @@ struct LiveProcess {
     job: std::os::windows::io::OwnedHandle,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
+    /// How often the host looked whether the program ended.
+    #[cfg(test)]
+    looks: u64,
 }
 
 /// The end of a program. Whoever waits here sleeps until the system tells it.
@@ -618,6 +621,30 @@ fn whoever_waits_for_the_end_of_a_program_sleeps_until_then() -> Result<()> {
     }
     // Afterwards nobody waits any more.
     end.wait();
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_quiet_session_is_hardly_looked_at() -> Result<()> {
+    // Both wait for input that never comes.
+    let (program, args) = if cfg!(windows) {
+        let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
+        (program, vec!["/D".into(), "/Q".into()])
+    } else {
+        (PathBuf::from("/bin/cat"), Vec::new())
+    };
+    let process = Process::spawn(7, program, args, std::env::temp_dir())?;
+    let looks = || {
+        let live = process.live.lock().unwrap();
+        live.as_ref().map(|live| live.looks).context("It ended")
+    };
+    let (start, before) = (Instant::now(), looks()?);
+    thread::sleep(Duration::from_millis(700));
+    let more = looks()? - before;
+    // Windows looks once a second. Without a wait it would be 50 times.
+    let most = 2 + start.elapsed().as_secs();
+    assert!(more <= most, "{more} looks");
     Ok(())
 }
 
@@ -897,6 +924,8 @@ impl Process {
             child,
             #[cfg(windows)]
             job,
+            #[cfg(test)]
+            looks: 0,
         };
         let live = Arc::new(Mutex::new(Some(live)));
         let transcript = Arc::new(Mutex::new(Transcript {
@@ -963,7 +992,12 @@ impl Process {
             let code = loop {
                 {
                     let mut active = active.lock().unwrap();
-                    let status = active.as_mut().unwrap().child.try_wait();
+                    let live = active.as_mut().unwrap();
+                    #[cfg(test)]
+                    {
+                        live.looks += 1;
+                    }
+                    let status = live.child.try_wait();
                     match status {
                         Ok(None) => {}
                         Ok(Some(status)) => {
