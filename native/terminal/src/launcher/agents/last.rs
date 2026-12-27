@@ -37,6 +37,9 @@ pub(super) struct Last {
     pins: Vec<Pin>,
     leads: HashMap<Place, String>,
     front: Option<Place>,
+    /// No computer listed the session in front, so the list still has to jump
+    /// to it. Without a new report there is no reason to look again.
+    pub missed: bool,
     seek: bool,
     revealed: Option<String>,
     held: Option<u64>,
@@ -68,6 +71,7 @@ impl Last {
             pins: facts.pins.to_vec(),
             leads: facts.leads.clone(),
             front: facts.front.clone(),
+            missed: false,
             seek: facts.seek,
             revealed: owned(facts.revealed),
             held: facts.held,
