@@ -200,6 +200,32 @@ fn codex_lists_what_a_person_started_and_skips_its_helpers() {
     assert!(found[0].continues && found[0].created > 0);
 }
 
+#[test]
+fn a_look_each_minute_asks_about_the_whole() {
+    let (tell, looks) = std::sync::mpsc::channel();
+    let (mut finder, start) = (Finder::default(), Instant::now());
+    let mut seen = Vec::new();
+    for second in 0..=125 {
+        let now = start + Duration::from_secs(second);
+        loop {
+            let tell = tell.clone();
+            finder.poll(Path::new("unused"), now, move |_, _, whole| {
+                tell.send(whole).unwrap();
+                Vec::new()
+            });
+            if finder.work.is_none() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        seen.extend(looks.try_iter().map(|whole| (second, whole)));
+    }
+    let expected = (0..=124)
+        .step_by(4)
+        .map(|second| (second, second % 60 == 0));
+    assert_eq!(seen, expected.collect::<Vec<_>>());
+}
+
 /// A backup or a virus scanner can keep the index to itself for a moment.
 #[cfg(windows)]
 #[test]

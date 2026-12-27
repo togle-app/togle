@@ -190,8 +190,16 @@ fn title(text: &str) -> String {
 }
 
 impl Finder {
-    /// Take in a finished look, and start the next one when it is time.
-    fn poll(&mut self, root: &Path) {
+    /// Take in a finished look, and start the next one when it is time. The
+    /// first one and then one each minute look at the whole.
+    fn poll(
+        &mut self,
+        root: &Path,
+        now: Instant,
+        look: impl FnOnce(&Path, &mut Memory, bool) -> Vec<Row> + Send + 'static,
+    ) {
+        let within =
+            |last: Option<Instant>, time| last.is_some_and(|last| now.duration_since(last) < time);
         if let Some(work) = &self.work {
             match work.try_recv() {
                 Err(TryRecvError::Empty) => return,
@@ -202,27 +210,22 @@ impl Finder {
                 }
             }
             self.work = None;
-            self.looked = Some(Instant::now());
+            self.looked = Some(now);
         }
-        if self.looked.is_some_and(|last| last.elapsed() < EVERY) {
+        if within(self.looked, EVERY) {
             return;
         }
         let mut memory = std::mem::take(&mut self.memory);
-        let fresh = self
-            .accounts
-            .is_none_or(|last| last.elapsed() >= ACCOUNTS_EVERY);
-        if fresh {
-            self.accounts = Some(Instant::now());
+        let whole = !within(self.accounts, ACCOUNTS_EVERY);
+        if whole {
+            self.accounts = Some(now);
         }
         let (tell, work) = sync_channel(1);
         let root = root.to_owned();
         let started = std::thread::Builder::new()
             .name("togle-sessions".into())
             .spawn(move || {
-                if fresh && std::env::var_os("TOGLE_NATIVE_PENDING_DESKTOP").is_none() {
-                    let _ = accounts::refresh(&root);
-                }
-                let rows = look(&root, &mut memory, fresh);
+                let rows = look(&root, &mut memory, whole);
                 let _ = tell.send((rows, memory));
             });
         if started.is_ok() {
@@ -401,7 +404,12 @@ impl Row {
 fn rows(root: &Path) -> Arc<Vec<Row>> {
     let mut finders = FINDERS.lock().unwrap();
     let finder = finders.entry(root.to_owned()).or_default();
-    finder.poll(root);
+    finder.poll(root, Instant::now(), |root, memory, whole| {
+        if whole && std::env::var_os("TOGLE_NATIVE_PENDING_DESKTOP").is_none() {
+            let _ = accounts::refresh(root);
+        }
+        look(root, memory, whole)
+    });
     Arc::clone(&finder.rows)
 }
 
