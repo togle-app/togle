@@ -540,6 +540,10 @@ impl eframe::App for Launcher {
         }
         true
     }
+
+    fn graphics_again(&mut self, state: &eframe::egui_wgpu::RenderState) {
+        crate::graphics::outlive_errors(state);
+    }
 }
 
 impl Launcher {

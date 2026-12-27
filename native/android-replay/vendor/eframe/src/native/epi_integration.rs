@@ -403,6 +403,14 @@ impl EpiIntegration {
         self.unsent_textures.clear();
     }
 
+    /// Togle: takes what no graphics device got yet.
+    #[cfg(feature = "wgpu")]
+    pub fn take_unsent_textures(&mut self) -> egui::TexturesDelta {
+        let mut unsent = std::mem::take(&mut self.unsent_textures);
+        unsent.append(std::mem::take(&mut self.pending_full_output.textures_delta));
+        unsent
+    }
+
     /// Togle: brings egui back in order after a panic in a frame. `false` when that failed.
     pub fn frame_panicked(&mut self) -> bool {
         self.pending_full_output

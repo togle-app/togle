@@ -515,6 +515,10 @@ impl eframe::App for Window {
         self.header(ctx, Default::default());
         self.terminals(ctx);
     }
+
+    fn graphics_again(&mut self, state: &eframe::egui_wgpu::RenderState) {
+        graphics::outlive_errors(state);
+    }
 }
 
 impl Window {

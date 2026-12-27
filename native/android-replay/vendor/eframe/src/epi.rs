@@ -260,6 +260,12 @@ pub trait App {
     fn frame_failed(&mut self, _ctx: &egui::Context, _in_a_row: u32) -> bool {
         false
     }
+
+    /// Togle: the graphics device was lost, and this is the new one. The app does again what it did
+    /// with the first one, see [`CreationContext::wgpu_render_state`]. The images of egui come back
+    /// by themselves.
+    #[cfg(feature = "wgpu")]
+    fn graphics_again(&mut self, _state: &egui_wgpu::RenderState) {}
 }
 
 /// Selects the level of hardware graphics acceleration.
