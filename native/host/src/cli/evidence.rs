@@ -991,7 +991,10 @@ mod tests {
         assert_eq!(says("shell"), left);
         let status = cli.journal.live().agent_status;
         assert_eq!(status, Some(togle_session::AgentStatus::Watching));
+        // A question that only the screen shows counts once it stays there.
         show(Mode::Asking);
+        assert_eq!(says("shell"), left);
+        cli.journal.state.lock().unwrap().evidence.age(SETTLE);
         assert_eq!(says("shell"), (false, 1, false), "a question comes first");
         show(Mode::Idle);
         assert_eq!(says("shell"), left);
