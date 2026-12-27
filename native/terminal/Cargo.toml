@@ -79,4 +79,7 @@ required-features = ["window"]
 [dev-dependencies]
 # The made-up host of the tour listens like the real one.
 interprocess = "=2.4.11"
+# The library that tells Windows about each frame. A frame that it refuses
+# ends the program.
+accesskit_consumer = "=0.31.0"
 rqrr = { version = "0.11.0", default-features = false }
