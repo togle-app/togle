@@ -1,6 +1,6 @@
 //! What a host says about a Geni session, as these pages draw it. The window
 //! and the phone read it the same way.
-use super::{self as shown};
+use crate::pages::team as shown;
 use crate::{
     ui::AgentMark,
     view::{self, State},

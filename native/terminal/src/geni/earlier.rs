@@ -30,6 +30,13 @@ impl Earlier {
         self.opened = open;
     }
 
+    /// A test draws the panel without the conversation of the person who runs
+    /// it.
+    #[cfg(test)]
+    pub fn read_nothing(&mut self) {
+        self.read = true;
+    }
+
     /// Reads it once, when the panel is open for the first time.
     pub fn load(&mut self, ctx: &Context) {
         if !self.read {

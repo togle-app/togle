@@ -746,6 +746,7 @@ fn main() -> Result<()> {
     if mode == "check-desktop" {
         return check_desktop(&ghostty, args, software);
     }
+    let mut open = None;
     let app: Box<dyn eframe::App> = match mode.to_str() {
         Some("workspace") => {
             let endpoint = args.next().map(PathBuf::from).context("Missing endpoint")?;
@@ -755,6 +756,7 @@ fn main() -> Result<()> {
             {
                 return Ok(());
             }
+            open = crash_note::watch();
             Box::new(launcher::Launcher::connect(
                 ghostty,
                 endpoint,
@@ -819,6 +821,7 @@ fn main() -> Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: graphics::options(software),
+        on_graphics_error: Some(std::sync::Arc::new(graphics::note)),
         viewport,
         ..Default::default()
     };
@@ -827,9 +830,14 @@ fn main() -> Result<()> {
         options,
         Box::new(move |context| {
             togle_native_terminal::theme::apply_desktop(&context.egui_ctx);
+            #[cfg(windows)]
+            file_dialog::stands_over(&context.egui_ctx, tray::WorkspaceWindow::of(context));
             Ok(app)
         }),
     );
+    if let (Some(open), Err(error)) = (&open, &ended) {
+        open.failed(error);
+    }
     parting::finish(std::time::Duration::from_secs(2));
     ended.map_err(|error| anyhow::anyhow!("{error}"))
 }
@@ -922,6 +930,7 @@ mod agent_terminal;
 mod app_icon;
 mod chat;
 mod clipboard;
+mod crash_note;
 #[cfg(target_os = "linux")]
 mod desktop_linux;
 #[cfg(target_os = "macos")]
@@ -930,6 +939,7 @@ mod desktop_macos;
 mod desktop_motion;
 mod devices;
 mod enter;
+mod file_dialog;
 mod geni;
 mod graphics;
 mod host_update;

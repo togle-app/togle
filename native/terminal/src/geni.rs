@@ -160,6 +160,8 @@ pub struct Geni {
     setup_ticket: Option<(u64, assistant::setup::Query)>,
     setup_sent: Option<(Errand, assistant::setup::Query)>,
     check_folder: Option<std::path::PathBuf>,
+    /// The dialog for another one.
+    check_choosing: crate::file_dialog::Choosing,
     /// What the panel asks in place of the conversation.
     asks: Option<panel::Asks>,
     /// What lies over the window.

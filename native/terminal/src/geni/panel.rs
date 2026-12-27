@@ -13,6 +13,7 @@ use crate::{
 use eframe::egui::{self, Context, Id, Key, Modifiers, Rect, Ui};
 use std::{collections::HashSet, time::Duration};
 use togle_native_terminal::{
+    lend,
     pages::accounts::{Area, AreaPress},
     pages::geni::{
         self as page, Above, Body, Compose, GeniAction, Head, Lead, Meeting, Notices, Reading,
@@ -158,9 +159,11 @@ impl Geni {
         client: &mut Client,
         around: &Surroundings<'_>,
     ) -> Option<Destination> {
-        let mut dock = std::mem::take(&mut self.dock);
-        let shown = dock.show(ctx, |ui, room| self.contents(ui, room, client, around));
-        self.dock = dock;
+        let shown = lend::part(
+            self,
+            |geni| &mut geni.dock,
+            |geni, dock| dock.show(ctx, |ui, room| geni.contents(ui, room, client, around)),
+        );
         if shown.left {
             self.close();
         }
@@ -194,9 +197,7 @@ impl Geni {
         ctx: &Context,
         add: impl FnOnce(&mut Ui, Room) -> R,
     ) -> (R, bool) {
-        let mut dock = std::mem::take(&mut self.dock);
-        let shown = dock.show(ctx, add);
-        self.dock = dock;
+        let shown = lend::part(self, |geni| &mut geni.dock, |_, dock| dock.show(ctx, add));
         if shown.left {
             self.close();
         }
@@ -281,26 +282,35 @@ impl Geni {
         let turn = turn.filter(|turn| turn.known.is_some() && !self.waits_here());
         let form = turn.as_ref().map(|turn| (turn.key, turn.known.cloned()));
         self.start.follow(form);
-        let mut time = std::mem::take(&mut self.start.form.time);
-        let mut draft = std::mem::take(&mut self.draft.text);
-        let before = draft.clone();
-        let offers = self.offers(around);
+        let before = self.draft.text.clone();
         let last = self.last_turn();
         let reveal = last.is_some() && last != self.sight.revealed;
-        let facts = Drawing {
-            around,
-            p,
-            room,
-            cancels: client.supports_geni_cancel(),
-            reveal,
-            blank: draft.is_empty(),
-            timing: ui.memory(|memory| memory.has_focus(plans::clock())),
-            writing: ui.memory(|memory| memory.has_focus(editor)),
+        let mut draw = |geni: &mut Self, draft: &mut String, time: &mut String| {
+            let offers = geni.offers(around);
+            let facts = Drawing {
+                around,
+                p,
+                room,
+                cancels: client.supports_geni_cancel(),
+                reveal,
+                blank: draft.is_empty(),
+                timing: ui.memory(|memory| memory.has_focus(plans::clock())),
+                writing: ui.memory(|memory| memory.has_focus(editor)),
+            };
+            let (page, offers) = geni.scene(ui, facts, offers, draft, time);
+            (view::show(ui, rect, page::geni(p, page, room)), offers)
         };
-        let (page, offers) = self.scene(ui, facts, offers, &mut draft, &mut time);
-        let seen = view::show(ui, rect, page::geni(p, page, room));
-        self.draft.text = draft;
-        self.start.form.time = time;
+        let (seen, offers) = lend::part(
+            self,
+            |geni| &mut geni.start.form.time,
+            |geni, time| {
+                lend::part(
+                    geni,
+                    |geni| &mut geni.draft.text,
+                    |geni, draft| draw(geni, draft, time),
+                )
+            },
+        );
         let host = around.host();
         self.choose(around, host, seen.answer("account"), seen.answer("agent"));
         if !ui.is_sizing_pass() {
@@ -942,15 +952,24 @@ impl Geni {
         if self.draft.needs_review() {
             return;
         }
-        let draft = std::mem::replace(&mut self.draft.text, words);
-        self.skills.edited(&self.draft.text);
-        self.send(client, around.folder, around.paired, about);
-        if let Some(pending) = &mut self.pending {
-            pending.typed = false;
-        }
-        // What could not go out stays in an empty box.
-        if !draft.is_empty() {
-            self.draft.text = draft;
+        let writes = !self.draft.text.is_empty();
+        lend::part(
+            self,
+            |geni| &mut geni.draft.text,
+            |geni, draft| {
+                geni.draft.text = words;
+                geni.skills.edited(&geni.draft.text);
+                geni.send(client, around.folder, around.paired, about);
+                if let Some(pending) = &mut geni.pending {
+                    pending.typed = false;
+                }
+                // What could not go out stays in an empty box.
+                if !writes {
+                    *draft = std::mem::take(&mut geni.draft.text);
+                }
+            },
+        );
+        if writes {
             self.skills.edited(&self.draft.text);
         }
     }
@@ -1015,4 +1034,49 @@ fn focus_in(ui: &Ui, rect: Rect) -> bool {
     response.is_some_and(|response| {
         response.layer_id == ui.layer_id() && rect.contains(response.rect.center())
     })
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::made_up_host::{Held, frame};
+
+    /// What Geni knows beside an empty page.
+    pub(in crate::geni) fn alone<R>(draw: impl FnOnce(&Surroundings<'_>) -> R) -> R {
+        draw(&Surroundings {
+            names: &SessionNames::default(),
+            folder: "",
+            paired: &PairedSessions::default(),
+            setup: &LocalSetup::default(),
+            jobs: None,
+            around: &Around::default(),
+        })
+    }
+
+    /// A context without the fonts of the window can't draw the box. It fails
+    /// after the panel took the words out to draw them.
+    #[test]
+    fn the_box_keeps_its_words_when_the_panel_fails_to_draw() {
+        let host = Held::start(|_| None);
+        let (mut client, _window) = host.client();
+        let mut geni = Geni {
+            open: true,
+            ..Geni::default()
+        };
+        #[cfg(windows)]
+        geni.earlier.read_nothing();
+        geni.draft.text = "And tomorrow?".into();
+
+        let (bare, ready) = (Context::default(), Context::default());
+        togle_native_terminal::theme::register_fonts(&ready);
+        for (ctx, works) in [(&bare, false), (&ready, true), (&ready, true)] {
+            let drawn = frame(ctx, |ctx| {
+                let goes = alone(|around| geni.place(ctx, &mut client, around));
+                assert!(goes.is_none());
+            });
+            assert_eq!(drawn, works);
+            assert_eq!(geni.draft.text, "And tomorrow?");
+        }
+        assert!(host.asked().is_empty());
+    }
 }

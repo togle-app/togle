@@ -253,6 +253,11 @@ impl Terminals {
         }
     }
 
+    /// Someone still chooses files for one of them.
+    pub(super) fn chooses(&self) -> bool {
+        self.panes.values().any(|pane| pane.screen.chooses())
+    }
+
     /// This window still has a way to the programs.
     pub(super) fn connected(&self) -> bool {
         self.panes.values().any(|pane| pane.handle.is_some())
@@ -868,7 +873,9 @@ impl Pane {
         self.write(ui.ctx(), &(touched.words + &touched.turns));
         if let Some(files) = touched.files {
             self.attach(files);
-            response.request_focus();
+            if !touched.elsewhere {
+                response.request_focus();
+            }
             ui.ctx().request_repaint();
         }
         self.screen.notes(ui, pane, None);

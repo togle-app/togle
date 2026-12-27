@@ -1,14 +1,19 @@
 //! A window beside a host that takes long to save a draft, refuses it, or is
 //! gone in the middle.
 use super::*;
-use crate::made_up_host::MadeUpHost;
-use eframe::egui::Context;
+use crate::{
+    made_up_host::{MadeUpHost, frame},
+    tasks::About,
+};
+use eframe::egui::{CentralPanel, Context, Id};
 use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
+use togle_native_terminal::theme;
 use togle_session::{
     PairedChat, PairedChatDraft, PairedDraftEdit, PairedDraftReply, PairedDraftRequest,
+    SharedSession,
 };
 
 /// A frame that waits for the host gets its answer after this time, and the
@@ -190,6 +195,52 @@ impl Desk {
             desk.paired.chat.local.saved.is_some()
         });
         desk
+    }
+
+    /// The other computer reports the session, so its conversation can show.
+    pub fn list(&mut self) {
+        self.paired.sessions = vec![SharedSession {
+            key: "7".into(),
+            group: None,
+            title: "The task".into(),
+            agent: "codex".into(),
+            profile_label: None,
+            folder: "/project".into(),
+            state: "running".into(),
+            waiting: false,
+            updated_at: 101,
+            can_read: true,
+            can_send: true,
+            terminal: true,
+            elsewhere: false,
+            archived: false,
+            mine: true,
+        }];
+    }
+
+    /// Draws the conversation on the page of its task, where someone just
+    /// wrote `more`. Returns whether the frame came to its end.
+    fn page(&mut self, more: &str, fails: bool) -> bool {
+        let ctx = self.ctx.clone();
+        frame(&ctx, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let shown = self.paired.talk(ui, &mut self.client, |ui, pane| {
+                    pane.chat.local.draft.push_str(more);
+                    let about = About {
+                        notes: "",
+                        first: None,
+                        done: false,
+                        small: false,
+                        focus: false,
+                    };
+                    pane.on_page(ui, Id::new("reply"), about, |_, _| {
+                        assert!(!fails, "made up");
+                        Vec::new()
+                    })
+                });
+                assert!(shown.is_some(), "the session is gone");
+            });
+        })
     }
 
     pub fn with<R>(&self, change: impl FnOnce(&mut Book) -> R) -> R {
@@ -409,6 +460,27 @@ fn a_new_pairing_sends_nothing_that_waited_and_keeps_the_newer_words() {
     assert_eq!(desk.log(), ["save Fix"]);
     assert_eq!(desk.with(|book| book.copy.text.clone()), "Fix");
     assert!(!desk.paired.changing());
+}
+
+/// The frame that has new letters fails in the middle of the page. The next
+/// one still has them and saves them.
+#[test]
+fn a_page_that_fails_keeps_the_draft_and_the_host_gets_no_empty_one() {
+    let mut desk = Desk::new();
+    desk.list();
+    theme::register_fonts(&desk.ctx);
+    desk.write("Fix");
+    desk.settled();
+
+    assert!(!desk.page(" it", true));
+    assert_eq!(desk.text(), "Fix it");
+    for _ in 0..2 {
+        assert!(desk.page("", false));
+        desk.settled();
+        assert_eq!(desk.text(), "Fix it");
+        assert_eq!(desk.log(), ["save Fix", "save Fix it"]);
+    }
+    assert_eq!(desk.with(|book| book.copy.text.clone()), "Fix it");
 }
 
 #[test]

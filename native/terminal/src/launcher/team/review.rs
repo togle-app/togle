@@ -5,6 +5,7 @@ use crate::launcher::refresh::Watch;
 use eframe::egui::Context;
 use std::time::Duration;
 use togle_native_terminal::{
+    lend,
     pages::team::{
         editor,
         review::{self, ReviewAction},
@@ -247,11 +248,25 @@ impl Launcher {
     }
 
     pub(super) fn show_review(&mut self, ctx: &Context) {
-        let Some(mut page) = self.leading.review.take_if(|page| !page.closed) else {
+        if self.leading.review.as_ref().is_none_or(|page| page.closed) {
             return;
-        };
+        }
+        let mut again = false;
+        let closed = lend::open(
+            self,
+            |window| &mut window.leading.review,
+            |window, page| window.draw_review(ctx, page, &mut again),
+        );
+        if let Some(page) = closed.filter(|_| again) {
+            self.prepare(ctx, page);
+        }
+    }
+
+    /// Returns whether the review stays. `again` tells whether another one
+    /// takes its place.
+    fn draw_review(&mut self, ctx: &Context, page: &mut Review, again: &mut bool) -> bool {
         if !page.sending {
-            self.check(&mut page);
+            self.check(page);
         }
         ctx.request_repaint_after(CHECK);
         // A blank or too long message holds the whole batch back.
@@ -291,22 +306,23 @@ impl Launcher {
                 ReviewAction::Refresh if page.sending => {}
                 ReviewAction::Refresh => {
                     self.discard(ctx, &page.device, &page.ticket);
-                    return self.prepare(ctx, page);
+                    *again = true;
+                    return false;
                 }
                 ReviewAction::Send => {
-                    if self.send(&mut page) {
-                        return;
+                    if self.send(page) {
+                        return false;
                     }
                 }
                 // Messages that are on their way still need it.
                 ReviewAction::Close if page.sending => page.closed = true,
                 ReviewAction::Close => {
                     self.discard(ctx, &page.device, &page.ticket);
-                    return;
+                    return false;
                 }
             }
         }
-        self.leading.review = Some(page);
+        true
     }
 
     /// Returns whether the messages went out.

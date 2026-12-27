@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::pages::calendar::words;
 use togle_native_terminal::{
+    lend,
     pages::calendar::{self as design, CalendarAction, CalendarField, Form, MeetingAction, Room},
     theme::palette,
     view,
@@ -162,6 +163,13 @@ impl Dialog {
     /// Someone wrote or chose something in it.
     fn holds(&self) -> bool {
         !matches!(self, Self::Record(_) | Self::Records | Self::Connect(_))
+    }
+
+    /// Shows another one in its place, or closes. Returns whether it stays.
+    fn turns_into(&mut self, next: Option<Self>) -> bool {
+        let Some(next) = next else { return false };
+        *self = next;
+        true
     }
 }
 
@@ -773,9 +781,8 @@ impl Preparation {
             CalendarField::Excerpt,
         ];
         let focused = fields.into_iter().find(|one| Some(one.id()) == focused);
-        let mut typed = std::mem::take(&mut self.view.typed);
-        let seen = view::show(ui, rect, design::calendar(p, &page, &mut typed, focused));
-        self.view.typed = typed;
+        let typed = &mut self.view.typed;
+        let seen = view::show(ui, rect, design::calendar(p, &page, typed, focused));
         self.removal_appears = false;
 
         let (scopes, chosen) = self.view.scopes(&board.listed);
@@ -1772,41 +1779,48 @@ impl Preparation {
             self.refresh(ctx, client);
             calendar.refresh_calendar(ctx, client);
         }
-        let Some(dialog) = self.dialog.take() else {
+        if self.dialog.is_none() {
             return arrived;
-        };
+        }
         let mut next = arrived;
-        let dialog = match dialog {
-            Dialog::Sources(choice) => {
-                let (_, all) = self.entries(calendar);
-                self.show_sources(ctx, client, around, &all, choice)
-            }
-            Dialog::Recap(draft) => self.show_recap(ctx, client, draft),
-            Dialog::Invite(plan) => {
-                let board = self.board(calendar, around);
-                self.show_plan(ctx, client, &board.known(), plan)
-            }
-            Dialog::Consent(one) => {
-                let (dialog, to) = self.show_consent(ctx, client, around.answers, one);
-                next = to;
-                dialog
-            }
-            Dialog::Connect(one) => {
-                let (dialog, to) = self.show_connect(ctx, one);
-                next = to;
-                dialog
-            }
-            Dialog::Record(id) => {
-                let (dialog, to) = self.show_record(ctx, id);
-                next = to;
-                dialog
-            }
-            Dialog::Records => self.show_records(ctx, calendar),
-        };
-        if dialog.is_none() {
+        let closed = lend::open(
+            self,
+            |page| &mut page.dialog,
+            |page, dialog| match dialog {
+                Dialog::Sources(choice) => {
+                    let (_, all) = page.entries(calendar);
+                    page.show_sources(ctx, client, around, &all, choice)
+                }
+                Dialog::Recap(draft) => page.show_recap(ctx, client, draft),
+                Dialog::Invite(plan) => {
+                    let board = page.board(calendar, around);
+                    page.show_plan(ctx, client, &board.known(), plan)
+                }
+                Dialog::Consent(one) => {
+                    let (stays, to) = page.show_consent(ctx, client, around.answers, one);
+                    next = to;
+                    stays
+                }
+                Dialog::Connect(one) => {
+                    let (stays, to) = page.show_connect(ctx, one);
+                    next = to;
+                    stays
+                }
+                Dialog::Record(id) => {
+                    let (shown, to) = page.show_record(ctx, *id);
+                    next = to;
+                    dialog.turns_into(shown)
+                }
+                Dialog::Records => {
+                    let shown = page.show_records(ctx, calendar);
+                    dialog.turns_into(shown)
+                }
+            },
+        );
+        if closed.is_some() {
+            self.dialog = None;
             ctx.request_repaint();
         }
-        self.dialog = dialog;
         // A quick host answers in the frame of the press.
         self.collect_plan(ctx, client);
         self.settle(client);

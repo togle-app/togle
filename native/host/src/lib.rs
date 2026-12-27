@@ -70,6 +70,12 @@ pub use server::{an_agent_may, serve};
 pub use workspace::FORMAT as STORE_FORMAT;
 pub use workspace::zone as time_zone;
 
+/// When a running program began, in milliseconds since 1970. Zero when the
+/// system does not tell, and nothing when no program with this number runs.
+pub fn program_began(pid: u32) -> Option<u64> {
+    cli::found::alive(pid)
+}
+
 /// The hidden arguments that turn this program into a speech engine.
 pub fn speech_worker(
     action: &std::ffi::OsStr,

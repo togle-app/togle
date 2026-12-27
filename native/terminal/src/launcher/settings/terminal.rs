@@ -3,6 +3,7 @@
 use super::{Launcher, SettingsSection, show};
 use crate::{
     devices::PairedSelection,
+    file_dialog::{Choosing, FileDialog},
     launcher::{
         Page as Tab,
         agents::Sorting,
@@ -49,6 +50,13 @@ enum Press {
 pub(super) struct Terminal {
     /// Why the newest terminal did not open.
     problem: Option<String>,
+    choosing: Choosing<Wants>,
+}
+
+/// What a dialog of this page asks for.
+enum Wants {
+    Folder,
+    Program,
 }
 
 /// A terminal that someone can go back to.
@@ -261,14 +269,12 @@ impl Launcher {
                 }
             }
             Press::PickFolder => {
-                if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                    self.folder = path.display().to_string();
-                }
+                let choosing = &mut self.settings.terminal.choosing;
+                choosing.open(ctx, FileDialog::folder(), Wants::Folder);
             }
             Press::PickProgram => {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
-                    self.program = path.display().to_string();
-                }
+                let choosing = &mut self.settings.terminal.choosing;
+                choosing.open(ctx, FileDialog::file(), Wants::Program);
             }
             Press::Shell => {
                 let start = Action::StartProjectShell {
@@ -293,6 +299,18 @@ impl Launcher {
             Press::Earlier(step) => {
                 self.previous_tasks.act(&mut self.client, step);
                 self.settle_earlier(ctx);
+            }
+        }
+    }
+
+    /// Takes what someone chose in a dialog of this page. Other pages use the
+    /// folder too, so this doesn't wait until the page shows again.
+    pub(in crate::launcher) fn take_chosen(&mut self) {
+        if let Some((wants, path)) = self.settings.terminal.choosing.take_path() {
+            let path = path.display().to_string();
+            match wants {
+                Wants::Folder => self.folder = path,
+                Wants::Program => self.program = path,
             }
         }
     }

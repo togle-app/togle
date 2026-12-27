@@ -1,6 +1,9 @@
 //! Someone chose an agent. Its terminal takes the keyboard, and opens first
 //! when nothing runs it.
-use crate::{Pane, PaneId, Window, Workspace, chat::Go};
+use crate::{
+    Pane, PaneId, Window, Workspace,
+    chat::{ChatPanel, Go},
+};
 use eframe::egui::Context;
 
 /// Someone types into a terminal next. What had the keyboard on the page
@@ -63,6 +66,13 @@ impl Window {
     pub(crate) fn typing(&self) -> bool {
         let mut panes = std::iter::once(&self.primary).chain(&self.shells);
         self.help.writes() || panes.any(Pane::typing)
+    }
+
+    /// Someone still chooses files for one of its terminals or for the reply.
+    pub(crate) fn chooses(&self) -> bool {
+        let mut panes = std::iter::once(&self.primary).chain(&self.shells);
+        let chat = self.workspace.as_ref().and_then(|w| w.codex.as_ref());
+        panes.any(Pane::chooses) || chat.is_some_and(ChatPanel::chooses)
     }
 
     /// With `opens`, the agent opens here if nothing runs it. The keys go into

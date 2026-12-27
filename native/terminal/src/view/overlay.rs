@@ -6,7 +6,9 @@ use crate::{
     theme::Palette,
     ui::{Symbol, edges::edges, motion::Curve},
 };
-use egui::{Align, Area, Context, Id, Key, LayerId, Modifiers, Order, Rect, Sense, Vec2, vec2};
+use egui::{
+    Align, Area, Context, Id, Key, LayerId, Modifiers, Order, Rect, Sense, Vec2, ViewportId, vec2,
+};
 use std::{sync::Arc, time::Duration};
 use taffy::prelude::{AlignItems, Dimension, FlexDirection, JustifyContent};
 
@@ -123,7 +125,30 @@ pub fn keep_dialogs(ctx: &Context) {
     });
 }
 
+/// The window starts to draw. When something fails before `pass_is_whole`, the
+/// dialogs that were not drawn are still open, and the keys stay where they
+/// are. Otherwise what someone types next would go to the page below them.
+pub fn pass_begins(ctx: &Context) {
+    let half = half(ctx.viewport_id());
+    ctx.data_mut(|data| data.insert_temp(half, true));
+}
+
+/// The window drew all that it has.
+pub fn pass_is_whole(ctx: &Context) {
+    let half = half(ctx.viewport_id());
+    ctx.data_mut(|data| data.remove::<bool>(half));
+}
+
+fn half(window: ViewportId) -> Id {
+    Id::new(("pass-half-done", window))
+}
+
 fn give_back_keys(ctx: &Context) {
+    let half = half(ctx.viewport_id());
+    if ctx.data(|data| data.get_temp::<bool>(half).unwrap_or_default()) {
+        keep_dialogs(ctx);
+        return;
+    }
     let list = Id::new(("dialogs-open", ctx.viewport_id()));
     let pass = ctx.cumulative_pass_nr();
     let gone: Vec<Keys> = ctx.data_mut(|data| {
@@ -455,6 +480,22 @@ pub fn toast<A>(
     offer: Option<(&str, A)>,
     dismiss: A,
 ) -> Seen<A> {
+    told(ctx, narrow, words, offer, dismiss, true)
+}
+
+/// A `toast` about something that went wrong.
+pub fn warning<A>(ctx: &Context, narrow: bool, words: &str, dismiss: A) -> Seen<A> {
+    told(ctx, narrow, words, None, dismiss, false)
+}
+
+fn told<A>(
+    ctx: &Context,
+    narrow: bool,
+    words: &str,
+    offer: Option<(&str, A)>,
+    dismiss: A,
+    good: bool,
+) -> Seen<A> {
     let screen = ctx.content_rect();
     let id = Id::new("toast");
     let area = Area::new(id)
@@ -470,7 +511,7 @@ pub fn toast<A>(
         ui.set_clip_rect(screen);
         let laid = super::lay(
             ui,
-            note(p, narrow, words, label, screen).opacity(part),
+            note(p, narrow, words, label, screen, good).opacity(part),
             None,
             None,
         );
@@ -505,7 +546,12 @@ fn note<'a>(
     words: &str,
     offer: Option<&str>,
     screen: Rect,
+    good: bool,
 ) -> El<'a, Note> {
+    let (symbol, ink) = match good {
+        true => (Symbol::CheckCircle, p.ok),
+        false => (Symbol::Alert, p.warn),
+    };
     let offer = offer.map(|words| {
         let press = press(p).pad(5.).ink(p.accent);
         press.kid(text(words)).on(Note::Offer)
@@ -521,7 +567,7 @@ fn note<'a>(
         .pad((10., 11., 10., 15.))
         .floating(p)
         .kids([
-            icon(Symbol::CheckCircle, 16.).ink(p.ok),
+            icon(symbol, 16.).ink(ink),
             text(words).words(Wrap::Normal).text_align(Align::Min),
         ])
         .maybe(offer)
@@ -578,6 +624,15 @@ mod tests {
 
     /// A page with a field, and dialogs over it that begin in a field.
     fn fields(ctx: &Context, open: &[&'static str], events: Vec<Event>) -> Vec<&'static str> {
+        fields_until(ctx, open, events, |_| {})
+    }
+
+    fn fields_until(
+        ctx: &Context,
+        open: &[&'static str],
+        events: Vec<Event>,
+        end: impl Fn(&Context),
+    ) -> Vec<&'static str> {
         let mut closed = Vec::new();
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 700.))),
@@ -606,8 +661,44 @@ mod tests {
                 };
                 closed.extend(dialog_as(ctx, Id::new(name), false, one, form).actions);
             }
+            end(ctx);
         });
         closed
+    }
+
+    /// The window fails before it comes to its dialog. What someone types next
+    /// belongs into the dialog and not to the page below it.
+    #[test]
+    fn a_dialog_keeps_the_keys_when_the_window_fails_before_it() {
+        let ctx = Context::default();
+        crate::theme::apply_desktop_style(&ctx);
+        let (page, field) = (Id::new("page"), Id::new("one").with("field"));
+        let focused = || ctx.memory(|memory| memory.focused());
+        let settle = |open: &[&'static str]| {
+            for _ in 0..5 {
+                pass_begins(&ctx);
+                fields_until(&ctx, open, Vec::new(), pass_is_whole);
+            }
+        };
+        settle(&[]);
+        ctx.memory_mut(|memory| memory.request_focus(page));
+        settle(&["one"]);
+        assert_eq!(focused(), Some(field));
+        for _ in 0..3 {
+            pass_begins(&ctx);
+            // eframe ends the pass and leaves the keyboard where it is.
+            fields_until(&ctx, &[], Vec::new(), |ctx| {
+                ctx.check_for_id_clash(field, Rect::ZERO, "");
+            });
+            assert_eq!(focused(), Some(field));
+        }
+        // It is the same dialog, so its field isn't the first one again.
+        let other = Id::new("one").with("veil");
+        ctx.memory_mut(|memory| memory.request_focus(other));
+        settle(&["one"]);
+        assert_ne!(focused(), Some(field));
+        settle(&[]);
+        assert_eq!(focused(), Some(page));
     }
 
     #[test]

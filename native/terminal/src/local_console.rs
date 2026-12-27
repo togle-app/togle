@@ -1,6 +1,7 @@
 //! Follow one already-running Windows terminal. The screen and keys travel
 //! only between this desktop and its viewer. This never starts an agent.
 mod frame;
+mod proof;
 mod protocol;
 mod reader;
 mod windows;
@@ -65,6 +66,20 @@ impl LocalConsole {
 
     pub fn unfinished(&self) -> bool {
         self.sending || !self.draft.is_empty() || !self.files.is_empty()
+    }
+
+    /// Someone still chooses files for its terminal.
+    pub fn chooses(&self) -> bool {
+        self.screen.chooses()
+    }
+
+    /// Files that go with the reply, `most` of them.
+    pub fn attach(&mut self, files: impl IntoIterator<Item = std::path::PathBuf>, most: usize) {
+        for file in files {
+            if self.files.len() < most && !self.files.contains(&file) {
+                self.files.push(file);
+            }
+        }
     }
 
     pub fn pause(&mut self) {
@@ -265,7 +280,9 @@ impl LocalConsole {
             match files.line() {
                 Ok(text) => {
                     words += &togle_native_terminal::keyboard::paste(&text, true);
-                    touched.response.request_focus();
+                    if !touched.elsewhere {
+                        touched.response.request_focus();
+                    }
                 }
                 Err(error) => self
                     .screen

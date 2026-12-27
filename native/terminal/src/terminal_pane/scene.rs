@@ -1,6 +1,8 @@
 //! Terminals of a real host in a window without a screen. The host and its
 //! programs are this test program again, each in a process of its own with a
 //! made-up home. The programs draw like Codex and like Claude Code.
+mod storm;
+
 use super::{Pane, PaneView};
 use crate::made_up_cli::{Cli, Felt, PASTE};
 use eframe::egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, pos2, vec2};
@@ -148,6 +150,7 @@ struct Scene {
     ctx: eframe::egui::Context,
     began: Instant,
     size: eframe::egui::Vec2,
+    scale: f32,
     focused: bool,
     programs: Vec<Program>,
     client: Client,
@@ -218,11 +221,14 @@ impl Scene {
             }
         };
         let ctx = eframe::egui::Context::default();
-        togle_native_terminal::theme::apply_desktop(&ctx);
+        // The scenes of a test change the size of the letters. That stays here.
+        togle_native_terminal::theme::apply_desktop_style(&ctx);
+        ctx.set_theme(eframe::egui::Theme::Dark);
         let mut scene = Self {
             ctx,
             began: Instant::now(),
             size: vec2(1000., 560.),
+            scale: 1.,
             focused: true,
             programs: Vec::new(),
             client,
@@ -265,8 +271,32 @@ impl Scene {
     }
 
     fn frame(&mut self, events: Vec<Event>) {
+        let output = self.pass(events);
+        let words = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            eframe::egui::Shape::Text(text) => {
+                Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+            }
+            _ => None,
+        });
+        self.painted = words.collect();
+        for command in output.platform_output.commands {
+            if let eframe::egui::OutputCommand::CopyText(words) = command {
+                self.copied = Some(words);
+            }
+        }
+    }
+
+    /// One frame of the window, and what it draws.
+    fn pass(&mut self, events: Vec<Event>) -> eframe::egui::FullOutput {
         let screen = Rect::from_min_size(Pos2::ZERO, self.size);
+        let window = eframe::egui::ViewportInfo {
+            native_pixels_per_point: Some(self.scale),
+            ..Default::default()
+        };
         let input = eframe::egui::RawInput {
+            viewports: [(eframe::egui::ViewportId::ROOT, window)]
+                .into_iter()
+                .collect(),
             screen_rect: Some(screen),
             time: Some(self.began.elapsed().as_secs_f64()),
             focused: self.focused,
@@ -298,19 +328,8 @@ impl Scene {
             });
         });
         self.slowest = self.slowest.max(at.elapsed());
-        let words = output.shapes.iter().filter_map(|shape| match &shape.shape {
-            eframe::egui::Shape::Text(text) => {
-                Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
-            }
-            _ => None,
-        });
-        self.painted = words.collect();
-        for command in output.platform_output.commands {
-            if let eframe::egui::OutputCommand::CopyText(words) = command {
-                self.copied = Some(words);
-            }
-        }
         std::thread::sleep(Duration::from_millis(3));
+        output
     }
 
     fn rest(&mut self, time: Duration) {

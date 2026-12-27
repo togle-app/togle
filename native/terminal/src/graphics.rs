@@ -1,8 +1,9 @@
 //! Let users with a missing or unreliable GPU driver select a CPU adapter.
 //! Only the desktop window uses this path. The session host stays headless.
+use crate::crash_note;
 use eframe::{
     egui_wgpu::{WgpuConfiguration, WgpuSetup},
-    wgpu::DeviceType,
+    wgpu::{DeviceType, Error},
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -19,7 +20,19 @@ pub(super) fn software_requested(
 
 pub(super) fn options(software: bool) -> WgpuConfiguration {
     let mut options = WgpuConfiguration::default();
-    if software && let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+    let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup else {
+        return options;
+    };
+    // egui asks for 8192 pixels. A window across two screens can be wider, and
+    // an old adapter can have less.
+    let usual = Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut device = usual(adapter);
+        let most = adapter.limits().max_texture_dimension_2d;
+        device.required_limits.max_texture_dimension_2d = most;
+        device
+    });
+    if software {
         setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
             adapters
                 .iter()
@@ -32,6 +45,19 @@ pub(super) fn options(software: bool) -> WgpuConfiguration {
         }));
     }
     options
+}
+
+/// The window draws again after an error. The note tells of it.
+pub(super) fn note(error: &Error) {
+    crash_note::graphics(kind(error));
+}
+
+fn kind(error: &Error) -> &'static str {
+    match error {
+        Error::OutOfMemory { .. } => "out of memory",
+        Error::Validation { .. } => "a step that the graphics library refused",
+        Error::Internal { .. } => "an error inside the graphics library",
+    }
 }
 
 #[cfg(test)]

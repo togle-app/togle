@@ -474,6 +474,10 @@ pub enum Error {
     /// An error from [`wgpu`].
     #[cfg(feature = "wgpu")]
     Wgpu(egui_wgpu::WgpuError),
+
+    /// Togle: the graphics failed again and again, also with new devices.
+    #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
+    GraphicsFailed,
 }
 
 impl std::error::Error for Error {}
@@ -554,6 +558,11 @@ impl std::fmt::Display for Error {
             #[cfg(feature = "wgpu")]
             Self::Wgpu(err) => {
                 write!(f, "WGPU error: {err}")
+            }
+
+            #[cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
+            Self::GraphicsFailed => {
+                write!(f, "the graphics failed again and again")
             }
         }
     }

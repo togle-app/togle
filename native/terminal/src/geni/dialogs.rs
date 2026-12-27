@@ -5,6 +5,7 @@ use super::{Client, Destination, Errand, Geni, assistant, panel::Surroundings};
 use eframe::egui::Context;
 use std::time::{Duration, Instant};
 use togle_native_terminal::{
+    lend,
     pages::geni::{
         CommandRow, FormAction, Guide, GuideAction, Info, InfoAction, PreferenceForm, SkillForm,
         Standing, guide, info, preference_form, skill_form,
@@ -229,19 +230,25 @@ impl Geni {
     pub(super) fn settle_dialog(&mut self, client: &mut Client) {
         let hidden = !self.open || self.lent;
         let context = self.context();
-        if hidden && let Some(mut dialog) = self.dialog.take() {
-            let saved = match &mut dialog.kind {
-                Kind::Skill(skill) if skill.saving => {
-                    // Someone pressed Save, so it still goes out.
-                    self.skill_request(client);
-                    self.skill_saved(skill)
-                }
-                Kind::Preference(page) if dialog.context == context => {
-                    self.memory_answer(client, Some(page.as_mut()))
-                }
-                _ => false,
-            };
-            self.dialog = (!saved).then_some(dialog);
+        if hidden {
+            lend::open(
+                self,
+                |geni| &mut geni.dialog,
+                |geni, dialog| {
+                    let saved = match &mut dialog.kind {
+                        Kind::Skill(skill) if skill.saving => {
+                            // Someone pressed Save, so it still goes out.
+                            geni.skill_request(client);
+                            geni.skill_saved(skill)
+                        }
+                        Kind::Preference(page) if dialog.context == context => {
+                            geni.memory_answer(client, Some(page.as_mut()))
+                        }
+                        _ => false,
+                    };
+                    !saved
+                },
+            );
         }
         if !self.reviews_preference() {
             self.memory_answer(client, None);
@@ -256,11 +263,37 @@ impl Geni {
         around: &Surroundings<'_>,
     ) -> Option<Destination> {
         self.show_said(ctx);
-        let mut dialog = self.dialog.take()?;
+        let mut goes = None;
+        lend::open(
+            self,
+            |geni| &mut geni.dialog,
+            |geni, dialog| match geni.draw_dialog(ctx, client, around, dialog) {
+                // Another dialog can be open by now.
+                Next::Stays => geni.dialog.is_none(),
+                Next::Closes => {
+                    ctx.request_repaint();
+                    false
+                }
+                Next::Goes(destination) => {
+                    goes = Some(destination);
+                    false
+                }
+            },
+        );
+        goes
+    }
+
+    fn draw_dialog(
+        &mut self,
+        ctx: &Context,
+        client: &mut Client,
+        around: &Surroundings<'_>,
+        dialog: &mut Dialog,
+    ) -> Next {
         let narrow = view::narrow(ctx);
         // The skills belong to the computer, whatever account it uses.
         let skill = matches!(dialog.kind, Kind::Skill(_));
-        let next = if !skill && dialog.context != self.context() {
+        if !skill && dialog.context != self.context() {
             let next = gone(ctx, narrow);
             // The words may have been on their way to the last account.
             if let (Next::Closes, Kind::Preference(page)) = (&next, &mut dialog.kind)
@@ -268,27 +301,15 @@ impl Geni {
             {
                 self.prompt_error = Some(words);
             }
-            next
-        } else {
-            match &mut dialog.kind {
-                Kind::Guide { query, wrong } => {
-                    self.show_guide(ctx, client, around, narrow, query, *wrong)
-                }
-                Kind::Skill(skill) => self.show_skill(ctx, client, around, narrow, skill),
-                Kind::Preference(page) => self.show_preference(ctx, client, around, narrow, page),
-                Kind::Github => github(ctx, narrow),
+            return next;
+        }
+        match &mut dialog.kind {
+            Kind::Guide { query, wrong } => {
+                self.show_guide(ctx, client, around, narrow, query, *wrong)
             }
-        };
-        match next {
-            Next::Stays => {
-                self.dialog.get_or_insert(dialog);
-                None
-            }
-            Next::Closes => {
-                ctx.request_repaint();
-                None
-            }
-            Next::Goes(destination) => Some(destination),
+            Kind::Skill(skill) => self.show_skill(ctx, client, around, narrow, skill),
+            Kind::Preference(page) => self.show_preference(ctx, client, around, narrow, page),
+            Kind::Github => github(ctx, narrow),
         }
     }
 
@@ -587,6 +608,46 @@ fn github(ctx: &Context, narrow: bool) -> Next {
 mod tests {
     use super::*;
     use togle_session::{memory, skills::SkillResult};
+
+    /// A context without the fonts of the window can't draw the first word of
+    /// the dialog.
+    #[test]
+    fn a_dialog_stays_open_with_its_words_when_it_fails_to_draw() {
+        use crate::{
+            geni::panel::tests::alone,
+            made_up_host::{Held, frame},
+        };
+        let host = Held::start(|_| {
+            let skills = Vec::new();
+            Some(Reply::GeniSkills(SkillResult::Catalog { skills }))
+        });
+        host.hold(false);
+        let (mut client, _window) = host.client();
+        let mut geni = Geni {
+            open: true,
+            ..Geni::default()
+        };
+        let mut skill = Skill::new("Summarize {input}".into());
+        skill.name = "release-notes".into();
+        geni.open_dialog(Kind::Skill(skill));
+
+        let (bare, ready) = (Context::default(), Context::default());
+        togle_native_terminal::theme::register_fonts(&ready);
+        for (ctx, works) in [(&bare, false), (&ready, true), (&ready, true)] {
+            let drawn = frame(ctx, |ctx| {
+                let goes = alone(|around| geni.show_dialog(ctx, &mut client, around));
+                assert!(goes.is_none());
+            });
+            assert_eq!(drawn, works);
+            match geni.dialog.as_ref().map(|dialog| &dialog.kind) {
+                Some(Kind::Skill(skill)) => {
+                    assert_eq!(skill.name, "release-notes");
+                    assert_eq!(skill.request, "Summarize {input}");
+                }
+                _ => panic!("the dialog is gone"),
+            }
+        }
+    }
 
     #[test]
     fn a_skill_is_saved_once_and_holds_no_frame() {

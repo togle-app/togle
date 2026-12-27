@@ -252,7 +252,14 @@ fn running(pid: u32, noted: u64) -> bool {
 /// When a running program began, in milliseconds since 1970. Zero when the
 /// system does not tell.
 #[cfg(windows)]
-pub(super) fn alive(pid: u32) -> Option<u64> {
+pub(crate) fn alive(pid: u32) -> Option<u64> {
+    began(pid).map(|steps| steps.saturating_sub(116_444_736_000_000_000) / 10_000)
+}
+
+/// The same as Windows counts it, in steps of 100 nanoseconds since 1601. Two
+/// programs with the same number never have the same one.
+#[cfg(windows)]
+pub(in crate::cli) fn began(pid: u32) -> Option<u64> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, FILETIME, WAIT_TIMEOUT},
         System::Threading::{
@@ -277,13 +284,11 @@ pub(super) fn alive(pid: u32) -> Option<u64> {
         CloseHandle(handle);
         state == WAIT_TIMEOUT
     };
-    // Windows counts steps of 100 nanoseconds since 1601.
-    let steps = u64::from(began.dwHighDateTime) << 32 | u64::from(began.dwLowDateTime);
-    runs.then(|| steps.saturating_sub(116_444_736_000_000_000) / 10_000)
+    runs.then(|| u64::from(began.dwHighDateTime) << 32 | u64::from(began.dwLowDateTime))
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn alive(pid: u32) -> Option<u64> {
+pub(crate) fn alive(pid: u32) -> Option<u64> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name of the program can hold spaces and brackets.
     let mut rest = text.rsplit_once(')')?.1.split_whitespace();
@@ -302,7 +307,7 @@ pub(super) fn alive(pid: u32) -> Option<u64> {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-pub(super) fn alive(pid: u32) -> Option<u64> {
+pub(crate) fn alive(pid: u32) -> Option<u64> {
     // SAFETY: Signal 0 only asks whether the process is there.
     let there = i32::try_from(pid).is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0);
     there.then_some(0)

@@ -32,6 +32,7 @@ mod goals;
 mod install_lines;
 mod jump;
 pub(crate) mod keys;
+mod mishap;
 mod new_session;
 mod over;
 mod person;
@@ -175,6 +176,7 @@ pub struct Launcher {
     arguments: String,
     folder: String,
     error: Option<String>,
+    mishap: mishap::Mishap,
 }
 
 impl Launcher {
@@ -261,6 +263,7 @@ impl Launcher {
             arguments: String::new(),
             folder: std::env::current_dir()?.display().to_string(),
             error: None,
+            mishap: mishap::Mishap::default(),
         };
         window.restore_view();
         window.reload_directory();
@@ -512,6 +515,7 @@ impl Launcher {
 
 impl eframe::App for Launcher {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        togle_native_terminal::view::pass_begins(ctx);
         if let Some(voice) = &mut self.voice {
             voice.hook(ctx, input);
         }
@@ -523,9 +527,28 @@ impl eframe::App for Launcher {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        togle_native_terminal::view::pass_begins(ctx);
         self.draw(ctx, frame);
+        self.mishap.show(ctx);
         #[cfg(windows)]
         chrome::edge_cursor(ctx);
+        togle_native_terminal::view::pass_is_whole(ctx);
+    }
+
+    fn frame_failed(&mut self, ctx: &egui::Context, in_a_row: u32) -> bool {
+        // The frame can have missed that someone let go of a key.
+        ctx.input_mut(|input| input.keys_down.clear());
+        self.keys.failed(Instant::now());
+        match self.mishap.next(in_a_row, Instant::now()) {
+            mishap::Next::GoOn => {}
+            mishap::Next::LeavePage => self.leave_failing_page(),
+            mishap::Next::End => {
+                // The host still gets what was on its way.
+                crate::parting::finish(Duration::from_secs(2));
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -564,6 +587,7 @@ impl Launcher {
         self.meetings.settle(ctx, &mut self.client);
         self.inbox.settle(ctx, &mut self.client);
         self.settle_asked(ctx);
+        self.take_chosen();
         if !unseen && self.reload_when_clean(ctx) {
             return;
         }

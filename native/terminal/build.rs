@@ -22,6 +22,11 @@ struct Resource {
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
+    // The note about a crash names the optimization level.
+    println!(
+        "cargo::rustc-env=TOGLE_OPT_LEVEL={}",
+        env::var("OPT_LEVEL")?
+    );
     // The phone apps use this crate as a library, without a window or a program.
     if env::var("CARGO_CFG_TARGET_OS")? != "windows"
         || env::var_os("CARGO_FEATURE_WINDOW").is_none()

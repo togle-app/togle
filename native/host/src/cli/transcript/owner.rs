@@ -3,22 +3,82 @@
 use super::super::legacy_claude::valid_thread;
 #[cfg(any(windows, target_os = "linux"))]
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub(in crate::cli) fn thread(home: &Path, pid: u32) -> Option<String> {
-    if pid == 0 {
-        return None;
+#[cfg(windows)]
+mod ask;
+#[cfg(windows)]
+mod holders;
+#[cfg(all(test, windows))]
+pub(in crate::cli) mod pretend;
+#[cfg(all(test, windows))]
+pub(in crate::cli) use holders::questions;
+
+/// A running program. The system gives the number of one that ended to another
+/// one later. On Windows the time of its start tells the two apart. Elsewhere
+/// a child keeps its number until this host has seen its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct Program {
+    pid: u32,
+    #[cfg(windows)]
+    began: u64,
+}
+
+impl Program {
+    pub fn running(pid: u32) -> Option<Self> {
+        (pid != 0).then_some(())?;
+        Some(Self {
+            pid,
+            #[cfg(windows)]
+            began: super::super::found::began(pid).filter(|at| *at > 0)?,
+        })
     }
+
+    fn runs(self) -> bool {
+        Self::running(self.pid) == Some(self)
+    }
+}
+
+fn folder(home: &Path) -> Option<PathBuf> {
     let locks = home.join("thread-writer-locks");
-    if !locks.symlink_metadata().ok()?.is_dir()
-        || locks.canonicalize().ok()?.parent()? != home.canonicalize().ok()?
-    {
+    (locks.symlink_metadata().ok()?.is_dir()
+        && locks.canonicalize().ok()?.parent()? == home.canonicalize().ok()?)
+    .then_some(locks)
+}
+
+/// The conversation that this program has open, as `accept` reads it. Windows
+/// needs long to tell who holds a lock. So what earlier looks learned decides
+/// whether to read, and after that every lock is asked about again: only
+/// these answers name a conversation. This can take seconds. `locks` becomes
+/// the locks that were seen.
+pub(in crate::cli) fn thread<T>(
+    home: &Path,
+    program: Program,
+    locks: &mut Vec<String>,
+    accept: impl FnOnce(String) -> Option<T>,
+) -> Option<T> {
+    let folder = folder(home)?;
+    if !program.runs() {
         return None;
     }
-    let mut matches = owners(&locks, pid)?;
-    matches.sort_unstable();
-    matches.dedup();
-    (matches.len() == 1).then(|| matches.remove(0))
+    #[cfg(windows)]
+    {
+        let id;
+        (id, *locks) = holders::likely(&folder, program);
+        let id = id?;
+        let accepted = accept(id.clone())?;
+        (holders::proven(&folder, program)? == id && program.runs()).then_some(accepted)
+    }
+    #[cfg(not(windows))]
+    {
+        *locks = owners(&folder, program.pid)?;
+        locks.sort_unstable();
+        locks.dedup();
+        match &locks[..] {
+            [id] => accept(id.clone()),
+            _ => None,
+        }
+    }
 }
 
 fn name(path: &Path) -> Option<&str> {
@@ -73,123 +133,29 @@ fn owners(locks: &Path, pid: u32) -> Option<Vec<String>> {
     Some(held)
 }
 
+/// Codex may allow shared opens while locking the entire range of this empty
+/// file. Probe one byte and drop our handle before asking Windows who holds
+/// it. Never acquire a conflicting lock ourselves.
 #[cfg(windows)]
-fn owners(locks: &Path, pid: u32) -> Option<Vec<String>> {
-    other_owners(locks, pid, |_| false)
+fn taken(path: &Path) -> bool {
+    use std::io::Read;
+    fs::File::open(path)
+        .and_then(|mut file| file.read(&mut [0]))
+        .is_err_and(|error| matches!(error.raw_os_error(), Some(32 | 33)))
 }
 
-#[cfg(windows)]
-fn other_owners(locks: &Path, pid: u32, skip: impl Fn(&str) -> bool) -> Option<Vec<String>> {
-    let mut held = Vec::new();
-    let mut queries = 0;
-    for file in fs::read_dir(locks).ok()? {
-        let file = file.ok()?;
-        let path = file.path();
-        let Some(id) = name(&path) else { continue };
-        if skip(id) || !file.file_type().ok()?.is_file() {
-            continue;
-        }
-        // Codex may allow shared opens while locking the entire range of
-        // this empty file. Probe one byte and drop our handle before asking
-        // Windows who holds it. Never acquire a conflicting lock ourselves.
-        use std::io::Read;
-        if let Err(error) = fs::File::open(&path).and_then(|mut file| file.read(&mut [0])) {
-            if !matches!(error.raw_os_error(), Some(32 | 33)) {
-                continue;
-            }
-            queries += 1;
-            if queries > 16 {
-                return None;
-            }
-            if lock_owner(&path)?.is_some_and(|(owner, _)| owner == pid) {
-                held.push(id.to_owned());
-            }
-        }
-    }
-    Some(held)
-}
-
+/// The program that writes to this conversation, and when it began. Every
+/// other lock that is none of a child is asked about too, which can take
+/// seconds.
 #[cfg(windows)]
 pub(in crate::cli) fn writer(
     home: &Path,
     id: &str,
     children: &std::collections::HashSet<String>,
 ) -> Option<(u32, u64)> {
-    use std::io::Read;
-    if !valid_thread(id) {
-        return None;
-    }
-    let locks = home.join("thread-writer-locks");
-    let path = locks.join(format!("{id}.lock"));
-    if !locks.symlink_metadata().ok()?.is_dir()
-        || locks.canonicalize().ok()?.parent()? != home.canonicalize().ok()?
-        || !path.symlink_metadata().ok()?.is_file()
-        || !fs::File::open(&path)
-            .and_then(|mut file| file.read(&mut [0]))
-            .is_err_and(|error| matches!(error.raw_os_error(), Some(32 | 33)))
-    {
-        return None;
-    }
-    let (pid, created) = lock_owner(&path)??;
-    // One interactive root can have worker locks on its own PID. No other
-    // independent or unrecognized thread may share the same terminal.
-    other_owners(&locks, pid, |thread| {
-        thread == id || children.contains(thread)
-    })?
-    .is_empty()
-    .then_some((pid, created))
-}
-
-#[cfg(windows)]
-fn lock_owner(path: &Path) -> Option<Option<(u32, u64)>> {
-    use std::{os::windows::ffi::OsStrExt, ptr::null};
-    use windows_sys::Win32::System::RestartManager::{
-        CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
-        RmStartSession,
-    };
-    struct Query(u32);
-    impl Drop for Query {
-        fn drop(&mut self) {
-            // SAFETY: Query owns a successfully created Restart Manager session.
-            unsafe {
-                RmEndSession(self.0);
-            }
-        }
-    }
-    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
-    let mut session = 0;
-    // SAFETY: The fixed-size key buffer and session handle are writable.
-    if unsafe { RmStartSession(&mut session, 0, key.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    let query = Query(session);
-    let file: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let files = [file.as_ptr()];
-    // SAFETY: We register one NUL-terminated filename, no apps or services.
-    if unsafe { RmRegisterResources(query.0, 1, files.as_ptr(), 0, null(), 0, null()) } != 0 {
-        return None;
-    }
-    let mut users = [RM_PROCESS_INFO::default(); 4];
-    let mut count = users.len() as u32;
-    let (mut needed, mut reasons) = (0, 0);
-    // SAFETY: count is the actual capacity, and the three out parameters
-    // remain valid for the call. No process is stopped or restarted.
-    if unsafe {
-        RmGetList(
-            query.0,
-            &mut needed,
-            &mut count,
-            users.as_mut_ptr(),
-            &mut reasons,
-        )
-    } != 0
-    {
-        return None;
-    }
-    let process = users[0].Process;
-    let started = process.ProcessStartTime;
-    let ticks = (u64::from(started.dwHighDateTime) << 32) | u64::from(started.dwLowDateTime);
-    Some((count == 1).then_some((process.dwProcessId, ticks)))
+    valid_thread(id).then_some(())?;
+    let writer = holders::writer(&folder(home)?, id, children)?;
+    Some((writer.pid, writer.began))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -203,6 +169,10 @@ mod tests {
     use std::fs::OpenOptions;
     #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
+
+    fn thread(home: &Path, pid: u32) -> Option<String> {
+        super::thread(home, Program::running(pid)?, &mut Vec::new(), Some)
+    }
 
     #[test]
     fn only_a_single_lock_owned_by_the_expected_process_can_identify_a_thread() -> anyhow::Result<()>

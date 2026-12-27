@@ -159,6 +159,46 @@ pub fn create_storage_with_file(_file: impl Into<PathBuf>) -> Option<Box<dyn epi
 
 // ----------------------------------------------------------------------------
 
+thread_local! {
+    /// Togle: how many passes of egui can be open, one inside the other. The window of a window
+    /// draws in a pass of its own.
+    static OPEN_PASSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Togle: runs a frame of egui, and knows when a panic left its pass open.
+pub fn run_passes(
+    ctx: &egui::Context,
+    input: egui::RawInput,
+    mut run_ui: impl FnMut(&egui::Context),
+) -> egui::FullOutput {
+    let around = OPEN_PASSES.get();
+    // egui can also panic while it begins the pass.
+    OPEN_PASSES.set(around + 1);
+    let output = ctx.run(input, |ctx| run_ui(ctx));
+    OPEN_PASSES.set(around);
+    output
+}
+
+/// Togle: ends the passes that a panic left open, so that the next frame can begin. What they
+/// changed about textures still counts, because egui tells it only once. `None` when egui itself
+/// can't go on. To end a pass that never began does no harm.
+fn end_open_passes(ctx: &egui::Context) -> Option<egui::FullOutput> {
+    let mut left = egui::FullOutput::default();
+    while OPEN_PASSES.get() > 0 {
+        OPEN_PASSES.set(OPEN_PASSES.get() - 1);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // egui takes the keyboard from a widget that wasn't drawn. This one had no chance.
+            if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+                let place = ctx.read_response(focused).map(|widget| widget.rect);
+                ctx.check_for_id_clash(focused, place.unwrap_or(egui::Rect::ZERO), "");
+            }
+            ctx.end_pass()
+        }));
+        left.append(ended.ok()?);
+    }
+    Some(left)
+}
+
 /// Everything needed to make a winit-based integration for [`epi`].
 ///
 /// Only one instance per app (not one per viewport).
@@ -330,7 +370,7 @@ impl EpiIntegration {
 
         app.raw_input_hook(&self.egui_ctx, &mut raw_input);
 
-        let full_output = self.egui_ctx.run(raw_input, |egui_ctx| {
+        let full_output = run_passes(&self.egui_ctx, raw_input, |egui_ctx| {
             if let Some(viewport_ui_cb) = viewport_ui_cb {
                 // Child viewport
                 profiling::scope!("viewport_callback");
@@ -356,6 +396,16 @@ impl EpiIntegration {
 
         self.pending_full_output.append(full_output);
         std::mem::take(&mut self.pending_full_output)
+    }
+
+    /// Togle: brings egui back in order after a panic in a frame, and tells what that frame
+    /// changed about the textures. `None` when that failed.
+    pub fn frame_panicked(&mut self) -> Option<egui::TexturesDelta> {
+        let left = end_open_passes(&self.egui_ctx)?;
+        self.pending_full_output.append(left);
+        // Its shapes were never complete.
+        self.pending_full_output.shapes.clear();
+        Some(std::mem::take(&mut self.pending_full_output.textures_delta))
     }
 
     pub fn report_frame_time(&mut self, seconds: f32) {

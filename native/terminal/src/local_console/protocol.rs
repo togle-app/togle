@@ -1,6 +1,9 @@
 //! A viewer is a child of this window. Its only transport is a pair of
 //! anonymous pipes owned by that window. Closing either end releases it.
-use super::windows::Attached;
+use super::{
+    proof::{Owner, Proof, Proven},
+    windows::Attached,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
@@ -8,7 +11,6 @@ use std::{
     os::windows::{io::AsHandle, process::CommandExt},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    time::{Duration, Instant},
 };
 use togle_native_host::Client;
 use togle_session::{Action, Reply};
@@ -16,9 +18,16 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const MAX_INPUT: usize = 1024 * 1024;
 const MAX_VIEW: usize = super::frame::HEADER + 1024 * 512 * 4;
-const PERIOD: Duration = Duration::from_secs(2);
 
-fn identity(client: &mut Client, session: u64) -> Result<(u32, u64)> {
+/// The terminal of another program.
+pub(super) trait Terminal {
+    fn check(&self) -> Result<()>;
+    fn read(&self, back: u16, pixels: &mut Vec<u8>) -> Result<()>;
+    /// Types into it. Only a proof that is made for that allows it.
+    fn write(&mut self, proven: Proven, keys: &str) -> Result<()>;
+}
+
+fn identity(client: &mut Client, session: u64) -> Result<Owner> {
     match client.call(Action::LocalConsole { session })? {
         Reply::LocalConsole { pid, created } => Ok((pid, created)),
         _ => anyhow::bail!("The owner of this terminal could not be verified."),
@@ -37,24 +46,29 @@ pub(crate) fn follow(endpoint: &Path, session: u64) -> Result<()> {
     let mut input = File::from(io::stdin().as_handle().try_clone_to_owned()?);
     let mut output = File::from(io::stdout().as_handle().try_clone_to_owned()?);
     let mut client = Client::connect(endpoint)?;
-    let (pid, started) = identity(&mut client, session)?;
-    let mut view = Attached::open(pid, started)?;
-    let mut checked = Instant::now();
+    let mut proof = Proof::new(|| identity(&mut client, session))?;
+    let (pid, started) = proof.owner();
+    let view = Attached::open(pid, started)?;
+    serve(&mut input, &mut output, &mut proof, view)
+}
+
+fn serve(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    proof: &mut Proof<impl FnMut() -> Result<Owner>>,
+    mut view: impl Terminal,
+) -> Result<()> {
     let (mut previous, mut pixels) = (Vec::new(), Vec::new());
     let mut request = [0; 3];
     while input.read_exact(&mut request).is_ok() {
-        let size = length(&mut input)?;
+        let size = length(input)?;
         ensure!(size <= MAX_INPUT);
         let mut keys = vec![0; size];
         input.read_exact(&mut keys)?;
-        if checked.elapsed() >= PERIOD
-            || size > 0 && checked.elapsed() >= Duration::from_millis(250)
-        {
-            ensure!(identity(&mut client, session)? == (pid, started));
-            checked = Instant::now();
-        }
         if size > 0 {
-            view.write(std::str::from_utf8(&keys)?)?;
+            view.write(proof.for_input()?, std::str::from_utf8(&keys)?)?;
+        } else {
+            proof.for_display()?;
         }
         if request[0] != 0 {
             let back = u16::from_le_bytes([request[1], request[2]]);
@@ -121,5 +135,76 @@ impl Drop for Connection {
     fn drop(&mut self) {
         drop(self.input.take());
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        cell::{Cell, RefCell},
+        io::Cursor,
+    };
+
+    const P: Owner = (7, 70);
+    const Q: Owner = (8, 80);
+
+    /// What each terminal got, by its program.
+    type Typed = RefCell<Vec<(Owner, String)>>;
+
+    struct Pretend<'a>(Owner, &'a Typed);
+
+    impl Terminal for Pretend<'_> {
+        fn check(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn read(&self, _: u16, pixels: &mut Vec<u8>) -> Result<()> {
+            pixels.push(1);
+            Ok(())
+        }
+
+        fn write(&mut self, proven: Proven, keys: &str) -> Result<()> {
+            ensure!(proven.owner() == self.0);
+            self.1.borrow_mut().push((self.0, keys.to_owned()));
+            Ok(())
+        }
+    }
+
+    fn packet(screen: bool, keys: &str) -> Vec<u8> {
+        let mut packet = vec![u8::from(screen), 0, 0];
+        packet.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+        packet.extend_from_slice(keys.as_bytes());
+        packet
+    }
+
+    #[test]
+    fn no_key_reaches_a_terminal_whose_conversation_went_away() -> Result<()> {
+        // It went to another program, or the program got a second one.
+        for next in [Some(Q), None] {
+            let owner = Cell::new(Some(P));
+            let typed = Typed::default();
+            let ask = || owner.get().context("Not one terminal");
+            let mut proof = Proof::new(ask)?;
+            let send = |proof: &mut Proof<_>, packets: &[Vec<u8>]| {
+                let mut shown = Vec::new();
+                let done = serve(
+                    &mut Cursor::new(packets.concat()),
+                    &mut shown,
+                    proof,
+                    Pretend(P, &typed),
+                );
+                (done.is_ok(), shown.len())
+            };
+            assert_eq!(send(&mut proof, &[packet(false, "a")]), (true, 4));
+            owner.set(next);
+            proof.later(super::super::proof::BURST);
+            // The screen goes on for now. The keys ask, and nothing after
+            // them is read any more.
+            let packets = [packet(true, ""), packet(false, "b"), packet(false, "c")];
+            assert_eq!(send(&mut proof, &packets), (false, 5));
+            assert_eq!(*typed.borrow(), [(P, "a".to_owned())]);
+        }
+        Ok(())
     }
 }

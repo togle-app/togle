@@ -19,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
+use togle_native_terminal::lend::lock;
 use togle_session::{Action, Reply, Task, TaskChanges, TaskMark, account_plan::PlanRequest};
 
 #[derive(Clone, Copy)]
@@ -247,7 +248,7 @@ impl Thread {
     /// for the end of it by a ticket of its own.
     fn follow(&mut self, theirs: u64) -> u64 {
         let ticket = next_ticket();
-        self.asked.lock().unwrap().insert(ticket, Asked::new());
+        lock(&self.asked).insert(ticket, Asked::new());
         self.running.push((ticket, theirs));
         ticket
     }
@@ -290,14 +291,11 @@ impl Thread {
             if self.owner.strong_count() == 0 {
                 return;
             }
-            let expired = self
-                .asked
-                .lock()
-                .unwrap()
+            let expired = lock(&self.asked)
                 .get(&ticket)
                 .is_none_or(|entry| entry.at.elapsed() >= KEPT);
             if expired {
-                self.asked.lock().unwrap().remove(&ticket);
+                lock(&self.asked).remove(&ticket);
                 continue;
             }
             match self.call(Action::DeviceRead { ticket: theirs }) {
@@ -319,7 +317,7 @@ impl Thread {
     }
 
     fn answer(&self, ticket: u64, reply: io::Result<Reply>) {
-        if let Some(asked) = self.asked.lock().unwrap().get_mut(&ticket) {
+        if let Some(asked) = lock(&self.asked).get_mut(&ticket) {
             asked.at = Instant::now();
             asked.answer = Some(reply);
         }
@@ -345,7 +343,7 @@ fn hand(client: &Client, action: Action, open: Option<Open>) -> io::Result<Reply
     let busy = || io::Error::new(io::ErrorKind::WouldBlock, "The window is still busy.");
     let reader = Reader::of(client).ok_or_else(busy)?;
     let ticket = next_ticket();
-    let mut asked = reader.asked.lock().unwrap();
+    let mut asked = lock(&reader.asked);
     asked.retain(|_, old| old.at.elapsed() < KEPT);
     if asked.len() >= 128 {
         return Err(busy());
@@ -367,7 +365,7 @@ fn answered(client: &mut Client, ticket: u64) -> io::Result<Reply> {
     }
     let gone = || io::Error::new(io::ErrorKind::NotFound, "This request is over.");
     let reader = Reader::of(client).ok_or_else(gone)?;
-    let mut asked = reader.asked.lock().unwrap();
+    let mut asked = lock(&reader.asked);
     if asked.get(&ticket).ok_or_else(gone)?.answer.is_none() {
         return Ok(Reply::DeviceReadPending);
     }

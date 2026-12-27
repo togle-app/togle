@@ -8,6 +8,7 @@ use crate::launcher::refresh::{self, Errand};
 use eframe::egui::Context;
 use std::time::{Duration, Instant};
 use togle_native_terminal::{
+    lend,
     pages::goals::{
         self, Planner, PlannerAction,
         choose::{
@@ -302,10 +303,24 @@ impl Launcher {
     }
 
     pub(super) fn show_goal_review(&mut self, ctx: &Context) {
-        let Some(mut review) = self.goals.review.take() else {
-            return;
-        };
-        self.read_setup(ctx, &mut review);
+        let mut starts = None;
+        lend::open(
+            self,
+            |window| &mut window.goals.review,
+            |window, review| {
+                let (stays, plan) = window.draw_goal_review(ctx, review);
+                starts = plan;
+                stays
+            },
+        );
+        if let Some(plan) = starts {
+            self.start_goal(ctx, plan);
+        }
+    }
+
+    /// Returns whether the dialog stays, and the plan that someone starts.
+    fn draw_goal_review(&mut self, ctx: &Context, review: &mut Review) -> (bool, Option<Draft>) {
+        self.read_setup(ctx, review);
         let computers = self.computers();
         let options: Vec<Option<String>> = computers
             .iter()
@@ -316,7 +331,7 @@ impl Launcher {
             .position(|device| *device == review.device)
             .unwrap_or(0);
         let computer = computers.get(chosen);
-        let profiles = self.profiles_of(&review);
+        let profiles = self.profiles_of(review);
         let roles = match &review.roles {
             Some(agents) => places_of(&profiles, agents),
             None => suggested_agents(&profiles, &review.goal),
@@ -339,8 +354,8 @@ impl Launcher {
                 .unwrap_or_else(|| suggested_words[at].clone());
         }
         let only_reads = self.only_reads(review.device.as_deref());
-        let problem = self.problem_of(&review, computer, only_reads, &folder, &profiles, roles);
-        let starting = self.goals.starts(&review);
+        let problem = self.problem_of(review, computer, only_reads, &folder, &profiles, roles);
+        let starting = self.goals.starts(review);
         let goal_before = review.goal.clone();
         let folder_before = folder.clone();
         let named = review.roles.is_some()
@@ -386,7 +401,7 @@ impl Launcher {
         }
         for action in seen.actions {
             match action {
-                PlannerAction::Close => return,
+                PlannerAction::Close => return (false, None),
                 PlannerAction::More => review.more = !review.more,
                 PlannerAction::Instructions => {
                     review.instructions_open = !review.instructions_open;
@@ -436,9 +451,7 @@ impl Launcher {
                         Err(why) => review.refused = Some(why.into()),
                         Ok(plan) => {
                             let plan = review.with_id(&self.goals.starts, plan);
-                            self.goals.review = Some(review);
-                            self.start_goal(ctx, plan);
-                            return;
+                            return (true, Some(plan));
                         }
                     }
                 }
@@ -446,7 +459,7 @@ impl Launcher {
             }
             ctx.request_repaint();
         }
-        self.goals.review = Some(review);
+        (true, None)
     }
 
     fn start_goal(&mut self, ctx: &Context, plan: Draft) {

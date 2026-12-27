@@ -2,11 +2,14 @@
 //! answers at all.
 use super::*;
 use crate::{
-    chat::{ChatPanel, Handed, Pressed, Request, sending, tests::working},
+    chat::{ChatPanel, Handed, Pressed, Request, Wants, images, sending, tests::working},
+    file_dialog::MadeUp,
     made_up_host::MadeUpHost,
 };
 use std::thread;
-use togle_session::{Chat, ChatRequest, Draft, Prompt, Question, QueuedMessage, Session};
+use togle_session::{
+    Chat, ChatRequest, Draft, ImageAttachment, Prompt, Question, QueuedMessage, Session,
+};
 
 /// A frame that waits for the host gets its answer after this time, and the
 /// test fails.
@@ -79,6 +82,12 @@ impl Book {
             "add_codex_image" => {
                 self.log.push("attach".into());
                 self.changed()
+            }
+            "save_copied_image" => {
+                let place = action["destination"].as_str().unwrap();
+                self.log
+                    .push(format!("copy {} to {place}", action["image"]));
+                Reply::Ok
             }
             "set_codex_yolo" => Reply::Error("It belongs to the original app.".into()),
             other => panic!("unexpected {other}"),
@@ -559,6 +568,76 @@ fn a_closed_page_still_sends_what_someone_sent() {
     let sent = ["save Fix the test", "send Fix the test", "save Then push"];
     window.until("the last words", |window| window.log() == sent);
     window.until("the draft", |window| window.text() == "Then push");
+}
+
+#[test]
+fn what_someone_chose_in_a_dialog_goes_to_the_conversation_that_asked() {
+    let mut window = Window::new();
+    let dialog = MadeUp::over(&window.ctx);
+    let choose = |window: &mut Window| {
+        let choosing = &mut window.panel.choosing;
+        choosing.open(&window.ctx, images::choose(), Wants::Reply);
+        assert!(window.panel.chooses());
+    };
+    // The conversation goes on while the dialog is open.
+    choose(&mut window);
+    window.write("Look at these");
+    window.settles();
+    dialog.choose(["1.png", "2.png", "3.png", "4.png", "5.png"]);
+    window.frame(Pressed::default());
+    window.settles();
+    let mut log = vec!["save Look at these", "attach", "attach", "attach", "attach"];
+    assert_eq!(window.log(), log);
+
+    // Nobody chose anything.
+    choose(&mut window);
+    dialog.cancel();
+    window.frame(Pressed::default());
+    assert!(!window.panel.chooses());
+
+    // The words of another window come first.
+    choose(&mut window);
+    window.panel.draft.conflict = true;
+    dialog.choose(["6.png"]);
+    window.frame(Pressed::default());
+    assert!(window.panel.chooses());
+    assert_eq!(window.log(), log);
+    window.panel.draft.conflict = false;
+    window.frame(Pressed::default());
+    window.settles();
+    log.push("attach");
+    assert_eq!(window.log(), log);
+
+    let image = ImageAttachment {
+        id: 8,
+        name: "plan.png".into(),
+        copied: true,
+    };
+    let copy = Some((window.session.id, image));
+    window.frame(Pressed {
+        copy,
+        ..Pressed::default()
+    });
+    dialog.choose(["copy.png"]);
+    window.frame(Pressed::default());
+    window.settles();
+    log.push("copy 8 to copy.png");
+    assert_eq!(window.log(), log);
+    let asked = dialog.asked();
+    let last = asked.last().unwrap();
+    assert!(last.contains("plan.png") && last.contains("Images"));
+
+    // The panel shows another conversation when the answer comes.
+    choose(&mut window);
+    window.session.id += 1;
+    window.frame(Pressed::default());
+    dialog.choose(["7.png"]);
+    window.until("the other conversation", |window| {
+        window.panel.view.is_some()
+    });
+    window.settles();
+    assert!(!window.panel.chooses());
+    assert_eq!(window.log(), log);
 }
 
 #[test]

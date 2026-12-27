@@ -20,6 +20,11 @@ impl Turns {
         self.active
     }
 
+    /// When the newest turn began, and whether it still runs.
+    pub(super) const fn newest(&self) -> (Option<u64>, bool) {
+        (self.began, self.active)
+    }
+
     /// Names the newest turn, for devices that act on what they saw. It keeps
     /// this name after its end.
     pub(super) fn name(&self) -> Option<String> {

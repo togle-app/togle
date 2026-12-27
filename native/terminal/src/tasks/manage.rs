@@ -396,7 +396,8 @@ impl TaskPanel {
     ) -> Option<Leads> {
         let tab = self.shown_tab();
         let slot = at(tab);
-        let mut draft = std::mem::take(&mut self.asked.drafts[slot]);
+        // A frame that fails leaves the words as they were.
+        let mut draft = self.asked.drafts[slot].clone();
         let id = Id::new(("manage tasks", slot));
         if std::mem::take(&mut self.asked.focus) && !room.narrow {
             ui.memory_mut(|memory| memory.request_focus(id));

@@ -430,19 +430,20 @@ pub(super) struct Known<'a> {
 }
 
 impl Preparation {
+    /// Returns whether the dialog stays.
     pub(super) fn show_plan(
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
         known: &Known<'_>,
-        mut plan: Box<Plan>,
-    ) -> Option<Dialog> {
+        plan: &mut Plan,
+    ) -> bool {
         let p = palette(&ctx.style().visuals);
         let clock = &known.clock;
         let taken = busy(known.all, clock);
         let calendars = calendars(known.listed);
-        let days = days(&plan, clock);
-        let lengths = lengths(&plan);
+        let days = days(plan, clock);
+        let lengths = lengths(plan);
         let own = own(known.listed);
         let people = finder::groups(known.all, &own).into_iter().flatten();
         let mut all: Vec<String> = Vec::new();
@@ -490,7 +491,7 @@ impl Preparation {
         for action in seen.actions {
             ctx.request_repaint();
             match action {
-                InviteAction::Close if plan.sending.is_none() => return None,
+                InviteAction::Close if plan.sending.is_none() => return false,
                 InviteAction::Back if plan.sending.is_none() => {
                     plan.review = false;
                     plan.problem = None;
@@ -515,10 +516,10 @@ impl Preparation {
                         self.finding.close();
                         self.select(id);
                         self.arrived = true;
-                        return None;
+                        return false;
                     }
                 }
-                InviteAction::Next if plan.review => self.send(client, &mut plan, clock),
+                InviteAction::Next if plan.review => self.send(client, plan, clock),
                 InviteAction::Next => {
                     // An address that nobody added yet is part of what
                     // someone typed.
@@ -532,7 +533,7 @@ impl Preparation {
                 }
             }
         }
-        Some(Dialog::Invite(plan))
+        true
     }
 
     /// Hands the reviewed change to the host, once. `collect_plan` takes the

@@ -80,6 +80,23 @@ function Get-DevExecutable([string] $Name) {
     $destination
 }
 
+# A window that ends in an ordinary way removes its mark. A mark that is still
+# there gets the time and the exit code. The next window writes both into
+# window-notes.txt. terminal/src/crash_note.rs reads this line.
+function Add-DevWindowEnd([Diagnostics.Process] $Window) {
+    try {
+        $data = if ($env:TOGLE_NATIVE_DEV_DATA) { $env:TOGLE_NATIVE_DEV_DATA } else { Join-Path $env:LOCALAPPDATA 'togle-native-dev' }
+        $began = [DateTimeOffset]::new($Window.StartTime).ToUnixTimeMilliseconds()
+        $mark = Join-Path $data "open-windows\$($Window.Id)-$began"
+        if (Test-Path -LiteralPath $mark -PathType Leaf) {
+            $ended = [DateTimeOffset]::new($Window.ExitTime).ToUnixTimeMilliseconds()
+            [IO.File]::AppendAllText($mark, "ended $ended $($Window.ExitCode)`n")
+        }
+    } catch {
+        Write-Warning "Native Dev could not write down how the window ended. $($_.Exception.Message)"
+    }
+}
+
 $reloadRequest = $env:TOGLE_NATIVE_DEV_RELOAD
 $watcherArtifacts = $Artifacts -and $reloadRequest -and [IO.Path]::IsPathRooted($reloadRequest) -and
     ([IO.Path]::GetFileName($reloadRequest) -ceq 'reload') -and
@@ -142,6 +159,7 @@ try {
         }
     }
     $window.WaitForExit()
+    Add-DevWindowEnd $window
     if ($window.ExitCode -ne 0) { throw "The Native Dev window exited with code $($window.ExitCode)." }
 } finally {
     $window.Dispose()

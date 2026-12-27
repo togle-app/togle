@@ -5,6 +5,8 @@
 //! `trust` asks a question, `exit` ends the program, and
 //! `__fixture_progress__` starts a turn. In a turn it shows its own box, takes
 //! words, and stops at Escape (Ctrl+C for Hermes) or `__fixture_finished__`.
+//! `__fixture_writes__ <conversation>` makes Codex the writer of one more
+//! conversation, and `__fixture_leaves__ <conversation>` ends that.
 //! `tool <name> <arguments>` calls a tool that Togle gave this start, and
 //! writes the answer down. `key` records the test session key. `ask <host>
 //! <request>` starts a program that opens the pipe of the host itself, as any
@@ -22,7 +24,7 @@
 //! Claude Code it also keeps a note while it runs, works in the background
 //! (`--bg-job <job> --resume <conversation>`) and shows that work (`attach`).
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     env, fs,
     io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -144,24 +146,11 @@ fn main() -> io::Result<()> {
         Some(talk) => Some(talk.thread.clone()),
         None => fs::read_to_string(notes.join("fixture-writer")).ok(),
     };
-    let _writer = if let Some(thread) = writes.filter(|_| *name == "CODEX_HOME") {
-        assert_eq!(thread.len(), 36);
-        assert!(thread.bytes().all(|c| c == b'-' || c.is_ascii_hexdigit()));
-        let locks = home.join("thread-writer-locks");
-        fs::create_dir_all(&locks)?;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(false);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(0);
-        }
-        let file = options.open(locks.join(format!("{thread}.lock")))?;
-        file.lock()?;
-        Some(file)
-    } else {
-        None
-    };
+    let mut writer = HashMap::new();
+    if let Some(thread) = writes.filter(|_| *name == "CODEX_HOME") {
+        let file = write_to(home, &thread)?;
+        writer.insert(thread, file);
+    }
     let hermes = *name == "HERMES_HOME";
     // Cooked Windows console input discards embedded LF in a paste.
     // Use the same input mode as the interactive CLI.
@@ -200,6 +189,12 @@ fn main() -> io::Result<()> {
                 return Ok(());
             }
             continue;
+        }
+        if let Some(thread) = value.strip_prefix("__fixture_writes__ ") {
+            writer.insert(thread.to_owned(), write_to(home, thread)?);
+        }
+        if let Some(thread) = value.strip_prefix("__fixture_leaves__ ") {
+            writer.remove(thread).expect("A conversation of its own");
         }
         writeln!(agent.record, "{value}")?;
         if matches!(value, "exit" | "/exit") {
@@ -280,6 +275,24 @@ fn main() -> io::Result<()> {
             println!("\rCLI received {value}");
         }
     }
+}
+
+/// Holds the file that makes this program the writer of a conversation.
+fn write_to(home: &Path, thread: &str) -> io::Result<fs::File> {
+    assert_eq!(thread.len(), 36);
+    assert!(thread.bytes().all(|c| c == b'-' || c.is_ascii_hexdigit()));
+    let locks = home.join("thread-writer-locks");
+    fs::create_dir_all(&locks)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let file = options.open(locks.join(format!("{thread}.lock")))?;
+    file.lock()?;
+    Ok(file)
 }
 
 #[cfg(windows)]

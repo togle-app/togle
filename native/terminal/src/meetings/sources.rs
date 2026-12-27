@@ -175,16 +175,19 @@ impl Preparation {
         }
     }
 
+    /// Returns whether the dialog stays.
     pub(super) fn show_sources(
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
         around: &Around<'_>,
         rows: &[super::agenda::Entry],
-        mut choice: Choice,
-    ) -> Option<Dialog> {
+        choice: &mut Choice,
+    ) -> bool {
         let mut meetings = self.meetings.iter();
-        let meeting = meetings.find(|meeting| meeting.id == choice.meeting)?;
+        let Some(meeting) = meetings.find(|meeting| meeting.id == choice.meeting) else {
+            return false;
+        };
         let p = palette(&ctx.style().visuals);
         let entry = rows.iter().find(|entry| entry.saved() == Some(meeting.id));
         let name = entry.map_or("Togle", |entry| entry.account.as_str());
@@ -228,7 +231,7 @@ impl Preparation {
             ctx.request_repaint();
             match action {
                 // What is on its way goes on.
-                SourcesAction::Close => return None,
+                SourcesAction::Close => return false,
                 SourcesAction::Toggle(at) => {
                     if let Some(one) = choice.choices.get(at)
                         && !choice.selected.remove(&one.id)
@@ -236,10 +239,10 @@ impl Preparation {
                         choice.selected.insert(one.id.clone());
                     }
                 }
-                SourcesAction::Save => self.save_sources(client, &choice, able),
+                SourcesAction::Save => self.save_sources(client, choice, able),
             }
         }
-        Some(Dialog::Sources(choice))
+        true
     }
 
     /// The dialog closes once they are saved. With `prepares` a new brief

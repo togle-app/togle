@@ -8,6 +8,7 @@ use crate::jobs::{Asker, Wish};
 use eframe::egui::{Context, Id};
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     pages::tree::{
         ask::{self, Answer, Ask},
         form::{Choices, Fields, Took, answers},
@@ -337,49 +338,53 @@ impl TaskPanel {
 
     /// Asks before something goes, or for the name of a paired task.
     fn question(&mut self, ctx: &Context, client: &mut Client) -> Option<Command> {
-        let question = self.asks.take()?;
-        let (title, words, yes) = match &question {
-            Question::Rename(device, id) => {
-                if self.rename(ctx, client, device, *id) {
-                    self.asks = Some(question);
+        let mut command = None;
+        lend::open(
+            self,
+            |panel| &mut panel.asks,
+            |panel, question| {
+                let (title, words, yes) = match question {
+                    Question::Rename(device, id) => {
+                        return panel.rename(ctx, client, device, *id);
+                    }
+                    Question::Remove(task) => (
+                        "Remove this task?",
+                        format!("“{}” leaves the list on this computer.", task.title),
+                        "Remove task",
+                    ),
+                    Question::Clear(tasks) => (
+                        "Clear the list?",
+                        match tasks.len() {
+                            1 => "This removes 1 task from this computer.".to_owned(),
+                            count => format!("This removes {count} tasks from this computer."),
+                        },
+                        "Clear list",
+                    ),
+                };
+                let mut page = Ask {
+                    title: title.into(),
+                    words,
+                    field: None,
+                    yes: yes.into(),
+                    danger: true,
+                    ready: true,
+                    problem: None,
+                };
+                match ask::show(ctx, &mut page) {
+                    None => return true,
+                    Some(Answer::Close) => {}
+                    Some(Answer::Yes) => {
+                        command = match question {
+                            Question::Remove(task) => Some(Command::Remove(task.clone())),
+                            Question::Clear(tasks) => Some(Command::Clear(tasks.clone())),
+                            Question::Rename(..) => None,
+                        };
+                    }
                 }
-                return None;
-            }
-            Question::Remove(task) => (
-                "Remove this task?",
-                format!("“{}” leaves the list on this computer.", task.title),
-                "Remove task",
-            ),
-            Question::Clear(tasks) => (
-                "Clear the list?",
-                match tasks.len() {
-                    1 => "This removes 1 task from this computer.".to_owned(),
-                    count => format!("This removes {count} tasks from this computer."),
-                },
-                "Clear list",
-            ),
-        };
-        let mut page = Ask {
-            title: title.into(),
-            words,
-            field: None,
-            yes: yes.into(),
-            danger: true,
-            ready: true,
-            problem: None,
-        };
-        match ask::show(ctx, &mut page) {
-            None => {
-                self.asks = Some(question);
-                None
-            }
-            Some(Answer::Close) => None,
-            Some(Answer::Yes) => match question {
-                Question::Remove(task) => Some(Command::Remove(task)),
-                Question::Clear(tasks) => Some(Command::Clear(tasks)),
-                Question::Rename(..) => None,
+                false
             },
-        }
+        );
+        command
     }
 
     /// Another name for a task of a paired computer. Returns whether the
@@ -391,7 +396,8 @@ impl TaskPanel {
         let Some((name, changed)) = self.paired.name(device, id) else {
             return false;
         };
-        let words = std::mem::take(name);
+        // A frame that fails leaves the name as it was.
+        let words = name.clone();
         let mut page = Ask {
             title: "Rename task".into(),
             words: if changed {

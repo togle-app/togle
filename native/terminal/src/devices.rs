@@ -467,9 +467,9 @@ impl PairedSessions {
         let device = self.device.as_deref().unwrap_or_default();
         let host = self.catalog.name(device);
         let server = self.catalog.is_server(device);
-        let before = self.chat.local.draft.clone();
-        let before_quote = self.chat.local.quote.clone();
-        let unsaved = self.chat.draft_unsaved();
+        let began = self.chat.began.take();
+        let began = began.unwrap_or_else(|| (self.chat.local.written(), self.chat.draft_unsaved()));
+        self.chat.began = Some(began.clone());
         let report = match (&self.notice, self.chat_confirmed) {
             (Some(problem), _) => chat::Report::Unavailable(problem),
             (None, Some(_)) => chat::Report::Current,
@@ -491,11 +491,11 @@ impl PairedSessions {
         };
         let shown = ui.push_id((&self.device, key), |ui| show(ui, pane));
         let (pressed, rest) = shown.inner;
+        self.chat.began = None;
+        let (before, unsaved) = began;
         let retry = std::mem::take(&mut self.chat.retry_draft);
         if retry
-            || (!unsaved
-                && (before != self.chat.local.draft || before_quote != self.chat.local.quote)
-                && !self.chat.local.changed_scope)
+            || (!unsaved && before != self.chat.local.written() && !self.chat.local.changed_scope)
         {
             self.save_draft(client);
         }
