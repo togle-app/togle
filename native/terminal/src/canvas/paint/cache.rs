@@ -172,7 +172,12 @@ impl Row {
     }
 
     pub fn matches(&self, cells: &[Cell], selected: impl Fn(usize) -> bool, height: f32) -> bool {
-        if self.height != height || self.cells.len() != cells.len() {
+        // The height is the space between two rounded places. Unless the
+        // scale is a whole number, its last digits differ from row to row,
+        // and a line that only moved would lose its letters. A real change is
+        // at least one pixel.
+        const SAME: f32 = 0.01;
+        if (self.height - height).abs() > SAME || self.cells.len() != cells.len() {
             return false;
         }
         let mut start = 0;
