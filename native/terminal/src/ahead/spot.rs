@@ -2,7 +2,7 @@
 //! of the cursor. How a box is told from other text follows the host's
 //! cli/prompt.
 use super::words::{BREAK, FILL, WRAP, Words, starts_row};
-use std::iter;
+use std::{iter, ops::Range};
 use togle_session::{Cell, CellStyle, ColorSource, Frame, Rgb};
 use unicode_width::UnicodeWidthStr as _;
 
@@ -277,9 +277,19 @@ fn hint(cells: &[Cell]) -> bool {
 }
 
 impl Place {
-    fn find(rows: &[Vec<Cell>], cursor: Option<(usize, usize)>) -> Option<Self> {
+    pub fn find(rows: &[Vec<Cell>], cursor: Option<(usize, usize)>) -> Option<Self> {
         let last = last_row(rows)?;
         Self::edged(rows, last).or_else(|| Self::hermes(rows, last, cursor))
+    }
+
+    /// The rows of the message.
+    pub fn rows(&self) -> Range<usize> {
+        self.top..self.bottom
+    }
+
+    /// Whether a letter in this cell belongs to the message.
+    pub fn holds(&self, (x, y): (usize, usize)) -> bool {
+        self.rows().contains(&y) && x >= self.left
     }
 
     /// ──────────

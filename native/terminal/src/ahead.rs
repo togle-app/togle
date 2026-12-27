@@ -12,6 +12,7 @@ use std::{
 };
 use togle_session::{Cell, CellStyle, Frame};
 
+pub mod caret;
 mod echo;
 mod keys;
 mod pace;
