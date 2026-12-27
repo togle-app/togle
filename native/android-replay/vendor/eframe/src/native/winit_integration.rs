@@ -87,6 +87,12 @@ pub trait WinitApp {
         window_id: WindowId,
     ) -> crate::Result<EventResult>;
 
+    /// Togle: whether the last frame brought no picture, because its window showed the same one
+    /// already. Nothing made it wait for the screen then.
+    fn stood_still(&mut self) -> bool {
+        false
+    }
+
     fn suspended(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult>;
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult>;
