@@ -48,12 +48,14 @@ impl Host {
 mod tests {
     use super::*;
     use crate::{
+        cli::scripted::screen,
         process::Process,
         reach_setup::{
             Caller, Permission, Room, Service,
             standing::fixture::{self, Group},
             while_writing,
         },
+        renderer::Renderer,
         server::{Mutex, connected::Paired, table::MutexGuard},
         workspace::Workspace,
     };
@@ -88,6 +90,7 @@ mod tests {
             the_host_goes_on_while_it_writes_a_screen(&mut phone)?;
             a_screen_that_is_written_does_not_wait_for_the_host(&mut phone)?;
             a_right_ends_while_a_screen_is_written(&mut phone)?;
+            the_host_goes_on_while_a_picture_comes(&mut phone)?;
             a_program_starts_again_while_its_screen_is_written(&mut phone)?;
             letters_come_as_changes(&mut phone)?;
             types(&mut phone)?;
@@ -430,6 +433,64 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
         })
+    }
+
+    /// The renderer of this terminal waits for `meanwhile` before each
+    /// picture. Says what the program had got by then.
+    fn slow(
+        phone: &Phone,
+        shell: u64,
+        meanwhile: impl Fn(&Mutex<Host>) + Send + 'static,
+    ) -> Result<mpsc::Receiver<Vec<u8>>> {
+        let (renderer, asked, show) = Renderer::held();
+        let mut table = phone.host();
+        let state = table.sessions.get_mut(&shell).context("No shell")?;
+        let typed = state.process.draws_with(renderer);
+        drop(table);
+        let host = Arc::clone(&phone.host);
+        let (tell, told) = mpsc::channel();
+        thread::spawn(move || {
+            for () in asked {
+                let _ = tell.send(typed.try_iter().flatten().collect());
+                meanwhile(&host);
+                if show.send(screen("\nwords")).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(told)
+    }
+
+    /// An earlier phone asks for each picture. If the host kept its table
+    /// meanwhile, no picture would come in time.
+    fn the_host_goes_on_while_a_picture_comes(phone: &mut Phone) -> Result<()> {
+        let shell = phone.starts("web", "Slow")?;
+        let ready = Renderer::drawn(Arc::new(std::sync::Mutex::new(screen("\nready"))));
+        let mut table = phone.host();
+        let state = table.sessions.get_mut(&shell).context("No shell")?;
+        drop(state.process.draws_with(ready));
+        drop(table);
+        let lease = phone.opens(shell)?;
+        let told = slow(phone, shell, |host| drop(host.lock().unwrap()))?;
+        let answer = phone.types(&lease, "dir")?;
+        assert!(text(&answer["frame"])?.contains("words"), "{answer}");
+        // The host asks for the picture only after the keys went in.
+        assert_eq!(told.try_recv()?, b"dir");
+        let answer = phone.terminal(json!({"op": "history", "lease": lease, "rows": 3}))?;
+        assert!(text(&answer["frame"])?.contains("words"), "{answer}");
+        assert!(told.try_recv()?.is_empty());
+
+        // Its right ends while the picture is on its way.
+        let device = phone.group.device().to_owned();
+        slow(phone, shell, move |host| {
+            let (device, enabled) = (device.clone(), false);
+            let ends = Action::SetDeviceTerminal { device, enabled };
+            host.lock().unwrap().request(0, ends).unwrap();
+        })?;
+        let answer = phone.terminal(json!({"op": "read", "lease": lease, "from": 0}))?;
+        assert_eq!(answer["code"], "no-access", "{answer}");
+        assert!(answer["frame"].is_null(), "{answer}");
+        phone.may_use_terminals()
     }
 
     /// An agent that goes on has the number that it had before. The phone

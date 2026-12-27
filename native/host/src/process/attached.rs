@@ -243,8 +243,6 @@ fn plain_left(key: &[u8]) -> bool {
     )
 }
 
-// Consume one byte or escape sequence. Mouse reports, cursor-position
-// replies and focus events are forwarded intact without changing the line.
 /// Whether this is a cursor key without its Escape, and nothing else.
 fn cursor_rest(bytes: &[u8]) -> bool {
     match bytes {
@@ -256,6 +254,8 @@ fn cursor_rest(bytes: &[u8]) -> bool {
     }
 }
 
+// Consume one byte or escape sequence. Mouse reports, cursor-position
+// replies and focus events are forwarded intact without changing the line.
 pub(super) fn key_length(bytes: &[u8]) -> Option<usize> {
     match bytes {
         [27] | [27, b'O'] => None,

@@ -1,8 +1,7 @@
 //! What a device gets about a terminal, before its picture is text. The host
-//! only takes the picture while it holds its table. The text of a large screen
-//! takes longer than a key may wait, so it is written after that.
-use super::{change, gone, links, picture, refused, turned_out};
-use crate::renderer::Snapshot;
+//! only asks for the picture while it holds its table. The text of a large
+//! screen takes longer than a key may wait, so it is written after that.
+use super::{Later, change, gone, links, picture, refused, turned_out};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, Weak};
@@ -40,7 +39,7 @@ pub(super) struct Shot {
     pub compressed: bool,
     /// What went out before, if the viewer puts its screens together.
     pub before: Option<Arc<Mutex<Sent>>>,
-    pub snapshot: Snapshot,
+    pub shown: Later,
 }
 
 impl From<Vec<Value>> for Unsent {
@@ -73,10 +72,13 @@ impl Unsent {
                 source: None,
             };
         };
-        let text = shot.text();
         let mut source = shot.source;
-        match text {
-            Ok(text) => {
+        match text(shot.shown, shot.compressed, shot.before) {
+            Ok((text, new)) => {
+                if !new {
+                    // The answer goes out alone.
+                    self.notes.drain(..self.notes.len().saturating_sub(1));
+                }
                 for note in &mut self.notes {
                     super::merge(&mut note["frame"], text.clone());
                 }
@@ -130,24 +132,26 @@ impl Source {
     }
 }
 
-impl Shot {
-    fn text(&self) -> Result<Value> {
-        #[cfg(test)]
-        writes();
-        let screen = self.snapshot.screen();
-        let frame = self.snapshot.frame();
-        let frame = frame.context("This terminal has no screen")?;
-        let view = screen.view.clone().unwrap_or_default();
-        let mut text = json!({});
-        if let Some(before) = &self.before {
-            let mut sent = before.lock().unwrap();
-            change(&mut text, &mut sent, screen.revision, frame, view)?;
-        } else {
-            picture(&mut text, frame, view.cursor, view.pastes, self.compressed)?;
-            links(&mut text, view.marks);
-        }
-        Ok(text)
+/// What belongs into the notes, and whether there is a new picture in it.
+fn text(shown: Later, compressed: bool, before: Option<Arc<Mutex<Sent>>>) -> Result<(Value, bool)> {
+    let (mut text, snapshot) = shown()?;
+    let Some(snapshot) = snapshot else {
+        return Ok((text, false));
+    };
+    #[cfg(test)]
+    writes();
+    let screen = snapshot.screen();
+    let frame = snapshot.frame();
+    let frame = frame.context("This terminal has no screen")?;
+    let view = screen.view.clone().unwrap_or_default();
+    if let Some(before) = before {
+        let mut sent = before.lock().unwrap();
+        change(&mut text, &mut sent, screen.revision, frame, view)?;
+    } else {
+        picture(&mut text, frame, view.cursor, view.pastes, compressed)?;
+        links(&mut text, view.marks);
     }
+    Ok((text, true))
 }
 
 #[cfg(test)]
@@ -181,6 +185,7 @@ fn writes() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer::Snapshot;
     use togle_session::{Cell, CellStyle, Frame, Rgb, Screen};
 
     /// `here` belongs to the view that it comes from.
@@ -206,13 +211,16 @@ mod tests {
             },
             compressed: false,
             before: None,
-            snapshot: Snapshot::owned(Screen {
-                revision: 4,
-                frame: Some(frame),
-                exit_code: None,
-                history_rows: 0,
-                kept: None,
-                view: None,
+            shown: Box::new(|| {
+                let snapshot = Snapshot::owned(Screen {
+                    revision: 4,
+                    frame: Some(frame),
+                    exit_code: None,
+                    history_rows: 0,
+                    kept: None,
+                    view: None,
+                });
+                Ok((json!({}), Some(snapshot)))
             }),
         }
     }

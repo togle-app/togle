@@ -1,7 +1,7 @@
 use super::reports::{Caller, Peer, in_scope, read_id, sees};
 use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
-use crate::process::{InputFull, Tell};
+use crate::process::{InputFull, Tell, picture::Coming};
 use crate::renderer::Snapshot;
 use crate::server::SessionState;
 use crate::terminal_ansi;
@@ -510,11 +510,13 @@ impl Terminals {
                 // Something did not arrive, so nothing builds on it.
                 before.lock().unwrap().clear();
             }
-            match screen(state, id, live.after(), 0) {
+            let coming = state.process.pictures().ask(live.after(), 0);
+            let came = coming.and_then(Coming::wait);
+            match came.and_then(|came| screen(id, came.picture)) {
                 Ok((frame, picture)) => {
                     let new = picture.is_some();
                     live.drawn(frame["next"].as_u64().filter(|_| new), now);
-                    shown = picture.map(|picture| (frame, picture));
+                    shown = new.then_some((frame, picture));
                 }
                 // A program that draws a lot keeps the screen busy.
                 Err(error) if error.is::<Unfit>() => return Err(error),
@@ -527,8 +529,7 @@ impl Terminals {
         let (sent, notice) = (live.sent(), live.notice.take());
         let taken = wants.then(|| live.tell(now));
         let mut frame = lease.word(id, sent);
-        let shot = shown.map(|(shown, snapshot)| {
-            merge(&mut frame, shown);
+        let shot = shown.map(|shown| {
             let source = Source {
                 lease: id.to_owned(),
                 here,
@@ -539,7 +540,7 @@ impl Terminals {
                 source,
                 compressed,
                 before,
-                snapshot,
+                shown: Box::new(|| Ok(shown)),
             }
         });
         if let Some(taken) = taken {
@@ -670,10 +671,10 @@ impl Terminals {
         } else {
             self.update(sessions, root, peer, operation, &note, access)
         };
-        let (mut frame, picture) = match result {
+        let (mut frame, shown) = match result {
             // A followed terminal says with its next screen that it got them.
             Ok(None) => return Ok(Unsent::default()),
-            Ok(Some(shown)) => shown,
+            Ok(Some(answer)) => answer,
             Err(mut error) => {
                 let own = request["lease"].as_str().and_then(|id| {
                     let lease = self.leases.get_mut(id);
@@ -708,11 +709,11 @@ impl Terminals {
             request: Some(id.to_owned()),
             ends: operation == "open",
         };
-        let shot = picture.map(|snapshot| Shot {
+        let shot = shown.map(|shown| Shot {
             source,
             compressed,
             before,
-            snapshot,
+            shown,
         });
         let mut notes = Vec::new();
         if !matches!(operation, "open" | "history") && shot.is_some() {
@@ -728,7 +729,7 @@ impl Terminals {
         root: &Path,
         peer: &Peer<'_>,
         request: &Value,
-    ) -> Result<Option<Shown>> {
+    ) -> Result<Option<Answer>> {
         let primary = read_id(request, "task").context("Invalid primary session")?;
         let session = match request["shell"].as_str() {
             None => primary,
@@ -759,7 +760,8 @@ impl Terminals {
         if follows {
             state.process.watch(&self.tell);
         }
-        let (mut frame, picture) = screen(state, &id, None, 0)?;
+        let came = state.process.pictures().ask(None, 0)?.wait()?;
+        let (mut frame, picture) = screen(&id, came.picture)?;
         let live = follows.then(|| {
             frame["live"] = json!(true);
             frame["attempts"] = json!(attempt.is_some());
@@ -793,7 +795,8 @@ impl Terminals {
                 here: Arc::default(),
             },
         );
-        Ok(Some((frame, picture)))
+        let shown: Later = Box::new(|| Ok((json!({}), picture)));
+        Ok(Some((frame, Some(shown))))
     }
 
     /// A view that is open already, for tests without a screen.
@@ -831,7 +834,7 @@ impl Terminals {
         operation: &str,
         note: &Value,
         access: &TerminalAccess<'_>,
-    ) -> Result<Option<Shown>> {
+    ) -> Result<Option<Answer>> {
         let request = &note["request"];
         let id = request["lease"]
             .as_str()
@@ -881,11 +884,15 @@ impl Terminals {
                 .context("Invalid terminal history position")?;
             lease.until = peer.now.saturating_add(LEASE);
             let printed = request["printed"].as_u64();
-            let read = |rows| -> Result<_> {
-                let shown = screen(state, id, None, rows)?;
-                Ok((shown.0["scrolled"].as_u64().unwrap_or_default(), shown))
-            };
-            return page(rows as u32, printed, read).map(Some);
+            let (id, pictures) = (id.to_owned(), state.process.pictures());
+            let frame = json!({"lease": id});
+            let shown: Later = Box::new(move || {
+                page(rows as u32, printed, |rows| {
+                    let shown = screen(&id, pictures.ask(None, rows)?.wait()?.picture)?;
+                    Ok((shown.0["scrolled"].as_u64().unwrap_or_default(), shown))
+                })
+            });
+            return Ok(Some((frame, Some(shown))));
         }
         let after = request["from"]
             .as_u64()
@@ -948,11 +955,15 @@ impl Terminals {
             let sent = live.sent();
             return Ok((operation != "sync").then(|| (lease.word(id, sent), None)));
         }
-        let (mut frame, picture) = screen(state, id, Some(after), 0)?;
+        // The host asks after the keys went in, and nobody else waits with it.
+        let coming = state.process.pictures().ask(Some(after), 0)?;
+        let id = id.to_owned();
+        let mut frame = json!({"lease": id});
         if let Some(note) = notice {
             frame["inputNotice"] = json!(note);
         }
-        Ok(Some((frame, picture)))
+        let shown: Later = Box::new(move || screen(&id, coming.wait()?.picture));
+        Ok(Some((frame, Some(shown))))
     }
 }
 
@@ -1084,11 +1095,14 @@ fn window(
 /// The text of the picture is still missing.
 type Shown = (Value, Option<Snapshot>);
 
-fn screen(state: &SessionState, lease: &str, after: Option<u64>, rows_back: u32) -> Result<Shown> {
-    let snapshot = state
-        .process
-        .snapshot(after, rows_back)?
-        .context("This terminal has no screen")?;
+/// The same for whoever writes the answer. That can wait for the renderer, so
+/// never call it while the host holds its table.
+type Later = Box<dyn FnOnce() -> Result<Shown>>;
+
+/// What the host knows at once, and what follows without it.
+type Answer = (Value, Option<Later>);
+
+fn screen(lease: &str, snapshot: Snapshot) -> Result<Shown> {
     let screen = snapshot.screen();
     let revision = screen.revision;
     let Some(frame) = snapshot.frame() else {

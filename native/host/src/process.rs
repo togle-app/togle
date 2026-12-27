@@ -1,5 +1,7 @@
 pub(crate) mod ahead;
 mod attached;
+#[cfg(feature = "reach-setup")]
+pub(crate) mod picture;
 mod shell;
 mod status;
 use crate::renderer::{Renderer, Snapshot, patience};
@@ -229,13 +231,17 @@ impl ScreenRead {
             (output.exit_code, output.revision)
         };
         let snapshot = self.renderer.read(revision, history_rows, viewer)?;
+        self.inspect(history_rows, observed, &snapshot);
+        Ok((snapshot, exit_code))
+    }
+
+    fn inspect(&self, history_rows: u32, observed: u64, snapshot: &Snapshot) {
         if history_rows == 0
             && self.program
             && let Some(frame) = snapshot.frame()
         {
             self.inspect_program(observed, frame);
         }
-        Ok((snapshot, exit_code))
     }
 }
 
@@ -1345,9 +1351,15 @@ impl Process {
         provider: Provider,
         renderer: Renderer,
     ) -> mpsc::Receiver<Vec<u8>> {
-        let (input, typed) = mpsc::sync_channel(32);
         let profile = serde_json::json!({"provider": provider, "id": "test", "name": "Test"});
         self.session.cli = Some(serde_json::from_value(profile).unwrap());
+        self.draws_with(renderer)
+    }
+
+    /// What is typed into it comes out of the returned end.
+    #[cfg(test)]
+    pub(crate) fn draws_with(&mut self, renderer: Renderer) -> mpsc::Receiver<Vec<u8>> {
+        let (input, typed) = mpsc::sync_channel(32);
         let line = Arc::new(Line {
             attached: Mutex::default(),
             transcript: Arc::default(),
@@ -1383,19 +1395,6 @@ impl Process {
         self.screen_read()
             .map(|reader| reader.read(revision, history_rows, None))
             .transpose()
-    }
-
-    /// The same for someone who reads the picture later, without the host.
-    #[cfg(feature = "reach-setup")]
-    pub(crate) fn snapshot(
-        &self,
-        revision: Option<u64>,
-        history_rows: u32,
-    ) -> Result<Option<Snapshot>> {
-        self.looked();
-        let read = self.screen_read();
-        let read = read.map(|reader| reader.snapshot(revision, history_rows, false));
-        Ok(read.transpose()?.map(|(snapshot, _)| snapshot))
     }
 
     pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {
