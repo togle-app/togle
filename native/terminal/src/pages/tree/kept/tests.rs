@@ -306,8 +306,10 @@ fn a_kept_tree_looks_and_acts_like_one_that_is_made_in_each_frame() {
 
         // The same row takes more than one press.
         let press = TreeAction::Session("row-4".into());
-        assert_eq!(both.click(&tree, four), [press.clone()]);
-        assert_eq!(both.click(&tree, four), [press]);
+        for _ in 0..2 {
+            let pressed = both.click(&tree, four);
+            assert_eq!(pressed, std::slice::from_ref(&press));
+        }
 
         // The words beside the pointer come after a while, and also again.
         for _ in 0..2 {
@@ -405,7 +407,8 @@ fn the_letters_are_right_after_egui_made_their_picture_anew() {
 
 #[test]
 fn what_changes_in_the_tree_shows_in_the_next_frame() {
-    let changes: [(&str, fn(&mut Tree)); 15] = [
+    type Change = fn(&mut Tree);
+    let changes: [(&str, Change); 15] = [
         ("works", |tree| {
             session(tree, 0).state = Some(State::Working)
         }),
@@ -471,7 +474,8 @@ fn what_changes_in_the_tree_shows_in_the_next_frame() {
 fn another_room_scale_theme_or_kind_of_window_lays_the_tree_out_again() {
     let mut both = Both::new();
     let tree = Rc::new(work(40));
-    let changes: [(&str, fn(&mut Both)); 6] = [
+    type Change = fn(&mut Both);
+    let changes: [(&str, Change); 6] = [
         ("width", |both| both.room.x = 311.),
         ("height", |both| both.room.y = 420.),
         ("theme", |both| both.each(|ctx| ctx.set_theme(Theme::Light))),
