@@ -19,6 +19,7 @@ use std::{
 };
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     pages::goals::choose::Agent,
     pages::tree::{
         Starters,
@@ -366,14 +367,20 @@ impl Launcher {
     }
 
     fn show_folders(&mut self, ctx: &Context) {
-        let Some(mut state) = self.agents.dialogs.folders.take() else {
-            return;
-        };
+        lend::open(
+            self,
+            |window| &mut window.agents.dialogs.folders,
+            |window, folder| window.draw_folders(ctx, folder),
+        );
+    }
+
+    /// Returns whether the dialog stays.
+    fn draw_folders(&mut self, ctx: &Context, state: &mut Folder) -> bool {
         let device = state.device.clone();
         let names = self.profile_names();
         // Nobody pins a folder for a profile that is gone.
         state.account.take_if(|one| !names.contains(one));
-        let mut page = self.folders_page(&state);
+        let mut page = self.folders_page(state);
         let actions = folders::show(ctx, &mut page);
         state.path = std::mem::take(&mut page.path);
         let device = device.as_deref();
@@ -414,7 +421,7 @@ impl Launcher {
                         Kind::Agent
                     };
                     self.new_session(ctx, spot, kind);
-                    return;
+                    return false;
                 }
                 FoldersAction::Recent(index) => {
                     if let Some(path) = page.recent.get(index) {
@@ -434,11 +441,11 @@ impl Launcher {
                         state.path = folder.display().to_string();
                     }
                 }
-                FoldersAction::Close => return,
+                FoldersAction::Close => return false,
             }
             ctx.request_repaint();
         }
-        self.agents.dialogs.folders = Some(state);
+        true
     }
 
     /// The agent that runs in the session, which takes the task.
@@ -450,9 +457,20 @@ impl Launcher {
     }
 
     fn show_link(&mut self, ctx: &Context) {
-        let Some(mut state) = self.agents.dialogs.link.take() else {
-            return;
-        };
+        let mut keeps = false;
+        let closed = lend::open(
+            self,
+            |window| &mut window.agents.dialogs.link,
+            |window, link| window.draw_link(ctx, link, &mut keeps),
+        );
+        if let Some(link) = closed.filter(|_| keeps) {
+            self.agents.dialogs.keep_link(link);
+        }
+    }
+
+    /// Returns whether the dialog stays. `keeps` tells whether its words stay
+    /// when it doesn't.
+    fn draw_link(&mut self, ctx: &Context, state: &mut Link, keeps: &mut bool) -> bool {
         state.take_tasks(&self.client);
         let place = Place::Local(state.id);
         let geni = self.leads().iter().any(|one| one.place == place);
@@ -549,14 +567,14 @@ impl Launcher {
                 LinkAction::Task(Took::More(_)) | LinkAction::Agent(Took::More(_)) => {}
                 LinkAction::AddAgent => {
                     self.new_session(ctx, Spot::default(), Kind::Agent);
-                    return;
+                    return false;
                 }
                 LinkAction::Repair => {}
                 // A second press starts nothing while the first one runs.
                 LinkAction::Start if ready && !waits => {
                     let course = match running {
-                        true => Ok(self.send_to_agent(&state, existing.as_ref())),
-                        false => self.start_for_task(&state, existing.as_ref(), &folder),
+                        true => Ok(self.send_to_agent(state, existing.as_ref())),
+                        false => self.start_for_task(state, existing.as_ref(), &folder),
                     };
                     state.problem = None;
                     match course {
@@ -574,13 +592,13 @@ impl Launcher {
                 }
                 LinkAction::Start => {}
                 LinkAction::Close => {
-                    self.agents.dialogs.keep_link(state);
-                    return;
+                    *keeps = true;
+                    return false;
                 }
             }
             ctx.request_repaint();
         }
-        self.agents.dialogs.link = Some(state);
+        true
     }
 
     /// Links the task to the agent that runs and gives it the instructions.
@@ -733,9 +751,15 @@ impl Launcher {
     }
 
     fn show_unlink(&mut self, ctx: &Context) {
-        let Some(mut state) = self.agents.dialogs.unlink.take() else {
-            return;
-        };
+        lend::open(
+            self,
+            |window| &mut window.agents.dialogs.unlink,
+            |window, unlink| window.draw_unlink(ctx, unlink),
+        );
+    }
+
+    /// Returns whether the dialog stays.
+    fn draw_unlink(&mut self, ctx: &Context, state: &mut Unlink) -> bool {
         let (device, session, computer) = match &state.place {
             Place::Local(id) => (None, Some(*id), self.here()),
             Place::Paired { device, key } => {
@@ -811,14 +835,14 @@ impl Launcher {
                     if let Some((target, _)) = &link {
                         self.go_to_task(ctx, target.clone());
                     }
-                    return;
+                    return false;
                 }
                 UnlinkAction::Repair => {}
-                UnlinkAction::Close => return,
+                UnlinkAction::Close => return false,
             }
             ctx.request_repaint();
         }
-        self.agents.dialogs.unlink = Some(state);
+        true
     }
 
     fn show_note(&mut self, ctx: &Context) {

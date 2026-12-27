@@ -7,6 +7,7 @@ use super::{
 use crate::{geni::Destination, meetings::UpcomingKey, services::LetterKey, tasks::TaskTarget};
 use eframe::egui::Context;
 use togle_native_terminal::{
+    lend,
     pages::{
         frame::{Found, Jump, JumpAction, Tab, find, jump},
         tree::start::Kind,
@@ -145,9 +146,15 @@ impl Launcher {
     }
 
     pub(super) fn show_jump(&mut self, ctx: &Context) {
-        let Some(mut open) = self.jump.take() else {
-            return;
-        };
+        lend::open(
+            self,
+            |window| &mut window.jump,
+            |window, open| window.draw_jump(ctx, open),
+        );
+    }
+
+    /// Returns whether it stays open.
+    fn draw_jump(&mut self, ctx: &Context, open: &mut Open) -> bool {
         let before = open.text.clone();
         let fits: Vec<&Found> = open.fits.iter().map(|at| &open.all[*at]).collect();
         let shown = Jump {
@@ -163,7 +170,7 @@ impl Launcher {
         }
         for action in seen.actions {
             let at = match action {
-                JumpAction::Close => return,
+                JumpAction::Close => return false,
                 JumpAction::Choose(at) => {
                     if !typed {
                         open.chosen = at;
@@ -178,12 +185,12 @@ impl Launcher {
             };
             match open.leads(at) {
                 Some(goes) => self.follow_jump(ctx, goes),
-                None => self.geni.ask(open.text),
+                None => self.geni.ask(open.text.clone()),
             }
             ctx.request_repaint();
-            return;
+            return false;
         }
-        self.jump = Some(open);
+        true
     }
 
     /// Everything that Jump to finds, with where it leads.

@@ -36,23 +36,24 @@ pub fn taken<O: ?Sized, T, R>(
 }
 
 /// The same for something that is open or not, such as a dialog. `draw` says
-/// whether it stays. When it closes, its place keeps what `draw` put there, so
-/// one dialog can open the next one. A panic closes nothing.
+/// whether it stays. This returns the one that closes. Its place keeps what
+/// `draw` put there then, so one dialog can open the next one. A panic closes
+/// nothing.
 pub fn open<O: ?Sized, T>(
     owner: &mut O,
     place: impl Fn(&mut O) -> &mut Option<T>,
     draw: impl FnOnce(&mut O, &mut T) -> bool,
-) {
-    let Some(mut open) = place(owner).take() else {
-        return;
-    };
+) -> Option<T> {
+    let mut open = place(owner).take()?;
     let drawn = catch_unwind(AssertUnwindSafe(|| draw(owner, &mut open)));
-    if !matches!(drawn, Ok(false)) {
-        *place(owner) = Some(open);
+    if matches!(drawn, Ok(false)) {
+        return Some(open);
     }
+    *place(owner) = Some(open);
     if let Err(panic) = drawn {
         resume_unwind(panic);
     }
+    None
 }
 
 #[cfg(test)]
@@ -100,8 +101,11 @@ mod tests {
         part(page, |page| &mut page.draft, draw)
     }
 
-    fn lend_dialog(page: &mut Page, draw: impl FnOnce(&mut Page, &mut String) -> bool) {
-        open(page, |page| &mut page.dialog, draw);
+    fn lend_dialog(
+        page: &mut Page,
+        draw: impl FnOnce(&mut Page, &mut String) -> bool,
+    ) -> Option<String> {
+        open(page, |page| &mut page.dialog, draw)
     }
 
     #[test]
@@ -139,17 +143,20 @@ mod tests {
         });
         assert_eq!(page.dialog.as_deref(), Some("One!"));
 
-        assert!(fails(|| lend_dialog(&mut page, |page, _| {
-            page.dialog = None;
-            panic!("made up");
-        })));
+        assert!(fails(|| {
+            lend_dialog(&mut page, |page, _| {
+                page.dialog = None;
+                panic!("made up");
+            });
+        }));
         assert_eq!(page.dialog.as_deref(), Some("One!"));
 
         // One dialog opens the next one.
-        lend_dialog(&mut page, |page, _| {
+        let closed = lend_dialog(&mut page, |page, _| {
             page.dialog = Some("Two".into());
             false
         });
+        assert_eq!(closed.as_deref(), Some("One!"));
         assert_eq!(page.dialog.as_deref(), Some("Two"));
 
         lend_dialog(&mut page, |_, _| false);
