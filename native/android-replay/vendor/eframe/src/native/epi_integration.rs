@@ -160,7 +160,7 @@ pub fn create_storage_with_file(_file: impl Into<PathBuf>) -> Option<Box<dyn epi
 // ----------------------------------------------------------------------------
 
 thread_local! {
-    /// Togle: how many passes of egui are open, one inside the other. The window of a window
+    /// Togle: how many passes of egui can be open, one inside the other. The window of a window
     /// draws in a pass of its own.
     static OPEN_PASSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
@@ -172,22 +172,28 @@ pub fn run_passes(
     mut run_ui: impl FnMut(&egui::Context),
 ) -> egui::FullOutput {
     let around = OPEN_PASSES.get();
-    let output = ctx.run(input, |ctx| {
-        OPEN_PASSES.set(around + 1);
-        run_ui(ctx);
-    });
+    // egui can also panic while it begins the pass.
+    OPEN_PASSES.set(around + 1);
+    let output = ctx.run(input, |ctx| run_ui(ctx));
     OPEN_PASSES.set(around);
     output
 }
 
 /// Togle: ends the passes that a panic left open, so that the next frame can begin. What they
 /// changed about textures still counts, because egui tells it only once. `None` when egui itself
-/// can't go on.
+/// can't go on. To end a pass that never began does no harm.
 fn end_open_passes(ctx: &egui::Context) -> Option<egui::FullOutput> {
     let mut left = egui::FullOutput::default();
     while OPEN_PASSES.get() > 0 {
         OPEN_PASSES.set(OPEN_PASSES.get() - 1);
-        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.end_pass()));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // egui takes the keyboard from a widget that wasn't drawn. This one had no chance.
+            if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+                let place = ctx.read_response(focused).map(|widget| widget.rect);
+                ctx.check_for_id_clash(focused, place.unwrap_or(egui::Rect::ZERO), "");
+            }
+            ctx.end_pass()
+        }));
         left.append(ended.ok()?);
     }
     Some(left)
@@ -203,9 +209,6 @@ pub struct EpiIntegration {
     is_first_frame: bool,
     pub egui_ctx: egui::Context,
     pending_full_output: egui::FullOutput,
-
-    /// Togle: textures that the graphics device doesn't have yet.
-    unsent_textures: egui::TexturesDelta,
 
     /// When set, it is time to close the native window.
     close: bool,
@@ -263,7 +266,6 @@ impl EpiIntegration {
             last_auto_save: Instant::now(),
             egui_ctx,
             pending_full_output: Default::default(),
-            unsent_textures: Default::default(),
             close: false,
             can_drag_window: false,
             #[cfg(feature = "persistence")]
@@ -393,36 +395,17 @@ impl EpiIntegration {
         }
 
         self.pending_full_output.append(full_output);
-        let full_output = std::mem::take(&mut self.pending_full_output);
-        self.unsent_textures.clone_from(&full_output.textures_delta);
-        full_output
+        std::mem::take(&mut self.pending_full_output)
     }
 
-    /// Togle: the graphics device took the textures of this frame.
-    pub fn textures_sent(&mut self) {
-        self.unsent_textures.clear();
-    }
-
-    /// Togle: takes what no graphics device got yet.
-    #[cfg(feature = "wgpu")]
-    pub fn take_unsent_textures(&mut self) -> egui::TexturesDelta {
-        let mut unsent = std::mem::take(&mut self.unsent_textures);
-        unsent.append(std::mem::take(&mut self.pending_full_output.textures_delta));
-        unsent
-    }
-
-    /// Togle: brings egui back in order after a panic in a frame. `false` when that failed.
-    pub fn frame_panicked(&mut self) -> bool {
-        self.pending_full_output
-            .textures_delta
-            .append(std::mem::take(&mut self.unsent_textures));
-        let Some(left) = end_open_passes(&self.egui_ctx) else {
-            return false;
-        };
+    /// Togle: brings egui back in order after a panic in a frame, and tells what that frame
+    /// changed about the textures. `None` when that failed.
+    pub fn frame_panicked(&mut self) -> Option<egui::TexturesDelta> {
+        let left = end_open_passes(&self.egui_ctx)?;
         self.pending_full_output.append(left);
         // Its shapes were never complete.
         self.pending_full_output.shapes.clear();
-        true
+        Some(std::mem::take(&mut self.pending_full_output.textures_delta))
     }
 
     pub fn report_frame_time(&mut self, seconds: f32) {

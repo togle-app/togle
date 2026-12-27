@@ -515,10 +515,6 @@ impl eframe::App for Window {
         self.header(ctx, Default::default());
         self.terminals(ctx);
     }
-
-    fn graphics_again(&mut self, state: &eframe::egui_wgpu::RenderState) {
-        graphics::outlive_errors(state);
-    }
 }
 
 impl Window {
@@ -825,6 +821,7 @@ fn main() -> Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: graphics::options(software),
+        on_graphics_error: Some(std::sync::Arc::new(graphics::note)),
         viewport,
         ..Default::default()
     };
@@ -833,9 +830,6 @@ fn main() -> Result<()> {
         options,
         Box::new(move |context| {
             togle_native_terminal::theme::apply_desktop(&context.egui_ctx);
-            if let Some(state) = &context.wgpu_render_state {
-                graphics::outlive_errors(state);
-            }
             Ok(app)
         }),
     );
