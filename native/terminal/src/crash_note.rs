@@ -1,4 +1,7 @@
-//! Where and how a window ended when nobody closed it.
+//! What went wrong in a window, and how it ended when nobody closed it.
+//!
+//! A window can live on after a panic or an error of the graphics. A note of
+//! one never says that the window ended.
 //!
 //! The text of a panic can hold words of a person or a conversation. So a note
 //! has the place in the code and the functions on the way there, and of the
@@ -15,16 +18,21 @@ use std::{
     backtrace::Backtrace,
     ffi::OsStr,
     fs::{self, File, TryLockError},
+    hash::{DefaultHasher, Hash, Hasher},
     io::{self, ErrorKind},
     panic::PanicHookInfo,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use togle_native_terminal::theme::save_desktop_setting;
 
 /// The notes, in the data folder of the window.
-const FILE: &str = "window-ends.txt";
+const FILE: &str = "window-notes.txt";
 /// The folder with the marks of open windows. `dev.ps1` knows this name too.
 const MARKS: &str = "open-windows";
 /// The file keeps this many notes.
@@ -34,11 +42,18 @@ const WAY: usize = 60;
 const LONGEST: usize = 160;
 /// The thread that writes a note about another thread.
 const WRITER: &str = "togle-crash-note";
-/// A thread that panics waits this long for its note.
+/// A thread that panics waits this long at most until its place is safe. On a
+/// busy disk the note comes later, and the end of the program waits for it.
+const MOMENT: Duration = Duration::from_millis(50);
+/// A program that ends waits this long at most for its last notes.
 const PATIENCE: Duration = Duration::from_secs(3);
+/// The same place gets no second note within this time.
+const ONCE: Duration = Duration::from_secs(1);
+/// Begins the last line of a note about something that came more than once.
+const AGAIN_AT: &str = "\n  again, the last time: ";
 /// Another window can write for a moment, or a virus scanner looks at a file.
-const TURN: Duration = Duration::from_secs(1);
-const TAKEN: Duration = Duration::from_millis(200);
+const TURN: Duration = Duration::from_millis(2_500);
+const TAKEN: Duration = Duration::from_millis(500);
 const AGAIN: Duration = Duration::from_millis(10);
 /// The start of a process comes from the system. Linux rounds it.
 const SAME_START: u64 = 2_000;
@@ -102,6 +117,18 @@ const KINDS: &[&str] = &[
     "wgpu error",
 ];
 const OTHER_KIND: &str = "another text, which is not kept";
+/// The program stops at once after a panic of this kind.
+const LAST: [&str; 2] = [
+    "panic in a function that cannot unwind",
+    "panic in a destructor during cleanup",
+];
+
+/// The notes of the window of this program.
+static NOTES: OnceLock<Notes> = OnceLock::new();
+/// How many threads write a note now.
+static WRITERS: AtomicUsize = AtomicUsize::new(0);
+/// What got a note within the last second.
+static RECENT: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
 
 fn kind(text: Option<&str>) -> &'static str {
     let known = |text: &str| KINDS.iter().find(|kind| text.starts_with(**kind)).copied();
@@ -147,6 +174,7 @@ pub(crate) fn watch() -> Option<OpenWindow> {
         folder: togle_native_host::dev_home().ok()?,
         build: build(),
     };
+    let _ = NOTES.set(notes.clone());
     let own = notes.clone();
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
@@ -156,6 +184,65 @@ pub(crate) fn watch() -> Option<OpenWindow> {
     let _ = notes.settle();
     let mark = notes.mark().ok();
     Some(OpenWindow { notes, mark })
+}
+
+/// Writes down an error of the graphics. The window goes on, so this waits for
+/// nothing. Any thread can call it, also with locks of the graphics.
+#[allow(dead_code)] // The error handler of the graphics calls it.
+pub(crate) fn graphics(kind: &'static str) {
+    let Some(notes) = NOTES.get().filter(|_| !just_now(&kind)) else {
+        return;
+    };
+    let notes = notes.clone();
+    beside(move || {
+        let lines = [("kind", kind), ("build", &notes.build)];
+        let what = "an error of the graphics";
+        let note = note(&now(), std::process::id(), what, &lines);
+        let _ = notes.complete("", &note);
+    });
+}
+
+/// Runs `work` on a thread of its own. The program waits for it at its end.
+fn beside(work: impl FnOnce() + Send + 'static) -> bool {
+    struct Writing;
+    impl Drop for Writing {
+        fn drop(&mut self) {
+            WRITERS.fetch_sub(1, Ordering::Release);
+        }
+    }
+    WRITERS.fetch_add(1, Ordering::Relaxed);
+    let writing = Writing;
+    let writer = std::thread::Builder::new().name(WRITER.to_owned());
+    let started = writer.spawn(move || {
+        let _writing = writing;
+        work();
+    });
+    started.is_ok()
+}
+
+/// Waits for the notes that are on their way.
+fn finish(limit: Duration) {
+    let late = Instant::now() + limit;
+    while WRITERS.load(Ordering::Acquire) > 0 && Instant::now() < late {
+        std::thread::sleep(AGAIN);
+    }
+}
+
+/// Whether the same thing got a note within the last second. It never waits,
+/// because the thread that asks can be one that panics.
+fn just_now(what: &impl Hash) -> bool {
+    let Ok(mut recent) = RECENT.try_lock() else {
+        return false;
+    };
+    let mut hash = DefaultHasher::new();
+    what.hash(&mut hash);
+    let what = hash.finish();
+    recent.retain(|(_, at)| at.elapsed() < ONCE);
+    let known = recent.iter().any(|(one, _)| *one == what);
+    if !known {
+        recent.push((what, Instant::now()));
+    }
+    known
 }
 
 /// Goes when the window ends in an ordinary way.
@@ -169,12 +256,13 @@ impl OpenWindow {
     pub fn failed(&self, error: &Error) {
         let lines = [("kind", reason(error)), ("build", &self.notes.build)];
         let note = note(&now(), std::process::id(), "an error of the window", &lines);
-        let _ = self.notes.put("", &note);
+        let _ = self.notes.complete("", &note);
     }
 }
 
 impl Drop for OpenWindow {
     fn drop(&mut self) {
+        finish(PATIENCE);
         // After a panic the mark waits for the exit code.
         if !std::thread::panicking()
             && let Some(mark) = &self.mark
@@ -192,24 +280,24 @@ struct Notes {
 
 impl Notes {
     /// Runs on the thread that panics, with all the locks that this one holds.
-    /// So another thread does the work, and a panic there does no harm. This
-    /// one waits for it, but not for ever.
+    /// So another thread does the work, and a panic there does no harm.
+    ///
+    /// The window can live on after a panic. So this one waits only until the
+    /// place is on the disk, and the names of the functions follow.
     fn panicked(&self, panic: &PanicHookInfo<'_>) {
         let thread = std::thread::current();
         let thread = thread.name().unwrap_or("without a name");
-        if thread == WRITER {
+        let place = panic.location();
+        if thread == WRITER || just_now(&place.map(|at| (at.file(), at.line(), at.column()))) {
             return;
         }
         let thread = thread.to_owned();
-        let place = panic
-            .location()
-            .map(|place| (place.file().to_owned(), place.line(), place.column()));
+        let place = place.map(|at| (at.file().to_owned(), at.line(), at.column()));
         let kind = kind(panic.payload_as_str());
         let stack = Backtrace::force_capture();
         let notes = self.clone();
-        let (done, wait) = mpsc::sync_channel::<()>(1);
-        let work = move || {
-            let _done = done;
+        let (safe, wait) = mpsc::sync_channel(1);
+        let writes = beside(move || {
             let place = place.map_or_else(String::new, |(file, line, column)| {
                 format!("{}:{line}:{column}", in_the_code(&file))
             });
@@ -220,10 +308,14 @@ impl Notes {
                 ("build", &notes.build),
             ];
             let note = note(&now(), std::process::id(), "a panic", &lines);
-            // The place is safe before the slow search for the names begins.
-            if notes.put("", &note).is_err() {
+            let begun = notes.begin(&note);
+            let _ = safe.send(());
+            if begun.is_err() {
                 return;
             }
+            // The hook from before prints now. The search for the names holds
+            // a lock that it needs.
+            std::thread::sleep(AGAIN);
             let stack = stack.to_string();
             let names = way(&stack);
             let names = if names.is_empty() {
@@ -231,22 +323,47 @@ impl Notes {
             } else {
                 names.join("\n       ")
             };
-            let _ = notes.put(&note, &format!("{note}\n  way: {names}"));
-        };
-        let writer = std::thread::Builder::new().name(WRITER.to_owned());
-        if writer.spawn(work).is_ok() {
-            let _ = wait.recv_timeout(PATIENCE);
+            let _ = notes.complete(&note, &format!("{note}\n  way: {names}"));
+        });
+        if writes {
+            let _ = wait.recv_timeout(MOMENT);
+        }
+        // The program stops right after these.
+        if LAST.contains(&kind) {
+            finish(PATIENCE);
         }
     }
 
-    /// Puts a note at the end, or in the place of an `earlier` one.
-    fn put(&self, earlier: &str, note: &str) -> io::Result<()> {
+    /// Writes down what is known at once. A place that this window has a note
+    /// of already is safe.
+    fn begin(&self, note: &str) -> io::Result<()> {
         // A note without a turn is better than none.
         let _turn = self.turn().ok();
         let mut notes = self.read()?;
-        match notes.iter_mut().rfind(|one| *one == earlier) {
-            Some(one) => *one = note.to_owned(),
-            None => notes.push(note.to_owned()),
+        if notes.iter().any(|one| said(one).starts_with(said(note))) {
+            return Ok(());
+        }
+        notes.push(note.to_owned());
+        self.save(&notes)
+    }
+
+    /// Puts the `whole` note in the place of the one that is `begun`. When it
+    /// says the same as an earlier one of this window, that one gets the time.
+    /// So a page that fails again and again does not push out other notes.
+    fn complete(&self, begun: &str, whole: &str) -> io::Result<()> {
+        let _turn = self.turn().ok();
+        let mut notes = self.read()?;
+        let same = |one: &String| {
+            let first = one.split(AGAIN_AT).next().unwrap_or_default();
+            said(first) == said(whole)
+        };
+        if let Some(one) = notes.iter_mut().rfind(|one| same(one)) {
+            let first = one.split(AGAIN_AT).next().unwrap_or_default();
+            *one = format!("{first}{AGAIN_AT}{}", now());
+        } else if let Some(one) = notes.iter_mut().rfind(|one| *one == begun) {
+            *one = whole.to_owned();
+        } else {
+            notes.push(whole.to_owned());
         }
         self.save(&notes)
     }
@@ -290,8 +407,8 @@ impl Notes {
         Ok(mark)
     }
 
-    /// One window at a time changes the notes. Its turn ends with this file.
-    fn turn(&self) -> io::Result<File> {
+    /// One window at a time changes the notes.
+    fn turn(&self) -> io::Result<Turn> {
         let folder = self.folder.join(MARKS);
         fs::create_dir_all(&folder)?;
         let mut turn = File::options();
@@ -300,7 +417,7 @@ impl Notes {
         let late = Instant::now() + TURN;
         loop {
             match turn.try_lock() {
-                Ok(()) => return Ok(turn),
+                Ok(()) => return Ok(Turn(turn)),
                 Err(TryLockError::WouldBlock) if Instant::now() < late => {
                     std::thread::sleep(AGAIN);
                 }
@@ -326,6 +443,15 @@ impl Notes {
         let last = notes[notes.len().saturating_sub(MOST)..].join("\n\n");
         let path = self.folder.join(FILE);
         patient(|| save_desktop_setting(&path, &last))
+    }
+}
+
+struct Turn(File);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // Windows frees the lock of a closed file at some later time.
+        let _ = self.0.unlock();
     }
 }
 
@@ -402,6 +528,11 @@ fn note(at: &str, pid: u32, what: &str, lines: &[(&str, &str)]) -> String {
         note = note + "\n  " + name + ": " + &one_line(value);
     }
     note
+}
+
+/// A note without its time.
+fn said(note: &str) -> &str {
+    note.split_once(", ").map_or(note, |(_, said)| said)
 }
 
 fn one_line(text: &str) -> String {

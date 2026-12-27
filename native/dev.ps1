@@ -82,7 +82,7 @@ function Get-DevExecutable([string] $Name) {
 
 # A window that ends in an ordinary way removes its mark. A mark that is still
 # there gets the time and the exit code. The next window writes both into
-# window-ends.txt. terminal/src/crash_note.rs reads this line.
+# window-notes.txt. terminal/src/crash_note.rs reads this line.
 function Add-DevWindowEnd([Diagnostics.Process] $Window) {
     try {
         $data = if ($env:TOGLE_NATIVE_DEV_DATA) { $env:TOGLE_NATIVE_DEV_DATA } else { Join-Path $env:LOCALAPPDATA 'togle-native-dev' }

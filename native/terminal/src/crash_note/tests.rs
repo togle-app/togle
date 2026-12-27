@@ -37,9 +37,26 @@ fn a_window_that_ends() {
             assert!(thread.join().is_err());
         }
         "threads" => {
-            let work = || std::thread::spawn(the_place_of_the_fault);
-            let threads: Vec<_> = (0..4).map(|_| work()).collect();
+            let places: [fn(); 2] = [|| panic!("one"), || panic!("two")];
+            let threads = places.map(std::thread::spawn);
             assert!(threads.into_iter().all(|thread| thread.join().is_err()));
+        }
+        // A page that fails in each frame, while the window goes on.
+        "frames" => {
+            let mut longest = Duration::ZERO;
+            for _ in 0..25 {
+                let since = Instant::now();
+                assert!(std::panic::catch_unwind(the_place_of_the_fault).is_err());
+                longest = longest.max(since.elapsed());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::fs::write(folder.join("longest"), longest.as_millis().to_string()).unwrap();
+        }
+        "graphics" => {
+            for _ in 0..3 {
+                graphics("the device is lost");
+                graphics("no memory");
+            }
         }
         "error" => {
             let error = Error::AppCreation(std::env::var(SECRET).unwrap().into());
@@ -247,18 +264,69 @@ fn a_panic_on_another_thread_names_that_thread() {
 fn windows_that_write_at_once_lose_no_note() {
     let data = data();
     let start = || window(data.path(), "threads").spawn().unwrap();
-    let windows: Vec<_> = (0..4).map(|_| start()).collect();
+    let windows: Vec<_> = (0..3).map(|_| start()).collect();
     for window in windows {
         assert!(window.wait_with_output().unwrap().status.success());
     }
     let text = written(data.path());
-    // Panics of one place in the same second have the same first lines.
     let notes: Vec<_> = text.split("\n\n").collect();
-    assert_eq!(notes.len(), 16, "{text}");
+    assert_eq!(notes.len(), 6, "{text}");
     for note in notes {
         assert_eq!(note.matches(": a panic\n").count(), 1, "{note}");
         assert_eq!(note.matches("\n  way: ").count(), 1, "{note}");
     }
+}
+
+#[test]
+fn a_window_that_goes_on_after_a_panic_has_one_note_and_no_end() {
+    let data = data();
+    assert!(run(data.path(), "frames").status.success());
+    let text = written(data.path());
+    assert_eq!(text.matches(": a panic\n").count(), 1, "{text}");
+    assert_eq!(text.matches("\n  way: ").count(), 1, "{text}");
+    assert_eq!(text.matches(AGAIN_AT).count(), 1, "{text}");
+    assert!(!text.contains("ended"), "{text}");
+    assert!(marks(data.path()).is_empty());
+    // The search for the names does not hold up the window.
+    let longest = fs::read_to_string(data.path().join("longest")).unwrap();
+    println!("The longest frame with a panic took {longest} ms.");
+    assert!(longest.parse::<u128>().unwrap() < 1_500, "{longest} ms");
+}
+
+#[test]
+fn the_same_place_on_another_way_has_a_note_of_its_own() {
+    let data = data();
+    let notes = notes(data.path());
+    let first = note("now", 7, "a panic", &[("place", "ui.rs:1:2")]);
+    for way in ["today", "tasks", "today", "tasks", "today"] {
+        notes.begin(&first).unwrap();
+        let whole = format!("{first}\n  way: {way}");
+        notes.complete(&first, &whole).unwrap();
+    }
+    let text = written(data.path());
+    assert_eq!(text.matches("\n  way: today\n").count(), 1, "{text}");
+    assert_eq!(text.matches("\n  way: tasks\n").count(), 1, "{text}");
+    assert_eq!(text.matches(AGAIN_AT).count(), 2, "{text}");
+    assert_eq!(text.matches(": a panic\n").count(), 2, "{text}");
+    // Another window with the same fault.
+    let other = note("now", 8, "a panic", &[("place", "ui.rs:1:2")]);
+    notes.begin(&other).unwrap();
+    assert_eq!(written(data.path()).matches(": a panic\n").count(), 3);
+}
+
+#[test]
+fn errors_of_the_graphics_have_their_kind_and_no_end() {
+    let data = data();
+    assert!(run(data.path(), "graphics").status.success());
+    let text = written(data.path());
+    assert_eq!(text.matches(": an error of the graphics\n").count(), 2);
+    for kind in ["the device is lost", "no memory"] {
+        let line = format!("\n  kind: {kind}\n");
+        assert_eq!(text.matches(&line).count(), 1, "{text}");
+    }
+    assert!(!text.contains("ended"), "{text}");
+    // Without a window that is watched it does nothing.
+    graphics("a test");
 }
 
 #[test]
@@ -360,7 +428,7 @@ fn a_folder_that_nobody_can_write_does_not_stop_the_window() {
     let ended = run(&folder, "panic");
     assert_eq!(ended.status.code(), Some(101));
     assert!(String::from_utf8_lossy(&ended.stderr).contains(WORDS));
-    assert!(notes(&folder).put("", "a note").is_err());
+    assert!(notes(&folder).complete("", "a note").is_err());
     // Other files in the folder with the marks are no marks.
     let folder = data.path().join("other");
     fs::create_dir_all(folder.join(MARKS).join("12-34-56")).unwrap();
@@ -376,7 +444,9 @@ fn the_file_keeps_the_last_fifty_notes() {
     for number in 0..MOST + 5 {
         let line = [("kind", format!("number {number}."))];
         let line = line.each_ref().map(|(name, value)| (*name, value.as_str()));
-        notes.put("", &note("now", 7, "a panic", &line)).unwrap();
+        notes
+            .complete("", &note("now", 7, "a panic", &line))
+            .unwrap();
     }
     let text = written(data.path());
     assert_eq!(text.matches(": a panic\n").count(), MOST);
