@@ -115,7 +115,7 @@ async function run(bundle) {
       const rollout = path.join(records, 'rollout-2026-10-30T13-00-00-' + id + '.jsonl')
       fs.writeFileSync(rollout, lines.map(line => JSON.stringify(line)).join('\n') + '\n')
       const pty = terminal(binary, ['--no-daemon', 'resume', id], { env, cwd:project, cols:96, rows:30 })
-      const row = { pty, label, output:'', exited:false }
+      const row = { pty, id, label, output:'', exited:false }
       ptys.push(row)
       pty.onData(data => { row.output += data })
       pty.onExit(({ exitCode }) => { row.exited = true; row.code = exitCode })
@@ -146,13 +146,47 @@ async function run(bundle) {
     assert.equal(ptys[1].keys().split(reply).length, 2, 'No duplicate reply')
     assert(!ptys[0].keys().includes(reply))
     assert(!ptys[1].keys().includes('Escape at the prompt'))
+    // Both programs go on while a conversation moves between them. What is
+    // typed then reaches neither of them.
+    const [other, watched] = ptys
+    const tell = async (row, line) => {
+      const before = row.keys().split(line).length
+      row.pty.write(line + '\r')
+      await until(() => row.keys().split(line).length > before, 'The program did not take a line')
+    }
+    const move = async (id, from, to) => {
+      await tell(from, '__fixture_leaves__ ' + id)
+      await tell(to, '__fixture_writes__ ' + id)
+    }
+    const refused = async words => {
+      await delay(300)
+      await assert.rejects(view.poll(words + '\r'), /Viewer stopped/)
+      await delay(300)
+      assert(ptys.every(row => !row.exited && !row.keys().includes(words)), 'A program got the words')
+    }
+    const attach = () => until(async () => {
+      await exchange(endpoint, 'list')
+      view = viewer(desktop, endpoint, original.id, env)
+      return view.poll().catch(() => '')
+    }, 'The viewer could not come back')
+    await move(other.id, other, watched)
+    await refused('for a program with two conversations')
+    await move(other.id, watched, other)
+    await attach()
+    await tell(other, '__fixture_leaves__ ' + other.id)
+    await move(watched.id, watched, other)
+    await refused('for a conversation that went away')
+    await move(watched.id, other, watched)
+    await attach()
+    await view.poll('It is back\r')
+    await until(() => watched.keys().includes('It is back'), 'Reply was not received')
     const closed = once(view.child, 'exit')
     view.child.stdin.end()
     await closed
     assert(ptys.every(row => !row.exited))
     ptys[1].pty.write('original still owns the terminal\r')
     await until(() => ptys[1].keys().includes('original still owns the terminal'), 'Original terminal stopped')
-    console.log('Verified exact original screen, same-folder isolation, single reply, unchanged frame suppression and hand back.')
+    console.log('Verified exact original screen, same-folder isolation, single reply, unchanged frame suppression, refused keys after a conversation moved, and hand back.')
   } finally {
     if (view?.child.exitCode === null) view.child.stdin.end()
     if (host?.exitCode === null) {
