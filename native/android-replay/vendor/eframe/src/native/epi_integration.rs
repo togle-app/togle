@@ -159,6 +159,40 @@ pub fn create_storage_with_file(_file: impl Into<PathBuf>) -> Option<Box<dyn epi
 
 // ----------------------------------------------------------------------------
 
+thread_local! {
+    /// Togle: how many passes of egui are open, one inside the other. The window of a window
+    /// draws in a pass of its own.
+    static OPEN_PASSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Togle: runs a frame of egui, and knows when a panic left its pass open.
+pub fn run_passes(
+    ctx: &egui::Context,
+    input: egui::RawInput,
+    mut run_ui: impl FnMut(&egui::Context),
+) -> egui::FullOutput {
+    let around = OPEN_PASSES.get();
+    let output = ctx.run(input, |ctx| {
+        OPEN_PASSES.set(around + 1);
+        run_ui(ctx);
+    });
+    OPEN_PASSES.set(around);
+    output
+}
+
+/// Togle: ends the passes that a panic left open, so that the next frame can begin. What they
+/// changed about textures still counts, because egui tells it only once. `None` when egui itself
+/// can't go on.
+fn end_open_passes(ctx: &egui::Context) -> Option<egui::FullOutput> {
+    let mut left = egui::FullOutput::default();
+    while OPEN_PASSES.get() > 0 {
+        OPEN_PASSES.set(OPEN_PASSES.get() - 1);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.end_pass()));
+        left.append(ended.ok()?);
+    }
+    Some(left)
+}
+
 /// Everything needed to make a winit-based integration for [`epi`].
 ///
 /// Only one instance per app (not one per viewport).
@@ -169,6 +203,9 @@ pub struct EpiIntegration {
     is_first_frame: bool,
     pub egui_ctx: egui::Context,
     pending_full_output: egui::FullOutput,
+
+    /// Togle: textures that the graphics device doesn't have yet.
+    unsent_textures: egui::TexturesDelta,
 
     /// When set, it is time to close the native window.
     close: bool,
@@ -226,6 +263,7 @@ impl EpiIntegration {
             last_auto_save: Instant::now(),
             egui_ctx,
             pending_full_output: Default::default(),
+            unsent_textures: Default::default(),
             close: false,
             can_drag_window: false,
             #[cfg(feature = "persistence")]
@@ -330,7 +368,7 @@ impl EpiIntegration {
 
         app.raw_input_hook(&self.egui_ctx, &mut raw_input);
 
-        let full_output = self.egui_ctx.run(raw_input, |egui_ctx| {
+        let full_output = run_passes(&self.egui_ctx, raw_input, |egui_ctx| {
             if let Some(viewport_ui_cb) = viewport_ui_cb {
                 // Child viewport
                 profiling::scope!("viewport_callback");
@@ -355,7 +393,28 @@ impl EpiIntegration {
         }
 
         self.pending_full_output.append(full_output);
-        std::mem::take(&mut self.pending_full_output)
+        let full_output = std::mem::take(&mut self.pending_full_output);
+        self.unsent_textures.clone_from(&full_output.textures_delta);
+        full_output
+    }
+
+    /// Togle: the graphics device took the textures of this frame.
+    pub fn textures_sent(&mut self) {
+        self.unsent_textures.clear();
+    }
+
+    /// Togle: brings egui back in order after a panic in a frame. `false` when that failed.
+    pub fn frame_panicked(&mut self) -> bool {
+        self.pending_full_output
+            .textures_delta
+            .append(std::mem::take(&mut self.unsent_textures));
+        let Some(left) = end_open_passes(&self.egui_ctx) else {
+            return false;
+        };
+        self.pending_full_output.append(left);
+        // Its shapes were never complete.
+        self.pending_full_output.shapes.clear();
+        true
     }
 
     pub fn report_frame_time(&mut self, seconds: f32) {

@@ -827,6 +827,9 @@ fn main() -> Result<()> {
         options,
         Box::new(move |context| {
             togle_native_terminal::theme::apply_desktop(&context.egui_ctx);
+            if let Some(state) = &context.wgpu_render_state {
+                graphics::outlive_errors(state);
+            }
             Ok(app)
         }),
     );

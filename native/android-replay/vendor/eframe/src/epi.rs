@@ -251,6 +251,15 @@ pub trait App {
     ///
     /// This function does not return a value. Any changes to the input should be made directly to `_raw_input`.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, _raw_input: &mut egui::RawInput) {}
+
+    /// Togle: a frame of this window panicked. `in_a_row` counts the frames that did so since the
+    /// last good one.
+    ///
+    /// With `true` the frame is dropped, the last picture stays, and the next frame starts anew.
+    /// With `false` the panic goes on and ends the program, as it does in the original eframe.
+    fn frame_failed(&mut self, _ctx: &egui::Context, _in_a_row: u32) -> bool {
+        false
+    }
 }
 
 /// Selects the level of hardware graphics acceleration.

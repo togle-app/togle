@@ -32,6 +32,7 @@ mod goals;
 mod install_lines;
 mod jump;
 pub(crate) mod keys;
+mod mishap;
 mod new_session;
 mod over;
 mod person;
@@ -175,6 +176,7 @@ pub struct Launcher {
     arguments: String,
     folder: String,
     error: Option<String>,
+    mishap: mishap::Mishap,
 }
 
 impl Launcher {
@@ -261,6 +263,7 @@ impl Launcher {
             arguments: String::new(),
             folder: std::env::current_dir()?.display().to_string(),
             error: None,
+            mishap: mishap::Mishap::default(),
         };
         window.restore_view();
         window.reload_directory();
@@ -524,8 +527,18 @@ impl eframe::App for Launcher {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.draw(ctx, frame);
+        self.mishap.show(ctx);
         #[cfg(windows)]
         chrome::edge_cursor(ctx);
+    }
+
+    fn frame_failed(&mut self, _ctx: &egui::Context, in_a_row: u32) -> bool {
+        match self.mishap.next(in_a_row, Instant::now()) {
+            mishap::Next::GoOn => {}
+            mishap::Next::LeavePage => self.leave_failing_page(),
+            mishap::Next::End => return false,
+        }
+        true
     }
 }
 

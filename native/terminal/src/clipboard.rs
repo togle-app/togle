@@ -90,7 +90,11 @@ fn clip(folder: &Path) -> Result<Clip> {
         Ok(words) if !words.is_empty() => return Ok(Clip::Words(words)),
         _ => {}
     }
-    if let Ok(files) = clipboard.get().file_list()
+    #[cfg(windows)]
+    let files = copied_files();
+    #[cfg(not(windows))]
+    let files = clipboard.get().file_list().ok();
+    if let Some(files) = files
         && !files.is_empty()
     {
         return Ok(Clip::Files(files));
@@ -106,6 +110,91 @@ fn clip(folder: &Path) -> Result<Clip> {
     let file = save(folder, &picture, Utc::now())?;
     prune(folder, SystemTime::now());
     Ok(Clip::Files(vec![file]))
+}
+
+/// The files that someone copied. Windows has a function for this, and it ends
+/// the program when the list of the other program is damaged.
+#[cfg(windows)]
+fn copied_files() -> Option<Vec<PathBuf>> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr, slice};
+    use windows_sys::Win32::System::{
+        DataExchange::{
+            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        },
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+    };
+    const CF_HDROP: u32 = 15;
+
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            unsafe { CloseClipboard() };
+        }
+    }
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0 {
+        return None;
+    }
+    // Another program can have it open for a moment.
+    let mut tries = 0;
+    let _open = loop {
+        if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+            break Open;
+        }
+        tries += 1;
+        if tries == 5 {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let list = unsafe {
+        let data = GetClipboardData(CF_HDROP);
+        let bytes = match data.is_null() {
+            true => return None,
+            false => GlobalLock(data).cast::<u8>(),
+        };
+        if bytes.is_null() {
+            return None;
+        }
+        let list = slice::from_raw_parts(bytes, GlobalSize(data)).to_vec();
+        GlobalUnlock(data);
+        list
+    };
+    let names = names_of(&list)?;
+    let paths = names.iter().map(|name| OsString::from_wide(name).into());
+    Some(paths.collect())
+}
+
+/// The names in a list of copied files, `None` for a damaged one. Its head has
+/// the place of the first name, a point, and two switches. Each name ends with
+/// a zero, and so does the list.
+#[cfg(any(windows, test))]
+fn names_of(list: &[u8]) -> Option<Vec<Vec<u16>>> {
+    let number = |at: usize| {
+        let bytes = list.get(at..at + 4)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    let names = list.get(number(0)? as usize..)?;
+    let letters: Vec<u16> = match number(16)? {
+        // An old program. Letters outside ASCII depend on its language.
+        0 if names.is_ascii() => names.iter().map(|byte| u16::from(*byte)).collect(),
+        0 => return None,
+        _ => names
+            .as_chunks()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect(),
+    };
+    let mut found = Vec::new();
+    let mut rest = &letters[..];
+    loop {
+        let end = rest.iter().position(|letter| *letter == 0)?;
+        if end == 0 {
+            return Some(found);
+        }
+        found.push(rest[..end].to_vec());
+        rest = &rest[end + 1..];
+    }
 }
 
 /// A picture that Togle Show copied, and the words spoken with it. A program
@@ -192,6 +281,49 @@ fn prune(folder: &Path, now: SystemTime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_list_of_copied_files_is_no_list() {
+        let head = |names: u32, wide: u32| {
+            let mut list = names.to_le_bytes().to_vec();
+            list.extend([0; 12]);
+            list.extend(wide.to_le_bytes());
+            list
+        };
+        let wide =
+            |words: &str| -> Vec<u8> { words.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let list = |head: Vec<u8>, names: Vec<u8>| [head, names].concat();
+        let read = |list: &[u8]| {
+            let names = names_of(list)?;
+            Some(
+                names
+                    .iter()
+                    .map(|name| String::from_utf16_lossy(name))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let two = ["C:\\a b.txt".to_owned(), "D:\\ü.png".to_owned()];
+        let good = list(head(20, 1), wide("C:\\a b.txt\0D:\\ü.png\0\0"));
+        assert_eq!(read(&good), Some(two.to_vec()));
+        // The memory of the clipboard can be larger than the list.
+        let longer = list(good.clone(), vec![7; 9]);
+        assert_eq!(read(&longer), Some(two.to_vec()));
+        let old = list(head(20, 0), b"C:\\a.txt\0\0".to_vec());
+        assert_eq!(read(&old), Some(vec!["C:\\a.txt".to_owned()]));
+        for damaged in [
+            Vec::new(),
+            vec![1, 2, 3, 4],
+            head(20, 1),
+            head(u32::MAX, 1),
+            list(head(0x7fff_ff00, 1), vec![0; 8]),
+            list(head(20, 1), wide("C:\\a.txt")),
+            list(head(20, 1), wide("C:\\a.txt\0")),
+            list(head(20, 1), vec![0]),
+            list(head(20, 0), vec![0xff, 0, 0]),
+        ] {
+            assert_eq!(read(&damaged), None, "{damaged:?}");
+        }
+    }
 
     #[test]
     fn pasted_files_arrive_once_and_words_stay_in_their_field() {

@@ -61,6 +61,9 @@ struct WgpuWinitRunning<'app> {
     /// The users application.
     app: Box<dyn 'app + App>,
 
+    /// Togle: the frames that panicked since the last good one.
+    failed_frames: u32,
+
     /// Wrapped in an `Rc<RefCell<…>>` so it can be re-entrantly shared via a weak-pointer.
     shared: Rc<RefCell<SharedState>>,
 }
@@ -286,7 +289,7 @@ impl<'app> WgpuWinitApp<'app> {
             event_loop,
             Some(window.scale_factor() as f32),
             event_loop.system_theme(),
-            painter.max_texture_side(),
+            atlas_side(&painter),
         );
 
         #[cfg(all(not(target_os = "ios"), feature = "accesskit"))]
@@ -366,6 +369,7 @@ impl<'app> WgpuWinitApp<'app> {
         Ok(self.running.insert(WgpuWinitRunning {
             integration,
             app,
+            failed_frames: 0,
             shared,
         }))
     }
@@ -569,8 +573,31 @@ impl WgpuWinitRunning<'_> {
         shared.painter.destroy();
     }
 
-    /// This is called both for the root viewport, and all deferred viewports
+    /// Togle: a frame that panics doesn't have to take the window with it. The app decides.
     fn run_ui_and_paint(&mut self, window_id: WindowId) -> Result<EventResult> {
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+        let panic = match catch_unwind(AssertUnwindSafe(|| self.frame(window_id))) {
+            Ok(result) => {
+                self.failed_frames = 0;
+                return result;
+            }
+            Err(panic) => panic,
+        };
+        self.failed_frames += 1;
+        let Self {
+            app, integration, ..
+        } = self;
+        let goes_on = integration.frame_panicked()
+            && app.frame_failed(&integration.egui_ctx, self.failed_frames);
+        if !goes_on {
+            resume_unwind(panic);
+        }
+        Ok(EventResult::RepaintNext(window_id))
+    }
+
+    /// This is called both for the root viewport, and all deferred viewports
+    fn frame(&mut self, window_id: WindowId) -> Result<EventResult> {
         profiling::function_scope!();
 
         let Some(viewport_id) = self
@@ -589,6 +616,7 @@ impl WgpuWinitRunning<'_> {
             app,
             integration,
             shared,
+            ..
         } = self;
 
         let mut frame_timer = crate::stopwatch::Stopwatch::new();
@@ -733,6 +761,7 @@ impl WgpuWinitRunning<'_> {
                 screenshot_commands,
             )
         };
+        integration.textures_sent();
 
         for action in viewport.actions_requested.drain(..) {
             match action {
@@ -876,8 +905,33 @@ impl WgpuWinitRunning<'_> {
                         shared.resized_viewport = viewport_id;
                         shared.painter.on_window_resize_state_change(id, true);
                     }
+                    let (width, height) = drawable(&shared.painter, width, height);
                     shared.painter.on_window_resized(id, width, height);
                     repaint_asap = true;
+                }
+            }
+
+            // Togle: a window keeps its size in points when it comes to a screen with a larger
+            // scale. A wide one could then be much larger than that screen, and be enlarged
+            // again each time it crosses over. It gets the size of the screen at most.
+            #[cfg(target_os = "windows")]
+            winit::event::WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                inner_size_writer,
+            } => {
+                if let Some(viewport) = viewport_id.and_then(|id| shared.viewports.get(&id))
+                    && let Some(window) = &viewport.window
+                    && !window.is_maximized()
+                    && window.fullscreen().is_none()
+                    && let Some(before) = viewport.info.native_pixels_per_point
+                    && let Some(screen) = window.current_monitor()
+                    && let Some(size) = size_after_scaling(
+                        window.inner_size(),
+                        scale_factor / f64::from(before),
+                        screen.size(),
+                    )
+                {
+                    inner_size_writer.clone().request_inner_size(size).ok();
                 }
             }
 
@@ -977,7 +1031,7 @@ impl Viewport {
                     event_loop,
                     Some(window.scale_factor() as f32),
                     event_loop.system_theme(),
-                    painter.max_texture_side(),
+                    atlas_side(painter),
                 ));
 
                 egui_winit::update_viewport_info(&mut self.info, egui_ctx, &window, true);
@@ -1078,7 +1132,7 @@ fn render_immediate_viewport(
         shapes,
         pixels_per_point,
         viewport_output,
-    } = egui_ctx.run(input, |ctx| {
+    } = epi_integration::run_passes(&egui_ctx, input, |ctx| {
         viewport_ui_cb(ctx);
     });
 
@@ -1131,6 +1185,43 @@ fn render_immediate_viewport(
         painter,
         viewport_from_window,
     );
+}
+
+/// Togle: the part of a size that the graphics device can draw. A larger surface is an error of
+/// wgpu, and that ends the program.
+fn drawable(
+    painter: &egui_wgpu::winit::Painter,
+    width: NonZeroU32,
+    height: NonZeroU32,
+) -> (NonZeroU32, NonZeroU32) {
+    let most = painter
+        .max_texture_side()
+        .and_then(|side| NonZeroU32::new(side.try_into().unwrap_or(u32::MAX)))
+        .unwrap_or(NonZeroU32::MAX);
+    (width.min(most), height.min(most))
+}
+
+/// Togle: the size of a window on a screen with another scale, if that screen can't hold the
+/// size that it would get.
+#[cfg(any(target_os = "windows", test))]
+fn size_after_scaling(
+    now: winit::dpi::PhysicalSize<u32>,
+    larger: f64,
+    screen: winit::dpi::PhysicalSize<u32>,
+) -> Option<winit::dpi::PhysicalSize<u32>> {
+    let fits = |side: u32, most: u32| ((f64::from(side) * larger).round() as u32).min(most);
+    let next = winit::dpi::PhysicalSize::new(
+        fits(now.width, screen.width),
+        fits(now.height, screen.height),
+    );
+    let known = larger > 0.0 && screen.width > 0 && screen.height > 0;
+    let cut = next.width == screen.width || next.height == screen.height;
+    (known && cut).then_some(next)
+}
+
+/// Togle: the letters keep their usual atlas on a graphics device with a higher limit.
+fn atlas_side(painter: &egui_wgpu::winit::Painter) -> Option<usize> {
+    painter.max_texture_side().map(|side| side.min(8192))
 }
 
 /// Togle: takes what a frame changed about the textures, without a picture.
@@ -1211,6 +1302,7 @@ fn handle_viewport_output(
                         NonZeroU32::new(new_inner_size.height),
                     )
                 {
+                    let (width, height) = drawable(painter, width, height);
                     painter.on_window_resized(viewport_id, width, height);
                 }
             }
@@ -1292,5 +1384,29 @@ fn initialize_or_update_viewport<'a>(
 
             entry.into_mut()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size_after_scaling;
+    use winit::dpi::PhysicalSize;
+
+    #[test]
+    fn a_window_is_never_enlarged_beyond_the_screen_it_comes_to() {
+        let large = PhysicalSize::new(2560, 1600);
+        let after = |width, height, larger| {
+            size_after_scaling(PhysicalSize::new(width, height), larger, large)
+        };
+        // An ordinary window keeps its size in points.
+        assert_eq!(after(960, 820, 1.5), None);
+        assert_eq!(after(2270, 1000, 1.5), Some(PhysicalSize::new(2560, 1500)));
+        assert_eq!(after(5540, 640, 1.5), Some(PhysicalSize::new(2560, 960)));
+        // The way back makes it smaller, so it can't grow with each crossing.
+        assert_eq!(after(2560, 1500, 1.0 / 1.5), None);
+        // Without a scale or a screen nothing is known.
+        assert_eq!(after(5540, 640, 0.0), None);
+        let none = PhysicalSize::new(0, 0);
+        assert_eq!(size_after_scaling(large, 1.5, none), None);
     }
 }

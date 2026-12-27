@@ -1,14 +1,21 @@
 //! Let users with a missing or unreliable GPU driver select a CPU adapter.
 //! Only the desktop window uses this path. The session host stays headless.
 use eframe::{
-    egui_wgpu::{WgpuConfiguration, WgpuSetup},
-    wgpu::DeviceType,
+    egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup},
+    wgpu::{DeviceType, Error},
 };
 use std::{
     ffi::{OsStr, OsString},
     iter::Peekable,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
+
+/// So many graphics errors are written down. One that comes with every frame
+/// would fill the disk.
+const TOLD: u32 = 20;
 
 pub(super) fn software_requested(
     args: &mut Peekable<impl Iterator<Item = OsString>>,
@@ -19,7 +26,19 @@ pub(super) fn software_requested(
 
 pub(super) fn options(software: bool) -> WgpuConfiguration {
     let mut options = WgpuConfiguration::default();
-    if software && let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+    let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup else {
+        return options;
+    };
+    // egui asks for 8192 pixels. A window across two screens can be wider, and
+    // an old adapter can have less.
+    let usual = Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut device = usual(adapter);
+        let most = adapter.limits().max_texture_dimension_2d;
+        device.required_limits.max_texture_dimension_2d = most;
+        device
+    });
+    if software {
         setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
             adapters
                 .iter()
@@ -32,6 +51,28 @@ pub(super) fn options(software: bool) -> WgpuConfiguration {
         }));
     }
     options
+}
+
+/// Without this, wgpu ends the program with the first error that it finds. One
+/// picture is missing then, and the next frame draws a new one.
+pub(super) fn outlive_errors(state: &RenderState) {
+    let seen = AtomicU32::new(0);
+    state
+        .device
+        .on_uncaptured_error(Arc::new(move |error: Error| {
+            let nth = seen.fetch_add(1, Ordering::Relaxed);
+            if nth < TOLD {
+                eprintln!("Togle graphics: {}", kind(&error));
+            }
+        }));
+}
+
+fn kind(error: &Error) -> &'static str {
+    match error {
+        Error::OutOfMemory { .. } => "out of memory",
+        Error::Validation { .. } => "a step that the graphics library refused",
+        Error::Internal { .. } => "an error inside the graphics library",
+    }
 }
 
 #[cfg(test)]
