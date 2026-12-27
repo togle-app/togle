@@ -2,7 +2,7 @@
 //! Only the desktop window uses this path. The session host stays headless.
 use crate::crash_note;
 use eframe::{
-    egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup},
+    egui_wgpu::{WgpuConfiguration, WgpuSetup},
     wgpu::{DeviceType, Error},
 };
 use std::{
@@ -47,12 +47,9 @@ pub(super) fn options(software: bool) -> WgpuConfiguration {
     options
 }
 
-/// Without this, wgpu ends the program with the first error that it finds. One
-/// picture is missing then, and the next frame draws a new one.
-pub(super) fn outlive_errors(state: &RenderState) {
-    state
-        .device
-        .on_uncaptured_error(Arc::new(|error: Error| crash_note::graphics(kind(&error))));
+/// The window draws again after an error. The note tells of it.
+pub(super) fn note(error: &Error) {
+    crash_note::graphics(kind(error));
 }
 
 fn kind(error: &Error) -> &'static str {
