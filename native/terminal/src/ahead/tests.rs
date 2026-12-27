@@ -1052,6 +1052,23 @@ fn letters_of_a_finished_line_never_show_at_the_next_prompt() {
 }
 
 #[test]
+fn a_command_that_ends_like_a_prompt_keeps_the_letters_behind_it() {
+    for words in ["echo a > ", "echo $ ", "echo 5 % ", "echo a # "] {
+        let mut desk = known();
+        desk.types(words);
+        desk.types("book");
+        let row = format!("{PROMPT}{words}book|");
+        assert_eq!(desk.types("\r"), row);
+        // The first letters come back when Enter is on its way already.
+        for end in 1..=words.len() {
+            let part = format!("{PROMPT}{}", &words[..end]);
+            let next = after("me@pc:~$ ls", &part);
+            assert_eq!(desk.waits(20).gets_with(next, Some(3)), row, "{part}");
+        }
+    }
+}
+
+#[test]
 fn a_password_after_a_line_typed_ahead_stays_hidden() {
     for again in [false, true] {
         let mut desk = known();
