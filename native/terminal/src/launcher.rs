@@ -533,6 +533,15 @@ impl eframe::App for Launcher {
         if let Some(edge) = chrome::take_edge(input) {
             self.edge = Some(edge);
         }
+        // What someone typed right after they closed a dialog is for the
+        // terminal that they see now. No other place gets it.
+        togle_native_terminal::view::after_dialog(ctx, input, || {
+            let focused = ctx.memory(|memory| memory.focused());
+            let drawn = focused.is_some_and(|id| ctx.read_response(id).is_some());
+            drawn && keys::terminal_types(ctx)
+                || self.desk.expects_words(ctx)
+                || self.paired.expects_words(ctx)
+        });
         self.keys.watch(ctx, input);
     }
 
