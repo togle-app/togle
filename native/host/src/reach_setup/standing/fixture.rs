@@ -6,9 +6,7 @@ use super::super::{
 };
 use anyhow::{Context, Result};
 use std::{path::Path, process::Command, thread, time::Duration};
-#[cfg(feature = "geni-api")]
-use togle_native_reach::Service;
-use togle_native_reach::{Candidate, DeviceKind, GroupDraft, Identity, JoinedDevice};
+use togle_native_reach::{Candidate, DeviceKind, GroupDraft, Identity, JoinedDevice, Service};
 use togle_session::WorkspaceView;
 
 /// Gives the test in another process this group and this shared folder.
@@ -49,7 +47,6 @@ impl Group {
     }
 
     /// A phone in the group that another Togle service has on this computer.
-    #[cfg(feature = "geni-api")]
     pub fn of_another_service(root: &Path) -> Result<Self> {
         let origin = "http://127.0.0.1:9";
         let scope = format!("native-dev|{origin}|ws://127.0.0.1:10/v1");
