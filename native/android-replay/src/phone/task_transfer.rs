@@ -1,7 +1,9 @@
 //! Explicit, additive import when the old and new apps have separate sandboxes.
-use super::super::{ACCOUNT, PUBLIC, Phone, RELAY, Record, Vault, clipboard, device_scope, now};
+use super::super::{
+    ACCOUNT, PUBLIC, Phone, RELAY, Record, Vault, clipboard, device_scope, now, services,
+};
 use super::{ExpoTask, PersonalTask, PersonalTasks, SessionLink, egui, expo_tasks};
-use std::{collections::BTreeSet, time::Instant};
+use std::{collections::BTreeSet, path::Path, time::Instant};
 use togle_native_reach::Account;
 use togle_native_terminal::{
     pages::{route::warning, tree::form::Fields},
@@ -232,7 +234,8 @@ impl Review {
     }
 }
 
-fn signed_in(vault: &Vault, personal: &PersonalTasks, time: u64) -> Option<()> {
+fn signed_in(store: &Path, personal: &PersonalTasks, time: u64) -> Option<()> {
+    let vault = services::vault(store).ok()?;
     let saved = vault.read(Record::Account).ok()??;
     let session = Account::new(ACCOUNT?, PUBLIC?).ok()?.restore(&saved).ok()?;
     let (scope, user) = personal.scope();
@@ -273,7 +276,7 @@ impl Phone {
             return;
         }
         let vault = Vault::new(self.store.clone());
-        if signed_in(&vault, personal, time).is_none() {
+        if signed_in(&self.store, personal, time).is_none() {
             personal.error = Some("Sign in to the same account again to import tasks.");
             return;
         }

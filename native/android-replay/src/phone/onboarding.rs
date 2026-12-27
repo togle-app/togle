@@ -5,6 +5,7 @@ use togle_native_terminal::{
     ui::{Symbol, take_back},
     view,
 };
+use togle_session::Elsewhere;
 use zeroize::Zeroizing;
 
 const DEV_GUIDE: &str =
@@ -103,6 +104,8 @@ pub(super) struct Forms {
     focus_invitation: bool,
     resent: bool,
     restore_failed: bool,
+    /// What another Togle service has on this phone.
+    pub(super) elsewhere: Option<Elsewhere>,
 }
 
 impl Forms {
@@ -125,6 +128,7 @@ impl Forms {
             focus_invitation: false,
             resent: false,
             restore_failed: false,
+            elsewhere: None,
         }
     }
 
@@ -372,7 +376,9 @@ impl Forms {
             "Sign in with your computer’s Togle account to use the shared workspace. Remote access comes with Pro, an active trial or an invitation."
         };
         let ready = self.pending.is_none() && !self.email.trim().is_empty();
+        let kept = self.elsewhere.map(|kept| kept.words("phone"));
         Welcome {
+            note: kept.map(|words| format!("{words} Sign in to use this one too.")),
             fields: vec![Entry::Email.field(&mut self.email, focused)],
             buttons: vec![Choice::new("Email me a code", Press::SendCode).ready(ready)],
             ..plain("Signed out", words)
@@ -470,6 +476,7 @@ impl Forms {
         };
         let (title, words) = note.unwrap_or((title, words));
         let mut page = plain(title, words);
+        page.note = self.elsewhere.map(|kept| kept.words("phone"));
         #[cfg(target_os = "android")]
         {
             page.fields = vec![Entry::Name.field(&mut self.name, focused)];
@@ -726,7 +733,8 @@ mod tests {
             let egui::Shape::Text(text) = &shape.shape else {
                 return None;
             };
-            (text.galley.text() == label).then(|| {
+            // A long text has its line breaks in it.
+            (text.galley.text().replace('\n', " ") == label).then(|| {
                 let target = text.visual_bounding_rect();
                 assert!(shape.clip_rect.contains_rect(target), "{label} is clipped");
                 target.center()
@@ -832,6 +840,20 @@ mod tests {
         assert!(phone.has_text("Remote access is off") && phone.has_text("Check Account & plan."));
         assert!(!phone.has_text("Pair this phone"));
         assert!(phone.has_text("Paste invitation"));
+    }
+
+    #[test]
+    fn a_phone_says_that_the_pairing_of_another_service_is_kept() {
+        let kept = "This phone is paired through another Togle service. That pairing is kept. After a week without it, this phone has to pair again.";
+        let mut phone = Fixture::new(false);
+        let signs_in = format!("{kept} Sign in to use this one too.");
+        assert!(!phone.has_text(&signs_in));
+        phone.forms.elsewhere = Some(Elsewhere::Pairing);
+        assert!(phone.has_text(&signs_in) && phone.has_text("Email me a code"));
+        phone.paired_screen = true;
+        assert!(phone.has_text(kept) && phone.has_text("Paste invitation"));
+        phone.forms.elsewhere = None;
+        assert!(!phone.has_text(kept));
     }
 
     /// Someone who signed in with the wrong account has no other page yet.

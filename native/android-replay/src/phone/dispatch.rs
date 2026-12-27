@@ -646,6 +646,7 @@ impl Phone {
                 drafts,
                 picture_drafts,
                 membership_saved,
+                elsewhere,
                 recovery_failed,
             } => {
                 #[cfg(target_os = "android")]
@@ -729,17 +730,15 @@ impl Phone {
                     self.geni.close();
                 }
                 self.agents.configure(&devices, &computers, same);
-                self.geni.configure(
-                    &Vault::new(self.store.clone()),
-                    self.drafts_scope.as_ref(),
-                    devices.clone(),
-                );
+                self.geni
+                    .configure(&self.store, self.drafts_scope.as_ref(), devices.clone());
                 self.devices = devices;
                 if !self.devices.is_empty() {
                     self.onboarding.paired();
                 }
                 self.replacing_group = false;
                 self.membership_saved = membership_saved;
+                self.onboarding.elsewhere = elsewhere;
                 if recovery_failed {
                     self.error = Some(
                         "Could not restore the saved Beta pairing. Pair this phone again.".into(),
@@ -773,8 +772,7 @@ impl Phone {
             }
             Update::CodeSent => self.onboarding.code_sent(),
             Update::GeniDiscovery(host, reply) => {
-                self.geni
-                    .discovered(&Vault::new(self.store.clone()), host, reply)
+                self.geni.discovered(&self.store, host, reply);
             }
             Update::Geni(host, request, reply) => {
                 if let (

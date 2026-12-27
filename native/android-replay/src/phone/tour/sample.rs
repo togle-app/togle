@@ -213,6 +213,7 @@ impl Work {
             drafts: scope.map(|scope| Drafts::open(&vault, scope)),
             picture_drafts: pictures.map(Result::unwrap),
             membership_saved: matches!(self.stage, Stage::Ready | Stage::Ended),
+            elsewhere: None,
             recovery_failed: false,
         }
     }

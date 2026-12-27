@@ -69,6 +69,7 @@ mod plan;
 #[cfg(target_os = "android")]
 #[path = "phone/scanner.rs"]
 mod scanner;
+mod services;
 #[path = "phone/settings.rs"]
 mod settings;
 #[path = "phone/task_feeds.rs"]
@@ -223,6 +224,8 @@ enum Update {
         drafts: Option<Drafts>,
         picture_drafts: Option<attachment::Drafts>,
         membership_saved: bool,
+        /// What another Togle service has on this phone.
+        elsewhere: Option<togle_session::Elsewhere>,
         recovery_failed: bool,
     },
     CodeSent,
@@ -877,10 +880,11 @@ impl eframe::App for Phone {
                 return;
             }
             if self.geni.open {
-                let vault = Vault::new(self.store.clone());
                 let around = self.around_geni(ctx);
                 let working = self.pending.is_some();
-                let asked = self.geni.show(ui, &vault, &self.agents, working, around);
+                let asked = self
+                    .geni
+                    .show(ui, &self.store, &self.agents, working, around);
                 if let Some(command) = asked {
                     self.run_geni(ctx, command);
                 } else if self.account.is_some()

@@ -2,31 +2,27 @@
 use super::vault::{Record, Vault};
 use super::{
     ACCOUNT, Drafts, EXPO_BETA_SCOPE, Operation, PUBLIC, RELAY, ResumeView, Update, attachment,
-    device_scope, now, read_project, task_list,
+    device_channel, device_scope, now, read_project, services, task_list,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
 use togle_native_reach::{
-    Account, AccountSession, DeviceChat, DeviceKind, DeviceReader, DeviceUpdateRequired, GaveWay,
-    JoinedDevice, NotShared, Patience, PictureReply, Refused, RelayEndpoint,
+    Account, AccountSession, Channel, DeviceChat, DeviceKind, DeviceReader, DeviceUpdateRequired,
+    GaveWay, JoinedDevice, NotShared, Patience, PictureReply, Refused, RelayEndpoint,
 };
 
 pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
     let origin = ACCOUNT.context("This build has no account endpoint")?;
     let relay_url = RELAY.context("This build has no relay endpoint")?;
     let account = Account::new(origin, PUBLIC.context("This build has no account key")?)?;
-    let relay = RelayEndpoint::parse(relay_url)?;
+    let relay = relay(relay_url)?;
     let scope = device_scope(origin, relay_url);
-    let vault = Vault::new(root.clone());
-    let data = vault.read(Record::Account)?;
-    let mut session = data
-        .as_ref()
-        .map(|data| account.restore(data))
-        .transpose()?;
+    let vault = services::vault(&root)?;
+    let mut session = saved_session(&vault, &account)?;
     let mut recovery_failed = false;
     match operation {
         Operation::Code(email) => {
@@ -84,6 +80,22 @@ pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
     kept(&vault, root, session, scope, recovery_failed)
 }
 
+/// The relay of this build. No other channel has an address of this one.
+pub(super) fn relay(url: &str) -> Result<RelayEndpoint> {
+    let channel = Channel::named(device_channel()).context("This build has no channel")?;
+    RelayEndpoint::of_channel(url, channel)
+}
+
+/// Who is signed in to this service. A sign-in that this service or nobody can
+/// use counts as none, so that someone can sign in again.
+fn saved_session(vault: &Vault, account: &Account) -> Result<Option<AccountSession>> {
+    match vault.read(Record::Account) {
+        Ok(saved) => Ok(saved.and_then(|saved| account.restore(&saved).ok())),
+        Err(error) if services::is_damage(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// What this phone has on its own disk.
 fn kept(
     vault: &Vault,
@@ -132,9 +144,14 @@ fn kept(
     };
     let personal_tasks = session.as_ref().map(|account| {
         let mut tasks = task_list::PersonalTasks::new(scope.clone(), account.user().into());
-        restore_personal_tasks(vault, &mut tasks);
+        restore_personal_tasks(&root, &mut tasks);
         tasks
     });
+    let elsewhere = if membership.is_some() {
+        None
+    } else {
+        services::elsewhere(&root, vault, session.is_some())?
+    };
     Ok(Update::Status {
         account: session.map(|session| session.email().into()),
         personal_tasks,
@@ -145,6 +162,7 @@ fn kept(
             .and_then(|drafts| attachment::Drafts::restore(&root, &drafts.scope).ok()),
         drafts,
         membership_saved: membership.is_some(),
+        elsewhere,
         recovery_failed,
     })
 }
@@ -216,7 +234,8 @@ pub(super) fn current(
     renew(vault, account, saved.user(), at)
 }
 
-pub(super) fn restore_personal_tasks(vault: &Vault, tasks: &mut task_list::PersonalTasks) {
+pub(super) fn restore_personal_tasks(root: &Path, tasks: &mut task_list::PersonalTasks) {
+    let vault = Vault::new(root.to_owned());
     match vault.read(Record::PersonalTasks) {
         Ok(stored) => tasks.load(stored.as_deref().map(String::as_str)),
         Err(_) => tasks.read_failed(),
@@ -229,7 +248,7 @@ pub(super) fn restore_personal_tasks(vault: &Vault, tasks: &mut task_list::Perso
         let (Some(origin), Some(public)) = (ACCOUNT, PUBLIC) else {
             return Ok(None);
         };
-        let Some(saved) = vault.read(Record::Account)? else {
+        let Some(saved) = services::vault(root)?.read(Record::Account)? else {
             return Ok(None);
         };
         let session = Account::new(origin, public)?.restore(&saved)?;
@@ -487,13 +506,10 @@ pub(super) fn connect_device_by(
     let origin = ACCOUNT.context("This build has no account endpoint")?;
     let relay_url = RELAY.context("This build has no relay endpoint")?;
     let account = Account::new(origin, PUBLIC.context("This build has no account key")?)?;
-    let relay = RelayEndpoint::parse(relay_url)?;
+    let relay = relay(relay_url)?;
     let scope = device_scope(origin, relay_url);
-    let vault = Vault::new(root.clone());
-    let data = vault
-        .read(Record::Account)?
-        .context("Sign in to Togle first")?;
-    let signed_in = account.restore(&data)?;
+    let vault = services::vault(&root)?;
+    let signed_in = saved_session(&vault, &account)?.context("Sign in to Togle first")?;
     let data = vault
         .read(Record::Membership)?
         .context("Pair this phone first")?;
@@ -516,7 +532,7 @@ pub(super) fn connect_device_by(
             let payload = joined
                 .store_payload(identity, &scope, at)
                 .or_else(|_| joined.ended_payload(&scope))?;
-            Vault::new(root.clone()).save(Record::Membership, &payload)
+            vault.save(Record::Membership, &payload)
         },
     )
 }

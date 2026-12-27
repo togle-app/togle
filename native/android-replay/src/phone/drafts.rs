@@ -1,5 +1,7 @@
 //! Persist text and image drafts and reconcile delivery before clearing them.
-use super::{ChatDraft, Drafts, Operation, Phone, Record, Vault, attachment, chat_draft, picture};
+use super::{
+    ChatDraft, Drafts, Operation, Phone, Record, attachment, chat_draft, picture, services,
+};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use std::{sync::Arc, time::Duration};
@@ -17,7 +19,7 @@ impl Phone {
                 saved.letters = self.inbox.unsaved();
                 Ok(Zeroizing::new(serde_json::to_string(&saved)?))
             })
-            .and_then(|data| Vault::new(self.store.clone()).save(Record::Drafts, &data));
+            .and_then(|data| services::vault(&self.store)?.save(Record::Drafts, &data));
         self.drafts_changed = chat_draft::retry_after_save(result.is_ok());
         if result.is_err() {
             self.error =

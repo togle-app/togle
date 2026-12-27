@@ -1,6 +1,7 @@
 //! Read one host at a time on the existing authenticated connection.
 //! Never queue a question, confirmation or editor change during discovery.
-use super::{Availability, Command, Panel, Reply, Vault};
+use super::{Availability, Command, Panel, Reply};
+use std::path::Path;
 
 impl Panel {
     pub(super) fn reset_discovery(&mut self) {
@@ -43,9 +44,9 @@ impl Panel {
         allowed.next().is_none().then(|| only.clone())
     }
 
-    pub(in crate::phone) fn discovered(&mut self, vault: &Vault, host: String, reply: Reply) {
+    pub(in crate::phone) fn discovered(&mut self, store: &Path, host: String, reply: Reply) {
         if let Some(id) = self.record_host(host, reply) {
-            self.select(vault, id)
+            self.select(store, id)
         }
     }
 
