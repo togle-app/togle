@@ -18,10 +18,22 @@ thread_local!(static ONLY: Cell<bool> = const { Cell::new(false) });
 /// `work` waits for no renderer. An agent that drew something since the last
 /// look keeps its state for a moment.
 pub(crate) fn only<T>(work: impl FnOnce() -> T) -> T {
-    let before = ONLY.replace(true);
-    let done = work();
-    ONLY.set(before);
-    done
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            ONLY.set(self.0);
+        }
+    }
+    let _back = Back(ONLY.replace(true));
+    work()
+}
+
+#[cfg(test)]
+#[test]
+fn work_that_fails_leaves_nobody_without_a_wait() {
+    let work = || only::<()>(|| std::panic::resume_unwind(Box::new(())));
+    assert!(std::panic::catch_unwind(work).is_err());
+    assert!(waits());
 }
 
 pub(crate) fn waits() -> bool {

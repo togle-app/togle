@@ -129,7 +129,11 @@ pub(super) fn finish(
         (agent.outgoing()?, keys)
     };
     outgoing.finish()?;
-    keys.lock().unwrap().next_input += 1;
+    let mut hold = keys.lock().unwrap();
+    // Someone else can have the terminal by now, with numbers of its own.
+    if hold.owner == Some(client) && hold.next_input == sequence {
+        hold.next_input += 1;
+    }
     Ok(Reply::Queued)
 }
 
@@ -256,7 +260,7 @@ fn an_agent_finishes_beside_the_table_and_starts_again_only_after_that() -> Resu
     use crate::cli::scripted::{Cli, Mode};
     use std::{thread, time::Duration};
 
-    for ends in [false, true] {
+    for (ends, other) in [(false, false), (false, true), (true, false)] {
         let root = tempfile::tempdir()?;
         let (host, program) = host_with(root.path(), Cli::new(Mode::Idle))?;
         let line = host.sessions[&7].process.line();
@@ -282,13 +286,19 @@ fn an_agent_finishes_beside_the_table_and_starts_again_only_after_that() -> Resu
                 program.end();
                 assert!(!line.ended(), "It could start again already");
             }
+            if other {
+                let table = host.lock().unwrap();
+                let mut hold = table.sessions[&7].entry.hold();
+                hold.owner = None;
+                hold.take(2)?;
+            }
             drop(held);
             assert_eq!(work.join().unwrap().is_err(), ends);
             Ok(())
         })?;
         assert_eq!(line.ended(), ends);
         let next = host.lock().unwrap().sessions[&7].entry.hold().next_input;
-        assert_eq!(next, u64::from(!ends));
+        assert_eq!(next, u64::from(!ends && !other));
         if !ends {
             program.until(|script| script.sent == ["/exit"]);
         }
@@ -298,6 +308,7 @@ fn an_agent_finishes_beside_the_table_and_starts_again_only_after_that() -> Resu
     Ok(())
 }
 
+/// The journal sees to this too. Here nobody gives it up on the way there.
 #[cfg(test)]
 #[test]
 fn only_the_first_of_two_answers_reaches_the_agent() -> Result<()> {

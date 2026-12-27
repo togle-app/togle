@@ -64,7 +64,11 @@ impl Service for Paired {
             return Ok(vec![answer].into());
         }
         let saves = save::Scope::open();
-        let shows = matches!(request["kind"].as_str(), Some("want" | "phone-read"));
+        // Other requests can carry an act for an agent. That one needs a look
+        // at its screen of that moment.
+        let shows = matches!(request["kind"].as_str(), Some("want" | "phone-read"))
+            || request["kind"] == "native-geni"
+                && request["request"]["operation"] == "read_attention";
         let answer = || {
             let mut host = host.lock().unwrap();
             host.device_request(folder, from.book, from.device, from.connection, request)
