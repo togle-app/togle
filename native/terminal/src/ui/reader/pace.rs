@@ -70,6 +70,9 @@ struct Window {
     open: bool,
     /// Another window is drawn in the middle of this one.
     small: bool,
+    /// Each frame has a first pass that is discarded. It still shows the text
+    /// of the line before.
+    twice: bool,
     events: Vec<Event>,
     /// The window wants its next frame then.
     next: Duration,
@@ -113,6 +116,7 @@ impl Window {
             typed: String::new(),
             open: true,
             small: false,
+            twice: false,
             events: Vec::new(),
             next: Duration::MAX,
             nodes: Vec::new(),
@@ -135,22 +139,24 @@ impl Window {
             events: std::mem::take(&mut self.events),
             ..Default::default()
         };
-        let frame = Frame {
-            rows: self.lines[first..first + self.rows].to_vec(),
-            cursor: None,
-            background: Rgb(0, 0, 0),
-        };
-        let grid = Grid {
-            frame: &frame,
-            marks: &TerminalMarks::default(),
-            room: None,
-            title: "Shell",
-            typing: false,
-            cursor: CursorShape::Block,
-        };
+        let early = self.twice.then(|| self.page(first - 1));
+        let frame = self.page(first);
+        let marks = TerminalMarks::default();
         let (button, open, small) = (self.button, self.open, self.small);
         let (pressed, typed) = (&mut self.pressed, &mut self.typed);
         let output = self.ctx.run(input, |ctx| {
+            let early = early.as_ref().filter(|_| ctx.current_pass_index() == 0);
+            if early.is_some() {
+                ctx.request_discard("the text moved on");
+            }
+            let grid = Grid {
+                frame: early.unwrap_or(&frame),
+                marks: &marks,
+                room: None,
+                title: "Shell",
+                typing: false,
+                cursor: CursorShape::Block,
+            };
             CentralPanel::default().show(ctx, |ui| {
                 *pressed |= ui.button(button).clicked();
                 ui.add(TextEdit::singleline(typed).id(Id::new(FIELD)));
@@ -187,6 +193,14 @@ impl Window {
             None => self.tree = Some(Tree::new(update, true)),
         }
         true
+    }
+
+    fn page(&self, first: usize) -> Frame {
+        Frame {
+            rows: self.lines[first..first + self.rows].to_vec(),
+            cursor: None,
+            background: Rgb(0, 0, 0),
+        }
     }
 
     /// Asks for something as a reader does, with the next frame.
@@ -447,6 +461,21 @@ fn a_second_window_does_not_take_the_news_of_the_first() {
     assert_eq!(window.heard(), window.shown(1));
     assert!(window.frame(2, 0.1));
     assert_eq!(window.heard(), window.shown(2));
+}
+
+#[test]
+fn a_discarded_pass_does_not_count_as_told() {
+    let mut window = Window::new(120, 40);
+    window.twice = true;
+    assert!(window.frame(2, 1.));
+    assert_eq!(window.heard(), window.shown(2));
+    // Only the first pass has the letter, and its text is not new.
+    window.ask(Action::Focus, NodeId(Id::new(FIELD).value()));
+    assert!(window.frame(3, 1.));
+    window.events.push(Event::Text("a".into()));
+    assert!(window.frame(4, FRAME));
+    assert_eq!(window.heard(), window.shown(4));
+    assert_eq!(window.typed, "a");
 }
 
 #[test]

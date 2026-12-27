@@ -65,7 +65,14 @@ impl Plugin for Reader {
         let terminal = |id: Id| self.known.contains_key(&id) || shown.contains_key(&id);
         let typed = focus.is_some_and(|id| !terminal(id))
             && ctx.input(|input| input.events.iter().any(types));
-        self.hurries = self.waits && (typed || focus != self.focus);
+        let news = typed || focus != self.focus;
+        if !self.waits && ctx.will_discard() {
+            // Nobody hears of this pass. The next one of the same frame has
+            // the news, but not the events.
+            self.hurries |= news;
+            return;
+        }
+        self.hurries = self.waits && news;
         if self.hurries {
             ctx.request_repaint();
         }
