@@ -1,5 +1,5 @@
-use super::Signal;
 use super::reports::{Peer, in_scope, read_id, sees};
+use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
 use crate::process::{InputFull, Tell};
 use crate::server::SessionState;
@@ -85,6 +85,8 @@ pub struct Terminals {
     leases: BTreeMap<String, Lease>,
     /// Views that ended here. Their devices do not know it yet.
     ended: Vec<(View, String)>,
+    /// A terminal in which nobody types sends nothing before this.
+    rest: Instant,
     tell: Tell,
 }
 
@@ -174,7 +176,35 @@ impl Drop for Lease {
     }
 }
 
+#[cfg(test)]
 impl Lease {
+    fn followed(view: View, session: u64, now: Instant) -> Self {
+        Self {
+            live: Some(live::Live::new(1, now)),
+            told: Value::Null,
+            activity: None,
+            review: None,
+            yolo: None,
+            view,
+            revision: 0,
+            until: 0,
+            session,
+            primary: session,
+            sequence: 0,
+            attempt: None,
+            held: None,
+            compressed: true,
+            size: None,
+        }
+    }
+}
+
+impl Lease {
+    /// Whether someone types there. Its screens are the echo of those keys.
+    fn types(&self, now: Instant) -> bool {
+        self.held.is_some() || self.live.as_ref().is_some_and(|live| live.types(now))
+    }
+
     fn due(&self, now: Instant) -> Option<Instant> {
         let draw = self.live.as_ref()?.due(now);
         Some(
@@ -269,6 +299,7 @@ impl Terminals {
         Self {
             leases: BTreeMap::new(),
             ended: Vec::new(),
+            rest: Instant::now(),
             tell: Arc::new(move || signal.changed()),
         }
     }
@@ -298,30 +329,72 @@ impl Terminals {
             .collect()
     }
 
-    /// When one of them hears something next.
-    pub(crate) fn due(&self, now: Instant) -> Option<Instant> {
-        if !self.ended.is_empty() {
-            return Some(now);
-        }
-        self.leases
-            .values()
-            .filter_map(|lease| lease.due(now))
-            .min()
+    /// When one of them hears something next about a terminal in which someone
+    /// types, and when about another one.
+    pub(crate) fn due(&self, now: Instant) -> (Option<Instant>, Option<Instant>) {
+        let next = |types: bool| {
+            let leases = self.leases.values();
+            let leases = leases.filter(|lease| lease.types(now) == types);
+            leases.filter_map(|lease| lease.due(now)).min()
+        };
+        let ended = (!self.ended.is_empty()).then_some(now);
+        let keys = next(true).into_iter().chain(ended).min();
+        (keys, next(false).map(|at| at.max(self.rest)))
     }
 
-    /// What a device hears now about the terminals that it follows.
-    pub(crate) fn news(
+    /// Notes which of the followed terminals drew something. A program says it
+    /// only once, and its screen can have to wait for room after that.
+    pub(crate) fn notice(&mut self, sessions: &BTreeMap<u64, SessionState>, now: Instant) {
+        for lease in self.leases.values_mut() {
+            let state = sessions.get(&lease.session);
+            if let Some(live) = &mut lease.live
+                && state.is_none_or(|state| state.process.changed())
+            {
+                live.changed(now);
+            }
+        }
+    }
+
+    /// Goes through the followed terminals of all devices that are due, as far
+    /// as there is room. One in which someone types comes first. `say` returns
+    /// nothing if there is nothing new.
+    pub(crate) fn speak<T>(
         &mut self,
-        sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
-        peer: &Peer<'_>,
-        access: &TerminalAccess<'_>,
-        room: usize,
-    ) -> Vec<Value> {
+        now: Instant,
+        room: Room,
+        mut say: impl FnMut(&mut Self, &View, &str) -> Option<T>,
+    ) -> Vec<(View, T)> {
+        let turns = self.leases.iter().filter_map(|(id, lease)| {
+            let due = lease.due(now).filter(|due| *due <= now)?;
+            Some((!lease.types(now), due, id.clone(), lease.view.clone()))
+        });
+        let mut turns: Vec<_> = turns.collect();
+        // The one that waits longest goes first when there is little room.
+        turns.sort_unstable();
+        let mut said = Vec::new();
+        for (rests, _, id, view) in turns {
+            // An echo never waits for another picture. That one follows at once.
+            let waits = rests && (room.rest == 0 || self.rest > now || !said.is_empty());
+            if waits || said.len() >= room.keys {
+                break;
+            }
+            if let Some(note) = say(self, &view, &id) {
+                if rests {
+                    self.rest = now + live::STREAMING;
+                }
+                said.push((view, note));
+            }
+        }
+        said
+    }
+
+    /// Ends the followed views of this device that may not go on. Returns what
+    /// it hears about all that ended.
+    pub(crate) fn over(&mut self, peer: &Peer<'_>, input: bool) -> Vec<Value> {
         let current =
             |lease: &Lease| lease.until > peer.now && lease.revision == peer.book.revision();
         let ended = self.leases.iter().filter(|(_, lease)| {
-            lease.live.is_some() && owns(lease, peer) && !(access.input && current(lease))
+            lease.live.is_some() && owns(lease, peer) && !(input && current(lease))
         });
         let ended: Vec<_> = ended.map(|(id, _)| id.clone()).collect();
         for id in ended {
@@ -331,7 +404,7 @@ impl Terminals {
         self.ended.retain(|(view, id)| {
             let told = is(view, peer);
             if told {
-                let error = if access.input {
+                let error = if input {
                     anyhow::anyhow!(DISCONNECTED)
                 } else {
                     Refusal::NoAccess("Terminal access is unavailable.").into()
@@ -340,28 +413,23 @@ impl Terminals {
             }
             !told
         });
-        let mut own: Vec<_> = self
-            .leases
-            .iter()
-            .filter(|(_, lease)| owns(lease, peer))
-            .filter_map(|(id, lease)| Some((lease.due(Instant::now())?, id.clone())))
-            .collect();
-        // The one that waits longest goes first when there is little room.
-        own.sort_unstable();
-        for (_, id) in own {
-            if notes.len() >= room {
-                break;
-            }
-            match self.next(sessions, root, peer, access, &id) {
-                Ok(None) => {}
-                Ok(Some(note)) => notes.push(note),
-                Err(error) => {
-                    self.leases.remove(&id);
-                    notes.push(turned_out(&id, &error));
-                }
-            }
-        }
         notes
+    }
+
+    /// What a device hears now about one terminal that it follows.
+    pub(crate) fn news(
+        &mut self,
+        sessions: &BTreeMap<u64, SessionState>,
+        root: &Path,
+        peer: &Peer<'_>,
+        access: &TerminalAccess<'_>,
+        id: &str,
+    ) -> Option<Value> {
+        self.next(sessions, root, peer, access, id)
+            .unwrap_or_else(|error| {
+                self.leases.remove(id);
+                Some(turned_out(id, &error))
+            })
     }
 
     /// The next word about one followed terminal, if it is time for one.
@@ -381,9 +449,6 @@ impl Terminals {
             return Ok(Some(refusal));
         }
         let live = lease.live.as_mut().context(DISCONNECTED)?;
-        if state.process.changed() {
-            live.changed(now);
-        }
         let looks = live.looks(now);
         if looks && let Some(agent) = access.agents.get(&lease.session) {
             agent.viewed();
@@ -650,29 +715,15 @@ impl Terminals {
     #[cfg(test)]
     pub(crate) fn follow(&mut self, peer: &Peer<'_>, session: u64, attempts: bool) -> String {
         let id = "a".repeat(22);
-        self.leases.insert(
-            id.clone(),
-            Lease {
-                live: Some(live::Live::new(1, Instant::now())),
-                told: Value::Null,
-                activity: None,
-                review: None,
-                yolo: None,
-                view: View {
-                    device: peer.pass.keys.device.clone(),
-                    connection: peer.connection.to_owned(),
-                },
-                revision: peer.book.revision(),
-                until: peer.now.saturating_add(LEASE),
-                session,
-                primary: session,
-                sequence: 0,
-                attempt: attempts.then_some(0),
-                held: None,
-                compressed: true,
-                size: None,
-            },
-        );
+        let view = View {
+            device: peer.pass.keys.device.clone(),
+            connection: peer.connection.to_owned(),
+        };
+        let mut lease = Lease::followed(view, session, Instant::now());
+        lease.revision = peer.book.revision();
+        lease.until = peer.now.saturating_add(LEASE);
+        lease.attempt = attempts.then_some(0);
+        self.leases.insert(id.clone(), lease);
         id
     }
 
@@ -1091,7 +1142,7 @@ fn pane_session(sessions: &BTreeMap<u64, SessionState>, key: &str) -> Option<u64
 mod tests {
     use super::*;
     use flate2::read::DeflateDecoder;
-    use std::io::Read as _;
+    use std::{collections::VecDeque, io::Read as _};
     use togle_session::{Cell, CellStyle, ColorSource, Rgb, TerminalLink};
 
     #[test]
@@ -1112,6 +1163,84 @@ mod tests {
         assert!(burst.ready(expires, true).is_err());
         assert_eq!(burst.count, 3);
         assert_eq!(burst.request, "first");
+    }
+
+    #[test]
+    fn a_letter_shows_at_once_beside_terminals_that_print_all_the_time() {
+        /// What the relay takes from this computer in a second.
+        const MESSAGES: usize = 34;
+        const SECOND: Duration = Duration::from_secs(1);
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // Someone types on one device while the others only watch.
+        for watched in [1, 2, 6] {
+            let mut terminals = Terminals::new(&Signal::default());
+            terminals.rest = start;
+            for session in 0..=watched {
+                let view = View {
+                    device: format!("device {session}"),
+                    connection: "test".into(),
+                };
+                let lease = Lease::followed(view, session, start);
+                terminals.leases.insert(session.to_string(), lease);
+            }
+            let mut sent = VecDeque::new();
+            let (mut echo, mut echoes, mut slowest) = (None, 0, Duration::ZERO);
+            let mut others = BTreeMap::<String, usize>::new();
+            for step in 0..6_000 {
+                let now = start + ms(step);
+                for (id, lease) in &mut terminals.leases {
+                    let live = lease.live.as_mut().unwrap();
+                    live.confirmed(live.sent());
+                    if id != "0" {
+                        live.changed(now);
+                        continue;
+                    }
+                    // A letter each 120 ms. The program shows it after 6 ms.
+                    match step.checked_sub(2_500).map(|step| step % 120) {
+                        Some(0) => live.typed(1, now),
+                        Some(6) => {
+                            live.changed(now);
+                            echo.get_or_insert(now);
+                        }
+                        _ => {}
+                    }
+                }
+                while sent.front().is_some_and(|at| now >= *at + SECOND) {
+                    sent.pop_front();
+                }
+                let room = Room::of(MESSAGES - sent.len());
+                let said = terminals.speak(now, room, |terminals, _, id| {
+                    let live = terminals.leases.get_mut(id)?.live.as_mut()?;
+                    live.looks(now);
+                    if !live.wants(now) {
+                        return None;
+                    }
+                    let drew = id != "0" || echo.is_some();
+                    live.drawn(drew.then_some(live.sent() + 1), now);
+                    live.tell(now);
+                    Some(drew)
+                });
+                for (view, drew) in said {
+                    sent.push_back(now);
+                    if view.device != "device 0" {
+                        if step < 2_500 {
+                            *others.entry(view.device).or_default() += 1;
+                        }
+                    } else if drew {
+                        slowest = slowest.max(now - echo.take().unwrap());
+                        echoes += 1;
+                    }
+                }
+            }
+            assert_eq!(echoes, 30, "{watched}");
+            assert!(slowest < ms(20), "{watched}: {slowest:?}");
+            // While nobody types, the others share the pace of one stream.
+            let all: usize = others.values().sum();
+            assert!((50..=56).contains(&all), "{watched}: {others:?}");
+            let least = others.values().min().unwrap();
+            assert!(others.len() as u64 == watched && least * others.len() + 6 >= all);
+        }
     }
 
     #[test]

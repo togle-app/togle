@@ -17,7 +17,9 @@ const TYPING: Duration = Duration::from_millis(40);
 /// Streaming output can use up to 23 of the 26 unsolicited messages
 /// available each second. Back off after one unconfirmed batch so slow
 /// viewers see the latest output rather than a queue of intermediate frames.
-const STREAMING: Duration = Duration::from_millis(45);
+/// All terminals in which nobody types share this pace. Without it two of them
+/// fill the relay in half a second, and a letter then waits for the other half.
+pub(super) const STREAMING: Duration = Duration::from_millis(45);
 const WATCHING: Duration = Duration::from_millis(100);
 /// Someone types for this long after a key.
 const TYPES: Duration = Duration::from_secs(1);
@@ -95,6 +97,12 @@ impl Live {
         self.keys.push_back((now, self.typed));
         self.last_key = Some(now);
         self.owed.get_or_insert(now);
+    }
+
+    /// Whether someone types there.
+    pub fn types(&self, now: Instant) -> bool {
+        self.last_key
+            .is_some_and(|at| now.saturating_duration_since(at) < TYPES)
     }
 
     /// The viewer has this screen and all before it.

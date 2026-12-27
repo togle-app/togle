@@ -33,6 +33,9 @@ const IDLE: Duration = Duration::from_millis(500);
 /// answers and keys, and keys leave some for answers.
 const FOR_OTHERS: usize = 8;
 const FOR_ANSWERS: usize = 3;
+/// A terminal in which nobody types leaves this room for the others, so a
+/// letter shows at once beside a program that prints all the time.
+const FOR_KEYS: usize = 3;
 /// A connection that held this long comes back at once.
 const STEADY: Duration = Duration::from_secs(30);
 
@@ -42,7 +45,7 @@ pub struct Broker(Arc<AtomicBool>);
 pub(crate) trait Service: Send + 'static {
     fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Answers>;
     /// What devices hear without asking.
-    fn news(&self, folder: &Path, book: &Roster, room: usize) -> Result<News>;
+    fn news(&self, folder: &Path, book: &Roster, room: Room) -> Result<News>;
     /// The secure channel of this view ended.
     fn left(&self, view: &View);
 }
@@ -71,8 +74,35 @@ struct Late {
 #[derive(Default)]
 pub(crate) struct News {
     pub notes: Vec<(View, Value)>,
-    /// When there is more to say.
+    /// When there is more to say about a terminal in which someone types.
     pub next: Option<Instant>,
+    /// The same for all the others.
+    pub rest: Option<Instant>,
+}
+
+/// How many messages can go out now that nobody asked for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Room {
+    /// For the terminals in which someone types.
+    pub keys: usize,
+    /// For all the others.
+    pub rest: usize,
+}
+
+impl Room {
+    /// `spare` is what the relay takes now.
+    pub fn of(spare: usize) -> Self {
+        let keys = spare.saturating_sub(FOR_OTHERS);
+        let rest = keys.saturating_sub(FOR_KEYS);
+        Self { keys, rest }
+    }
+
+    pub fn less(self, sent: usize) -> Self {
+        Self {
+            keys: self.keys.saturating_sub(sent),
+            rest: self.rest.saturating_sub(sent),
+        }
+    }
 }
 
 /// The folder in which paired devices start work here. Unless this computer
@@ -578,8 +608,8 @@ impl Link<'_> {
         if !changed && self.news.is_none_or(|at| at > clock) {
             return Ok(self.news);
         }
-        let room = self.relay.spare().saturating_sub(FOR_OTHERS);
-        if room == 0 {
+        let room = Room::of(self.relay.spare());
+        if room.keys == 0 {
             self.news = Some(clock + self.relay.spare_in(FOR_OTHERS + 1));
             return Ok(self.news);
         }
@@ -600,7 +630,14 @@ impl Link<'_> {
             stamp_device_protocol(&mut note);
             self.relay.post(peer.seal(&note, roster, at)?)?;
         }
-        self.news = news.next;
+        // Without room a terminal has to wait, however long ago it drew.
+        let clock = Instant::now();
+        let mut once = |next: Option<Instant>, others: usize| {
+            next.map(|at| at.max(clock + self.relay.spare_in(others + 1)))
+        };
+        let next = once(news.next, FOR_OTHERS);
+        let rest = once(news.rest, FOR_OTHERS + FOR_KEYS);
+        self.news = next.into_iter().chain(rest).min();
         Ok(self.news)
     }
 

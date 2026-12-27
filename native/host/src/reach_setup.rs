@@ -14,7 +14,7 @@ pub(crate) mod standing;
 mod terminal;
 pub(crate) mod vault;
 pub(crate) use access::{Permission, TaskAccess};
-pub(crate) use broker::{Answers, Broker, News, Service, shares, shares_everything};
+pub(crate) use broker::{Answers, Broker, News, Room, Service, shares, shares_everything};
 pub(crate) use links::Links;
 pub(crate) use paired_geni::{Assistant, PairedGeni};
 #[cfg(feature = "geni-api")]
