@@ -36,6 +36,7 @@ use super::{
     epi_integration, event_loop_context,
     lost_device::{Graphics, Renewal},
     painter::Painter,
+    shown::Picture,
     triangles::Triangles,
     winit_integration,
     winit_integration::{WinitApp, nobody_sees},
@@ -67,6 +68,9 @@ struct WgpuWinitRunning<'app> {
 
     /// Togle: how many frames of a window panicked since its last good one.
     failed_frames: HashMap<WindowId, u32>,
+
+    /// Togle: the last frame changed nothing on the screen.
+    still: bool,
 
     /// Togle: what a new painter needs after the graphics device was lost.
     painter_setup: PainterSetup,
@@ -417,6 +421,7 @@ impl<'app> WgpuWinitApp<'app> {
             integration,
             app,
             failed_frames: HashMap::default(),
+            still: false,
             painter_setup,
             shared,
         }))
@@ -478,6 +483,11 @@ impl WinitApp for WgpuWinitApp<'_> {
         } else {
             Ok(EventResult::Wait)
         }
+    }
+
+    fn stood_still(&mut self) -> bool {
+        let running = self.running.as_mut();
+        running.is_some_and(|running| std::mem::take(&mut running.still))
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult> {
@@ -789,6 +799,7 @@ impl WgpuWinitRunning<'_> {
             app,
             integration,
             shared,
+            still,
             ..
         } = self;
 
@@ -926,8 +937,6 @@ impl WgpuWinitRunning<'_> {
             ios_accesskit::update(viewport.ios_accesskit.as_ref(), platform_output);
         tell_system(egui_winit, viewport_id, window, platform_output);
 
-        let clipped_primitives = triangles.make(egui_ctx, viewport_id, shapes, pixels_per_point);
-
         let mut screenshot_commands = vec![];
         viewport.actions_requested.retain(|cmd| {
             if let ActionRequested::Screenshot(info) = cmd {
@@ -939,21 +948,25 @@ impl WgpuWinitRunning<'_> {
         });
         let clear_color = app.clear_color(&egui_ctx.style().visuals);
         let unseen = integration.has_painted() && nobody_sees(window);
-        let vsync_secs = graphics.paint(viewport_id, |textures| {
-            if unseen {
-                update_textures(painter, textures);
-                return 0.0;
-            }
-            painter.paint_and_update_textures(
-                viewport_id,
-                pixels_per_point,
-                clear_color,
-                &clipped_primitives,
-                textures,
-                screenshot_commands,
-            )
-        });
-        triangles.keep(viewport_id, clipped_primitives);
+        let picture = Picture {
+            shapes,
+            pixels_per_point,
+            options: egui_ctx.options(|options| options.tessellation_options),
+            clear_color,
+            size: window.inner_size().into(),
+            made: Instant::now(),
+        };
+        let waited = show(
+            painter,
+            graphics,
+            triangles,
+            viewport_id,
+            picture,
+            unseen,
+            screenshot_commands,
+        );
+        *still = waited.is_none();
+        let vsync_secs = waited.unwrap_or_default();
 
         for action in viewport.actions_requested.drain(..) {
             match action {
@@ -1373,25 +1386,26 @@ fn render_immediate_viewport(
         }
     }
 
-    let clipped_primitives = triangles.make(&egui_ctx, ids.this, shapes, pixels_per_point);
     // Togle: a minimized window has no size, and a surface without one can't be drawn on.
     let size = window.inner_size();
     let unseen = size.width == 0 || size.height == 0;
-    graphics.paint(ids.this, |textures| {
-        if unseen {
-            update_textures(painter, textures);
-            return;
-        }
-        painter.paint_and_update_textures(
-            ids.this,
-            pixels_per_point,
-            [0.0, 0.0, 0.0, 0.0],
-            &clipped_primitives,
-            textures,
-            vec![],
-        );
-    });
-    triangles.keep(ids.this, clipped_primitives);
+    let picture = Picture {
+        shapes,
+        pixels_per_point,
+        options: egui_ctx.options(|options| options.tessellation_options),
+        clear_color: [0.0; 4],
+        size: size.into(),
+        made: Instant::now(),
+    };
+    show(
+        painter,
+        graphics,
+        triangles,
+        ids.this,
+        picture,
+        unseen,
+        vec![],
+    );
 
     #[cfg(all(target_os = "ios", feature = "accesskit"))]
     let platform_output = ios_accesskit::update(viewport.ios_accesskit.as_ref(), platform_output);
@@ -1486,6 +1500,58 @@ fn size_after_scaling(
 /// Togle: the letters keep their usual atlas on a graphics device with a higher limit.
 fn atlas_side(painter: &Painter) -> Option<usize> {
     painter.max_texture_side().map(|side| side.min(8192))
+}
+
+/// Togle: brings the picture of a frame to the screen, unless its window shows the same one already.
+/// Tells how long the screen took for it, and nothing when there is no new one.
+fn show(
+    painter: &mut Painter,
+    graphics: &mut Graphics,
+    triangles: &mut Triangles,
+    id: ViewportId,
+    mut picture: Picture,
+    unseen: bool,
+    screenshots: Vec<egui::UserData>,
+) -> Option<f32> {
+    // Other systems can ask for a picture again that they lost, and nothing here would know.
+    let keeps = cfg!(target_os = "windows") && !unseen;
+    let news = !keeps || !screenshots.is_empty() || painter.is_capturing() || graphics.has_news();
+    if picture.is_on_screen(painter.shown(id), news) {
+        // The device can still have something to say about the picture that is there.
+        graphics.paint(id, |_| {});
+        if graphics.has_drawn(id) {
+            return None;
+        }
+        painter.set_shown(id, None);
+        return Some(0.0);
+    }
+
+    painter.set_shown(id, None);
+    let shapes = if keeps {
+        picture.shapes.clone()
+    } else {
+        std::mem::take(&mut picture.shapes)
+    };
+    let made = triangles.make(&painter.context(), id, shapes, picture.pixels_per_point);
+    let waited = graphics.paint(id, |textures| {
+        if unseen {
+            update_textures(painter, textures);
+            return 0.0;
+        }
+        painter.paint_and_update_textures(
+            id,
+            picture.pixels_per_point,
+            picture.clear_color,
+            &made,
+            textures,
+            screenshots,
+        )
+    });
+    triangles.keep(id, made);
+    if keeps && graphics.has_drawn(id) {
+        painter.set_shown(id, Some(picture));
+    }
+    Some(waited)
 }
 
 /// Togle: takes what a frame changed about the textures, without a picture.

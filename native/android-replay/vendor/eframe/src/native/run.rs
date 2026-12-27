@@ -8,7 +8,10 @@ use winit::{
 
 use ahash::HashMap;
 
-use super::winit_integration::{UserEvent, WinitApp, nobody_sees};
+use super::{
+    pace::Pace,
+    winit_integration::{UserEvent, WinitApp, nobody_sees},
+};
 use crate::{
     Result, epi,
     native::{event_loop_context, winit_integration::EventResult},
@@ -69,6 +72,8 @@ struct WinitAppWrapper<T: WinitApp> {
     windows_next_repaint_times: HashMap<WindowId, Instant>,
     /// Togle: when a window that nobody sees last ran.
     unseen_runs: HashMap<WindowId, Instant>,
+    /// Togle: how soon a window that shows nothing new makes its next frame.
+    paces: HashMap<WindowId, Pace>,
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
@@ -79,10 +84,27 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         Self {
             windows_next_repaint_times: HashMap::default(),
             unseen_runs: HashMap::default(),
+            paces: HashMap::default(),
             winit_app,
             return_result: Ok(()),
             run_and_return,
         }
+    }
+
+    /// Togle: a frame that somebody can see. It also sets when the next one may come.
+    fn frame(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) -> Result<EventResult> {
+        let began = Instant::now();
+        let result = self.winit_app.run_ui_and_paint(event_loop, window_id);
+        let still = self.winit_app.stood_still();
+        if let Some(window) = self.winit_app.window(window_id) {
+            let pace = self.paces.entry(window_id).or_default();
+            pace.frame(began, still, || {
+                window.current_monitor()?.refresh_rate_millihertz()
+            });
+        } else {
+            self.paces.remove(&window_id);
+        }
+        result
     }
 
     fn handle_event_result(
@@ -105,7 +127,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 .insert(window_id, Instant::now());
 
             // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
-            event_result = self.winit_app.run_ui_and_paint(event_loop, window_id);
+            event_result = self.frame(event_loop, window_id);
         }
 
         let combined_result = event_result.map(|event_result| match event_result {
@@ -243,6 +265,12 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                     return false;
                 }
 
+                let pace = self.paces.get(window_id);
+                if let Some(next) = pace.and_then(|pace| pace.wait(now)) {
+                    *repaint_time = next;
+                    return true;
+                }
+
                 event_loop.set_control_flow(ControlFlow::Poll);
 
                 if let Some(window) = self.winit_app.window(*window_id) {
@@ -372,9 +400,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         // Nb: Make sure this guard is dropped after this function returns.
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = match event {
-                winit::event::WindowEvent::RedrawRequested => {
-                    self.winit_app.run_ui_and_paint(event_loop, window_id)
-                }
+                winit::event::WindowEvent::RedrawRequested => self.frame(event_loop, window_id),
                 _ => self.winit_app.window_event(event_loop, window_id, event),
             };
 
