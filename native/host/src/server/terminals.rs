@@ -529,7 +529,7 @@ mod tests {
             let reply = thread::scope(|scope| -> Result<Reply> {
                 let key = scope.spawn(|| ask(&terminals, 1, keys(7, 0, b"\x04")));
                 for (line, more) in shown {
-                    agent.asked.recv()?;
+                    agent.asked.recv_timeout(Duration::from_secs(20))?;
                     if *more {
                         agent.process.prints(b"more");
                     }
