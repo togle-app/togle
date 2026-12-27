@@ -18,7 +18,7 @@ When a Windows host update has to wait for a running terminal, the new desktop c
 
 ### Open the Windows desktop from a shortcut
 
-From the checkout, choose an existing package in `dist-native-dev` and run `.\scripts\install-native-dev-shortcut.ps1 -Bundle <folder-name>`. Add `-SharedFolder <path>` to keep using a particular shared project directory. The installer copies that build into `%LOCALAPPDATA%\Programs\Togle Native` and adds **Togle Native** to the Desktop and Start menu. Run the installer again with another package to switch builds.
+From the checkout, choose an existing package in `dist-native-dev` and run `.\scripts\install-native-dev-shortcut.ps1 -Bundle <folder-name>`. Add `-SharedFolder <path>` to share a particular project directory. Without it the installer keeps the one of the existing shortcut, and `-SharedFolder ''` shares none. The installer copies that build into `%LOCALAPPDATA%\Programs\Togle Native` and adds **Togle Native** to the Desktop and Start menu. Run the installer again with another package to switch builds.
 
 The shortcut opens the existing Native Dev workspace or brings its window back from the tray. It needs no compiler, Node, local relay, VPS or emulator to open. If startup fails, the shortcut shows an error. Desktop logs are in `%LOCALAPPDATA%\togle-native-build\logs`.
 
