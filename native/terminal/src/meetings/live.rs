@@ -486,11 +486,12 @@ impl Preparation {
         });
     }
 
+    /// Returns whether the dialog stays, and where the window goes.
     pub(super) fn show_connect(
         &self,
         ctx: &egui::Context,
-        one: Connect,
-    ) -> (Option<Dialog>, Option<ServiceDestination>) {
+        one: &Connect,
+    ) -> (bool, Option<ServiceDestination>) {
         let p = palette(&ctx.style().visuals);
         let page = ConnectLive {
             title: one.title.clone(),
@@ -501,19 +502,20 @@ impl Preparation {
         let id = egui::Id::new("meeting-connect");
         let seen = view::dialog(ctx, id, view::narrow(ctx), connect_live(p, &page));
         match seen.actions.first() {
-            None => (Some(Dialog::Connect(one)), None),
-            Some(ConnectAction::Close) => (None, None),
-            Some(ConnectAction::Connect) => (None, Some(ServiceDestination::AiConnection)),
+            None => (true, None),
+            Some(ConnectAction::Close) => (false, None),
+            Some(ConnectAction::Connect) => (false, Some(ServiceDestination::AiConnection)),
         }
     }
 
+    /// Returns whether the dialog stays, and where the window goes.
     pub(super) fn show_consent(
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
         answers: bool,
-        mut one: Box<Consent>,
-    ) -> (Option<Dialog>, Option<ServiceDestination>) {
+        one: &mut Consent,
+    ) -> (bool, Option<ServiceDestination>) {
         let p = palette(&ctx.style().visuals);
         let id = one.key.as_ref().and_then(Key::saved);
         if let Some(result) = self.found_checked(client, &mut one.finds, id) {
@@ -585,7 +587,7 @@ impl Preparation {
         for action in seen.actions {
             ctx.request_repaint();
             match action {
-                ConsentAction::Close => return (None, None),
+                ConsentAction::Close => return (false, None),
                 ConsentAction::Choose(_) if !one.live => {
                     one.captions = !one.captions && account.is_some();
                     one.review = self.able.caption_review.clone().filter(|_| one.captions);
@@ -600,21 +602,21 @@ impl Preparation {
                 ConsentAction::Start if gone.is_some() => one.notes_only(),
                 // The Togle account said something else in the meantime.
                 ConsentAction::Start if one.live && !answers => {
-                    return (None, Some(ServiceDestination::PrivateAnswers));
+                    return (false, Some(ServiceDestination::PrivateAnswers));
                 }
-                ConsentAction::Start => match self.start(client, &mut one) {
+                ConsentAction::Start => match self.start(client, one) {
                     Ok(()) => {
                         if !one.captions {
                             let field = LiveField::Notes.id();
                             ctx.memory_mut(|memory| memory.request_focus(field));
                         }
-                        return (None, None);
+                        return (false, None);
                     }
                     Err(problem) => one.problem = Some(problem),
                 },
             }
         }
-        (Some(Dialog::Consent(one)), None)
+        (true, None)
     }
 
     fn start(&mut self, client: &mut Client, one: &mut Consent) -> Result<(), String> {
@@ -739,9 +741,8 @@ impl Preparation {
         let fields = [LiveField::Question, LiveField::Notes];
         let focused = fields.into_iter().find(|one| Some(one.id()) == focused);
         let rect = ui.max_rect();
-        let mut typed = std::mem::take(&mut self.live.typed);
-        let seen = view::show(ui, rect, live(p, &page, &mut typed, focused, room));
-        self.live.typed = typed;
+        let typed = &mut self.live.typed;
+        let seen = view::show(ui, rect, live(p, &page, typed, focused, room));
         if let Some(call) = &self.live.call {
             let id = call.meeting;
             self.notes.write(id, &self.live.typed.notes);

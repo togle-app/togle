@@ -237,14 +237,17 @@ impl Preparation {
         }
     }
 
+    /// Returns whether the dialog stays.
     pub(super) fn show_recap(
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
-        mut draft: Draft,
-    ) -> Option<Dialog> {
+        draft: &mut Draft,
+    ) -> bool {
         let mut meetings = self.meetings.iter();
-        let meeting = meetings.find(|meeting| meeting.id == draft.meeting)?;
+        let Some(meeting) = meetings.find(|meeting| meeting.id == draft.meeting) else {
+            return false;
+        };
         let audio = self.audio.as_ref().filter(|(id, _)| *id == draft.meeting);
         let ready = audio.is_some_and(|(_, audio)| MeetingAudio::can_review_recap(audio));
         let saves = self.saves_recap(draft.meeting);
@@ -270,12 +273,12 @@ impl Preparation {
             match action {
                 RecapAction::Close => {
                     self.error = None;
-                    return None;
+                    return false;
                 }
-                RecapAction::Save => self.save_recap(client, &draft),
+                RecapAction::Save => self.save_recap(client, draft),
             }
         }
-        Some(Dialog::Recap(draft))
+        true
     }
 }
 
