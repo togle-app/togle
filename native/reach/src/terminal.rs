@@ -2,6 +2,7 @@ use crate::{
     DeviceReader, LiveRequest, LiveTerminal,
     live::OLD_HOST,
     reader::{now, random_id, reported_status},
+    rows::Screens,
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{
@@ -145,6 +146,12 @@ struct Frame {
     attempts: bool,
     sequence: Option<u64>,
     taken: Option<u64>,
+    /// This is only what changed, and nobody put the screen together.
+    #[serde(default)]
+    rows: Value,
+    /// The first screen of a host that later sends only what changed.
+    #[serde(skip)]
+    screens: Option<Screens>,
 }
 
 impl Frame {
@@ -338,10 +345,11 @@ impl Listening {
 }
 
 impl Live {
-    fn new(open: &Frame) -> Self {
+    fn new(open: &mut Frame) -> Self {
         let now = Instant::now();
+        let terminal = LiveTerminal::new(open.lease.clone(), open.next, open.attempts, now);
         Self {
-            terminal: LiveTerminal::new(open.lease.clone(), open.next, open.attempts, now),
+            terminal: terminal.with_screens(open.screens.take()),
             keys_until: now,
             history: History::Idle,
             question: Question::Idle,
@@ -506,8 +514,11 @@ impl Live {
             ensure!(goes_on || !in_use, OLD_HOST);
             return Err(error);
         }
+        let Some(frame) = self.terminal.rebuilt(&note["frame"], Instant::now()) else {
+            return Ok(None);
+        };
         let frame: Frame =
-            serde_json::from_value(note["frame"].clone()).context("Invalid terminal output")?;
+            serde_json::from_value(frame.into_owned()).context("Invalid terminal output")?;
         Ok(Some(frame).filter(|frame| frame.lease == self.terminal.lease()))
     }
 
@@ -583,7 +594,7 @@ impl TerminalStream {
         self.install(open)
     }
 
-    fn install(&mut self, open: Frame) -> Result<Vec<TerminalUpdate>> {
+    fn install(&mut self, mut open: Frame) -> Result<Vec<TerminalUpdate>> {
         self.agent_status = open.agent_status.as_deref().and_then(reported_status);
         self.panes = open.panes.clone().filter(togle_session::PaneOffer::valid);
         self.lease = open.lease.clone();
@@ -593,7 +604,7 @@ impl TerminalStream {
         self.sequence = 0;
         self.yolo = open.yolo;
         self.shell_help = open.shell_help;
-        self.live = open.live.then(|| Live::new(&open));
+        self.live = open.live.then(|| Live::new(&mut open));
         let mut updates = Vec::new();
         self.apply(open, &mut updates)?;
         if self.live.is_none() {
@@ -1143,6 +1154,7 @@ fn open_frame(
 type DecodedFrame = (Option<(u16, u16)>, Vec<u8>);
 
 fn reset_frame(frame: &Frame) -> Result<DecodedFrame> {
+    ensure!(frame.rows.is_null(), "Invalid terminal output");
     let size = frame.size.as_ref().map(|size| (size.cols, size.rows));
     ensure!(
         size.is_none_or(|(cols, rows)| (2..=500).contains(&cols) && (2..=500).contains(&rows)),
@@ -1187,8 +1199,11 @@ fn exchange(
             if let Some(error) = note["error"].as_str() {
                 return Err(refusal(note["code"].as_str(), error));
             }
-            let frame = serde_json::from_value(note["frame"].clone())
-                .context("Invalid terminal response")?;
+            let (frame, screens) =
+                Screens::opened(&note["frame"]).context("Invalid terminal response")?;
+            let mut frame: Frame =
+                serde_json::from_value(frame.into_owned()).context("Invalid terminal response")?;
+            frame.screens = screens;
             return Ok((frame, updates));
         }
         if let Some(live) = &mut live {
@@ -1302,7 +1317,11 @@ mod tests {
         assert!(!other.is::<NoTerminalAccess>() && other.to_string().len() == 240);
     }
 
-    use crate::reader::tests::{Computer, paired};
+    use crate::{
+        CHANGES, Sent,
+        reader::tests::{Computer, paired},
+        rows::tests as rows,
+    };
 
     const LEASE: &str = "llllllllllllllllllllll";
 
@@ -1334,6 +1353,16 @@ mod tests {
 
     /// The same with what this computer says about itself.
     fn open_on(about: Value, host: impl FnOnce(&mut Computer) + Send + 'static) -> TerminalStream {
+        let (stream, updates) = open_at(shows(1, "$ ", about), host);
+        assert_eq!(updates[0].bytes, b"$ ");
+        stream
+    }
+
+    /// The same with this first screen.
+    fn open_at(
+        first: Value,
+        host: impl FnOnce(&mut Computer) + Send + 'static,
+    ) -> (TerminalStream, Vec<TerminalUpdate>) {
         let (reader, mut computer) = paired();
         std::thread::spawn(move || {
             let asked = computer.hears();
@@ -1342,19 +1371,156 @@ mod tests {
             assert_eq!(asked["request"]["attempts"], true);
             // The last screen of an earlier terminal is on its way.
             computer.says(json!({"kind": "terminal-output", "lease": "gone", "error": "Gone"}));
-            answers(
-                &mut computer,
-                &asked,
-                json!({"frame": shows(1, "$ ", about)}),
-            );
+            answers(&mut computer, &asked, json!({"frame": first}));
             host(&mut computer);
             // The phone lets go first.
             while computer.listens() {}
         });
         let (stream, updates) = TerminalStream::open(reader, "7", None, 80, 24).unwrap();
         assert!(stream.is_live());
-        assert_eq!(updates[0].bytes, b"$ ");
-        stream
+        (stream, updates)
+    }
+
+    const HELLO: &str = "This computer has a long greeting for everyone.";
+
+    fn screen(number: u64, words: [&str; 3]) -> crate::Shown {
+        rows::shown(number, 0, &[HELLO, words[0], words[1], words[2]])
+    }
+
+    /// Only what changed since the last screen that the phone confirmed.
+    fn part(host: &mut Sent, new: &crate::Shown, more: Value) -> Value {
+        let mut frame = rows::frame(host, new);
+        frame["lease"] = json!(LEASE);
+        frame["live"] = json!(true);
+        for (name, value) in more.as_object().unwrap() {
+            frame[name] = value.clone();
+        }
+        frame
+    }
+
+    fn opens(host: &mut Sent) -> Value {
+        let more = json!({"changes": CHANGES, "attempts": true});
+        let first = part(host, &screen(1, ["$ ", "", ""]), more);
+        host.confirmed(1);
+        first
+    }
+
+    #[test]
+    fn a_change_shows_the_whole_screen_also_beside_a_chat_read() {
+        let mut host = Sent::default();
+        let first = opens(&mut host);
+        let (mut stream, updates) = open_at(first, move |computer| {
+            let part = |host: &mut Sent, number, words| {
+                let part = part(host, &screen(number, words), json!({"taken": 0}));
+                assert_eq!(part["rows"]["base"], 1);
+                part
+            };
+            sends(computer, part(&mut host, 2, ["$ l", "", ""]));
+            assert_eq!(computer.hears()["kind"], "want");
+            // This one gets lost, and the next ones do not need it.
+            part(&mut host, 3, ["$ ls", "", ""]);
+            sends(computer, part(&mut host, 4, ["$ ls", "a.txt", ""]));
+            sends(computer, part(&mut host, 5, ["$ ls", "a.txt", "b.txt"]));
+            computer.says(json!({"kind":"tasks","tasks":[]}));
+        });
+        let text = |number, words| screen(number, words).rows.text().into_bytes();
+        assert_eq!(updates[0].bytes, text(1, ["$ ", "", ""]));
+        let updates = stream.follow(Duration::from_secs(5)).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].bytes, text(2, ["$ l", "", ""]));
+        let (report, updates) = stream.with_connection(DeviceReader::tasks).unwrap();
+        assert!(report.is_ok());
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].bytes, text(5, ["$ ls", "a.txt", "b.txt"]));
+        assert_eq!(updates[0].size, Some((80, 4)));
+    }
+
+    #[test]
+    fn a_change_that_does_not_fit_shows_nothing_and_a_whole_screen_follows() {
+        let mut host = Sent::default();
+        let first = opens(&mut host);
+        let (mut stream, _) = open_at(first, move |computer| {
+            assert_eq!(computer.hears()["request"]["input"], "l");
+            let more = json!({"sequence": 1, "taken": 1, "agentStatus": "waiting"});
+            let next = screen(2, ["$ l", "", ""]);
+            let mut wrong = part(&mut host, &next, more.clone());
+            wrong["rows"]["at"] = json!([2]);
+            sends(computer, wrong);
+            let request = computer.hears()["request"].clone();
+            assert_eq!(
+                (&request["op"], &request["whole"]),
+                (&json!("keep"), &json!(true))
+            );
+            assert_eq!(request["from"], 1);
+            host.clear();
+            sends(computer, part(&mut host, &next, more));
+        });
+        stream.type_keys("l").unwrap();
+        assert!(stream.follow(Duration::from_secs(5)).unwrap().is_empty());
+        // What came beside the picture counts at once.
+        assert!(!stream.typing());
+        assert_eq!(
+            stream.agent_status(),
+            Some(togle_session::AgentStatus::Waiting)
+        );
+        let updates = stream.follow(Duration::from_secs(5)).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].bytes,
+            screen(2, ["$ l", "", ""]).rows.text().as_bytes()
+        );
+        assert_eq!(updates[0].taken, Some(1));
+    }
+
+    #[test]
+    fn a_change_never_shows_on_a_phone_that_did_not_agree_to_it() {
+        let mut host = Sent::default();
+        opens(&mut host);
+        let mut stream = open(move |computer| {
+            sends(
+                computer,
+                part(&mut host, &screen(2, ["$ l", "", ""]), json!({})),
+            );
+        });
+        assert!(stream.follow(Duration::from_secs(5)).is_err());
+        let page = part(&mut Sent::default(), &screen(2, ["", "", ""]), json!({}));
+        let page = serde_json::from_value::<Frame>(page).unwrap();
+        assert!(page.history_update().is_err());
+    }
+
+    /// The messages that version 5506ef3b sends for a plain shell.
+    const EARLIER: [&str; 3] = [
+        r#"{"attempts":true,"data":"\u001b[0m\u001b[?25l\u001b[2J\u001b[1;1H\u001b[0m$\u001b[0m\u001b[1;3H\u001b[?25h\u001b[1 q","end":3,"historyRows":0,"kept":0,"lease":"llllllllllllllllllllll","live":true,"next":3,"reset":true,"scrolled":0,"shellHelp":true,"size":{"cols":80,"rows":31},"wheel":"history"}"#,
+        r#"{"compressed":true,"data":"fdQ7CsJQFIThhdzmLCEz17ywsBW3kEowkkBM8IHr98bppzpw+KuvmDRUjzScWC9p4CUNOOKcyi8iENdY5nWM7R6fqZzlFt/x9Z63tbSlKw1dk9Vk1xzUHFxTq6ld06hpXNOqaV3Tqelc06vpXYPqH6Gy0a5doK00RA1LDVnDWkPYsNiQNqw2xA3LDXnDekPgsOCQOKw4JU4rTonTilPitOKUOK04JU4rTonTilPitOKUOK04JU4rTonTimeJZyu+z0vWqpSVmcrCxPMH","end":9,"historyRows":0,"kept":0,"lease":"llllllllllllllllllllll","live":true,"next":9,"reset":true,"scrolled":0,"sequence":1,"shellHelp":true,"size":{"cols":80,"rows":31},"taken":1,"wheel":"history"}"#,
+        r#"{"data":"","end":9,"lease":"llllllllllllllllllllll","live":true,"next":9,"sequence":2,"shellHelp":true,"taken":2}"#,
+    ];
+
+    #[test]
+    fn an_earlier_computer_shows_its_screens_as_before() {
+        let [first, next, word] =
+            EARLIER.map(|frame| serde_json::from_str::<Value>(frame).unwrap());
+        let words = Value::as_str(&first["data"]).unwrap().as_bytes().to_vec();
+        let (mut stream, updates) = open_at(first, move |computer| {
+            assert_eq!(computer.hears()["request"]["sequence"], 1);
+            sends(computer, next);
+            let request = computer.hears()["request"].clone();
+            assert_eq!(
+                (&request["from"], &request["whole"]),
+                (&json!(9), &Value::Null)
+            );
+            sends(computer, word);
+        });
+        assert_eq!(updates[0].bytes, words);
+        assert!(stream.shell_helps());
+        stream.type_keys("l").unwrap();
+        let shown = follow(&mut stream).unwrap();
+        assert_eq!((shown.len(), shown[0].1), (1, Some(1)));
+        let shown = &shown[0].0;
+        assert!(shown.contains("\x1b[30;1H  30 a line of the old version\x1b[0m\x1b[31;1H"));
+        assert_eq!(shown.matches("a line of the old version").count(), 30);
+        stream.type_keys("s").unwrap();
+        assert_eq!(follow(&mut stream).unwrap(), [(String::new(), Some(2))]);
+        assert!(!stream.typing());
     }
 
     fn follow(stream: &mut TerminalStream) -> Result<Vec<(String, Option<u64>)>> {
@@ -1785,7 +1951,7 @@ mod tests {
 
     #[test]
     fn key_repeats_stay_in_order_and_leave_room_for_control_messages() {
-        let mut live = Live::new(&frame(json!({})));
+        let mut live = Live::new(&mut frame(json!({})));
         let start = Instant::now();
         let mut packets = 0;
         let mut typed = String::new();

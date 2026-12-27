@@ -254,7 +254,11 @@ impl Follow {
     }
 
     fn install(&mut self, frame: &Value, now: Instant) {
-        let mut news = match response(frame) {
+        let Some(frame) = self.live.rebuilt(frame, now) else {
+            // A later screen came first.
+            return;
+        };
+        let mut news = match response(&frame) {
             Ok(news) => news,
             Err(error) => return self.fail(&error.to_string()),
         };
@@ -279,6 +283,7 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use togle_native_reach::{CHANGES, Rows, Screens, Sent, Shown};
 
     const LEASE: &str = "llllllllllllllllllllll";
     const DEVICE: &str = "dddddddddddddddddddddd";
@@ -339,6 +344,90 @@ mod tests {
         // Another device cannot say anything about it.
         assert!(follows.receive("other", &screen(9, "nine", json!({})), now));
         assert!(follows.take(LEASE, None, now).unwrap().0.is_none());
+    }
+
+    /// The next screen of a host that sends only what changed.
+    fn part(host: &mut Sent, number: u64, words: &str, more: Value) -> (Value, String) {
+        let rows = ["A long greeting for everyone", words, ""].map(str::to_owned);
+        let shown = Shown {
+            number,
+            scrolled: 0,
+            rows: Rows::new(80, rows.into(), "\x1b[2;1H\x1b[?25h".into()),
+            marks: togle_session::TerminalMarks::default(),
+        };
+        let (rows, text) = host.next(&shown);
+        let whole = shown.rows.text();
+        host.keep(shown);
+        let mut note = screen(number, &text, more);
+        note["frame"]["rows"] = rows;
+        note["frame"]["size"]["rows"] = json!(3);
+        (note, whole)
+    }
+
+    /// A terminal whose host does so, at its first screen.
+    fn building(host: &mut Sent, now: Instant) -> Follows {
+        let (first, _) = part(host, 1, "$ ", json!({"changes": CHANGES}));
+        let (_, screens) = Screens::opened(&first["frame"]).unwrap();
+        let live = LiveTerminal::new(LEASE.into(), 1, true, now);
+        let follows = Follows::default();
+        follows.add(binding(), live.with_screens(screens), now);
+        host.confirmed(1);
+        follows
+    }
+
+    #[test]
+    fn a_window_gets_whole_screens_from_a_host_that_sends_changes() {
+        let now = Instant::now();
+        let mut host = Sent::default();
+        let follows = building(&mut host, now);
+        // One gets lost, and one overtakes another.
+        part(&mut host, 2, "$ l", json!({}));
+        let (late, _) = part(&mut host, 3, "$ ls", json!({"taken": 2}));
+        let (last, whole) = part(&mut host, 4, "$ ls -a", json!({"taken": 5}));
+        assert_eq!(last["frame"]["rows"]["base"], 1);
+        for note in [&last, &late] {
+            assert!(follows.receive(DEVICE, note, now));
+        }
+        let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
+        let shown = news.screen.unwrap();
+        assert_eq!((shown.ansi, shown.taken), (whole, Some(5)));
+        assert_eq!((news.revision, follows.seen(LEASE)), (4, Some(4)));
+
+        // This one doesn't fit, so the window keeps the last one.
+        let more = json!({"taken": 6, "sequence": 1, "inputNotice": "Look"});
+        let (mut wrong, _) = part(&mut host, 5, "$ ls -al", more);
+        wrong["frame"]["rows"]["at"] = json!([2]);
+        assert!(follows.receive(DEVICE, &wrong, now));
+        let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
+        assert!(news.screen.is_none() && news.taken.is_none());
+        assert_eq!(news.input_notice.as_deref(), Some("Look"));
+        assert_eq!(follows.seen(LEASE), Some(4));
+        assert_eq!(follows.wait(now), Some(Duration::ZERO));
+        let asked = due(&follows, now);
+        assert_eq!(asked.len(), 1);
+        let request = &asked[0].2;
+        assert_eq!(
+            (&request["whole"], &request["from"]),
+            (&json!(true), &json!(4))
+        );
+        host.clear();
+        let (next, whole) = part(&mut host, 5, "$ ls -al", json!({"taken": 6}));
+        assert!(follows.receive(DEVICE, &next, now));
+        let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
+        assert_eq!(news.screen.unwrap().ansi, whole);
+        assert_eq!(news.taken, Some(6));
+    }
+
+    #[test]
+    fn a_window_never_shows_a_change_that_it_did_not_agree_to() {
+        let now = Instant::now();
+        let mut host = Sent::default();
+        part(&mut host, 1, "$ ", json!({}));
+        host.confirmed(1);
+        let follows = follows(now);
+        let (change, _) = part(&mut host, 2, "$ l", json!({}));
+        assert!(follows.receive(DEVICE, &change, now));
+        assert!(follows.take(LEASE, None, now).is_err());
     }
 
     #[test]
