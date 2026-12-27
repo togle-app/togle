@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     android_back,
-    phone::{ChatDraft, OutgoingReply, Phone, ProjectPage, Record, Vault, goals, navigation::Tab},
+    phone::{
+        ChatDraft, Operation, OutgoingReply, Phone, ProjectPage, Record, attachment::Attempt,
+        goals, navigation::Tab, pairing, services,
+    },
 };
 use eframe::{
     App,
@@ -15,7 +18,9 @@ use eframe::{
         accesskit::{Action, ActionRequest, Node, NodeId},
     },
 };
+use serde_json::json;
 use std::{
+    cell::Cell,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
@@ -23,8 +28,9 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_reach::DeviceAction;
-use togle_native_terminal::{lend, theme};
+use togle_native_terminal::{lend, theme, view};
 use winit::platform::android::activity::AndroidApp;
+use zeroize::Zeroizing;
 
 const WORDS: &str = "Check the export of the storefront";
 
@@ -55,12 +61,19 @@ impl Drop for Hand {
 impl Hand {
     /// It knows its computers and shows Today.
     fn begin() -> Self {
+        let mut hand = Self::open(Stage::Ready);
+        hand.until(|hand| hand.phone.drafts_scope.is_some());
+        hand.rest(1.);
+        hand
+    }
+
+    fn open(stage: Stage) -> Self {
         let alone = lend::lock(&ALONE);
-        let (folder, store, work) = computers(Stage::Ready);
+        let (folder, store, work) = computers(stage);
         let ctx = Context::default();
         ctx.enable_accesskit();
         theme::apply(&ctx);
-        let mut hand = Self {
+        Self {
             phone: Phone::restore(store.clone(), AndroidApp::default()),
             ctx,
             frame: eframe::Frame::_new_kittest(),
@@ -71,15 +84,17 @@ impl Hand {
             store,
             _folder: folder,
             _alone: alone,
-        };
-        hand.until(|hand| hand.phone.drafts_scope.is_some());
-        hand.rest(1.);
-        hand
+        }
     }
 
     /// Draws one frame. After one that failed this says whether the app goes
     /// on.
     fn frame(&mut self, events: Vec<Event>) -> Option<bool> {
+        self.frame_with(events, |_| {})
+    }
+
+    /// The same, with a step after each pass.
+    fn frame_with(&mut self, events: Vec<Event>, after: impl Fn(&Context)) -> Option<bool> {
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
             time: Some(self.began.elapsed().as_secs_f64()),
@@ -90,7 +105,10 @@ impl Hand {
         let (phone, ctx, frame) = (&mut self.phone, &self.ctx, &mut self.frame);
         let drawn = catch_unwind(AssertUnwindSafe(|| {
             phone.raw_input_hook(ctx, &mut input);
-            ctx.run(input, |ctx| phone.update(ctx, frame))
+            ctx.run(input, |ctx| {
+                phone.update(ctx, frame);
+                after(ctx);
+            })
         }));
         let Ok(output) = drawn else {
             self.end_pass();
@@ -141,6 +159,28 @@ impl Hand {
         }
     }
 
+    /// Draws until a frame fails, and the app goes on after it.
+    #[track_caller]
+    fn fails(&mut self) {
+        let end = Instant::now() + Duration::from_secs(8);
+        while self.frame(Vec::new()) != Some(true) {
+            assert!(Instant::now() < end, "no frame failed");
+            std::thread::sleep(super::FRAME);
+        }
+    }
+
+    /// The page for pairing is there, and no request runs.
+    fn may_pair(&self) -> bool {
+        self.holds("Paste invitation") && self.phone.pending.is_none()
+    }
+
+    /// How often this phone asked for something.
+    fn asked(&self, what: &str) -> usize {
+        let work = self.work.lock().unwrap();
+        let asked = work.asked.iter();
+        asked.filter(|line| line.starts_with(what)).count()
+    }
+
     /// These words are on the screen or in a field.
     fn holds(&self, words: &str) -> bool {
         let mut nodes = self.nodes.iter();
@@ -151,13 +191,13 @@ impl Hand {
     }
 
     #[track_caller]
-    fn focus(&mut self, name: &str) {
+    fn uses(&mut self, action: Action, name: &str) {
         let mut nodes = self.nodes.iter();
-        let field = nodes
-            .find(|(_, node)| node.supports_action(Action::Focus) && node.label() == Some(name));
-        let target = field.expect("the field").0;
+        let found =
+            nodes.find(|(_, node)| node.supports_action(action) && node.label() == Some(name));
+        let target = found.expect("the control").0;
         self.frame(vec![Event::AccessKitActionRequest(ActionRequest {
-            action: Action::Focus,
+            action,
             target,
             data: None,
         })]);
@@ -172,7 +212,7 @@ impl Hand {
     }
 
     fn saved(&self) -> String {
-        let vault = Vault::new(self.store.clone());
+        let vault = services::vault(&self.store).unwrap();
         let drafts = vault.read(Record::Drafts).unwrap();
         drafts.map(|text| text.to_string()).unwrap_or_default()
     }
@@ -200,6 +240,100 @@ impl fmt::Display for Nonsense {
 
 impl std::error::Error for Nonsense {}
 
+thread_local! {
+    /// So many times the phone of this test fails when it opens what it has on
+    /// its disk.
+    static FAILS_TO_OPEN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The phone logs that it opens it, and this log can fail there.
+struct Log;
+
+impl log::Log for Log {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        let left = FAILS_TO_OPEN.get();
+        if left > 0 && record.args().to_string() == "Native workspace loaded" {
+            FAILS_TO_OPEN.set(left - 1);
+            panic!("made up");
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn fails_to_open(times: u32) {
+    // Another test can have set it already.
+    let _ = log::set_logger(&Log);
+    log::set_max_level(log::LevelFilter::Info);
+    FAILS_TO_OPEN.set(times);
+}
+
+fn pairs() -> Operation {
+    Operation::Pair(pairing::Request {
+        invitation: Zeroizing::new("togle://pair?made-up".to_owned()),
+        name: "Android".into(),
+        replace: false,
+        attempt: pairing::Attempt::default(),
+    })
+}
+
+/// The account and the pairing are on the disk before the phone hears of them.
+/// It fails while it works in that answer.
+#[test]
+fn a_sign_in_and_a_pairing_show_although_their_answers_failed() {
+    let mut hand = Hand::open(Stage::SignedOut);
+    hand.until(|hand| hand.holds("Email me a code"));
+    fails_to_open(1);
+    let code = Zeroizing::new("123456".to_owned());
+    let email = "alex@northstar.example".to_owned();
+    hand.phone.run(Operation::SignIn(email, code));
+    hand.fails();
+    hand.until(Hand::may_pair);
+    assert!(hand.phone.account.is_some() && hand.phone.error.is_none());
+
+    fails_to_open(1);
+    hand.phone.run(pairs());
+    hand.fails();
+    hand.until(|hand| hand.phone.active.is_some());
+    assert!(hand.phone.membership_saved && hand.phone.drafts_scope.is_some());
+    assert!(hand.phone.error.is_none());
+    hand.rest(0.3);
+    assert!(!hand.holds("Paste invitation"));
+    assert_eq!((hand.asked("sign in"), hand.asked("pair")), (1, 1));
+    assert_eq!(
+        hand.asked("status"),
+        3,
+        "at the start and after each failure"
+    );
+}
+
+/// It fails at the second answer as well. Someone who pairs the phone again
+/// would be refused, so the page offers something else.
+#[test]
+fn a_phone_that_fails_to_open_its_pairing_twice_waits_for_someone() {
+    let mut hand = Hand::open(Stage::Unpaired);
+    hand.until(Hand::may_pair);
+    fails_to_open(2);
+    hand.phone.run(pairs());
+    hand.fails();
+    assert!(hand.phone.pending.is_some(), "it asks once more");
+    hand.fails();
+    assert!(hand.phone.pending.is_none());
+    let asked = hand.asked("status");
+    hand.rest(1.);
+    assert!(hand.holds("Could not open your account") && !hand.holds("Paste invitation"));
+    assert_eq!(hand.asked("status"), asked, "nothing goes on by itself");
+
+    hand.uses(Action::Click, "Try again");
+    hand.until(|hand| hand.phone.active.is_some());
+    assert!(hand.phone.membership_saved && hand.phone.error.is_none());
+    assert_eq!(hand.asked("pair"), 1);
+}
+
 #[test]
 fn a_page_that_fails_keeps_what_someone_writes_and_then_gives_way_to_today() {
     let mut hand = Hand::begin();
@@ -207,7 +341,7 @@ fn a_page_that_fails_keeps_what_someone_writes_and_then_gives_way_to_today() {
     hand.phone.select_tab(&ctx, Tab::Geni);
     hand.until(|hand| hand.holds("Temporary chat"));
     hand.rest(0.5);
-    hand.focus("Ask on Studio PC…");
+    hand.uses(Action::Focus, "Ask on Studio PC…");
     hand.frame(vec![Event::Text(WORDS.into())]);
     hand.rest(0.2);
     assert!(hand.holds(WORDS));
@@ -258,8 +392,9 @@ fn drafts_are_saved_after_a_failure_and_before_the_app_ends() {
     assert!(saved.contains(WORDS) && saved.contains(last));
 }
 
-/// The phone fails while it works in the answer of the computer. The computer
-/// may have the reply, so the phone keeps it with its ID.
+/// The phone fails while it works in the answer of the computer, before it
+/// looks for the reply. The computer may have the reply, so the phone keeps it
+/// with its ID.
 #[test]
 fn a_reply_whose_answer_fails_stays_once_and_goes_out_once() {
     let mut hand = Hand::begin();
@@ -284,23 +419,23 @@ fn a_reply_whose_answer_fails_stays_once_and_goes_out_once() {
     let slow = work.lock().unwrap();
     hand.phone.answer_listed(HERE.into(), "11".into(), action);
     assert!(hand.phone.pending.is_some() && hand.phone.outbox.sends(&id));
+    // A photo that waits for the same answer wants to know the problem first.
+    let chat = serde_json::from_value(json!({"task": "11", "activity": []})).unwrap();
+    let photo = Attempt::new(HERE.into(), &chat, "photo".into());
+    hand.phone.picture_upload = Some(photo);
     hand.hears_nonsense();
     drop(slow);
 
     assert_eq!(hand.frame(Vec::new()), Some(true));
     assert!(!hand.phone.outbox.sends(&id), "nobody waits for it anymore");
+    assert!(hand.phone.picture_upload.is_none());
     hand.rest(1.);
     let [reply] = &hand.phone.outgoing[..] else {
         panic!("the reply is there once")
     };
     assert!(reply.id == id && reply.draft.text == WORDS && !reply.acknowledged);
     assert!(reply.queued || reply.problem.is_some());
-    let asked = work.lock().unwrap().asked.clone();
-    let sent = format!("act {HERE} 11 send");
-    assert_eq!(
-        asked.iter().filter(|line| line.starts_with(&sent)).count(),
-        1
-    );
+    assert_eq!(hand.asked(&format!("act {HERE} 11 send")), 1);
 }
 
 /// The page of a goal waits for the agents of a computer. It would wait
@@ -336,6 +471,26 @@ fn a_press_on_back_goes_away_with_the_page_that_failed() {
     android_back::press();
     assert!(hand.phone.frame_failed(&ctx, 3) && !comes());
     assert!(hand.phone.project == Some(ProjectPage::Today));
+}
+
+/// The first pass drew the form of a goal, and the second one failed before
+/// it. The keys still belong to that form.
+#[test]
+fn a_sheet_keeps_the_keys_when_only_the_second_pass_fails() {
+    let mut hand = Hand::begin();
+    let ctx = hand.ctx.clone();
+    hand.phone.plan_goal(&ctx, WORDS, false);
+    hand.rest(0.3);
+    assert!(hand.holds(WORDS) && view::under_dialog(&ctx));
+    let again = hand.frame_with(Vec::new(), |ctx| {
+        ctx.request_discard("the test wants a second pass");
+        ctx.set_fonts(FontDefinitions::default());
+    });
+    assert_eq!(again, Some(true));
+    assert!(view::under_dialog(&ctx));
+    hand.mends();
+    hand.rest(0.3);
+    assert!(hand.holds(WORDS));
 }
 
 #[test]
