@@ -605,6 +605,9 @@ struct LiveProcess {
     /// How often the host looked whether the program ended.
     #[cfg(test)]
     looks: u64,
+    /// Goes away with the program.
+    #[cfg(test)]
+    also: Option<Box<dyn std::any::Any + Send>>,
 }
 
 /// The end of a program. Whoever waits here sleeps until the system tells it.
@@ -750,6 +753,43 @@ fn a_quiet_session_is_hardly_looked_at() -> Result<()> {
     // Windows looks once a second. Without a wait it would be 50 times.
     let most = 2 + start.elapsed().as_secs();
     assert!(more <= most, "{more} looks");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn nobody_waits_while_the_terminal_of_an_ended_program_closes() -> Result<()> {
+    struct Closes(mpsc::Sender<()>, mpsc::Receiver<()>);
+    impl Drop for Closes {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+            let _ = self.1.recv();
+        }
+    }
+    let (program, args) = if cfg!(windows) {
+        let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
+        (program, vec!["/D".into(), "/Q".into()])
+    } else {
+        (PathBuf::from("/bin/cat"), Vec::new())
+    };
+    let mut process = Process::spawn(7, program, args, std::env::temp_dir())?;
+    let (tell, closes) = mpsc::channel();
+    let (go_on, waits) = mpsc::channel();
+    let mut live = process.live.lock().unwrap();
+    live.as_mut().context("It ended")?.also = Some(Box::new(Closes(tell, waits)));
+    drop(live);
+    process.stop()?;
+    closes.recv_timeout(Duration::from_secs(60))?;
+    let free = process.live.try_lock().is_ok_and(|live| live.is_none());
+    anyhow::ensure!(free, "Its keys and sizes wait until the terminal is closed");
+    // Its session can't start again before that is over.
+    assert!(!process.ended());
+    go_on.send(())?;
+    let start = Instant::now();
+    while !process.ended() {
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(60), "It never ended");
+        thread::sleep(Duration::from_millis(5));
+    }
     Ok(())
 }
 
@@ -1031,6 +1071,8 @@ impl Process {
             job,
             #[cfg(test)]
             looks: 0,
+            #[cfg(test)]
+            also: None,
         };
         let live = Arc::new(Mutex::new(Some(live)));
         let transcript = Arc::new(Mutex::new(Transcript {
@@ -1095,7 +1137,7 @@ impl Process {
         let watched = watch.clone();
         thread::spawn(move || {
             let mut ended = false;
-            let code = loop {
+            let (code, gone) = loop {
                 {
                     let mut active = active.lock().unwrap();
                     let live = active.as_mut().unwrap();
@@ -1110,16 +1152,13 @@ impl Process {
                     } else {
                         live.child.try_wait()
                     };
-                    match status {
-                        Ok(None) => {}
-                        Ok(Some(status)) => {
-                            drop(active.take());
-                            break status.exit_code();
-                        }
-                        Err(_) => {
-                            drop(active.take());
-                            break 1;
-                        }
+                    let code = match status {
+                        Ok(None) => None,
+                        Ok(Some(status)) => Some(status.exit_code()),
+                        Err(_) => Some(1),
+                    };
+                    if let Some(code) = code {
+                        break (code, active.take());
                     }
                 }
                 // The last output can still be on its way to the PTY, so it
@@ -1128,6 +1167,8 @@ impl Process {
                 thread::sleep(Duration::from_millis(20));
             };
             // Close the PTY before joining its reader so final output precedes exit.
+            // Windows can take a while for that, so nobody waits for it.
+            drop(gone);
             let _ = read.join();
             let mut output = output.lock().unwrap();
             output.exit_code = Some(code);
