@@ -28,6 +28,19 @@ pub fn apply(ctx: &egui::Context, input: &mut egui::RawInput) {
     }
 }
 
+/// Drops a press that still waits, because its page is gone. Today would leave
+/// the app for it.
+#[cfg(feature = "workspace-client")]
+pub fn forget() {
+    PRESSED.store(false, Ordering::Release);
+}
+
+/// A press as the activity reports it.
+#[cfg(all(test, feature = "workspace-client"))]
+pub fn press() {
+    PRESSED.store(true, Ordering::Release);
+}
+
 /// Puts the app into the background, as Android does on its start page.
 #[cfg(feature = "workspace-client")]
 pub fn leave_app(app: &winit::platform::android::activity::AndroidApp) {

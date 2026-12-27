@@ -9,6 +9,7 @@ use super::super::{
 };
 use eframe::egui::Ui;
 use togle_native_terminal::{
+    lend,
     pages::accounts::Area,
     pages::library::{self, Library, LibraryAction, Mark, Row, Section},
     theme::palette,
@@ -87,9 +88,20 @@ impl Phone {
 
     /// Draws the Geni sessions while they cover Ask Geni.
     pub(in crate::phone) fn show_library(&mut self, ui: &mut Ui) -> bool {
-        let Some(mut shelf) = self.team.shelf.take().filter(|_| self.geni.open) else {
-            return false;
-        };
+        if !self.geni.open {
+            self.team.shelf = None;
+        }
+        let open = self.team.shelf.is_some();
+        lend::open(
+            self,
+            |phone| &mut phone.team.shelf,
+            |phone, shelf| phone.draw_library(ui, shelf),
+        );
+        open
+    }
+
+    /// Draws them, and says whether they stay.
+    fn draw_library(&mut self, ui: &mut Ui, shelf: &mut Shelf) -> bool {
         let ctx = ui.ctx().clone();
         let host = self.team.host.as_deref().unwrap_or_default();
         let rows = match shelf.section {
@@ -124,11 +136,11 @@ impl Phone {
         for action in actions {
             ctx.request_repaint();
             match action {
-                LibraryAction::Back => return true,
+                LibraryAction::Back => return false,
                 LibraryAction::Close => {
                     let below = self.project.map_or(Tab::Agents, Tab::Project);
                     self.select_tab(&ctx, below);
-                    return true;
+                    return false;
                 }
                 LibraryAction::Section(section) => {
                     shelf.section = section;
@@ -136,27 +148,26 @@ impl Phone {
                 }
                 LibraryAction::NewLead => {
                     self.new_geni_session(&ctx);
-                    return true;
+                    return false;
                 }
                 LibraryAction::Ask(section) => {
                     self.manage_area(&ctx, area_of(section));
-                    return true;
+                    return false;
                 }
                 LibraryAction::Accounts(section) => {
                     self.pick_account(&ctx, area_of(section));
-                    return true;
+                    return false;
                 }
                 LibraryAction::Open(key) => {
                     if let Ok(lead) = key.parse() {
                         self.select_tab(&ctx, Tab::Agents);
                         self.team.open(lead);
-                        return true;
+                        return false;
                     }
                 }
                 _ => {}
             }
         }
-        self.team.shelf = Some(shelf);
         true
     }
 
@@ -178,9 +189,17 @@ impl Phone {
 
     /// Draws the list to choose from, while there is something to choose.
     pub(in crate::phone) fn show_lead_choice(&mut self, ui: &mut Ui) -> bool {
-        let Some(mut choice) = self.team.choice.take() else {
-            return false;
-        };
+        let open = self.team.chooses();
+        lend::open(
+            self,
+            |phone| &mut phone.team.choice,
+            |phone, choice| phone.draw_lead_choice(ui, choice),
+        );
+        open
+    }
+
+    /// Draws it, and says whether someone still has to choose.
+    fn draw_lead_choice(&mut self, ui: &mut Ui, choice: &mut Choice) -> bool {
         let ctx = ui.ctx().clone();
         let host = self.team.host.as_deref().unwrap_or_default();
         let among = self
@@ -223,9 +242,9 @@ impl Phone {
                     self.open_lead(&ctx, lead);
                 }
             }
-            _ => self.team.choice = Some(choice),
+            _ => return true,
         }
-        true
+        false
     }
 }
 

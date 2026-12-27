@@ -658,7 +658,9 @@ impl Panel {
                     && self.live_scope.as_ref() == Some(&scope)
                     && self.ticket.as_ref() == Some(&ticket)
                 {
-                    if let Some(prompt) = self.submitted.take() {
+                    // The question stays until its answer is in the
+                    // conversation.
+                    if let Some(prompt) = self.submitted.clone() {
                         self.previous =
                             matches!(self.messages.revision(), Ok(None)).then_some(ticket);
                         self.messages.delivered(
@@ -668,6 +670,7 @@ impl Panel {
                             receipt,
                             work.filter(|_| self.tracking_work && self.work.available()),
                         );
+                        self.submitted = None;
                     }
                     self.ticket = None;
                     self.progress = None;
@@ -681,12 +684,13 @@ impl Panel {
                 {
                     self.ticket = None;
                     self.progress = None;
-                    if let Some(prompt) = self.submitted.take() {
+                    if let Some(prompt) = self.submitted.clone() {
                         let target = self.messages.workspace_answer(
                             display_input(prompt.trim()).into(),
                             data,
                             self.model.clone(),
                         );
+                        self.submitted = None;
                         if let Some(target) = target {
                             self.open_requested(scope, target, prompt.trim());
                         }

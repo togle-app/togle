@@ -6,6 +6,7 @@ use super::{Asked, Asker, Check, Checks, Source, problem};
 use eframe::egui::{Context, Id};
 use std::time::Instant;
 use togle_native_terminal::{
+    lend,
     pages::{
         accounts::Area,
         inbox::Here,
@@ -301,7 +302,27 @@ impl Checks {
         sources: &[Check<'_>],
         known: &Known<'_>,
     ) -> Option<Next> {
-        let mut sheet = self.sheet.take()?;
+        let mut next = None;
+        lend::open(
+            self,
+            |checks| &mut checks.sheet,
+            |checks, sheet| {
+                let (stays, goes) = checks.draw_status(ctx, sheet, sources, known);
+                next = goes;
+                stays
+            },
+        );
+        next
+    }
+
+    /// Draws the sheet, and says whether it stays and where someone goes.
+    fn draw_status(
+        &mut self,
+        ctx: &Context,
+        sheet: &mut Sheet,
+        sources: &[Check<'_>],
+        known: &Known<'_>,
+    ) -> (bool, Option<Next>) {
         let now = Instant::now();
         let chosen = sheet.chosen.as_ref();
         let source = chosen.and_then(|key| sources.iter().find(|one| one.key() == *key));
@@ -316,9 +337,9 @@ impl Checks {
         for action in seen.actions {
             ctx.request_repaint();
             match action {
-                StatusAction::All => sheet = Sheet::new(sheet.page, None),
+                StatusAction::All => *sheet = Sheet::new(sheet.page, None),
                 StatusAction::Source(at) => {
-                    sheet = Sheet::new(sheet.page, sources.get(at).map(Check::key));
+                    *sheet = Sheet::new(sheet.page, sources.get(at).map(Check::key));
                 }
                 StatusAction::Refresh => {
                     if let Some(review) = &mut sheet.review {
@@ -327,7 +348,7 @@ impl Checks {
                     }
                 }
                 StatusAction::Once | StatusAction::Primary => {
-                    self.confirm(&mut sheet, action == StatusAction::Once, now);
+                    self.confirm(sheet, action == StatusAction::Once, now);
                 }
                 StatusAction::Geni => {
                     next = source
@@ -344,10 +365,7 @@ impl Checks {
                 StatusAction::Tools => {}
             }
         }
-        if open {
-            self.sheet = Some(sheet);
-        }
-        next
+        (open, next)
     }
 
     /// Sends the change that someone pressed, once.

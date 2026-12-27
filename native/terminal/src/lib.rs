@@ -16,6 +16,8 @@ pub mod keyboard;
 #[cfg(feature = "canvas")]
 pub mod lend;
 #[cfg(feature = "canvas")]
+pub mod mishap;
+#[cfg(feature = "canvas")]
 pub mod new_session;
 #[cfg(feature = "canvas")]
 pub mod pages;

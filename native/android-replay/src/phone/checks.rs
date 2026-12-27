@@ -108,7 +108,7 @@ pub(super) struct Checks {
     /// Someone confirmed it, and the connection was busy.
     queued: Option<Asked>,
     /// The request on its way. Its answer comes here and not to Geni.
-    flight: Option<Asked>,
+    pub(super) flight: Option<Asked>,
     /// What this phone ended, until its computer says so too.
     ended: Vec<(PlanKey, Instant)>,
     /// "Check status" while it is open.
@@ -125,7 +125,8 @@ enum Asker {
 }
 
 /// A request of the page or of the sheet, about one source.
-struct Asked {
+#[derive(Clone)]
+pub(super) struct Asked {
     by: Asker,
     key: PlanKey,
     query: Query,

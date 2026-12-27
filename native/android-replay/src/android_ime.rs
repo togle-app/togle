@@ -75,6 +75,8 @@ pub struct Keyboard {
     committed: zeroize::Zeroizing<String>,
     terminal_keys: bool,
     pc_keyboard: bool,
+    /// The last frame failed.
+    failed: bool,
 }
 
 // winit can emit a printable character without an egui key, for example a
@@ -102,6 +104,12 @@ pub(crate) fn onboarding_input(ctx: &egui::Context, id: egui::Id, input: Onboard
 
 #[cfg(feature = "workspace-client")]
 impl Keyboard {
+    /// A frame that failed lost what its field got. The system's keyboard still
+    /// counts that as written there.
+    pub fn frame_failed(&mut self) {
+        self.failed = true;
+    }
+
     pub fn apply(
         &mut self,
         android: &winit::platform::android::activity::AndroidApp,
@@ -133,6 +141,7 @@ impl Keyboard {
                 .any(|event| matches!(event, egui::Event::Ime(_)));
         context
             .data_mut(|data| data.insert_temp(egui::Id::new("terminal-hardware-input"), hardware));
+        let failed = std::mem::take(&mut self.failed);
         if focused != self.focused {
             self.focused = focused;
             self.committed = Default::default();
@@ -175,11 +184,28 @@ impl Keyboard {
         if focused.is_none() || self.pc_keyboard {
             return;
         }
-        self.apply_updates(input, updates, terminal);
-        if terminal && input.events.iter().any(is_enter) {
-            self.committed = Default::default();
+        if self.starts_anew(input, updates, terminal, failed) {
             android.set_text_input_state(Default::default());
         }
+    }
+
+    /// Hands over what the keyboard wrote. Returns whether its editor starts
+    /// empty after that. A terminal wants this after each line. A field that
+    /// missed a letter wants it too, or the next correction would take back a
+    /// letter that was there before.
+    fn starts_anew(
+        &mut self,
+        input: &mut egui::RawInput,
+        updates: VecDeque<String>,
+        terminal: bool,
+        failed: bool,
+    ) -> bool {
+        self.apply_updates(input, updates, terminal);
+        let anew = failed || terminal && input.events.iter().any(is_enter);
+        if anew {
+            self.committed = Default::default();
+        }
+        anew
     }
 
     /// Android's Back can put the keyboard away while its field keeps the
@@ -447,6 +473,35 @@ mod tests {
         };
         Keyboard::default().apply_updates(&mut input, updates, true);
         capture(&input.events, &mut false, &mut Held::default())
+    }
+
+    /// The field missed the last letter. Without a new start the next Backspace
+    /// of the system's keyboard would take the letter before it.
+    #[test]
+    fn a_failed_frame_starts_the_editor_of_the_keyboard_anew() {
+        let mut keyboard = Keyboard {
+            committed: zeroize::Zeroizing::new("caf".into()),
+            ..Default::default()
+        };
+        let texts = |input: &RawInput| -> Vec<String> {
+            let texts = input.events.iter().filter_map(|event| match event {
+                Event::Text(text) => Some(text.clone()),
+                _ => None,
+            });
+            texts.collect()
+        };
+        let update = |text: &str| VecDeque::from([text.to_owned()]);
+        let mut input = RawInput::default();
+        assert!(!keyboard.starts_anew(&mut input, update("cafe"), false, false));
+        assert_eq!(*keyboard.committed, "cafe");
+        // What came in since then still counts from there.
+        let mut input = RawInput::default();
+        assert!(keyboard.starts_anew(&mut input, update("cafes"), false, true));
+        assert_eq!((texts(&input), input.events.len()), (vec!["s".into()], 1));
+        assert!(keyboard.committed.is_empty());
+        let mut input = RawInput::default();
+        assert!(!keyboard.starts_anew(&mut input, update("!"), false, false));
+        assert_eq!((texts(&input), input.events.len()), (vec!["!".into()], 1));
     }
 
     #[test]

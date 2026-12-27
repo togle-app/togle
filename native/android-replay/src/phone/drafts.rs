@@ -12,6 +12,8 @@ impl Phone {
             self.drafts_changed = chat_draft::retry_after_save(false);
             return false;
         };
+        // Also after a save that ends the frame, the next one is not at once.
+        self.drafts_changed = chat_draft::retry_after_save(false);
         let result = Drafts::capture(scope, &self.drafts, &self.outgoing, &self.dismissed)
             .and_then(|mut saved| {
                 saved.letters = self.inbox.unsaved();

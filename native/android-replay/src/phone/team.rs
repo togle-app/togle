@@ -74,7 +74,7 @@ pub(super) struct Team {
     /// What someone asked for, in their order. Nothing here goes out twice.
     wanted: VecDeque<wire::Request>,
     /// The request that runs now.
-    flight: Option<Flight>,
+    pub(super) flight: Option<Flight>,
     session: Option<Session>,
     /// By the computer and the Geni session. It stays when the page closes.
     kept: BTreeMap<(String, u64), Kept>,
@@ -163,7 +163,8 @@ impl super::Phone {
 }
 
 /// What the phone asked the computer and waits for.
-enum Flight {
+#[derive(Clone)]
+pub(super) enum Flight {
     Status,
     Team(wire::Request),
 }

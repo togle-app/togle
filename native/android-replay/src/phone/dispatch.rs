@@ -1,7 +1,7 @@
 //! Coordinate the single in-flight device request and its foreground session.
 use super::connection::{connect_device_by, execute, reconnect_device, remote_operation};
 use super::{
-    Connection, Operation, Phone, ProjectPage, ResumeView, Update, Vault, chat::is_offline,
+    Answer, Connection, Operation, Phone, ProjectPage, ResumeView, Update, Vault, chat::is_offline,
     chat_draft::same_group, device_channel, geni, inbox, navigation::Tab, onboarding, task_list,
 };
 use anyhow::anyhow;
@@ -13,7 +13,7 @@ use std::{
 use togle_native_reach::{
     AccountRefused, DeviceTasks, DeviceUpdateRequired, GaveWay, Patience, PictureSubmission, Way,
 };
-use togle_native_terminal::ui::roster::UpdateHelp;
+use togle_native_terminal::{lend, ui::roster::UpdateHelp};
 use togle_session::{
     DeviceMeetingResult, group_reports::Page, planner::phone::DeviceMeetingChanged,
 };
@@ -462,6 +462,24 @@ impl Phone {
         };
         self.pending = None;
         self.signing_out = false;
+        let notes = self.notes();
+        lend::taken(
+            self,
+            Some(notes),
+            |phone, notes| {
+                phone.answered(ctx, result);
+                *notes = None;
+            },
+            |phone, notes| {
+                if let Some(notes) = notes {
+                    phone.answer_failed(ctx, notes);
+                }
+            },
+        );
+    }
+
+    /// Works in what a computer said, or that it said nothing.
+    pub(super) fn answered(&mut self, ctx: &egui::Context, result: Answer) {
         if self
             .pairing
             .take()
@@ -700,14 +718,17 @@ impl Phone {
                 // Someone may have written on this phone since the request
                 // began, so its records come back only for another group.
                 if !same {
-                    self.drafts_changed = None;
-                    self.drafts_scope = scope;
+                    // All of them are here before they change place. A failure
+                    // in between must not save an empty phone over them.
                     let kept = drafts.map(|drafts| drafts.restore(&devices));
                     let kept = kept.unwrap_or_default();
+                    let letters = inbox::Inbox::restore(kept.letters, listed);
+                    self.drafts_changed = None;
+                    self.drafts_scope = scope;
                     self.drafts = kept.drafts;
                     self.outgoing = kept.outgoing;
                     self.dismissed = kept.dismissed;
-                    self.inbox = inbox::Inbox::restore(kept.letters, listed);
+                    self.inbox = letters;
                 }
                 if !same || self.picture_drafts.is_none() {
                     self.picture_drafts = picture_drafts;
