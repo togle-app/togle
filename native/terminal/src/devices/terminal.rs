@@ -843,6 +843,7 @@ impl Pane {
             keys_taken: *keys_taken,
             files: Some(self.attaches()),
             away: true,
+            uploads: self.files.is_some() || self.upload.is_some(),
         };
         let (mut row, changes) = self.ahead();
         let screen = &mut self.screen;
@@ -1398,6 +1399,36 @@ mod tests {
         let line = "\x1b[200~Look at \"/there/my files/a.png\" \x1b[201~";
         assert_eq!(pane.input, line);
         assert!(pane.upload.is_none());
+    }
+
+    #[test]
+    fn a_question_after_a_picture_follows_it_to_the_other_computer() {
+        let mut page = Page::new();
+        page.opens();
+        page.ready();
+        let pane = page.pane(false);
+        (pane.takes_files, pane.screen.view.pastes) = (true, true);
+        let name = "show-2026-12-23T04-05-06-789Z.png";
+        let picture = if cfg!(windows) {
+            format!("C:\\pictures\\{name}")
+        } else {
+            format!("/pictures/{name}")
+        };
+        page.draws(vec![
+            egui::Event::Paste(picture),
+            egui::Event::Text("what".into()),
+        ]);
+        page.types(" is this?");
+        assert_eq!(page.input(), ["", ""]);
+        let mut far = Far::answers(vec![
+            Reply::DeviceReadTicket(9),
+            Reply::PairedTerminalFiles(vec!["/there/a.png".into()]),
+        ]);
+        let ctx = page.ctx.clone();
+        page.pane(false).upload(&ctx, &mut far);
+        page.draws(Vec::new());
+        let line = "\x1b[200~/there/a.png \x1b[201~what is this?";
+        assert_eq!(page.input(), [line, ""]);
     }
 
     #[test]

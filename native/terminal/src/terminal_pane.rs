@@ -136,6 +136,7 @@ impl Pane {
     pub(crate) fn hide(&mut self, ctx: Option<&egui::Context>) {
         self.focus_on_open = false;
         self.preview.cancel();
+        self.screen.forget_waiting();
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -389,6 +390,7 @@ impl Pane {
             keys_taken: false,
             files: running.then_some(true),
             away: false,
+            uploads: false,
         };
         let opens = self.opens.filter(|_| running).map(chat::opening);
         let opening = |text| Vacant::<()> {
