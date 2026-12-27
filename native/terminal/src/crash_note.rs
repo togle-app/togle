@@ -188,7 +188,6 @@ pub(crate) fn watch() -> Option<OpenWindow> {
 
 /// Writes down an error of the graphics. The window goes on, so this waits for
 /// nothing. Any thread can call it, also with locks of the graphics.
-#[allow(dead_code)] // The error handler of the graphics calls it.
 pub(crate) fn graphics(kind: &'static str) {
     let Some(notes) = NOTES.get().filter(|_| !just_now(&kind)) else {
         return;

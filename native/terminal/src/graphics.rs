@@ -1,5 +1,6 @@
 //! Let users with a missing or unreliable GPU driver select a CPU adapter.
 //! Only the desktop window uses this path. The session host stays headless.
+use crate::crash_note;
 use eframe::{
     egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup},
     wgpu::{DeviceType, Error},
@@ -7,15 +8,8 @@ use eframe::{
 use std::{
     ffi::{OsStr, OsString},
     iter::Peekable,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::Arc,
 };
-
-/// So many graphics errors are written down. One that comes with every frame
-/// would fill the disk.
-const TOLD: u32 = 20;
 
 pub(super) fn software_requested(
     args: &mut Peekable<impl Iterator<Item = OsString>>,
@@ -56,15 +50,9 @@ pub(super) fn options(software: bool) -> WgpuConfiguration {
 /// Without this, wgpu ends the program with the first error that it finds. One
 /// picture is missing then, and the next frame draws a new one.
 pub(super) fn outlive_errors(state: &RenderState) {
-    let seen = AtomicU32::new(0);
     state
         .device
-        .on_uncaptured_error(Arc::new(move |error: Error| {
-            let nth = seen.fetch_add(1, Ordering::Relaxed);
-            if nth < TOLD {
-                eprintln!("Togle graphics: {}", kind(&error));
-            }
-        }));
+        .on_uncaptured_error(Arc::new(|error: Error| crash_note::graphics(kind(&error))));
 }
 
 fn kind(error: &Error) -> &'static str {
