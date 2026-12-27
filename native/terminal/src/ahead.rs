@@ -207,9 +207,7 @@ impl Ahead {
                 boxed,
                 wait_for_echo: std::mem::take(&mut wait_for_echo),
             });
-            let words = matches!(key, Key::Letter(_) | Key::Wide(_) | Key::Back | Key::Left);
-            let same = words || matches!(key, Key::Right | Key::Still);
-            self.run += u32::from(!same);
+            self.run += u32::from(!key.goes_on());
             if key == Key::Enter {
                 self.entered = line.then_some(self.sent);
                 let row = self.picture.as_ref().map(|picture| &picture.cells);
@@ -641,6 +639,18 @@ impl Ahead {
             way.keys -= used;
         }
         self.answered(self.shown);
+        // Enter or Ctrl+C from before this screen can have ended the line. Then
+        // this is the next prompt. It looks like the one from before, so the
+        // letters of the old line need a new proof.
+        let ended = |open: &Open| !open.key.goes_on() && self.came > Some(open.at);
+        if self
+            .base
+            .as_ref()
+            .is_some_and(|base| base.prompt().is_some())
+            && self.open.iter().any(ended)
+        {
+            self.proven = None;
+        }
         if self.doubt {
             self.prompt = None;
         } else if self.recalls(frame) {

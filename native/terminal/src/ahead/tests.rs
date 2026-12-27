@@ -919,6 +919,43 @@ fn a_prompt_in_front_of_a_second_command_shows_nothing_ahead() {
 }
 
 #[test]
+fn letters_of_a_finished_line_never_show_at_the_next_prompt() {
+    let screens = [
+        ("ls", "\r", after("me@pc:~$ ls", PROMPT)),
+        ("clear", "\r", tall(&["me@pc:~$ |"])),
+        ("stty -echo", "\r", after("me@pc:~$ stty -echo", PROMPT)),
+        ("ls", "\x03", after("me@pc:~$ ls^C", PROMPT)),
+        ("ls", "\x15", after("me@pc:~$ ls", PROMPT)),
+    ];
+    for (words, end, next) in screens {
+        for counts in [false, true] {
+            let mut desk = known();
+            desk.types(words);
+            assert_eq!(desk.types(end), format!("{PROMPT}{words}|"));
+            // Nothing came through for a moment. The first new screen has the
+            // next prompt already.
+            let taken = if counts { desk.sent } else { 3 };
+            let seen = desk.waits(60).gets_with(next.clone(), Some(taken));
+            assert_eq!(seen, "me@pc:~$ |", "{words}");
+            // Another line doesn't bring them back.
+            for keys in ["p", "wd", "\r", "x"] {
+                assert_eq!(desk.waits(20).types(keys), "me@pc:~$ |", "{words}");
+            }
+        }
+    }
+    // The next command starts with the same letter.
+    let mut desk = known();
+    desk.types("git add");
+    desk.types("\r");
+    let next = after("me@pc:~$ git add", PROMPT);
+    desk.waits(60).gets_with(next, Some(3));
+    desk.types("g");
+    let next = after("me@pc:~$ git add", "me@pc:~$ g");
+    assert_eq!(desk.waits(60).gets_with(next, Some(11)), "me@pc:~$ g|");
+    assert!(!desk.guesses());
+}
+
+#[test]
 fn a_password_after_a_known_prompt_stays_hidden() {
     for (command, prompt) in [
         ("sudo x", "[sudo] password for me: "),
