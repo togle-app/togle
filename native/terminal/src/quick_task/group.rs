@@ -7,7 +7,7 @@ use togle_native_terminal::ui::{
 };
 use togle_session::{Action, AgentGroups, GroupChange, Reply};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GroupTarget {
     pub key: String,
     pub name: String,

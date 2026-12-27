@@ -7,6 +7,7 @@ mod motion;
 pub use motion::set_reduced_motion;
 
 /// The product palette, by the names of the design.
+#[derive(PartialEq)]
 pub struct Palette {
     pub dark: bool,
     pub rail: Color32,

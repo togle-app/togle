@@ -122,6 +122,10 @@ pub enum SessionFilter {
     Recent,
 }
 
+/// The clock of another computer can be this much ahead.
+const AHEAD: u64 = 60_000;
+const DAY: u64 = 86_400_000;
+
 impl SessionFilter {
     pub fn matches(self, status: SessionStatus, updated: u64, now: u64) -> bool {
         match self {
@@ -130,10 +134,21 @@ impl SessionFilter {
             Self::Working => status == SessionStatus::Working,
             Self::Recent => {
                 updated > 0
-                    && updated <= now.saturating_add(60_000)
-                    && now.saturating_sub(updated) < 86_400_000
+                    && updated <= now.saturating_add(AHEAD)
+                    && now.saturating_sub(updated) < DAY
             }
         }
+    }
+
+    /// When [`Self::matches`] says something else about a session that does
+    /// nothing until then.
+    pub fn turns(self, updated: u64, now: u64) -> Option<u64> {
+        if self != Self::Recent || updated == 0 {
+            return None;
+        }
+        let from = updated.saturating_sub(AHEAD);
+        let to = updated.saturating_add(DAY);
+        [from, to].into_iter().find(|turn| *turn > now)
     }
 }
 
@@ -179,5 +194,33 @@ mod tests {
             SessionStatus::from_report("stopped", true),
             SessionStatus::Stopped
         );
+    }
+
+    #[test]
+    fn the_next_turn_of_a_session_is_the_moment_when_it_gets_old() {
+        let recent = |updated, now| {
+            let status = SessionStatus::Idle;
+            SessionFilter::Recent.matches(status, updated, now)
+        };
+        let start = 10 * DAY;
+        // The second one comes from a computer whose clock is ahead.
+        for updated in [start - 5, start + 2 * AHEAD, start - DAY, 0] {
+            let mut now = start;
+            let mut turns = 0;
+            while let Some(turn) = SessionFilter::Recent.turns(updated, now) {
+                assert_eq!(recent(updated, turn - 1), recent(updated, now));
+                assert_ne!(recent(updated, turn), recent(updated, now));
+                now = turn;
+                turns += 1;
+            }
+            assert_eq!(recent(updated, now), recent(updated, now + 30 * DAY));
+            let expected = match updated {
+                at if at > start => 2,
+                at if at > start - DAY => 1,
+                _ => 0,
+            };
+            assert_eq!(turns, expected, "updated at {updated}");
+        }
+        assert_eq!(SessionFilter::All.turns(start, start), None);
     }
 }

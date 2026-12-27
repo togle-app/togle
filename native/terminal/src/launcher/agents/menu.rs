@@ -3,6 +3,7 @@
 use super::{
     AgentList, Destination, Spot,
     editor::{Editor, Subject},
+    find,
     pins::Pin,
     plan::{Group, Plan, Target},
 };
@@ -85,21 +86,17 @@ impl AgentList {
                 Target::Group(group) if group.subject.is_none() => {
                     actions(answer, |ui| *act = self.group_menu(ui, group, plan));
                 }
-                Target::Session(Place::Local(id)) => {
-                    if let Some(row) = about.rows.iter().find(|row| row.id == *id) {
+                // Only the menu that is open needs to know more.
+                Target::Session(Place::Local(id)) => actions(answer, |ui| {
+                    if let Some(row) = find(about.rows, *id) {
                         let takes = moves && row.can_move_here();
-                        actions(answer, |ui| {
-                            *act = self.session_menu(ui, row, about, takes, plan);
-                        });
+                        *act = self.session_menu(ui, row, about, takes, plan);
                     }
-                }
-                Target::Session(Place::Paired { device, key: id }) => {
+                }),
+                Target::Session(Place::Paired { device, key: id }) => actions(answer, |ui| {
                     let home = plan.group_of(key).and_then(|group| group.shared.as_ref());
-                    let tasks = about.tasks;
-                    actions(answer, |ui| {
-                        *act = paired_menu(ui, device, id, home, tasks, plan);
-                    });
-                }
+                    *act = paired_menu(ui, device, id, home, about.tasks, plan);
+                }),
                 _ => {}
             }
         }

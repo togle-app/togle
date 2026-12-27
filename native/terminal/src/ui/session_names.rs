@@ -2,7 +2,7 @@
 //! before filtering. Only the original host and key can select a session.
 use togle_session::{AgentGroups, DisplayNames, Session, SharedSession};
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct SessionNames {
     titles: DisplayNames,
 }
