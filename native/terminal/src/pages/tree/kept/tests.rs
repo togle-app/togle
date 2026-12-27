@@ -311,6 +311,12 @@ fn a_kept_tree_looks_and_acts_like_one_that_is_made_in_each_frame() {
             assert_eq!(pressed, std::slice::from_ref(&press));
         }
 
+        // egui shows no words to a pointer that moved less than 0.1 seconds
+        // after a press, and that lasts until it moves again.
+        for _ in 0..4 {
+            both.frame(&tree, vec![]);
+        }
+
         // The words beside the pointer come after a while, and also again.
         for _ in 0..2 {
             let mut told = false;
