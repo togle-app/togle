@@ -1,8 +1,9 @@
 //! Local requests that can wait on a particular terminal. The session table
 //! protects admission and identity, but no renderer or editor waits on it.
 use super::table::MutexGuard;
-use super::{Host, Mutex, Reply, Result};
+use super::{Host, Mutex, Reply, Result, terminals::Terminals};
 use anyhow::ensure;
+use togle_session::Action;
 
 /// Autosave and history need the committed journal. Release the table until
 /// the editor is done, then recheck identity before the usual admission and
@@ -99,6 +100,86 @@ pub(super) fn screen(
         "The terminal changed. Open the current session."
     );
     Ok(Reply::Screen(screen))
+}
+
+/// What the agents do. Their screens are read before the table is taken.
+pub(super) fn states(
+    host: &Mutex<Host>,
+    terminals: &Terminals,
+    client: u64,
+    action: Action,
+) -> Result<Reply> {
+    let only = match action {
+        Action::CodexChat { session } => Some(session),
+        _ => None,
+    };
+    terminals.ahead(only, || host.lock().unwrap().request(client, action))
+}
+
+/// A host that runs this agent in a terminal.
+#[cfg(test)]
+pub(super) fn host_with(
+    root: &std::path::Path,
+    cli: crate::cli::scripted::Cli,
+) -> Result<(Host, crate::cli::scripted::Program)> {
+    let workspace = crate::workspace::Workspace::open(root)?;
+    let mut host = Host::new(workspace, root.to_owned())?;
+    let process = cli.terminal();
+    host.cli.insert(process.session.id, cli.journal);
+    host.insert(process)?;
+    Ok((host, cli.program))
+}
+
+#[cfg(test)]
+#[test]
+fn whoever_shows_the_agents_waits_for_their_screens_beside_the_table() -> Result<()> {
+    use crate::cli::scripted::{Cli, Mode};
+    use crate::process::ahead;
+    use std::{thread, time::Duration};
+
+    let root = tempfile::tempdir()?;
+    let (host, program) = host_with(root.path(), Cli::new(Mode::Idle))?;
+    let line = host.sessions[&7].process.line();
+    let terminals = host.terminals.clone();
+    let host = Mutex::new(host);
+    let ready = |reply| match reply {
+        Reply::Chat(chat) => chat.ready,
+        _ => panic!("no chat"),
+    };
+    for action in [Action::Attention, Action::CodexChat { session: 7 }] {
+        let chat = || states(&host, &terminals, 1, Action::CodexChat { session: 7 });
+        assert!(ready(chat()?));
+        let held = program.hold();
+        line.prints(b"more");
+        let holders = line.holders();
+        thread::scope(|scope| -> Result<()> {
+            let asks = scope.spawn(|| states(&host, &terminals, 1, action));
+            let start = std::time::Instant::now();
+            while line.holders() == holders {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "Nobody asked for the screen beside the table"
+                );
+                thread::yield_now();
+            }
+            // Someone else gets the table and the last state meanwhile.
+            let mut table = host.try_lock().expect("The table is free");
+            let other = Action::CodexChat { session: 7 };
+            assert!(ready(ahead::only(|| table.request(2, other))?));
+            drop(table);
+            assert!(!asks.is_finished());
+            drop(held);
+            asks.join().unwrap()?;
+            Ok(())
+        })?;
+        assert!(!host.lock().unwrap().cli[&7].unread());
+        // The next one sees at once what the agent does now.
+        program.act(|script| script.mode = Mode::Working);
+        assert!(!ready(chat()?));
+        program.act(|script| script.mode = Mode::Idle);
+        host.lock().unwrap().cli[&7].stays();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

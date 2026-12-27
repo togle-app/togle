@@ -1,7 +1,7 @@
 //! What the device connection asks of this host. It has a thread of its own,
 //! so it takes the lock of the host for each question. It writes the text of
 //! the screens without that lock, and in the order in which they came.
-use super::{Host, Mutex, conversations, device_shell, gate_closed};
+use super::{Host, Mutex, conversations, device_shell, gate_closed, terminals};
 use crate::reach_setup::{
     Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, Written,
     now,
@@ -17,11 +17,12 @@ use std::{
 };
 use togle_native_reach::Roster;
 
-pub(super) struct Paired(Weak<Mutex<Host>>);
+pub(super) struct Paired(Weak<Mutex<Host>>, terminals::Terminals);
 
 impl Paired {
     pub fn new(host: &Arc<Mutex<Host>>) -> Self {
-        Self(Arc::downgrade(host))
+        let terminals = host.lock().unwrap().terminals.clone();
+        Self(Arc::downgrade(host), terminals)
     }
 }
 
@@ -61,9 +62,14 @@ impl Service for Paired {
             return Ok(vec![answer].into());
         }
         let saves = save::Scope::open();
-        let unsent = {
+        let shows = matches!(request["kind"].as_str(), Some("want" | "phone-read"));
+        let answer = || {
             let mut host = host.lock().unwrap();
-            host.device_request(folder, from.book, from.device, from.connection, request)?
+            host.device_request(folder, from.book, from.device, from.connection, request)
+        };
+        let unsent = match shows {
+            true => self.1.ahead(None, answer)?,
+            false => answer()?,
         };
         let view = View {
             device: from.device.to_owned(),

@@ -1,3 +1,4 @@
+pub(crate) mod ahead;
 mod attached;
 mod shell;
 mod status;
@@ -46,6 +47,8 @@ struct Transcript {
     /// The host stopped the process deliberately. Shared with its journal.
     stopped: bool,
     exit_code: Option<u32>,
+    /// The last screen that its agent's journal had, or can have next.
+    looked: Option<(u64, Option<Snapshot>)>,
 }
 
 impl Transcript {
@@ -90,6 +93,11 @@ impl Transcript {
         self.next += bytes.len() as u64;
         let excess = self.bytes.len().saturating_sub(OUTPUT_BYTES);
         self.bytes.drain(..excess);
+    }
+
+    /// Nothing was drawn or typed since this revision.
+    fn still(&self, revision: u64) -> bool {
+        self.revision == revision && !self.pending_input && !self.feeding
     }
 
     fn since(&self, after: u64) -> Result<Output> {
@@ -417,16 +425,27 @@ impl AgentPort {
     }
 
     pub(crate) fn frame(&self, observed: u64) -> Option<(togle_session::Frame, bool)> {
-        let transcript = self.transcript.lock().unwrap();
-        if observed != transcript.revision || transcript.pending_input || transcript.feeding {
+        let mut output = self.transcript.lock().unwrap();
+        if !output.still(observed) {
             return None;
         }
-        let editing = transcript.manual_edit;
-        drop(transcript);
-        let frame = self.renderer.as_ref()?.snapshot(None, 0).ok()?.frame?;
-        let output = self.transcript.lock().unwrap();
-        (!output.feeding && output.revision == observed && !output.pending_input)
-            .then_some((frame, editing))
+        let editing = output.manual_edit;
+        let look = output.looked.take_if(|look| look.0 == observed);
+        let ready = look.and_then(|(_, picture)| picture);
+        if ready.is_none() && !ahead::waits() {
+            return None;
+        }
+        drop(output);
+        let frame = match ready {
+            Some(picture) => picture.raw().frame?,
+            None => self.renderer.as_ref()?.snapshot(None, 0).ok()?.frame?,
+        };
+        let mut output = self.transcript.lock().unwrap();
+        if !output.still(observed) {
+            return None;
+        }
+        output.looked = Some((observed, None));
+        Some((frame, editing))
     }
 
     /// Only paste into the same unmodified prompt that was inspected. False
@@ -539,6 +558,11 @@ impl Stage {
             live,
         };
         (stage, port, typed)
+    }
+
+    /// Its renderer draws nothing until this value goes away.
+    pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, togle_session::Frame> {
+        self.screen.lock().unwrap()
     }
 
     pub(crate) fn show(&self, frame: togle_session::Frame) {
@@ -1171,6 +1195,16 @@ impl Process {
                 watch: Arc::default(),
             }),
         }
+    }
+
+    /// The terminal of a pretend agent.
+    #[cfg(test)]
+    pub(crate) fn of(port: &AgentPort, session: Session) -> Self {
+        let mut process = Self::pretended(session, std::time::SystemTime::now());
+        let line = Arc::get_mut(&mut process.line).unwrap();
+        line.transcript = port.transcript.clone();
+        line.renderer = port.renderer.clone();
+        process
     }
 
     /// Makes an agent of it that draws with `renderer`. What is typed into it

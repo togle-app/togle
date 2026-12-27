@@ -1,4 +1,5 @@
-use crate::{codex::Profiles, endpoint, local, process::Process, save, workspace::Workspace};
+use crate::process::{Process, ahead};
+use crate::{codex::Profiles, endpoint, local, save, workspace::Workspace};
 use anyhow::{Context, Result};
 use interprocess::local_socket::{
     Listener, ListenerNonblockingMode, ListenerOptions, Stream, prelude::*,
@@ -3577,16 +3578,18 @@ pub fn serve(path: &Path) -> io::Result<()> {
     let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
     use std::sync::atomic::Ordering;
     let mut last_tick = Instant::now();
+    let terminals = host.lock().unwrap().terminals.clone();
     while !finished.load(Ordering::Acquire) {
         if last_tick.elapsed() >= Duration::from_secs(1) {
             let _doing = doing("tick");
             // Nobody waits for the saves of the clock.
             let _saves = save::Scope::open();
+            terminals.look(None);
             let mut host = host.lock().unwrap();
             if !gate_closed(host.update_gate.as_deref()) && host.recover_workspace().is_ok() {
-                timed("tick_jobs", || host.tick_jobs());
+                timed("tick_jobs", || ahead::only(|| host.tick_jobs()));
                 timed("tick_plans", || host.tick_plans());
-                timed("end_unused", || host.end_unused());
+                timed("end_unused", || ahead::only(|| host.end_unused()));
                 timed("take_older", || host.take_older());
                 let Host {
                     checklist,
@@ -3602,7 +3605,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                 #[cfg(feature = "geni-api")]
                 if !host.shutting_down {
                     timed("tick_checks", || host.tick_checks());
-                    timed("tick_subjects", || host.tick_subjects());
+                    timed("tick_subjects", || ahead::only(|| host.tick_subjects()));
                     timed("tick_work", || host.tick_work());
                     timed("tick_partners", || host.tick_partners());
                     timed("tick_calls", || host.tick_calls());
@@ -3752,6 +3755,10 @@ fn answer(
         Action::AgentDirectory => programs::list(),
         Action::LocalSetup => programs::setup()
             .map(|setup| Reply::LocalSetup(host.lock().unwrap().with_installs(setup))),
+        action @ (Action::List | Action::Attention | Action::CodexChat { .. }) => {
+            conversations::prepare(host, &action);
+            interactive::states(host, terminals, client, action)
+        }
         action => {
             conversations::prepare(host, &action);
             let table = match &action {

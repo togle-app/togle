@@ -89,6 +89,9 @@ const CARD: std::time::Duration = std::time::Duration::from_millis(700);
 /// How long a chat waits before it sends a person to the terminal, because it
 /// can't tell what the agent does.
 const UNCLEAR: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long the last screen of an agent counts while it draws and nobody can
+/// read the new one.
+const UNREAD: std::time::Duration = std::time::Duration::from_secs(2);
 const HERMES_ARCHIVE_NOTICE: &str = "Hermes Chat archive. Continuing the original thread requires a verified account. Start a new Hermes task in this project and review any unsent messages here.";
 
 /// Loading older archives still requires their original project and profile.
@@ -408,6 +411,8 @@ struct State {
     evidence: evidence::Evidence,
     /// What its screen shows, whether that counts or not.
     screen: prompt::Prompt,
+    /// Since when it shows something else that nobody has read.
+    unread: Option<std::time::Instant>,
     shown: Option<requests::Shown>,
     /// Its input box is empty, so it also takes words while it works.
     open: bool,
@@ -447,6 +452,7 @@ impl State {
             status: prompt::Prompt::Unknown,
             evidence: evidence::Evidence::starting(after),
             screen: prompt::Prompt::Unknown,
+            unread: None,
             shown: None,
             open: false,
             need: Default::default(),
@@ -508,9 +514,25 @@ impl State {
             return (revision, prompt::Prompt::Working);
         }
         let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
-        let fresh = self.observed != Some(revision);
+        let new = self.observed != Some(revision);
+        let read = !new || self.read_screen(port, revision, provider);
+        // Without a look at it, the last screen counts for a moment. So no
+        // state goes back only because the terminal drew something just now.
+        let kept = !read
+            && !crate::process::ahead::waits()
+            && self.observed.is_some()
+            && !self.evidence.began()
+            && self
+                .unread
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed()
+                < UNREAD;
+        if read {
+            self.unread = None;
+        }
+        let fresh = new && !kept;
         // A busy renderer can recover without another byte of output.
-        let screen = if !fresh || self.read_screen(port, revision, provider) {
+        let screen = if read || kept {
             self.screen
         } else {
             prompt::Prompt::Unknown
@@ -902,6 +924,12 @@ impl Journal {
             session.set_agent_status(status);
         }
         session
+    }
+
+    /// Its terminal shows something that nobody has read yet.
+    pub(crate) fn unread(&self) -> bool {
+        let state = self.state.try_lock();
+        !state.is_ok_and(|state| state.unread.is_none())
     }
 
     /// Review and confirmation both need a fresh, empty prompt. The process

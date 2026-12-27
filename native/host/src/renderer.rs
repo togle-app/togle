@@ -222,12 +222,23 @@ impl Renderer {
         history_rows: u32,
         viewer: bool,
     ) -> Result<Snapshot> {
+        self.ask(revision, history_rows, viewer)?
+            .recv_timeout(PATIENCE)
+            .context("Ghostty renderer did not answer")?
+    }
+
+    /// The same for someone who waits later, or for many at once.
+    pub(crate) fn ask(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+        viewer: bool,
+    ) -> Result<mpsc::Receiver<Result<Snapshot>>> {
         let (reply, read) = mpsc::sync_channel(1);
         self.0
             .try_send(Render::Snapshot(revision, history_rows, viewer, reply))
             .map_err(|_| anyhow!("Ghostty renderer is busy"))?;
-        read.recv_timeout(PATIENCE)
-            .context("Ghostty renderer did not answer")?
+        Ok(read)
     }
 }
 

@@ -8,12 +8,16 @@ mod shell;
 pub(super) use shell::Found;
 
 use super::{Host, Reply, Result, gate_closed, interactive, table};
-use crate::process::{Line, LookFirst, Process};
+use crate::{
+    process::{Line, LookFirst, Process, ahead},
+    renderer::PATIENCE,
+};
 use anyhow::{Context, ensure};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, RwLock},
+    time::Instant,
 };
 use togle_session::{Action, INPUT_BYTES, Provider};
 
@@ -159,6 +163,34 @@ impl Terminals {
         if let Some(seen) = &row.seen {
             seen.viewed();
         }
+    }
+
+    /// Looks at the agents that drew something, for whoever shows next what
+    /// they do. All are asked at once, so their waits do not add up. `session`
+    /// is the only one that counts.
+    pub fn look(&self, session: Option<u64>) {
+        let until = Instant::now() + PATIENCE;
+        // One that draws again meanwhile gets another look.
+        for _ in 0..2 {
+            let rows = self.rows.read().unwrap();
+            let looks: Vec<_> = rows
+                .rows
+                .iter()
+                .filter(|(id, _)| session.is_none_or(|session| session == **id))
+                .filter_map(|(_, row)| row.seen.as_ref().and_then(|_| row.line.ask()))
+                .collect();
+            drop(rows);
+            for look in looks {
+                look.keep(until);
+            }
+        }
+    }
+
+    /// The same for `work`, which takes the session table then and waits for
+    /// no renderer.
+    pub fn ahead<T>(&self, session: Option<u64>, work: impl FnOnce() -> T) -> T {
+        self.look(session);
+        ahead::only(work)
     }
 
     /// While it is closed every request goes through the session table.

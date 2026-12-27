@@ -57,6 +57,11 @@ pub(crate) struct Cli {
 }
 
 impl Program {
+    /// Its screen does not come until this value goes away.
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, Frame> {
+        self.stage.hold()
+    }
+
     /// Changes what the program does, and draws it again.
     pub fn act(&self, change: impl FnOnce(&mut Script)) {
         let mut script = self.script.lock().unwrap();
@@ -143,6 +148,11 @@ impl Cli {
 
     pub fn stays(&self) {
         self.journal.stays();
+    }
+
+    /// The terminal that it runs in.
+    pub fn terminal(&self) -> crate::process::Process {
+        crate::process::Process::of(&self.journal.port, self.journal.session.clone())
     }
 
     /// Paired devices have the rights that `senders` finds.
