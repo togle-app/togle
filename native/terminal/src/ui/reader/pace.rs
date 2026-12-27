@@ -6,7 +6,8 @@ use crate::{
 };
 use accesskit_consumer::{Node, Tree, TreeChangeHandler, WeakTextRange};
 use egui::{
-    CentralPanel, Context, Event, Id, Pos2, RawInput, Rect, TextEdit, ViewportId,
+    CentralPanel, Context, Event, Id, ImeEvent, Key, Modifiers, Pos2, RawInput, Rect, TextEdit,
+    ViewportId,
     accesskit::{Action, ActionRequest, Node as Told, NodeId, Role},
     vec2,
 };
@@ -63,6 +64,8 @@ struct Window {
     rows: usize,
     button: &'static str,
     pressed: bool,
+    /// What someone typed in the field.
+    typed: String,
     /// The terminal is open.
     open: bool,
     /// Another window is drawn in the middle of this one.
@@ -107,6 +110,7 @@ impl Window {
             rows,
             button: "Start",
             pressed: false,
+            typed: String::new(),
             open: true,
             small: false,
             events: Vec::new(),
@@ -145,11 +149,11 @@ impl Window {
             cursor: CursorShape::Block,
         };
         let (button, open, small) = (self.button, self.open, self.small);
-        let pressed = &mut self.pressed;
+        let (pressed, typed) = (&mut self.pressed, &mut self.typed);
         let output = self.ctx.run(input, |ctx| {
             CentralPanel::default().show(ctx, |ui| {
                 *pressed |= ui.button(button).clicked();
-                ui.add(TextEdit::singleline(&mut String::new()).id(Id::new(FIELD)));
+                ui.add(TextEdit::singleline(typed).id(Id::new(FIELD)));
                 if open {
                     draw_selectable_terminal(ui, &grid, &mut Selection::default(), |_| {});
                 }
@@ -333,6 +337,65 @@ fn other_news_waits_no_longer_than_the_text() {
     assert_eq!(window.heard(), window.shown(line + 2));
     let state = window.tree.as_ref().expect("a tree").state();
     assert_eq!(state.focus_id_in_tree(), field);
+}
+
+fn press(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// An agent prints, and someone types in the field beside it.
+#[test]
+fn a_letter_in_a_field_is_told_with_the_next_frame() {
+    let mut window = Window::new(120, 40);
+    let field = NodeId(Id::new(FIELD).value());
+    window.ask(Action::Focus, field);
+    assert!(window.frame(0, 1.));
+    let mut line = 0;
+    let mut next = || {
+        line += 1;
+        line
+    };
+    for event in [
+        Event::Text("a".into()),
+        Event::Paste("bc".into()),
+        press(Key::Backspace),
+        press(Key::ArrowLeft),
+        Event::Ime(ImeEvent::Preedit("n".into())),
+        Event::Ime(ImeEvent::Commit("に".into())),
+        Event::Cut,
+    ] {
+        assert!(window.frame(next(), LETTER));
+        window.events.push(event.clone());
+        assert!(!window.frame(next(), FRAME), "{event:?}");
+        assert!(window.frame(next(), FRAME), "{event:?}");
+        let state = window.tree.as_ref().expect("a tree").state();
+        let heard = state.node_by_id(field).expect("the field").value();
+        assert_eq!(heard.unwrap_or_default(), window.typed, "{event:?}");
+        // One key makes one exception.
+        assert!(!window.frame(next(), FRAME), "{event:?}");
+    }
+    assert!(window.typed.starts_with('a'), "{}", window.typed);
+}
+
+/// The program shows the letter only with its answer.
+#[test]
+fn a_letter_in_a_terminal_makes_no_exception() {
+    let mut window = Window::new(120, 40);
+    let terminal = window.terminal().expect("a terminal").0;
+    window.ask(Action::Focus, terminal);
+    assert!(window.frame(1, 1.));
+    let state = window.tree.as_ref().expect("a tree").state();
+    assert_eq!(state.focus_id_in_tree(), terminal);
+    window.events = vec![press(Key::A), Event::Text("a".into())];
+    assert!(!window.frame(2, FRAME));
+    assert!(!window.frame(3, FRAME));
+    assert!(window.frame(4, 0.1));
 }
 
 #[test]
