@@ -341,11 +341,12 @@ impl Launcher {
     }
 
     /// Shows a request that still waits, in the session that asks.
-    pub(super) fn open_request(&mut self, review: AttentionId) -> Result<()> {
+    pub(super) fn open_request(&mut self, ctx: &egui::Context, review: AttentionId) -> Result<()> {
         let window = self.open(review.session)?;
         if let Some(workspace) = &mut window.workspace {
             if workspace.terminal_history {
                 window.focus_cli();
+                window.wants_keys.hold(ctx);
             } else if let Some(chat) = &mut workspace.codex {
                 chat.review(review.request);
                 workspace.show_chat = true;

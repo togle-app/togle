@@ -488,7 +488,13 @@ impl Launcher {
     /// Opens a session that the list has now. A fresh interactive launch can
     /// acquire its own keyboard once. A reply to an existing conversation must
     /// leave its writer alone.
-    fn show_listed(&mut self, id: u64, pid: u32, focus_cli: bool) -> Result<()> {
+    fn show_listed(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        pid: u32,
+        focus_cli: bool,
+    ) -> Result<()> {
         if !self
             .sessions
             .iter()
@@ -499,6 +505,7 @@ impl Launcher {
         let window = self.open(id)?;
         if focus_cli && window.master_process() == Some((pid, false)) {
             window.focus_cli();
+            window.wants_keys.hold(ctx);
         }
         self.last.keep(self.desk.shown());
         Ok(())

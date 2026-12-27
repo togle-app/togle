@@ -8,6 +8,7 @@ mod screen;
 
 use crate::{
     chat::{self, Go, Vacancy},
+    enter::First,
     terminal_layout::{self, Command, Controls, Title},
 };
 use anyhow::Result;
@@ -25,7 +26,7 @@ use togle_session::Session;
 pub(crate) use togle_session::terminal_chunk_len as piece;
 
 /// More than anyone types, and more than an agent reads.
-const PASTE: usize = 1024 * 1024;
+pub(crate) const PASTE: usize = 1024 * 1024;
 
 /// What stays free around the letters of a terminal that is `alone` on its
 /// page, or that has others beside it.
@@ -250,6 +251,24 @@ impl Pane {
     /// The program is there and takes keys.
     pub(crate) fn runs(&self) -> bool {
         !self.follow_failed && self.live.as_ref().is_some_and(|live| !live.ended)
+    }
+
+    /// Whether its program takes words from someone who has not seen it yet.
+    pub(crate) fn first(&self) -> First {
+        let Some(live) = self.live.as_ref().filter(|_| self.runs()) else {
+            return First::Never;
+        };
+        match &self.screen.frame {
+            None => First::Opens,
+            // A shell keeps what comes before its prompt.
+            Some(_) if live.agent_pid.is_none() => First::Takes,
+            Some(frame) => First::of_agent(frame),
+        }
+    }
+
+    /// It takes the keyboard in the frame that has its first screen.
+    pub(crate) fn takes_keyboard(&self) -> bool {
+        self.focus_on_open
     }
 
     pub(crate) fn reconnect(&mut self) {

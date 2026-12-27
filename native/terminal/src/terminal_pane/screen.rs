@@ -227,6 +227,11 @@ impl Screen {
         self.choosing.waits()
     }
 
+    /// Where the keyboard was when it was here with the last frame.
+    pub fn keyboard(&self) -> Option<Id> {
+        self.focused
+    }
+
     /// A key can precede drawing only when the last settled grid is still
     /// the focused widget in the very same pane. Otherwise let grid() decide.
     pub(super) fn settled_focus(&self, ui: &Ui) -> Option<egui::Id> {

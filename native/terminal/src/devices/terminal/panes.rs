@@ -2,7 +2,8 @@
 //! IDs in the tree are view-only. Mutations use the opaque pane IDs and
 //! the latest review token on the master lease.
 use super::{Pane, Terminals};
-use crate::enter::Wish;
+use crate::devices::entry::early_words;
+use crate::enter::{First, OPENING, Place, Wish};
 use crate::terminal_layout::{self as layout, Axis, Command, Controls, PaneId, Title, Tree};
 use crate::terminal_pane::{bar, pad};
 use eframe::egui::{self, Align, Key, Modifiers, Rect, Ui, UiBuilder};
@@ -141,7 +142,7 @@ impl Terminals {
             self.layout.current = *id;
         }
         if press.is_some() {
-            *enters = Wish::default();
+            enters.end();
         }
         let mut keys_taken = false;
         let mut focused = None;
@@ -242,6 +243,29 @@ impl Terminals {
 }
 
 impl Terminals {
+    /// The terminal that gets what someone typed while it opened.
+    pub(in crate::devices) fn place(&self, page: Rect) -> Place {
+        let front = self.front();
+        let pane = self.panes.values().find(|pane| pane.view_id() == front);
+        Place {
+            terminal: early_words(front),
+            page,
+            keyboard: pane.and_then(|pane| pane.screen.keyboard()),
+            settled: pane.is_some_and(|pane| !pane.focus),
+            first: pane.map_or(First::Opens, Pane::first),
+            most: OPENING,
+        }
+    }
+
+    /// A note over the terminal in front.
+    pub(in crate::devices) fn tell_front(&mut self, title: &str, text: &str) {
+        let front = self.front();
+        let mut panes = self.panes.values_mut();
+        if let Some(pane) = panes.find(|pane| pane.view_id() == front) {
+            pane.screen.note(title, text);
+        }
+    }
+
     /// Why the agent has no terminal now, above all of them. Returns where
     /// the terminals begin.
     fn fault_line(&mut self, ui: &mut Ui, viewport: Rect) -> f32 {
@@ -298,6 +322,20 @@ impl Pane {
     fn look_for_words(&mut self) {
         self.screen.look_for_words(self.position());
         self.focus |= !self.screen.finds_words();
+    }
+
+    /// Whether its program takes words from someone who has not seen it yet.
+    fn first(&self) -> First {
+        if self.fault.is_some() || self.read_only {
+            return First::Never;
+        }
+        match &self.screen.frame {
+            Some(frame) if self.handle.is_some() => match self.agent {
+                Some(_) => First::of_agent(frame),
+                None => First::Takes,
+            },
+            _ => First::Opens,
+        }
     }
 
     pub(super) fn takes_keys(&self) -> bool {

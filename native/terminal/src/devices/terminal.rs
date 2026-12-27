@@ -1001,6 +1001,7 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enter::{UNSENT, Wish};
     use togle_native_terminal::{Cell, Frame, Rgb};
 
     #[test]
@@ -1140,6 +1141,133 @@ mod tests {
                 ..Self::default()
             }
         }
+    }
+
+    /// A screen with one row, and the cursor behind its words.
+    fn says(words: &str) -> Frame {
+        let cell = |letter: char| Cell {
+            text: letter.to_string(),
+            foreground: Rgb(250, 250, 250),
+            background: Rgb(20, 20, 20),
+            selected: false,
+            style: Default::default(),
+        };
+        Frame {
+            rows: vec![words.chars().map(cell).collect()],
+            background: Rgb(20, 20, 20),
+            cursor: Some((words.len() as u16 - 1, 0)),
+        }
+    }
+
+    /// The page of an agent, with a shell beside it.
+    struct Page {
+        ctx: egui::Context,
+        group: Terminals,
+        wish: Wish,
+    }
+
+    impl Page {
+        fn new() -> Self {
+            let split = |handle| Pane {
+                handle: Some(handle),
+                ..Pane::default()
+            };
+            let mut group = Terminals {
+                panes: BTreeMap::from([(None, split(5)), (Some("shell".into()), split(6))]),
+                ..Terminals::default()
+            };
+            group.arrange(None);
+            let ctx = egui::Context::default();
+            togle_native_terminal::theme::apply_desktop(&ctx);
+            let mut page = Self {
+                ctx,
+                group,
+                wish: Wish::default(),
+            };
+            page.draws(Vec::new());
+            page
+        }
+
+        /// Someone opens the agent, and the page draws it in the next frame.
+        fn opens(&mut self) {
+            self.wish = Wish::new(&self.ctx);
+            self.draws(Vec::new());
+        }
+
+        fn draws(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 500.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            };
+            self.ctx.clone().run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let place = self.group.place(ui.max_rect());
+                    if let Some(why) = self.wish.follow(ctx, &place) {
+                        self.group.tell_front(UNSENT, why);
+                    }
+                    self.group.show(ui, None, &mut self.wish);
+                });
+            })
+        }
+
+        fn types(&mut self, words: &str) {
+            self.draws(vec![egui::Event::Text(words.into())]);
+        }
+
+        fn pane(&mut self, shell: bool) -> &mut Pane {
+            let key = shell.then(|| "shell".to_owned());
+            self.group.panes.get_mut(&key).unwrap()
+        }
+
+        /// The programs draw their first screens, and the page a few times.
+        fn ready(&mut self) {
+            for shell in [false, true] {
+                self.pane(shell).screen.frame = Some(says("$ "));
+            }
+            for _ in 0..3 {
+                self.draws(Vec::new());
+            }
+        }
+
+        /// What goes to the agent and to the shell.
+        fn input(&mut self) -> [String; 2] {
+            [false, true].map(|shell| self.pane(shell).input.clone())
+        }
+    }
+
+    #[test]
+    fn letters_typed_while_it_opens_reach_only_that_terminal() {
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.types(" -a");
+        assert_eq!(page.input(), ["", ""]);
+        page.ready();
+        assert_eq!(page.input(), ["ls -a", ""]);
+        page.types("l");
+        assert_eq!(page.input(), ["ls -al", ""]);
+
+        // Someone goes to the shell beside it before there is a screen.
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.group.layout.current = page.pane(true).view_id();
+        page.ready();
+        assert_eq!(page.input(), ["", ""]);
+
+        // The device says why the terminal doesn't open.
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.pane(false).fault = Some("The folder is gone.".into());
+        page.draws(Vec::new());
+        page.pane(false).fault = None;
+        page.ready();
+        assert_eq!(page.input(), ["", ""]);
     }
 
     fn open_pane() -> Pane {

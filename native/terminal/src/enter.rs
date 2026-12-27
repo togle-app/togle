@@ -4,34 +4,85 @@ use crate::{
     Pane, PaneId, Window, Workspace,
     chat::{ChatPanel, Go},
 };
-use eframe::egui::Context;
+use eframe::egui::{Context, Id, Rect};
 
-/// Someone types into a terminal next. What had the keyboard on the page
-/// before still has it in the first frame of the next one, so this holds for
-/// two.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Wish(u8);
+mod early;
+#[cfg(test)]
+mod tests;
+use early::{Early, Step};
+pub(crate) use early::{First, OPENING, Place, UNSENT};
+
+/// Someone types into a terminal next. What they type before it takes any
+/// words waits here.
+#[derive(Default)]
+pub(crate) struct Wish {
+    /// What had the keyboard on the page before still has it in the first
+    /// frame of the next one, so this holds for two.
+    frames: u8,
+    early: Option<Box<Early>>,
+}
 
 impl Wish {
-    pub fn new() -> Self {
-        Self(2)
+    pub fn new(ctx: &Context) -> Self {
+        let mut wish = Self::default();
+        wish.want(ctx);
+        wish
     }
 
-    pub fn want(&mut self) {
-        *self = Self::new();
+    pub fn want(&mut self, ctx: &Context) {
+        self.frames = 2;
+        self.hold(ctx);
+    }
+
+    /// The terminal gets the keyboard from its page. What someone types until
+    /// then waits here. Words that wait already go on waiting.
+    pub fn hold(&mut self, ctx: &Context) {
+        if !self.waits(ctx) {
+            self.early = Some(Box::new(Early::begin(ctx)));
+        }
     }
 
     /// Whether the keys come now. Someone can have gone on to type elsewhere.
     pub fn come(&mut self, ctx: &Context) -> bool {
-        if self.0 == 0 {
+        if self.frames == 0 {
             return false;
         }
         let free = ctx.memory(|memory| memory.focused()).is_none();
-        self.0 = if free { 0 } else { self.0 - 1 };
-        if self.0 > 0 {
+        self.frames = if free { 0 } else { self.frames - 1 };
+        if self.frames > 0 {
             ctx.request_repaint();
         }
         free
+    }
+
+    /// The terminal gets no keyboard by itself any more.
+    pub fn end(&mut self) {
+        self.frames = 0;
+    }
+
+    /// The terminal that someone opened is not there yet, or has no prompt.
+    /// What they type is for that one.
+    pub fn waits(&self, ctx: &Context) -> bool {
+        self.early.as_ref().is_some_and(|early| early.current(ctx))
+    }
+
+    /// The page calls this before it draws the terminal. The words that wait
+    /// come into the input of the frame in which that takes them. Returns why
+    /// they will not be sent, once.
+    pub fn follow(&mut self, ctx: &Context, place: &Place) -> Option<&'static str> {
+        match self.early.as_mut()?.step(ctx, place) {
+            Step::Waits => None,
+            Step::Over => {
+                self.early = None;
+                None
+            }
+            Step::Lost(why) => Some(why),
+        }
+    }
+
+    /// What waits goes nowhere, because its terminal is another one now.
+    pub fn forget(&mut self) {
+        self.early = None;
     }
 }
 
@@ -92,7 +143,7 @@ impl Window {
                 memory.surrender_focus(id);
             }
         });
-        self.wants_keys.want();
+        self.wants_keys = Wish::new(ctx);
         #[cfg(windows)]
         if let Some(chat) = &mut workspace.codex {
             chat.console.focus = true;
@@ -118,7 +169,7 @@ impl Window {
         if matches!(go, Go::Here | Go::TakeOver) {
             self.active_pane = PaneId::Primary;
             self.maximized = None;
-            self.wants_keys.want();
+            self.wants_keys.want(ctx);
         }
     }
 
@@ -132,7 +183,7 @@ impl Window {
             chat.take_resumed_cli()
         });
         if let Some(opened) = opened {
-            self.wants_keys.want();
+            self.wants_keys.want(ctx);
             let live = self.primary.live.as_ref();
             let here =
                 self.primary.runs() && live.is_some_and(|live| live.agent_pid == Some(opened.pid));
@@ -152,5 +203,43 @@ impl Window {
             self.active_pane = if runs { active } else { PaneId::Primary };
             self.focus_pane = Some(self.active_pane);
         }
+    }
+
+    /// What someone typed while the terminal opened goes into it now, or
+    /// waits on.
+    pub(super) fn follow_early(&mut self, ctx: &Context, page: Rect) {
+        let Some(workspace) = self.workspace.as_ref().filter(|all| !all.show_chat) else {
+            return;
+        };
+        let id = self.focus_pane.unwrap_or(self.active_pane);
+        let Some(pane) = self.pane(id) else { return };
+        let mut first = pane.first();
+        if first == First::Never
+            && id == PaneId::Primary
+            && workspace.codex.as_ref().is_some_and(ChatPanel::opens)
+        {
+            first = First::Opens;
+        }
+        let place = Place {
+            terminal: Id::new(("early-words", id)),
+            page,
+            keyboard: pane.screen().keyboard(),
+            settled: self.focus_pane.is_none() && !pane.takes_keyboard(),
+            first,
+            most: OPENING,
+        };
+        if let Some(why) = self.wants_keys.follow(ctx, &place)
+            && let Some(pane) = self.pane_mut(id)
+        {
+            pane.tell(UNSENT, why);
+        }
+    }
+
+    fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+        let PaneId::Shell(shell) = id else {
+            return Some(&mut self.primary);
+        };
+        let mut shells = self.shells.iter_mut();
+        shells.find(|pane| pane.live.as_ref().is_some_and(|live| live.session == shell))
     }
 }

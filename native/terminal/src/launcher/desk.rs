@@ -100,14 +100,20 @@ impl Desk {
 
     /// The agent in front, for the page that draws it now. After a time out
     /// of sight it takes the keys again, unless someone types elsewhere.
-    pub fn draw(&mut self) -> Option<&mut Window> {
+    pub fn draw(&mut self, ctx: &eframe::egui::Context) -> Option<&mut Window> {
         self.drawn = true;
         let back = std::mem::take(&mut self.hidden);
         let window = self.window()?;
         if back {
-            window.wants_keys.want();
+            window.wants_keys.want(ctx);
         }
         Some(window)
+    }
+
+    /// The terminal in front is not ready for what someone types.
+    pub fn expects_words(&self, ctx: &eframe::egui::Context) -> bool {
+        let window = self.active.as_ref();
+        window.is_some_and(|(_, window)| window.wants_keys.waits(ctx))
     }
 
     /// Another page shows now. The agent on it takes the keys, also when the
@@ -179,6 +185,7 @@ impl Desk {
     /// The agent in front goes behind, and gives its keyboard back.
     pub fn put_back(&mut self) {
         if let Some((id, mut window)) = self.active.take() {
+            window.wants_keys.forget();
             window.suspend_input(None);
             self.behind.push((id, window));
         }

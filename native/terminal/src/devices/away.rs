@@ -1,7 +1,7 @@
 //! A session in front whose computer does not answer. It keeps its place, and
 //! it opens again when its computer is back.
 use super::{Client, PairedSelection, PairedSessions, entry};
-use eframe::egui::Ui;
+use eframe::egui::{Context, Ui};
 use std::time::Instant;
 use togle_native_terminal::ui::{BannerButton, Density, Vacant, page::SmallStyle};
 
@@ -35,7 +35,7 @@ impl PairedSessions {
 
     /// Opens the session that was in front, as soon as its computer lists it
     /// again.
-    pub(super) fn come_back(&mut self, client: &mut Client) {
+    pub(super) fn come_back(&mut self, ctx: &Context, client: &mut Client) {
         let (Some(away), Some(device)) = (&self.away, &self.device) else {
             return;
         };
@@ -50,7 +50,7 @@ impl PairedSessions {
         if shared {
             self.choose(client, selection);
             self.entry = entry::Entry::default();
-            self.entry.keys.want();
+            self.entry.keys.want(ctx);
         } else {
             self.notice = Some("This session is no longer shared.".into());
         }
