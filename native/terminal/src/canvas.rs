@@ -629,6 +629,9 @@ fn describe_terminal(
         }
         text.truncate(text.trim_end_matches(' ').len());
     }
+    if crate::ui::reader::waits(ctx, response.id, &text) {
+        return;
+    }
     let galley = ctx.fonts_mut(|fonts| {
         let mut layout = egui::text::LayoutJob::simple(
             text,
