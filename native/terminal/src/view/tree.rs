@@ -1,6 +1,6 @@
 //! Places the boxes of a page, paints them and finds out what was pressed.
 use super::{
-    Body, El, Node, Scroll, Widget,
+    Body, El, Node, Scroll,
     boxes::{self, Skin, Tone, snap},
     text::{Type, Words, Wrap, span},
 };
@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use egui::{
-    Align, Color32, Context, CornerRadius, CursorIcon, Id, Layout, Pos2, Rect, Response,
+    Align, Color32, Context, CornerRadius, CursorIcon, Id, Layout, Painter, Pos2, Rect, Response,
     ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2,
     scroll_area::{ScrollBarVisibility, State},
     style::ScrollAnimation,
@@ -278,7 +278,24 @@ impl<'a, A> Laid<'a, A> {
         vec2(layout.size.width, layout.size.height)
     }
 
-    pub fn show(self, ui: &mut Ui, at: Pos2) -> Seen<A> {
+    pub fn show(mut self, ui: &mut Ui, at: Pos2) -> Seen<A> {
+        self.paint(ui, at, None)
+    }
+
+    /// Whether it can be painted in the next frame too. A page that moved
+    /// something into view must not do that again.
+    pub(super) fn stays(&self) -> bool {
+        !self.reveals && self.slots.iter().all(|slot| slot.node.body.stays())
+    }
+
+    /// Whether it was laid out with what this window keeps about its pages.
+    pub(super) fn belongs(&self, ctx: &Context) -> bool {
+        Arc::ptr_eq(&self.memory.0, &Memory::of(ctx).0)
+    }
+
+    /// `again` copies what a press means, so that it is still there when the
+    /// page is painted in the next frame.
+    pub(super) fn paint(&mut self, ui: &mut Ui, at: Pos2, again: Option<fn(&A) -> A>) -> Seen<A> {
         let rect = Rect::from_min_size(at, self.size());
         let colors = palette(ui.visuals());
         let place = Place {
@@ -305,6 +322,7 @@ impl<'a, A> Laid<'a, A> {
                 places: HashMap::new(),
                 answers: HashMap::new(),
             },
+            again,
             laid: self,
         };
         pass.paint(ui, root, &place);
@@ -413,8 +431,10 @@ struct Place {
     enabled: bool,
 }
 
-struct Pass<'a, A> {
-    laid: Laid<'a, A>,
+struct Pass<'p, 'a, A> {
+    laid: &'p mut Laid<'a, A>,
+    /// The page stays, so nothing may be taken out of it.
+    again: Option<fn(&A) -> A>,
     /// Also draws what is out of sight.
     whole: bool,
     seen: Seen<A>,
@@ -423,7 +443,7 @@ struct Pass<'a, A> {
     quick: bool,
 }
 
-impl<A> Pass<'_, A> {
+impl<A> Pass<'_, '_, A> {
     fn paint(&mut self, ui: &mut Ui, index: usize, place: &Place) {
         let slot = &mut self.laid.slots[index];
         if slot.node.css.display == Display::None {
@@ -470,7 +490,7 @@ impl<A> Pass<'_, A> {
         let node = &mut slot.node;
         let over = enabled && response.as_ref().is_some_and(Response::contains_pointer);
         let lit = if node.group { over } else { place.lit };
-        let mut skin = std::mem::take(&mut node.skin);
+        let mut skin = node.skin.clone();
         if let Some(change) = &node.lit
             && place.lit
         {
@@ -545,10 +565,11 @@ impl<A> Pass<'_, A> {
         let scroll = node.scroll;
         let clip = node.clip;
         let round = toned.radius[0];
-        match std::mem::replace(&mut node.body, Body::Kids(Vec::new())) {
+        match node.body.take() {
             Body::Kids(_) => {
                 if let Some(words) = slot.words.take() {
                     self.words(ui, id, &words, area, &next, selectable);
+                    self.laid.slots[index].words = Some(words);
                     if alert {
                         announce(ui, id.with("words"));
                     }
@@ -568,12 +589,16 @@ impl<A> Pass<'_, A> {
                 symbol.paint(ui.painter(), snap(area, self.ppp), next.tone.of(ink));
             }
             Body::Draw(draw) => {
-                let mut painter = ui.painter().clone();
-                painter.multiply_opacity(next.tone.part());
-                draw(&painter, snap(area, self.ppp), ink);
+                draw(&toned_painter(ui, &next), snap(area, self.ppp), ink);
+            }
+            Body::Drawn(draw) => {
+                draw(&toned_painter(ui, &next), snap(area, self.ppp), ink);
             }
             Body::Widget(add) => {
                 widget(ui, id, area, &next, add);
+            }
+            Body::Sign(add) => {
+                widget(ui, id, area, &next, |ui| add(ui));
             }
             Body::Flow(add) => {
                 let tall = widget(ui, id, area, &next, add).height();
@@ -639,11 +664,11 @@ impl<A> Pass<'_, A> {
             }
         }
         let node = &mut self.laid.slots[index].node;
-        if let Some(tip) = node.tip.take() {
+        if let Some(tip) = &node.tip {
             response = if enabled {
-                response.on_hover_text(tip)
+                response.on_hover_ui(|ui| tell(ui, tip))
             } else {
-                response.on_disabled_hover_text(tip)
+                response.on_disabled_hover_ui(|ui| tell(ui, tip))
             };
         }
         if enabled {
@@ -652,12 +677,19 @@ impl<A> Pass<'_, A> {
             }
             let actions = &mut self.seen.actions;
             if response.clicked() && node.press.is_some() {
-                actions.extend(node.press.take());
-                // It still has a name for the boxes in it.
-                node.label.get_or_insert_default();
+                if let Some(again) = self.again {
+                    actions.extend(node.press.as_ref().map(again));
+                } else {
+                    actions.extend(node.press.take());
+                    // It still has a name for the boxes in it.
+                    node.label.get_or_insert_default();
+                }
             }
             if response.secondary_clicked() {
-                actions.extend(node.context.take());
+                actions.extend(match self.again {
+                    Some(again) => node.context.as_ref().map(again),
+                    None => node.context.take(),
+                });
             }
         }
         if node.key.is_some() {
@@ -704,13 +736,14 @@ impl<A> Pass<'_, A> {
             for &kid in &kids {
                 self.paint(ui, kid, place);
             }
-            return;
+        } else {
+            let mut order: Vec<usize> = (0..kids.len()).collect();
+            order.sort_by_key(|&at| layers[at]);
+            for at in order {
+                self.paint(ui, kids[at], place);
+            }
         }
-        let mut order: Vec<usize> = (0..kids.len()).collect();
-        order.sort_by_key(|&at| layers[at]);
-        for at in order {
-            self.paint(ui, kids[at], place);
-        }
+        self.laid.slots[index].kids = kids;
     }
 
     /// Where something in this box is that wants to be seen, from the top of
@@ -886,7 +919,21 @@ fn announce(ui: &Ui, id: Id) {
     let _ = (ui, id);
 }
 
-fn widget(ui: &mut Ui, id: Id, area: Rect, place: &Place, add: Widget<'_>) -> Rect {
+/// The words beside the pointer, as `on_hover_text` of egui sets them. They
+/// are only copied while they show.
+fn tell(ui: &mut Ui, tip: &str) {
+    ui.set_max_width(ui.spacing().tooltip_width);
+    ui.label(tip);
+}
+
+/// Paints as pale as the box around it.
+fn toned_painter(ui: &Ui, place: &Place) -> Painter {
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(place.tone.part());
+    painter
+}
+
+fn widget(ui: &mut Ui, id: Id, area: Rect, place: &Place, add: impl FnOnce(&mut Ui)) -> Rect {
     let mut own = ui.new_child(
         UiBuilder::new()
             .id(id.with("widget"))

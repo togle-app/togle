@@ -34,7 +34,7 @@ use std::{
 };
 use togle_native_host::Client;
 use togle_native_terminal::{
-    pages::tree::{Filter, TreeAction, start::Kind},
+    pages::tree::{Filter, Kept, TreeAction, start::Kind},
     ui::{SessionNames, SessionStatus},
     view::Seen,
 };
@@ -67,6 +67,8 @@ pub(super) struct AgentList {
     revealed: Option<String>,
     places: Places<u64>,
     drag: drag::Drag,
+    /// The page of the sidebar.
+    pub(super) kept: Kept,
 }
 
 /// What someone closed while a search or a filter is on. The next search opens

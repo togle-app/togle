@@ -23,7 +23,7 @@ use togle_native_terminal::{
     pages::tree::{
         self, Beside, Filter, List, Room, TreeAction,
         foot::{Foot, News, foot},
-        search_id, sidebar, slim,
+        search_id, slim,
         start::Kind,
     },
     theme::palette,
@@ -53,7 +53,7 @@ impl Launcher {
         }
         let room = self.show_foot(ui, room);
         let plan = self.arrange(ui, false);
-        let seen = view::show(ui, room, sidebar(p, &plan.tree));
+        let seen = self.agents.kept.show(ui, room, p, &plan.tree);
         self.follow_rows(ui, seen, &plan);
     }
 

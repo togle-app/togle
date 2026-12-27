@@ -10,9 +10,10 @@ use eframe::egui::{
     accesskit::{Action, ActionRequest, NodeId},
     vec2,
 };
+use std::cell::RefCell;
 use togle_native_terminal::{
-    pages::tree::{Filter, sidebar},
-    theme, view,
+    pages::tree::{Filter, Kept},
+    theme,
 };
 use togle_session::SharedAgentGroup;
 
@@ -29,6 +30,8 @@ struct Screen {
     ctx: Context,
     list: AgentList,
     fixture: Fixture,
+    /// Menus and keys work in the page that stays, as in the window.
+    kept: RefCell<Kept>,
 }
 
 #[derive(Default)]
@@ -48,7 +51,12 @@ impl Screen {
             groups: fixture.groups.clone(),
             ..AgentList::default()
         };
-        Self { ctx, list, fixture }
+        Self {
+            ctx,
+            list,
+            fixture,
+            kept: RefCell::default(),
+        }
     }
 
     fn draw(&self, events: Vec<Event>) -> Frame {
@@ -64,7 +72,7 @@ impl Screen {
             CentralPanel::default().show(ctx, |ui| {
                 let p = theme::palette(ui.visuals());
                 let place = Rect::from_min_size(Pos2::ZERO, vec2(240., 700.));
-                let seen = view::show(ui, place, sidebar(p, &plan.tree));
+                let seen = self.kept.borrow_mut().show(ui, place, p, &plan.tree);
                 let about = About {
                     leads: &[],
                     session_tools: true,

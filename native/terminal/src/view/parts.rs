@@ -607,7 +607,7 @@ pub fn state_mark_in<'a, A>(
     ink: Color32,
 ) -> El<'a, A> {
     let el = match state {
-        State::Working => widget(move |ui| {
+        State::Working => sign(move |ui| {
             let rect = ui.max_rect();
             let time = clock(ui, rect).unwrap_or_default();
             let turn = ((time / 1.4).fract() as f32 + phase) * std::f32::consts::TAU;
@@ -616,7 +616,7 @@ pub fn state_mark_in<'a, A>(
         })
         .square(size)
         .fixed(),
-        State::Ready => draw(size, size, |painter, rect, ink| {
+        State::Ready => drawn(size, size, |painter, rect, ink| {
             Symbol::ReadyRing.paint(painter, rect, ink);
             Symbol::ReadyArc.paint(painter, rect, ink);
         }),

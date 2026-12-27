@@ -13,11 +13,13 @@ pub mod browse;
 pub mod folders;
 pub mod foot;
 pub mod form;
+mod kept;
 mod keys;
 pub mod link;
 pub mod profiles;
 pub mod start;
 pub mod task;
+pub use kept::Kept;
 pub use keys::keys;
 
 /// What someone did in the tree or in the list. Texts are the keys of rows.
@@ -52,11 +54,12 @@ pub enum TreeAction {
 }
 
 /// The computers with everything in them, in their order.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Tree {
     pub computers: Vec<Computer>,
 }
 
+#[derive(PartialEq)]
 pub struct Computer {
     pub key: String,
     pub symbol: Symbol,
@@ -67,6 +70,7 @@ pub struct Computer {
     pub branches: Vec<Branch>,
 }
 
+#[derive(PartialEq)]
 pub enum Branch {
     Folder(Folder),
     Session(Session),
@@ -74,6 +78,7 @@ pub enum Branch {
 }
 
 /// A folder of a computer, a group that someone made or a part of one.
+#[derive(PartialEq)]
 pub struct Folder {
     pub key: String,
     pub name: String,
@@ -92,7 +97,7 @@ pub struct Folder {
 }
 
 /// The buttons for a new terminal and a new agent in a folder.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Starters {
     pub folder: String,
     pub computer: String,
@@ -101,6 +106,7 @@ pub struct Starters {
     pub agent: Result<(), String>,
 }
 
+#[derive(PartialEq)]
 pub struct Session {
     pub key: String,
     /// The agent in it. A terminal has none, and neither has an agent that
@@ -129,6 +135,7 @@ pub struct Session {
 
 /// What a computer says about its sessions, or a press that changes which
 /// ones it shows.
+#[derive(PartialEq)]
 pub struct Line {
     pub key: String,
     pub symbol: Option<Symbol>,
@@ -257,7 +264,7 @@ fn beside<'a>(
 }
 
 /// The part of the sidebar below the pages.
-pub fn sidebar<'a>(p: &'static Palette, tree: &'a Tree) -> Part<'a> {
+pub fn sidebar<'a>(p: &'static Palette, tree: &Tree) -> Part<'a> {
     let caption = caption(p, "Sessions", SIDEBAR)
         .label("Browse sessions")
         .tip("Browse sessions · Alt+3")
@@ -338,7 +345,7 @@ pub fn slim<'a>(p: &'static Palette, beside: Beside, low: bool) -> Part<'a> {
         })
 }
 
-fn explorer<'a>(p: &'static Palette, tree: &'a Tree, look: Look) -> Part<'a> {
+fn explorer<'a>(p: &'static Palette, tree: &Tree, look: Look) -> Part<'a> {
     let computers = tree.computers.iter().enumerate();
     block()
         .when(look.roomy, |el| {
@@ -360,7 +367,7 @@ fn caret<'a>(open: bool) -> Part<'a> {
     icon(symbol, 13.)
 }
 
-fn computer<'a>(p: &'static Palette, one: &'a Computer, look: Look) -> Part<'a> {
+fn computer<'a>(p: &'static Palette, one: &Computer, look: Look) -> Part<'a> {
     let main = press(p)
         .grow()
         .h(30.)
@@ -396,7 +403,7 @@ fn computer<'a>(p: &'static Palette, one: &'a Computer, look: Look) -> Part<'a> 
     row().gap(2.).kids([main, tool])
 }
 
-fn branches<'a>(p: &'static Palette, all: &'a [Branch], look: Look) -> Part<'a> {
+fn branches<'a>(p: &'static Palette, all: &[Branch], look: Look) -> Part<'a> {
     block()
         .ml(look.indent)
         .pad((0., 0., 0., 2.))
@@ -414,11 +421,11 @@ fn branches<'a>(p: &'static Palette, all: &'a [Branch], look: Look) -> Part<'a> 
         }))
 }
 
-fn folder<'a>(p: &'static Palette, one: &'a Folder, look: Look) -> Part<'a> {
+fn folder<'a>(p: &'static Palette, one: &Folder, look: Look) -> Part<'a> {
     let bare = one.bare;
     let key = one.key.clone();
     let mark = match one.symbol {
-        Symbol::Folder if one.pinned => draw(15., 15., |painter, rect, ink| {
+        Symbol::Folder if one.pinned => drawn(15., 15., |painter, rect, ink| {
             Symbol::FolderFill.paint(painter, rect, p.tint);
             Symbol::Folder.paint(painter, rect, ink);
         })
@@ -506,7 +513,7 @@ fn starters<'a, A>(
     ])
 }
 
-fn session<'a>(p: &'static Palette, one: &'a Session, look: Look) -> Part<'a> {
+fn session<'a>(p: &'static Palette, one: &Session, look: Look) -> Part<'a> {
     let chosen = one.chosen;
     let ink = if chosen { p.accent } else { p.muted };
     press(p)
@@ -541,7 +548,7 @@ fn session<'a>(p: &'static Palette, one: &'a Session, look: Look) -> Part<'a> {
         .on(TreeAction::Session(one.key.clone()))
         .kids([
             match one.mark {
-                Some(mark) => draw(15., 15., move |painter, place, ink| {
+                Some(mark) => drawn(15., 15., move |painter, place, ink| {
                     mark.draw(painter, place, mark.row_ink(ink));
                 })
                 .ink(ink),
@@ -597,7 +604,7 @@ pub fn mark<'a, A>(p: &'static Palette, state: State, phase: f32) -> El<'a, A> {
     }
 }
 
-fn line<'a>(p: &'static Palette, one: &'a Line, look: Look) -> Part<'a> {
+fn line<'a>(p: &'static Palette, one: &Line, look: Look) -> Part<'a> {
     let el = press(p)
         .wide()
         .min_h(look.hit)
