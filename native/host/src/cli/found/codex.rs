@@ -6,7 +6,7 @@ mod console;
 mod status;
 use crate::cli::{legacy_claude, transcript::codex_request};
 #[cfg(windows)]
-pub(super) use console::console_owner;
+pub(super) use console::console_for_input;
 use serde_json::Value;
 use std::{
     collections::HashMap,

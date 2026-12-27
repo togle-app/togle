@@ -153,20 +153,8 @@ pub(in crate::cli) fn writer(
     id: &str,
     children: &std::collections::HashSet<String>,
 ) -> Option<(u32, u64)> {
-    writer_since(home, id, children, None)
-}
-
-/// The same for somebody who got the answer from `proven` a moment ago. Only
-/// about a lock that is new since then Windows is asked.
-#[cfg(windows)]
-pub(in crate::cli) fn writer_since(
-    home: &Path,
-    id: &str,
-    children: &std::collections::HashSet<String>,
-    proven: Option<std::time::Instant>,
-) -> Option<(u32, u64)> {
     valid_thread(id).then_some(())?;
-    let writer = holders::writer(&folder(home)?, id, children, proven)?;
+    let writer = holders::writer(&folder(home)?, id, children)?;
     Some((writer.pid, writer.began))
 }
 

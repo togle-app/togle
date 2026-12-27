@@ -1,5 +1,6 @@
 //! The console belongs to the CLI. Never change its size, modes, selection,
 //! buffers or control handler. Only the short-lived viewer attaches to it.
+use super::{proof::Proven, protocol::Terminal};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{File, OpenOptions},
@@ -15,6 +16,7 @@ use windows_sys::Win32::{
 pub(super) struct Attached {
     process: OwnedHandle,
     pid: u32,
+    created: u64,
     screen: File,
     // Lazily opened only after a deliberate key or a submitted message.
     keyboard: Option<File>,
@@ -94,6 +96,7 @@ impl Attached {
         let view = Self {
             process,
             pid,
+            created,
             screen: File::open("CONOUT$")?,
             keyboard: None,
             _attachment: attachment,
@@ -101,8 +104,10 @@ impl Attached {
         view.check()?;
         Ok(view)
     }
+}
 
-    pub(super) fn check(&self) -> Result<()> {
+impl Terminal for Attached {
+    fn check(&self) -> Result<()> {
         let mut pids = [0u32; 128];
         // SAFETY: The process handle remains owned. The PID list is bounded
         // and a result larger than the buffer is rejected.
@@ -114,7 +119,7 @@ impl Attached {
         Ok(())
     }
 
-    pub(super) fn read(&self, offset: u16, pixels: &mut Vec<u8>) -> Result<()> {
+    fn read(&self, offset: u16, pixels: &mut Vec<u8>) -> Result<()> {
         self.check()?;
         let screen = self.screen.as_raw_handle();
         let mut info = CONSOLE_SCREEN_BUFFER_INFOEX {
@@ -178,7 +183,8 @@ impl Attached {
         Ok(())
     }
 
-    pub(super) fn write(&mut self, keys: &str) -> Result<()> {
+    fn write(&mut self, proven: Proven, keys: &str) -> Result<()> {
+        ensure!(proven.owner() == (self.pid, self.created));
         self.check()?;
         if self.keyboard.is_none() {
             self.keyboard = Some(OpenOptions::new().write(true).open("CONIN$")?);

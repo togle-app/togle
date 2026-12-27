@@ -3722,7 +3722,7 @@ fn answer(
         Action::TakeOver { session } => conversations::take_over(host, session),
         #[cfg(windows)]
         Action::LocalConsole { session } => crate::codex::dev_home().and_then(|root| {
-            let (pid, created) = crate::cli::found::console_owner(&root, session)
+            let (pid, created) = crate::cli::found::console_for_input(&root, session)
                 .context("No single live terminal could be verified for this session.")?;
             Ok(Reply::LocalConsole { pid, created })
         }),

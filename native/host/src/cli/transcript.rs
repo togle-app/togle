@@ -32,11 +32,11 @@ pub(super) use hermes::{
 pub(super) use jsonl::codex_request;
 use merge::Message;
 pub(super) use merge::Progress;
+#[cfg(windows)]
+pub(super) use owner::writer as codex_writer;
 pub(super) use owner::{Program, thread as codex_thread};
 #[cfg(all(test, windows))]
 pub(super) use owner::{pretend, questions};
-#[cfg(windows)]
-pub(super) use owner::{writer as codex_writer, writer_since as codex_writer_since};
 pub(crate) use part::Older;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

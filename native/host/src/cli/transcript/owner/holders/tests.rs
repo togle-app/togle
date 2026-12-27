@@ -186,10 +186,7 @@ fn a_file_that_several_have_open_names_nobody() -> Result<()> {
         assert_eq!(rig.likely(agent), None);
         assert_eq!(rig.thread(agent.program()), None);
     }
-    assert_eq!(
-        super::writer(&rig.folder, &id(1), &HashSet::new(), None),
-        None
-    );
+    assert_eq!(super::writer(&rig.folder, &id(1), &HashSet::new()), None);
     writer.act("free", 1)?;
     reader.act("free", 2)?;
     rig.later(UNCLEAR);
@@ -207,7 +204,7 @@ fn the_writer_of_a_terminal_may_hold_only_its_workers_besides() -> Result<()> {
     other.act("lock", 3)?;
     let none = HashSet::new();
     let workers = HashSet::from([id(2)]);
-    let writer = |number, children| super::writer(&rig.folder, &id(number), children, None);
+    let writer = |number, children| super::writer(&rig.folder, &id(number), children);
     assert_eq!(writer(1, &none), None);
     assert_eq!(writer(1, &workers), Some(agent.program()));
     assert_eq!(writer(3, &none), Some(other.program()));
@@ -233,7 +230,7 @@ fn a_second_conversation_from_another_running_terminal_counts_at_once() -> Resul
     first.act("lock", 1)?;
     second.act("lock", 2)?;
     let program = first.program();
-    let writer = || super::writer(&rig.folder, &id(1), &HashSet::new(), None);
+    let writer = || super::writer(&rig.folder, &id(1), &HashSet::new());
     assert_eq!(writer(), Some(program));
     assert_eq!(rig.thread(program), Some(id(1)));
     // Both go on, and nobody looks while the second lock is free.
@@ -247,46 +244,6 @@ fn a_second_conversation_from_another_running_terminal_counts_at_once() -> Resul
     second.act("free", 2)?;
     first.act("lock", 2)?;
     assert_eq!(writer(), None, "it writes to both");
-    Ok(())
-}
-
-#[test]
-fn a_proof_stands_for_every_lock_that_stays() -> Result<()> {
-    let rig = Rig::new()?;
-    let (mut first, mut second) = (Agent::new(&rig.folder)?, Agent::new(&rig.folder)?);
-    first.act("lock", 1)?;
-    second.act("lock", 2)?;
-    let (proven, none) = (Instant::now(), HashSet::new());
-    let writer = |proven| super::writer(&rig.folder, &id(1), &none, proven);
-    let program = Some(first.program());
-    assert_eq!(writer(None), program);
-    rig.questions();
-    // Somebody else proves something meanwhile. Nobody waits for that.
-    let asks = |asking| {
-        let home = home(&rig.folder);
-        for lock in home.locks.lock().unwrap().held.values_mut() {
-            lock.asking = asking;
-        }
-    };
-    asks(Some(Instant::now()));
-    assert_eq!((writer(Some(proven)), rig.questions()), (program, 0));
-    asks(None);
-    second.act("lock", 3)?;
-    assert_eq!((writer(Some(proven)), rig.questions()), (program, 1));
-    // The next proof finds what nobody could see.
-    second.act("free", 2)?;
-    first.act("lock", 2)?;
-    assert_eq!((writer(Some(proven)), rig.questions()), (program, 0));
-    assert_eq!((writer(None), rig.questions()), (None, 3));
-    assert_eq!((writer(Some(proven)), rig.questions()), (None, 0));
-    first.act("free", 2)?;
-    assert_eq!((writer(Some(proven)), rig.questions()), (program, 0));
-    first.act("free", 1)?;
-    assert_eq!(writer(Some(proven)), None);
-    first.act("lock", 1)?;
-    assert_eq!((writer(Some(proven)), rig.questions()), (program, 1));
-    drop(first);
-    assert_eq!(writer(Some(proven)), None);
     Ok(())
 }
 

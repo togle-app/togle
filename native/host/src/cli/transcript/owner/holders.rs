@@ -215,26 +215,34 @@ pub(super) fn proven(folder: &Path, program: Program) -> Option<String> {
     locks.only(program)
 }
 
-/// The program that writes to this conversation, unless it also writes to
-/// one that is none of these children. A lock that has been locked at every
-/// look since `proven` keeps the answer from then.
-pub(super) fn writer(
-    folder: &Path,
-    id: &str,
-    children: &HashSet<String>,
-    proven: Option<Instant>,
-) -> Option<Program> {
-    let start = Instant::now();
-    let age = proven.map_or(Duration::ZERO, |proven| start - proven);
+/// The program that writes to this conversation now, unless it also writes to
+/// one that is none of these children. Whoever types into its terminal needs
+/// this, so no earlier answer counts.
+pub(super) fn writer(folder: &Path, id: &str, children: &HashSet<String>) -> Option<Program> {
     // One interactive root can have worker locks on its own PID. No other
     // independent or unrecognized thread may share the same terminal.
     let skip = |thread: &str| children.contains(thread) && thread != id;
     let home = home(folder);
-    let locks = home.ask(folder, start, age, skip)?;
-    let (_, Holder::One(program)) = locks.held.get(id)?.answer.as_ref()? else {
-        return None;
-    };
-    (locks.of(*program, skip)? == [id] && program.runs()).then_some(*program)
+    let start = Instant::now();
+    for _ in 0..3 {
+        drop(home.ask(folder, start, Duration::ZERO, |thread| {
+            thread == id || skip(thread)
+        })?);
+        // The others can take seconds, so the conversation itself comes last.
+        let locks = home.ask(folder, Instant::now(), Duration::ZERO, |thread| {
+            thread != id
+        })?;
+        let mut held = locks.held.iter().filter(|(id, _)| !skip(id));
+        if held.any(|(_, lock)| !lock.known(start, Duration::ZERO)) {
+            // Another file was locked meanwhile.
+            continue;
+        }
+        let (_, Holder::One(program)) = locks.held.get(id)?.answer.as_ref()? else {
+            return None;
+        };
+        return (locks.of(*program, skip)? == [id] && program.runs()).then_some(*program);
+    }
+    None
 }
 
 /// How often Windows was asked about a home since the last call.

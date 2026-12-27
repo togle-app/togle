@@ -490,8 +490,9 @@ pub(crate) fn refresh_external(root: &Path, sessions: &mut [Session]) {
 
 /// An earlier desktop can still own this CLI. Only the exact conversation
 /// from the local finder may be followed. A saved label is not an identity.
+/// Whoever gets this answer may type there, so it is proven at each call.
 #[cfg(windows)]
-pub(crate) fn console_owner(root: &Path, id: u64) -> Option<(u32, u64)> {
+pub(crate) fn console_for_input(root: &Path, id: u64) -> Option<(u32, u64)> {
     if !accounts::enabled() || !outside(root, id) {
         return None;
     }
@@ -499,7 +500,7 @@ pub(crate) fn console_owner(root: &Path, id: u64) -> Option<(u32, u64)> {
     if row.profile.provider != Provider::Codex || row.open?.how == Outside::Background {
         return None;
     }
-    codex::console_owner(&row.home, row.file.as_deref()?, &row.thread)
+    codex::console_for_input(&row.home, row.file.as_deref()?, &row.thread)
 }
 
 /// The conversation as Chat shows it, or `None` when Togle has its own record.
