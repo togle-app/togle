@@ -58,7 +58,14 @@ pub enum Record {
     GeniHistory(sha2::digest::Output<Sha256>),
     #[cfg(feature = "geni-api")]
     GeniWork(sha2::digest::Output<Sha256>),
-    #[cfg(all(target_os = "linux", feature = "geni-api"))]
+    /// Where a server kept the key of Geni before. Unit tests have a store of
+    /// their own instead.
+    #[cfg(all(
+        not(test),
+        target_os = "linux",
+        feature = "geni-api",
+        feature = "reach-setup"
+    ))]
     GeniConnection,
 }
 
@@ -79,7 +86,12 @@ impl Record {
             Self::GeniHistory(_) => "geni-history",
             #[cfg(feature = "geni-api")]
             Self::GeniWork(_) => "geni-work",
-            #[cfg(all(target_os = "linux", feature = "geni-api"))]
+            #[cfg(all(
+                not(test),
+                target_os = "linux",
+                feature = "geni-api",
+                feature = "reach-setup"
+            ))]
             Self::GeniConnection => "geni-connection",
         }
     }
