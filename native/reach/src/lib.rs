@@ -1,5 +1,6 @@
 mod access;
 mod account;
+mod channel;
 mod cpace;
 mod group;
 mod group_access;
@@ -13,6 +14,7 @@ mod protocol;
 mod reader;
 mod relay;
 mod roster;
+mod service;
 #[cfg(test)]
 mod stand_in;
 mod terminal;
@@ -20,6 +22,7 @@ mod tls;
 
 pub use access::AccountReport;
 pub use account::{Account, AccountSession, NoAnswer, Waitlist};
+pub use channel::Channel;
 pub use cpace::{Confirmation, Invitation, Offer, PairRole};
 pub use group::GroupDraft;
 pub use group_access::{GroupAccess, NoGroupAccess};
@@ -48,6 +51,7 @@ pub use relay::{
     RelayEndpoint, RoomEvent, Waker,
 };
 pub use roster::{BookData, Pass, PresenceKey, Removal, Roster};
+pub use service::{Found, Marked, Named, Place, Service, service_folders};
 pub use terminal::{
     ClosedPane, NoTerminalAccess, TerminalInUse, TerminalPlace, TerminalStream, TerminalUpdate,
     TerminalYolo,

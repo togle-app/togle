@@ -11,7 +11,8 @@ export const steps=[
  ['tasks','Tasks','One mixed list','Keep tasks, suggestions and schedules separate.','Accept a suggestion or turn a scheduled report into a task.'],
  ['inbox','Inbox','Copying test results','Draft a reply using live agent progress.','Open Maya’s Friday question and wait for the last check.'],
  ['meetings','Calendar','Comparing calendars','Find a free slot across accounts.','Find a time with Maya and Leo.'],
- ['agents','Terminal','Lost sessions','Keep your agents in view.','Open Friday release with the Geni tag.'],
+ ['agents','Terminal','Lost sessions','Keep your agents in view.','Open Storefront and inspect its task or add it to a room.'],
+ ['rooms','Rooms','Relaying messages by hand','Give agents a place to work together.','Create a room, invite an agent and mention it with @.'],
  ['devices','Devices','Unclear dependencies','Start on one computer.','Rename a device or add another.'],
  ['phone','Phone','Duplicate requests','One answer updates both screens.','Answer on the phone and watch the desktop.']
 ]

@@ -155,12 +155,12 @@ impl<'a> Thread<'a> {
             let dismiss = dismiss.into_iter();
             let pressed_here = if let Some(receipt) = row.legacy_receipt {
                 remark(ui, "receipt", before(receipt), dismiss.collect())
-            } else if row.withheld {
+            } else if let Some(why) = kept_back(row) {
                 let edit = connected.then(|| button("Edit", Some(Request::Edit(row.id))));
                 remark(
                     ui,
                     "withheld",
-                    WITHHELD,
+                    why,
                     edit.into_iter().chain(dismiss).collect(),
                 )
             } else if row.state == Delivery::Unconfirmed {
@@ -193,8 +193,16 @@ impl<'a> Thread<'a> {
     }
 }
 
-/// A message of a device that lost its access before an agent took it.
-pub(super) const WITHHELD: &str = "Not sent. The device that wrote this has no access any more.";
+/// Why a message of another device stays here.
+pub(super) fn kept_back(row: &QueuedMessage) -> Option<&'static str> {
+    if row.withheld {
+        Some("Not sent. The device that wrote this has no access any more.")
+    } else if row.apart {
+        Some("Not sent yet. The device that wrote this is paired through another Togle service.")
+    } else {
+        None
+    }
+}
 
 /// Where a message stood when the older app closed.
 pub(super) fn before(receipt: LegacyReceipt) -> &'static str {

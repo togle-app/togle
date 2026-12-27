@@ -11,7 +11,7 @@ use super::Host;
 use crate::{credentials, local, workspace::now};
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     time::{Duration, Instant},
 };
@@ -32,6 +32,9 @@ pub(super) struct Plans {
     store: Store,
     /// Since when the agent of a plan does nothing.
     resting: BTreeMap<String, Instant>,
+    /// Plans of devices in the group of another Togle service. Nobody asks
+    /// about them again until this host starts again.
+    apart: BTreeSet<String>,
     /// Whether a shared folder has plans that left the list, until the next
     /// plan starts.
     #[cfg(feature = "reach-setup")]
@@ -43,6 +46,7 @@ impl Plans {
         Self {
             store: Store::open(root),
             resting: BTreeMap::new(),
+            apart: BTreeSet::new(),
             #[cfg(feature = "reach-setup")]
             shared: BTreeMap::new(),
         }

@@ -36,6 +36,8 @@ pub(crate) struct Script {
     pub stubborn: bool,
     /// Paired devices without access.
     pub lost: Vec<String>,
+    /// Devices in the group of another Togle service.
+    pub apart: Vec<String>,
     /// Nobody can tell who has access.
     pub unsure: bool,
 }
@@ -187,7 +189,14 @@ impl Cli {
                 row.asked_by()
                     .any(|(device, _)| script.lost.iter().any(|gone| gone == device))
             };
-            Ok(rows.iter().filter(lost).map(|row| row.id).collect())
+            let apart = |row: &&&QueuedMessage| {
+                row.asked_by()
+                    .any(|(device, _)| script.apart.iter().any(|other| other == device))
+            };
+            Ok(super::Refused {
+                ended: rows.iter().filter(lost).map(|row| row.id).collect(),
+                apart: rows.iter().filter(apart).map(|row| row.id).collect(),
+            })
         }));
         // A turn that Togle never saw is not one that it can stop.
         journal.chat();

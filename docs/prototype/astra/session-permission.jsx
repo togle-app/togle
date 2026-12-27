@@ -1,6 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {agentPane,accounts,taskGroup,uid} from './model.js'
-import {commandOffer,sessionById} from './coordination.js'
+import {commandOffer,sessionById} from './session-state.js'
 import {fullPath} from './projects.js'
 import {Btn,I,Modal,ToolMark,useDesk} from './ui'
 import {beginSessionPermission,cancelSessionPermission,currentSessionPermission,disableSessionPermission,enableSessionPermission,leavePermissionWindow,pairedTerminal,sessionPermissionProblem,sessionPermissionReview} from './session-permission.js'

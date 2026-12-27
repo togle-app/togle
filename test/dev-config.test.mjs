@@ -28,7 +28,12 @@ test('Dev uses only its own settings, even with release variables in the shell',
   const team = { TOGLE_DEV_ACCOUNT_URL: 'https://team.example', TOGLE_DEV_RELAY: 'wss://team.togle.app/v1' }
   assert.deepEqual(devConfig(dir, team), { accountUrl: 'https://team.example', key: 'sb_publishable_team',
     relay: team.TOGLE_DEV_RELAY, local: false })
-  assert.throws(() => devConfig(dir, { ...team, TOGLE_DEV_RELAY: beta.TOGLE_COURIER }))
+  const hosted = 'wss://dev-relay.togle.app/v1'
+  assert.equal(devConfig(dir, { ...team, TOGLE_DEV_RELAY: hosted }).relay, hosted)
+  for (const relay of [beta.TOGLE_COURIER, 'wss://prod-relay.togle.app/v1', 'wss://dev-relay.example.com/v1',
+    'wss://dev-relay.togle.app:8443/v1', 'wss://dev-relay.togle.app', 'ws://dev-relay.togle.app/v1']) {
+    assert.throws(() => devConfig(dir, { ...team, TOGLE_DEV_RELAY: relay }), /dedicated Dev relay/, relay)
+  }
   assert.throws(() => devConfig(dir, { ...team, TOGLE_DEV_ACCOUNT_URL: beta.TOGLE_ACCOUNT_SUPABASE_URL }))
 })
 

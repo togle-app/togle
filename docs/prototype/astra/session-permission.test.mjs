@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {agentPane,seed,setPhoneGrant} from './model.js'
-import {commandOffer,decideCommand,sampleCommand,sessionById,settleMessages} from './coordination.js'
+import {commandOffer,decideCommand,sampleCommand,sessionById,settleCommandOffers} from './session-state.js'
 import {
  beginSessionPermission,cancelSessionPermission,currentSessionPermission,disableSessionPermission,
  enableSessionPermission,leavePermissionWindow,sessionPermissionReview,settleSessionPermissions,supportsSessionPermission
 } from './session-permission.js'
 
-const settle=s=>{settleMessages(s);settleSessionPermissions(s)}
+const settle=s=>{settleCommandOffers(s);settleSessionPermissions(s)}
 const grant=(s,host,value=true,key='yolo')=>assert.equal(setPhoneGrant(s,'desk',host,key,value),true)
 const notes=s=>s.tasks.find(t=>t.id==='notes')
 function review(s,device='desk',id='release',windowId='terminal'){
@@ -38,9 +38,7 @@ test('the switch requires a supported master CLI and specific phone rights on th
  grant(s,'pc',true,'terminal')
  assert.equal(ask('store'),null)
  grant(s,'pc')
- assert.ok(ask('friday'))
  grant(s,'pc',false,'geni')
- assert.equal(ask('friday'),null)
  assert.ok(ask('store'))
  sessionById(s,'store').tabs.unshift(sessionById(s,'shell').tabs[0])
  assert.equal(ask('store'),null)

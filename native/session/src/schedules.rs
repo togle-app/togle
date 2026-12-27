@@ -41,6 +41,8 @@ pub const JOB_LIMIT: usize = 24;
 pub const NEEDS_READING: &str = "Automatic runs need a recent Codex subscription reading. Use a regular task for a manual start.";
 pub const MISSED: &str = "This computer missed the scheduled time.";
 pub const ACCESS_CHANGED: &str = "Access changed.";
+pub const OTHER_SERVICE: &str =
+    "The device of this schedule is paired through another Togle service.";
 const LITTLE_LEFT: &str = "Wait for an allowance above the ";
 
 /// `percent` is what the computer keeps of a plan.
@@ -75,7 +77,14 @@ impl Reason {
     /// a folder, and a meeting is private.
     pub fn of(run: &JobRun) -> Option<Self> {
         let words = run.notice.as_deref()?;
-        let known = [NEEDS_READING, MISSED, ACCESS_CHANGED, READ_ONLY].contains(&words)
+        let known = [
+            NEEDS_READING,
+            MISSED,
+            ACCESS_CHANGED,
+            OTHER_SERVICE,
+            READ_ONLY,
+        ]
+        .contains(&words)
             || words.starts_with(LITTLE_LEFT);
         (known && run.state == JobState::Skipped).then(|| Self {
             at: run.at,

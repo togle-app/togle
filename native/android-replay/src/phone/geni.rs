@@ -1,7 +1,8 @@
-use super::vault::{Record, Vault};
+use super::{services, vault::Record};
 use eframe::egui::{self, Id, Ui, UiBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use togle_native_terminal::ui::{
     Density,
@@ -237,15 +238,15 @@ impl Panel {
 
     pub fn configure(
         &mut self,
-        vault: &Vault,
+        store: &Path,
         pairing: Option<&[String; 3]>,
         hosts: Vec<(String, String)>,
     ) {
         if self.pairing.as_ref() != pairing {
             *self = Self::default();
             self.pairing = pairing.cloned();
-            self.chosen = vault
-                .read(Record::GeniDesktop)
+            self.chosen = services::vault(store)
+                .and_then(|vault| vault.read(Record::GeniDesktop))
                 .ok()
                 .flatten()
                 .and_then(|data| serde_json::from_str::<Preference>(&data).ok())
@@ -496,7 +497,7 @@ impl Panel {
         None
     }
 
-    fn select(&mut self, vault: &Vault, host: String) {
+    fn select(&mut self, store: &Path, host: String) {
         if self.chosen.as_ref() != Some(&host) {
             self.draft = PromptDraft::default();
             self.error = None;
@@ -516,7 +517,7 @@ impl Panel {
                 desktop: host.clone(),
             })
             .map_err(anyhow::Error::from)
-            .and_then(|record| vault.save(Record::GeniDesktop, &record))
+            .and_then(|record| services::vault(store)?.save(Record::GeniDesktop, &record))
             .is_err()
         {
             self.error = Some("Could not save the computer for Geni".into());
@@ -932,7 +933,7 @@ impl Panel {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        vault: &Vault,
+        store: &Path,
         agents: &super::agents::Agents,
         working: bool,
         around: Around,
@@ -947,7 +948,7 @@ impl Panel {
             })
             .inner;
         if let Some(host) = self.wanted.take() {
-            self.select(vault, host);
+            self.select(store, host);
             ui.ctx().request_repaint();
         }
         command

@@ -619,9 +619,8 @@ impl Phone {
             }
             Some(task_list::Navigation::Refresh) => self.task_feeds.refresh(),
             Some(task_list::Navigation::Retry) => {
-                let vault = Vault::new(self.store.clone());
                 if let Some(tasks) = &mut self.personal_tasks {
-                    restore_personal_tasks(&vault, tasks);
+                    restore_personal_tasks(&self.store, tasks);
                 }
             }
             Some(task_list::Navigation::OpenSession(link)) => {

@@ -79,7 +79,7 @@ impl Journal {
         let archive = &state.archive;
         let mut queue = archive.queue.iter();
         if let Some(row) = queue.find(|row| row.paired_reply.as_ref() == Some(origin)) {
-            if row.waits() {
+            if row.waits() || row.apart {
                 Place::Waits
             } else if row.withheld {
                 Place::Withheld

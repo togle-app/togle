@@ -1,11 +1,11 @@
 import {sampleMeetingAI} from './live.js'
-import {assistants,hostAccess} from './host-geni.js'
+import {assistants} from './host-geni.js'
 import {preferences} from './preferences.js'
 import {sampleAgents,readFeed,conflict} from './mcp.js'
 import {changeMembership,membership,reachesHost} from './access.js'
 import {newPlan,serviceReady} from './plans.js'
 import {validTaskQuote,taskTextLimit} from './task-chat.js'
-export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both']]
+export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both'],['rooms','Rooms','hash']]
 // Sessions keep their keyboard shortcut and deep links, but live in the device tree.
 export function primaryPages(narrow){
  return pages.filter(([id])=>id!=='agents'&&(!narrow||id!=='devices'))
@@ -112,7 +112,7 @@ export function taskGroup(s,t){
  return s.sessions.find(x=>x.id===t.agent&&x.taskId===t.id&&x.host===t.host&&x.account===t.account&&isAI(x.tabs[0]?.type))||null
 }
 function controlGroup(s,device,x){
- return !!x&&canWrite(s,x.host,device)&&(!x.geni||hostAccess(s,device,x.host)!=='denied')
+ return !!x&&canWrite(s,x.host,device)
 }
 export function canControlTask(s,device,t){
  if(!t)return false
@@ -214,17 +214,12 @@ export function seed(mode='daily'){
   newSession('api','Release checks','vps','Codex','work','api-server','api'),
   newSession('shell','Local shell','pc','PowerShell','personal','experiments')
  ]
- if(mode!=='setup'){
-  const lead=newSession('friday','Friday release','pc','Claude Code','work','storefront',undefined,'local-claude')
-  lead.geni={converted:false,purpose:'Check the CSV export and staging results before Maya’s 3 PM call.',members:['store','api'],readOnly:[],turns:[],revision:1,paused:false}
-  sessions.push(lead)
- }
  const state={
   ...sampleAgents(mode,mail,defaultEvents),prefs:preferences(),assistants:assistants(),profiles:profileList,
   live:{pc:true,vps:mode!=='offline',phone:true},
   devices:hosts,preferredJobHost:local?'pc':'vps',membership:membership(),plan:newPlan('pro'),studioReady:true,
   grants:Object.fromEntries(['pc','vps'].map(host=>[host,{tasks:true,terminal:true,inbox:true,inboxChat:true,calendar:true,brief:true,checks:false,schedule:true,setupChecks:false,usage:true,history:true,yolo:false}])),
-  tasks:defaultTasks,sessions,goals:[],threads:[],meetingHistory:[],
+  tasks:defaultTasks,sessions,rooms:[],goals:[],threads:[],meetingHistory:[],
   liveAI:mode==='setup'?null:sampleMeetingAI(),
   routines:[{id:'weekly',account:'work',host:'vps',title:'Summarize release changes',at:'16:30',when:'Fridays',active:true}],
   suggestions:[{id:'welcome',title:'Follow up with Sofia on the new copy',detail:'From Sofia’s email',account:'work',source:'copy'},{id:'numbers',title:'Review mobile checkout numbers',detail:'Before the metrics check-in',account:'work',source:'metrics',meeting:'metrics',prep:true}],

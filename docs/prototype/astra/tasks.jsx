@@ -3,8 +3,8 @@ import {useDesk,MobileActions,Top,Empty,Host,Orb,Btn,Choice,Seg,Field,Modal,Badg
 import {briefReady} from './mcp'
 import {AgentSummary} from './agents'
 import {computers,accounts,visible,canWrite,canControlTask} from './model'
-import {sessionVisible,taskTarget} from './coordination.js'
-import {TaskSessionLink} from './session-library'
+import {sessionVisible,taskTarget} from './session-state.js'
+import {TaskSessionLink} from './conversation-history'
 import {canLinkRecap,canReadRecap,changeRoutine,changeTask,goalRunning,linkRecap,setRecapDone,stepAvailable,taskControl} from './goals.js'
 import {taskStatus} from './goal-access.js'
 import {canResumeRelease,resumeRelease} from './attention.js'
@@ -52,7 +52,7 @@ function TaskRows({rows,title,view,multiple}){
   const active=selected&&current===t
   const host=t.host==='phone'?'This phone only':s.devices[t.host]?.name
   const owner=tab==='all'&&!multiple&&t.agent?taskTarget(s,device,t):null
-  const context=multiple||t.host==='phone'?host:owner?.action==='geni'||owner?.action==='plan'?'Geni':owner?.action==='agent'?owner.session.tool:accounts[t.account]?.name
+  const context=multiple||t.host==='phone'?host:owner?.action==='plan'?'Geni':owner?.action==='agent'?owner.session.tool:accounts[t.account]?.name
   const sub=tab==='suggested'?t.origin:tab==='scheduled'?[scheduleTiming(t,true),host].filter(Boolean).join(' · '):context
   const icon=tab==='scheduled'?'clock':t.meeting?'calendar2':'mail'
   return <button data-task={t.id} key={t.id} className={'taskrow '+(active?'selected':'')} aria-current={active||undefined} onClick={()=>navigate({[field]:t.id,detail:true})}>
@@ -284,7 +284,7 @@ function Task({t,view}){
   })}
  </>}
  <div className="row wrap task-links">
- {(action==='geni'||action==='plan')&&session&&<Btn kind="quiet" icon="terminal" onClick={()=>go('agents',session.id,{terminalOnly:true})}>Open terminal</Btn>}
+ {action==='plan'&&session&&<Btn kind="quiet" icon="terminal" onClick={()=>go('agents',session.id,{terminalOnly:true})}>Open terminal</Btn>}
  {schedule&&<Btn kind="quiet" icon="clock" onClick={()=>go('tasks',null,{taskTab:'scheduled',host:'all',routineId:t.scheduleId,detail:true})}>View schedule</Btn>}
  {t.link&&s.inbox.some(m=>m.id===t.link&&m.account===t.account)&&<Btn kind="quiet" icon="link" onClick={()=>go('inbox',t.link)}>Source</Btn>}{t.meeting&&s.events.some(e=>e.id===t.meeting&&e.account===t.account)&&<Btn kind="quiet" icon="calendar2" onClick={()=>go('meetings',t.meeting)}>Meeting</Btn>}</div>
  {session&&<button className="steps" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}><I n={expanded?'chevron':'right'} s={14}/>Earlier steps</button>}

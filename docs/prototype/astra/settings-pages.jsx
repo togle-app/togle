@@ -72,7 +72,7 @@ export function Account({open}){
  <Row mark={<I n="mic" s={19}/>} title={s.liveAI?s.liveAI.name+' · '+s.liveAI.label:'No AI account connected'} note={s.call?'Finish live support to change this connection.':s.liveAI?'Sample connection for live transcription and private answers.':'Try OpenAI for live support. No credentials are collected.'}>
  {!s.call&&(s.liveAI?<Confirm name="Disconnect" action="Disconnect live AI" onClick={()=>change(d=>setMeetingAI(d,device,false))}/>:<Btn kind="soft" onClick={()=>change(d=>setMeetingAI(d,device,true))}>Use sample account</Btn>)}
  </Row>
- <Row title="Everyday Geni" note="Chat, coordination, replies and meeting prep use CLI profiles."><Btn kind="text" onClick={()=>open('geni')}>Geni settings</Btn></Row>
+ <Row title="Everyday Geni" note="Chat, task planning, replies and meeting prep use CLI profiles."><Btn kind="text" onClick={()=>open('geni')}>Geni settings</Btn></Row>
  </>:<Row title="On your desktop" note="Manage live support and its AI account on your computer. Your phone can see shared recaps."/>}
  </Group>
  <Group name="Togle Studio">

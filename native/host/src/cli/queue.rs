@@ -19,9 +19,24 @@ const STOPS: Duration = Duration::from_secs(8);
 const WORDS: usize = 12_000;
 const PICTURES: usize = 4;
 
-/// Names the messages whose device has no access now. An error says that nobody
-/// can tell.
-pub(crate) type Senders = Box<dyn Fn(&[&QueuedMessage]) -> Result<Vec<u64>> + Send + Sync>;
+/// Names the messages that can't go in now. An error says that nobody can tell.
+pub(crate) type Senders = Box<dyn Fn(&[&QueuedMessage]) -> Result<Refused> + Send + Sync>;
+
+/// The messages that stay here, by their numbers.
+#[derive(Default)]
+pub(crate) struct Refused {
+    /// Their device has no access any more.
+    pub ended: Vec<u64>,
+    /// Their device is in the group of another Togle service.
+    pub apart: Vec<u64>,
+}
+
+impl Refused {
+    fn is_empty(&self) -> bool {
+        self.ended.is_empty() && self.apart.is_empty()
+    }
+}
+
 const RESTS: &str = "Nothing is running in this session.";
 const UNCHECKED: &str = "Togle can’t check now whether the device that wrote this still has access. The message goes in after that check.";
 
@@ -107,8 +122,14 @@ impl State {
         self.archive.queue.iter().filter(|row| row.waits())
     }
 
+    /// What can still go in, also after the group of its device is back.
+    fn unsent(&self) -> impl Iterator<Item = &QueuedMessage> {
+        let rows = self.archive.queue.iter();
+        rows.filter(|row| row.waits() || row.apart)
+    }
+
     fn asked_by_devices(&self) -> bool {
-        self.waiting().any(|row| row.asked_by().next().is_some())
+        self.unsent().any(|row| row.asked_by().next().is_some())
     }
 
     /// Whether a turn runs that a person can stop. A sign-in or a trust
@@ -307,15 +328,25 @@ impl Journal {
         }
         let senders = self.senders.get().context(UNCHECKED)?;
         let refused = {
-            let rows: Vec<_> = state.waiting().collect();
+            let rows: Vec<_> = state.unsent().collect();
             senders(&rows).context(UNCHECKED)?
         };
-        if !refused.is_empty() {
+        let ends = |row: &QueuedMessage| refused.ended.contains(&row.id);
+        let apart = |row: &QueuedMessage| refused.apart.contains(&row.id);
+        if state
+            .unsent()
+            .any(|row| ends(row) || apart(row) != row.apart)
+        {
             let mut next = state.archive.clone();
+            let mut back = false;
             for row in &mut next.queue {
-                row.withheld |= refused.contains(&row.id);
+                back |= row.apart && !ends(row) && !apart(row);
+                row.withheld |= ends(row);
+                row.apart = apart(row);
             }
             state.replace(next)?;
+            // The host started again since then, so a person sends it.
+            state.hold.paused |= back;
             if state.waiting().next().is_none() {
                 state.hold = Hold {
                     stopped: state.hold.stopped,
@@ -341,7 +372,7 @@ impl Journal {
         rows.iter().all(|row| row.asked_by().next().is_none())
             || self.senders.get().is_some_and(|senders| {
                 let rows: Vec<_> = rows.iter().collect();
-                senders(&rows).is_ok_and(|refused| refused.is_empty())
+                senders(&rows).is_ok_and(|refused: Refused| refused.is_empty())
             })
     }
 
@@ -356,6 +387,7 @@ impl Journal {
             if own && row.text.trim() == text && row.devices != devices {
                 row.devices = devices.to_vec();
                 row.withheld = false;
+                row.apart = false;
                 changed = true;
             }
         }

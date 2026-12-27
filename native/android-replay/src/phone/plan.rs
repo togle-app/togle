@@ -1,16 +1,13 @@
 //! What the Togle account of this phone includes. The phone asks while its
 //! account page is open. It renews the sign-in when needed and changes no plan.
-use super::{
-    ACCOUNT, PUBLIC, RELAY, connection, now,
-    vault::{Record, Vault},
-};
+use super::{ACCOUNT, PUBLIC, RELAY, connection, now, services, vault::Record};
 use eframe::egui::Context;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
-use togle_native_reach::{Account, NoAnswer, RelayEndpoint, Waitlist};
+use togle_native_reach::{Account, NoAnswer, Waitlist};
 use togle_session::account_plan::{Obstacle, PlanState, Standing};
 
 /// How long an answer holds when the service doesn't say it, and how soon to
@@ -149,7 +146,7 @@ impl Plan {
 /// Asks the account service. None means that someone else signed in since.
 fn read(store: PathBuf, email: &str) -> Option<Told> {
     let account = Account::new(ACCOUNT?, PUBLIC?).ok()?;
-    let vault = Vault::new(store);
+    let vault = services::vault(&store).ok()?;
     let saved = vault.read(Record::Account).ok().flatten()?;
     let session = account.restore(&saved).ok()?;
     if session.email() != email {
@@ -173,7 +170,7 @@ fn read(store: PathBuf, email: &str) -> Option<Told> {
     match account.access(&session, at) {
         Ok(mut report) => {
             if report.access.worker {
-                let relay = RELAY.and_then(|url| RelayEndpoint::parse(url).ok());
+                let relay = RELAY.and_then(|url| connection::relay(url).ok());
                 let group = relay
                     .zip(session.access(at))
                     .and_then(|(relay, token)| relay.group_access(token).ok());
@@ -208,6 +205,7 @@ fn read(store: PathBuf, email: &str) -> Option<Told> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::phone::vault::Vault;
     use togle_session::account_plan::{Access, Features, Subscription};
 
     #[test]

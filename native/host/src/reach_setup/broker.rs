@@ -210,7 +210,7 @@ impl Work {
             manager,
         } = self;
         let folder = folder.as_deref();
-        let vault = Vault::new(root)?;
+        let vault = Vault::of(root, &connection.service())?;
         let scope = connection.scope();
         let data = vault
             .read(Record::Membership)?

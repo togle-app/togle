@@ -24,10 +24,12 @@ import {advanceGoal,stepAvailable} from './goals'
 import {PreviewBar,WindowBar,Navigation,scenarios,slug} from './navigation'
 import {Inbox} from './inbox'
 import {Meetings} from './meetings'
-import {Agents,SessionDetail} from './terminal'
-import {SessionLibrary,MeetingRecord} from './session-library'
+import {Agents} from './terminal'
+import {ConversationHistory,MeetingRecord} from './conversation-history'
 import {GoalDetails} from './goals.jsx'
-import {sessionById,sessionVisible,updateSessionView,settleMessages} from './coordination.js'
+import {settleCommandOffers} from './session-state.js'
+import {Rooms} from './team-chat.jsx'
+import {settleRooms,nextRoom} from './team-chat.js'
 import {Tasks} from './tasks'
 import {Geni} from './geni'
 import {Dialogs} from './dialogs'
@@ -42,7 +44,7 @@ const initialMode=id=>id==='plans'?'local':id==='start'?'setup':scenarios.some((
 
 function stepAt(id){
  if(initialMode(id)==='setup')return 'setup'
- if(['terminal','offline','coordinate','sessions','new-geni'].includes(id))return 'agents'
+ if(['terminal','offline','history'].includes(id))return 'agents'
  if(['calendar','meeting-prep','live','live-setup'].includes(id))return 'meetings'
  if(['scheduled','suggested','checks'].includes(id))return 'tasks'
  if(['missing','expired','email'].includes(id))return 'inbox'
@@ -50,7 +52,7 @@ function stepAt(id){
  return pages.some(([key])=>key===id)?id:'today'
 }
 
-const navIds={tasks:'taskId',inbox:'mailId',meetings:'eventId',agents:'agentId',devices:'deviceId'}
+const navIds={rooms:'roomId',tasks:'taskId',inbox:'mailId',meetings:'eventId',agents:'agentId',devices:'deviceId'}
 const startPage=step=>step==='setup'?'agents':step==='phone'?'today':step
 function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive,active,theme,setTheme,onPage,full,setFull,pairedExample}){
  const run=(id,text,answer,group,quote)=>runTask(device,id,text,answer,group??s.tasks.find(t=>t.id===id)?.agent,quote)
@@ -60,14 +62,13 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
  const mobile=device==='phone'
  const [ref,width]=useWidth(mobile?386:1366)
  const [v,setV]=useState(()=>({page:start,taskId:'export',agentId:tour.step==='setup'?'shell':mode==='offline'?'release':'store',mailId:['daily','local'].includes(mode)&&tour.preview!=='email'?'ship':'launch',eventId:'standup',detail:!mobile||start==='agents'||['email','meeting-prep'].includes(tour.preview),scope:'all',mailbox:'focus',host:'all',taskTab:['scheduled','suggested'].includes(tour.preview)&&start==='tasks'?tour.preview:'all',day:0,calMode:trial?(mobile?'agenda':'week'):calendarPreference(device),calScope:'all',eventOpen:tour.preview==='meeting-prep',agentFilter:'all',mailQuery:'',taskQuery:'',agentQuery:'',...preset.view}))
- const [dialog,setDialog]=useState(()=>preset.dialog||(!active?null:tour.preview==='settings'?{name:'settings'}:tour.preview==='goal'?{name:'planGoal',release:true}:tour.preview==='new-geni'?{name:'teamEditor'}:null))
- const [geni,setDockOpen]=useState(!!preset.geni||active&&tour.preview==='checks'||tour.step==='setup'||['geni','sessions','coordinate','live','live-setup'].includes(tour.preview))
+ const [dialog,setDialog]=useState(()=>preset.dialog||(!active?null:tour.preview==='settings'?{name:'settings'}:tour.preview==='goal'?{name:'planGoal',release:true}:null))
+ const [geni,setDockOpen]=useState(!!preset.geni||active&&tour.preview==='checks'||tour.step==='setup'||['geni','history','live','live-setup'].includes(tour.preview))
  const [geniMode,setGeniMode]=useState(!mobile&&['live','live-setup'].includes(tour.preview)?'meeting':'normal')
  const [sourceRef,setSourceRef]=useState(null)
  const [accountPane,setAccountPane]=useState(null)
  function showAccount(page,recipient=null,options={}){
   setDialog(null)
-  setOpened(null)
   setDockOpen(true)
   setGeniMode('normal')
   const manage=options.manage||accountPane?.manage&&accountPane.page===page
@@ -89,15 +90,11 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
  const [toast,setToast]=useState(null)
  const [panel,setPanel]=useState(false)
  const [focus,setFocus]=useState(false)
- const [library,setLibrary]=useState(tour.preview==='sessions'?{}:null)
- const [opened,setOpened]=useState(tour.preview==='coordinate'?'friday':null)
- const selected=sessionById(s,opened)
- const individual=selected?.geni&&sessionVisible(s,device,selected)?selected:null
- useEffect(()=>{if(opened&&!individual)setOpened(null)},[opened,individual])
+ const [library,setLibrary]=useState(tour.preview==='history'?{}:null)
  const [drag,setDrag]=useState(null)
  const [hiddenWindow,setHiddenWindow]=useState(null)
  const narrow=mobile||width<740
- const singleColumn=['today','devices'].includes(v.page)||v.page==='agents'&&!panel
+ const singleColumn=['today','devices','rooms'].includes(v.page)||v.page==='agents'&&!panel
  const autoSlim=width<(singleColumn?920:1170)
  // Reserve space for a readable terminal or a list alongside its detail.
  const minMain=singleColumn?540:650
@@ -111,7 +108,7 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
  const railWidth=narrow||navHidden?0:v.page==='agents'&&panel?sidebar.icons:sidebarWidth(preferred,railLimit)
  const small=railWidth<=sidebar.icons
  const taskPanel=taskListLayout(remain-railWidth,taskSize)
- const taskManager=managingTasks&&geni&&geniMode==='normal'&&v.page==='tasks'&&!individual&&!library&&!accountPane&&!sourceRef&&!areaOverride
+ const taskManager=managingTasks&&geni&&geniMode==='normal'&&v.page==='tasks'&&!library&&!accountPane&&!sourceRef&&!areaOverride
  const navigate=useCallback(p=>{
   setV(old=>({...old,...(typeof p==='function'?p(old):p)}))
  },[])
@@ -122,12 +119,11 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
  },[])
  const close=useCallback(()=>setDialog(null),[])
  const blocked=!!(dialog||offer)
- // The assistant, its library and the selected coordinator share one panel.
+ // The assistant and conversation history share one panel.
  // Moving between them never changes the page or the normal terminal selection.
  function setGeni(open){
   setManagingTasks(false)
   setAccountPane(null)
-  setOpened(null)
   setLibrary(null)
   if(!open){setSourceRef(null);setAreaOverride(null)}
   setDockOpen(open)
@@ -135,31 +131,17 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
  function browseGeni(options={}){
   setAccountPane(null)
   setDialog(null)
-  setOpened(null)
   setLibrary(options)
   setDockOpen(true)
  }
  function backToGeni(){
   setLibrary(library?.record?{section:'live'}:null)
  }
- function go(page,id,{named,...extra}={}){
+ function go(page,id,{terminalOnly,...extra}={}){
   setDialog(null)
   if(plan&&page!=='agents'){setPlan(false);setGeni(false)}
-  if(page==='agents'&&id&&(named??sessionById(s,id)?.geni)){
-   const patch={memberId:null}
-   if(extra.terminalOnly!=null)patch.terminalOnly=extra.terminalOnly
-   if(extra.terminalOnly)patch.paneId=agentPane(sessionById(s,id))?.id
-   navigate(old=>updateSessionView(old,id,patch))
-   setOpened(id)
-   setDockOpen(true)
-   return
-  }
-  if(individual&&page==='tasks'&&v.page==='tasks'&&v.detail&&id===v.taskId&&v.taskTab==='all'){
-   setGeni(false)
-   return
-  }
   setToast(null)
-  if(overlay||narrow||individual||library)setGeni(false)
+  if(overlay||narrow||library)setGeni(false)
   if(page!==v.page){
    setManagingTasks(false)
    setAccountPane(null)
@@ -180,8 +162,7 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
   }
   if(page==='tasks'&&(id||extra.taskTab)){arg.host='all';arg.taskTab='all';arg.taskQuery=''}
   if(page==='agents'){
-   arg.terminalOnly=false
-   const linked=id&&['tasks','today','inbox'].includes(v.page)&&s.sessions.find(x=>x.id===id&&x.taskId)
+   const linked=id&&s.sessions.find(x=>x.id===id&&(terminalOnly||x.taskId&&['tasks','today','inbox'].includes(v.page)))
    arg.paneId=linked?agentPane(linked)?.id:v.lastPane?.[id||v.agentId]
    arg.host='all';arg.agentFilter='all';arg.agentQuery=''
   }
@@ -240,9 +221,7 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
    }
    if(e.altKey&&e.key.toLowerCase()==='g'){e.preventDefault();toggleGeni();return}
    if(e.key==='Escape'){
-    if(individual&&v.sessionViews?.[individual.id]?.memberId)navigate(old=>updateSessionView(old,individual.id,{memberId:null}))
-    else if(individual)setOpened(null)
-    else if(accountPane)backFromAccount()
+    if(accountPane)backFromAccount()
     else if(library)backToGeni()
     else if(geni)setGeni(false)
     else if(focus)setFocus(false)
@@ -250,7 +229,7 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
     else e.target.blur?.()
    }
    if(typing)return
-   if(e.altKey&&'123456'.includes(e.key)){e.preventDefault();go(pages[+e.key-1][0])}
+   if(e.altKey&&'1234567'.includes(e.key)){e.preventDefault();go(pages[+e.key-1][0])}
    else if(e.key==='/'&&!e.metaKey&&!e.ctrlKey){e.preventDefault();show('palette')}
   }
   window.addEventListener('keydown',handle)
@@ -338,8 +317,8 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
    <small>Sample phone · No sign-in code required</small>
   </div>
  </section>
- const ctx={taskManager,trial:!!trial,s,v,change,pins,setPins,navigate,go,select,show,close,dialog,geni,setGeni,geniMode,setGeniMode,openLive,toggleGeni,browseGeni,ask,request,setRequest,sourceRef:accountPane?.item||sourceRef,setSourceRef,currentThread,accountPane,setAccountPane,showAccount,backFromAccount,openedSession:individual?.id,areaOverride,setAreaOverride,notify,device,mobile,narrow,small,width,remain,railWidth,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
- const App={today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
+ const ctx={taskManager,trial:!!trial,s,v,change,pins,setPins,navigate,go,select,show,close,dialog,geni,setGeni,geniMode,setGeniMode,openLive,toggleGeni,browseGeni,ask,request,setRequest,sourceRef:accountPane?.item||sourceRef,setSourceRef,currentThread,accountPane,setAccountPane,showAccount,backFromAccount,areaOverride,setAreaOverride,notify,device,mobile,narrow,small,width,remain,railWidth,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
+ const App={rooms:Rooms,today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
  return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain-railWidth<863?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px','--rail-width':railWidth+'px','--terminal-size':s.prefs[device].terminalSize+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
  {phoneOffline&&<div className="offline-screen"><I n="offline" s={28}/><h2>Phone offline</h2><p>Reconnect to see updates or control a session. Your computers keep running.</p><button className="btn primary" onClick={()=>change(d=>{d.live.phone=true})}>Reconnect phone</button></div>}
  {!mobile&&(hiddenWindow?
@@ -358,12 +337,11 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
  {overlay&&<div className="panelveil" onClick={()=>setGeni(false)}/>}
  <div className={'dock '+(overlay?'overlay':'')} hidden={!geni||phoneOffline} inert={blocked?true:undefined}>
  {!overlay&&geni&&maxDock>322&&<div className={'sizer'+(drag?.side==='geni'?' resizing':'')} role="separator" aria-label="Resize Ask Geni" tabIndex={0} aria-orientation="vertical" aria-valuenow={dock} aria-valuemin={322} aria-valuemax={maxDock} onPointerDown={e=>startDrag(e,'geni',dock)} onDoubleClick={()=>setGwidth(377)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setGwidth(Math.max(322,Math.min(maxDock,dock+(e.key==='ArrowLeft'?16:-16))))}}}/>}
- <Geni hidden={!!(individual||(accountPane?!accountPane.item:library))}/>
- <AccountPanel hidden={!!individual} fromLibrary={!!library}/>
- {library?.plan?!individual&&!accountPane&&<GoalDetails {...library.plan} back={backToGeni}/>:
-  library?.record?!individual&&!accountPane&&<MeetingRecord id={library.record} back={backToGeni}/>:
-  library&&<SessionLibrary {...library} hidden={!!(individual||accountPane)} back={backToGeni}/>}
- {individual&&<SessionDetail key={individual.id} x={individual} back={()=>setOpened(null)} backLabel={library?.plan?'Back to plan':library?'Back to Geni sessions':'Back to Ask Geni'}/>}
+ <Geni hidden={!!(accountPane?!accountPane.item:library)}/>
+ <AccountPanel fromLibrary={!!library}/>
+ {library?.plan?!accountPane&&<GoalDetails {...library.plan} back={backToGeni}/>:
+  library?.record?!accountPane&&<MeetingRecord id={library.record} back={backToGeni}/>:
+  library&&<ConversationHistory {...library} hidden={!!accountPane} back={backToGeni}/>}
  </div>
  </div>
  {dialog&&!phoneOffline&&<div className="dialog-layer" hidden={!!offer}><Dialogs key={dialog.name}/></div>}
@@ -411,14 +389,21 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
   settleSourceChecks(next)
   clearTransient(next)
   clearTemporaryAccounts(next)
-  settleMessages(next)
+  settleCommandOffers(next)
   settleSessionPermissions(next)
+  settleRooms(next)
   settleMeeting(next)
   syncReports(next)
   currentSample.current=next
   setS(next)
   return accepted
  },[])
+ const due=nextRoom(sample)
+ useEffect(()=>{
+  if(!Number.isFinite(due))return
+  const timer=setTimeout(()=>change(()=>{}),Math.max(5,due-Date.now()))
+  return ()=>clearTimeout(timer)
+ },[change,due])
  const setLayout=view=>{layoutTo(view);setActive(view==='phone'?'phone':'desk');if(step==='phone'&&view==='desk')setStep('today')}
  function reset(scenario=mode,next=scenario==='setup'?'setup':scenario==='offline'?'agents':['local','daily','failed'].includes(scenario)?'today':'inbox',preview){
   Object.values(timers.current).forEach(clearTimeout);timers.current={}
@@ -477,7 +462,7 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
   if(typeof view==='string')setLayout(view)
   else if(next==='phone')setLayout(matchMedia('(max-width: 700px)').matches?'phone':'both')
   else if(step==='phone'&&layout==='both')setLayout('desk')
-  if(['coordinate','new-geni','sessions','live-setup'].includes(where)){
+  if(['history','live-setup'].includes(where)){
    history.replaceState(null,'','#'+where)
    reset(['local','setup'].includes(mode)&&!guide?'local':'daily',stepAt(where),where)
    return
@@ -493,7 +478,7 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
  useEffect(()=>{
   if(trial||hidden)return
   const hash=guide?'research':step==='phone'&&layout==='both'?'both':(step==='inbox'&&['expired','missing'].includes(mode)||step==='agents'&&mode==='offline'||step==='today'&&mode==='failed')?mode:slug(step)
-  if(!guide&&['live','live-setup','settings','goal','coordinate','new-geni','sessions','checks','meeting-prep','scheduled','suggested','email'].includes(tour.preview)&&previewName()===tour.preview&&step===tour.step)return
+  if(!guide&&['live','live-setup','settings','goal','history','checks','meeting-prep','scheduled','suggested','email'].includes(tour.preview)&&previewName()===tour.preview&&step===tour.step)return
   if(location.hash!=='#'+hash)history.replaceState(null,'','#'+hash)
  },[step,guide,mode,layout,tour,hidden,trial])
  useEffect(()=>{
@@ -528,7 +513,10 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
  </div>
 }
 function Astra(){
- const [book,setBook]=useState(()=>caseRoute(location.hash)||(!location.hash&&savedReview?{id:savedReview.selected,run:false}:null))
+ // A standalone walkthrough may open directly in a case. Explicit links
+ // and the reader’s saved review always take precedence.
+ const [book,setBook]=useState(()=>caseRoute(location.hash)||(!location.hash&&savedReview?{id:savedReview.selected,run:false}:
+  !location.hash?caseRoute(document.getElementById('app')?.dataset.entry||''):null))
  const [guide,setGuide]=useState(firstPage==='research'||firstPage==='guide')
  const [theme,setTheme]=useState(query.get('theme')==='light'?'light':'dark')
  const [trialTheme,setTrialTheme]=useState(null)

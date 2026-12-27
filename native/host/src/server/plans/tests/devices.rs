@@ -23,6 +23,7 @@ fn a_goal_of_a_phone_needs_its_right_for_each_agent() -> Result<()> {
         run.stops_after_a_restart()?;
         run.keeps_words_that_still_wait()?;
         run.waits_while_nobody_can_tell()?;
+        run.waits_for_the_service_of_its_phone()?;
         run.asks_about_older_goals()?;
         return Ok(fs::write(root.join("completed"), b"")?);
     }
@@ -334,6 +335,38 @@ impl Phone {
         assert_eq!(self.agents_run(), 1);
         // It goes on without a person, because the phone had access all along.
         self.group.mends(&saved)?;
+        self.reviews(id)
+    }
+
+    /// Its phone is in the group that another Togle service has here.
+    fn waits_for_the_service_of_its_phone(&mut self) -> Result<()> {
+        let id = "f11111111111";
+        let writer = self.starts(id)?;
+        self.first_is_done(id, &writer)?;
+        self.agent(&self.reviewer.1.clone())?;
+        let old = Group::of_another_service(&self.root)?;
+        let mut kept = self.run.host.plans.store.get(id).unwrap().clone();
+        kept.by = Some(Starter::Device {
+            from: old.connected(|peer| peer.sender())?,
+            name: "Old phone".into(),
+            right: "right".into(),
+        });
+        self.run.host.plans.store.put(kept);
+        self.later(Duration::from_secs(1));
+        assert!(
+            self.held(id)
+                .starts_with("Togle can’t check the access of Old phone")
+        );
+        assert_eq!(self.agents_run(), 1);
+        // The host asked once and wrote it once. It leaves the goal alone now.
+        assert!(self.run.host.plans.apart.contains(id));
+        let kept = self.run.host.plans.store.get(id).unwrap().clone();
+        assert!(!kept.needs_a_person());
+        self.run.host.pause_plans_of_devices();
+        self.later(Duration::from_secs(1));
+        assert!(self.run.host.plans.store.get(id) == Some(&kept));
+        // The owner can still go on with it.
+        self.run.ask(Command::Resume { id: id.into() })?;
         self.reviews(id)
     }
 

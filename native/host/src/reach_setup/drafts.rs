@@ -1,4 +1,4 @@
-use super::vault::{Record, Vault};
+use super::vault::{self, Record, Vault};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -326,7 +326,7 @@ fn with_store<T>(
         .truncate(false)
         .open(root.join("reach-paired-chat-drafts.lock"))?;
     lock.lock()?;
-    let vault = Vault::new(root)?;
+    let vault = vault::open(root)?;
     let mut store = match vault.read(Record::PairedChatDrafts)? {
         Some(value) => serde_json::from_str::<Store>(&value)
             .context("Could not read the saved paired drafts")?,

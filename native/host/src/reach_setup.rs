@@ -46,7 +46,7 @@ use togle_native_reach::{
 };
 use togle_session::account_plan::{PlanRequest, PlanState};
 use togle_session::{
-    DeviceSetup, ManageDevices, PairedHost, PairedPhone, SecretText, WorkspaceView,
+    DeviceSetup, Elsewhere, ManageDevices, PairedHost, PairedPhone, SecretText, WorkspaceView,
 };
 use vault::{Record, Vault};
 
@@ -109,6 +109,10 @@ impl Connection {
             self.account_origin.trim_end_matches('/'),
             self.relay
         )
+    }
+
+    fn service(&self) -> togle_native_reach::Service {
+        togle_native_reach::Service::new(&self.scope(), &self.account_origin)
     }
 }
 
@@ -323,34 +327,36 @@ impl Setup {
 
     fn plan_at(&self, connection: Connection, request: PlanRequest) -> Result<PlanState> {
         let account = Account::new(&connection.account_origin, &connection.public_key)?;
-        let vault = Vault::new(&self.root)?;
-        let Some(data) = vault.read(Record::Account)? else {
+        let vault = Vault::of(&self.root, &connection.service())?;
+        let Some(session) = saved_session(&vault, &account)? else {
             self.plans.forget();
             return Ok(PlanState::default());
         };
-        let session = account.restore(&data)?;
         let (user, signal) = (session.user(), &self.signal);
         self.plans
             .answer(&self.root, connection, user, request, signal)
     }
 
     pub fn status(&mut self) -> Result<DeviceSetup> {
-        let busy = self.busy();
-        let Some(connection) = Connection::configured() else {
-            return Ok(DeviceSetup {
+        match Connection::configured() {
+            Some(connection) => self.status_at(&connection),
+            None => Ok(DeviceSetup {
                 name: crate::computer::name(),
                 ..Default::default()
-            });
-        };
+            }),
+        }
+    }
+
+    fn status_at(&mut self, connection: &Connection) -> Result<DeviceSetup> {
+        let busy = self.busy();
         let account = Account::new(&connection.account_origin, &connection.public_key)?;
-        let vault = Vault::new(&self.root)?;
-        let email = vault
-            .read(Record::Account)?
-            .map(|data| account.restore(&data))
-            .transpose()?
-            .map(|session| session.email().to_owned());
+        let vault = Vault::of(&self.root, &connection.service())?;
+        let email = saved_session(&vault, &account)?.map(|session| session.email().to_owned());
         let mut name = crate::computer::name();
         let mut notice = self.notice.clone();
+        if email.is_none() && notice.is_none() && vault.read(Record::Account)?.is_some() {
+            notice = Some(NoAnswer::SignIn.to_string());
+        }
         let mut phones = Vec::new();
         let mut hosts = Vec::new();
         let mut paired = false;
@@ -358,6 +364,12 @@ impl Setup {
         let mut server_recipients = Vec::new();
         let folder = broker::shared_folder();
         let saved_membership = vault.read(Record::Membership)?;
+        let elsewhere = match &saved_membership {
+            Some(_) => None,
+            None if vault.elsewhere(Record::Membership)? => Some(Elsewhere::Pairing),
+            None if email.is_none() && vault.elsewhere(Record::Account)? => Some(Elsewhere::SignIn),
+            None => None,
+        };
         if let Some(data) = &saved_membership {
             let at = now()?;
             match JoinedDevice::restore(data, &connection.scope(), at) {
@@ -558,6 +570,7 @@ impl Setup {
             all_projects: folder.is_some() && shares_everything(),
             manager: manages.then(|| manager.status.clone()),
             server_recipients,
+            elsewhere,
         })
     }
 
@@ -565,7 +578,7 @@ impl Setup {
         // A computer in no group keeps its new name itself.
         if let ManageDevices::Rename { device: None, name } = &request
             && (Connection::configured().is_none()
-                || Vault::new(&self.root)?.read(Record::Membership)?.is_none())
+                || vault::open(&self.root)?.read(Record::Membership)?.is_none())
         {
             if let Some(problem) = togle_session::device_name_problem(name, []) {
                 anyhow::bail!(problem);
@@ -584,7 +597,8 @@ impl Setup {
                 "Another computer manages this group now. Make this change there."
             );
             let connection = Connection::configured().context("Pair this computer first")?;
-            let (vault, scope) = (Vault::new(&self.root)?, connection.scope());
+            let vault = Vault::of(&self.root, &connection.service())?;
+            let scope = connection.scope();
             match &request {
                 ManageDevices::Rename { device, name } => {
                     manager::rename_offline(&vault, &scope, device.as_deref(), name, now()?)?;
@@ -610,7 +624,7 @@ impl Setup {
             "Open Devices on the connected managing computer"
         );
         let connection = Connection::configured().context("Device connections are unavailable")?;
-        let vault = Vault::new(&self.root)?;
+        let vault = Vault::of(&self.root, &connection.service())?;
         let saved = vault
             .read(Record::Membership)?
             .context("This device has no group")?;
@@ -892,7 +906,7 @@ fn execute(
     signal: &Signal,
 ) -> Result<String> {
     let account = Account::new(&connection.account_origin, &connection.public_key)?;
-    let vault = Vault::new(root)?;
+    let vault = Vault::of(root, &connection.service())?;
     match operation {
         Operation::SendCode(email) => {
             account.send_code(email.trim())?;
@@ -901,7 +915,7 @@ fn execute(
         Operation::Verify { email, code } => {
             let group = current_group(&vault, &connection)?;
             ensure!(
-                group.is_none() || vault.read(Record::Account)?.is_none(),
+                group.is_none() || saved_session(&vault, &account)?.is_none(),
                 "This device already belongs to a group"
             );
             let session = account.verify(email.trim(), code.0.trim(), now()?)?;
@@ -939,6 +953,13 @@ static RENEWALS: AtomicU64 = AtomicU64::new(0);
 
 fn renewals() -> u64 {
     RENEWALS.load(Ordering::Acquire)
+}
+
+/// Who is signed in. A sign-in that this account service can't use counts as
+/// none, so the person can sign in again.
+fn saved_session(vault: &Vault, account: &Account) -> Result<Option<AccountSession>> {
+    let saved = vault.read(Record::Account)?;
+    Ok(saved.and_then(|data| account.restore(&data).ok()))
 }
 
 /// The saved sign-in, renewed when it ran out.

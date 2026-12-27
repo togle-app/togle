@@ -48,7 +48,7 @@ export function devConfig(root, env = process.env) {
   const allowed = local ? relay.protocol === 'ws:' && relay.hostname === '127.0.0.1'
     : origin.protocol === 'https:' && !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) &&
       relay.protocol === 'wss:' && relay.hostname.endsWith('.togle.app') &&
-      !relay.port && relay.hostname !== 'togle-courier.togle.app'
+      !relay.port && !['togle-courier.togle.app', 'prod-relay.togle.app'].includes(relay.hostname)
   if (!allowed || relay.pathname !== '/v1' || relay.username || relay.password || relay.hash || relay.search) {
     throw new Error('Use a dedicated Dev relay ending in /v1. Local Dev services must both use 127.0.0.1.')
   }

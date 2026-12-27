@@ -410,7 +410,8 @@ fn ask_account(
     let opened = || {
         let account = Account::new(&connection.account_origin, &connection.public_key)?;
         let at = now()?;
-        let session = signed_in(&Vault::new(root)?, &account, at)?;
+        let vault = Vault::of(root, &connection.service())?;
+        let session = signed_in(&vault, &account, at)?;
         anyhow::ensure!(session.user() == user, "Someone else signed in");
         anyhow::Ok((account, session, at))
     };

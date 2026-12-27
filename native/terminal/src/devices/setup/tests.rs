@@ -1,4 +1,5 @@
 use super::*;
+use togle_session::Elsewhere;
 
 #[test]
 fn finishing_a_background_device_request_unblocks_reload_without_clearing_drafts() {
@@ -312,4 +313,35 @@ fn a_device_leaves_the_group_while_the_access_is_paused() {
     assert_eq!(devices.ask, Some(Ask::Removed("Pixel".into(), true)));
     devices.failed_with("Togle did not answer. Try again.".into());
     assert_eq!(devices.ask, None);
+}
+
+/// The words between the parts of the page.
+fn said(devices: &mut Devices) -> Vec<String> {
+    use togle_native_terminal::pages::settings::Part;
+    let page = devices.page(&[], &|_| Vec::new());
+    let words = page.into_iter().filter_map(|part| match part {
+        Part::Line(Line::Small(words)) => Some(words),
+        _ => None,
+    });
+    words.collect()
+}
+
+/// The new address of a service must not look like a lost group. The page says
+/// what is kept, and the steps for this service stay open.
+#[test]
+fn the_page_says_that_the_pairing_of_another_service_is_kept() {
+    let kept = "This computer is paired through another Togle service. That pairing is kept. After a week without it, devices of that group may have to pair again.";
+    let mut devices = solo();
+    assert!(said(&mut devices).is_empty());
+    let status = devices.status.as_mut().unwrap();
+    status.elsewhere = Some(Elsewhere::Pairing);
+    assert_eq!(said(&mut devices), [format!("{kept} {START_HERE}")]);
+    assert!(devices.can_add());
+    devices.status.as_mut().unwrap().email = None;
+    assert_eq!(said(&mut devices), [format!("{kept} {USE_THIS_ONE}")]);
+    // A sign-in alone is no group.
+    let status = devices.status.as_mut().unwrap();
+    status.elsewhere = Some(Elsewhere::SignIn);
+    let words = said(&mut devices);
+    assert!(words[0].contains("That sign-in is kept.") && !words[0].contains("paired"));
 }

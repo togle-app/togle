@@ -7,7 +7,7 @@ import {phoneMember} from './access.js'
 import {timeRequest} from './time-request.js'
 import {geniHost} from './host-geni.js'
 import {checkMeter,checkReserve} from './task-checks.js'
-import {reviewLifetime} from './coordination.js'
+import {reviewLifetime} from './session-state.js'
 
 export const scheduleCadences=[['once','Once'],['daily','Daily'],['weekdays','Weekdays'],['weekly','Weekly']]
 export const jobZones={pc:'Europe/Berlin',vps:'UTC'}

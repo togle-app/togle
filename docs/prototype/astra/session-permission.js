@@ -2,7 +2,7 @@
 // Paired windows can only operate the switch they acquired. The execution
 // host can always turn off its own session. No command is run by this module.
 import {agentPane,canWrite,taskGroup,uid} from './model.js'
-import {agentReady,commandOffer,coordinatorTitle,decideCommand,sessionById,sessionVisible} from './coordination.js'
+import {agentReady,commandOffer,decideCommand,sessionById,sessionVisible} from './session-state.js'
 import {grantProof} from './access.js'
 
 export function supportsSessionPermission(x){
@@ -19,7 +19,7 @@ function scope(s,device,x){
  const agent=agentPane(x)
  const grants=kind=>grantProof(s,device,x.host,kind)
  return JSON.stringify([x.id,x.host,x.account,x.project,x.taskId,agent.id,agent.profile,agent.type,agent.cwd,
-  !!x.geni,grants('project'),grants('yolo'),x.geni&&grants('geni')])
+  grants('project'),grants('yolo')])
 }
 function accessProblem(s,device,x){
  if(!supportsSessionPermission(x)||!agentReady(s,x))return 'This agent handles permissions in its own terminal.'
@@ -50,12 +50,12 @@ export function sessionPermissionReview(s,device,id,windowId){
  const x=sessionById(s,id)
  if(!windowId||sessionPermissionProblem(s,device,x,windowId)||x.yolo?.enabled)return null
  return {id,device,windowId,token:uid(),source:scope(s,device,x),version:permissionVersion(x),
-  label:coordinatorTitle(x),profile:profileName(s,x),pending:pending(s,device,x)}
+  label:x.title,profile:profileName(s,x),pending:pending(s,device,x)}
 }
 function matches(s,device,x,review){
  return !!(x&&review?.token&&review.windowId&&device===review.device&&review.id===x.id&&
   !sessionPermissionProblem(s,device,x,review.windowId)&&!x.yolo?.enabled&&
-  review.version===permissionVersion(x)&&review.source===scope(s,device,x)&&review.label===coordinatorTitle(x)&&
+  review.version===permissionVersion(x)&&review.source===scope(s,device,x)&&review.label===x.title&&
   review.profile===profileName(s,x)&&review.pending===pending(s,device,x))
 }
 export function beginSessionPermission(s,device,review){
