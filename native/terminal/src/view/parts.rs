@@ -1,7 +1,8 @@
 //! The parts that every page of the design shares: buttons, choices, marks,
 //! faces and titles. The names and values are the ones of its style sheets.
 use super::{
-    El, Face, Type, Wash, Wrap, block, col, draw, flex, icon, inline, mix, row, text, widget,
+    El, Face, Type, Wash, Wrap, block, col, draw, drawn, flex, icon, inline, mix, row, sign, text,
+    widget,
 };
 use crate::{
     theme::Palette,

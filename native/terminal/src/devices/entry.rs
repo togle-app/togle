@@ -294,8 +294,8 @@ impl PairedSessions {
             ui.ctx().request_repaint();
         }
         // What someone types is for the terminal that opens here.
-        let place = opening(ui.max_rect(), &stand);
-        self.entry.keys.follow(ui.ctx(), &place);
+        let spot = opening(ui.max_rect(), &stand);
+        self.entry.keys.follow(ui.ctx(), &spot);
         let agent = provider_for(agent).map_or(agent, |provider| provider.label());
         let device = self.device.as_deref().unwrap_or_default();
         let device = self.catalog.name(device).unwrap_or("the paired device");
