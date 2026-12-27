@@ -19,6 +19,18 @@ fn geni_sessions_follow_the_rules_of_the_design() -> Result<()> {
     )
 }
 
+#[test]
+fn a_geni_session_does_what_its_busiest_agent_does() {
+    use AgentStatus::{Idle, Ready, Waiting, Watching, Working};
+    let led = |own, members: &[AgentStatus]| led(own, members.iter().copied());
+    assert_eq!(led(Idle, &[]), Idle);
+    assert_eq!(led(Ready, &[Idle, Waiting]), Ready);
+    assert_eq!(led(Ready, &[Watching, Idle]), Watching);
+    assert_eq!(led(Watching, &[Watching, Working]), Working);
+    assert_eq!(led(Watching, &[Ready]), Watching);
+    assert_eq!(led(Waiting, &[Working]), Waiting);
+}
+
 /// Runs a test in a process of its own, with an empty data folder and the
 /// pretend agent as every CLI.
 pub(super) fn rehearse(name: &str, exercise: fn(&Path) -> Result<()>) -> Result<()> {

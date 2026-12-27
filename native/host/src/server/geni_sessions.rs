@@ -157,6 +157,24 @@ fn account_name(name: &str) -> Option<String> {
         .flatten()
 }
 
+/// What a Geni session does. One that rests works while a linked agent does.
+/// A command that an agent left running comes after that.
+fn led(own: AgentStatus, members: impl Iterator<Item = AgentStatus>) -> AgentStatus {
+    use AgentStatus::{Waiting, Watching, Working};
+    if matches!(own, Waiting | Working) {
+        return own;
+    }
+    let mut status = own;
+    for member in members {
+        match member {
+            Working => return Working,
+            Watching => status = Watching,
+            _ => {}
+        }
+    }
+    status
+}
+
 fn token() -> Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Could not save this."))?;
@@ -428,22 +446,10 @@ impl Host {
         if paused || missing || !own.running {
             return (own.agent.status, missing);
         }
-        if matches!(
-            own.agent.status,
-            AgentStatus::Waiting | AgentStatus::Working
-        ) {
-            return (own.agent.status, false);
-        }
-        // An agent that works comes before one that only has a command left.
-        let mut status = own.agent.status;
-        for link in links {
-            match self.member(groups, link).agent.status {
-                AgentStatus::Working => return (AgentStatus::Working, false),
-                AgentStatus::Watching => status = AgentStatus::Watching,
-                _ => {}
-            }
-        }
-        (status, false)
+        let members = links
+            .iter()
+            .map(|link| self.member(groups, link).agent.status);
+        (led(own.agent.status, members), false)
     }
 
     fn lead_summary(&mut self, groups: &AgentGroups, id: u64, team: &team::Team) -> Lead {
