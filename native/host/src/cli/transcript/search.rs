@@ -8,8 +8,16 @@ const FIRST: Duration = Duration::from_millis(400);
 /// this time.
 const LAST: Duration = Duration::from_secs(15);
 
-/// The number of its program, and its newest turn.
-pub(super) type Turn = (u32, (Option<u64>, bool));
+/// A conversation can show up when one of these changes: a new program, a
+/// turn that begins or ends, and Enter. A turn can be too short to be seen,
+/// and `/new`, `/resume` and `/fork` begin none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Sign {
+    pub pid: u32,
+    pub entered: u64,
+    /// The newest turn, and whether it still runs.
+    pub turn: (Option<u64>, bool),
+}
 
 #[derive(Default)]
 pub(super) struct Search {
@@ -17,16 +25,15 @@ pub(super) struct Search {
     /// It counts from the end of the last look, so a slow one never leads to
     /// the next at once.
     pause: Duration,
-    turn: Turn,
+    sign: Sign,
     locks: Vec<String>,
 }
 
 impl Search {
-    /// Whether it is time for the next look. A new program and a turn that
-    /// begins or ends are the moments when a conversation can show up.
-    pub fn due(&mut self, turn: Turn, now: Instant) -> bool {
-        if self.turn != turn {
-            self.turn = turn;
+    /// Whether it is time for the next look.
+    pub fn due(&mut self, sign: Sign, now: Instant) -> bool {
+        if self.sign != sign {
+            self.sign = sign;
             self.pause = Duration::ZERO;
         }
         self.ended

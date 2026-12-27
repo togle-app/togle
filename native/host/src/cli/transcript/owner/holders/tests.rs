@@ -248,6 +248,39 @@ fn a_second_conversation_from_another_running_terminal_counts_at_once() -> Resul
 }
 
 #[test]
+fn a_question_without_an_answer_holds_up_nobody_for_long() -> Result<()> {
+    let rig = Rig::new()?;
+    let (mut first, mut second) = (Agent::new(&rig.folder)?, Agent::new(&rig.folder)?);
+    first.act("lock", 1)?;
+    second.act("lock", 2)?;
+    let program = first.program();
+    assert_eq!(rig.thread(program), Some(id(1)));
+    // Somebody asks about the second lock, and Windows never answers.
+    let asked = Instant::now().checked_sub(PATIENCE - Duration::from_secs(1));
+    let home = home(&rig.folder);
+    home.locks
+        .lock()
+        .unwrap()
+        .held
+        .get_mut(&id(2))
+        .unwrap()
+        .asking = asked;
+    let start = Instant::now();
+    assert_eq!(rig.thread(program), None, "that lock can be its own");
+    assert_eq!(super::writer(&rig.folder, &id(1), &HashSet::new()), None);
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "one second in all"
+    );
+    // Another lock of the same name is another question.
+    second.act("free", 2)?;
+    assert_eq!(rig.likely(&first), Some(id(1)));
+    second.act("lock", 2)?;
+    assert_eq!(rig.thread(program), Some(id(1)));
+    Ok(())
+}
+
+#[test]
 fn both_ways_to_ask_name_the_same_program_and_never_the_host() -> Result<()> {
     let rig = Rig::new()?;
     let mut agent = Agent::new(&rig.folder)?;

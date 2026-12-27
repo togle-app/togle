@@ -37,10 +37,19 @@ impl Launch {
         })
     }
 
-    /// Call this right after the start. A later program with the same number
-    /// is not this one.
-    pub(super) fn runs_as(&mut self, pid: u32) {
-        self.process = super::transcript::Program::running(pid);
+    /// Notes which program came from this start. A later one with the same
+    /// number is not this one. Windows can fail to say when it began, so this
+    /// is tried before each look until it does.
+    pub(super) fn runs_in(&mut self, port: &crate::process::AgentPort, pid: u32) {
+        if self.process.is_none() {
+            let running = || super::transcript::Program::running(pid);
+            self.process = port.while_held(running).flatten();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn known(&self) -> bool {
+        self.process.is_some()
     }
 
     #[cfg(feature = "geni-api")]

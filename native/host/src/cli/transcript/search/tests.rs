@@ -1,15 +1,19 @@
 use super::*;
 
-const IDLE: Turn = (7, (None, false));
+const IDLE: Sign = Sign {
+    pid: 7,
+    entered: 0,
+    turn: (None, false),
+};
 
 /// The seconds until each of the next looks, when each one takes `took`.
-fn pauses(search: &mut Search, turn: Turn, at: &mut Instant, took: Duration) -> Vec<f32> {
+fn pauses(search: &mut Search, sign: Sign, at: &mut Instant, took: Duration) -> Vec<f32> {
     let step = Duration::from_millis(100);
     let mut pauses = Vec::new();
     for _ in 0..8 {
         let ended = *at;
         // The host asks at every redraw.
-        while !search.due(turn, *at) {
+        while !search.due(sign, *at) {
             *at += step;
         }
         pauses.push((*at - ended).as_secs_f32());
@@ -20,24 +24,28 @@ fn pauses(search: &mut Search, turn: Turn, at: &mut Instant, took: Duration) -> 
 }
 
 #[test]
-fn the_pause_grows_from_the_end_of_a_look_and_begins_anew_with_a_turn() {
+fn the_pause_grows_from_the_end_of_a_look_and_begins_anew_with_a_sign() {
     let mut search = Search::default();
     let mut at = Instant::now();
     let slow = Duration::from_secs(4);
-    let pauses = |search: &mut Search, turn, at: &mut _| pauses(search, turn, at, slow);
+    let pauses = |search: &mut Search, sign, at: &mut _| pauses(search, sign, at, slow);
     let grows = [0.4, 0.8, 1.6, 3.2, 6.4, 12.8, 15.0];
     let first = pauses(&mut search, IDLE, &mut at);
     assert_eq!((first[0], &first[1..]), (0.0, &grows[..]));
     assert_eq!(pauses(&mut search, IDLE, &mut at), [15.0; 8]);
-    // A turn begins and ends. Then another program has the terminal.
-    for turn in [
-        (7, (Some(1), true)),
-        (7, (Some(1), false)),
-        (8, (None, false)),
-    ] {
-        let anew = pauses(&mut search, turn, &mut at);
-        assert_eq!((anew[0], &anew[1..]), (0.4, &grows[..]), "{turn:?}");
-        assert_eq!(pauses(&mut search, turn, &mut at), [15.0; 8]);
+    // Somebody presses Enter. A turn begins and ends. Then another program
+    // has the terminal.
+    let signs = [
+        (7, 1, (None, false)),
+        (7, 1, (Some(1), true)),
+        (7, 1, (Some(1), false)),
+        (8, 1, (None, false)),
+    ];
+    for (pid, entered, turn) in signs {
+        let sign = Sign { pid, entered, turn };
+        let anew = pauses(&mut search, sign, &mut at);
+        assert_eq!((anew[0], &anew[1..]), (0.4, &grows[..]), "{sign:?}");
+        assert_eq!(pauses(&mut search, sign, &mut at), [15.0; 8]);
     }
 }
 
@@ -62,25 +70,34 @@ const OWN_DATA: &str = "TOGLE_TEST_SEARCH_FOLDER";
 
 #[test]
 #[cfg(any(windows, target_os = "linux"))]
-fn redraws_look_for_nothing_and_the_first_turn_finds_the_conversation() -> anyhow::Result<()> {
+fn redraws_look_for_nothing_and_enter_or_a_turn_finds_the_conversation() -> anyhow::Result<()> {
     if let Some(root) = std::env::var_os(OWN_DATA) {
-        return one_session(std::path::Path::new(&root));
+        let turn = std::env::var_os("TOGLE_TEST_SEARCH_TURN").is_some();
+        return one_session(std::path::Path::new(&root), turn);
     }
-    let root = tempfile::tempdir()?;
-    let done = std::process::Command::new(std::env::current_exe()?)
+    for turn in [true, false] {
+        let root = tempfile::tempdir()?;
+        let mut test = std::process::Command::new(std::env::current_exe()?);
+        if turn {
+            test.env("TOGLE_TEST_SEARCH_TURN", "1");
+        }
+        let done = test
         .args([
             "--exact",
-            "cli::transcript::search::tests::redraws_look_for_nothing_and_the_first_turn_finds_the_conversation",
+            "cli::transcript::search::tests::redraws_look_for_nothing_and_enter_or_a_turn_finds_the_conversation",
         ])
         .env(OWN_DATA, root.path())
         .env("TOGLE_NATIVE_DEV_DATA", root.path().join("data"))
         .status()?;
-    anyhow::ensure!(done.success() && root.path().join("completed").exists());
+        anyhow::ensure!(done.success() && root.path().join("completed").exists());
+    }
     Ok(())
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn one_session(root: &std::path::Path) -> anyhow::Result<()> {
+/// The conversation shows up with a turn, or after Enter without one that
+/// anybody sees, such as with `/resume`.
+fn one_session(root: &std::path::Path, turn: bool) -> anyhow::Result<()> {
     use crate::{
         cli::{Launch, State, requests::Requests, resume, scripted},
         local::{self, Account},
@@ -95,9 +112,8 @@ fn one_session(root: &std::path::Path) -> anyhow::Result<()> {
     fs::create_dir_all(&folder)?;
     fs::create_dir_all(&locks)?;
     Account::note_for_test(&root.join("data"), Codex, "test", &home);
-    let mut launch = resume::Launch::record(&local::account(Codex, "test")?, &folder)?;
+    let launch = resume::Launch::record(&local::account(Codex, "test")?, &folder)?;
     let pid = std::process::id();
-    launch.runs_as(pid);
     let lock = fs::File::create(locks.join(format!("{ID}.lock")))?;
     lock.try_lock()?;
     let archive = serde_json::from_value(serde_json::json!({
@@ -115,6 +131,7 @@ fn one_session(root: &std::path::Path) -> anyhow::Result<()> {
         frame
     };
     let (stage, port, _typed) = Stage::new(frame(""));
+    let entered = stage.clone();
     let mut looks = std::collections::BTreeSet::new();
     let mut play = |state: &mut State, line: &str, time: Duration| {
         looks.clear();
@@ -130,10 +147,19 @@ fn one_session(root: &std::path::Path) -> anyhow::Result<()> {
         }
         looks.len()
     };
-    // Nobody has asked anything, so Codex has no record yet.
+    // Nobody has asked anything, so Codex has no record yet. At first Windows
+    // doesn't say when the program began.
+    state.archive.session.pid = 0;
+    play(&mut state, "• Welcome.", Duration::from_millis(100));
+    let started = |state: &State| match &state.launch {
+        Some(Launch::Codex(launch)) => launch.known(),
+        _ => false,
+    };
+    assert!(!started(&state));
+    state.archive.session.pid = pid;
     let looks = play(&mut state, "• Welcome.", Duration::from_secs(4));
     assert!((2..=4).contains(&looks), "{looks} looks in four seconds");
-    assert!(state.archive.resume.is_none());
+    assert!(started(&state) && state.archive.resume.is_none());
     let now = chrono::DateTime::from_timestamp_millis(super::super::now() as i64).unwrap();
     let day = home.join(now.format("sessions/%Y/%m/%d").to_string());
     fs::create_dir_all(&day)?;
@@ -143,9 +169,15 @@ fn one_session(root: &std::path::Path) -> anyhow::Result<()> {
         day.join(format!("rollout-test-{ID}.jsonl")),
         format!("{meta}\n"),
     )?;
-    let working = "• Working (2s • esc to interrupt)";
+    let line = match turn {
+        true => "• Working (2s • esc to interrupt)",
+        false => "• Resumed.",
+    };
     let start = Instant::now();
-    play(&mut state, working, Duration::from_secs(10));
+    if !turn {
+        entered.enter();
+    }
+    play(&mut state, line, Duration::from_secs(10));
     let found = state
         .archive
         .resume

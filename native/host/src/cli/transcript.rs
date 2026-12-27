@@ -335,9 +335,17 @@ impl State {
         if self.archive.resume.is_none() {
             // Nothing is known to be read yet, however often the screen
             // changes. A look can cost more than all other work of the host.
-            let turn = (self.archive.session.pid, self.turns.newest());
-            if self.launch.is_none() || !self.follow.search.due(turn, Instant::now()) {
+            let pid = self.archive.session.pid;
+            let sign = search::Sign {
+                pid,
+                entered: port.entered(),
+                turn: self.turns.newest(),
+            };
+            if self.launch.is_none() || !self.follow.search.due(sign, Instant::now()) {
                 return;
+            }
+            if let Some(Launch::Codex(launch)) = &mut self.launch {
+                launch.runs_in(port, pid);
             }
         } else if let Some((last, previous)) = self.follow.last {
             let busy = previous != revision

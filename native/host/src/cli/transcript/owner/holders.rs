@@ -23,6 +23,10 @@ const KNOWN: Duration = Duration::from_secs(30);
 /// The same when several programs had the file open. One of them may only
 /// have read it, such as a virus scanner.
 const UNCLEAR: Duration = Duration::from_secs(5);
+/// Nobody waits longer than this for the answer to a question of somebody
+/// else. Without it no conversation of this home can be named, since the lock
+/// can belong to any program. On a busy computer one takes up to 1.5 seconds.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// More locks than this name nobody. So many questions would take seconds.
 const MOST: usize = 16;
 
@@ -147,11 +151,15 @@ impl Home {
             if missing.is_empty() {
                 return Some(locks);
             }
-            let next = missing.into_iter().find(|(_, lock)| lock.asking.is_none());
-            let Some((id, lock)) = next else {
-                locks = self.answered.wait(locks).unwrap();
+            let next = missing.iter().position(|(_, lock)| lock.asking.is_none());
+            let Some(next) = next else {
+                // All of them have to come, so the oldest question decides.
+                let since = missing.iter().filter_map(|(_, lock)| lock.asking).min()?;
+                let left = PATIENCE.checked_sub(since.elapsed())?;
+                locks = self.answered.wait_timeout(locks, left).unwrap().0;
                 continue;
             };
+            let (id, lock) = missing.swap_remove(next);
             let asked = Instant::now();
             lock.asking = Some(asked);
             let mut question = Question {
