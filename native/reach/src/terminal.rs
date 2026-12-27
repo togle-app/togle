@@ -2,7 +2,7 @@ use crate::{
     DeviceReader, LiveRequest, LiveTerminal,
     live::OLD_HOST,
     reader::{now, random_id, reported_status},
-    rows::Screens,
+    rows::{CHANGES, Screens},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{
@@ -1138,7 +1138,7 @@ fn open_frame(
 ) -> Result<Frame> {
     ensure!((1..=200).contains(&task.len()), "Invalid terminal session");
     let mut request = json!({"op": "open", "task": task, "size": {"cols": cols, "rows": rows},
-        "screenCompression": true, "live": true, "attempts": true});
+        "screenCompression": true, "live": true, "attempts": true, "changes": CHANGES});
     if let Some(pane) = pane {
         ensure!(
             pane.strip_prefix("pane/").is_some_and(valid_id),
@@ -1318,7 +1318,7 @@ mod tests {
     }
 
     use crate::{
-        CHANGES, Sent,
+        Sent,
         reader::tests::{Computer, paired},
         rows::tests as rows,
     };
@@ -1369,6 +1369,7 @@ mod tests {
             assert_eq!(asked["request"]["op"], "open");
             assert_eq!(asked["request"]["live"], true);
             assert_eq!(asked["request"]["attempts"], true);
+            assert_eq!(asked["request"]["changes"], CHANGES);
             // The last screen of an earlier terminal is on its way.
             computer.says(json!({"kind": "terminal-output", "lease": "gone", "error": "Gone"}));
             answers(&mut computer, &asked, json!({"frame": first}));

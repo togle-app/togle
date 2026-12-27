@@ -71,7 +71,7 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
-    use togle_native_reach::stamp_device_protocol;
+    use togle_native_reach::{CHANGES, LiveRequest, LiveTerminal, Screens, stamp_device_protocol};
     use togle_session::{Action, DeviceAgentRequest, WorkspaceView};
 
     const NAME: &str =
@@ -86,6 +86,7 @@ mod tests {
             starts(&mut phone)?;
             the_host_goes_on_while_it_writes_a_screen(&mut phone)?;
             a_right_ends_while_a_screen_is_written(&mut phone)?;
+            letters_come_as_changes(&mut phone)?;
             types(&mut phone)?;
             asks_about_its_output(&mut phone)?;
             return Ok(fs::write(root.join("completed"), b"")?);
@@ -346,6 +347,7 @@ mod tests {
             loop {
                 for note in phone.hears()? {
                     let frame = &note["frame"];
+                    assert!(frame["rows"].is_null(), "It never asked for changes");
                     let next = frame["next"].as_u64().with_context(|| note.to_string())?;
                     if frame["reset"] != true {
                         // A receipt speaks of the screen that went out before.
@@ -365,6 +367,124 @@ mod tests {
         })?;
         let free = free.borrow();
         assert!(free.len() > 1 && free.iter().all(|free| *free), "{free:?}");
+        Ok(())
+    }
+
+    /// What a phone of this version shows of one terminal.
+    struct Viewer {
+        live: LiveTerminal,
+        shows: String,
+        /// How many screens came whole, and how many as what changed.
+        whole: usize,
+        changes: usize,
+    }
+
+    impl Viewer {
+        fn open(phone: &mut Phone, shell: u64) -> Result<Self> {
+            let opened = phone.terminal(json!({
+                "op": "open", "task": shell.to_string(), "screenCompression": true,
+                "live": true, "attempts": true, "changes": CHANGES,
+            }))?;
+            let frame = &opened["frame"];
+            assert_eq!(frame["changes"], CHANGES, "{opened}");
+            let lease = frame["lease"].as_str().context("A lease")?;
+            let seen = frame["next"].as_u64().context("A screen")?;
+            let (first, screens) = Screens::opened(frame)?;
+            let live = LiveTerminal::new(lease.to_owned(), seen, true, Instant::now());
+            Ok(Self {
+                live: live.with_screens(screens),
+                shows: text(&first)?,
+                whole: 0,
+                changes: 0,
+            })
+        }
+
+        /// Says what is due and takes what comes.
+        fn turn(&mut self, phone: &mut Phone) -> Result<()> {
+            let mut notes = Vec::new();
+            while let Some(LiveRequest { id, request }) = self.live.due(Instant::now())? {
+                notes.extend(phone.answers(|at| {
+                    json!({"kind": "terminal-request", "id": id, "at": at,
+                        "request": request})
+                })?);
+            }
+            notes.extend(phone.hears()?);
+            for note in notes {
+                ensure!(note["error"].is_null(), "{note}");
+                if let Some(id) = note["id"].as_str() {
+                    self.live.answers(id);
+                }
+                let now = Instant::now();
+                let frame = self.live.rebuilt(&note["frame"], now);
+                let frame = frame.context("A late screen")?;
+                let new = frame["reset"] == true;
+                let sent = &note["frame"];
+                assert_eq!(new, sent["reset"] == true, "A change did not fit: {note}");
+                let number = frame["next"].as_u64().filter(|_| new);
+                self.live.came(number, frame["sequence"].as_u64(), now);
+                if new {
+                    self.shows = text(&frame)?;
+                    match sent["rows"]["base"].is_null() {
+                        true => self.whole += 1,
+                        false => self.changes += 1,
+                    }
+                }
+            }
+            self.live.check(Instant::now())
+        }
+
+        fn until(&mut self, phone: &mut Phone, shows: impl Fn(&Self) -> bool) -> Result<()> {
+            let since = Instant::now();
+            while !shows(self) {
+                let waits = since.elapsed() < Duration::from_secs(20);
+                ensure!(waits, "It still shows {:?}", self.shows);
+                self.turn(phone)?;
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        }
+    }
+
+    /// A phone of this version and an earlier one see the same screen.
+    fn letters_come_as_changes(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let shell = phone.starts("web", "Letters")?;
+        let mut viewer = Viewer::open(phone, shell)?;
+        // A short prompt, so no word goes on in the next row.
+        assert!(viewer.live.type_keys("cd /\r"));
+        for line in ["done-1-", "done-2-"] {
+            let words = format!("echo {line}{}\r", "y".repeat(50));
+            assert!(viewer.live.type_keys(&words));
+            // The answer begins its row. The command stands after a prompt.
+            let answer = format!(";1H{line}");
+            viewer.until(phone, |viewer| viewer.shows.contains(&answer))?;
+        }
+        let word = "quick-fox";
+        viewer.changes = 0;
+        for end in 1..=word.len() {
+            assert!(viewer.live.type_keys(&word[end - 1..end]));
+            viewer.until(phone, |viewer| viewer.shows.contains(&word[..end]))?;
+        }
+        assert!(viewer.changes >= word.len() / 2, "{}", viewer.changes);
+
+        // It can ask for all rows at any time.
+        viewer.whole = 0;
+        let (lease, from) = (viewer.live.lease().to_owned(), viewer.live.seen());
+        let ask = json!({"op": "keep", "lease": lease, "from": from, "whole": true});
+        phone.terminal(ask)?;
+        viewer.until(phone, |viewer| viewer.whole > 0)?;
+        assert!(viewer.shows.contains(word));
+
+        // What version 5506ef3b of the phone asks.
+        let earlier = json!({"attempts": true, "live": true, "op": "open",
+            "screenCompression": true, "size": {"cols": 80, "rows": 24},
+            "task": shell.to_string()});
+        let opened = phone.terminal(earlier)?;
+        let frame = &opened["frame"];
+        assert!(frame["changes"].is_null() && frame["rows"].is_null());
+        assert_eq!(text(frame)?, viewer.shows);
         Ok(())
     }
 

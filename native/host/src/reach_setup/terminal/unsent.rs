@@ -1,10 +1,12 @@
 //! What a device gets about a terminal, before its picture is text. The host
 //! only takes the picture while it holds its table. The text of a large screen
 //! takes longer than a key may wait, so it is written after that.
-use super::{gone, links, picture, refused, turned_out};
+use super::{change, gone, links, picture, refused, turned_out};
 use crate::renderer::Snapshot;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use togle_native_reach::Sent;
 
 /// The notes come out only together with their picture.
 #[derive(Default)]
@@ -34,6 +36,8 @@ pub(super) struct Source {
 pub(super) struct Shot {
     pub source: Source,
     pub compressed: bool,
+    /// What went out before, if the viewer puts its screens together.
+    pub before: Option<Arc<Mutex<Sent>>>,
     pub snapshot: Snapshot,
 }
 
@@ -119,12 +123,20 @@ impl Source {
 
 impl Shot {
     fn text(&self) -> Result<Value> {
+        #[cfg(test)]
+        writes();
+        let screen = self.snapshot.screen();
         let frame = self.snapshot.frame();
         let frame = frame.context("This terminal has no screen")?;
-        let view = self.snapshot.screen().view.clone().unwrap_or_default();
+        let view = screen.view.clone().unwrap_or_default();
         let mut text = json!({});
-        picture(&mut text, frame, view.cursor, view.pastes, self.compressed)?;
-        links(&mut text, view.marks);
+        if let Some(before) = &self.before {
+            let mut sent = before.lock().unwrap();
+            change(&mut text, &mut sent, screen.revision, frame, view)?;
+        } else {
+            picture(&mut text, frame, view.cursor, view.pastes, self.compressed)?;
+            links(&mut text, view.marks);
+        }
         Ok(text)
     }
 }
@@ -149,7 +161,7 @@ pub(crate) fn while_writing<T>(look: impl Fn() + 'static, work: impl FnOnce() ->
 }
 
 #[cfg(test)]
-pub(super) fn writes() {
+fn writes() {
     LOOK.with_borrow(|look| {
         if let Some(look) = look {
             look();
@@ -182,6 +194,7 @@ mod tests {
                 ends,
             },
             compressed: false,
+            before: None,
             snapshot: Snapshot::owned(Screen {
                 revision: 4,
                 frame: Some(frame),

@@ -4,7 +4,7 @@ use crate::cli::{Journal, YoloLease};
 use crate::process::{InputFull, Tell};
 use crate::renderer::Snapshot;
 use crate::server::SessionState;
-use crate::terminal_ansi::ansi;
+use crate::terminal_ansi;
 use anyhow::{Context, Result, ensure};
 use base64::{
     Engine,
@@ -18,12 +18,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write as _,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use togle_native_reach::DeviceKind;
+use togle_native_reach::{CHANGES, DeviceKind, Rows, Sent};
 use togle_session::{
-    CursorShape, Frame, INPUT_BYTES, SeenRequest, SharedTerminalPane, TERMINAL_SIDE, TerminalMarks,
+    CursorShape, Frame, INPUT_BYTES, ScreenView, SeenRequest, SharedTerminalPane, TERMINAL_SIDE,
+    TerminalMarks,
 };
 
 mod edit;
@@ -135,6 +136,10 @@ struct Lease {
     /// until the host actually accepts this contiguous input.
     held: Option<(InputFull, Burst)>,
     compressed: bool,
+    /// The screens on which the next one can build. Only for a viewer that
+    /// puts its screens together. The text is written without the host, so
+    /// they have a lock of their own.
+    sent: Option<Arc<Mutex<Sent>>>,
     size: Option<(u16, u16)>,
 }
 
@@ -201,6 +206,7 @@ impl Lease {
             attempt: None,
             held: None,
             compressed: true,
+            sent: None,
             size: None,
         }
     }
@@ -464,7 +470,7 @@ impl Terminals {
         if let Some(refusal) = lease.retry(state, now)? {
             return Ok(Some(refusal.into()));
         }
-        let compressed = lease.compressed;
+        let (compressed, before) = (lease.compressed, lease.sent.clone());
         let live = lease.live.as_mut().context(DISCONNECTED)?;
         let looks = live.looks(now);
         if looks && let Some(agent) = access.agents.get(&lease.session) {
@@ -477,6 +483,12 @@ impl Terminals {
         let mut shown = None;
         if wants {
             state.process.watch(&tell);
+            if live.after().is_none()
+                && let Some(before) = &before
+            {
+                // Something did not arrive, so nothing builds on it.
+                before.lock().unwrap().clear();
+            }
             match screen(state, id, live.after(), 0) {
                 Ok((frame, picture)) => {
                     let new = picture.is_some();
@@ -504,6 +516,7 @@ impl Terminals {
             Shot {
                 source,
                 compressed,
+                before,
                 snapshot,
             }
         });
@@ -662,7 +675,11 @@ impl Terminals {
         };
         self.dress(sessions, peer, access, &mut frame, operation == "open")?;
         let lease = frame["lease"].as_str().unwrap_or_default();
-        let compressed = self.leases.get(lease).is_some_and(|own| own.compressed);
+        let own = self.leases.get(lease);
+        let compressed = own.is_some_and(|own| own.compressed);
+        // A page of the history is no screen to build on.
+        let before = own.filter(|_| operation == "open");
+        let before = before.and_then(|own| own.sent.clone());
         let source = Source {
             lease: lease.to_owned(),
             request: Some(id.to_owned()),
@@ -671,6 +688,7 @@ impl Terminals {
         let shot = picture.map(|snapshot| Shot {
             source,
             compressed,
+            before,
             snapshot,
         });
         let mut notes = Vec::new();
@@ -714,6 +732,7 @@ impl Terminals {
         let size = window(peer, state, request, None);
         let follows = request["live"] == true;
         let attempt = (follows && request["attempts"] == true).then_some(0);
+        let builds = follows && compressed && request["changes"] == CHANGES;
         if follows {
             state.process.watch(&self.tell);
         }
@@ -721,6 +740,9 @@ impl Terminals {
         let live = follows.then(|| {
             frame["live"] = json!(true);
             frame["attempts"] = json!(attempt.is_some());
+            if builds {
+                frame["changes"] = json!(CHANGES);
+            }
             live::Live::new(frame["next"].as_u64().unwrap_or_default(), Instant::now())
         });
         self.leases.insert(
@@ -743,6 +765,7 @@ impl Terminals {
                 attempt,
                 held: None,
                 compressed,
+                sent: builds.then(Arc::default),
                 size,
             },
         );
@@ -891,6 +914,12 @@ impl Terminals {
         lease.size = window(peer, state, request, lease.size);
         if let Some(live) = &mut lease.live {
             live.confirmed(after);
+            if let Some(sent) = &lease.sent {
+                sent.lock().unwrap().confirmed(after);
+                if request["whole"] == true {
+                    live.whole();
+                }
+            }
             live.notice = notice.or(live.notice.take());
             let sent = live.sent();
             return Ok((operation != "sync").then(|| (lease.word(id, sent), None)));
@@ -1099,8 +1128,48 @@ impl std::fmt::Display for Unfit {
 
 impl std::error::Error for Unfit {}
 
+/// The rows of a screen and all that follows them.
+fn drawn(frame: &Frame, cursor: CursorShape, pastes: bool) -> Result<Rows> {
+    let mut end = terminal_ansi::cursor(frame);
+    // Standard DECSCUSR travels in the same snapshot on old and new
+    // devices. Each viewer schedules blinking on its own display clock.
+    if frame.cursor.is_some() {
+        end.push_str(match cursor {
+            CursorShape::Block => "\x1b[1 q",
+            CursorShape::Bar => "\x1b[5 q",
+            CursorShape::Underline => "\x1b[3 q",
+        });
+    }
+    if pastes {
+        // The viewer sends a paste the way the program takes it.
+        end.push_str("\x1b[?2004h");
+    }
+    let cols = frame.rows.first().map_or(0, Vec::len);
+    Ok(Rows::new(cols as u16, terminal_ansi::rows(frame)?, end))
+}
+
 /// A screen full of colors loses them before it is refused. This takes longer
 /// than a key may wait, so never call it while the host holds its table.
+/// `goes` puts the rows into a message and tells whether they fit.
+fn fitted(
+    frame: &Frame,
+    cursor: CursorShape,
+    pastes: bool,
+    mut goes: impl FnMut(Rows) -> Result<bool>,
+) -> Result<()> {
+    let mut frame = Cow::Borrowed(frame);
+    for plain in [false, true] {
+        if plain {
+            frame.to_mut().plain();
+        }
+        if goes(drawn(&frame, cursor, pastes)?)? {
+            return Ok(());
+        }
+    }
+    anyhow::bail!(Unfit("This terminal screen is too large"))
+}
+
+/// A screen for a viewer that shows each one by itself.
 fn picture(
     response: &mut Value,
     frame: &Frame,
@@ -1108,54 +1177,72 @@ fn picture(
     pastes: bool,
     compressed: bool,
 ) -> Result<()> {
-    #[cfg(test)]
-    unsent::writes();
-    let mut frame = Cow::Borrowed(frame);
-    for plain in [false, true] {
-        if plain {
-            frame.to_mut().plain();
+    fitted(frame, cursor, pastes, |rows| {
+        packed(response, rows.text(), compressed)
+    })
+}
+
+/// The same for a viewer that puts its screens together. It gets only the
+/// rows that changed since the last one that it confirmed. What went out
+/// without colors is compared without them too.
+fn change(
+    response: &mut Value,
+    sent: &mut Sent,
+    number: u64,
+    frame: &Frame,
+    view: ScreenView,
+) -> Result<()> {
+    let marks = shortened(view.marks);
+    fitted(frame, view.cursor, view.pastes, |rows| {
+        let new = togle_native_reach::Shown {
+            number,
+            scrolled: view.scrolled,
+            rows,
+            marks: marks.clone(),
+        };
+        let (about, text) = sent.next(&new);
+        let fits = new.rows.text().len() <= SCREEN && packed(response, text, true)?;
+        if fits {
+            if about["marks"] != true {
+                merge(response, json!(marks));
+            }
+            response["rows"] = about;
+            sent.keep(new);
         }
-        let mut viewport = ansi(&*frame)?;
-        // Standard DECSCUSR travels in the same snapshot on old and new
-        // devices. Each viewer schedules blinking on its own display clock.
-        if frame.cursor.is_some() {
-            viewport.push_str(match cursor {
-                CursorShape::Block => "\x1b[1 q",
-                CursorShape::Bar => "\x1b[5 q",
-                CursorShape::Underline => "\x1b[3 q",
-            });
-        }
-        if pastes {
-            // The viewer sends a paste the way the program takes it.
-            viewport.push_str("\x1b[?2004h");
-        }
-        if viewport.len() <= if compressed { SMALL } else { PLAIN } {
-            response["data"] = Value::String(viewport);
-            return Ok(());
-        }
-        ensure!(
-            compressed,
-            Unfit("Update this phone to display the terminal")
-        );
-        if viewport.len() > SCREEN {
-            continue;
-        }
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(viewport.as_bytes())?;
-        let data = STANDARD.encode(encoder.finish()?);
-        if data.len() <= MESSAGE {
-            response["data"] = Value::String(data);
-            response["compressed"] = json!(true);
-            return Ok(());
-        }
+        Ok(fits)
+    })
+}
+
+/// Puts this text into the message, if it fits.
+fn packed(response: &mut Value, text: String, compressed: bool) -> Result<bool> {
+    if text.len() <= if compressed { SMALL } else { PLAIN } {
+        response["data"] = Value::String(text);
+        return Ok(true);
     }
-    anyhow::bail!(Unfit("This terminal screen is too large"))
+    ensure!(
+        compressed,
+        Unfit("Update this phone to display the terminal")
+    );
+    if text.len() > SCREEN {
+        return Ok(false);
+    }
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(text.as_bytes())?;
+    let data = STANDARD.encode(encoder.finish()?);
+    let fits = data.len() <= MESSAGE;
+    if fits {
+        response["data"] = Value::String(data);
+        response["compressed"] = json!(true);
+    }
+    Ok(fits)
 }
 
 fn links(response: &mut Value, marks: TerminalMarks) {
-    if !marks.wrapped.is_empty() {
-        response["wrapped"] = json!(marks.wrapped);
-    }
+    merge(response, json!(shortened(marks)));
+}
+
+/// Only as many links as fit beside the screen.
+fn shortened(mut marks: TerminalMarks) -> TerminalMarks {
     let mut room = LINKS;
     let fits = marks.links.into_iter().take_while(|link| {
         let size = link.url.len() + 48;
@@ -1163,10 +1250,8 @@ fn links(response: &mut Value, marks: TerminalMarks) {
         room = room.saturating_sub(size);
         fits
     });
-    let links: Vec<_> = fits.collect();
-    if !links.is_empty() {
-        response["links"] = json!(links);
-    }
+    marks.links = fits.collect();
+    marks
 }
 
 /// Replies to requests such as history and tab edits travel independently
@@ -1204,6 +1289,7 @@ mod tests {
     use super::*;
     use flate2::read::DeflateDecoder;
     use std::{collections::VecDeque, io::Read as _};
+    use togle_native_reach::Screens;
     use togle_session::{Cell, CellStyle, ColorSource, Rgb, TerminalLink};
 
     #[test]
@@ -1373,8 +1459,165 @@ mod tests {
         Ok(())
     }
 
+    /// The message of this screen to a device that puts its screens together.
+    fn sends(sent: &mut Sent, number: u64, frame: &Frame, view: &ScreenView) -> Result<Value> {
+        let (cols, rows) = (frame.rows[0].len(), frame.rows.len());
+        let mut message = json!({"next": number, "scrolled": view.scrolled,
+            "size": {"cols": cols, "rows": rows}});
+        change(&mut message, sent, number, frame, view.clone())?;
+        Ok(message)
+    }
+
+    /// The text of a screen for a device that shows each one by itself.
+    fn alone(frame: &Frame, view: &ScreenView) -> Result<String> {
+        let mut sent = json!({});
+        picture(&mut sent, frame, view.cursor, view.pastes, true)?;
+        let data = sent["data"].as_str().context("No text")?;
+        if sent["compressed"] != true {
+            return Ok(data.to_owned());
+        }
+        let mut text = String::new();
+        DeflateDecoder::new(STANDARD.decode(data)?.as_slice()).read_to_string(&mut text)?;
+        Ok(text)
+    }
+
     #[test]
-    fn a_large_screen_reaches_another_device_even_without_its_colors() {
+    fn a_screen_from_its_changed_rows_looks_like_the_one_on_its_host() -> Result<()> {
+        let Some(path) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let load = || unsafe { togle_native_ghostty::Terminal::load(Path::new(&path), 30, 6) };
+        let (mut host, mut device) = (load()?, load()?);
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        let red = format!("\x1b[41;1m{}\x1b[0m\r\n", "x".repeat(30));
+        let first = "雪雪 x\u{301} snow\r\n\x1b[32mgreen\x1b[0m and plain\r\nthe last row";
+        let mut changes = 0;
+        const RED_IS_GREEN: &str = "\x1b]4;1;rgb:00/ff/00\x1b\\";
+        for (number, drawn) in [
+            format!("{red}{first}"),
+            // Another wide letter in color, and the row ends without one.
+            "\x1b[2;1H\x1b[44m雪\x1b[0m!".into(),
+            // A row that is full of color.
+            "\x1b[3;1H\x1b[1;7mnew words to the end of row 3!\x1b[0m".into(),
+            // Another color for the same number changes no row.
+            RED_IS_GREEN.into(),
+            "\x1b[4;9Hx\u{301}".into(),
+            "\x1b[1;1H\x1b[2K".into(),
+            // Three lines scroll out, and one comes in.
+            "\x1b[6;1H\r\n\r\n\r\nprinted".into(),
+            // A program takes the whole screen and gives it back.
+            "\x1b[?1049h\x1b[2J\x1b[1;1H\x1b[45mother\x1b[0m".into(),
+            "\x1b[?1049l".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            host.write(drawn.as_bytes());
+            let (frame, view) = host.screen()?;
+            let number = number as u64 + 1;
+            let message = sends(&mut sent, number, &frame, &view)?;
+            changes += usize::from(!message["rows"]["base"].is_null());
+            if drawn == RED_IS_GREEN {
+                assert!(message["rows"]["base"] == number - 1);
+                assert!(message["rows"]["at"].is_null(), "{message}");
+            }
+            let whole = screens.take(&message)?.context("A late screen")?;
+            sent.confirmed(number);
+            assert_eq!(whole["data"], alone(&frame, &view)?);
+            device.write(whole["data"].as_str().unwrap().as_bytes());
+            let shown = device.frame()?;
+            assert_eq!(shown.cursor, frame.cursor, "{number}");
+            for (own, other) in frame.rows.iter().flatten().zip(shown.rows.iter().flatten()) {
+                assert_eq!(own.style, other.style, "{number}");
+                assert_eq!(own.text.trim(), other.text.trim(), "{number}");
+            }
+        }
+        assert!(changes >= 5, "{changes}");
+        Ok(())
+    }
+
+    fn noise(at: usize) -> u32 {
+        ((at as u32 + 1).wrapping_mul(2_654_435_761) >> 16) % 26
+    }
+
+    #[test]
+    fn a_letter_in_a_large_window_costs_one_row() -> Result<()> {
+        let cell = |x: usize, y: usize| Cell {
+            style: CellStyle {
+                foreground: ColorSource::Palette((x / 7 % 9) as u8),
+                ..CellStyle::default()
+            },
+            // Letters that hardly repeat, as in real text.
+            text: char::from(b'a' + noise(x + 313 * y) as u8).into(),
+            foreground: Rgb::default(),
+            background: Rgb::default(),
+            selected: false,
+        };
+        let rows = (0..86).map(|y| (0..313).map(|x| cell(x, y)).collect());
+        let mut frame = Frame {
+            rows: rows.collect(),
+            background: Rgb::default(),
+            cursor: Some((4, 85)),
+        };
+        let view = ScreenView {
+            pastes: true,
+            marks: TerminalMarks {
+                links: Vec::new(),
+                wrapped: vec![3],
+            },
+            ..ScreenView::default()
+        };
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        let whole = sends(&mut sent, 7, &frame, &view)?;
+        assert_eq!(whole["wrapped"], json!([3]));
+        let shown = screens.take(&whole)?.context("A late screen")?;
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        sent.confirmed(7);
+        frame.rows[85][4].text = "!".into();
+        frame.cursor = Some((5, 85));
+        let letter = sends(&mut sent, 8, &frame, &view)?;
+        assert_eq!(letter["rows"]["at"], json!([85]));
+        assert!(letter["wrapped"].is_null());
+        let (letter_bytes, bytes) = (letter.to_string().len(), whole.to_string().len());
+        assert!(letter_bytes * 8 < bytes, "{letter_bytes} of {bytes}");
+        let shown = screens.take(&letter)?.context("A late screen")?;
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        assert_eq!(shown["wrapped"], json!([3]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_screen_without_its_colors_is_one_to_build_on() -> Result<()> {
+        let mut frame = colorful();
+        let view = ScreenView::default();
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        for number in 1..4 {
+            let message = sends(&mut sent, number, &frame, &view)?;
+            assert_eq!(message["rows"]["base"].is_null(), number == 1);
+            let shown = screens.take(&message)?.context("A late screen")?;
+            let text = shown["data"].as_str().context("No text")?;
+            assert!(!text.contains(";2;"));
+            assert_eq!(text, alone(&frame, &view)?);
+            sent.confirmed(number);
+            frame.rows[9][number as usize].text = "!".into();
+        }
+        // The colors come back with a screen that has room for them.
+        for cell in frame.rows.iter_mut().skip(1).flatten() {
+            cell.style = CellStyle::default();
+        }
+        let message = sends(&mut sent, 4, &frame, &view)?;
+        let shown = screens.take(&message)?.context("A late screen")?;
+        assert!(
+            shown["data"]
+                .as_str()
+                .is_some_and(|text| text.contains(";2;"))
+        );
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        Ok(())
+    }
+
+    /// More colors than fit one message.
+    fn colorful() -> Frame {
         let cell = |x: u32, y: u32| Cell {
             style: CellStyle {
                 foreground: ColorSource::Direct,
@@ -1387,11 +1630,16 @@ mod tests {
             selected: false,
         };
         let rows = (0..110).map(|y| (0..426).map(|x| cell(x, y)).collect());
-        let frame = Frame {
+        Frame {
             rows: rows.collect(),
             background: Rgb(0, 0, 0),
             cursor: Some((3, 4)),
-        };
+        }
+    }
+
+    #[test]
+    fn a_large_screen_reaches_another_device_even_without_its_colors() {
+        let frame = colorful();
         let mut sent = json!({});
         picture(&mut sent, &frame, CursorShape::Bar, true, true).unwrap();
         let bytes = STANDARD.decode(sent["data"].as_str().unwrap()).unwrap();

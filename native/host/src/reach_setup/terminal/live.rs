@@ -112,6 +112,12 @@ impl Live {
         }
     }
 
+    /// The viewer lacks the screen on which the next one builds.
+    pub fn whole(&mut self) {
+        self.open.clear();
+        self.again = true;
+    }
+
     pub fn changed(&mut self, now: Instant) {
         self.noticed.get_or_insert(now);
     }
@@ -165,8 +171,7 @@ impl Live {
         }
         self.busy = None;
         if self.lost().is_some_and(|at| at <= now) {
-            self.open.clear();
-            self.again = true;
+            self.whole();
         }
         let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
         due(self.screen(now)) || due(self.word())
@@ -319,6 +324,20 @@ mod tests {
         assert!(!live.wants(last + STREAMING));
         live.confirmed(live.sent());
         assert!(live.wants(last + STREAMING));
+    }
+
+    #[test]
+    fn a_viewer_that_asks_for_a_whole_screen_gets_it_at_once_and_once() {
+        let (mut live, at) = quiet();
+        assert!(!live.wants(at));
+        live.whole();
+        assert_eq!(live.after(), None, "even if the program drew nothing new");
+        assert!(live.due(at) <= at && live.wants(at));
+        live.drawn(Some(1), at);
+        assert_eq!(live.after(), Some(1));
+        assert!(!live.wants(at + ms(900)));
+        live.confirmed(1);
+        assert!(!live.wants(at + LOST));
     }
 
     #[test]

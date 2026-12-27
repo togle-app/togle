@@ -12,7 +12,7 @@ use std::{
     io::Read,
     time::{Duration, Instant},
 };
-use togle_native_reach::{LiveTerminal, Screens};
+use togle_native_reach::{CHANGES, LiveTerminal, Screens};
 use togle_session::{
     INPUT_BYTES, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Reply,
     SharedTerminalPane, TerminalMarks, Wheel,
@@ -142,6 +142,10 @@ impl Reads {
         );
         let mut request = json!({"op": "open", "task": task, "screenCompression": true,
             "live": live, "attempts": live});
+        if live {
+            // This computer puts each screen together from what changed.
+            request["changes"] = json!(CHANGES);
+        }
         if let Some(pane) = pane {
             ensure!(valid_pane(&pane), "Invalid split");
             request["shell"] = json!(pane);
@@ -689,7 +693,7 @@ mod tests {
 
     #[test]
     fn the_first_screen_is_one_that_the_host_can_build_on() {
-        use togle_native_reach::{CHANGES, Rows, Sent, Shown};
+        use togle_native_reach::{Rows, Sent, Shown};
         let now = Instant::now();
         let mut host = Sent::default();
         let mut shows = |number, words: &str| {
