@@ -27,7 +27,10 @@ pub(crate) fn clock_time(at: Option<u64>) -> Option<String> {
 /// Seconds for a moving sign, or nothing while it should rest: out of sight,
 /// in a window without the focus, or for someone who wants no motion.
 pub(crate) fn clock(ui: &Ui, rect: egui::Rect) -> Option<f64> {
-    if ui.style().animation_time <= 0. || !ui.is_rect_visible(rect) || !ui.input(|i| i.focused) {
+    // Each new surface on Android gets a new input state, which starts without
+    // the focus. The window itself says in every frame whether it has it.
+    let focused = ui.input(|input| input.viewport().focused.unwrap_or(input.focused));
+    if ui.style().animation_time <= 0. || !ui.is_rect_visible(rect) || !focused {
         return None;
     }
     crate::canvas::after(ui.ctx(), STEP);
@@ -45,5 +48,29 @@ mod tests {
         }
         let at = 1_783_942_718_201;
         assert_eq!(local_time(Some(at)).unwrap().timestamp_millis(), at as i64);
+    }
+
+    #[test]
+    fn a_sign_moves_when_the_window_says_that_it_has_the_focus() {
+        let moves = |window: Option<bool>, input: bool| {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput {
+                focused: input,
+                ..Default::default()
+            };
+            let root = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            root.focused = window;
+            let mut moves = false;
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    moves = clock(ui, ui.max_rect()).is_some();
+                });
+            });
+            moves
+        };
+        assert!(moves(Some(true), false), "a new input state on Android");
+        assert!(!moves(Some(false), true), "another window has the focus");
+        assert!(moves(None, true), "only the input knows it");
+        assert!(!moves(None, false), "only the input knows it");
     }
 }
