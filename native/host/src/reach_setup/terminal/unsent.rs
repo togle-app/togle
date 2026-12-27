@@ -5,7 +5,7 @@ use super::{change, gone, links, picture, refused, turned_out};
 use crate::renderer::Snapshot;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use togle_native_reach::Sent;
 
 /// The notes come out only together with their picture.
@@ -15,8 +15,8 @@ pub(crate) struct Unsent {
     shot: Option<Shot>,
 }
 
-/// The same with its text. The right to see it can end while that is written,
-/// so the host looks once more before the notes go out.
+/// The same with its text. The right to see it can end while that is written.
+/// Then the host looks once more before the notes go out.
 pub(crate) struct Written {
     notes: Vec<Value>,
     /// Where the picture in them comes from.
@@ -26,6 +26,8 @@ pub(crate) struct Written {
 /// The view that a picture comes from.
 pub(super) struct Source {
     pub lease: String,
+    /// Gone as soon as that view is.
+    pub here: Weak<()>,
     /// The request that it answers. The host sends other pictures by itself.
     pub request: Option<String>,
     /// The view ends if its device can't show the picture.
@@ -93,6 +95,13 @@ impl Written {
     /// The view whose picture is in the notes.
     pub(crate) fn lease(&self) -> Option<&str> {
         Some(&self.source.as_ref()?.lease)
+    }
+
+    /// Whether the notes can go out without another look at the host. Their
+    /// view is still there, and it goes on.
+    pub(crate) fn settled(&self) -> bool {
+        let source = self.source.as_ref();
+        source.is_none_or(|source| !source.ends && source.here.strong_count() > 0)
     }
 
     /// Whether that view is over, because its device can't show the picture.
@@ -174,7 +183,8 @@ mod tests {
     use super::*;
     use togle_session::{Cell, CellStyle, Frame, Rgb, Screen};
 
-    fn shot(cols: usize, request: Option<&str>, ends: bool) -> Shot {
+    /// `here` belongs to the view that it comes from.
+    fn shot(here: &Arc<()>, cols: usize, request: Option<&str>, ends: bool) -> Shot {
         let cell = Cell {
             style: CellStyle::default(),
             text: "x".into(),
@@ -190,6 +200,7 @@ mod tests {
         Shot {
             source: Source {
                 lease: "view".into(),
+                here: Arc::downgrade(here),
                 request: request.map(str::to_owned),
                 ends,
             },
@@ -213,8 +224,11 @@ mod tests {
             json!({"kind": "terminal-output", "frame": frame}),
             json!({"kind": "terminal-response", "id": "keys", "frame": frame}),
         ];
-        let written = Unsent::new(notes, Some(shot(20, Some("keys"), false))).written();
+        let here = Arc::default();
+        let shot = shot(&here, 20, Some("keys"), false);
+        let written = Unsent::new(notes, Some(shot)).written();
         assert!(written.lease() == Some("view") && !written.ends());
+        assert!(written.settled());
         let notes = written.notes();
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0]["kind"], "terminal-output");
@@ -228,20 +242,35 @@ mod tests {
     fn a_picture_that_a_device_cannot_show_never_goes_out_as_an_empty_one() {
         let note = || vec![json!({"kind": "terminal-output", "frame": {"next": 4}})];
         // The host sent it by itself, so the view ends.
-        let written = Unsent::new(note(), Some(shot(400, None, true))).written();
+        let here = Arc::default();
+        let written = Unsent::new(note(), Some(shot(&here, 400, None, true))).written();
         assert!(written.lease() == Some("view") && written.ends());
+        // The host still has to end it.
+        assert!(!written.settled());
         let notes = written.notes();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0]["lease"], "view");
         assert!(notes[0]["error"].is_string() && notes[0]["frame"].is_null());
         // A page of earlier rows is refused, and the view goes on.
-        let page = shot(400, Some("page"), false);
+        let page = shot(&here, 400, Some("page"), false);
         let written = Unsent::new(note(), Some(page)).written();
-        assert!(!written.ends());
+        assert!(!written.ends() && written.settled());
         let notes = written.notes();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0]["kind"], "terminal-response");
         assert_eq!(notes[0]["id"], "page");
         assert!(notes[0]["error"].is_string() && notes[0]["frame"].is_null());
+    }
+
+    #[test]
+    fn the_host_looks_again_only_if_the_view_is_over() {
+        // Notes without a picture never wait.
+        assert!(Unsent::from(json!({"closed": true})).written().settled());
+        let here = Arc::default();
+        let note = json!({"kind": "terminal-output", "frame": {"next": 4}});
+        let written = Unsent::new(vec![note], Some(shot(&here, 20, None, true))).written();
+        assert!(written.settled());
+        drop(here);
+        assert!(!written.settled());
     }
 }

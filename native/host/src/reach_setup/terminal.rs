@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write as _,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use togle_native_reach::{CHANGES, DeviceKind, Rows, Sent};
@@ -141,6 +141,9 @@ struct Lease {
     /// they have a lock of their own.
     sent: Option<Arc<Mutex<Sent>>>,
     size: Option<(u16, u16)>,
+    /// Goes with the view. Whoever writes the text of a picture sees by this
+    /// that the view is over, also without the host.
+    here: Arc<()>,
 }
 
 struct Burst {
@@ -208,6 +211,7 @@ impl Lease {
             compressed: true,
             sent: None,
             size: None,
+            here: Arc::default(),
         }
     }
 }
@@ -487,6 +491,7 @@ impl Terminals {
             return Ok(Some(refusal.into()));
         }
         let (compressed, before) = (lease.compressed, lease.sent.clone());
+        let here = Arc::downgrade(&lease.here);
         let live = lease.live.as_mut().context(DISCONNECTED)?;
         let looks = live.looks(now);
         if looks && let Some(agent) = access.agents.get(&lease.session) {
@@ -526,6 +531,7 @@ impl Terminals {
             merge(&mut frame, shown);
             let source = Source {
                 lease: id.to_owned(),
+                here,
                 request: None,
                 ends: true,
             };
@@ -698,6 +704,7 @@ impl Terminals {
         let before = before.and_then(|own| own.sent.clone());
         let source = Source {
             lease: lease.to_owned(),
+            here: own.map_or_else(Weak::new, |own| Arc::downgrade(&own.here)),
             request: Some(id.to_owned()),
             ends: operation == "open",
         };
@@ -783,6 +790,7 @@ impl Terminals {
                 compressed,
                 sent: builds.then(Arc::default),
                 size,
+                here: Arc::default(),
             },
         );
         Ok(Some((frame, picture)))
