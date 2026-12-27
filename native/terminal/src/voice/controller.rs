@@ -192,7 +192,10 @@ impl Controller {
             SpeechPlace::Computer => matches!(state.speech, SpeechState::Missing { .. }),
             SpeechPlace::Online => false,
         };
-        self.view.hold = self.holds && self.settings.press == Press::Hold;
+        // A dictation that is under way ends as it began.
+        if self.job.is_none() {
+            self.view.hold = self.holds && self.settings.press == Press::Hold;
+        }
     }
 
     /// The keys as Settings writes them, and whether another app has them.
@@ -977,6 +980,20 @@ mod tests {
         }
     }
 
+    fn state(press: Press) -> VoiceState {
+        VoiceState {
+            settings: VoiceSettings {
+                press,
+                ..VoiceSettings::default()
+            },
+            vocabulary: Default::default(),
+            speech: SpeechState::Asleep,
+            online: None,
+            editor: None,
+            setup: None,
+        }
+    }
+
     struct Stage {
         controller: Controller,
         system: Pretend,
@@ -987,17 +1004,7 @@ mod tests {
         fn new(press: Press) -> Self {
             let now = Instant::now();
             let mut controller = Controller::new(true, now);
-            controller.known(&VoiceState {
-                settings: VoiceSettings {
-                    press,
-                    ..VoiceSettings::default()
-                },
-                vocabulary: Default::default(),
-                speech: SpeechState::Asleep,
-                online: None,
-                editor: None,
-                setup: None,
-            });
+            controller.known(&state(press));
             Self {
                 controller,
                 system: Pretend::default(),
@@ -1114,6 +1121,22 @@ mod tests {
         assert_eq!(stage.shows(), (BarPhase::Done, "Text entered"));
         assert_eq!(stage.controller.recent(), ["Two boxes."]);
         assert!(!stage.controller.active());
+    }
+
+    /// After a restart the settings come later than the first press.
+    #[test]
+    fn settings_that_arrive_during_a_dictation_keep_its_field() {
+        let mut stage = Stage::new(Press::Hold);
+        stage.controller.toggle(stage.now, &mut stage.system);
+        stage.system.take();
+        stage.noted(notepad());
+        stage.controller.known(&state(Press::Hold));
+        stage.controller.toggle(stage.now, &mut stage.system);
+        assert_eq!(stage.system.take(), "finish");
+        assert_eq!(
+            stage.status(DictationPhase::Ready, "words"),
+            "esc false | enter words in notepad"
+        );
     }
 
     #[test]
