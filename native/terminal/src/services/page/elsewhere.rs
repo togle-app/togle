@@ -7,7 +7,7 @@ use crate::services::{
 };
 use eframe::egui::Context;
 use togle_native_host::Client;
-use togle_native_terminal::pages::accounts::Area;
+use togle_native_terminal::{lend, pages::accounts::Area};
 use togle_session::{Action, AgentProfile, Service};
 
 /// What the dialog of one agent came to.
@@ -38,10 +38,17 @@ impl ServicePanel {
         workers: &[&AgentProfile],
         computers: bool,
     ) -> AgentDialog {
-        let Some(shown) = self.desk.agent.take() else {
-            return AgentDialog::Closed;
-        };
-        match self.show_agent(ctx, client, shown, workers, computers) {
+        let mut left = None;
+        lend::open(
+            self,
+            |panel| &mut panel.desk.agent,
+            |panel, shown| {
+                left = panel.show_agent(ctx, client, shown.clone(), workers, computers);
+                // The dialog is in its place again when it stays.
+                false
+            },
+        );
+        match left {
             Some(left) => left,
             None if self.desk.agent.is_some() => AgentDialog::Open,
             None => AgentDialog::Closed,
