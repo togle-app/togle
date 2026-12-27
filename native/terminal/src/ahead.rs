@@ -670,12 +670,15 @@ impl Ahead {
         self.answered(self.shown);
         // Enter or Ctrl+C from before this screen can have ended the line. Then
         // this is the next prompt. It looks like the one from before, so the
-        // letters of the old line need a new proof.
+        // letters of the old line need a new proof. A command can end like a
+        // prompt, for example with `>`, but then its letters are in the row.
         let ended = |open: &Open| !open.key.goes_on() && self.came > Some(open.at);
+        let bare = |way: &Way| way.words.typed == 0;
         if self
             .base
             .as_ref()
             .is_some_and(|base| base.prompt().is_some())
+            && self.ways.iter().any(bare)
             && self.open.iter().any(ended)
         {
             self.proven = None;
