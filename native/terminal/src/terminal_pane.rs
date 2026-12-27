@@ -242,6 +242,11 @@ impl Pane {
         self.screen.wants_files = true;
     }
 
+    /// It waits for files that someone still chooses.
+    pub(crate) fn chooses(&self) -> bool {
+        self.screen.chooses()
+    }
+
     /// The program is there and takes keys.
     pub(crate) fn runs(&self) -> bool {
         !self.follow_failed && self.live.as_ref().is_some_and(|live| !live.ended)
@@ -411,7 +416,9 @@ impl Pane {
                 Ok(paths) => {
                     let paste = togle_native_terminal::keyboard::paste;
                     words += &paste(&paths, self.screen.view.pastes);
-                    response.request_focus();
+                    if !touched.elsewhere {
+                        response.request_focus();
+                    }
                 }
                 Err(error) => self
                     .screen

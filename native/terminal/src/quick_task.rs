@@ -528,7 +528,8 @@ impl QuickTask {
             folder,
         };
         let ask = self.draw(ctx, &around)?;
-        self.answer(ask, client, setup, folder).filter(|_| page)
+        self.answer(ctx, ask, client, setup, folder)
+            .filter(|_| page)
     }
 
     /// Looks whether a start or a message that is under way has arrived.
@@ -646,6 +647,7 @@ impl QuickTask {
 
     fn answer(
         &mut self,
+        ctx: &egui::Context,
         ask: Ask,
         client: &mut Client,
         setup: &mut LocalSetup,
@@ -656,8 +658,8 @@ impl QuickTask {
                 let job = self.prepare(&mut |action| refresh::call(client, action), folder)?;
                 return self.run_job(client, job);
             }
-            Ask::ChooseFiles => self.picking.choose_files(),
-            Ask::ChooseFolder => self.picking.choose_folder(Some(self.folder(folder))),
+            Ask::ChooseFiles => self.picking.choose_files(ctx),
+            Ask::ChooseFolder => self.picking.choose_folder(ctx, self.folder(folder)),
             Ask::Screenshot => {
                 let problem = self.draft.screenshot.start().err();
                 self.fail(problem);

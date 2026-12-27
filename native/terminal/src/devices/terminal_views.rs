@@ -41,8 +41,13 @@ impl Kept {
         for (_, terminals) in &mut self.0 {
             terminals.rest(client);
         }
-        let surplus = self.0.len().saturating_sub(BEHIND);
-        self.0.drain(..surplus);
+        // One that waits for files gets them, however many came after it.
+        let mut surplus = self.0.len().saturating_sub(BEHIND);
+        self.0.retain(|(_, terminals)| {
+            let goes = surplus > 0 && !terminals.chooses();
+            surplus -= usize::from(goes);
+            !goes
+        });
     }
 
     /// Nothing of a device that is no longer paired may stay.

@@ -14,6 +14,7 @@ mod thread;
 mod usage;
 
 use crate::{
+    file_dialog::Choosing,
     launcher::steady::Working,
     notes::{self, Tone},
     pane_sync::Opening,
@@ -36,7 +37,7 @@ use togle_native_terminal::{
     ui::{self as shared, Density, Earlier, ReplyDock},
 };
 use togle_session::{
-    Action, Chat, ChatPage, Prompt, Provider, Quote, Reply, SeenRequest, Session,
+    Action, Chat, ChatPage, ImageAttachment, Prompt, Provider, Quote, Reply, SeenRequest, Session,
     in_another_folder, keep_older,
 };
 
@@ -122,6 +123,19 @@ pub struct ChatPanel {
     pictures: images::Pictures,
     /// A picture on its way from the clipboard into the reply.
     pasting: crate::clipboard::Pasting,
+    /// A dialog of the system that someone opened from here.
+    choosing: Choosing<Wants>,
+}
+
+/// What a dialog of a conversation asks for.
+enum Wants {
+    /// Pictures for the reply.
+    Reply,
+    /// The same for the terminal of the earlier app.
+    #[cfg(windows)]
+    Original,
+    /// The place of a copy of this picture.
+    Copy { session: u64, image: u64 },
 }
 
 /// What the host gets after a frame. The draft is saved first.
@@ -169,6 +183,8 @@ struct Pressed {
     /// Saves the words of this window over the ones of another.
     keep: bool,
     files: Vec<PathBuf>,
+    /// Someone wants a copy of this picture, which this session has.
+    copy: Option<(u64, ImageAttachment)>,
 }
 
 impl Pressed {
@@ -285,6 +301,15 @@ impl ChatPanel {
             || self.yolo.is_open()
             || self.screenshot.has_unfinished_input()
             || self.requests.answering()
+    }
+
+    /// Someone still chooses a file for it.
+    pub fn chooses(&self) -> bool {
+        #[cfg(windows)]
+        if self.console.chooses() {
+            return true;
+        }
+        self.choosing.waits()
     }
 
     /// Brings a request into view.
@@ -412,6 +437,10 @@ impl ChatPanel {
                 self.view = None;
                 self.history = None;
                 self.pictures = images::Pictures::default();
+                // The number of a picture can mean another one now.
+                if matches!(self.choosing.place(), Some(Wants::Copy { .. })) {
+                    self.choosing = Choosing::default();
+                }
             }
         }
         self.steady = (!terminal && !client.knows_agent_states())
@@ -423,10 +452,50 @@ impl ChatPanel {
             session: session.id,
         };
         self.collect(line, client);
+        self.chosen(line, client);
         if let Some(snapshot) = self.reads.poll(ctx, self.post.version()) {
             self.snapshot(snapshot);
         }
         self.figures.follow(session, self.view.as_ref());
+    }
+
+    /// Takes what someone chose in a dialog that they opened from here. The
+    /// conversation doesn't have to be on the screen for it.
+    fn chosen(&mut self, line: Line<'_>, client: &Client) {
+        let later = match self.choosing.place() {
+            // The person decides first which words stay.
+            Some(Wants::Reply) => self.draft.conflict,
+            // What is on its way goes as it is.
+            #[cfg(windows)]
+            Some(Wants::Original) => self.console.sending,
+            Some(Wants::Copy { .. }) | None => false,
+        };
+        if later {
+            return;
+        }
+        let Some(answer) = self.choosing.take() else {
+            return;
+        };
+        let mut paths = answer.paths.into_iter();
+        match answer.place {
+            Wants::Reply => {
+                for file in paths.take(reply::PICTURES) {
+                    self.order(line, client, Order::Attach(Picture::File(file)));
+                }
+            }
+            #[cfg(windows)]
+            Wants::Original => self.console.attach(paths, reply::PICTURES),
+            Wants::Copy { session, image } => {
+                if let Some(destination) = paths.next() {
+                    let copy = Action::SaveCopiedImage {
+                        session,
+                        image,
+                        destination,
+                    };
+                    self.order(line, client, Order::Act(Box::new(copy)));
+                }
+            }
+        }
     }
 
     fn snapshot(&mut self, snapshot: Result<Chat, ()>) {
@@ -687,6 +756,12 @@ impl ChatPanel {
         };
         if let Some(before) = pressed.earlier {
             self.order(line, client, Order::Earlier(before));
+        }
+        if let Some((session, picture)) = pressed.copy {
+            let image = picture.id;
+            let dialog = images::place_of(&picture);
+            self.choosing
+                .open(ctx, dialog, Wants::Copy { session, image });
         }
         if pressed.keep || pressed.changed {
             self.error = None;

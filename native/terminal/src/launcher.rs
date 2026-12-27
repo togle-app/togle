@@ -579,6 +579,7 @@ impl Launcher {
         self.meetings.settle(ctx, &mut self.client);
         self.inbox.settle(ctx, &mut self.client);
         self.settle_asked(ctx);
+        self.take_chosen();
         if !unseen && self.reload_when_clean(ctx) {
             return;
         }

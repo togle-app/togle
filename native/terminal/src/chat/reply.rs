@@ -2,7 +2,9 @@
 //! waits for it and the reply box.
 mod page;
 
-use super::{Asked, ChatPanel, DESKTOP, Pressed, Request, Reveal, images, provider, requests};
+use super::{
+    Asked, ChatPanel, DESKTOP, Pressed, Request, Reveal, Wants, images, provider, requests,
+};
 use crate::clipboard::Pasting;
 use eframe::egui::{Id, Ui};
 pub(crate) use page::Echoes;
@@ -17,7 +19,7 @@ use togle_native_terminal::ui::{
 use togle_session::{Action, Chat, PairedQueue, Session, TurnControl};
 
 /// The most pictures that go with one message.
-const PICTURES: usize = 4;
+pub(super) const PICTURES: usize = 4;
 
 pub(super) struct Dock<'a> {
     pub panel: &'a mut ChatPanel,
@@ -239,7 +241,10 @@ impl Dock<'_> {
             Err(error) => self.panel.error = Some(error.to_string()),
         }
         match output.action {
-            Some(MessageAction::Attach) => self.pressed.files.extend(images::choose()),
+            Some(MessageAction::Attach) => {
+                let choosing = &mut self.panel.choosing;
+                choosing.open(ui.ctx(), images::choose(), Wants::Reply);
+            }
             Some(MessageAction::Send) => {
                 self.pressed.request = Some(match question {
                     Some(request) => Request::Answer(request),
@@ -346,7 +351,10 @@ impl Dock<'_> {
             Err(error) => console.message = Some(error.to_string()),
         }
         match result.action {
-            Some(MessageAction::Attach) => files.extend(images::choose()),
+            Some(MessageAction::Attach) => {
+                let choosing = &mut self.panel.choosing;
+                choosing.open(ui.ctx(), images::choose(), Wants::Original);
+            }
             Some(MessageAction::Send) if ready => {
                 match crate::local_console::reply(&console.draft, &console.files) {
                     Ok(keys) => console.send(keys, true),
@@ -359,11 +367,7 @@ impl Dock<'_> {
             Some(MessageAction::Talk) => press_talk(ui.ctx(), field),
             _ => {}
         }
-        for file in files {
-            if console.files.len() < PICTURES && !console.files.contains(&file) {
-                console.files.push(file);
-            }
-        }
+        console.attach(files, PICTURES);
     }
 }
 
