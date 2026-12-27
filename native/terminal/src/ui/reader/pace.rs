@@ -66,6 +66,10 @@ struct Window {
     pressed: bool,
     /// What someone typed in the field.
     typed: String,
+    /// The field is there.
+    field: bool,
+    /// It gets the keyboard with the next frame, there or not.
+    asks: bool,
     /// The terminal is open.
     open: bool,
     /// Another window is drawn in the middle of this one.
@@ -114,6 +118,8 @@ impl Window {
             button: "Start",
             pressed: false,
             typed: String::new(),
+            field: true,
+            asks: false,
             open: true,
             small: false,
             twice: false,
@@ -143,6 +149,7 @@ impl Window {
         let frame = self.page(first);
         let marks = TerminalMarks::default();
         let (button, open, small) = (self.button, self.open, self.small);
+        let (field, asks) = (self.field, std::mem::take(&mut self.asks));
         let (pressed, typed) = (&mut self.pressed, &mut self.typed);
         let output = self.ctx.run(input, |ctx| {
             let early = early.as_ref().filter(|_| ctx.current_pass_index() == 0);
@@ -159,7 +166,12 @@ impl Window {
             };
             CentralPanel::default().show(ctx, |ui| {
                 *pressed |= ui.button(button).clicked();
-                ui.add(TextEdit::singleline(typed).id(Id::new(FIELD)));
+                if asks {
+                    ui.memory_mut(|memory| memory.request_focus(Id::new(FIELD)));
+                }
+                if field {
+                    ui.add(TextEdit::singleline(typed).id(Id::new(FIELD)));
+                }
                 if open {
                     draw_selectable_terminal(ui, &grid, &mut Selection::default(), |_| {});
                 }
@@ -410,6 +422,23 @@ fn a_letter_in_a_terminal_makes_no_exception() {
     assert!(!window.frame(2, FRAME));
     assert!(!window.frame(3, FRAME));
     assert!(window.frame(4, 0.1));
+}
+
+/// A dialog gives its field the keyboard one frame before it draws it.
+#[test]
+fn the_focus_of_a_new_dialog_is_told_with_the_next_frame() {
+    let mut window = Window::new(120, 40);
+    window.field = false;
+    window.asks = true;
+    assert!(window.frame(1, 1.));
+    window.field = true;
+    assert!(!window.frame(2, FRAME));
+    assert!(window.frame(3, FRAME));
+    let state = window.tree.as_ref().expect("a tree").state();
+    assert_eq!(state.focus_id_in_tree(), NodeId(Id::new(FIELD).value()));
+    // After that the text keeps its pace.
+    assert!(!window.frame(4, FRAME));
+    assert!(!window.frame(5, FRAME));
 }
 
 #[test]

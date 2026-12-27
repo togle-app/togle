@@ -24,7 +24,7 @@ struct Reader {
     shown: HashMap<Id, Id>,
     /// When one of them last changed for the reader.
     changed: Option<f64>,
-    /// Who had the keyboard then.
+    /// Who had the keyboard then, as far as the reader knows.
     focus: Option<Id>,
     /// This frame lacks a text. The reader would lose the one that it has, so
     /// it hears nothing of the frame.
@@ -98,6 +98,10 @@ impl Plugin for Reader {
         let there = update.nodes.iter().any(|(id, _)| *id == update.focus);
         if !there && let Some(tree) = &update.tree {
             update.focus = tree.root;
+            if self.main {
+                // The control itself is news as soon as it is there.
+                self.focus = None;
+            }
         }
         close_texts(update);
     }
