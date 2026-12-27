@@ -646,13 +646,14 @@ impl WgpuWinitRunning<'_> {
         {
             return Ok(EventResult::RepaintAt(window_id, frame.min(device)));
         }
+        let blind = self.lost_graphics();
         let panic = match catch_unwind(AssertUnwindSafe(|| self.frame(window_id))) {
             Ok(result) => {
                 let mut shared = self.shared.borrow_mut();
                 let id = shared.viewport_from_window.get(&window_id).copied();
                 // A frame of another window says nothing about this one, and neither does a frame
-                // that came to no picture.
-                if id.is_some_and(|id| shared.graphics.take_drawn(id)) {
+                // that came to no picture, unless there is no device for one.
+                if blind || id.is_some_and(|id| shared.graphics.take_drawn(id)) {
                     self.failed_frames.remove(&window_id);
                 }
                 if shared.graphics.take_again() && matches!(result, Ok(EventResult::Wait)) {
@@ -679,7 +680,7 @@ impl WgpuWinitRunning<'_> {
                 .ok();
             }
         }
-        if lost {
+        if lost && !blind {
             // The app did nothing wrong. The next frame gets a new device.
             return Ok(EventResult::RepaintNext(window_id));
         }
@@ -730,7 +731,8 @@ impl WgpuWinitRunning<'_> {
         self.lost_graphics()
     }
 
-    /// Togle: makes the painter and its device anew, and gives them every window and image.
+    /// Togle: makes the painter and its device anew, and gives them the main window and every
+    /// image.
     /// While there is nothing to draw with, this tells when to try again.
     fn renew_graphics(&mut self) -> Result<Option<Instant>> {
         use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -763,16 +765,13 @@ impl WgpuWinitRunning<'_> {
         };
         empty(painter);
         let made = catch_unwind(AssertUnwindSafe(|| {
-            // The device has to suit the main window.
-            let root = viewports.get(&ViewportId::ROOT).into_iter();
-            let others = viewports.iter().filter(|(id, _)| **id != ViewportId::ROOT);
-            for viewport in root.chain(others.map(|(_, viewport)| viewport)) {
-                if let Some(window) = &viewport.window {
-                    let window = Some(Arc::clone(window));
-                    pollster::block_on(painter.set_window(viewport.ids.this, window))?;
-                }
-            }
-            Ok::<_, egui_wgpu::WgpuError>(())
+            // The device has to suit the main window. The others get their surface before their
+            // next picture, so their errors stay their own.
+            let root = viewports.get(&ViewportId::ROOT);
+            let window = root.and_then(|root| root.window.clone());
+            window.map_or(Ok(()), |window| {
+                pollster::block_on(painter.set_window(ViewportId::ROOT, Some(window)))
+            })
         }));
         // The computer can also sleep during the attempt, so its beginning counts.
         let too_long = graphics.outage(now).is_too_long(now);
@@ -1260,13 +1259,18 @@ impl Viewport {
                     log::error!("on set_window: viewport_id {viewport_id:?} {err}");
                 }
 
+                // Togle: another side than that of the main window would make the atlas of the
+                // letters anew in each frame. Without a device, only egui knows it.
+                let side = atlas_side(painter).unwrap_or_else(|| {
+                    egui_ctx.input_for(ViewportId::ROOT, |input| input.max_texture_side)
+                });
                 self.egui_winit = Some(egui_winit::State::new(
                     egui_ctx.clone(),
                     viewport_id,
                     event_loop,
                     Some(window.scale_factor() as f32),
                     event_loop.system_theme(),
-                    atlas_side(painter),
+                    Some(side),
                 ));
 
                 egui_winit::update_viewport_info(&mut self.info, egui_ctx, &window, true);

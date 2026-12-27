@@ -6,8 +6,8 @@
 //! go of it. While it is there, Vulkan can't end the surface, and the window gets no other one.
 //!
 //! What is different here:
-//! * `taken` holds the picture of a surface until it is shown. `let_go` frees it before the surfaces
-//!   end, in `set_window` without a window and when the painter goes.
+//! * `taken` holds the picture of a surface until it is shown. `let_go` frees it before a surface
+//!   ends, in `set_window` without a window, in `gc_viewports` and when the painter goes.
 //! * A surface is never larger than the device can draw, also when it is new.
 //! * `paint_and_update_textures` tells when there is nothing to draw on.
 //! * `set_window_unsafe` and `destroy` are gone, because nothing here uses them.
@@ -593,6 +593,14 @@ impl Painter {
     }
 
     pub fn gc_viewports(&mut self, active_viewports: &ViewportIdSet) {
+        // Togle: see `let_go`.
+        if self
+            .surfaces
+            .keys()
+            .any(|id| !active_viewports.contains(id))
+        {
+            self.let_go();
+        }
         self.surfaces.retain(|id, _| active_viewports.contains(id));
         self.depth_texture_view
             .retain(|id, _| active_viewports.contains(id));
