@@ -829,6 +829,8 @@ fn main() -> Result<()> {
         options,
         Box::new(move |context| {
             togle_native_terminal::theme::apply_desktop(&context.egui_ctx);
+            #[cfg(windows)]
+            file_dialog::stands_over(&context.egui_ctx, tray::WorkspaceWindow::of(context));
             if let Some(state) = &context.wgpu_render_state {
                 graphics::outlive_errors(state);
             }
@@ -939,6 +941,7 @@ mod desktop_macos;
 mod desktop_motion;
 mod devices;
 mod enter;
+mod file_dialog;
 mod geni;
 mod graphics;
 mod host_update;
