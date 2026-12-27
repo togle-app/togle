@@ -735,14 +735,7 @@ fn a_program_that_ends_with_259_has_ended() -> Result<()> {
 #[cfg(test)]
 #[test]
 fn a_quiet_session_is_hardly_looked_at() -> Result<()> {
-    // Both wait for input that never comes.
-    let (program, args) = if cfg!(windows) {
-        let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
-        (program, vec!["/D".into(), "/Q".into()])
-    } else {
-        (PathBuf::from("/bin/cat"), Vec::new())
-    };
-    let process = Process::spawn(7, program, args, std::env::temp_dir())?;
+    let process = waiting()?;
     let looks = || {
         let live = process.live.lock().unwrap();
         live.as_ref().map(|live| live.looks).context("It ended")
@@ -756,6 +749,61 @@ fn a_quiet_session_is_hardly_looked_at() -> Result<()> {
     Ok(())
 }
 
+/// A program that waits for input that never comes.
+#[cfg(test)]
+fn waiting() -> Result<Process> {
+    let (program, args) = if cfg!(windows) {
+        let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
+        (program, vec!["/D".into(), "/Q".into()])
+    } else {
+        (PathBuf::from("/bin/cat"), Vec::new())
+    };
+    Process::spawn(7, program, args, std::env::temp_dir())
+}
+
+#[cfg(test)]
+#[test]
+fn a_slow_look_does_not_cut_a_key() -> Result<()> {
+    let empty = Arc::new(Mutex::new(crate::cli::scripted::screen("❯ ")));
+    let mut process = waiting()?;
+    let typed = process.as_agent(Provider::Claude, Renderer::drawn(empty));
+    let agent = process.agent();
+    let began = Instant::now();
+    process.line.send(agent, b"\x1b".to_vec(), None, None)?;
+    let look = Look {
+        began,
+        ..process.line.look(Provider::Claude, None)
+    };
+    // The two halves of a key never come this far apart.
+    thread::sleep(Duration::from_millis(80));
+    let rest = b"[D\r".to_vec();
+    let notice = process.line.send(agent, rest, None, Some(&look))?;
+    // It is still the key that leaves an agent from an empty line.
+    assert!(notice.is_some());
+    assert_eq!(typed.try_iter().flatten().collect::<Vec<_>>(), b"\x1b\r");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn keys_that_wait_with_the_session_table_get_one_look() -> Result<()> {
+    let (renderer, asked, show) = Renderer::held();
+    let mut process = waiting()?;
+    let typed = process.as_agent(Provider::Claude, renderer);
+    let line = process.line();
+    thread::scope(|scope| -> Result<()> {
+        let sent = scope.spawn(|| process.send(b"\x04".to_vec()));
+        asked.recv()?;
+        // It draws all the time, so nobody can say what is in its line.
+        line.prints(b"more");
+        show.send(crate::cli::scripted::screen("❯ words"))?;
+        assert!(sent.join().unwrap()?.is_some());
+        Ok(())
+    })?;
+    assert!(asked.try_recv().is_err() && typed.try_recv().is_err());
+    Ok(())
+}
+
 #[cfg(test)]
 #[test]
 fn nobody_waits_while_the_terminal_of_an_ended_program_closes() -> Result<()> {
@@ -766,13 +814,7 @@ fn nobody_waits_while_the_terminal_of_an_ended_program_closes() -> Result<()> {
             let _ = self.1.recv();
         }
     }
-    let (program, args) = if cfg!(windows) {
-        let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
-        (program, vec!["/D".into(), "/Q".into()])
-    } else {
-        (PathBuf::from("/bin/cat"), Vec::new())
-    };
-    let mut process = Process::spawn(7, program, args, std::env::temp_dir())?;
+    let mut process = waiting()?;
     let (tell, closes) = mpsc::channel();
     let (go_on, waits) = mpsc::channel();
     let mut live = process.live.lock().unwrap();
@@ -1325,7 +1367,12 @@ impl Process {
                 .send(self.agent(), bytes.clone(), retry, look.as_ref());
             match (&sent, self.agent()) {
                 (Err(error), Some(agent)) if error.is::<LookFirst>() => {
-                    look = Some(self.line.look(agent, look));
+                    // Whoever calls this has the session table, so one look
+                    // has to do.
+                    look = Some(Look {
+                        count: Look::MOST,
+                        ..self.line.look(agent, look)
+                    });
                 }
                 _ => return sent,
             }
@@ -1457,7 +1504,9 @@ impl Line {
                 None => None,
             };
             let mut needed = false;
-            let filtered = next.filter_at(Instant::now(), provider, &bytes, || {
+            // A look takes no part in the time between two keys.
+            let now = look.map_or_else(Instant::now, |look| look.began);
+            let filtered = next.filter_at(now, provider, &bytes, || {
                 needed = true;
                 editor
             });
