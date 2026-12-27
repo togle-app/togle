@@ -16,6 +16,7 @@ use std::{
 };
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     pages::tasks::{
         Detail, Group, List, Mark, Nothing, Notice, Origin, Row, Suggestion, Tab, TasksAction,
     },
@@ -428,20 +429,24 @@ impl SuggestedPanel {
         let sorted = Id::new((self.filter(), self.folds.state(self.filter())));
         let current = self.current().cloned();
         let open = self.reads();
-        let mut front = std::mem::take(&mut self.front);
-        let canvas = Canvas::new(ui, &mut front, list, sorted, open, geni);
-        let order: Vec<_> = self.shown().iter().map(|row| row.key.clone()).collect();
-        let at = current
-            .as_ref()
-            .and_then(|row| order.iter().position(|key| *key == row.key));
-        let here = devices.here.to_owned();
-        let allowed = !self.missing;
-        let detail = current.as_ref().map_or(Detail::Empty, |row| {
-            let place = at.map(|at| (at + 1, order.len()));
-            Detail::Suggestion(Box::new(page(row, here.clone(), place, allowed)))
-        });
-        let actions = canvas.draw(ui, detail);
-        self.front = front;
+        let (actions, order, at) = lend::part(
+            self,
+            |tab| &mut tab.front,
+            |tab, front| {
+                let canvas = Canvas::new(ui, front, list, sorted, open, geni);
+                let order: Vec<_> = tab.shown().iter().map(|row| row.key.clone()).collect();
+                let at = current
+                    .as_ref()
+                    .and_then(|row| order.iter().position(|key| *key == row.key));
+                let here = devices.here.to_owned();
+                let allowed = !tab.missing;
+                let detail = current.as_ref().map_or(Detail::Empty, |row| {
+                    let place = at.map(|at| (at + 1, order.len()));
+                    Detail::Suggestion(Box::new(page(row, here, place, allowed)))
+                });
+                (canvas.draw(ui, detail), order, at)
+            },
+        );
 
         let mut rest = Vec::new();
         let mut followed = None;
@@ -482,9 +487,11 @@ impl SuggestedPanel {
                 (other, _) => rest.push(other),
             }
         }
-        let shown = std::mem::take(&mut self.front.shown);
-        shown.filter(|ui| self.filters(ui, &mut devices));
-        self.front.shown = shown;
+        lend::part(
+            self,
+            |tab| &mut tab.front.shown,
+            |tab, shown| shown.filter(|ui| tab.filters(ui, &mut devices)),
+        );
         (rest, followed)
     }
 

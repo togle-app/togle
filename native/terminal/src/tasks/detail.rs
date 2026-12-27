@@ -14,6 +14,7 @@ use std::{
 };
 use togle_native_host::Client;
 use togle_native_terminal::{
+    lend,
     pages::{
         computers::Place,
         jobs::{Plan, PlanKey},
@@ -201,9 +202,7 @@ impl TaskPanel {
         let current = self.current(&order);
         let list = self.list(sessions, current.as_ref());
         let sorted = self.sorted();
-        let mut front = std::mem::take(&mut self.front);
         let open = self.review_on_narrow && current.is_some();
-        let canvas = Canvas::new(ui, &mut front, list, sorted, open, around.geni);
         let pager = current
             .as_ref()
             .and_then(|task| review::Pager::locate(&order, task));
@@ -215,17 +214,23 @@ impl TaskPanel {
             place: pager.as_ref().map(review::Pager::shown),
         };
         let mut asked = Asked::default();
-        let shown = current.as_ref().filter(|_| canvas.shows_entry());
-        let actions = match shown {
-            Some(task @ TaskTarget::Local(id)) => {
-                self.local(ui, &mut stage, canvas, (task, *id), &mut asked)
-            }
-            Some(task @ TaskTarget::Shared(..)) => {
-                self.shared(ui, &mut stage, canvas, task, &mut asked)
-            }
-            None => canvas.draw(ui, Detail::Empty),
-        };
-        self.front = front;
+        let actions = lend::part(
+            self,
+            |panel| &mut panel.front,
+            |panel, front| {
+                let canvas = Canvas::new(ui, front, list, sorted, open, around.geni);
+                let shown = current.as_ref().filter(|_| canvas.shows_entry());
+                match shown {
+                    Some(task @ TaskTarget::Local(id)) => {
+                        panel.local(ui, &mut stage, canvas, (task, *id), &mut asked)
+                    }
+                    Some(task @ TaskTarget::Shared(..)) => {
+                        panel.shared(ui, &mut stage, canvas, task, &mut asked)
+                    }
+                    None => canvas.draw(ui, Detail::Empty),
+                }
+            },
+        );
 
         for action in actions {
             let action = self.turn(action, &mut asked);
@@ -267,33 +272,38 @@ impl TaskPanel {
         current: Option<&TaskTarget>,
         asked: &mut Asked,
     ) {
-        let shown = std::mem::take(&mut self.front.shown);
-        shown.filter(|ui| self.filters(ui, stage.sources.local));
-        let named = shown.row().and_then(|key| self.called(key));
-        if let Some(task) = named {
-            let choice = shown.row_menu(|ui| self.tools(ui, stage.sources, &task, false));
-            if let Some(choice) = choice.flatten() {
-                self.choose(stage, &task, choice, asked);
-            }
-        }
-        if let Some(task) = current {
-            let choice = shown.more(|ui| self.tools(ui, stage.sources, task, true));
-            if let Some(choice) = choice.flatten() {
-                self.choose(stage, task, choice, asked);
-            }
-            if let TaskTarget::Shared(device, id) = task {
-                let can = self.paired.can(device, *id, stage.sources.paired);
-                let agents = can.map(|can| can.agents).unwrap_or_default();
-                if agents.len() > 1 {
-                    let key = shown.agents(|ui| agent_menu(ui, &agents)).flatten();
-                    if let Some(key) = key {
-                        let to = PairedSelection::of(device.clone(), key);
-                        asked.leads = Some(Leads::Agent(AgentTarget::Shared(to)));
+        lend::part(
+            self,
+            |panel| &mut panel.front.shown,
+            |panel, shown| {
+                shown.filter(|ui| panel.filters(ui, stage.sources.local));
+                let named = shown.row().and_then(|key| panel.called(key));
+                if let Some(task) = named {
+                    let choice = shown.row_menu(|ui| panel.tools(ui, stage.sources, &task, false));
+                    if let Some(choice) = choice.flatten() {
+                        panel.choose(stage, &task, choice, asked);
                     }
                 }
-            }
-        }
-        self.front.shown = shown;
+                let Some(task) = current else {
+                    return;
+                };
+                let choice = shown.more(|ui| panel.tools(ui, stage.sources, task, true));
+                if let Some(choice) = choice.flatten() {
+                    panel.choose(stage, task, choice, asked);
+                }
+                if let TaskTarget::Shared(device, id) = task {
+                    let can = panel.paired.can(device, *id, stage.sources.paired);
+                    let agents = can.map(|can| can.agents).unwrap_or_default();
+                    if agents.len() > 1 {
+                        let key = shown.agents(|ui| agent_menu(ui, &agents)).flatten();
+                        if let Some(key) = key {
+                            let to = PairedSelection::of(device.clone(), key);
+                            asked.leads = Some(Leads::Agent(AgentTarget::Shared(to)));
+                        }
+                    }
+                }
+            },
+        );
     }
 
     /// Does what someone chose for a task.
@@ -454,18 +464,28 @@ impl TaskPanel {
                 small: canvas.room.detail() <= 545.,
                 focus: chosen && self.chosen && !covered,
             };
-            let mut chat = self.chats.take(session);
-            let TaskChat { panel, sent, .. } = &mut chat;
-            panel.refresh(ui.ctx(), stage.client, session);
-            let mut reading = std::mem::take(&mut self.reading);
-            let answered = panel.on_page(ui, stage.client, session, about, sent, |ui, talk| {
-                reading.draw(ui, canvas, talks(head, talk))
-            });
-            self.reading = reading;
-            // The conversation stays here when the agent runs again.
-            panel.take_resumed_cli();
-            let opens = panel.take_open_terminal() || answered.terminal;
-            self.chats.keep(chat);
+            let chat = self.chats.take(session);
+            let (answered, opens) = lend::taken(
+                self,
+                chat,
+                |tasks, TaskChat { panel, sent, .. }| {
+                    panel.refresh(ui.ctx(), stage.client, session);
+                    let answered = lend::part(
+                        tasks,
+                        |tasks| &mut tasks.reading,
+                        |_, reading| {
+                            panel.on_page(ui, stage.client, session, about, sent, |ui, talk| {
+                                reading.draw(ui, canvas, talks(head, talk))
+                            })
+                        },
+                    );
+                    // The conversation stays here when the agent runs again.
+                    panel.take_resumed_cli();
+                    let opens = panel.take_open_terminal() || answered.terminal;
+                    (answered, opens)
+                },
+                |tasks, chat| tasks.chats.keep(chat),
+            );
             self.in_sight = Some(session.id);
             self.answered(target, answered.sent, chosen && answered.focused);
             if opens {
@@ -512,51 +532,76 @@ impl TaskPanel {
         if !task.sessions.is_empty() {
             head.warning = Some("This session is unavailable. Your task is still here.".into());
         }
+        if !starts {
+            return lend::part(
+                self,
+                |panel| &mut panel.reading,
+                |_, reading| reading.draw(ui, canvas, head),
+            );
+        }
+        let words = self.instructions.remove(&task.id).unwrap_or_default();
+        lend::taken(
+            self,
+            words,
+            |panel, words| panel.instruct(ui, canvas, head, task, words),
+            |panel, words| {
+                if !words.is_empty() {
+                    panel.instructions.insert(task.id, words);
+                }
+            },
+        )
+    }
+
+    /// Draws that page with a box for the first agent. `words` stands there.
+    fn instruct(
+        &mut self,
+        ui: &mut Ui,
+        canvas: Canvas<'_>,
+        head: page::Task<'static>,
+        task: &Task,
+        words: &mut String,
+    ) -> Vec<TasksAction> {
         let ctx = ui.ctx().clone();
         let field = instructions(task.id);
-        let mut words = self.instructions.remove(&task.id).unwrap_or_default();
-        let mut reading = std::mem::take(&mut self.reading);
-        let (actions, means) = if starts {
-            if self.chosen && self.selected == Some(TaskTarget::Local(task.id)) {
-                self.chosen = false;
-                ctx.memory_mut(|memory| memory.request_focus(field));
-            }
-            let voice = talk(&ctx);
-            let rules = ReplyBox {
-                agent: "the agent",
-                can_attach: false,
-                attached: false,
-                can_send: true,
-                waits: false,
-                turn: None,
-                task: true,
-                talk: voice.as_ref().map(TalkKey::from),
-            };
-            let hint = "Give instructions to an agent…";
-            let (reply, means, problem) = page::reply(ui, field, hint, rules, &mut words);
-            takes(&ctx, field, Takes::Words);
-            let mut page: page::Task<'_> = head;
-            page.foot = Some(Foot {
-                above: None,
-                reply: Some(reply),
-                problem,
-            });
-            (reading.draw(ui, canvas, page), Some(means))
-        } else {
-            (reading.draw(ui, canvas, head), None)
+        if self.chosen && self.selected == Some(TaskTarget::Local(task.id)) {
+            self.chosen = false;
+            ctx.memory_mut(|memory| memory.request_focus(field));
+        }
+        let voice = talk(&ctx);
+        let rules = ReplyBox {
+            agent: "the agent",
+            can_attach: false,
+            attached: false,
+            can_send: true,
+            waits: false,
+            turn: None,
+            task: true,
+            talk: voice.as_ref().map(TalkKey::from),
         };
-        self.reading = reading;
-        let written = means.and_then(|means| means.of(&actions));
+        let hint = "Give instructions to an agent…";
+        let (actions, means) = lend::part(
+            self,
+            |panel| &mut panel.reading,
+            |_, reading| {
+                let (reply, means, problem) = page::reply(ui, field, hint, rules, words);
+                takes(&ctx, field, Takes::Words);
+                let mut page: page::Task<'_> = head;
+                page.foot = Some(Foot {
+                    above: None,
+                    reply: Some(reply),
+                    problem,
+                });
+                (reading.draw(ui, canvas, page), means)
+            },
+        );
+        let written = means.of(&actions);
         let sends = written == Some(MessageAction::Send) && !words.trim().is_empty();
         if written == Some(MessageAction::Talk) {
             press_talk(&ctx, field);
         }
         let asks = actions.contains(&TasksAction::Agent);
-        if starts && (sends || asks) {
+        if sends || asks {
             self.start(task, words.trim());
-        }
-        if !words.is_empty() {
-            self.instructions.insert(task.id, words);
         }
         actions
     }
@@ -644,9 +689,11 @@ impl TaskPanel {
         }
         head.links = self.links.iter().map(link_words).collect();
         let Some(key) = session else {
-            let mut reading = std::mem::take(&mut self.reading);
-            let mut actions = reading.draw(ui, canvas, head);
-            self.reading = reading;
+            let mut actions = lend::part(
+                self,
+                |panel| &mut panel.reading,
+                |_, reading| reading.draw(ui, canvas, head),
+            );
             follow_bar(&mut actions, asked, geni);
             return actions;
         };
@@ -666,13 +713,17 @@ impl TaskPanel {
                 small: canvas.room.detail() <= 545.,
                 focus: chosen && self.chosen && !covered,
             };
-            let mut reading = std::mem::take(&mut self.reading);
             let of = (device, key.as_str());
             let paired = &mut *stage.sources.paired;
-            let answered = paired.on_page(ui, stage.client, of, about, |ui, talk| {
-                reading.draw(ui, canvas, talks(head, talk))
-            });
-            self.reading = reading;
+            let answered = lend::part(
+                self,
+                |panel| &mut panel.reading,
+                |_, reading| {
+                    paired.on_page(ui, stage.client, of, about, |ui, talk| {
+                        reading.draw(ui, canvas, talks(head, talk))
+                    })
+                },
+            );
             self.answered(target, answered.sent, chosen && answered.focused);
             if answered.terminal {
                 let to = PairedSelection::of(device.to_owned(), key.clone());
