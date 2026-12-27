@@ -96,7 +96,7 @@ fn seen(status: AgentStatus, chat: impl FnOnce() -> Chat) -> Seen {
         AgentStatus::Stopped | AgentStatus::Offline => Seen::Held(Held::Ended),
         AgentStatus::Ready | AgentStatus::Idle => {
             let chat = chat();
-            let queued = chat.queued.iter().any(|row| !row.withheld);
+            let queued = chat.queued.iter().any(|row| !row.kept_back());
             let waits = queued || !chat.queue.taken.is_empty();
             match status {
                 _ if waits && chat.notice.is_some() => Seen::Held(Held::Waits),

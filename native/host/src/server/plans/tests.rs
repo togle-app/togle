@@ -80,6 +80,13 @@ fn only_an_answer_ends_a_step() {
         ]}))
     };
     let asked = || chat(json!({"messages": [{"id": "1", "user": true, "text": "Go on."}]}));
+    // Words that stay here are not the words of the step.
+    let kept_back = |why: &str| {
+        let mut chat = answered();
+        let row = json!({"id": 1, "text": "Read the report", "state": "queued", why: true});
+        chat.queued = serde_json::from_value(json!([row])).unwrap();
+        chat
+    };
     let held = |held| Seen::Held(held);
     assert_eq!(seen(AgentStatus::Working, idle), Seen::Works);
     assert_eq!(seen(AgentStatus::Waiting, answered), held(Held::Waits));
@@ -96,6 +103,14 @@ fn only_an_answer_ends_a_step() {
         seen(AgentStatus::Ready, answered),
         Seen::Done(Some("The form checks each field.".into()))
     );
+    for why in ["withheld", "apart"] {
+        assert_eq!(seen(AgentStatus::Idle, || kept_back(why)), Seen::Rests);
+        assert_eq!(
+            seen(AgentStatus::Ready, || kept_back(why)),
+            Seen::Done(Some("The form checks each field.".into())),
+            "{why}"
+        );
+    }
 }
 
 #[test]
