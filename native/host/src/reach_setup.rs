@@ -14,7 +14,7 @@ pub(crate) mod standing;
 mod terminal;
 pub(crate) mod vault;
 pub(crate) use access::{Permission, TaskAccess};
-pub(crate) use broker::{Answers, Broker, News, Service, shares, shares_everything};
+pub(crate) use broker::{Answers, Broker, News, Room, Service, shares, shares_everything};
 pub(crate) use links::Links;
 pub(crate) use paired_geni::{Assistant, PairedGeni};
 #[cfg(feature = "geni-api")]
@@ -31,7 +31,11 @@ pub(crate) use reports::{
     change_task, in_scope, project_report, project_request_id, read_id, redacted, response,
     scope_sessions, shared_schedule,
 };
-pub(crate) use terminal::{PaneEdit, ShellQuestion, TerminalAccess, Terminals, View, pane_key};
+#[cfg(test)]
+pub(crate) use terminal::while_writing;
+pub(crate) use terminal::{
+    PaneEdit, ShellQuestion, TerminalAccess, Terminals, Unsent, View, Written, pane_key,
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use std::collections::BTreeSet;

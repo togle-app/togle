@@ -14,6 +14,7 @@ mod protocol;
 mod reader;
 mod relay;
 mod roster;
+mod rows;
 mod service;
 #[cfg(test)]
 mod stand_in;
@@ -51,6 +52,7 @@ pub use relay::{
     RelayEndpoint, RoomEvent, Waker,
 };
 pub use roster::{BookData, Pass, PresenceKey, Removal, Roster};
+pub use rows::{CHANGES, Rows, Screens, Sent, Shown};
 pub use service::{Found, Marked, Named, Place, Service, service_folders};
 pub use terminal::{
     ClosedPane, NoTerminalAccess, TerminalInUse, TerminalPlace, TerminalStream, TerminalUpdate,
