@@ -10,7 +10,10 @@ use super::super::{
     computers::{self, Place},
     refresh::Course,
 };
-use crate::tasks::TaskTarget;
+use crate::{
+    file_dialog::{Choosing, FileDialog},
+    tasks::TaskTarget,
+};
 use eframe::egui::Context;
 use std::{
     collections::HashSet,
@@ -60,6 +63,8 @@ struct Folder {
     path: String,
     /// The profile for the path. None is `ANY`.
     account: Option<String>,
+    /// The dialog that looks for the path.
+    choosing: Choosing,
 }
 
 struct Link {
@@ -180,6 +185,7 @@ impl Launcher {
             at: spot.path,
             path: String::new(),
             account: None,
+            choosing: Choosing::default(),
         });
         ctx.request_repaint();
     }
@@ -373,6 +379,9 @@ impl Launcher {
         let names = self.profile_names();
         // Nobody pins a folder for a profile that is gone.
         state.account.take_if(|one| !names.contains(one));
+        if let Some(((), folder)) = state.choosing.take_path() {
+            state.path = folder.display().to_string();
+        }
         let mut page = self.folders_page(&state);
         let actions = folders::show(ctx, &mut page);
         state.path = std::mem::take(&mut page.path);
@@ -429,11 +438,7 @@ impl Launcher {
                         state.path.clear();
                     }
                 }
-                FoldersAction::Browse => {
-                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                        state.path = folder.display().to_string();
-                    }
-                }
+                FoldersAction::Browse => state.choosing.open(ctx, FileDialog::folder(), ()),
                 FoldersAction::Close => return,
             }
             ctx.request_repaint();

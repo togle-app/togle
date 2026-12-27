@@ -1,10 +1,13 @@
 //! New session, with Terminal, Agent and Geni, and the settings of a Geni
 //! session.
 use super::{Launcher, Then, far, key_of, key_text};
-use crate::launcher::{
-    agents::Spot,
-    asked::{Origin, Press},
-    computers::Place,
+use crate::{
+    file_dialog::{Choosing, FileDialog},
+    launcher::{
+        agents::Spot,
+        asked::{Origin, Press},
+        computers::Place,
+    },
 };
 use eframe::egui::{Context, Id, TextEdit, text::CCursor, text_selection::CCursorRange};
 use std::{
@@ -116,6 +119,15 @@ struct Child {
     open: bool,
 }
 
+/// What a dialog of the form asks for.
+enum Wants {
+    /// The folder of the session.
+    Project,
+    /// The folder of this child.
+    Child(String),
+    Program,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Subject {
     New,
@@ -177,6 +189,7 @@ pub(super) struct Form {
     /// Its session starts now.
     sent: bool,
     returning: bool,
+    choosing: Choosing<Wants>,
 }
 
 impl Form {
@@ -217,7 +230,30 @@ impl Form {
             refused: None,
             sent: false,
             returning: false,
+            choosing: Choosing::default(),
         }
+    }
+
+    /// Asks for a folder that the lists of the form don't have.
+    fn choose_folder(&mut self, ctx: &Context, wants: Wants) {
+        self.choosing.open(ctx, FileDialog::folder(), wants);
+    }
+
+    /// The place of a folder in the lists. A new one comes last.
+    fn index_of(&mut self, path: PathBuf) -> usize {
+        let at = self.folders.iter().position(|one| *one == path);
+        at.unwrap_or_else(|| {
+            self.folders.push(path);
+            self.folders.len() - 1
+        })
+    }
+
+    /// What someone chose in its dialog. What is on its way stays as it went.
+    fn chosen(&mut self) -> Option<(Wants, PathBuf)> {
+        if self.saves() || self.sent {
+            return None;
+        }
+        self.choosing.take_path()
     }
 
     fn path(&self) -> Option<&PathBuf> {
@@ -691,6 +727,7 @@ impl Launcher {
             }
             return;
         };
+        self.take_chosen_of(&mut form);
         let open = if form.kind == Kind::Geni {
             self.show_geni_form(ctx, &mut form)
         } else {
@@ -776,7 +813,7 @@ impl Launcher {
                     form.refused = None;
                     self.suggest(form);
                 }
-                StartAction::Folder(Took::More(0)) => self.pick_folder(form),
+                StartAction::Folder(Took::More(0)) => form.choose_folder(ctx, Wants::Project),
                 StartAction::Folder(Took::More(index)) => {
                     if let Some((device, _)) = form.hosts.get(index - 1).cloned() {
                         let carried = Carried {
@@ -798,9 +835,7 @@ impl Launcher {
                     return false;
                 }
                 StartAction::ChooseProgram => {
-                    if let Some(path) = rfd::FileDialog::new().pick_file() {
-                        form.program = path.display().to_string();
-                    }
+                    form.choosing.open(ctx, FileDialog::file(), Wants::Program);
                 }
                 StartAction::Start => {
                     form.refused = self.start_session(form).err();
@@ -812,17 +847,68 @@ impl Launcher {
         true
     }
 
-    fn pick_folder(&mut self, form: &mut Form) {
-        let Some(path) = rfd::FileDialog::new().pick_folder() else {
+    /// Takes what someone chose in the dialog of the form. Without a choice
+    /// the form stays as it is.
+    fn take_chosen_of(&mut self, form: &mut Form) {
+        match form.chosen() {
+            Some((Wants::Project, path)) => {
+                form.refused = None;
+                self.change_project(form, |own, form| {
+                    form.folder = Some(form.index_of(path));
+                    form.there = None;
+                    own.suggest(form);
+                });
+            }
+            Some((Wants::Child(key), path)) => {
+                // The child can be gone, or start on another computer by now.
+                let stays = form.children.iter().any(|one| one.key == key);
+                if stays && self.keeper(form).is_none() {
+                    let index = form.index_of(path);
+                    self.move_child(form, &key, index);
+                }
+            }
+            Some((Wants::Program, path)) => form.program = path.display().to_string(),
+            None => {}
+        }
+    }
+
+    /// The session gets another folder. One on another computer has other
+    /// profiles and sessions.
+    fn change_project(&mut self, form: &mut Form, change: impl FnOnce(&mut Self, &mut Form)) {
+        let before = self.keeper(form);
+        let account = self
+            .profile_at(before.as_deref(), &form.run)
+            .map(|one| one.1);
+        change(self, form);
+        let after = self.keeper(form);
+        if before == after {
             return;
-        };
-        let at = form.folders.iter().position(|one| *one == path);
-        form.folder = Some(at.unwrap_or_else(|| {
-            form.folders.push(path);
-            form.folders.len() - 1
-        }));
-        form.refused = None;
-        self.suggest(form);
+        }
+        // Each computer has its own profiles and sessions.
+        let runs = self.runs_at(after.as_deref());
+        form.run = runs
+            .iter()
+            .map(|one| &one.0)
+            .find(|run| {
+                let name = self.profile_at(after.as_deref(), &Some((*run).clone()));
+                account.is_some() && name.map(|one| one.1) == account
+            })
+            .or_else(|| runs.first().map(|one| &one.0))
+            .cloned();
+        let now = self.profile_at(after.as_deref(), &form.run);
+        if account.is_some() && now.map(|one| one.1) == account {
+            self.move_links(form, before.as_deref(), after.as_deref());
+        } else {
+            // Another account can't lead the same sessions.
+            form.chosen.clear();
+            form.children.clear();
+        }
+        // An answer of the other computer is about its own.
+        let waiting = &mut self.leading.waiting;
+        waiting.retain(|one| !matches!(one.then, Then::Found));
+        self.leading.found = None;
+        form.candidates.clear();
+        form.asked = None;
     }
 
     /// The dialog stays with what someone wrote until the session is there.
@@ -1166,48 +1252,19 @@ impl Launcher {
                 }
                 EditorAction::Project(index) => {
                     let locals = form.folders.len();
-                    let before = self.keeper(form);
-                    let account = self
-                        .profile_at(before.as_deref(), &form.run)
-                        .map(|one| one.1);
                     if index < locals {
-                        form.folder = Some(index);
-                        form.there = None;
-                        self.suggest(form);
+                        self.change_project(form, |own, form| {
+                            form.folder = Some(index);
+                            form.there = None;
+                            own.suggest(form);
+                        });
                     } else if let Some((there, _)) = projects.get(index - locals) {
-                        form.there = Some(there.clone());
-                        self.suggest(form);
+                        self.change_project(form, |own, form| {
+                            form.there = Some(there.clone());
+                            own.suggest(form);
+                        });
                     } else {
-                        form.there = None;
-                        self.pick_folder(form);
-                    }
-                    let after = self.keeper(form);
-                    if before != after {
-                        // Each computer has its own profiles and sessions.
-                        let runs = self.runs_at(after.as_deref());
-                        form.run = runs
-                            .iter()
-                            .map(|one| &one.0)
-                            .find(|run| {
-                                let name = self.profile_at(after.as_deref(), &Some((*run).clone()));
-                                account.is_some() && name.map(|one| one.1) == account
-                            })
-                            .or_else(|| runs.first().map(|one| &one.0))
-                            .cloned();
-                        let now = self.profile_at(after.as_deref(), &form.run);
-                        if account.is_some() && now.map(|one| one.1) == account {
-                            self.move_links(form, before.as_deref(), after.as_deref());
-                        } else {
-                            // Another account can't lead the same sessions.
-                            form.chosen.clear();
-                            form.children.clear();
-                        }
-                        // An answer of the other computer is about its own.
-                        let waiting = &mut self.leading.waiting;
-                        waiting.retain(|one| !matches!(one.then, Then::Found));
-                        self.leading.found = None;
-                        form.candidates.clear();
-                        form.asked = None;
+                        form.choose_folder(ctx, Wants::Project);
                     }
                 }
                 EditorAction::Profile(index) => {
@@ -1243,18 +1300,11 @@ impl Launcher {
                         self.send_child(form, &key, there.clone(), keeper.as_deref());
                         continue;
                     }
-                    let picked = (index >= form.folders.len())
-                        .then(|| rfd::FileDialog::new().pick_folder())
-                        .flatten();
-                    let index = match picked {
-                        Some(path) => {
-                            form.folders.push(path);
-                            form.folders.len() - 1
-                        }
-                        None if index >= form.folders.len() => continue,
-                        None => index,
-                    };
-                    self.move_child(form, &key, index);
+                    if index < form.folders.len() {
+                        self.move_child(form, &key, index);
+                    } else {
+                        form.choose_folder(ctx, Wants::Child(key));
+                    }
                 }
                 EditorAction::ChildProfile(key, index) => {
                     if let Some(child) = form.children.iter_mut().find(|one| one.key == key) {
@@ -1268,7 +1318,7 @@ impl Launcher {
                         child.read_only = read_only;
                     }
                 }
-                EditorAction::AddChild => self.add_child(form, &runs),
+                EditorAction::AddChild => self.add_child(ctx, form, &runs),
                 EditorAction::RemoveChild(key) => form.children.retain(|one| one.key != key),
                 EditorAction::Choose(key) => {
                     let Some(key) = key_of(&key) else { continue };
@@ -1300,7 +1350,7 @@ impl Launcher {
         self.take_saved(ctx, form)
     }
 
-    fn add_child(&mut self, form: &mut Form, runs: &[(Run, String, AgentMark)]) {
+    fn add_child(&mut self, ctx: &Context, form: &mut Form, runs: &[(Run, String, AgentMark)]) {
         // A session on another computer gets its children there.
         if let Some(device) = self.keeper(form) {
             return self.add_child_there(form, &device, runs);
@@ -1331,7 +1381,7 @@ impl Launcher {
             .or_else(|| runs.first().map(|one| &one.0))
             .cloned();
         let Some(path) = form.folders.get(folder) else {
-            self.pick_folder(form);
+            form.choose_folder(ctx, Wants::Project);
             return;
         };
         let label = label_of(path, &form.folders);
@@ -1684,6 +1734,7 @@ fn select_all(ctx: &Context, id: Id, words: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_dialog::MadeUp;
 
     fn child(title: &str) -> Child {
         Child {
@@ -1735,6 +1786,34 @@ mod tests {
         form.run = Some(Run::Profile(Provider::Codex, "work".into()));
         form.name = "Storefront team".into();
         form
+    }
+
+    #[test]
+    fn a_folder_comes_to_the_form_that_asked_once_nothing_is_on_its_way() {
+        let ctx = Context::default();
+        let dialog = MadeUp::over(&ctx);
+        let mut form = new_form();
+        form.choose_folder(&ctx, Wants::Child("child-1".into()));
+        assert!(form.chosen().is_none());
+        dialog.cancel();
+        assert!(form.chosen().is_none() && !form.choosing.waits());
+
+        form.choose_folder(&ctx, Wants::Child("child-1".into()));
+        dialog.choose(["export"]);
+        form.saving = Some(("Geni session created", None));
+        assert!(form.chosen().is_none());
+        // It was not saved, so someone goes on with it.
+        form.saving = None;
+        let (wants, path) = form.chosen().expect("the folder");
+        assert!(matches!(wants, Wants::Child(key) if key == "child-1"));
+        assert_eq!((form.index_of(path), form.folders.len()), (1, 2));
+        assert_eq!(form.index_of("storefront".into()), 0);
+
+        // Another form gets nothing of the one before.
+        form.choose_folder(&ctx, Wants::Program);
+        form = new_form();
+        dialog.choose(["tool.exe"]);
+        assert!(form.chosen().is_none());
     }
 
     #[test]

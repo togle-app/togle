@@ -1,5 +1,6 @@
 //! A new schedule for this computer, or a change to one, over the page.
 use super::{Target, Workers};
+use crate::file_dialog::{Choosing, FileDialog};
 use eframe::egui::{Context, Id};
 use std::path::PathBuf;
 use togle_native_terminal::{
@@ -31,6 +32,8 @@ pub(super) struct Editor {
     pub draft: Schedule,
     /// Someone wants to close it, and something would be lost.
     leaves: bool,
+    /// The dialog for another folder.
+    choosing: Choosing,
 }
 
 pub(super) enum Edited {
@@ -67,6 +70,7 @@ impl Editor {
             job: Some((job.id, job.version)),
             draft: job.schedule.clone(),
             leaves: false,
+            choosing: Choosing::default(),
         }
     }
 
@@ -123,6 +127,7 @@ impl Editor {
                 meeting: None,
             },
             leaves: false,
+            choosing: Choosing::default(),
         }
     }
 
@@ -166,6 +171,7 @@ impl Editor {
     /// Draws the form over the page. Returns how someone finished it.
     pub fn show(&mut self, ctx: &Context, workers: Workers<'_>, stands: Stands) -> Option<Edited> {
         let form = Fields::new(ctx);
+        self.take_folder(stands);
         self.leaves &= stands.changed && !stands.saves;
         let id = Id::new(("schedule-form", self.job.map(|(id, _)| id), self.leaves));
         let asks = self.leaves;
@@ -189,11 +195,27 @@ impl Editor {
         }
         let press = seen.actions.into_iter().next()?;
         ctx.request_repaint();
-        self.done(press, workers, stands)
+        self.done(ctx, press, workers, stands)
+    }
+
+    /// Takes the folder that someone chose. What goes to the host stays as it
+    /// is.
+    fn take_folder(&mut self, stands: Stands) {
+        if !stands.saves
+            && let Some(((), folder)) = self.choosing.take_path()
+        {
+            self.draft.folder = folder;
+        }
     }
 
     /// Does what someone pressed. Returns how that finishes the form.
-    fn done(&mut self, press: Press, workers: Workers<'_>, stands: Stands) -> Option<Edited> {
+    fn done(
+        &mut self,
+        ctx: &Context,
+        press: Press,
+        workers: Workers<'_>,
+        stands: Stands,
+    ) -> Option<Edited> {
         match press {
             Press::When(when) => {
                 let draft = &mut self.draft;
@@ -206,12 +228,8 @@ impl Editor {
                 time.set(when);
             }
             Press::Folder => {
-                let chosen = rfd::FileDialog::new()
-                    .set_directory(&self.draft.folder)
-                    .pick_folder();
-                if let Some(chosen) = chosen {
-                    self.draft.folder = chosen;
-                }
+                let dialog = FileDialog::folder().starts_in(&self.draft.folder);
+                self.choosing.open(ctx, dialog, ());
             }
             Press::Save => return self.ready(workers).then_some(Edited::Save),
             Press::Discard => return Some(Edited::Cancel),
@@ -334,6 +352,7 @@ fn place(form: Fields, folder: &str) -> El<'static, Press> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_dialog::MadeUp;
     use togle_session::AgentProfile;
 
     fn report() -> ScheduledJobs {
@@ -424,8 +443,10 @@ mod tests {
             profiles: &profiles,
             folder: "project",
         };
-        let press =
-            |editor: &mut Editor, press: Press, stands: Stands| editor.done(press, workers, stands);
+        let ctx = Context::default();
+        let press = |editor: &mut Editor, press: Press, stands: Stands| {
+            editor.done(&ctx, press, workers, stands)
+        };
         let prompt = "Check the builds every weekday at 9".to_owned();
         let mut editor = Editor::new(&report, workers, prompt, "Desk");
         let stands = Stands {
@@ -451,6 +472,19 @@ mod tests {
             ..stands
         };
         assert!(press(&mut editor, Press::Back, saves).is_none() && !editor.leaves);
+        // Another folder counts once someone chose it, and never for what is
+        // on its way.
+        let dialog = MadeUp::over(&ctx);
+        press(&mut editor, Press::Folder, stands);
+        dialog.cancel();
+        editor.take_folder(stands);
+        assert_eq!(editor.draft.folder, PathBuf::from("project"));
+        press(&mut editor, Press::Folder, stands);
+        dialog.choose(["other"]);
+        editor.take_folder(saves);
+        assert_eq!(editor.draft.folder, PathBuf::from("project"));
+        editor.take_folder(stands);
+        assert_eq!(editor.draft.folder, PathBuf::from("other"));
         editor.draft.title = "x".repeat(TITLE_BYTES + 1);
         assert!(press(&mut editor, Press::Save, stands).is_none());
         press(&mut editor, Press::Back, stands);
