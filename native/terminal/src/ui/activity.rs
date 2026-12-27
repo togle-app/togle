@@ -1,9 +1,11 @@
 //! Metadata and live indicators shared by local and paired conversations.
 //! These read the current view only. Repainting never starts a network read.
-#[cfg(feature = "window")]
 use egui::Ui;
-#[cfg(feature = "window")]
 use std::time::Duration;
+
+/// How long a moving sign waits before its next step. Each step draws the
+/// whole window again.
+const STEP: Duration = Duration::from_millis(42);
 
 pub(super) fn local_time(at: Option<u64>) -> Option<chrono::DateTime<chrono::Local>> {
     let millis = at.filter(|v| (1..=253_402_300_799_999).contains(v))?;
@@ -22,13 +24,13 @@ pub(crate) fn clock_time(at: Option<u64>) -> Option<String> {
     Some(local_time(at)?.format("%H:%M").to_string())
 }
 
-/// Seconds for a moving indicator, or nothing while it should rest.
-#[cfg(feature = "window")]
-pub(super) fn clock(ui: &Ui, rect: egui::Rect) -> Option<f64> {
+/// Seconds for a moving sign, or nothing while it should rest: out of sight,
+/// in a window without the focus, or for someone who wants no motion.
+pub(crate) fn clock(ui: &Ui, rect: egui::Rect) -> Option<f64> {
     if ui.style().animation_time <= 0. || !ui.is_rect_visible(rect) || !ui.input(|i| i.focused) {
         return None;
     }
-    ui.ctx().request_repaint_after(Duration::from_millis(42));
+    crate::canvas::after(ui.ctx(), STEP);
     Some(ui.input(|input| input.time))
 }
 
