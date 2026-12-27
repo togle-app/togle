@@ -48,6 +48,7 @@ impl Host {
 mod tests {
     use super::*;
     use crate::{
+        process::Process,
         reach_setup::{
             Caller, Permission, Room, Service,
             standing::fixture::{self, Group},
@@ -69,9 +70,9 @@ mod tests {
         rc::Rc,
         sync::{Arc, mpsc},
         thread,
-        time::{Duration, Instant},
+        time::{Duration, Instant, SystemTime},
     };
-    use togle_native_reach::stamp_device_protocol;
+    use togle_native_reach::{CHANGES, LiveRequest, LiveTerminal, Screens, stamp_device_protocol};
     use togle_session::{Action, DeviceAgentRequest, WorkspaceView};
 
     const NAME: &str =
@@ -85,7 +86,10 @@ mod tests {
             let mut phone = Phone::new(&root)?;
             starts(&mut phone)?;
             the_host_goes_on_while_it_writes_a_screen(&mut phone)?;
+            a_screen_that_is_written_does_not_wait_for_the_host(&mut phone)?;
             a_right_ends_while_a_screen_is_written(&mut phone)?;
+            a_program_starts_again_while_its_screen_is_written(&mut phone)?;
+            letters_come_as_changes(&mut phone)?;
             types(&mut phone)?;
             asks_about_its_output(&mut phone)?;
             return Ok(fs::write(root.join("completed"), b"")?);
@@ -346,6 +350,7 @@ mod tests {
             loop {
                 for note in phone.hears()? {
                     let frame = &note["frame"];
+                    assert!(frame["rows"].is_null(), "It never asked for changes");
                     let next = frame["next"].as_u64().with_context(|| note.to_string())?;
                     if frame["reset"] != true {
                         // A receipt speaks of the screen that went out before.
@@ -365,6 +370,234 @@ mod tests {
         })?;
         let free = free.borrow();
         assert!(free.len() > 1 && free.iter().all(|free| *free), "{free:?}");
+        Ok(())
+    }
+
+    /// Someone here keeps the host busy as soon as its text is written.
+    fn a_screen_that_is_written_does_not_wait_for_the_host(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let shell = phone.starts("web", "Busy")?;
+        let busy = Rc::new(RefCell::new(Vec::new()));
+        let (host, keeps) = (Arc::clone(&phone.host), Rc::clone(&busy));
+        let look = move || {
+            let host = Arc::clone(&host);
+            let (has, came) = mpsc::channel();
+            let (done, waits) = mpsc::channel::<()>();
+            let keeper = thread::spawn(move || {
+                let _host = host.lock().unwrap();
+                let _ = has.send(());
+                // Nobody says anything here. The other end goes away.
+                let ends = waits.recv_timeout(Duration::from_secs(10));
+                ends == Err(mpsc::RecvTimeoutError::Disconnected)
+            });
+            came.recv_timeout(Duration::from_secs(10)).unwrap();
+            keeps.borrow_mut().push((done, keeper));
+        };
+        // Lets the host go on. Says for each picture whether it came before.
+        let came_first = || -> Vec<bool> {
+            let busy = busy.take().into_iter();
+            busy.map(|(done, keeper)| {
+                drop(done);
+                keeper.join().unwrap()
+            })
+            .collect()
+        };
+        let open = json!({"op": "open", "task": shell.to_string(), "screenCompression": true,
+            "live": true, "attempts": true});
+        let opened = while_writing(look.clone(), || phone.terminal(open))?;
+        assert_eq!(came_first(), [true]);
+        assert!(!text(&opened["frame"])?.is_empty(), "{opened}");
+
+        // The same with a screen that the host sends by itself.
+        let id = "b".repeat(22);
+        let keys = json!({"op": "sync", "lease": opened["frame"]["lease"], "from": 0,
+            "sequence": 1, "attempt": 0, "input": "echo at-once\r"});
+        let sent = |at| json!({"kind": "terminal-request", "id": id, "at": at, "request": keys});
+        assert!(phone.answers(sent)?.is_empty());
+        let since = Instant::now();
+        while_writing(look, || -> Result<()> {
+            loop {
+                let notes = phone.hears()?;
+                let first = came_first();
+                assert!(first.iter().all(|first| *first), "{notes:?}");
+                if notes.iter().any(|note| note["frame"]["reset"] == true) {
+                    assert_eq!(first.len(), 1);
+                    return Ok(());
+                }
+                ensure!(since.elapsed() < Duration::from_secs(20), "No echo");
+                thread::sleep(Duration::from_millis(5));
+            }
+        })
+    }
+
+    /// An agent that goes on has the number that it had before. The phone
+    /// followed the earlier one.
+    fn a_program_starts_again_while_its_screen_is_written(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let shell = phone.starts("web", "Again")?;
+        let opened = phone.terminal(json!({"op": "open", "task": shell.to_string(),
+            "screenCompression": true, "live": true, "attempts": true}))?;
+        let lease = opened["frame"]["lease"].clone();
+        let id = "a".repeat(22);
+        let keys = json!({"op": "sync", "lease": lease, "from": 0, "sequence": 1,
+            "attempt": 0, "input": "echo earlier\r"});
+        let sent = |at| json!({"kind": "terminal-request", "id": id, "at": at, "request": keys});
+        assert!(phone.answers(sent)?.is_empty());
+        let host = Arc::clone(&phone.host);
+        let again = move || {
+            let host = Arc::clone(&host);
+            let (send, came) = mpsc::channel();
+            thread::spawn(move || {
+                let mut host = host.lock().unwrap();
+                let session = host.sessions[&shell].process.session.clone();
+                let next = Process::pretended(session, SystemTime::now());
+                let _ = send.send(host.insert(next).is_ok());
+            });
+            assert_eq!(came.recv_timeout(Duration::from_secs(10)), Ok(true));
+        };
+        let since = Instant::now();
+        let told = while_writing(again, || -> Result<Value> {
+            loop {
+                for note in phone.hears()? {
+                    if !note["error"].is_null() {
+                        return Ok(note);
+                    }
+                    assert!(note["frame"]["reset"] != true, "{note}");
+                }
+                ensure!(since.elapsed() < Duration::from_secs(20), "No echo");
+                thread::sleep(Duration::from_millis(5));
+            }
+        })?;
+        // It still has the right, so it can open the new one. It may hear once
+        // more that the earlier one is over.
+        assert_eq!((&told["lease"], &told["code"]), (&lease, &Value::Null));
+        let mut notes = phone.hears()?;
+        notes.push(told);
+        for note in notes {
+            assert!(note["lease"] == lease && note["frame"].is_null(), "{note}");
+        }
+        Ok(())
+    }
+
+    /// What a phone of this version shows of one terminal.
+    struct Viewer {
+        live: LiveTerminal,
+        shows: String,
+        /// How many screens came whole, and how many as what changed.
+        whole: usize,
+        changes: usize,
+    }
+
+    impl Viewer {
+        fn open(phone: &mut Phone, shell: u64) -> Result<Self> {
+            let opened = phone.terminal(json!({
+                "op": "open", "task": shell.to_string(), "screenCompression": true,
+                "live": true, "attempts": true, "changes": CHANGES,
+            }))?;
+            let frame = &opened["frame"];
+            assert_eq!(frame["changes"], CHANGES, "{opened}");
+            let lease = frame["lease"].as_str().context("A lease")?;
+            let seen = frame["next"].as_u64().context("A screen")?;
+            let (first, screens) = Screens::opened(frame)?;
+            let live = LiveTerminal::new(lease.to_owned(), seen, true, Instant::now());
+            Ok(Self {
+                live: live.with_screens(screens),
+                shows: text(&first)?,
+                whole: 0,
+                changes: 0,
+            })
+        }
+
+        /// Says what is due and takes what comes.
+        fn turn(&mut self, phone: &mut Phone) -> Result<()> {
+            let mut notes = Vec::new();
+            while let Some(LiveRequest { id, request }) = self.live.due(Instant::now())? {
+                notes.extend(phone.answers(|at| {
+                    json!({"kind": "terminal-request", "id": id, "at": at,
+                        "request": request})
+                })?);
+            }
+            notes.extend(phone.hears()?);
+            for note in notes {
+                ensure!(note["error"].is_null(), "{note}");
+                if let Some(id) = note["id"].as_str() {
+                    self.live.answers(id);
+                }
+                let now = Instant::now();
+                let frame = self.live.rebuilt(&note["frame"], now);
+                let frame = frame.context("A late screen")?;
+                let new = frame["reset"] == true;
+                let sent = &note["frame"];
+                assert_eq!(new, sent["reset"] == true, "A change did not fit: {note}");
+                let number = frame["next"].as_u64().filter(|_| new);
+                self.live.came(number, frame["sequence"].as_u64(), now);
+                if new {
+                    self.shows = text(&frame)?;
+                    match sent["rows"]["base"].is_null() {
+                        true => self.whole += 1,
+                        false => self.changes += 1,
+                    }
+                }
+            }
+            self.live.check(Instant::now())
+        }
+
+        fn until(&mut self, phone: &mut Phone, shows: impl Fn(&Self) -> bool) -> Result<()> {
+            let since = Instant::now();
+            while !shows(self) {
+                let waits = since.elapsed() < Duration::from_secs(20);
+                ensure!(waits, "It still shows {:?}", self.shows);
+                self.turn(phone)?;
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        }
+    }
+
+    /// A phone of this version and an earlier one see the same screen.
+    fn letters_come_as_changes(phone: &mut Phone) -> Result<()> {
+        if env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let shell = phone.starts("web", "Letters")?;
+        let mut viewer = Viewer::open(phone, shell)?;
+        // A short prompt, so no word goes on in the next row.
+        assert!(viewer.live.type_keys("cd /\r"));
+        for line in ["done-1-", "done-2-"] {
+            let words = format!("echo {line}{}\r", "y".repeat(50));
+            assert!(viewer.live.type_keys(&words));
+            // The answer begins its row. The command stands after a prompt.
+            let answer = format!(";1H{line}");
+            viewer.until(phone, |viewer| viewer.shows.contains(&answer))?;
+        }
+        let word = "quick-fox";
+        viewer.changes = 0;
+        for end in 1..=word.len() {
+            assert!(viewer.live.type_keys(&word[end - 1..end]));
+            viewer.until(phone, |viewer| viewer.shows.contains(&word[..end]))?;
+        }
+        assert!(viewer.changes >= word.len() / 2, "{}", viewer.changes);
+
+        // It can ask for all rows at any time.
+        viewer.whole = 0;
+        let (lease, from) = (viewer.live.lease().to_owned(), viewer.live.seen());
+        let ask = json!({"op": "keep", "lease": lease, "from": from, "whole": true});
+        phone.terminal(ask)?;
+        viewer.until(phone, |viewer| viewer.whole > 0)?;
+        assert!(viewer.shows.contains(word));
+
+        // What version 5506ef3b of the phone asks.
+        let earlier = json!({"attempts": true, "live": true, "op": "open",
+            "screenCompression": true, "size": {"cols": 80, "rows": 24},
+            "task": shell.to_string()});
+        let opened = phone.terminal(earlier)?;
+        let frame = &opened["frame"];
+        assert!(frame["changes"].is_null() && frame["rows"].is_null());
+        assert_eq!(text(frame)?, viewer.shows);
         Ok(())
     }
 

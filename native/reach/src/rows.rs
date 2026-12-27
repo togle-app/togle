@@ -399,13 +399,13 @@ fn unpacked(frame: &Value) -> Result<Cow<'_, str>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
     const END: &str = "\x1b[3;1H\x1b[?25h\x1b[1 q";
 
-    fn shown(number: u64, scrolled: u64, rows: &[&str]) -> Shown {
+    pub(crate) fn shown(number: u64, scrolled: u64, rows: &[&str]) -> Shown {
         let rows = rows.iter().map(|row| row.to_string()).collect();
         Shown {
             number,
@@ -416,7 +416,7 @@ mod tests {
     }
 
     /// The frame of this screen, and the host then has it on its shelf.
-    fn frame(sent: &mut Sent, new: &Shown) -> Value {
+    pub(crate) fn frame(sent: &mut Sent, new: &Shown) -> Value {
         let (about, text) = sent.next(new);
         let mut frame = json!({"lease": "a", "next": new.number, "end": new.number,
             "reset": true, "scrolled": new.scrolled, "rows": about, "data": text,

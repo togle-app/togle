@@ -74,7 +74,8 @@ struct Late {
 #[derive(Default)]
 pub(crate) struct News<N = Value> {
     pub notes: Vec<(View, N)>,
-    /// When there is more to say about a terminal in which someone types.
+    /// When there is more to say about a terminal in which someone types, or
+    /// about one that waited too long.
     pub next: Option<Instant>,
     /// The same for all the others.
     pub rest: Option<Instant>,
@@ -103,6 +104,22 @@ impl Room {
             rest: self.rest.saturating_sub(sent),
         }
     }
+}
+
+/// When the terminals have more to say and there is room for it. `due` are the
+/// two times of `News`, and `spare_in` says how long until the relay takes so
+/// many messages more.
+pub(super) fn wakes(
+    due: (Option<Instant>, Option<Instant>),
+    now: Instant,
+    mut spare_in: impl FnMut(usize) -> Duration,
+) -> Option<Instant> {
+    // Without room a terminal has to wait, however long ago it drew.
+    let mut once =
+        |due: Option<Instant>, others: usize| due.map(|at| at.max(now + spare_in(others + 1)));
+    let next = once(due.0, FOR_OTHERS);
+    let rest = once(due.1, FOR_OTHERS + FOR_KEYS);
+    next.into_iter().chain(rest).min()
 }
 
 /// The folder in which paired devices start work here. Unless this computer
@@ -610,7 +627,8 @@ impl Link<'_> {
         }
         let room = Room::of(self.relay.spare());
         if room.keys == 0 {
-            self.news = Some(clock + self.relay.spare_in(FOR_OTHERS + 1));
+            let due = (Some(clock), None);
+            self.news = wakes(due, clock, |messages| self.relay.spare_in(messages));
             return Ok(self.news);
         }
         let service = &self.work.service;
@@ -630,14 +648,9 @@ impl Link<'_> {
             stamp_device_protocol(&mut note);
             self.relay.post(peer.seal(&note, roster, at)?)?;
         }
-        // Without room a terminal has to wait, however long ago it drew.
-        let clock = Instant::now();
-        let mut once = |next: Option<Instant>, others: usize| {
-            next.map(|at| at.max(clock + self.relay.spare_in(others + 1)))
-        };
-        let next = once(news.next, FOR_OTHERS);
-        let rest = once(news.rest, FOR_OTHERS + FOR_KEYS);
-        self.news = next.into_iter().chain(rest).min();
+        let due = (news.next, news.rest);
+        let spare_in = |messages| self.relay.spare_in(messages);
+        self.news = wakes(due, Instant::now(), spare_in);
         Ok(self.news)
     }
 
@@ -793,6 +806,40 @@ pub(crate) mod tests {
         EVERYTHING.set(true);
         let _back = Back;
         work()
+    }
+
+    #[test]
+    fn the_broker_wakes_up_when_there_is_room_for_what_is_due() {
+        const MESSAGES: usize = 34;
+        let start = Instant::now();
+        let at = |count: usize| start + Duration::from_millis(count as u64);
+        let now = at(900);
+        // So many messages went out, one each 20 ms.
+        for sent in 0..=MESSAGES {
+            let spare_in = |messages: usize| {
+                let missing = messages.saturating_sub(MESSAGES - sent);
+                let last = missing.checked_sub(1);
+                last.map_or(Duration::ZERO, |last| at(1_000 + last * 20) - now)
+            };
+            let room = |when: Instant| {
+                let gone = (0..sent).filter(|sent| at(1_000 + sent * 20) <= when);
+                Room::of(MESSAGES - sent + gone.count())
+            };
+            for due in [at(700), at(1_110)] {
+                let first = due.max(now);
+                let echo = wakes((Some(due), None), now, spare_in).unwrap();
+                let rest = wakes((None, Some(due)), now, spare_in).unwrap();
+                assert!(first <= echo && echo <= rest, "{sent}");
+                // It never wakes up for nothing, and never too late.
+                assert!(room(echo).keys > 0 && room(rest).rest > 0, "{sent}");
+                let before = |when: Instant| room(when - Duration::from_millis(1));
+                assert!(echo == first || before(echo).keys == 0, "{sent}");
+                assert!(rest == first || before(rest).rest == 0, "{sent}");
+                let both = wakes((Some(due), Some(due)), now, spare_in);
+                assert_eq!(both, Some(echo));
+            }
+        }
+        assert_eq!(wakes((None, None), now, |_| Duration::ZERO), None);
     }
 
     #[test]

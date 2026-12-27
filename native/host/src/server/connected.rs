@@ -1,6 +1,7 @@
 //! What the device connection asks of this host. It has a thread of its own,
 //! so it takes the lock of the host for each question. It writes the text of
-//! the screens without that lock, and in the order in which they came.
+//! the screens without that lock, and in the order in which they came. It takes
+//! the lock again only if someone ended a view meanwhile.
 use super::{Host, Mutex, conversations, device_shell, gate_closed};
 use crate::reach_setup::{
     Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, Written,
@@ -25,13 +26,14 @@ impl Paired {
     }
 }
 
-/// Writes the text of the screens while the host goes on. After that the host
-/// looks once more, because someone can end a view in that time.
+/// Writes the text of the screens while the host goes on. Someone can end a
+/// view in that time. Then the host looks once more, and also if a device can't
+/// show its picture. All other notes go out without another wait for the host.
 fn written(host: &Mutex<Host>, book: &Roster, notes: Vec<(View, Unsent)>) -> Vec<(View, Value)> {
     let notes = notes.into_iter();
     let notes: Vec<_> = notes.map(|(view, note)| (view, note.written())).collect();
-    let shows = notes.iter().any(|(_, note)| note.lease().is_some());
-    let mut host = shows.then(|| host.lock().unwrap());
+    let settled = notes.iter().all(|(_, note)| note.settled());
+    let mut host = (!settled).then(|| host.lock().unwrap());
     let mut out = Vec::new();
     for (view, note) in notes {
         let from = Caller {

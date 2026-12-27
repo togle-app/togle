@@ -21,6 +21,10 @@ const TYPING: Duration = Duration::from_millis(40);
 /// fill the relay in half a second, and a letter then waits for the other half.
 pub(super) const STREAMING: Duration = Duration::from_millis(45);
 const WATCHING: Duration = Duration::from_millis(100);
+/// Someone who types into a program that draws a lot takes all the room. One
+/// of the others that waits this long then goes out before the next echo. The
+/// echo loses at most three of its 26 messages in a second to them.
+pub(super) const PATIENCE: Duration = Duration::from_millis(350);
 /// Someone types for this long after a key.
 const TYPES: Duration = Duration::from_secs(1);
 /// A program that shows a key has done so by then.
@@ -112,6 +116,12 @@ impl Live {
         }
     }
 
+    /// The viewer lacks the screen on which the next one builds.
+    pub fn whole(&mut self) {
+        self.open.clear();
+        self.again = true;
+    }
+
     pub fn changed(&mut self, now: Instant) {
         self.noticed.get_or_insert(now);
     }
@@ -151,10 +161,24 @@ impl Live {
 
     /// When the viewer hears something next, as far as one knows now.
     pub fn due(&self, now: Instant) -> Instant {
+        self.asked(self.waits(now))
+    }
+
+    /// When it has waited too long for the terminals in which someone types.
+    pub fn overdue(&self, now: Instant) -> Instant {
+        self.asked(self.waits(now) + PATIENCE)
+    }
+
+    /// Since when there is something to say, or when there will be.
+    fn waits(&self, now: Instant) -> Instant {
         let looks = self.looked + LOOKS;
         let next = [self.screen(now), self.word()].into_iter().flatten();
-        let next = next.min().map_or(looks, |at| at.min(looks));
-        self.busy.map_or(next, |busy| next.max(busy))
+        next.min().map_or(looks, |at| at.min(looks))
+    }
+
+    /// A busy program is not asked before its time.
+    fn asked(&self, at: Instant) -> Instant {
+        self.busy.map_or(at, |busy| at.max(busy))
     }
 
     /// The viewer hears something now. Its keys never go without the screen
@@ -165,8 +189,7 @@ impl Live {
         }
         self.busy = None;
         if self.lost().is_some_and(|at| at <= now) {
-            self.open.clear();
-            self.again = true;
+            self.whole();
         }
         let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
         due(self.screen(now)) || due(self.word())
@@ -319,6 +342,20 @@ mod tests {
         assert!(!live.wants(last + STREAMING));
         live.confirmed(live.sent());
         assert!(live.wants(last + STREAMING));
+    }
+
+    #[test]
+    fn a_viewer_that_asks_for_a_whole_screen_gets_it_at_once_and_once() {
+        let (mut live, at) = quiet();
+        assert!(!live.wants(at));
+        live.whole();
+        assert_eq!(live.after(), None, "even if the program drew nothing new");
+        assert!(live.due(at) <= at && live.wants(at));
+        live.drawn(Some(1), at);
+        assert_eq!(live.after(), Some(1));
+        assert!(!live.wants(at + ms(900)));
+        live.confirmed(1);
+        assert!(!live.wants(at + LOST));
     }
 
     #[test]

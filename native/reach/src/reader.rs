@@ -1508,15 +1508,23 @@ impl DeviceReader {
     /// The next note of the host. None comes back once the time is over or
     /// someone called.
     pub(crate) fn listen(&mut self, limit: Duration) -> Result<Option<Value>> {
-        let packet = self.relay.wait(limit)?;
-        while let Some(device) = self.relay.undelivered() {
-            ensure!(device != self.remote, "This host is offline");
-            self.idle_peers.remove(&device);
-        }
-        match packet.map(|packet| self.open(packet)).transpose()? {
-            None | Some(Arrived::Nothing) => Ok(None),
-            Some(Arrived::Note(note)) => Ok(Some(note)),
-            Some(Arrived::Membership) => bail!(REGROUPED),
+        let end = Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let packet = self.relay.wait(left)?;
+            while let Some(device) = self.relay.undelivered() {
+                ensure!(device != self.remote, "This host is offline");
+                self.idle_peers.remove(&device);
+            }
+            let Some(packet) = packet else {
+                return Ok(None);
+            };
+            match self.open(packet)? {
+                // A note of the host can wait behind the word of another device.
+                Arrived::Nothing => {}
+                Arrived::Note(note) => return Ok(Some(note)),
+                Arrived::Membership => bail!(REGROUPED),
+            }
         }
     }
 
@@ -1724,7 +1732,19 @@ pub(crate) mod tests {
         pub fn says(&mut self, mut note: Value) {
             crate::stamp_device_protocol(&mut note);
             let sealed = self.peer.seal(&note, &self.roster, now().unwrap());
-            let packet = json!({"t": "box", "box": sealed.unwrap()});
+            self.sends(&sealed.unwrap());
+        }
+
+        /// A device that the phone does not know says something.
+        pub fn strays(&mut self) {
+            let sealed = self.peer.seal(&json!({}), &self.roster, now().unwrap());
+            let mut packet = sealed.unwrap();
+            packet.from = "s".repeat(22);
+            self.sends(&packet);
+        }
+
+        fn sends(&mut self, packet: &crate::EncryptedBox) {
+            let packet = json!({"t": "box", "box": packet});
             self.relay.send(Message::text(packet.to_string())).unwrap();
         }
     }

@@ -300,7 +300,9 @@ mod tests {
             assert!(said.is_empty());
             terminals.due(now + SOON)
         })?;
-        assert!(typed.is_none() && rest.context("Nothing to say")? <= now + SOON);
+        assert!(rest.context("Nothing to say")? <= now + SOON);
+        // Nobody types. Later it needs no more room than an echo.
+        assert!(typed.context("It waits for ever")? > now + SOON);
         Ok(())
     }
 

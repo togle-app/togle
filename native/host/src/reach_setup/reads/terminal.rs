@@ -12,7 +12,7 @@ use std::{
     io::Read,
     time::{Duration, Instant},
 };
-use togle_native_reach::LiveTerminal;
+use togle_native_reach::{CHANGES, LiveTerminal, Screens};
 use togle_session::{
     INPUT_BYTES, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Reply,
     SharedTerminalPane, TerminalMarks, Wheel,
@@ -154,6 +154,10 @@ impl Reads {
         );
         let mut request = json!({"op": "open", "task": task, "screenCompression": true,
             "live": live, "attempts": live});
+        if live {
+            // This computer puts each screen together from what changed.
+            request["changes"] = json!(CHANGES);
+        }
         if let Some(pane) = pane {
             ensure!(valid_pane(&pane), "Invalid split");
             request["shell"] = json!(pane);
@@ -464,7 +468,8 @@ impl Operation {
         }
         let seen = frame["next"].as_u64()?;
         let live = LiveTerminal::new(lease.to_owned(), seen, frame["attempts"] == true, now);
-        Some((binding.clone(), live))
+        let screens = Screens::opened(frame).ok()?.1;
+        Some((binding.clone(), live.with_screens(screens)))
     }
 
     pub fn receive(&self, note: &Value) -> Option<Result<Response>> {
@@ -475,7 +480,7 @@ impl Operation {
             if matches!(self.pending, Pending::Close) {
                 anyhow::bail!("The terminal closed");
             }
-            response(&note["frame"])
+            response(&Screens::opened(&note["frame"])?.0)
         })
     }
 }
@@ -503,6 +508,8 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
     let data = frame["data"].as_str().context("Invalid terminal output")?;
     let taken = frame["taken"].as_u64();
     let screen = if frame["reset"] == true {
+        // This is only what changed, and nobody put the screen together.
+        ensure!(frame["rows"].is_null(), "Invalid terminal output");
         let dimension = |field| {
             frame["size"][field]
                 .as_u64()
@@ -644,6 +651,105 @@ mod tests {
         assert!(shown.panes.is_none() && !shown.files && !shown.shell_help);
         packet["shellHelp"] = json!(true);
         assert!(response(&packet).unwrap().shell_help);
+    }
+
+    fn opening() -> Operation {
+        let binding = PeerBinding {
+            account: "account".into(),
+            owner: "owner".into(),
+            local: "local".into(),
+            local_membership: 1,
+            remote: "remote".into(),
+            remote_membership: 1,
+        };
+        Operation {
+            id: "open".into(),
+            request: Value::Null,
+            pending: Pending::Open {
+                binding,
+                task: "7".into(),
+            },
+        }
+    }
+
+    /// The messages that version 5506ef3b sends for a plain shell.
+    const EARLIER: [&str; 2] = [
+        r#"{"attempts":true,"data":"\u001b[0m\u001b[?25l\u001b[2J\u001b[1;1H\u001b[0m$\u001b[0m\u001b[1;3H\u001b[?25h\u001b[1 q","end":3,"historyRows":0,"kept":0,"lease":"llllllllllllllllllllll","live":true,"next":3,"reset":true,"scrolled":0,"shellHelp":true,"size":{"cols":80,"rows":31},"wheel":"history"}"#,
+        r#"{"compressed":true,"data":"fdQ7CsJQFIThhdzmLCEz17ywsBW3kEowkkBM8IHr98bppzpw+KuvmDRUjzScWC9p4CUNOOKcyi8iENdY5nWM7R6fqZzlFt/x9Z63tbSlKw1dk9Vk1xzUHFxTq6ld06hpXNOqaV3Tqelc06vpXYPqH6Gy0a5doK00RA1LDVnDWkPYsNiQNqw2xA3LDXnDekPgsOCQOKw4JU4rTonTilPitOKUOK04JU4rTonTilPitOKUOK04JU4rTonTimeJZyu+z0vWqpSVmcrCxPMH","end":9,"historyRows":0,"kept":0,"lease":"llllllllllllllllllllll","live":true,"next":9,"reset":true,"scrolled":0,"sequence":1,"shellHelp":true,"size":{"cols":80,"rows":31},"taken":1,"wheel":"history"}"#,
+    ];
+
+    #[test]
+    fn an_earlier_computer_shows_its_screens_as_before() {
+        let now = Instant::now();
+        let [first, next] = EARLIER.map(|frame| serde_json::from_str::<Value>(frame).unwrap());
+        let note = json!({"kind": "terminal-response", "id": "open", "frame": first});
+        let (_, mut live) = opening().follows(&note, now).unwrap();
+        let opened = opening().receive(&note).unwrap().unwrap();
+        assert!(opened.live && opened.shell_help);
+        assert_eq!(first["data"], opened.screen.unwrap().ansi);
+        let shown = response(&live.rebuilt(&next, now).unwrap()).unwrap();
+        assert_eq!((shown.revision, shown.taken), (9, Some(1)));
+        let shown = shown.screen.unwrap();
+        assert_eq!((shown.cols, shown.rows), (80, 31));
+        assert_eq!(shown.ansi.matches("a line of the old version").count(), 30);
+        live.came(Some(9), Some(1), now);
+        let request = live
+            .due(now + Duration::from_secs(1))
+            .unwrap()
+            .unwrap()
+            .request;
+        assert_eq!(
+            (&request["from"], &request["whole"]),
+            (&json!(9), &Value::Null)
+        );
+    }
+
+    #[test]
+    fn the_first_screen_is_one_that_the_host_can_build_on() {
+        use togle_native_reach::{Rows, Sent, Shown};
+        let now = Instant::now();
+        let mut host = Sent::default();
+        let mut shows = |number, words: &str| {
+            let rows = ["A long greeting for everyone", words].map(str::to_owned);
+            let shown = Shown {
+                number,
+                scrolled: 0,
+                rows: Rows::new(80, rows.into(), String::new()),
+                marks: TerminalMarks::default(),
+            };
+            let (rows, text) = host.next(&shown);
+            let whole = shown.rows.text();
+            host.keep(shown);
+            host.confirmed(number);
+            let mut frame = frame();
+            for (name, value) in [
+                ("rows", rows),
+                ("data", json!(text)),
+                ("next", json!(number)),
+                ("end", json!(number)),
+                ("reset", json!(true)),
+                ("historyRows", json!(0)),
+                ("size", json!({"cols": 80, "rows": 2})),
+                ("changes", json!(CHANGES)),
+            ] {
+                frame[name] = value;
+            }
+            (frame, whole)
+        };
+        let (first, whole) = shows(1, "$ ");
+        let mut note = json!({"kind": "terminal-response", "id": "open", "frame": first});
+        let (_, mut live) = opening().follows(&note, now).unwrap();
+        let opened = opening().receive(&note).unwrap().unwrap();
+        assert_eq!(opened.screen.unwrap().ansi, whole);
+        let (change, whole) = shows(2, "$ l");
+        assert_eq!(change["rows"]["base"], 1);
+        let shown = response(&live.rebuilt(&change, now).unwrap()).unwrap();
+        assert_eq!(shown.screen.unwrap().ansi, whole);
+        assert!(response(&change).is_err());
+        // A first screen with a mistake opens nothing.
+        note["frame"]["rows"]["sum"] = json!("");
+        assert!(opening().follows(&note, now).is_none());
+        assert!(opening().receive(&note).unwrap().is_err());
     }
 
     #[test]
