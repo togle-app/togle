@@ -101,6 +101,19 @@ impl Sifted {
     }
 }
 
+/// This goes through all sessions, so no frame asks it for each row.
+fn find(rows: &[Session], id: u64) -> Option<&Session> {
+    #[cfg(test)]
+    FOUND.set(FOUND.get() + 1);
+    rows.iter().find(|row| row.id == id)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a test looked for a session.
+    static FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What the list gets from the rest of the window.
 pub(super) struct View<'a> {
     /// The name of this computer.
@@ -467,6 +480,26 @@ impl AgentList {
         next
     }
 
+    /// The agent that someone starts to drag in this frame.
+    fn taken<'a>(
+        &self,
+        seen: &Seen<TreeAction>,
+        plan: &Plan,
+        rows: &'a [Session],
+    ) -> Option<&'a Session> {
+        plan.targets.iter().find_map(|(key, target)| {
+            let Target::Session(Place::Local(id)) = target else {
+                return None;
+            };
+            let answer = seen.answer(key.as_str())?;
+            if !answer.drag_started_by(eframe::egui::PointerButton::Primary) {
+                return None;
+            }
+            let row = find(rows, *id)?;
+            (row.agent_item() && !self.groups.archived.contains(id)).then_some(row)
+        })
+    }
+
     fn follow_drag(
         &mut self,
         ui: &Ui,
@@ -476,20 +509,12 @@ impl AgentList {
         rows: &[Session],
     ) {
         let ctx = ui.ctx();
-        if self.known && !self.editing() && self.drag.held().is_none() {
-            let taken = plan.targets.iter().find_map(|(key, target)| {
-                let Target::Session(Place::Local(id)) = target else {
-                    return None;
-                };
-                let answer = seen.answer(key.as_str())?;
-                let row = rows.iter().find(|row| row.id == *id)?;
-                let mine = row.agent_item() && !self.groups.archived.contains(id);
-                let starts = answer.drag_started_by(eframe::egui::PointerButton::Primary);
-                (mine && starts).then_some(row)
-            });
-            if let Some(row) = taken {
-                self.drag.take(ctx, row, &self.groups);
-            }
+        if self.known
+            && !self.editing()
+            && self.drag.held().is_none()
+            && let Some(row) = self.taken(seen, plan, rows)
+        {
+            self.drag.take(ctx, row, &self.groups);
         }
         let Some(observed) = self.drag.observed() else {
             return;

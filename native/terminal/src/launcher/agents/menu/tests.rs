@@ -1,6 +1,6 @@
 //! Drives the real tree with the keyboard and through its accessible names,
 //! without a host and without anything that a terminal could get.
-use super::*;
+use super::{super::FOUND, *};
 use crate::{
     devices::Reach,
     launcher::agents::plan::tests::{Fixture, host, session, shared},
@@ -26,6 +26,18 @@ fn control(output: &PlatformOutput, name: &str) -> Option<NodeId> {
     found.map(|(id, _)| *id)
 }
 
+/// Where a pointer would press this.
+fn middle(output: &PlatformOutput, name: &str) -> Pos2 {
+    let id = control(output, name).unwrap();
+    let update = output.accesskit_update.as_ref().unwrap();
+    let (_, node) = update.nodes.iter().find(|(own, _)| *own == id).unwrap();
+    let place = node.bounds().unwrap();
+    egui::pos2(
+        ((place.x0 + place.x1) / 2.) as f32,
+        ((place.y0 + place.y1) / 2.) as f32,
+    )
+}
+
 struct Screen {
     ctx: Context,
     list: AgentList,
@@ -39,6 +51,8 @@ struct Frame {
     output: PlatformOutput,
     act: Option<Act>,
     pressed: Vec<TreeAction>,
+    /// The session that someone starts to drag.
+    taken: Option<u64>,
 }
 
 impl Screen {
@@ -81,6 +95,8 @@ impl Screen {
                     paired: &mut paired,
                 };
                 frame.act = self.list.chosen(&seen, &plan, &about, true);
+                let taken = self.list.taken(&seen, &plan, about.rows);
+                frame.taken = taken.map(|row| row.id);
                 frame.pressed = seen.actions;
             });
         });
@@ -223,6 +239,43 @@ fn a_session_can_be_named_moved_and_put_away() {
 }
 
 #[test]
+fn only_an_open_menu_or_a_drag_looks_for_its_session() {
+    let rows = (1..=40).map(|id| session(id, "/work/app")).collect();
+    let screen = Screen::new(Fixture {
+        rows,
+        ..Fixture::default()
+    });
+    let looked = |add: &dyn Fn() -> Frame| {
+        FOUND.set(0);
+        let frame = add();
+        (FOUND.get(), frame)
+    };
+    screen.draw(vec![]);
+    let (quiet, frame) = looked(&|| screen.draw(vec![]));
+    assert_eq!(quiet, 0, "no menu is open");
+
+    // A pointer that is taken along drags the row where it began.
+    let row = "Work 5, Agent, Claude Code, Work, Idle";
+    let from = middle(&frame.output, row);
+    let press = |pressed| Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    screen.draw(vec![Event::PointerMoved(from), press(true)]);
+    let along = Event::PointerMoved(from + vec2(12., 20.));
+    let (dragged, frame) = looked(&|| screen.draw(vec![along.clone()]));
+    assert_eq!((dragged, frame.taken), (1, Some(5)));
+    screen.draw(vec![press(false)]);
+
+    let menu = screen.menu(row);
+    assert!(control(&menu, "Rename session").is_some());
+    let (open, _) = looked(&|| screen.draw(vec![]));
+    assert_eq!(open, 1, "one menu is open");
+}
+
+#[test]
 fn a_folder_starts_work_and_can_be_pinned() {
     let screen = Screen::new(Fixture {
         rows: vec![session(1, "/work/app")],
@@ -253,14 +306,7 @@ fn a_right_click_opens_the_menu_and_leaves_the_session_alone() {
     });
     let output = screen.draw(vec![]).output;
     let row = "Work 1, Agent, Claude Code, Work, Idle";
-    let id = control(&output, row).unwrap();
-    let update = output.accesskit_update.as_ref().unwrap();
-    let (_, node) = update.nodes.iter().find(|(own, _)| *own == id).unwrap();
-    let place = node.bounds().unwrap();
-    let at = egui::pos2(
-        ((place.x0 + place.x1) / 2.) as f32,
-        ((place.y0 + place.y1) / 2.) as f32,
-    );
+    let at = middle(&output, row);
     let press = |pressed| Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Secondary,

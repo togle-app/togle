@@ -80,6 +80,9 @@ pub struct Laid<'a, A> {
     /// How often a page that stays had to place its letters.
     #[cfg(test)]
     pub(super) placed: usize,
+    /// How often a box had to put its kids in order.
+    #[cfg(test)]
+    sorted: usize,
 }
 
 struct Slot<'a, A> {
@@ -112,6 +115,8 @@ pub fn lay<'a, A>(ui: &Ui, el: El<'a, A>, width: Option<f32>, height: Option<f32
         reveals: false,
         #[cfg(test)]
         placed: 0,
+        #[cfg(test)]
+        sorted: 0,
     };
     laid.tree.disable_rounding();
     let mut el = el;
@@ -740,19 +745,21 @@ impl<A> Pass<'_, '_, A> {
             let placed = node.css.position == Position::Absolute || node.sticky.is_some();
             node.z.or(placed.then_some(0))
         };
-        let layers: Vec<_> = kids
-            .iter()
-            .map(|&kid| layer(&self.laid.slots[kid].node))
-            .collect();
-        if layers.iter().all(Option::is_none) {
+        let layer = |&kid: &usize| layer(&self.laid.slots[kid].node);
+        // Each box in sight comes here in each frame, and most have no layers.
+        if kids.iter().all(|kid| layer(kid).is_none()) {
             for &kid in &kids {
                 self.paint(ui, kid, place);
             }
         } else {
-            let mut order: Vec<usize> = (0..kids.len()).collect();
-            order.sort_by_key(|&at| layers[at]);
-            for at in order {
-                self.paint(ui, kids[at], place);
+            let mut order = kids.clone();
+            order.sort_by_key(layer);
+            #[cfg(test)]
+            {
+                self.laid.sorted += 1;
+            }
+            for kid in order {
+                self.paint(ui, kid, place);
             }
         }
         self.laid.slots[index].kids = kids;
@@ -1084,9 +1091,10 @@ impl Memory {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Wrap, block, col, flow, grid, row, space, text};
+    use super::super::{Wrap, block, col, draw, flow, grid, row, space, text};
     use super::*;
     use egui::{Event, Modifiers, PointerButton, RawInput};
+    use std::cell::RefCell;
 
     fn run<R>(ctx: &Context, events: Vec<Event>, mut page: impl FnMut(&mut Ui) -> R) -> R {
         let mut out = None;
@@ -1110,6 +1118,25 @@ mod tests {
 
     fn screen() -> Rect {
         Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))
+    }
+
+    #[test]
+    fn only_a_box_with_layers_puts_its_kids_in_order() {
+        let order = &RefCell::new(Vec::new());
+        let sorted = run(&ready(), vec![], |ui| {
+            order.borrow_mut().clear();
+            let one = |name| draw(9., 9., move |_, _, _| order.borrow_mut().push(name));
+            let page: El<'_, ()> = col().kids([
+                row().kids([one("a"), one("b")]),
+                row().kids([one("over").z(2), one("below").z(1), one("c"), one("d")]),
+                row().kids([one("e")]),
+            ]);
+            let mut laid = lay(ui, page, Some(400.), None);
+            laid.paint(ui, Pos2::ZERO, None);
+            laid.sorted
+        });
+        assert_eq!(*order.borrow(), ["a", "b", "c", "d", "below", "over", "e"]);
+        assert_eq!(sorted, 1);
     }
 
     #[test]
