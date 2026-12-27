@@ -293,7 +293,8 @@ fn an_agent_finishes_beside_the_table_and_starts_again_only_after_that() -> Resu
                 hold.take(2)?;
             }
             drop(held);
-            assert_eq!(work.join().unwrap().is_err(), ends);
+            let refused = work.join().unwrap().err();
+            assert_eq!(refused.is_some(), ends, "{refused:?} {other}");
             Ok(())
         })?;
         assert_eq!(line.ended(), ends);
