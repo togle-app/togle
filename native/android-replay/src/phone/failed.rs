@@ -2,7 +2,8 @@
 //! a computer, goes back to Today, and keeps what someone wrote. The answer of
 //! a computer that nobody could work in counts as lost.
 use super::{
-    Phone, ProjectPage, ResumeView, attachment, checks, goals, navigation::Tab, onboarding, team,
+    Answer, Phone, ProjectPage, ResumeView, Update, attachment, checks, goals, navigation::Tab,
+    onboarding, team,
 };
 use anyhow::anyhow;
 use eframe::egui::Context;
@@ -31,10 +32,14 @@ pub(super) struct Notes {
     profiles: Option<String>,
     tasks: Option<(String, bool)>,
     first_use: Option<onboarding::Request>,
+    /// The request changed what this phone has on its disk, such as a pairing,
+    /// and the answer says what is there now.
+    saved: bool,
 }
 
 impl Phone {
-    pub(super) fn notes(&self) -> Notes {
+    pub(super) fn notes(&self, result: &Answer) -> Notes {
+        let first_use = self.onboarding.pending;
         Notes {
             geni: self.geni_generation,
             asked: self.asked.clone(),
@@ -50,7 +55,9 @@ impl Phone {
             goals: self.goals.sent.clone(),
             profiles: self.prefs.profiles.asked.clone(),
             tasks: self.task_feeds.pending.clone(),
-            first_use: self.onboarding.pending,
+            first_use,
+            saved: matches!(result, Ok((Update::Status { .. }, _)))
+                && first_use != Some(onboarding::Request::Restore),
         }
     }
 
@@ -60,6 +67,14 @@ impl Phone {
     pub(super) fn answer_failed(&mut self, ctx: &Context, notes: Notes) {
         // The next request is on its way already, and has notes of its own.
         if self.pending.is_some() {
+            return;
+        }
+        if notes.saved {
+            // The request went well, so nothing says that it failed. The phone
+            // reads its disk once more. When it fails at that answer too, it
+            // asks no third time by itself.
+            self.onboarding.finished(false);
+            self.refresh_group();
             return;
         }
         self.geni_generation = notes.geni;

@@ -462,7 +462,7 @@ impl Phone {
         };
         self.pending = None;
         self.signing_out = false;
-        let notes = self.notes();
+        let notes = self.notes(&result);
         lend::taken(
             self,
             Some(notes),
@@ -1090,7 +1090,7 @@ impl Phone {
     }
 
     /// Reads the saved list of devices again. The pages stay meanwhile.
-    fn refresh_group(&mut self) {
+    pub(super) fn refresh_group(&mut self) {
         self.connection = None;
         self.run_quietly(Operation::Status);
     }
