@@ -705,7 +705,8 @@ impl WgpuWinitRunning<'_> {
             graphics,
             ..
         } = &mut *shared;
-        match graphics.may_renew(Instant::now()) {
+        let now = Instant::now();
+        match graphics.may_renew(now) {
             Renewal::Now => {}
             Renewal::At(next) => return Ok(Some(EventResult::RepaintAt(window_id, next))),
             Renewal::Never => return Err(crate::Error::GraphicsFailed),
@@ -734,7 +735,7 @@ impl WgpuWinitRunning<'_> {
             }
             Ok::<_, egui_wgpu::WgpuError>(())
         }));
-        let now = Instant::now();
+        // The computer can also sleep during the attempt, so its beginning counts.
         let too_long = graphics.outage(now).is_too_long(now);
         let state = match (&made, painter.render_state()) {
             (Ok(Ok(())), Some(state)) if too_long || !graphics.is_poorer(&state) => state,
@@ -840,7 +841,7 @@ impl WgpuWinitRunning<'_> {
             egui_winit::update_viewport_info(info, &integration.egui_ctx, window, false);
             remember_size(known_size, window.inner_size());
 
-            {
+            if graphics.draws(viewport_id) {
                 profiling::scope!("set_window");
                 let made = graphics.guard(viewport_id, |_| {
                     pollster::block_on(painter.set_window(viewport_id, Some(window.clone())))
@@ -848,7 +849,7 @@ impl WgpuWinitRunning<'_> {
                 if let Err(err) = made {
                     // Togle: a new device may help.
                     log::error!("No surface for viewport_id={viewport_id:?}: {err}");
-                    graphics.give_up();
+                    graphics.give_up(viewport_id);
                     return Ok(EventResult::RepaintNext(window_id));
                 }
             }
@@ -900,6 +901,7 @@ impl WgpuWinitRunning<'_> {
         graphics.hand_out(textures_delta);
 
         remove_viewports_not_in(viewports, painter, viewport_from_window, &viewport_output);
+        graphics.forget_closed(|id| viewports.contains_key(id));
 
         let Some(viewport) = viewports.get_mut(&viewport_id) else {
             return Ok(EventResult::Wait);
@@ -1350,7 +1352,7 @@ fn render_immediate_viewport(
         return;
     };
 
-    {
+    if graphics.draws(ids.this) {
         profiling::scope!("set_window");
         let made = graphics.guard(ids.this, |_| {
             pollster::block_on(painter.set_window(ids.this, Some(window.clone())))
@@ -1361,7 +1363,7 @@ fn render_immediate_viewport(
                 ids.this
             );
             // Togle: a new device may help.
-            graphics.give_up();
+            graphics.give_up(ids.this);
         }
     }
 

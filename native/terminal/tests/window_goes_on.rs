@@ -77,6 +77,8 @@ enum Break {
     LoseLate,
     /// The graphics refuse a step.
     Error,
+    /// They refuse it only in the window inside this one.
+    ErrorInside,
     /// The graphics panic while they have the picture of the surface.
     Panic,
 }
@@ -317,7 +319,7 @@ fn spoil(ui: &Ui, how: Option<Break>, device: &wgpu::Device) {
             _encoder: &mut wgpu::CommandEncoder,
             _resources: &mut CallbackResources,
         ) -> Vec<wgpu::CommandBuffer> {
-            if self.how == Break::Error {
+            if matches!(self.how, Break::Error | Break::ErrorInside) {
                 let _ = device.create_buffer(&wgpu::BufferDescriptor {
                     label: None,
                     size: device.limits().max_buffer_size + 4,
@@ -577,6 +579,23 @@ fn a_window_outlives_failed_frames_and_graphics() {
         );
         assert!(seen.failed.is_empty(), "{:?}", seen.failed);
         assert_eq!(seen.devices, 2);
+    }
+
+    // Errors that stay in the window inside cost it its picture, and the main
+    // window goes on.
+    let seen = Arc::default();
+    run(App {
+        inside: true,
+        breaks: |nth, _| (nth >= 8).then_some(Break::ErrorInside),
+        last: 60,
+        ..App::new(&seen)
+    })
+    .unwrap();
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.ended && seen.failed.is_empty());
+        assert_eq!((seen.devices, seen.errors), (1, 20));
+        check_look(&seen);
     }
 
     // New devices that don't help either end the window with an error.
