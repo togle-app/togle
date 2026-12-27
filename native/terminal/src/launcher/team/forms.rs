@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_terminal::{
+    lend,
     new_session::Carried,
     pages::{
         team::editor::{self, Access, EditorAction},
@@ -684,22 +685,28 @@ impl Launcher {
     }
 
     pub(super) fn show_form(&mut self, ctx: &Context) {
-        let Some(mut form) = self.leading.shown_form() else {
+        let Some(form) = self.leading.shown_form() else {
             // The next frame says what it saved.
             if self.leading.saved.is_some() {
                 ctx.request_repaint();
             }
             return;
         };
-        let open = if form.kind == Kind::Geni {
-            self.show_geni_form(ctx, &mut form)
-        } else {
-            self.show_start_form(ctx, &mut form)
-        };
-        // Something that happened in the form can have opened another one.
-        if open && self.leading.form.is_none() {
-            self.leading.form = Some(form);
-        }
+        self.leading.form = Some(form);
+        lend::open(
+            self,
+            |window| &mut window.leading.form,
+            |window, form| {
+                let open = if form.kind == Kind::Geni {
+                    window.show_geni_form(ctx, form)
+                } else {
+                    window.show_start_form(ctx, form)
+                };
+                // Something that happened in the form can have opened another
+                // one.
+                open && window.leading.form.is_none()
+            },
+        );
         // A quick host has started the session already.
         self.settle_asked(ctx);
     }
