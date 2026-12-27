@@ -1751,9 +1751,11 @@ mod tests {
         stage.shows(drawn(&["Password: |"]));
         stage.frame(&LOOK, vec![part("に")]);
         assert_eq!((stage.list(), stage.word("に")), (Some((10, 0)), None));
-        // This line has lost its beginning.
+        // The beginning of this line got lost while someone composed a word.
         let mut stage = Stage::new(Wheel::History);
         stage.shows(drawn(&["$ |"]));
+        stage.frame(&LOOK, vec![part("に")]);
+        assert_eq!(stage.word("に"), Some((2, 0)));
         stage.screen.rest.begins(SLOW);
         stage.frame(&LOOK, vec![part("に")]);
         assert_eq!((stage.list(), stage.word("に")), (Some((2, 0)), None));
