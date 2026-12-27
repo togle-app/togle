@@ -116,6 +116,88 @@ fn cached_letters_move_with_scrollback_in_either_direction() {
     assert_eq!(original, restored);
 }
 
+/// Lines with letters, colors, a box, a wide letter and a line below, on a
+/// screen with this scale.
+fn lines_at(scale: f32) -> Screen {
+    let lines: Vec<_> = (0..40).map(|line| format!("│ line {line} ┤")).collect();
+    let mut screen = Screen::new(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+    for row in &mut screen.frame.rows {
+        row[3].foreground = Rgb(200, 90, 90);
+        row[4].style.flags = CellStyle::BOLD | CellStyle::UNDERLINE;
+        row[5].background = Rgb(20, 60, 40);
+        row.extend([cell("雪"), cell("")]);
+    }
+    screen.ctx.set_pixels_per_point(scale);
+    screen.style.cell = (vec2(8., 15.) * scale).round() / scale;
+    // The first frame still has the scale from before.
+    screen.draw();
+    screen
+}
+
+#[test]
+fn a_moved_line_keeps_its_letters_at_every_scale_of_a_screen() {
+    for scale in [1., 1.25, 1.5, 1.75, 2., 2.25, 3.] {
+        let mut screen = lines_at(scale);
+        for lines in [1, 3] {
+            let (before, _) = screen.draw();
+            screen.frame.rows.rotate_left(lines);
+            let (after, _) = screen.draw();
+            let kept = |y: &usize| Arc::ptr_eq(&after.rows[*y], &before.rows[y + lines]);
+            let kept = (0..40 - lines).filter(kept).count();
+            assert_eq!(kept, 40 - lines, "{lines} lines at a scale of {scale}");
+        }
+    }
+}
+
+#[test]
+fn a_moved_line_lies_on_the_same_pixels_as_a_new_one() {
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let mut screen = lines_at(scale);
+        for lines in [1, 3, 36] {
+            screen.draw();
+            screen.frame.rows.rotate_left(lines);
+            let (moved, shapes) = screen.draw();
+            let shown = screen.ctx.tessellate(shapes, scale);
+            screen
+                .ctx
+                .memory_mut(|memory| memory.caches.cache::<cache::Pages>().evict_cache());
+            let (new, shapes) = screen.draw();
+            let fresh = screen.ctx.tessellate(shapes, scale);
+            assert!(
+                !Arc::ptr_eq(&moved.rows[0], &new.rows[0]),
+                "it is laid out anew"
+            );
+            assert_eq!(shown.len(), fresh.len());
+            for (shown, fresh) in shown.iter().zip(&fresh) {
+                use egui::epaint::Primitive::Mesh;
+                let (Mesh(shown), Mesh(fresh)) = (&shown.primitive, &fresh.primitive) else {
+                    unreachable!("a terminal has only triangles")
+                };
+                assert_eq!(shown.indices, fresh.indices);
+                assert_eq!(shown.vertices.len(), fresh.vertices.len());
+                for (a, b) in shown.vertices.iter().zip(&fresh.vertices) {
+                    let apart = (a.pos - b.pos).abs().max_elem() * scale;
+                    assert!(apart < 0.01, "{apart} pixels at a scale of {scale}");
+                    assert_eq!((a.uv, a.color), (b.uv, b.color));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_that_gets_one_pixel_more_is_a_new_row() {
+    let mut screen = lines_at(1.);
+    // Rows of 15 and 16 pixels take turns.
+    screen.style.cell.y = 15.5;
+    let (before, _) = screen.draw();
+    screen.frame.rows.rotate_left(1);
+    let (after, _) = screen.draw();
+    for y in 0..39 {
+        assert!(!Arc::ptr_eq(&after.rows[y], &before.rows[y + 1]), "row {y}");
+    }
+}
+
 #[test]
 fn unchanged_bytes_with_different_cell_boundaries_or_ink_are_a_new_row() {
     let mut cells = vec![cell("e\u{301}"), cell(""), cell("private")];
