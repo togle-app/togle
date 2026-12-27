@@ -550,24 +550,28 @@ impl End {
     }
 
     /// Returns when the program ended, or when it is time to look once more.
-    /// The caller looks for itself then. A system that can't tell the end
+    /// `true` means that the system told the end. A system that can't tell it
     /// returns at once.
     #[cfg(windows)]
-    fn wait(&self) {
+    fn wait(&self) -> bool {
         use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
         /// Windows can know the exit code of a program that still hangs in a
         /// driver and doesn't end.
         const LOOK: u32 = 1000;
-        if let Some(process) = &self.process {
+        self.process.as_ref().is_some_and(|process| {
             // SAFETY: The handle is owned and stays open meanwhile.
-            unsafe { WaitForSingleObject(process.as_raw_handle(), LOOK) };
-        }
+            let told = unsafe { WaitForSingleObject(process.as_raw_handle(), LOOK) };
+            told == WAIT_OBJECT_0
+        })
     }
 
     #[cfg(unix)]
-    fn wait(&self) {
-        let Some(process) = self.process else { return };
+    fn wait(&self) -> bool {
+        let Some(process) = self.process else {
+            return false;
+        };
         // The child stays a zombie, so its number can't pass to another
         // program before the caller takes the exit code.
         let how = libc::WEXITED | libc::WNOWAIT;
@@ -579,7 +583,7 @@ impl End {
             };
             let error = std::io::Error::last_os_error();
             if told == 0 || error.kind() != std::io::ErrorKind::Interrupted {
-                return;
+                return told == 0;
             }
         }
     }
@@ -621,6 +625,28 @@ fn whoever_waits_for_the_end_of_a_program_sleeps_until_then() -> Result<()> {
     }
     // Afterwards nobody waits any more.
     end.wait();
+    Ok(())
+}
+
+/// Windows gives this code for a program that still runs too.
+#[cfg(all(windows, test))]
+#[test]
+fn a_program_that_ends_with_259_has_ended() -> Result<()> {
+    let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
+    let args = ["/D", "/C", "exit 259"].map(String::from).to_vec();
+    let process = Process::spawn(7, program, args, std::env::temp_dir())?;
+    let began = Instant::now();
+    let code = loop {
+        if let Some(code) = process.read(0)?.exit_code {
+            break code;
+        }
+        anyhow::ensure!(
+            began.elapsed() < Duration::from_secs(60),
+            "It still counts as running"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(code, 259);
     Ok(())
 }
 
@@ -989,6 +1015,7 @@ impl Process {
         let output = Arc::clone(&transcript);
         let watched = watch.clone();
         thread::spawn(move || {
+            let mut ended = false;
             let code = loop {
                 {
                     let mut active = active.lock().unwrap();
@@ -997,7 +1024,13 @@ impl Process {
                     {
                         live.looks += 1;
                     }
-                    let status = live.child.try_wait();
+                    // A program can end with 259. Windows gives the same code
+                    // for one that still runs, so `try_wait` never sees its end.
+                    let status = if ended {
+                        live.child.wait().map(Some)
+                    } else {
+                        live.child.try_wait()
+                    };
                     match status {
                         Ok(None) => {}
                         Ok(Some(status)) => {
@@ -1012,7 +1045,7 @@ impl Process {
                 }
                 // The last output can still be on its way to the PTY, so it
                 // stays open for a moment after the end.
-                end.wait();
+                ended = end.wait();
                 thread::sleep(Duration::from_millis(20));
             };
             // Close the PTY before joining its reader so final output precedes exit.
