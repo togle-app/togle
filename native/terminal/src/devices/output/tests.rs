@@ -1,31 +1,15 @@
 use super::*;
 use crate::devices::drafts::tests::Desk;
-use togle_session::{PairedChatRequest, SharedSession};
+use togle_session::PairedChatRequest;
 
 /// The conversation of an agent that has a shell beside it.
 fn desk() -> Desk {
     let mut desk = Desk::new();
+    desk.list();
     let paired = &mut desk.paired;
     paired.terminals.program = "codex".into();
     paired.terminals.computer = "Studio PC".into();
     paired.show_terminal = true;
-    paired.sessions = vec![SharedSession {
-        key: "7".into(),
-        group: None,
-        title: "The task".into(),
-        agent: "codex".into(),
-        profile_label: None,
-        folder: "/project".into(),
-        state: "running".into(),
-        waiting: false,
-        updated_at: 101,
-        can_read: true,
-        can_send: true,
-        terminal: true,
-        elsewhere: false,
-        archived: false,
-        mine: true,
-    }];
     desk
 }
 

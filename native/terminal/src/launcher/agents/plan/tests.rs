@@ -1,13 +1,16 @@
 use super::*;
 use crate::launcher::agents::standing;
-use serde_json::json;
+use eframe::egui::{CentralPanel, Color32, Context, Pos2, RawInput, Rect, Shape, Theme, vec2};
+use serde_json::{Value, json};
+use togle_native_terminal::{pages::tree::sidebar, theme, ui::AgentMark, view};
 use togle_session::{
-    AgentGroup, AgentStatus, GroupAccess, PairedHost, SharedAgentGroup, SortedTask,
+    AgentGroup, AgentStatus, GroupAccess, PairedHost, Provider, SharedAgentGroup, SortedTask,
 };
 
 pub(in crate::launcher::agents) struct Fixture {
     pub rows: Vec<Session>,
     pub groups: AgentGroups,
+    pub tasks: TaskPanel,
     pub hosts: Vec<(PairedHost, Reach, Vec<SharedSession>)>,
     pub access: GroupAccess,
     pub pins: Vec<Pin>,
@@ -24,6 +27,7 @@ impl Default for Fixture {
         Self {
             rows: Vec::new(),
             groups: AgentGroups::default(),
+            tasks: TaskPanel::default(),
             hosts: Vec::new(),
             access: GroupAccess {
                 revision: "f".repeat(64),
@@ -64,7 +68,7 @@ impl Fixture {
             groups: &self.groups,
             names: &names,
             places: &places,
-            tasks: &TaskPanel::default(),
+            tasks: &self.tasks,
             paired: &paired,
             pins: &self.pins,
             leads: &self.leads,
@@ -202,8 +206,10 @@ fn projects_hold_their_agents_and_terminals_but_no_splits_and_no_jobs() {
     );
     let first = row(&plan, "here/session/1");
     assert!(first.symbol == Symbol::Bot && first.tip.contains("1 more terminal"));
+    assert!(first.mark == Some(Provider::Claude.into()));
     let plain = row(&plan, "here/session/6");
     assert!(plain.symbol == Symbol::Terminal && plain.tip.starts_with("Terminal"));
+    assert!(plain.mark.is_none());
     assert!(row(&plan, "here/session/7").tip.contains("Sign in"));
     // A new task can go to every folder.
     let groups: Vec<_> = plan.groups.iter().map(|one| one.name.as_str()).collect();
@@ -212,6 +218,193 @@ fn projects_hold_their_agents_and_terminals_but_no_splits_and_no_jobs() {
         plan.groups[1].folder.as_deref(),
         Some(Path::new("/work/project"))
     );
+}
+
+/// What a session runs here, what its computer tells a paired one about it, and
+/// the mark that both show. Without a mark the symbol stands there.
+fn kinds() -> Vec<(Value, &'static str, Option<AgentMark>, Symbol)> {
+    let cli = |provider: Provider| {
+        let own = json!({"cli": {"provider": provider, "id": "a", "name": "Work"}});
+        (own, provider.key(), Some(provider.into()), Symbol::Bot)
+    };
+    let program = |id: &str, name: &'static str, mark: &str| {
+        let own = json!({"program": {"id": id, "name": name}});
+        let mark = AgentMark::of(mark, "?");
+        (own, name, Some(mark), Symbol::Bot)
+    };
+    let mut kinds: Vec<_> = Provider::ALL.into_iter().map(cli).collect();
+    kinds.extend([
+        program("term-antigravity-cli", "Antigravity CLI", "antigravity-acp"),
+        program("term-agy", "AGY", "antigravity-acp"),
+        program("term-grok", "Grok", "grok-build"),
+        program("term-gemini-cli", "Gemini CLI", "gemini"),
+        program("term-aider", "Aider", "aider"),
+    ]);
+    // Nobody drew a mark for this one, so it has the first letter of its name.
+    let own = json!({"program": {"id": "term-my-helper", "name": "My helper"}});
+    let letter = AgentMark::of("", "M");
+    kinds.push((own, "My helper", Some(letter), Symbol::Bot));
+    // An old terminal of Codex, a conversation from before its agent was kept,
+    // and a shell.
+    let codex = Some(Provider::Codex.into());
+    let old = json!({"codex_profile": "a"});
+    kinds.push((old, "codex", codex, Symbol::Bot));
+    kinds.push((json!({"acp": true}), "archive", None, Symbol::Bot));
+    kinds.push((json!({}), "terminal", None, Symbol::Terminal));
+    kinds
+}
+
+fn made(id: u64, more: &Value) -> Session {
+    let mut row = json!({"id": id, "pid": id, "folder": "/app", "label": "Work"});
+    let more = more.as_object().unwrap().clone();
+    row.as_object_mut().unwrap().extend(more);
+    serde_json::from_value(row).unwrap()
+}
+
+#[test]
+fn a_session_shows_the_mark_of_its_agent_on_every_computer() {
+    let kinds = kinds();
+    let here = (1..).zip(&kinds);
+    let there = here.clone().map(|(id, (_, agent, ..))| SharedSession {
+        agent: (*agent).into(),
+        title: "Work".into(),
+        can_read: *agent != "terminal",
+        ..shared(id)
+    });
+    let mut fixture = Fixture {
+        rows: here.map(|(id, (own, ..))| made(id, own)).collect(),
+        hosts: vec![(host("vps", "Server"), Reach::Online, there.collect())],
+        ..Fixture::default()
+    };
+    let check = |plan: &Plan| {
+        for (id, (_, agent, mark, symbol)) in (1..).zip(&kinds) {
+            for place in ["here", "there/vps"] {
+                let key = format!("{place}/session/{id}");
+                let row = row(plan, &key);
+                assert!(row.mark == *mark, "the mark of {agent} at {key}");
+                assert!(row.symbol == *symbol, "the symbol of {agent} at {key}");
+            }
+        }
+    };
+    check(&fixture.full());
+    // The results of a search are the same rows.
+    check(&fixture.plan(Which::All, "work", Filter::All));
+    // A computer that went away keeps the marks of its sessions.
+    fixture.hosts[0].1 = Reach::Offline;
+    check(&fixture.full());
+}
+
+#[test]
+fn a_copied_conversation_has_a_mark_and_a_sign_in_is_a_terminal() {
+    let copied = json!({
+        "ended": true, "imported": {"provider": "hermes", "profile": "a", "thread": "t"},
+    });
+    let codex = json!({"provider": "codex", "id": "a", "name": "Work"});
+    let mut fixture = Fixture {
+        rows: vec![
+            made(1, &copied),
+            made(2, &json!({"sign_in": true})),
+            made(3, &json!({"sign_in": true, "cli": codex})),
+        ],
+        ..Fixture::default()
+    };
+    // The copy is over, so it is among the earlier ones.
+    fixture.folds.earlier = true;
+    let plan = fixture.full();
+    let copied = row(&plan, "here/session/1");
+    assert!(copied.mark == Some(Provider::Hermes.into()));
+    for key in ["here/session/2", "here/session/3"] {
+        let sign_in = row(&plan, key);
+        assert!(sign_in.mark.is_none() && sign_in.symbol == Symbol::Terminal);
+        assert!(sign_in.tip.contains("Sign in"));
+    }
+}
+
+#[test]
+fn a_linked_task_keeps_its_symbol_beside_the_mark() {
+    let fixture = Fixture {
+        rows: vec![session(1, "/app"), session(2, "/app")],
+        hosts: vec![(
+            host("vps", "Server"),
+            Reach::Online,
+            vec![shared(7), shared(8)],
+        )],
+        tasks: TaskPanel::linking(1, "vps", 7),
+        ..Fixture::default()
+    };
+    let plan = fixture.full();
+    let claude = Some(Provider::Claude.into());
+    for (key, symbol) in [
+        ("here/session/1", Symbol::Tasks),
+        ("here/session/2", Symbol::Bot),
+        ("there/vps/session/7", Symbol::Tasks),
+        ("there/vps/session/8", Symbol::Bot),
+    ] {
+        let row = row(&plan, key);
+        assert!(row.mark == claude && row.symbol == symbol, "{key}");
+        let task = row.tip.starts_with("Linked task");
+        assert_eq!(task, symbol == Symbol::Tasks, "{}", row.tip);
+    }
+}
+
+/// The colors of the marks in the sidebar.
+fn inks(plan: &Plan, look: Theme) -> (Vec<Color32>, &'static theme::Palette) {
+    let ctx = Context::default();
+    theme::apply_desktop(&ctx);
+    ctx.set_theme(look);
+    let mut shapes = Vec::new();
+    // Sizes settle after the first frames.
+    for _ in 0..3 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(260., 500.))),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let p = theme::palette(ui.visuals());
+                view::show(ui, ui.max_rect(), sidebar(p, &plan.tree));
+            });
+        });
+        shapes = output.shapes;
+    }
+    let marks = shapes.iter().filter_map(|one| match &one.shape {
+        Shape::Mesh(mesh) if mesh.calc_bounds().size() == vec2(15., 15.) => {
+            Some(mesh.vertices[0].color)
+        }
+        // The frame around a letter.
+        Shape::Rect(one) => match one.stroke.color {
+            color if one.stroke.width == 1. && one.rect.width() < 15. => Some(color),
+            _ => None,
+        },
+        _ => None,
+    });
+    let p = theme::palette(&ctx.style().visuals);
+    (marks.collect(), p)
+}
+
+#[test]
+fn a_chosen_row_and_the_others_give_their_color_to_the_mark() {
+    let codex = json!({"cli": {"provider": "codex", "id": "a", "name": "Work"}});
+    let claude = json!({"cli": {"provider": "claude", "id": "a", "name": "Work"}});
+    let helper = json!({"program": {"id": "term-my-helper", "name": "My helper"}});
+    let mut fixture = Fixture {
+        rows: vec![made(1, &codex), made(2, &claude), made(3, &helper)],
+        ..Fixture::default()
+    };
+    for look in [Theme::Dark, Theme::Light] {
+        let orange = Color32::from_rgb(0xff, 0x7e, 0x55);
+        for (chosen, colors) in [(1, [true, false]), (2, [false, false]), (3, [false, true])] {
+            fixture.front = Some(Place::Local(chosen));
+            let (mut inks, p) = inks(&fixture.full(), look);
+            let ink = |chosen| if chosen { p.accent } else { p.muted };
+            // Claude keeps its own color.
+            let mut expected = vec![ink(colors[0]), orange, ink(colors[1])];
+            for all in [&mut inks, &mut expected] {
+                all.sort_by_key(|color| color.to_array());
+            }
+            assert_eq!(inks, expected, "session {chosen} in {look:?}");
+        }
+    }
 }
 
 #[test]

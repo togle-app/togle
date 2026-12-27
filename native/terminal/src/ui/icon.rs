@@ -1,6 +1,7 @@
 //! The product's original mobile glyphs, tinted by the active theme.
 //! An egui context owns each decoded texture, including after surface recreation.
 use egui::{Color32, Context, Id, Rect, TextureHandle, Ui, pos2};
+use image::imageops::{FilterType, resize};
 use togle_session::Provider;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -52,25 +53,33 @@ macro_rules! icon {
 
 /// Decodes an embedded PNG once per context. A glyph takes its color from the
 /// theme when painted. Artwork such as Geni's rings keeps its own.
+///
+/// `side` is the width of its place in pixels. The painter reads four pixels of
+/// a picture for each one that it draws, so a much larger one would lose its
+/// thin lines there.
 pub(super) fn decode(
     ctx: &Context,
     name: &'static str,
     png: &[u8],
     keep_color: bool,
+    side: Option<u32>,
 ) -> TextureHandle {
-    let id = Id::new(("togle-icon", name, keep_color));
+    let id = Id::new(("togle-icon", name, keep_color, side));
     if let Some(handle) = ctx.data(|data| data.get_temp::<TextureHandle>(id)) {
         return handle;
     }
     let mut png = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .expect("Togle embeds valid PNG icons")
         .into_rgba8();
-    let size = [png.width() as usize, png.height() as usize];
     if !keep_color {
         for pixel in png.pixels_mut() {
             pixel.0[..3].fill(255);
         }
     }
+    if let Some(side) = side.filter(|side| *side < png.width()) {
+        png = resize(&png, side, side, FilterType::CatmullRom);
+    }
+    let size = [png.width() as usize, png.height() as usize];
     let image = egui::ColorImage::from_rgba_unmultiplied(size, png.as_raw());
     let handle = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
@@ -84,6 +93,11 @@ impl Icon {
     }
 
     pub fn texture(self, ctx: &Context) -> TextureHandle {
+        self.texture_at(ctx, None)
+    }
+
+    /// The picture for a place that is `side` pixels wide.
+    pub(super) fn texture_at(self, ctx: &Context, side: Option<u32>) -> TextureHandle {
         let (name, png) = match self {
             Self::Claude => icon!("claude"),
             Self::Codex => icon!("codex"),
@@ -110,7 +124,7 @@ impl Icon {
             Self::Refresh => icon!("refresh"),
             Self::Sparkle => icon!("sparkle"),
         };
-        decode(ctx, name, png, false)
+        decode(ctx, name, png, false, side)
     }
 
     pub fn paint(self, ui: &Ui, rect: Rect, tint: Color32) {

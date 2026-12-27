@@ -1,8 +1,10 @@
 //! A host for tests that answers by a rule. A rule can take its time, and
 //! every connection has a thread of its own, like in the real host.
 use crate::launcher::refresh::Window;
+use eframe::egui::{Context, Pos2, RawInput, Rect, vec2};
 use interprocess::local_socket::prelude::*;
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
@@ -13,6 +15,18 @@ use std::{
 };
 use togle_native_host::Client;
 use togle_session::{Action, Reply, Request, read_frame, write_frame};
+
+/// Draws a frame like the window, which drops one that fails and goes on with
+/// the next. Returns whether this one came to its end.
+pub(crate) fn frame(ctx: &Context, draw: impl FnOnce(&Context)) -> bool {
+    ctx.begin_pass(RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
+        ..RawInput::default()
+    });
+    let drawn = catch_unwind(AssertUnwindSafe(|| draw(ctx)));
+    let _ = ctx.end_pass();
+    drawn.is_ok()
+}
 
 pub(crate) struct MadeUpHost {
     pub endpoint: PathBuf,
@@ -117,7 +131,7 @@ impl Held {
     pub fn client(&self) -> (Client, Window) {
         let client = Client::connect(&self.host.endpoint).unwrap();
         let mut window = Window::default();
-        window.prepare(&eframe::egui::Context::default(), &client);
+        window.prepare(&Context::default(), &client);
         (client, window)
     }
 

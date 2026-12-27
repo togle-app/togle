@@ -3,7 +3,9 @@
 //! of each drawing.
 use super::icon::{Icon, decode};
 use crate::theme::bold;
-use egui::{Align2, Color32, Context, Rect, Stroke, StrokeKind, TextureHandle, Ui, pos2};
+use egui::{
+    Align2, Color32, Context, Painter, Rect, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2,
+};
 use togle_session::{Provider, agent_program_id};
 
 macro_rules! drawings {
@@ -21,6 +23,9 @@ const DRAWINGS: [(&str, &[u8]); 43] = drawings![
     "minion-code" "mistral-vibe" "muse-code" "nova" "opencode" "pi-acp" "poolside" "qoder"
     "qwen-code" "sigit" "stakpak" "vtcode"
 ];
+
+/// Claude's own orange.
+const CLAUDE: Color32 = Color32::from_rgb(0xff, 0x7e, 0x55);
 
 /// The one drawing with colors of its own.
 const COLORED: &str = "aider";
@@ -136,21 +141,31 @@ impl AgentMark {
     /// Claude's own orange, and the brightest neutral for everything else.
     pub fn color(self, p: &crate::theme::Palette) -> Color32 {
         match self.0 {
-            Shape::Icon(Icon::Claude) => Color32::from_rgb(0xff, 0x7e, 0x55),
+            Shape::Icon(Icon::Claude) => CLAUDE,
             _ if p.dark => Color32::from_gray(0xeb),
             _ => Color32::BLACK,
         }
     }
 
-    /// The picture for a button, and the color that tints it.
-    pub(crate) fn image(self, ctx: &Context, ink: Color32) -> (TextureHandle, Color32) {
+    /// In a list it takes the color of its row. Claude keeps its own.
+    pub fn row_ink(self, ink: Color32) -> Color32 {
         match self.0 {
-            Shape::Icon(icon) => (icon.texture(ctx), ink),
+            Shape::Icon(Icon::Claude) => CLAUDE,
+            _ => ink,
+        }
+    }
+
+    /// The picture for a place that is `side` pixels wide, and the color that
+    /// tints it.
+    fn image(self, ctx: &Context, side: u32, ink: Color32) -> (TextureHandle, Color32) {
+        match self.0 {
+            Shape::Icon(icon) => (icon.texture_at(ctx, Some(side)), ink),
             Shape::Drawing(place) => {
                 let (id, png) = DRAWINGS[place];
                 let colored = id == COLORED;
                 let tint = if colored { Color32::WHITE } else { ink };
-                (decode(ctx, id, png, colored), tint)
+                let side = (!colored).then_some(side);
+                (decode(ctx, id, png, colored, side), tint)
             }
             // The button keeps this place free, and the letter goes there.
             Shape::Letter(_) => (Icon::Agents.texture(ctx), Color32::TRANSPARENT),
@@ -158,31 +173,33 @@ impl AgentMark {
     }
 
     pub fn paint(self, ui: &Ui, place: Rect, ink: Color32) {
-        if !ui.is_rect_visible(place) {
+        if ui.is_rect_visible(place) {
+            self.draw(ui.painter(), place, ink);
+        }
+    }
+
+    pub fn draw(self, painter: &Painter, place: Rect, ink: Color32) {
+        if !painter.clip_rect().intersects(place) {
             return;
         }
         if let Shape::Letter(letter) = self.0 {
             let side = place.width();
             let frame = place.shrink(side * 0.04);
             let line = Stroke::new(1_f32, ink);
-            ui.painter()
-                .rect_stroke(frame, side * 0.24, line, StrokeKind::Inside);
-            Self::letter(ui, place, letter, side * 0.62, ink);
+            painter.rect_stroke(frame, side * 0.24, line, StrokeKind::Inside);
+            let (middle, font) = (place.center(), bold(side * 0.62));
+            painter.text(middle, Align2::CENTER_CENTER, letter, font, ink);
             return;
         }
-        let (image, tint) = self.image(ui.ctx(), ink);
+        // It starts at a whole pixel and has the size of its picture, so its
+        // edges stay sharp.
+        let scale = painter.pixels_per_point();
+        let side = (place.width() * scale).round().max(1.);
+        let (image, tint) = self.image(painter.ctx(), side as u32, ink);
+        let corner = (place.min * scale).round() / scale;
+        let place = Rect::from_min_size(corner, Vec2::splat(side / scale));
         let whole = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
-        ui.painter().image(image.id(), place, whole, tint);
-    }
-
-    fn letter(ui: &Ui, place: Rect, letter: char, size: f32, ink: Color32) {
-        ui.painter().text(
-            place.center(),
-            Align2::CENTER_CENTER,
-            letter,
-            bold(size),
-            ink,
-        );
+        painter.image(image.id(), place, whole, tint);
     }
 }
 
@@ -230,9 +247,15 @@ mod tests {
         let ctx = Context::default();
         for (place, (id, _)) in DRAWINGS.iter().enumerate() {
             let mark = AgentMark(Shape::Drawing(place));
-            let (image, tint) = mark.image(&ctx, Color32::RED);
+            let (image, tint) = mark.image(&ctx, 200, Color32::RED);
             assert!(image.size().iter().all(|side| (32..=64).contains(side)));
             assert_eq!(tint == Color32::RED, *id != COLORED);
+            // A small place gets a picture of its own size.
+            let small = |side| mark.image(&ctx, side, Color32::RED).0;
+            if *id != COLORED {
+                assert_eq!(small(15).size(), [15, 15]);
+            }
+            assert_eq!(small(15).id(), small(15).id());
         }
     }
 }

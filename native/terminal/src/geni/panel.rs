@@ -1035,3 +1035,48 @@ fn focus_in(ui: &Ui, rect: Rect) -> bool {
         response.layer_id == ui.layer_id() && rect.contains(response.rect.center())
     })
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::made_up_host::{Held, frame};
+
+    /// What Geni knows beside an empty page.
+    pub(in crate::geni) fn alone<R>(draw: impl FnOnce(&Surroundings<'_>) -> R) -> R {
+        draw(&Surroundings {
+            names: &SessionNames::default(),
+            folder: "",
+            paired: &PairedSessions::default(),
+            setup: &LocalSetup::default(),
+            jobs: None,
+            around: &Around::default(),
+        })
+    }
+
+    /// A context without the fonts of the window can't draw the box. It fails
+    /// after the panel took the words out to draw them.
+    #[test]
+    fn the_box_keeps_its_words_when_the_panel_fails_to_draw() {
+        let host = Held::start(|_| None);
+        let (mut client, _window) = host.client();
+        let mut geni = Geni {
+            open: true,
+            ..Geni::default()
+        };
+        #[cfg(windows)]
+        geni.earlier.read_nothing();
+        geni.draft.text = "And tomorrow?".into();
+
+        let (bare, ready) = (Context::default(), Context::default());
+        togle_native_terminal::theme::register_fonts(&ready);
+        for (ctx, works) in [(&bare, false), (&ready, true), (&ready, true)] {
+            let drawn = frame(ctx, |ctx| {
+                let goes = alone(|around| geni.place(ctx, &mut client, around));
+                assert!(goes.is_none());
+            });
+            assert_eq!(drawn, works);
+            assert_eq!(geni.draft.text, "And tomorrow?");
+        }
+        assert!(host.asked().is_empty());
+    }
+}

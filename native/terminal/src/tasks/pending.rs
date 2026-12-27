@@ -240,6 +240,21 @@ mod tests {
         }
     }
 
+    impl TaskPanel {
+        /// An open task for a session of this computer, and one for a session
+        /// of a paired computer.
+        pub(crate) fn linking(here: u64, device: &str, there: u64) -> Self {
+            let mut far = shared(2, TaskStatus::Working, 100);
+            far.host = device.into();
+            far.agent = Some((there, String::new()));
+            Self {
+                tasks: vec![task(1, &[here], false, 100)],
+                shared: vec![far],
+                ..Default::default()
+            }
+        }
+    }
+
     #[test]
     fn questions_come_before_reviews_and_the_rest_stays_in_tasks() {
         let panel = TaskPanel {

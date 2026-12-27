@@ -28,6 +28,8 @@ pub struct Starts {
     entered: bool,
     /// The names of new Codex profiles there.
     added: Vec<String>,
+    /// The first computer has a session of each kind too.
+    kinds: bool,
 }
 
 /// A session that started.
@@ -41,12 +43,45 @@ struct Running {
 
 const STARTED: usize = 31;
 
+/// One session of each kind, and each state once.
+fn kinds(now: i64) -> Vec<Value> {
+    let kinds = [
+        ("Date export", "codex", "working"),
+        ("Checkout review", "claude", "ready"),
+        ("Night build", "hermes", "watching"),
+        ("Map view", "Antigravity CLI", "new"),
+        ("Price list", "Grok", "failed"),
+        ("Image search", "Gemini CLI", "idle"),
+        ("House rules", "My helper", "idle"),
+        ("Old notes", "archive", "idle"),
+        ("Watch the build", "terminal", "idle"),
+    ];
+    let rows = (51..).zip(kinds).map(|(key, (title, agent, state))| {
+        let mut row = json!({
+            "key": key.to_string(), "agent": agent, "title": title,
+            "folder": "D:/Projects/agents", "state": if state == "new" { "idle" } else { state },
+            "updatedAt": now * 1000, "mine": agent != "terminal",
+            "canRead": agent != "terminal", "canSend": true, "remoteTerminal": true,
+            "nativePanes": [], "pending": [], "nativeLinkedTask": agent == "codex",
+        });
+        if state == "new" {
+            let id = json!({"session": key, "request": 1});
+            row["nativeNotice"] = json!({"id": id, "question": false, "unread": true});
+        }
+        row
+    });
+    rows.collect()
+}
+
 fn said(result: &str, data: Value) -> Value {
     json!({"result": result, "data": data})
 }
 
 impl Starts {
     pub fn rows(&self, host: &str, now: i64) -> Vec<Value> {
+        if self.kinds && host == HERE {
+            return kinds(now);
+        }
         let own = self.running.iter().enumerate();
         let own = own.filter(|(_, one)| one.host == host);
         own.map(|(index, one)| {
@@ -235,6 +270,23 @@ fn tour_starts_an_agent() {
     assert_eq!(asked.len(), 3);
     let last = r#"{"operation":"start","provider":"claude","profile":"claude-work","folder":"web","title":"web"}"#;
     assert!(asked.iter().all(|one| one.ends_with(last)), "{asked:#?}");
+}
+
+/// Every session has the mark of its agent, and a terminal has its symbol.
+#[test]
+#[ignore = "it draws pictures"]
+fn tour_shows_the_mark_of_each_agent() {
+    let Some(mut tour) = super::Tour::begin() else {
+        return;
+    };
+    tour.work.lock().unwrap().starts.kinds = true;
+    tour.size.y = 1120.;
+    tour.rest(2.);
+    tour.press("Browse sessions");
+    tour.see("Map view");
+    tour.see("Local shell");
+    tour.rest(0.5);
+    tour.picture("sessions-kinds");
 }
 
 /// The field with the title of a new session.

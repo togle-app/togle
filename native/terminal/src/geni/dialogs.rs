@@ -609,6 +609,46 @@ mod tests {
     use super::*;
     use togle_session::{memory, skills::SkillResult};
 
+    /// A context without the fonts of the window can't draw the first word of
+    /// the dialog.
+    #[test]
+    fn a_dialog_stays_open_with_its_words_when_it_fails_to_draw() {
+        use crate::{
+            geni::panel::tests::alone,
+            made_up_host::{Held, frame},
+        };
+        let host = Held::start(|_| {
+            let skills = Vec::new();
+            Some(Reply::GeniSkills(SkillResult::Catalog { skills }))
+        });
+        host.hold(false);
+        let (mut client, _window) = host.client();
+        let mut geni = Geni {
+            open: true,
+            ..Geni::default()
+        };
+        let mut skill = Skill::new("Summarize {input}".into());
+        skill.name = "release-notes".into();
+        geni.open_dialog(Kind::Skill(skill));
+
+        let (bare, ready) = (Context::default(), Context::default());
+        togle_native_terminal::theme::register_fonts(&ready);
+        for (ctx, works) in [(&bare, false), (&ready, true), (&ready, true)] {
+            let drawn = frame(ctx, |ctx| {
+                let goes = alone(|around| geni.show_dialog(ctx, &mut client, around));
+                assert!(goes.is_none());
+            });
+            assert_eq!(drawn, works);
+            match geni.dialog.as_ref().map(|dialog| &dialog.kind) {
+                Some(Kind::Skill(skill)) => {
+                    assert_eq!(skill.name, "release-notes");
+                    assert_eq!(skill.request, "Summarize {input}");
+                }
+                _ => panic!("the dialog is gone"),
+            }
+        }
+    }
+
     #[test]
     fn a_skill_is_saved_once_and_holds_no_frame() {
         use crate::made_up_host::Held;
