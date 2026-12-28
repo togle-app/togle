@@ -2229,8 +2229,9 @@ mod tests {
             pc.frame(&look, vec![]);
         }
         let shown = pc.frame(&look, vec![]).response;
+        let cell = shown.rect.size() / vec2(121., 39.);
         for x in [113., 118.] {
-            let at = shown.rect.min + vec2((x + 0.5) * 8., 37.5 * 15.);
+            let at = shown.rect.min + vec2(x + 0.5, 37.5) * cell;
             assert!(shown.interact_rect.contains(at));
         }
         assert_eq!(pc.told, before);

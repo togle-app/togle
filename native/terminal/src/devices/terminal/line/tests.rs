@@ -676,6 +676,18 @@ fn a_letter_stands_in_the_frame_that_took_its_key() {
     let Some(mut scene) = Scene::one(true, 250, 3) else {
         return;
     };
+    // This checks prediction in an established prompt. A passive window
+    // no longer sizes the remote program, so let its owner choose a
+    // matching grid. A genuine resize invalidates the old prompt until
+    // it has proved that it echoes letters again.
+    let (cols, rows) = scene.group.panes[&None].size.unwrap();
+    scene.net().far[0]
+        .there
+        .push_back((Instant::now(), Way::Size(cols, rows)));
+    scene.until("a matching grid", |scene| {
+        let frame = scene.group.panes[&None].screen.frame.as_ref().unwrap();
+        frame.rows.len() == usize::from(rows) && frame.rows[0].len() == usize::from(cols)
+    });
     // The program has to show one letter first.
     scene.write("a");
     let echo = "› a".to_owned();
