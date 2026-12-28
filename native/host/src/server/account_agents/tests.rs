@@ -16,7 +16,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use togle_session::{Action, AgentProfile, JobRun, JobState, ScheduledJob, Service, Session};
+use togle_session::{
+    Action, AgentProfile, JobRun, JobState, ScheduledJob, Service, Session, launch::ProfileChoice,
+};
 
 const CHILD: &str = "TOGLE_TEST_ACCOUNT_CHILD";
 /// The person at the window, and someone who types.
@@ -243,10 +245,14 @@ impl Made {
 
     /// The prompt stands empty.
     fn rests(&mut self, session: u64) -> Result<()> {
-        wait(
+        let done = wait(
             || self.host.rests_for_good(session, true),
             "the empty prompt",
-        )
+        );
+        done.with_context(|| {
+            let journal = self.host.cli.get(&session);
+            format!("{:?}", journal.map(cli::Journal::check_update_idle))
+        })
     }
 
     /// Every program that was started: each writes down how.
@@ -393,9 +399,9 @@ fn a_check_and_the_person_take_turns() -> Result<()> {
         assert!(made.host.checks_that_wait(due).contains(&job));
         assert!(made.host.live_terminal(shown.id));
 
-        // Nobody looks and the prompt is empty again, so the check gets it.
-        made.host
-            .request(WINDOW, typed(next + 1, b"\x7f".repeat(14)))?;
+        // The words are sent, nobody looks and the prompt is empty again, so
+        // the check gets it.
+        made.host.request(WINDOW, typed(next + 1, b"\r".to_vec()))?;
         made.host
             .request(WINDOW, Action::Release { session: shown.id })?;
         made.rests(shown.id)?;
@@ -579,6 +585,13 @@ fn removing_the_profile_waits_for_its_agent_and_forgets_it() -> Result<()> {
             let version = made.job(job)?.version;
             made.host
                 .request(WINDOW, Action::RemoveScheduledJob { id: job, version })?;
+            // A profile is deleted after no launcher offers it.
+            let hide = Action::ChooseProfile {
+                provider: Provider::Codex,
+                id: made.profile.id.clone(),
+                choice: ProfileChoice::Hide,
+            };
+            made.host.request(WINDOW, hide)?;
             made.host.request(WINDOW, delete())?;
             assert!(!made.host.live_terminal(shown.id));
             assert_eq!(made.host.workspace.account_agents().count(), 0);

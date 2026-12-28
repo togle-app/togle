@@ -17,6 +17,8 @@ pub struct State {
     pub checks: Option<Vec<Value>>,
     /// The checks of which Togle keeps a conversation.
     pub account_terminals: Vec<u64>,
+    /// What each check says about the linked account that it reads.
+    pub source_links: serde_json::Map<String, Value>,
     /// The earlier runs of each check.
     history: Map<String, Value>,
 }
@@ -129,6 +131,7 @@ fn checks(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
                 "jobs": jobs, "history": work.settings.history,
                 "agent_removal": true, "schedule_removal": true, "limits": true,
                 "account_terminals": work.settings.account_terminals,
+                "source_links": work.settings.source_links,
                 "today": "2026-09-15", "timezone": "Europe/Berlin",
             }),
         ),

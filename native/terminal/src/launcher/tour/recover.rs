@@ -35,10 +35,12 @@ fn check(id: u64, service: &str, account: &str, failed: bool, now: i64) -> Value
 }
 
 impl Tour {
-    /// These are the only checks of the computer.
+    /// These are the only checks of the computer, each with a conversation
+    /// that Togle keeps.
     fn checks(&mut self, rows: &[(u64, &str, &str, bool)]) {
         let mut work = self.host.work.lock().unwrap();
         let now = work.now;
+        work.settings.account_terminals = rows.iter().map(|row| row.0).collect();
         let rows = rows.iter();
         let rows =
             rows.map(|&(id, service, account, failed)| check(id, service, account, failed, now));
@@ -448,6 +450,34 @@ fn tour_opens_the_agent_of_a_good_check_from_its_details() {
     assert_eq!(tour.count("Open terminal"), 0, "{:#?}", tour.texts());
 }
 
+/// A check waits until the person picks the mailbox. Nothing reads as
+/// unavailable, and no terminal is offered where Togle keeps no conversation.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_asks_which_mailbox_to_check() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.checks(&[(25, "email", "Personal", true)]);
+    let choice = |key: &str, name: &str| json!({"key": key, "name": name});
+    let link = json!({"state": "choose", "offer": "shown", "choices": [
+        choice("first", "ada@example.org"), choice("second", "bo@example.org"),
+    ]});
+    let mut work = tour.host.work.lock().unwrap();
+    work.settings.account_terminals.clear();
+    work.settings.source_links.insert("25".into(), link);
+    drop(work);
+    tour.rest(1.5);
+    tour.open(Page::Inbox);
+    tour.see("Choose a mailbox");
+    tour.see("Pick one to run the check.");
+    tour.see("Personal · Email · Choose a mailbox");
+    tour.see("Use ada@example.org");
+    assert_eq!(tour.count("Inbox unavailable"), 0, "{:#?}", tour.texts());
+    assert_eq!(tour.count("Open terminal"), 0, "{:#?}", tour.texts());
+    tour.picture("recover-choose-mailbox");
+}
+
 /// A host from before an update has no account agent. The window says where to
 /// finish the update and starts nothing else.
 #[test]
@@ -464,8 +494,7 @@ fn tour_asks_an_older_host_for_no_terminal() {
     let words = "Finish the Togle update to use the account terminal. See Settings → Updates.";
     tour.see(words);
     tour.picture("recover-older-host");
-    tour.press("Open terminal for Personal · Email");
-    tour.rest(1.);
+    assert_eq!(tour.count("Open terminal"), 0, "{:#?}", tour.texts());
     assert!(tour.host.asked("open_account_agent").is_empty());
     assert!(tour.host.asked("launch_profile").is_empty());
 

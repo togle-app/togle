@@ -180,11 +180,19 @@ fn main() -> io::Result<()> {
         hermes,
         raw,
     };
+    // An account terminal shows the box of the real program, so that the host
+    // sees a prompt with nothing typed.
+    let held = *name == "CODEX_HOME" && args.iter().any(|arg| arg == "never");
     loop {
         if hermes {
             println!("\r ─ ready │ test model");
         }
-        print!("\r{marker} ");
+        if held {
+            let rule = "─".repeat(48);
+            print!("\r\n{rule}\r\n{marker} \x1b7\r\n{rule}\r\n  fixture\x1b8");
+        } else {
+            print!("\r{marker} ");
+        }
         io::stdout().flush()?;
         let Some(line) = agent.line(marker)? else {
             return Ok(());
