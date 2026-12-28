@@ -45,6 +45,37 @@ pub(super) fn arguments(
     }
 }
 
+/// The options that hold the Codex terminal of an account agent to looking.
+/// They go with `codex` and with `codex resume <id>` in the folder of
+/// [`folder`]. The model gets no shell, no app and no MCP server, and nothing
+/// can be approved, so the terminal can show and discuss what the checks said
+/// and can change nothing with it.
+#[allow(dead_code)] // The terminal of an account agent calls this.
+pub(crate) fn view_arguments(home: &Path) -> Result<Vec<String>> {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    view(files.into_iter().flatten())
+}
+
+fn view(files: impl Iterator<Item = PathBuf>) -> Result<Vec<String>> {
+    let mut line = codex(files, &[])?;
+    // These belong to `codex exec`, and the terminal keeps its conversation.
+    line.retain(|part| {
+        !matches!(
+            part.as_str(),
+            "--ephemeral" | "--skip-git-repo-check" | "--ignore-rules"
+        )
+    });
+    // The offer to update would install software from this terminal.
+    let more = [
+        "--ask-for-approval",
+        "never",
+        "-c",
+        "check_for_update_on_startup=false",
+    ];
+    line.extend(more.map(str::to_owned));
+    Ok(line)
+}
+
 /// Codex takes more settings from the project, and those can start programs.
 /// It needs nothing of the project to read a service.
 pub(super) fn folder(provider: Provider, project: &Path) -> Result<PathBuf> {
@@ -144,7 +175,8 @@ fn codex(files: impl Iterator<Item = PathBuf>, tools: &[&str]) -> Result<Vec<Str
     let mut set = |setting: String| line.extend(["-c".to_owned(), setting]);
     set("notify=[]".into());
     set("agents.enabled=false".into());
-    // A version ignores a name that it doesn’t have.
+    // Codex refuses a `-c` name that it doesn’t know, so each of these has to
+    // be one of its names.
     let features = [
         "unified_exec",
         "code_mode",
