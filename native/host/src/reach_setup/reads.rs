@@ -21,7 +21,7 @@ mod services;
 mod shell;
 mod terminal;
 
-pub use follow::Follows;
+pub use follow::{FOR_ANSWERS, Follows, Way};
 use togle_session::group_reports::Request as ServiceRequest;
 
 const PROJECT_TASK_READ_TIMEOUT: Duration = Duration::from_secs(12);

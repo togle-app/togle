@@ -1,28 +1,34 @@
 //! What the device connection asks of this host. It has a thread of its own,
-//! so it takes the lock of the host for each question. It writes the text of
-//! the screens without that lock, and in the order in which they came. It takes
-//! the lock again only if someone ended a view meanwhile.
-use super::{Host, Mutex, conversations, device_shell, gate_closed};
+//! so it takes the lock of the host for each question. It waits for a renderer
+//! without that lock, and then asks the host once more. It also writes the text
+//! of the screens without it, and in the order in which they came. After that
+//! it takes the lock again only if someone ended a view meanwhile.
+use super::{Host, Mutex, conversations, device_shell, gate_closed, terminals};
 use crate::reach_setup::{
     Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, Written,
     now,
 };
-use crate::save;
+use crate::{process::picture::Coming, renderer::patience, save};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::Path,
     sync::{Arc, Weak},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use togle_native_reach::Roster;
 
-pub(super) struct Paired(Weak<Mutex<Host>>);
+/// A picture that takes longer than this comes in a later round, and the other
+/// terminals go on. A test has more time, because its computer can be busy.
+const ROUND: Duration = Duration::from_millis(if cfg!(test) { 20_000 } else { 40 });
+
+pub(super) struct Paired(Weak<Mutex<Host>>, terminals::Terminals);
 
 impl Paired {
     pub fn new(host: &Arc<Mutex<Host>>) -> Self {
-        Self(Arc::downgrade(host))
+        let terminals = host.lock().unwrap().terminals.clone();
+        Self(Arc::downgrade(host), terminals)
     }
 }
 
@@ -63,9 +69,36 @@ impl Service for Paired {
             return Ok(vec![answer].into());
         }
         let saves = save::Scope::open();
-        let unsent = {
-            let mut host = host.lock().unwrap();
-            host.device_request(folder, from.book, from.device, from.connection, request)?
+        // Other requests can carry an act for an agent. That one needs a look
+        // at its screen of that moment.
+        let shows = matches!(request["kind"].as_str(), Some("want" | "phone-read"))
+            || request["kind"] == "native-geni"
+                && request["request"]["operation"] == "read_attention";
+        let ask = |host: &mut Host, request| {
+            host.device_request(folder, from.book, from.device, from.connection, request)
+        };
+        let answer = || {
+            if request["kind"] != "terminal-request" {
+                return ask(&mut host.lock().unwrap(), request);
+            }
+            let mut ready = None;
+            loop {
+                let mut host = host.lock().unwrap();
+                host.device_terminals.ready(ready);
+                let said = ask(&mut host, request.clone());
+                let Some(mut needs) = host.device_terminals.needs() else {
+                    return said;
+                };
+                // Nothing happened yet. The same request comes once more, with
+                // what it needs.
+                drop(host);
+                needs.here(Instant::now() + patience());
+                ready = Some(needs);
+            }
+        };
+        let unsent = match shows {
+            true => self.1.ahead(None, answer)?,
+            false => answer()?,
         };
         let view = View {
             device: from.device.to_owned(),
@@ -83,7 +116,18 @@ impl Service for Paired {
             return Ok(News::default());
         };
         let _saves = save::Scope::open();
-        let news = host.lock().unwrap().paired_news(folder, book, room)?;
+        let mut table = host.lock().unwrap();
+        let mut asked = table.paired_asks(room);
+        if !asked.is_empty() {
+            drop(table);
+            let until = Instant::now() + ROUND;
+            for coming in asked.values_mut() {
+                coming.here(until);
+            }
+            table = host.lock().unwrap();
+        }
+        let news = table.paired_news(folder, book, room, asked)?;
+        drop(table);
         Ok(News {
             notes: written(&host, book, news.notes),
             next: news.next,
@@ -119,8 +163,23 @@ impl Host {
         note.withheld(input)
     }
 
+    /// What `paired_news` needs first. That one looks at the rights.
+    fn paired_asks(&mut self, room: Room) -> BTreeMap<String, Coming> {
+        if self.shutting_down || gate_closed(self.update_gate.as_deref()) {
+            return BTreeMap::new();
+        }
+        let terminals = &mut self.device_terminals;
+        terminals.asks(&self.sessions, Instant::now(), room)
+    }
+
     /// What paired devices hear now about the terminals that they follow.
-    fn paired_news(&mut self, folder: &Path, book: &Roster, room: Room) -> Result<News<Unsent>> {
+    fn paired_news(
+        &mut self,
+        folder: &Path,
+        book: &Roster,
+        room: Room,
+        mut asked: BTreeMap<String, Coming>,
+    ) -> Result<News<Unsent>> {
         ensure!(
             !self.shutting_down && !gate_closed(self.update_gate.as_deref()),
             "The native host is restarting"
@@ -149,7 +208,6 @@ impl Host {
             views.insert(view, (pass, input, yolo));
         }
         let clock = Instant::now();
-        self.device_terminals.notice(&self.sessions, clock);
         let room = room.less(notes.len());
         let say = |terminals: &mut Terminals, view: &View, id: &str| {
             let &(pass, input, yolo) = views.get(view)?;
@@ -164,7 +222,7 @@ impl Host {
                 yolo,
                 agents: &self.cli,
             };
-            terminals.news(&self.sessions, folder, &peer, &access, id)
+            terminals.news(&self.sessions, folder, &peer, &access, id, asked.remove(id))
         };
         notes.extend(self.device_terminals.speak(clock, room, say));
         let (next, rest) = self.device_terminals.due(Instant::now());

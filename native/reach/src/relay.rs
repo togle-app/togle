@@ -23,7 +23,7 @@ const ROOM_BYTES: usize = 16 * 1024;
 /// The relay takes 40 messages in a second from one device and drops the
 /// others. On the way they can come closer together than they left.
 const SECOND: Duration = Duration::from_secs(1);
-const MESSAGES: usize = 34;
+pub const MESSAGES: usize = 34;
 /// Messages whose arrival the relay has not confirmed yet.
 const POSTED: usize = 256;
 /// Where the members of a group ask for a connection.

@@ -8,9 +8,9 @@ mod screen;
 mod tests;
 
 use line::Line;
-use screen::Editor;
+pub(super) use screen::Editor;
 use std::time::{Duration, Instant};
-use togle_session::{Frame, Provider};
+use togle_session::Provider;
 
 const CLEAR_LINE: &[u8] = b"\x05\x15"; // End, then erase back to the start.
 /// The rest of a cursor key can follow its Escape so long. What comes later is
@@ -89,14 +89,9 @@ impl Keys {
         now: Instant,
         provider: Provider,
         bytes: &[u8],
-        read: impl FnOnce() -> Option<Frame>,
+        read: impl FnOnce() -> Option<Editor>,
     ) -> Filtered {
-        let view = std::cell::LazyCell::new(|| {
-            read()
-                .as_ref()
-                .map(|frame| Editor::read(frame, provider))
-                .unwrap_or_default()
-        });
+        let view = std::cell::LazyCell::new(|| read().unwrap_or_default());
         let mut output = Filtered {
             bytes: Vec::with_capacity(bytes.len()),
             notice: None,
@@ -248,8 +243,6 @@ fn plain_left(key: &[u8]) -> bool {
     )
 }
 
-// Consume one byte or escape sequence. Mouse reports, cursor-position
-// replies and focus events are forwarded intact without changing the line.
 /// Whether this is a cursor key without its Escape, and nothing else.
 fn cursor_rest(bytes: &[u8]) -> bool {
     match bytes {
@@ -261,6 +254,8 @@ fn cursor_rest(bytes: &[u8]) -> bool {
     }
 }
 
+// Consume one byte or escape sequence. Mouse reports, cursor-position
+// replies and focus events are forwarded intact without changing the line.
 pub(super) fn key_length(bytes: &[u8]) -> Option<usize> {
     match bytes {
         [27] | [27, b'O'] => None,

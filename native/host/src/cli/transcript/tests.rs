@@ -37,6 +37,15 @@ fn archive() -> Result<Archive> {
 
 #[test]
 fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -> Result<()> {
+    answers_a_question(false)
+}
+
+#[test]
+fn an_answer_is_not_entered_after_the_program_ended() -> Result<()> {
+    answers_a_question(true)
+}
+
+fn answers_a_question(ends: bool) -> Result<()> {
     use crate::cli::{Journal, requests::Requests, scripted::screen};
     use crate::process::Stage;
     use std::sync::Arc;
@@ -114,13 +123,27 @@ fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -
     assert!(journal.answer(cards[0].id, &answer(0)).is_err());
     assert!(typed.try_recv().is_err());
     let shown = stage.clone();
+    let first = journal.outgoing()?;
+    // Nobody else answers meanwhile.
+    assert!(journal.outgoing().is_err());
+    if ends {
+        let worker = std::thread::spawn(move || {
+            typed.recv_timeout(Duration::from_secs(3)).unwrap();
+            shown.end();
+            typed
+        });
+        assert!(first.answer(cards[1].id, &answer(1)).is_err());
+        let typed = worker.join().unwrap();
+        assert!(typed.try_recv().is_err(), "Enter came after its end");
+        return Ok(());
+    }
     let worker = std::thread::spawn(move || {
         let paste = typed.recv_timeout(Duration::from_secs(3)).unwrap();
         shown.show(frame("[Pasted Content #1]"));
         let enter = typed.recv_timeout(Duration::from_secs(3)).unwrap();
         (paste, enter)
     });
-    journal.answer(cards[1].id, &answer(1))?;
+    first.answer(cards[1].id, &answer(1))?;
     let (paste, enter) = worker.join().unwrap();
     let expected = tracker.pending()[1].reply("Yes");
     assert_eq!(
@@ -128,7 +151,8 @@ fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -
         format!("\x1b[200~{expected}\x1b[201~")
     );
     assert_eq!(enter, b"\r");
-    assert!(journal.answer(cards[1].id, &answer(1)).is_err());
+    let second = journal.outgoing()?;
+    assert!(second.answer(cards[1].id, &answer(1)).is_err());
     assert!(journal.chat().pending.is_empty());
     Ok(())
 }

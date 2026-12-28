@@ -823,6 +823,11 @@ impl TerminalStream {
                 continue;
             }
             live.terminal.check(now)?;
+            if live.deadline().is_some_and(|deadline| deadline <= now) {
+                // A page or another answer can wait there unread as well.
+                self.take_all(updates)?;
+            }
+            let live = self.live.as_mut().context(REOPEN)?;
             let due = live.wait(now).max(self.reader.room_in(SPARE + 1));
             if live.answered(now) {
                 break;
@@ -2356,6 +2361,44 @@ mod tests {
         sleeps(&mut stream);
         let error = stream.follow(Duration::ZERO).err().unwrap().to_string();
         assert_eq!(error, "The other computer did not reply");
+    }
+
+    #[test]
+    fn a_phone_from_the_background_takes_the_answers_that_wait() {
+        let (says, said) = std::sync::mpsc::channel();
+        let mut stream = open(move |computer| {
+            let [page, shell, chat] = [(); 3].map(|()| computer.hears());
+            let older = shows(2, "older", json!({"historyRows": 3}));
+            answers(computer, &page, json!({"frame": older}));
+            answers(computer, &shell, output("one"));
+            reports(computer, &chat, "here");
+            says.send(()).unwrap();
+        });
+        stream.request_history(3).unwrap();
+        stream.ask_shell(Help::Output).unwrap();
+        stream.ask_chat("7").unwrap();
+        said.recv_timeout(Duration::from_secs(5)).unwrap();
+        let live = stream.live.as_mut().unwrap();
+        let (
+            History::Waiting { deadline: page, .. },
+            Question::Waiting {
+                deadline: shell, ..
+            },
+            Conversation::Waiting { deadline: chat, .. },
+        ) = (
+            &mut live.history,
+            &mut live.question,
+            &mut live.conversation,
+        )
+        else {
+            panic!("the phone did not ask for all three");
+        };
+        let slept = Instant::now();
+        (*page, *shell, *chat) = (slept, slept, slept);
+        assert!(stream.follow(Duration::ZERO).unwrap().is_empty());
+        assert_eq!(stream.take_history().unwrap().unwrap().bytes, b"older");
+        assert_eq!(lines(stream.take_shell()), ["one"]);
+        assert_eq!(progress(stream.take_chat()), "here");
     }
 
     #[test]

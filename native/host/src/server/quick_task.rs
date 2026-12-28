@@ -3,36 +3,56 @@
 #[cfg(feature = "reach-setup")]
 pub(super) mod paired;
 mod start;
-use super::Host;
+use super::{Host, Mutex, interactive};
 use anyhow::{Context, Result, ensure};
 use std::path::PathBuf;
 use togle_session::{GroupChange, Reply, TaskAccount};
 
+/// Gives a new agent its first message, and makes a task of it. Nobody waits
+/// for the picture or for the agent's editor.
+pub(super) fn queue(
+    host: &Mutex<Host>,
+    session: u64,
+    pid: u32,
+    text: String,
+    image: Option<PathBuf>,
+) -> Result<Reply> {
+    #[cfg(feature = "reach-setup")]
+    let image = image
+        .map(|path| crate::codex::images::selected(&path))
+        .transpose()?;
+    #[cfg(not(feature = "reach-setup"))]
+    ensure!(image.is_none(), "This build of Togle can’t send pictures");
+    let (row, outgoing) = {
+        let mut host = interactive::after_send(host, session)?;
+        host.admit(false)?;
+        let row = host.new_task_master(session, pid)?;
+        (row, host.journal(session)?.outgoing()?)
+    };
+    let title = task_title(&text);
+    match image {
+        #[cfg(feature = "reach-setup")]
+        Some(image) => outgoing.send_image(text, image.name(), &image.bytes)?,
+        _ => outgoing.send_now(text)?,
+    }
+    // Once accepted, a storage error must never invite a duplicate send.
+    let task = host.lock().unwrap().link_new_task(row, title, None);
+    Ok(task.map_or(Reply::Queued, Reply::Task))
+}
+
 impl Host {
+    /// The same for Geni, which has the table.
+    #[cfg(feature = "geni-api")]
     pub(super) fn queue_agent_task(
         &mut self,
         session: u64,
         pid: u32,
         text: String,
-        image: Option<PathBuf>,
     ) -> Result<Reply> {
         let row = self.new_task_master(session, pid)?;
         let cli = self.cli.get(&session).context("The agent changed.")?;
         let title = task_title(&text);
-        if let Some(path) = image {
-            #[cfg(feature = "reach-setup")]
-            {
-                let image = crate::codex::images::selected(&path)?;
-                cli.send_image(text, image.name().to_owned(), &image.bytes)?;
-            }
-            #[cfg(not(feature = "reach-setup"))]
-            {
-                let _ = path;
-                anyhow::bail!("This build of Togle can’t send pictures");
-            }
-        } else {
-            cli.send(text, None, None)?;
-        }
+        cli.send(text, None, None)?;
         // Once accepted, a storage error must never invite a duplicate send.
         Ok(self
             .link_new_task(row, title, None)

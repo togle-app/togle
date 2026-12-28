@@ -7,6 +7,8 @@ use togle_session::AgentStatus;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unread;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {

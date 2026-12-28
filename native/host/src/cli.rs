@@ -89,6 +89,9 @@ const CARD: std::time::Duration = std::time::Duration::from_millis(700);
 /// How long a chat waits before it sends a person to the terminal, because it
 /// can't tell what the agent does.
 const UNCLEAR: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long the last screen of an agent counts while it draws and nobody can
+/// read the new one.
+const UNREAD: std::time::Duration = std::time::Duration::from_secs(2);
 const HERMES_ARCHIVE_NOTICE: &str = "Hermes Chat archive. Continuing the original thread requires a verified account. Start a new Hermes task in this project and review any unsent messages here.";
 
 /// Loading older archives still requires their original project and profile.
@@ -357,7 +360,7 @@ impl PendingSend {
 
 pub(crate) struct Outgoing {
     journal: Journal,
-    _write: crate::process::ChatWrite,
+    write: Option<crate::process::ChatWrite>,
 }
 
 impl Outgoing {
@@ -369,6 +372,25 @@ impl Outgoing {
         interrupt: bool,
     ) -> Result<()> {
         self.journal.send_or_wait(text, version, quote, interrupt)
+    }
+
+    /// Sends now, or fails without typing anything.
+    pub(crate) fn send_now(self, text: String) -> Result<()> {
+        self.journal.send(text, None, None)
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn send_image(self, text: String, name: &str, bytes: &[u8]) -> Result<()> {
+        self.journal.send_image(text, name.to_owned(), bytes)
+    }
+
+    pub(crate) fn answer(self, request: u64, answers: &[(String, String)]) -> Result<()> {
+        self.journal.answer(request, answers)
+    }
+
+    /// Ends the program. Its session cannot start again before this is over.
+    pub(crate) fn finish(self) -> Result<()> {
+        self.journal.finish_terminal()
     }
 
     /// Sends what waited for the agent, unless it does something else by now.
@@ -387,7 +409,12 @@ impl Outgoing {
 
 impl Drop for Outgoing {
     fn drop(&mut self) {
-        if let Some(send) = self.journal.sending.lock().unwrap().take() {
+        let mut sending = self.journal.sending.lock().unwrap();
+        // Whoever waited for this one can begin at once.
+        self.write = None;
+        let send = sending.take();
+        drop(sending);
+        if let Some(send) = send {
             let _ = send.pending.done.set(());
         }
     }
@@ -408,6 +435,8 @@ struct State {
     evidence: evidence::Evidence,
     /// What its screen shows, whether that counts or not.
     screen: prompt::Prompt,
+    /// Since when it shows something else that nobody has read.
+    unread: Option<std::time::Instant>,
     shown: Option<requests::Shown>,
     /// Its input box is empty, so it also takes words while it works.
     open: bool,
@@ -447,6 +476,7 @@ impl State {
             status: prompt::Prompt::Unknown,
             evidence: evidence::Evidence::starting(after),
             screen: prompt::Prompt::Unknown,
+            unread: None,
             shown: None,
             open: false,
             need: Default::default(),
@@ -508,9 +538,26 @@ impl State {
             return (revision, prompt::Prompt::Working);
         }
         let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
-        let fresh = self.observed != Some(revision);
+        let new = self.observed != Some(revision);
+        let read = !new || self.read_screen(port, revision, provider);
+        let (mut earlier, mut kept) = (false, false);
+        if read {
+            self.unread = None;
+        } else if !crate::process::ahead::waits() {
+            let shows = !self.evidence.began();
+            earlier = shows && self.read_earlier(port, provider);
+            let now = std::time::Instant::now();
+            let since = self.unread.get_or_insert(now);
+            if earlier {
+                *since = now;
+            }
+            // Without a look at it, the last screen counts for a moment. So no
+            // state goes back only because the terminal drew something just now.
+            kept = shows && !earlier && since.elapsed() < UNREAD;
+        }
+        let fresh = new && !kept;
         // A busy renderer can recover without another byte of output.
-        let screen = if !fresh || self.read_screen(port, revision, provider) {
+        let screen = if read || earlier || kept {
             self.screen
         } else {
             prompt::Prompt::Unknown
@@ -584,20 +631,34 @@ impl State {
         let Some((frame, editing)) = port.frame(revision) else {
             return false;
         };
-        self.shown = provider.and_then(|provider| requests::shown(&frame, provider));
+        self.see(&frame, editing, provider);
+        self.observed = Some(revision);
+        true
+    }
+
+    /// The same with a screen that is not the last one. It never counts as
+    /// observed, so nothing is typed by it.
+    fn read_earlier(&mut self, port: &AgentPort, provider: Option<Provider>) -> bool {
+        let Some((frame, editing)) = port.earlier_frame() else {
+            return false;
+        };
+        self.see(&frame, editing, provider);
+        true
+    }
+
+    fn see(&mut self, frame: &togle_session::Frame, editing: bool, provider: Option<Provider>) {
+        self.shown = provider.and_then(|provider| requests::shown(frame, provider));
         self.screen = match provider {
             _ if self.shown.is_some() => prompt::Prompt::Waiting,
-            Some(provider) => prompt::inspect(&frame, provider, editing),
+            Some(provider) => prompt::inspect(frame, provider, editing),
             None => prompt::Prompt::Unknown,
         };
-        self.open = !editing && provider.is_some_and(|provider| prompt::open(&frame, provider));
+        self.open = !editing && provider.is_some_and(|provider| prompt::open(frame, provider));
         self.need = if self.shown.is_some() {
             togle_session::TerminalNeed::Approval
         } else {
-            prompt::need(&frame)
+            prompt::need(frame)
         };
-        self.observed = Some(revision);
-        true
     }
 }
 
@@ -862,7 +923,7 @@ impl Journal {
                 since: self.since,
                 bound: self.bound.clone(),
             },
-            _write: write,
+            write: Some(write),
         })
     }
 
@@ -902,6 +963,12 @@ impl Journal {
             session.set_agent_status(status);
         }
         session
+    }
+
+    /// Its terminal shows something that nobody has read yet.
+    pub(crate) fn unread(&self) -> bool {
+        let state = self.state.try_lock();
+        !state.is_ok_and(|state| state.unread.is_none())
     }
 
     /// Review and confirmation both need a fresh, empty prompt. The process

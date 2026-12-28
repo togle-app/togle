@@ -490,9 +490,11 @@ impl Journal {
                 || status == prompt::Prompt::Waiting
                     && state.status == prompt::Prompt::Working
                     && state.requests.has_questions());
+        // Whoever only shows the agent can know its prompt by an earlier screen.
+        let read = crate::process::ahead::waits() || state.observed == Some(observed);
         let typed = if joins {
             self.join(state, &text, question)
-        } else if question.is_none() && status == prompt::Prompt::Ready {
+        } else if question.is_none() && status == prompt::Prompt::Ready && read {
             self.paste(observed, input)
         } else {
             Err(Changed.into())

@@ -1520,8 +1520,10 @@ impl DeviceReader {
                 return Ok(None);
             };
             match self.open(packet)? {
-                // A note of the host can wait behind the word of another device.
-                Arrived::Nothing => {}
+                // A note of the host can wait behind the word of another
+                // device. One that never stops can't hold this up for long.
+                Arrived::Nothing if Instant::now() < end + Duration::from_secs(1) => {}
+                Arrived::Nothing => return Ok(None),
                 Arrived::Note(note) => return Ok(Some(note)),
                 Arrived::Membership => bail!(REGROUPED),
             }
@@ -1737,10 +1739,24 @@ pub(crate) mod tests {
 
         /// A device that the phone does not know says something.
         pub fn strays(&mut self) {
+            let packet = self.stray();
+            self.sends(&packet);
+        }
+
+        /// It says so again and again until the phone is gone.
+        fn floods(&mut self, longest: Duration) {
+            let packet = json!({"t": "box", "box": self.stray()}).to_string();
+            let begun = Instant::now();
+            while begun.elapsed() < longest
+                && self.relay.send(Message::text(packet.clone())).is_ok()
+            {}
+        }
+
+        fn stray(&mut self) -> crate::EncryptedBox {
             let sealed = self.peer.seal(&json!({}), &self.roster, now().unwrap());
             let mut packet = sealed.unwrap();
             packet.from = "s".repeat(22);
-            self.sends(&packet);
+            packet
         }
 
         fn sends(&mut self, packet: &crate::EncryptedBox) {
@@ -1866,6 +1882,18 @@ pub(crate) mod tests {
         let mut reader = reader.establish(Patience::new(None, way)).unwrap();
         assert!(!reader.peer.ready());
         assert!(reader.tasks().is_err_and(|error| error.is::<GaveWay>()));
+        drop(reader);
+        device.join().unwrap();
+    }
+
+    #[test]
+    fn a_device_that_never_stops_does_not_hold_up_a_listen() {
+        let (mut reader, mut computer) = paired();
+        let longest = Duration::from_secs(8);
+        let device = std::thread::spawn(move || computer.floods(longest));
+        let begun = Instant::now();
+        assert!(reader.listen(Duration::ZERO).unwrap().is_none());
+        assert!(begun.elapsed() < longest / 2, "it went on listening");
         drop(reader);
         device.join().unwrap();
     }

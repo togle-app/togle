@@ -5,6 +5,7 @@ mod files;
 pub(crate) mod folders;
 mod links;
 mod manager;
+mod pace;
 mod paired_geni;
 mod plan;
 mod reads;
