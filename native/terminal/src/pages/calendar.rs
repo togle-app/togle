@@ -1,6 +1,9 @@
 //! The calendar, the week, a free time for everyone and the notes for a meeting.
 use crate::{
-    pages::accounts::{Area, manage_button},
+    pages::{
+        accounts::{Area, manage_button},
+        recover::{self, Failure, Recovery, Step as Press},
+    },
     theme::Palette,
     ui::Symbol,
     view::*,
@@ -50,6 +53,8 @@ pub enum CalendarAction {
     /// Shows the meetings of a day as a list.
     OpenDay(i64),
     Trouble(usize),
+    /// A button of a failed check, with its schedule.
+    Recover(Press, Failure),
     Open(usize),
     Plan,
     FindAgent,
@@ -188,6 +193,8 @@ pub struct Trouble {
     pub words: String,
     /// The same above the week.
     pub missing: String,
+    /// The buttons of a failed check of this computer.
+    pub recover: Option<Recovery>,
 }
 
 pub struct Section {
@@ -443,14 +450,22 @@ fn agenda<'a>(p: &'static Palette, page: &'a Calendar) -> Part<'a> {
             )
             .kids(section.rows.iter().map(|row| event(p, row)))
     });
-    let troubles = page.troubles.iter().enumerate().map(|(at, trouble)| {
-        warning_link(p)
+    let troubles = page.troubles.iter().enumerate().flat_map(|(at, trouble)| {
+        let link = warning_link(p)
             .kids([
                 icon(Symbol::Alert, 16.),
                 text(&trouble.words).line(1.55),
                 icon(Symbol::Right, 14.),
             ])
-            .on(CalendarAction::Trouble(at))
+            .on(CalendarAction::Trouble(at));
+        let buttons = trouble.recover.as_ref().map(|one| {
+            col()
+                .gap(6.)
+                .m((8., 12., 0.))
+                .kid(small(p, one.problem.clone()))
+                .kid(recover::buttons(p, one, CalendarAction::Recover))
+        });
+        std::iter::once(link).chain(buttons)
     });
     let empty = page.sections.is_empty();
     let list = block()

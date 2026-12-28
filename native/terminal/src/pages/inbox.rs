@@ -1,7 +1,10 @@
 //! What people wrote to the accounts and what their messages ask for. Someone
 //! looks a reply over before it leaves the page. The desktop window and the
 //! phone show it from the same data.
-use super::route::Route;
+use super::{
+    recover::{self, Failure, Recovery, Step},
+    route::Route,
+};
 use crate::{theme::Palette, ui::Symbol, view::*};
 use egui::{Align, Color32, Id, Key, Modifiers, Rect, Ui, Vec2, vec2};
 use taffy::prelude::{AlignItems, AlignSelf, Dimension, JustifyContent};
@@ -50,6 +53,8 @@ pub enum InboxAction {
     Mailbox(Mailbox),
     /// One of the problems above the list, by its place.
     Trouble(usize),
+    /// A button of a failed check, with its schedule.
+    Recover(Step, Failure),
     /// Opens a message.
     Open(String),
     ShowAll,

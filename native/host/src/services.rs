@@ -39,6 +39,20 @@ impl std::fmt::Display for TemporaryFailure {
 
 impl std::error::Error for TemporaryFailure {}
 
+/// The agent said that it has no access to its tool.
+#[derive(Debug)]
+pub struct NoAccess;
+
+impl std::fmt::Display for NoAccess {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "Check the MCP sign-in for this profile. A check can only use the tools that its setup lists.",
+        )
+    }
+}
+
+impl std::error::Error for NoAccess {}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
@@ -195,9 +209,7 @@ impl Check {
         let value = match (envelope.result, envelope.error) {
             (Some(value), None) => value,
             (None, Some(error)) if valid_text(&error.message, 240) => match error.code {
-                -32001 => bail!(
-                    "Check the MCP sign-in for this profile. A check can only use the tools that its setup lists."
-                ),
+                -32001 => return Err(NoAccess.into()),
                 -32002 => return Err(TemporaryFailure.into()),
                 -32003 => bail!("Choose a single account in the profile's MCP connection"),
                 _ => bail!(INVALID),

@@ -165,6 +165,7 @@ impl ServicePanel {
                     self.talks.again(&kept.key);
                 }
             }
+            InboxAction::Recover(step, failure) => self.recover(client, step, failure),
             InboxAction::Card(CardAction::Times(action)) => return self.times_action(action),
             // The page offers these only for data that this window lacks.
             InboxAction::Geni | InboxAction::Card(_) => {}

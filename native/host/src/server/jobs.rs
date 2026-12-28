@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use std::sync::mpsc::{Receiver, TryRecvError};
 #[cfg(feature = "geni-api")]
 use togle_session::{
-    AgentProfile,
+    AgentProfile, Provider,
     schedules::{NEEDS_READING, below_reserve},
 };
 use togle_session::{
@@ -29,6 +29,9 @@ pub(super) struct JobDispatch {
     answer: Option<String>,
     persist: bool,
     check: Option<Check>,
+    /// What to say when the agent of the check reaches nothing, while the
+    /// settings of its profile show why.
+    unlisted: Option<String>,
     pub(super) meeting: Option<u64>,
     /// What the person asked for, while GitHub CLI still looks. The agent
     /// starts with its answer.
@@ -203,6 +206,7 @@ impl Host {
         }
         let mut batch = None;
         let mut check = None;
+        let mut unlisted = None;
         let mut looks = None;
         // Send while the host still holds the reviewed grant. The child
         // reads stdin and will never receive a second copy of this prompt.
@@ -221,6 +225,9 @@ impl Host {
                     request.instructions(&schedule.instructions)?
                 };
                 rights = Rights::Reading(reading::tools(service));
+                if profile.provider == Provider::Codex {
+                    unlisted = crate::cli::reading::unlisted(&home, service);
+                }
                 check = Some(request);
                 text
             } else {
@@ -270,6 +277,7 @@ impl Host {
                     run: run.clone(),
                     persist,
                     check,
+                    unlisted,
                     meeting,
                     looks,
                     trouble: None,
@@ -402,7 +410,10 @@ impl Host {
                         ),
                         Err(error) => {
                             job.run.state = JobState::Failed;
-                            job.run.notice = Some(error.to_string());
+                            let unlisted = job.unlisted.clone();
+                            let unlisted =
+                                unlisted.filter(|_| error.is::<crate::services::NoAccess>());
+                            job.run.notice = unlisted.or_else(|| Some(error.to_string()));
                             self.workspace.fail_service_check(
                                 job.job,
                                 job.run.clone(),

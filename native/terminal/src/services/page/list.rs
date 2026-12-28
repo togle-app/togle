@@ -15,6 +15,7 @@ use togle_native_terminal::{
             Nothing, Row, Source, Start, StartAccount, StartAction, Summary, kind, start, until,
             when,
         },
+        recover::Recovery,
     },
     theme::{Palette, palette},
     ui::Symbol,
@@ -282,7 +283,13 @@ impl ServicePanel {
             .filter(|group| !group.rows.is_empty())
             .collect();
 
-        let (troubles, trouble) = self.troubles().into_iter().unzip();
+        let mut troubles = Vec::new();
+        let (mut trouble, mut recovery) = (Vec::new(), Vec::new());
+        for (leads, words, one) in self.troubles() {
+            troubles.push(leads);
+            trouble.push(words);
+            recovery.push(one);
+        }
         let hidden = self.hidden_matches(&found);
         let nobody = self.nobody(&found, &readers);
         let nothing = groups.is_empty().then(|| self.nothing(found.len(), hidden));
@@ -319,6 +326,7 @@ impl ServicePanel {
                 mailbox: desk.mailbox,
                 compose: true,
                 trouble,
+                recovery,
                 groups,
                 nothing,
                 summary: !readers.is_empty() && nobody.is_none(),
@@ -359,37 +367,53 @@ impl ServicePanel {
         }
     }
 
-    /// What keeps an agent from its account, one line for each.
-    fn troubles(&self) -> Vec<(Trouble, String)> {
+    /// What keeps an agent from its account, one line for each. A failed check
+    /// of this computer brings its buttons, also while it runs again.
+    fn troubles(&self) -> Vec<(Trouble, String, Option<Recovery>)> {
         let desk = &self.desk;
-        let problems = self.account_problems().into_iter();
-        let shows = problems.filter_map(|problem| {
-            let why = problem.reason();
-            let mut services = problem.services;
-            services
-                .retain(|one| one.is_inbox() && desk.source.is_none_or(|service| service == *one));
-            if services.is_empty()
-                || desk
-                    .account
-                    .as_ref()
-                    .is_some_and(|name| *name != problem.account)
-            {
-                return None;
-            }
+        let listed = |account: &str, service: Service| {
+            service.is_inbox()
+                && desk.source.is_none_or(|wanted| wanted == service)
+                && desk.account.as_ref().is_none_or(|name| name == account)
+        };
+        let line = |account: String, services: &[Service], why: &str| {
             let labels: Vec<_> = services.iter().map(|one| one.label()).collect();
             let labels = labels.join(", ");
-            let leads = match problem.device {
-                Some(device) if problem.offline => Trouble::Device(device),
-                _ => Trouble::Ask(format!("Check my {} inbox", problem.account)),
-            };
-            let mut words = vec![problem.account];
+            let mut words = vec![account];
             if words[0] != labels {
                 words.push(labels);
             }
-            words.push(why);
-            Some((leads, words.join(" · ")))
+            words.push(why.trim_end_matches('.').to_owned());
+            words.join(" · ")
+        };
+        let ask = |account: &str| Trouble::Ask(format!("Check my {account} inbox"));
+        let recoveries = self.recoveries();
+        let problems = self.account_problems().into_iter();
+        let others = problems.filter(|problem| {
+            problem.device.is_some() || !recoveries.iter().any(|one| one.failure.job == problem.job)
         });
-        shows.collect()
+        let others = others.filter_map(|problem| {
+            let why = problem.reason();
+            let mut services = problem.services;
+            services.retain(|one| listed(&problem.account, *one));
+            if services.is_empty() {
+                return None;
+            }
+            let leads = match problem.device {
+                Some(device) if problem.offline => Trouble::Device(device),
+                _ => ask(&problem.account),
+            };
+            Some((leads, line(problem.account, &services, &why), None))
+        });
+        let others: Vec<_> = others.collect();
+        let failed = recoveries.into_iter();
+        let failed = failed.filter(|one| listed(&one.account, one.service));
+        let failed = failed.map(|one| {
+            let why = one.problem.split(". ").next().unwrap_or_default();
+            let words = line(one.account.clone(), &[one.service], why);
+            (ask(&one.account), words, Some(one))
+        });
+        failed.chain(others).collect()
     }
 
     /// There are no letters, and something keeps every agent from the account
@@ -408,6 +432,12 @@ impl ServicePanel {
             return None;
         }
         let problems = self.account_problems();
+        let recoveries = self.recoveries();
+        // A check that runs again has not reached its account yet.
+        let failed = |name: &str, service: Service| {
+            let mut own = recoveries.iter();
+            own.find(|one| one.account == name && one.service == service)
+        };
         let problem = |name: &str, service: Service| {
             let mut shut = problems.iter().filter(|one| one.shut);
             shut.find(|one| one.account == name && one.services.contains(&service))
@@ -415,17 +445,33 @@ impl ServicePanel {
         let wanted = readers
             .iter()
             .filter(|(name, service)| listed(name, *service));
-        let wanted = wanted.filter_map(|(name, service)| Some(problem(name, (*service)?)));
-        let first = *wanted.collect::<Option<Vec<_>>>()?.first()?;
+        let wanted: Vec<_> = wanted
+            .filter_map(|(name, service)| Some((name, (*service)?)))
+            .collect();
+        let why: Option<Vec<_>> = wanted
+            .iter()
+            .map(|(name, service)| match problem(name, *service) {
+                Some(one) => Some(one.reason()),
+                None => failed(name, *service).map(|one| one.problem.clone()),
+            })
+            .collect();
+        let why = why?.into_iter().next()?;
+        let recover: Vec<Recovery> = wanted
+            .iter()
+            .filter_map(|(name, service)| failed(name, *service).cloned())
+            .collect();
         let one = desk.account.is_some() && desk.source.is_some();
         let label = desk.source.map(Service::label);
+        let words = if recover.is_empty() {
+            format!("Choose an account for {}.", label.unwrap_or("your tools"))
+        } else {
+            "Open a terminal or retry the check.".into()
+        };
         Some(Connect {
             what: label.unwrap_or("inbox").to_owned(),
-            why: one.then(|| first.reason()),
-            list: (
-                "Inbox unavailable".into(),
-                format!("Choose an account for {}.", label.unwrap_or("your tools")),
-            ),
+            why: one.then_some(why),
+            list: ("Inbox unavailable".into(), words),
+            recover,
         })
     }
 

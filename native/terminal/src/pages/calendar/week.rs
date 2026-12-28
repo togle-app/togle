@@ -3,7 +3,7 @@ use super::{
     Account, Calendar, CalendarAction, CalendarField, MeetingText, Pane, Part, Room, full,
     warning_link,
 };
-use crate::{theme::Palette, ui::Symbol, view::*};
+use crate::{pages::recover, theme::Palette, ui::Symbol, view::*};
 use egui::{Color32, Painter, Rect, pos2, vec2};
 use taffy::prelude::{
     AlignItems, AlignSelf, FlexDirection, JustifyContent, LengthPercentageAuto, percent,
@@ -128,12 +128,18 @@ pub(super) fn week<'a>(
     let small_room = width <= 875.;
     let finder = page.finder.as_ref().filter(|_| !page.open);
     let tall = page.hours.tall(page.room, whole_days(page));
-    let troubles = page.troubles.iter().enumerate().map(|(at, trouble)| {
-        warning_link(p)
+    let troubles = page.troubles.iter().enumerate().flat_map(|(at, trouble)| {
+        let link = warning_link(p)
             .fixed()
             .align_self(AlignSelf::STRETCH)
             .kids([text(&trouble.missing), icon(Symbol::Right, 17.)])
-            .on(CalendarAction::Trouble(at))
+            .on(CalendarAction::Trouble(at));
+        let buttons = trouble.recover.as_ref().map(|one| {
+            recover::buttons(p, one, CalendarAction::Recover)
+                .fixed()
+                .m((8., 12., 0.))
+        });
+        std::iter::once(link).chain(buttons)
     });
     let beside = page.meeting.as_ref().filter(|_| page.open).map(|one| {
         let own = clamp(370., 0.37 * width, 485.);

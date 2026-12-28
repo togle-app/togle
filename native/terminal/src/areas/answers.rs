@@ -11,6 +11,7 @@ use crate::{
             reply::{self, Answer, Event, Message, free_slots},
             scope::{self, Context, Coverage, Notice, Recipient},
         },
+        recover::BACKGROUND,
         route::Issue,
     },
     ui::{AgentMark, Symbol},
@@ -366,6 +367,39 @@ struct Answering<'a> {
 }
 
 impl Answering<'_> {
+    /// Which sources are read, and the buttons of each failed check among them.
+    fn covered(
+        &mut self,
+        world: &World,
+        area: Area,
+        coverage: &Coverage,
+        account: Option<&str>,
+        source: Option<Service>,
+    ) {
+        self.parts.push(covered(coverage));
+        self.failed(world, area, account, source);
+    }
+
+    fn failed(
+        &mut self,
+        world: &World,
+        area: Area,
+        account: Option<&str>,
+        source: Option<Service>,
+    ) {
+        let failed = world.recover.iter().filter(|one| {
+            Area::of(one.service) == area
+                && account.is_none_or(|name| name == one.account)
+                && source.is_none_or(|wanted| wanted == one.service)
+        });
+        let cards: Vec<_> = failed.cloned().map(co::Part::Recover).collect();
+        let any = !cards.is_empty();
+        self.parts.extend(cards);
+        if any {
+            self.words(BACKGROUND);
+        }
+    }
+
     fn words(&mut self, words: impl Into<String>) {
         self.parts.push(co::Part::Words(words.into()));
     }
@@ -470,6 +504,8 @@ fn answer(world: &World, context: &Context, text: &str, presses: &mut Vec<Press>
             (one.account.clone(), inputs.join(", "))
         });
         out.parts.push(co::Part::Sources(rows.collect()));
+        let account = context.account.as_deref();
+        out.failed(world, area, account, context.source);
         out.button(Some(Symbol::Clock), "Check status", Press::CheckStatus);
         return out.parts;
     }
@@ -510,7 +546,7 @@ fn answer(world: &World, context: &Context, text: &str, presses: &mut Vec<Press>
             .any(|input| coverage.allows(&one.account, input.service))
     });
     if !readable {
-        out.parts.push(covered(&coverage));
+        out.covered(world, area, &coverage, account.as_deref(), source);
         out.words("Check the sources before trying again.");
         return out.parts;
     }
@@ -572,7 +608,7 @@ fn inbox(
             false => one.waits(),
         })
         .collect();
-    out.parts.push(covered(coverage));
+    out.covered(world, Area::Inbox, coverage, account.as_deref(), source);
     out.title("Inbox priorities");
     out.words(match waiting.len() {
         1 => "One message needs a reply.".to_owned(),
@@ -627,7 +663,7 @@ fn calendar(
                 .iter()
                 .any(|one| world.results.partial.contains(&one.account));
             if !coverage.notices.is_empty() || partial {
-                out.parts.push(covered(coverage));
+                out.covered(world, Area::Calendar, coverage, account.as_deref(), None);
                 out.words(
                     "I can’t confirm a free time across these calendars. Check the missing sources or choose one connected account.",
                 );
@@ -635,7 +671,7 @@ fn calendar(
             }
             let duration = question.duration.unwrap_or(30);
             out.title(city_day(world, day));
-            out.parts.push(covered(coverage));
+            out.covered(world, Area::Calendar, coverage, account.as_deref(), None);
             let slots: Vec<u32> = free_slots(&found, day, duration, world.results.now)
                 .filter(|&at| question.at.is_none_or(|wanted| wanted == at))
                 .take(3)
@@ -680,7 +716,7 @@ fn calendar(
             out.link("All meetings", Press::Meetings);
         }
         _ => {
-            out.parts.push(covered(coverage));
+            out.covered(world, Area::Calendar, coverage, account.as_deref(), None);
             out.title(day_words(world, day));
             let today: Vec<&Event> = found.iter().filter(|one| one.day == day).collect();
             out.words(match (today.is_empty(), coverage.notices.is_empty()) {

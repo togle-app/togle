@@ -5,6 +5,7 @@ use super::{
     panel::{FoundMark, Tail, again, bubble, found, suggestion, writing},
 };
 use crate::{
+    pages::recover::{self, Failure, Recovery, Step},
     theme::Palette,
     ui::{GeniMark, Symbol},
     view::*,
@@ -29,6 +30,8 @@ pub enum CoordinatorAction {
     Again(usize),
     /// A button or a result of the answer, by its place.
     Press(usize),
+    /// A button of a failed check.
+    Recover(Step, Failure),
     /// Clear the conversation, or keep it.
     Clear(bool),
 }
@@ -80,6 +83,8 @@ pub enum Part {
     },
     /// Each account with what is read there.
     Sources(Vec<(String, String)>),
+    /// A failed check of this computer, with its buttons.
+    Recover(Recovery),
     Title(String),
     Words(String),
     /// A message, an event or a free time that a press opens.
@@ -298,6 +303,7 @@ fn part<'a>(p: &'static Palette, part: Part, last: bool) -> Piece<'a> {
             col().gap(7.).kids(rows)
         }
         Part::Title(words) => h3(p, words).m((9., 0.)),
+        Part::Recover(one) => recover::card(p, &one, CoordinatorAction::Recover).m((0., 0., 9.)),
         Part::Words(words) => para(words).px(13.5).m((9., 0., 13.)),
         Part::Row {
             mark,

@@ -181,7 +181,7 @@ impl Phone {
             // an agent of the Inbox, and the Inbox page shows the newest.
             Want::Earlier(..) => {}
             Want::Checks(..) | Want::Check { .. } | Want::Connection(..) => {}
-            Want::Plan(..) | Want::Live => {}
+            Want::Plan(..) | Want::Live | Want::Recover(..) => {}
         }
         ctx.request_repaint();
     }

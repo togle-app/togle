@@ -10,7 +10,7 @@ use std::{
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
-use togle_session::Provider;
+use togle_session::{Provider, Service};
 
 /// What an agent may do in a run that nobody watches.
 #[derive(Clone, Copy, Debug)]
@@ -204,19 +204,94 @@ pub(crate) fn has_server(home: &Path, word: &str) -> bool {
     files.into_iter().flatten().any(|file| {
         let settings = text(&file).ok().flatten();
         let settings = settings.and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
-        let servers = settings.as_ref().and_then(|all| all.get("mcp_servers"));
-        let servers = servers.and_then(toml_edit::Item::as_table_like);
-        let has = |text: &str| text.to_ascii_lowercase().contains(word);
-        servers.is_some_and(|servers| {
-            servers.iter().any(|(name, server)| {
-                let on = server.get("enabled").and_then(toml_edit::Item::as_bool) != Some(false);
-                let place = ["url", "command"].map(|key| server.get(key).and_then(|v| v.as_str()));
-                let words = server.get("args").and_then(toml_edit::Item::as_array);
-                let words = words.into_iter().flatten().filter_map(|word| word.as_str());
-                on && (has(name) || place.into_iter().flatten().chain(words).any(has))
+        settings.is_some_and(|settings| {
+            servers_on(&settings).any(|server| {
+                let place = [Some(server.name), server.url, server.program];
+                let mut said = place.into_iter().flatten().chain(server.args);
+                said.any(|text| text.to_ascii_lowercase().contains(word))
             })
         })
     })
+}
+
+/// What the settings say about one MCP server.
+struct Server<'a> {
+    name: &'a str,
+    url: Option<&'a str>,
+    program: Option<&'a str>,
+    args: Vec<&'a str>,
+}
+
+/// The MCP servers of these Codex settings that are on.
+fn servers_on(settings: &toml_edit::DocumentMut) -> impl Iterator<Item = Server<'_>> {
+    let servers = settings.get("mcp_servers");
+    let servers = servers.and_then(toml_edit::Item::as_table_like);
+    let servers = servers.into_iter().flat_map(|servers| servers.iter());
+    servers.filter_map(|(name, server)| {
+        let on = server.get("enabled").and_then(toml_edit::Item::as_bool) != Some(false);
+        let word = |key| server.get(key).and_then(|value| value.as_str());
+        let args = server.get("args").and_then(toml_edit::Item::as_array);
+        let args = args.into_iter().flatten().filter_map(|arg| arg.as_str());
+        on.then(|| Server {
+            name,
+            url: word("url"),
+            program: word("command"),
+            args: args.collect(),
+        })
+    })
+}
+
+/// How the words of [`unlisted`] begin. The window reads them by this.
+const NO_SERVER: &str = "This profile’s Codex settings list no MCP server for ";
+
+/// What to say about a Codex check that reached no tool, when the settings of
+/// its profile list no MCP server for the service. Nothing for another service,
+/// for settings that Togle can't read, and when a server may be for it.
+pub(crate) fn unlisted(home: &Path, service: Service) -> Option<String> {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    unlisted_in(files.into_iter().flatten(), service)
+}
+
+fn unlisted_in(files: impl Iterator<Item = PathBuf>, service: Service) -> Option<String> {
+    // A server of one of these can hold a mailbox or a calendar. Togle can't
+    // see the tools of a server without starting it, so it goes by these.
+    let (what, app, words): (_, _, &[&str]) = match service {
+        Service::Email => ("mail", "Gmail", &["mail"]),
+        Service::Calendar => ("calendars", "Google Calendar", &["calendar", "gcal"]),
+        _ => return None,
+    };
+    const SUITES: [&str; 6] = [
+        "outlook",
+        "workspace",
+        "gsuite",
+        "365",
+        "composio",
+        "zapier",
+    ];
+    for file in files {
+        let Some(text) = text(&file).ok()? else {
+            continue;
+        };
+        let settings: toml_edit::DocumentMut = text.parse().ok()?;
+        let may = servers_on(&settings).any(|server| {
+            // The folders of a program say nothing about it.
+            let program = server
+                .program
+                .and_then(|path| path.rsplit(['/', '\\']).next());
+            let place = [Some(server.name), server.url, program];
+            let mut said = place.into_iter().flatten().chain(server.args);
+            said.any(|text| {
+                let text = text.to_ascii_lowercase();
+                words.iter().chain(&SUITES).any(|word| text.contains(word))
+            })
+        });
+        if may {
+            return None;
+        }
+    }
+    Some(format!(
+        "{NO_SERVER}{what}. A check leaves Codex apps off, so a {app} app can work in a Codex terminal and still be missing here. Review the profile’s MCP servers."
+    ))
 }
 
 fn plain(name: &str) -> bool {

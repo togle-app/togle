@@ -18,6 +18,7 @@ use togle_native_terminal::{
             reply::{Event, Results},
             scope::{Access, Reader as AccountReader, Source, Sources},
         },
+        recover::Step,
         route::Issue,
     },
 };
@@ -153,6 +154,16 @@ impl Launcher {
                 Want::Messages => self.follow(ctx, Destination::Inbox),
                 Want::Meetings => self.follow(ctx, Destination::Meetings),
                 Want::Live => self.geni.open_live(),
+                Want::Recover(step, service, failure) => {
+                    let panel = match service.is_inbox() {
+                        true => &mut self.inbox,
+                        false => &mut self.meetings,
+                    };
+                    panel.recover(&mut self.client, step, failure);
+                    if step == Step::Details {
+                        panel.status_alone();
+                    }
+                }
                 // The panel did these.
                 // This computer talks with its own agents in the panel.
                 Want::Close | Want::Sessions | Want::Settings | Want::Beside => {}
@@ -251,6 +262,11 @@ impl Launcher {
             .iter()
             .map(|profile| (profile.schedule_key(), profile.name.clone()))
             .collect();
+        // Each panel keeps the retries of its own buttons.
+        let mut recover = self.inbox.recoveries();
+        recover.retain(|one| one.service.is_inbox());
+        let calendars = self.meetings.recoveries().into_iter();
+        recover.extend(calendars.filter(|one| !one.service.is_inbox()));
         let mut sources = Vec::new();
         let mut checks = self.inbox.checks(false);
         checks.extend(self.meetings.checks(true));
@@ -348,6 +364,7 @@ impl Launcher {
             city: city.replace('_', " "),
             computer: self.inbox.here(),
             past: self.client.supports_inbox_discussion().then_some(zone),
+            recover,
         }
     }
 

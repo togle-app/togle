@@ -1,7 +1,11 @@
 //! "Check status": the sources of the Inbox or the calendar, when each one was
 //! checked last, and what someone can do with its checks.
 use crate::{
-    pages::{accounts::symbol, jobs::check_times},
+    pages::{
+        accounts::symbol,
+        jobs::check_times,
+        recover::{BACKGROUND, Failure},
+    },
     theme::Palette,
     ui::{AgentMark, Symbol},
     view::*,
@@ -191,6 +195,24 @@ pub struct Details {
     /// The words of the button to the account's own agent.
     pub agent: Option<String>,
     pub geni: bool,
+    /// How a failed check of this computer ran.
+    pub failed: Option<Box<FailedCheck>>,
+}
+
+/// What is safe to show about a failed check: no words of the CLI and nothing
+/// that it read.
+pub struct FailedCheck {
+    pub failure: Failure,
+    /// What Togle says about the run.
+    pub problem: String,
+    /// What the check could use.
+    pub reach: &'static str,
+    /// The program and the profile, such as "Codex · Work".
+    pub profile: String,
+    pub folder: String,
+    /// Why the last press on "Open terminal" opened nothing.
+    pub note: Option<String>,
+    pub open: bool,
 }
 
 pub enum Control {
@@ -295,6 +317,8 @@ pub enum StatusAction {
     Geni,
     Tools,
     Close,
+    /// Opens a new terminal for the failed check.
+    Terminal(Failure),
 }
 
 type Part<'a> = El<'a, StatusAction>;
@@ -463,6 +487,7 @@ fn detail<'a>(p: &'static Palette, details: &'a Details, narrow: bool) -> Part<'
         Control::Waiting(words) => para(words).px(13.).ink(p.muted),
         Control::Checks(checks) => controls(p, checks, narrow),
     });
+    all = all.maybe(details.failed.as_ref().map(|one| ran(p, one)));
     // These are as wide as the box around them, with their words in the middle.
     let link = |symbol, words: &str, action| btn_with(p, Look::Text, symbol, words).on(action);
     all.maybe(
@@ -474,6 +499,30 @@ fn detail<'a>(p: &'static Palette, details: &'a Details, narrow: bool) -> Part<'
     .kid_if(details.geni, || {
         link(Symbol::GeniSpark, "Manage with Geni", StatusAction::Geni)
     })
+}
+
+/// How the failed check ran, and the way to a terminal.
+fn ran<'a>(p: &'static Palette, one: &'a FailedCheck) -> Part<'a> {
+    let quiet = |words: &str| para(words.to_owned()).px(12.).line(1.5).ink(p.muted);
+    let fact = |name: &str, value: &str| {
+        row().gap(12.).px(13.).kids([
+            text(name.to_owned()).ink(p.muted).fixed(),
+            text(value.to_owned()).ink(p.ink).grow(),
+        ])
+    };
+    let open = btn(p, Look::Soft, "Open terminal")
+        .disabled(!one.open)
+        .on(StatusAction::Terminal(one.failure));
+    col()
+        .align(AlignItems::STRETCH)
+        .gap(9.)
+        .kid(warned(p, &one.problem))
+        .maybe(one.note.as_deref().map(quiet))
+        .kid(fact("Profile", &one.profile))
+        .kid(fact("Folder", &one.folder))
+        .kid(quiet(BACKGROUND))
+        .kid(quiet(one.reach))
+        .kid(open)
 }
 
 fn controls<'a>(p: &'static Palette, checks: &'a Checks, narrow: bool) -> Part<'a> {

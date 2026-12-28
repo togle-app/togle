@@ -997,6 +997,8 @@ fn act(
             }));
         }
         InboxAction::CheckStatus | InboxAction::Trouble(_) => return Some(Effect::Status),
+        // Only a computer draws these buttons.
+        InboxAction::Recover(..) => {}
         InboxAction::Manage | InboxAction::Agents => return Some(Effect::Manage),
         InboxAction::Task => {
             save(inbox);

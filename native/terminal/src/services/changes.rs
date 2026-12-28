@@ -191,6 +191,8 @@ impl ServicePanel {
                 None => self.changes.sent.push(sent),
             }
         }
+        self.settle_retries();
+        self.take_opening(client);
     }
 
     fn finished(&mut self, sent: Sent, end: io::Result<Vec<io::Result<Reply>>>) {

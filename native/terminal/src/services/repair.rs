@@ -17,6 +17,8 @@ use togle_session::{Action, JobState, ScheduledJob};
 /// and when the tool leads to another account than before.
 const NO_ACCESS: &str = "Check the MCP sign-in for this profile";
 const CHANGED: &str = "The connected account changed";
+/// How it starts when a Codex profile lists no server for the tool.
+const NO_SERVER: &str = "This profile’s Codex settings list no MCP server for ";
 
 /// The agent whose setup someone asked for. It stays while they are in that
 /// setup, so that its dialog goes on with the new check.
@@ -45,6 +47,10 @@ impl ServicePanel {
         }
         if notice.starts_with(CHANGED) {
             return Some(Issue::Identity);
+        }
+        // The tool was never set up, whatever an earlier check brought.
+        if notice.starts_with(NO_SERVER) {
+            return Some(Issue::Missing);
         }
         if !notice.starts_with(NO_ACCESS) {
             return None;

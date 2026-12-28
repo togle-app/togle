@@ -22,9 +22,10 @@ use togle_native_terminal::{
             checks::{Paired, due, overdue, past},
         },
         limits::Limits,
+        recover::reach,
         status::{
-            self as page, Body, Checks, Control, Details, ELSEWHERE, EXPIRED, READING, REVIEW,
-            Source, Standing, Status, StatusAction,
+            self as page, Body, Checks, Control, Details, ELSEWHERE, EXPIRED, FailedCheck, READING,
+            REVIEW, Source, Standing, Status, StatusAction,
         },
     },
     theme::palette,
@@ -105,6 +106,10 @@ impl ServicePanel {
             sent: None,
             alone: false,
         });
+    }
+
+    pub(crate) fn close_status(&mut self) {
+        self.status = None;
     }
 
     /// The agent of the account opened the dialog, so it leads nowhere else.
@@ -368,6 +373,8 @@ impl ServicePanel {
                     open = false;
                 }
                 StatusAction::Close => open = false,
+                // The dialog closes once the terminal opens.
+                StatusAction::Terminal(failure) => self.open_terminal(client, failure),
             }
             ctx.request_repaint();
         }
@@ -435,7 +442,12 @@ impl ServicePanel {
 
     fn details(&self, shown: &Shown, row: &Row, workers: &[&AgentProfile]) -> Details {
         let stands = &row.stands;
+        let failed = match row.key {
+            Key::Job(id) => self.failed_check(id, stands.github.is_some(), workers),
+            Key::Paired(..) => None,
+        };
         Details {
+            failed,
             source: stands.source(),
             facts: stands.facts(),
             warning: stands.warning(),
@@ -451,6 +463,31 @@ impl ServicePanel {
             ),
             geni: !shown.alone,
         }
+    }
+
+    fn failed_check(
+        &self,
+        id: u64,
+        github: bool,
+        workers: &[&AgentProfile],
+    ) -> Option<Box<FailedCheck>> {
+        let one = self.recovery_of(id)?;
+        let jobs = self.jobs.iter().flat_map(|jobs| &jobs.jobs);
+        let job = jobs.into_iter().find(|job| job.id == id)?;
+        let provider = brief::provider(&job.schedule.profile);
+        let worker = workers
+            .iter()
+            .find(|worker| worker.schedule_key() == job.schedule.profile);
+        let name = worker.map_or("Gone", |worker| worker.name.as_str());
+        Some(Box::new(FailedCheck {
+            failure: one.failure,
+            problem: one.problem,
+            reach: reach(provider, github),
+            profile: format!("{} · {name}", provider.label()),
+            folder: job.schedule.folder.display().to_string(),
+            note: one.note,
+            open: one.open,
+        }))
     }
 
     fn control(&self, shown: &Shown, row: &Row, workers: &[&AgentProfile]) -> Control {

@@ -248,6 +248,8 @@ impl Sheet {
                     control: review.control(now),
                     agent,
                     geni: !source.away && !review.source.refused,
+                    // Its profile and folder stay on the computer.
+                    failed: None,
                 }))
             }
             None if chosen.is_some() => {
@@ -362,7 +364,8 @@ impl Checks {
                     open = next.is_none();
                 }
                 StatusAction::Close => open = false,
-                StatusAction::Tools => {}
+                // Only a computer offers its own terminal.
+                StatusAction::Tools | StatusAction::Terminal(_) => {}
             }
         }
         (open, next)

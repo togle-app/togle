@@ -40,6 +40,7 @@ mod person;
 mod places;
 mod plans;
 mod previous;
+mod recover;
 pub(crate) mod refresh;
 mod services;
 mod sessions;
@@ -129,6 +130,10 @@ pub struct Launcher {
     preparation: crate::meetings::Preparation,
     /// What an Inbox agent said before, on its way to its chat.
     past: Option<accounts::PastRead>,
+    /// The way back from a terminal that a failed check opened.
+    way_back: Option<recover::WayBack>,
+    /// Why "Open terminal" opened nothing, until someone closes the line.
+    check_note: Option<&'static str>,
     quick_task: crate::quick_task::QuickTask,
     shortcuts: shortcuts::Shortcuts,
     devices: crate::devices::Devices,
@@ -223,6 +228,8 @@ impl Launcher {
             meetings: crate::services::ServicePanel::default(),
             preparation: crate::meetings::Preparation::default(),
             past: None,
+            way_back: None,
+            check_note: None,
             quick_task: crate::quick_task::QuickTask::load(),
             shortcuts: shortcuts::Shortcuts::load(),
             devices: crate::devices::Devices::default(),
@@ -609,6 +616,7 @@ impl Launcher {
         self.preparation.collect(ctx, &mut self.client);
         self.meetings.settle(ctx, &mut self.client);
         self.inbox.settle(ctx, &mut self.client);
+        self.serve_terminals(ctx);
         self.settle_asked(ctx);
         self.take_chosen();
         if !unseen && self.reload_when_clean(ctx) {

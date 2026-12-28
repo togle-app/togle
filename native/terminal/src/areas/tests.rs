@@ -98,6 +98,7 @@ fn said(areas: &Areas) -> Vec<String> {
         Part::Title(words) | Part::Words(words) => vec![words],
         Part::Row { title, detail, .. } => vec![format!("{title} | {detail}")],
         Part::Button { words, .. } => vec![words],
+        Part::Recover(one) => vec![format!("{}: {}", one.name(), one.problem)],
     });
     words.filter(|words| !words.is_empty()).collect()
 }

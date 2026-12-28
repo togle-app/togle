@@ -10,6 +10,7 @@ use crate::{
             scope::Recipient,
         },
         geni::{Send, rows},
+        recover::Recovery,
         today::day::clock_here,
     },
     view,
@@ -45,7 +46,7 @@ pub(super) fn identity(one: &Recipient) -> direct::Identity {
 }
 
 /// What stands in the place of a chat whose agent can't answer.
-pub(super) fn away(one: &Recipient) -> direct::Content<'static> {
+pub(super) fn away(one: &Recipient, recover: Vec<Recovery>) -> direct::Content<'static> {
     let help = match one.online {
         false => format!("Reconnect {} to continue here.", one.reader.host_name),
         true => "Review this connection to continue.".to_owned(),
@@ -53,6 +54,7 @@ pub(super) fn away(one: &Recipient) -> direct::Content<'static> {
     direct::Content::Unavailable {
         state: one.standing().words().to_owned(),
         words: format!("{help} Your question stays with this agent."),
+        recover,
     }
 }
 
@@ -84,7 +86,8 @@ pub fn panel<'a>(ui: &Ui, width: f32, talk: Talk<'a>) -> direct::Panel<'a> {
     let (who, back) = (talk.who, talk.back.clone());
     let content = match who.ready() {
         true => direct::Content::Chat(chat(ui, width, talk)),
-        false => away(who),
+        // A device that only reads has no profile of the computer's check.
+        false => away(who, Vec::new()),
     };
     direct::Panel {
         title: who.title(),
@@ -193,6 +196,7 @@ fn chat<'a>(ui: &Ui, width: f32, talk: Talk<'a>) -> direct::Chat<'a> {
     };
     direct::Chat {
         warning: chat.warning,
+        recover: Vec::new(),
         past: chat.past,
         welcome: chat.welcome,
         turns: chat.turns,

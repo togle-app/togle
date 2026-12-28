@@ -2,7 +2,10 @@
 //! agents, and the direct chat and controls of one of them.
 use super::{Area, symbol};
 use crate::{
-    pages::geni::{Send, at_work, quoted, written},
+    pages::{
+        geni::{Send, at_work, quoted, written},
+        recover::{self, BACKGROUND, Failure, Recovery, Step},
+    },
     theme::Palette,
     ui::{AgentMark, Symbol},
     view::{self, *},
@@ -45,6 +48,8 @@ pub enum PanelAction {
     Earlier,
     /// The agent and tool of the source at this place.
     Connection(usize),
+    /// A button of a failed check.
+    Recover(Step, Failure),
 }
 
 pub type Piece<'a> = El<'a, PanelAction>;
@@ -87,6 +92,8 @@ pub enum Content<'a> {
     Unavailable {
         state: String,
         words: String,
+        /// The failed checks that keep it away, with their buttons.
+        recover: Vec<Recovery>,
     },
 }
 
@@ -125,6 +132,8 @@ pub struct Identity {
 
 pub struct Chat<'a> {
     pub warning: Option<String>,
+    /// The failed checks of this agent's account, with their buttons.
+    pub recover: Vec<Recovery>,
     /// What the agent reported and what people asked it before. None when no
     /// computer keeps that for this agent.
     pub past: Option<Past>,
@@ -285,7 +294,11 @@ pub fn panel<'a>(p: &'static Palette, page: Panel<'a>, narrow: bool) -> Piece<'a
             match content {
                 Content::Chat(chat) => body.kids(chat_parts(p, chat, narrow)),
                 Content::Controls(controls) => body.kid(controls_tab(p, controls)),
-                Content::Unavailable { state, words } => body.kid(unavailable(p, state, words)),
+                Content::Unavailable {
+                    state,
+                    words,
+                    recover,
+                } => body.kid(unavailable(p, state, words, recover)),
             }
         }
     }
@@ -521,13 +534,38 @@ fn tabs<'a>(p: &'static Palette, tab: Tab) -> Piece<'a> {
         .kid(choices)
 }
 
-fn unavailable<'a>(p: &'static Palette, state: String, words: String) -> Piece<'a> {
+/// The cards of failed checks, with why they have no terminal.
+fn failed<'a>(p: &'static Palette, recover: Vec<Recovery>) -> Option<Piece<'a>> {
+    if recover.is_empty() {
+        return None;
+    }
+    let cards = recover
+        .iter()
+        .map(|one| recover::card(p, one, PanelAction::Recover));
+    let why = para(BACKGROUND).px(12.).line(1.45).ink(p.muted);
+    Some(
+        col()
+            .align(AlignItems::STRETCH)
+            .gap(9.)
+            .m((0., 0., 12.))
+            .kids(cards)
+            .kid(why),
+    )
+}
+
+fn unavailable<'a>(
+    p: &'static Palette,
+    state: String,
+    words: String,
+    recover: Vec<Recovery>,
+) -> Piece<'a> {
     block()
         .grow()
         .scroll()
         .pad(17.)
         .kid(h3(p, state))
         .kid(para(words).px(13.).line(1.5).ink(p.muted).m((8., 0., 15.)))
+        .maybe(failed(p, recover))
         .kid(btn(p, Look::Soft, "Review controls").on(PanelAction::Tab(Tab::Controls)))
 }
 
@@ -607,6 +645,7 @@ fn chat_parts<'a>(p: &'static Palette, page: Chat<'a>, narrow: bool) -> Vec<Piec
     let mut chat = block().id("chat").grow().scroll().pad((18., 18., 23., 18.));
     chat = chat
         .maybe(warning)
+        .maybe(failed(p, page.recover))
         .maybe(page.past.map(|past| before(p, past, narrow)));
     if let Some(one) = page.welcome {
         chat = chat.kid(welcome(p, one));

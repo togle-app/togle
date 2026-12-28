@@ -485,12 +485,18 @@ impl View {
                 _ => Cause::Calendars,
             };
             let missing = format!("{} availability is missing · Check connection", row.account);
-            Some((Trouble { words, missing }, cause))
+            let trouble = Trouble {
+                words,
+                missing,
+                recover: row.recover.clone(),
+            };
+            Some((trouble, cause))
         });
         let notes = scene.notes.iter().map(|words| {
             let trouble = Trouble {
                 words: words.clone(),
                 missing: words.clone(),
+                recover: None,
             };
             (trouble, Cause::Calendars)
         });
