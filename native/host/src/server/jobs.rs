@@ -47,6 +47,8 @@ pub(super) struct JobDispatch {
     app: Option<app_reading::AppRead>,
     /// The app wasn't read, and whether another try may work.
     refused: Option<bool>,
+    /// The person has to choose which account the check reads.
+    choosing: bool,
 }
 
 /// Store a fingerprint of the reviewed input and host setup. No credential
@@ -313,6 +315,7 @@ impl Host {
                     unlisted,
                     meeting,
                     looks,
+                    choosing: false,
                     trouble: None,
                     account,
                     app,
@@ -481,6 +484,8 @@ impl Host {
                 } else if let Some(trouble) = job.trouble {
                     self.workspace
                         .fail_github_check(job.job, job.run.clone(), trouble)
+                } else if job.choosing {
+                    self.workspace.await_choice(job.job, job.run.clone())
                 } else if let Some(passes) = job.refused {
                     self.workspace
                         .fail_service_check(job.job, job.run.clone(), passes)
@@ -671,7 +676,9 @@ mod tests {
             )?;
             drop(workspace);
             let mut workspace = Workspace::open(folder.path())?;
-            let due = workspace.due(back, &Default::default()).expect("an overdue service check");
+            let due = workspace
+                .due(back, &Default::default())
+                .expect("an overdue service check");
             assert!(!missed(&due, back));
             let (_, mut run) = workspace.claim(due.id, due.version, back, true, None)?;
             assert_eq!(run.at, back);
@@ -683,7 +690,9 @@ mod tests {
             assert!(workspace.due(back, &Default::default()).is_none());
             let next = workspace.scheduled_jobs(back).jobs[0].next_at.unwrap();
             assert!(next > back);
-            let job = workspace.due(next, &Default::default()).expect("the next recurring check");
+            let job = workspace
+                .due(next, &Default::default())
+                .expect("the next recurring check");
             workspace.enable_job(job.id, job.version, false, next)?;
             assert!(workspace.due(next + 86_400, &Default::default()).is_none());
         }

@@ -21,6 +21,7 @@ use togle_native_terminal::pages::{
     accounts::account,
     recover::{CHECKING, Choose, Failure, Recovery, Retry, Step},
     route::Issue,
+    status::Entry,
 };
 use togle_session::{
     Action, AgentProfile, JobState, Provider, Reply, ScheduledJob, Service,
@@ -37,9 +38,8 @@ pub(super) const SILENT: &str = "Togle did not answer, so no terminal was opened
 pub(crate) const GONE: &str =
     "The CLI profile of this check is gone from this computer, so no terminal was opened.";
 pub(super) const OLDER: &str =
-    "The Togle host that runs now is older and has no account agent terminal.";
-pub(super) const HERMES: &str =
-    "Hermes has no account agent terminal. Details shows what each check said.";
+    "Finish the Togle update to use the account terminal. See Settings → Updates.";
+pub(super) const NO_CONVERSATION: &str = "There is no conversation to open for this check.";
 
 /// The accounts that the person has to pick one of.
 struct Asks<'a> {
@@ -96,9 +96,7 @@ fn name_of(job: &ScheduledJob, service: Service) -> String {
 fn keeps(job: &ScheduledJob, service: Service) -> Option<&'static str> {
     let provider = AgentProfile::scheduled_provider(&job.schedule.profile);
     (provider == Provider::Codex).then_some(match service {
-        Service::Email => {
-            "Codex saves check history in this profile. It can include email text."
-        }
+        Service::Email => "Codex saves check history in this profile. It can include email text.",
         Service::Calendar => {
             "Codex saves check history in this profile. It can include event details."
         }
@@ -155,13 +153,9 @@ impl ServicePanel {
         })
     }
 
-    /// Why no account agent terminal can open for this check.
-    fn no_terminal(&self, job: &ScheduledJob) -> Option<&'static str> {
-        if self.older_host {
-            return Some(OLDER);
-        }
-        let provider = AgentProfile::scheduled_provider(&job.schedule.profile);
-        (provider == Provider::Hermes).then_some(HERMES)
+    /// Why no account agent terminal can open at all.
+    fn no_terminal(&self) -> Option<&'static str> {
+        self.older_host.then_some(OLDER)
     }
 
     fn recovery(&self, job: &ScheduledJob) -> Option<Recovery> {
@@ -199,7 +193,9 @@ impl ServicePanel {
             Retry::Ready
         };
         let refused = self.refusal.as_ref().filter(|(id, _)| *id == job.id);
-        let cannot = self.no_terminal(job);
+        let cannot = self.no_terminal();
+        let kept = self.jobs.as_ref();
+        let kept = kept.is_some_and(|jobs| jobs.account_terminals.contains(&job.id));
         let note = refused.map(|(_, words)| words.as_str()).or(cannot);
         let choose = asks.filter(|_| !checking).map(|asks| Choose {
             keeps: keeps(job, service),
@@ -221,9 +217,34 @@ impl ServicePanel {
             service,
             problem,
             note: note.map(str::to_owned),
-            open: !self.offline && !moved && !checking && cannot.is_none(),
+            terminal: kept && cannot.is_none(),
+            open: !self.offline && !moved && !checking,
             retry,
             choose,
+        })
+    }
+
+    /// The way to the account agent from the details of a check that did not
+    /// fail, so that it opens again after a good check and with nothing in the
+    /// inbox. A failed one has its button beside what went wrong.
+    pub(super) fn account_entry(&self, id: u64) -> Option<Entry> {
+        let job = self.job(id)?;
+        let service = service_of(job)?;
+        if self.offline || self.recovery(job).is_some() {
+            return None;
+        }
+        if let Some(words) = self.no_terminal() {
+            return Some(Entry::Without(words));
+        }
+        let kept = self.jobs.as_ref()?.account_terminals.contains(&id);
+        Some(match kept {
+            true => Entry::Open(Failure {
+                job: id,
+                run: job.latest.as_ref().map_or(0, |run| run.id),
+                source: source_of(job, service),
+                setup: setup_of(job),
+            }),
+            false => Entry::Without(NO_CONVERSATION),
         })
     }
 
@@ -241,7 +262,7 @@ impl ServicePanel {
         if self.access(job) == Some(Issue::Identity) {
             return Err(ACCOUNT);
         }
-        if let Some(words) = self.no_terminal(job) {
+        if let Some(words) = self.no_terminal() {
             return Err(words);
         }
         Ok(ServiceDestination::Setup {
@@ -346,7 +367,10 @@ impl ServicePanel {
     /// Tells the host which account this check reads, and runs the check.
     fn choose_account(&mut self, client: &mut Client, failure: Failure, picked: u64) {
         let shown = self.recovery_of(failure.job);
-        if !shown.and_then(|one| one.choose).is_some_and(|one| one.ready) {
+        if !shown
+            .and_then(|one| one.choose)
+            .is_some_and(|one| one.ready)
+        {
             return;
         }
         let Some(job) = self.job(failure.job) else {

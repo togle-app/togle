@@ -15,7 +15,7 @@ use togle_session::{
 };
 
 mod account;
-pub(crate) use account::{NO_HERMES, account_folder, view};
+pub(crate) use account::{account_folder, view};
 mod batch;
 pub(crate) use batch::Batch;
 #[cfg(feature = "reach-setup")]
@@ -1374,7 +1374,7 @@ impl Ready {
             return vec!["attach".into(), job];
         }
         if let Some(view) = &self.view {
-            return account::resume_line(self.profile.provider, view, &self.thread);
+            return account::resume_line(view, &self.thread);
         }
         let record = self.record.resume.as_ref().filter(|_| self.copy.is_none());
         let words: &[&str] = match self.profile.provider {

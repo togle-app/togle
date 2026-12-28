@@ -68,6 +68,7 @@ impl Workspace {
             github: self.records.github.clone(),
             limits: true,
             source_links: Default::default(),
+            account_terminals: Default::default(),
         }
     }
 
@@ -802,9 +803,19 @@ mod tests {
         assert_eq!(report.past_jobs[&first.id], schedule.title);
         assert_eq!(report.history[&first.id][0].id, run.id);
         assert_eq!(report.history[&first.id][0].session, Some(32));
-        assert_eq!(workspace.due(other.next_at.unwrap(), &Default::default()).unwrap().id, other.id);
+        assert_eq!(
+            workspace
+                .due(other.next_at.unwrap(), &Default::default())
+                .unwrap()
+                .id,
+            other.id
+        );
         workspace.remove_job(other.id, other.version)?;
-        assert!(workspace.due(other.next_at.unwrap(), &Default::default()).is_none());
+        assert!(
+            workspace
+                .due(other.next_at.unwrap(), &Default::default())
+                .is_none()
+        );
         assert!(
             !workspace
                 .scheduled_jobs(at)
@@ -984,7 +995,10 @@ mod tests {
         );
         let monday = stamp("2026-03-30T07:00:00Z");
         assert_eq!(job.next_at, Some(monday));
-        assert_eq!(reopened.due(monday, &Default::default()).unwrap().id, job.id);
+        assert_eq!(
+            reopened.due(monday, &Default::default()).unwrap().id,
+            job.id
+        );
     }
 
     #[test]

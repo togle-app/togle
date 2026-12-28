@@ -31,6 +31,12 @@ pub struct Changes {
     pub(super) loses_start: bool,
     /// The first started session runs in a new process now.
     pub(super) restarted: bool,
+    /// The checks whose account agent someone opened.
+    agents: BTreeSet<u64>,
+    /// Their saved conversations can't open until someone starts again.
+    pub(super) agents_gone: bool,
+    /// Togle keeps no conversation of any check.
+    pub(super) no_conversation: bool,
     /// More agents are open, of both accounts, and work on no task.
     free: bool,
     /// The sessions whose work someone stopped.
@@ -96,6 +102,20 @@ fn started(now: i64, earlier: u64) -> Value {
         "cli": {"provider": "codex", "id": "codex-work", "name": "Work"},
         "updated_at": now * 1000, "waiting": 0, "working": false,
     })
+}
+
+/// The account agent of a check has this number and the check's own.
+pub(super) const AGENT: u64 = 300;
+
+/// No list of sessions has it.
+fn agent(now: i64, job: u64) -> Value {
+    let id = AGENT + job;
+    json!({"job": job, "session": {
+        "id": id, "pid": id + 1000, "folder": "/fixture/reading", "label": "Work",
+        "cli": {"provider": "codex", "id": "codex-work", "name": "Work"},
+        "updated_at": now * 1000, "waiting": 0, "working": false,
+        "account_agent": true, "background_job": job,
+    }})
 }
 
 /// The first agent that is open and works on no task.
@@ -313,6 +333,37 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
                 work.changes.started += 1;
             }
             reply("started", row)
+        }
+        "open_account_agent" => {
+            if let Some(words) = work.changes.refuses_start {
+                return reply("error", json!(words));
+            }
+            let job = number(action, "job");
+            let without = |state: &str, words: &str| {
+                reply("account_agent", json!({"state": state, "words": words}))
+            };
+            if work.changes.no_conversation {
+                return without(
+                    "no_conversation",
+                    "There is no conversation to open for this check. Details shows what it said and how it ended.",
+                );
+            }
+            if work.changes.agents_gone && action["again"] != true {
+                return without(
+                    "gone",
+                    "Togle can’t open the saved conversation of this account agent again. Details still shows what each check said.",
+                );
+            }
+            work.changes.agents_gone = false;
+            work.changes.agents.insert(job);
+            reply(
+                "account_agent",
+                json!({"state": "open", "row": agent(now, job)}),
+            )
+        }
+        "account_agents" => {
+            let rows = work.changes.agents.iter().map(|&job| agent(now, job));
+            reply("account_agents", json!(rows.collect::<Vec<_>>()))
         }
         "link_task_session" if action["linked"] == true => {
             let rows = tasks(work);

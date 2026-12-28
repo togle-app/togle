@@ -280,9 +280,18 @@ impl Pane {
 
     /// Whether its program takes words from someone who has not seen it yet.
     pub(crate) fn first(&self) -> First {
-        let Some(live) = self.live.as_ref().filter(|_| self.runs()) else {
+        let Some(live) = self.live.as_ref().filter(|live| !live.ended) else {
             return First::Never;
         };
+        if self.follow_failed {
+            // Early can hold new words while reconnect checks the process.
+            // It compares the old prompt with the first fresh cursor row
+            // before passing them on. Never append to unconfirmed input.
+            if live.recovering() && self.old_shell() && !self.unconfirmed_input {
+                return First::Opens;
+            }
+            return First::Never;
+        }
         // Neither older lines nor a picture from the connection before show
         // the prompt.
         let now = !self.earlier && live.history_rows == 0 && live.shown() == 0;

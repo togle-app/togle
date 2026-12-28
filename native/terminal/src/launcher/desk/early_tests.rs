@@ -268,6 +268,9 @@ fn a_shell_that_opens_again_gets_early_words_only_in_the_same_row() {
         office.window().shells[0].reconnect();
         office.goes_to(SHELL);
         office.types("dd");
+        office.rests();
+        assert_eq!(office.window().active_pane, PaneId::Shell(SHELL));
+        assert_eq!(office.got(AGENT), "");
         assert_eq!(office.got(SHELL), "a");
         office.shows(SHELL, drawn(&["", row]));
         if same {
@@ -276,7 +279,39 @@ fn a_shell_that_opens_again_gets_early_words_only_in_the_same_row() {
             office.refuses();
             assert_eq!(office.got(SHELL), "a");
         }
+        assert_eq!(office.got(AGENT), "");
     }
+}
+
+#[test]
+fn a_replaced_shell_sends_no_early_words_to_the_agent_or_the_new_process() {
+    let Some(mut office) = Office::open(SHELL) else {
+        return;
+    };
+    office.shows(SHELL, drawn(&["$ |"]));
+    office.types("a");
+    office.gets(SHELL, "a");
+    // The prompt looks identical, but its owner changed.
+    {
+        let mut host = office.programs.lock().unwrap();
+        let shell = host
+            .sessions
+            .iter_mut()
+            .find(|row| row.id == SHELL)
+            .unwrap();
+        shell.pid += 1;
+    }
+    office.window().shells[0].reconnect();
+    office.goes_to(SHELL);
+    office.types("dd");
+    Held::until(|| {
+        office.frame(Vec::new());
+        office.window().shells[0].message.clone()
+    });
+    office.enters();
+    office.rests();
+    assert_eq!(office.got(AGENT), "");
+    assert_eq!(office.got(SHELL), "a");
 }
 
 #[test]

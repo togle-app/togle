@@ -179,6 +179,7 @@ impl ServicePanel {
             let runs = row.recover.as_ref();
             let runs = runs.is_some_and(|one| one.retry == Retry::Checking);
             let words = words.or(runs.then_some(CHECKING));
+            let words = row.recover.as_ref().and_then(Recovery::pick).or(words);
             row.trouble = words.map(|words| format!("{} · {words}", row.account));
             row.synced = check.as_ref().and_then(|check| check.checked_at);
             row.checking = job.latest.as_ref().is_some_and(|run| run.state.active());

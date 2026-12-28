@@ -449,4 +449,35 @@ mod tests {
         assert!(within(&root, Path::new("../elsewhere")).is_err());
         Ok(())
     }
+
+    #[test]
+    fn the_conversation_of_a_check_opens_only_for_its_account() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let elsewhere = root.join("other");
+        fs::create_dir(&elsewhere)?;
+        let id = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+        let path = root.join(format!("rollout-time-{id}.jsonl"));
+        let write = |source: &str, originator: &str| -> Result<()> {
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,
+                "source":source,"originator":originator,"thread_source":"user","cwd":root,
+                "timestamp":"2026-12-21T17:02:27Z"}});
+            writeln!(File::create(&path)?, "{meta}")?;
+            Ok(())
+        };
+        write("exec", "codex_exec")?;
+        assert!(check_rollout(&path, id, &root, true).is_ok());
+        assert!(check_rollout(&path, id, &root, false).is_err());
+        // Another folder or conversation stays refused for the account too.
+        assert!(check_rollout(&path, id, &elsewhere, true).is_err());
+        let another = "fedcba98-7654-3210-fedc-ba9876543210";
+        assert!(check_rollout(&path, another, &root, true).is_err());
+        for (source, originator) in [("exec", "other"), ("vscode", "codex_exec")] {
+            write(source, originator)?;
+            assert!(check_rollout(&path, id, &root, true).is_err(), "{source}");
+        }
+        write("cli", "codex_cli_rs")?;
+        assert!(check_rollout(&path, id, &root, true).is_ok());
+        Ok(())
+    }
 }

@@ -268,7 +268,8 @@ fn look(root: &Path, memory: &mut Memory, whole: bool) -> Vec<Row> {
         let reading = home.join("reading");
         rows.retain(|row| {
             let folder = row.folder.to_string_lossy();
-            row.profile.provider != Provider::Codex || !super::reading::same_folder(&folder, &reading)
+            row.profile.provider != Provider::Codex
+                || !super::reading::same_folder(&folder, &reading)
         });
     }
     // Two accounts can share a folder of conversations. The newest copy wins.

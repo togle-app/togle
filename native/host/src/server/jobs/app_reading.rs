@@ -153,6 +153,7 @@ impl Host {
             .collect();
         // A file that can't be read shows no choice, and the check says why.
         listed.source_links = Links::new(&self.data).states(&jobs).unwrap_or_default();
+        listed.account_terminals = self.account_terminals();
         listed
     }
 
@@ -210,7 +211,7 @@ impl JobDispatch {
                     complete,
                 } => {
                     let tenant = account.tenant.clone();
-                    links.bind(self.job, &read.owner, account)?;
+                    links.bind(self.job, &read.owner, *account)?;
                     let check = self.check.take().context("The check is gone")?;
                     let check = check.of_app(app.name, tenant, data, complete);
                     let check = self.check.insert(check);
@@ -222,6 +223,7 @@ impl JobDispatch {
                 }
                 apps::Answer::Choose { accounts, changed } => {
                     links.offer(self.job, &read.owner, accounts)?;
+                    self.choosing = true;
                     let account = app.account;
                     if changed {
                         bail!(
@@ -230,9 +232,17 @@ impl JobDispatch {
                     }
                     bail!("Choose which {account} this check reads on the computer that runs it.");
                 }
-                // This Codex can't be asked about apps, so the check goes its
-                // usual way.
+                // This Codex can't be asked about apps. A check of an account
+                // that was chosen in the app waits for it, and any other goes
+                // its usual way.
                 apps::Answer::Not { notice: None, .. } => {
+                    if links.bound(self.job, &read.owner)?.is_some() {
+                        self.refused = Some(true);
+                        bail!(
+                            "Togle couldn’t ask Codex about the {} app. Try again shortly.",
+                            app.name
+                        );
+                    }
                     let (prompt, rights) = read.usual;
                     batch.send(prompt, rights)
                 }

@@ -4,6 +4,9 @@ use crate::{
     services::{found::tests::panel, tests::known},
 };
 use std::sync::Mutex;
+use togle_session::JobRun;
+
+const TERMINAL: &str = "terminal of fixture in fixture";
 
 /// The Email check of Work, which the panel knows as schedule 3.
 const EMAIL: u64 = 3;
@@ -50,19 +53,19 @@ fn a_failed_check_opens_its_own_profile_and_folder() {
     assert_eq!(one.name(), "Work · Email");
     assert_eq!((one.open, one.retry), (true, Retry::Ready));
     assert_eq!(panel.recoveries(), [one]);
-    let terminal = "terminal of fixture in fixture";
-    assert_eq!(goes(panel.verdict(failure)), terminal);
+    assert_eq!(goes(panel.verdict(failure)), TERMINAL);
 }
 
+/// The account keeps one agent, so a later check changes nothing about it.
 #[test]
-fn a_newer_check_makes_the_old_failure_open_nothing() {
+fn a_newer_check_of_the_same_account_still_opens_its_terminal() {
     let (mut panel, failure) = failed();
     for state in [JobState::Failed, JobState::Working, JobState::Finished] {
         schedule(&mut panel).latest = Some(run(10, state, NOTICE));
-        assert_eq!(goes(panel.verdict(failure)), STALE, "{state:?}");
+        assert_eq!(goes(panel.verdict(failure)), TERMINAL, "{state:?}");
     }
     schedule(&mut panel).latest = None;
-    assert_eq!(goes(panel.verdict(failure)), STALE);
+    assert_eq!(goes(panel.verdict(failure)), TERMINAL);
 }
 
 #[test]
@@ -135,16 +138,20 @@ fn press(reply: impl Fn(&ServicePanel) -> Reply) -> (ServicePanel, Vec<String>, 
 fn open_terminal_reads_the_schedules_again_and_sends_nothing() {
     let same = run(9, JobState::Failed, NOTICE);
     let (_, asked, end) = press(|panel| listed(panel, same.clone()));
-    assert_eq!(end, "terminal of fixture in fixture");
+    assert_eq!(end, TERMINAL);
     assert_eq!(asked, ["ScheduledJobs"]);
 
-    // A check ran on the computer since the window last heard of it.
-    let newer = run(10, JobState::Failed, NOTICE);
-    let (panel, asked, end) = press(|panel| listed(panel, newer.clone()));
-    assert_eq!(end, STALE);
+    // The check reads another account since the window last heard of it.
+    let (panel, asked, end) = press(|panel| {
+        let mut jobs = panel.jobs.as_ref().unwrap().jobs.clone();
+        let job = jobs.iter_mut().find(|job| job.id == EMAIL).unwrap();
+        job.schedule.title = "Email · Home · Codex".into();
+        Reply::ScheduledJobs(known(jobs))
+    });
+    assert_eq!(end, OTHER);
     assert_eq!(asked, ["ScheduledJobs"]);
     let note = panel.recovery_of(EMAIL).unwrap().note;
-    assert_eq!(note.as_deref(), Some(STALE));
+    assert_eq!(note.as_deref(), Some(OTHER));
 
     let (_, _, end) = press(|_| Reply::Error("Busy.".into()));
     assert_eq!(end, SILENT);
@@ -222,4 +229,87 @@ fn retry_waits_for_the_computer_and_ignores_an_old_failure() {
     assert_eq!((one.open, one.retry), (false, Retry::Blocked));
     panel.recover(&mut client, Step::Retry, one.failure);
     assert!(host.asked().is_empty());
+}
+
+#[test]
+fn a_good_check_leads_to_its_agent_where_a_conversation_is_kept() {
+    let mut panel = panel();
+    schedule(&mut panel).latest = Some(run(9, JobState::Finished, ""));
+    let none = Entry::Without(NO_CONVERSATION);
+    assert_eq!(panel.account_entry(EMAIL), Some(none));
+    let jobs = panel.jobs.as_mut().unwrap();
+    jobs.account_terminals.insert(EMAIL);
+    let Some(Entry::Open(failure)) = panel.account_entry(EMAIL) else {
+        panic!("No way back");
+    };
+    assert_eq!(goes(panel.verdict(failure)), TERMINAL);
+    // A failed check has its button beside what went wrong.
+    schedule(&mut panel).latest = Some(run(10, JobState::Failed, NOTICE));
+    assert_eq!(panel.account_entry(EMAIL), None);
+}
+
+#[test]
+fn an_older_host_is_asked_for_no_terminal() {
+    let (mut panel, failure) = failed();
+    panel.older_host = true;
+    let one = panel.recovery_of(EMAIL).unwrap();
+    assert_eq!((one.open, one.note.as_deref()), (false, Some(OLDER)));
+    assert_eq!(goes(panel.verdict(failure)), OLDER);
+    schedule(&mut panel).latest = Some(run(10, JobState::Finished, ""));
+    assert_eq!(panel.account_entry(EMAIL), Some(Entry::Without(OLDER)));
+}
+
+/// Nothing is chosen for the person, also with a single mailbox. Their pick
+/// goes to the host, and then the check runs.
+#[test]
+fn the_person_picks_the_mailbox_and_the_check_runs() {
+    let (mut panel, _) = failed();
+    let choice = LinkChoice {
+        key: "first".into(),
+        name: "ada@example.org".into(),
+    };
+    let link = SourceLink::Choose {
+        offer: "shown".into(),
+        choices: vec![choice],
+    };
+    let jobs = panel.jobs.as_mut().unwrap();
+    jobs.source_links.insert(EMAIL, link);
+    let one = panel.recovery_of(EMAIL).unwrap();
+    assert_eq!(
+        one.problem,
+        "Choose the mailbox that Work · Email reads. Togle checks only that one."
+    );
+    let choose = one.choose.expect("A choice");
+    assert!(choose.ready);
+    let saved = "Codex saves check history in this profile. It can include email text.";
+    assert_eq!(choose.keeps, Some(saved));
+    let [(picked, name)] = &choose.choices[..] else {
+        panic!("One mailbox: {:?}", choose.choices);
+    };
+    assert_eq!(name, "ada@example.org");
+
+    let listed = panel.jobs.as_ref().unwrap().jobs.clone();
+    let host = Held::start(move |action| {
+        Some(match action {
+            Action::ChooseSourceLink { offer, key, .. } => {
+                assert_eq!((offer.as_str(), key.as_str()), ("shown", "first"));
+                Reply::SourceLink(None)
+            }
+            Action::ScheduledJobs => Reply::ScheduledJobs(known(listed.clone())),
+            Action::RunScheduledJob { id, .. } => {
+                assert_eq!(id, EMAIL);
+                working(10)
+            }
+            _ => Reply::Error("Not part of this test.".into()),
+        })
+    });
+    let (mut client, _window) = host.client();
+    panel.recover(&mut client, Step::Choose(*picked), one.failure);
+    host.hold(false);
+    Held::until(|| {
+        panel.applied(&client);
+        (!panel.changes.sends(None)).then_some(())
+    });
+    let asked = ["ChooseSourceLink", "ScheduledJobs", "RunScheduledJob"];
+    assert_eq!(host.asked(), asked);
 }

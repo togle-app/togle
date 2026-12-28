@@ -41,7 +41,10 @@ impl AccountAgents {
 
     /// The header of this session, when it is an account agent.
     pub(super) fn heading(&self, session: u64) -> Option<Heading> {
-        let front = self.front.as_ref().filter(|front| front.session == session)?;
+        let front = self
+            .front
+            .as_ref()
+            .filter(|front| front.session == session)?;
         let row = &self.row(session)?.session;
         let heading = Heading::local(row, &Default::default(), &Default::default());
         Some(heading.called(&front.check))

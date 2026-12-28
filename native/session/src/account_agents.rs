@@ -1,6 +1,7 @@
-//! The one agent that an account has for its mail or its calendar. Its
-//! terminal stays out of the list of sessions, and only the window on its own
-//! computer can show it.
+//! The one agent that an account has for its mail or its calendar. It has a
+//! terminal where Togle keeps the conversation of its checks. That terminal
+//! stays out of the list of sessions, and only the window on its own computer
+//! can show it.
 
 use crate::Session;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,9 @@ pub enum Opened {
     Open { row: Box<Row> },
     /// Its saved conversation can't open again. Nothing started.
     Gone { words: String },
+    /// Togle keeps no conversation of this check, so there is no terminal.
+    /// What the check said is all there is.
+    NoConversation { words: String },
 }
 
 /// The terminal of one account agent.
@@ -25,7 +29,4 @@ pub struct Row {
     /// view.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check_waits: bool,
-    /// The last check of this account is part of its conversation.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub kept: bool,
 }
