@@ -349,10 +349,13 @@ mod tests {
         let (renderer, asked, show) = Renderer::held();
         let (mut shell, _typed) = Followed::two(renderer, shows("\nwords"))?;
         shell.follow(true)?;
-        for _ in 0..2 {
+        // The other one has its turn several times while the picture is due.
+        for turn in 0..5 {
+            if turn > 0 {
+                shell.host.sessions[&8].process.prints(b"more");
+            }
             let note = shell.hears_of(8)?;
             assert_eq!(note["frame"]["reset"], true, "{note}");
-            shell.host.sessions[&8].process.prints(b"more");
         }
         // It is asked only once, and it draws more in the meantime.
         assert_eq!(asked.try_iter().count(), 1);

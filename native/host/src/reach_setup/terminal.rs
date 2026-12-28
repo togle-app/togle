@@ -432,9 +432,11 @@ impl Terminals {
         let overdue = self.overdue(now).is_some_and(|at| at <= now);
         let turns = self.leases.iter().filter_map(|(id, lease)| {
             let due = lease.due(now).filter(|due| *due <= now)?;
+            // A picture that takes long costs a terminal no place in the row.
+            let since = lease.live.as_ref()?.waits(now).min(due);
             let types = lease.types(now);
             let later = types == overdue;
-            Some((later, due, id.clone(), lease.view.clone(), types))
+            Some((later, since, id.clone(), lease.view.clone(), types))
         });
         let mut turns: Vec<_> = turns.collect();
         // The one that waits longest goes first when there is little room.
@@ -1774,9 +1776,7 @@ mod tests {
                     };
                     comes_evenly(&held, 0);
                     // A picture can come only in the next round.
-                    if typed == 1 {
-                        comes_evenly(&held, 5);
-                    }
+                    comes_evenly(&held, 5);
                 }
             }
         }

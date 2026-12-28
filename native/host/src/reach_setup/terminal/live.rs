@@ -172,7 +172,7 @@ impl Live {
     }
 
     /// Since when there is something to say, or when there will be.
-    fn waits(&self, now: Instant) -> Instant {
+    pub fn waits(&self, now: Instant) -> Instant {
         let looks = self.looked + LOOKS;
         let next = [self.screen(now), self.word()].into_iter().flatten();
         next.min().map_or(looks, |at| at.min(looks))
