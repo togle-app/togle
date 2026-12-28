@@ -138,7 +138,11 @@ impl Dock<'_> {
             .filter(|row| !row.by_session() || !person && view.queue.paused)
             .map(|row| Waiting {
                 id: row.id,
-                text: if row.by_session() { "Agent reminder" } else { &row.text },
+                text: if row.by_session() {
+                    "Agent reminder"
+                } else {
+                    &row.text
+                },
                 pictures: row.images.len(),
             });
         let connected = !view.disconnected;
@@ -514,7 +518,9 @@ mod tests {
         assert!(!stopped.has("Edit queued message 1"));
         assert!(!stopped.has("Remove queued message 1"));
         let mine = serde_json::json!({"id": 10, "state": "queued", "text": "My own draft"});
-        desk.view.queued.insert(0, serde_json::from_value(mine).unwrap());
+        desk.view
+            .queued
+            .insert(0, serde_json::from_value(mine).unwrap());
         let both = desk.look();
         assert!(both.has("My own draft") && both.has("Edit queued message 1"));
         assert!(!both.has("Remove all") && !both.has("Edit queued message 2"));
