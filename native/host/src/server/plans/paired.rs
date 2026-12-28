@@ -16,7 +16,7 @@ const NAME: usize = 80;
 impl Host {
     pub(in crate::server) fn paired_plans(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Value> {
@@ -31,7 +31,7 @@ impl Host {
 
     fn answer_plans(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
         id: &str,
@@ -109,7 +109,7 @@ impl Host {
     /// said belongs to the terminals.
     pub(in crate::server) fn shared_plans(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
     ) -> Result<Plans> {
         let terminal = self.reach_setup.access.terminal(peer.book, peer.pass)?;
@@ -129,7 +129,7 @@ impl Host {
     /// limits as the list.
     fn earlier_shared_plans(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         before: Option<&Mark>,
     ) -> Result<Plans> {
@@ -149,7 +149,7 @@ impl Host {
     }
 
     /// Every list says it, so the disk is read once.
-    fn shares_earlier_plans(&mut self, folder: &Path) -> bool {
+    fn shares_earlier_plans(&mut self, folder: &crate::reach_setup::SharedFolder) -> bool {
         if let Some(known) = self.plans.shared.get(folder) {
             return *known;
         }
@@ -246,7 +246,13 @@ mod tests {
         };
         let ask = |host: &mut Host, id: u32, command: &Command| {
             let note = json!({"n": format!("{id:0>24}"), "at": now, "request": command});
-            let answer = host.paired_plans(&shared, &peer, &note).unwrap();
+            let answer = host
+                .paired_plans(
+                    &crate::reach_setup::SharedFolder::test(&shared),
+                    &peer,
+                    &note,
+                )
+                .unwrap();
             assert_eq!(answer["kind"], "native-plans-report");
             let answer: Answer = serde_json::from_value(answer["response"].clone()).unwrap();
             assert!(answer.valid());
@@ -355,7 +361,13 @@ mod tests {
         };
         let ask = |host: &mut Host, id: u32, command: &Command| -> Answer {
             let note = json!({"n": format!("{id:0>24}"), "at": now, "request": command});
-            let answer = host.paired_plans(&shared, &peer, &note).unwrap();
+            let answer = host
+                .paired_plans(
+                    &crate::reach_setup::SharedFolder::test(&shared),
+                    &peer,
+                    &note,
+                )
+                .unwrap();
             serde_json::from_value(answer["response"].clone()).unwrap()
         };
         let earlier = Command::Earlier { before: None };

@@ -71,7 +71,7 @@ impl Host {
 
     pub(in crate::server) fn paired_task_request(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Option<PendingTask>> {
@@ -176,7 +176,11 @@ mod tests {
         let mut ask = |host: &mut Host, request: &DeviceAgentRequest| {
             asked += 1;
             let note = json!({"n": format!("{asked:0>24}"), "at": now, "request": request});
-            host.device_agent_request(&shared, &peer, &note)
+            host.device_agent_request(
+                &crate::reach_setup::SharedFolder::test(&shared),
+                &peer,
+                &note,
+            )
         };
         let folders = |folder: &str| DeviceAgentRequest::Folders {
             folder: folder.into(),

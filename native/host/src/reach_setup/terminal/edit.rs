@@ -6,7 +6,7 @@ use crate::{reach_setup::Peer, server::SessionState};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 const STALE: &str = "The open terminals changed. Check the session and try again.";
 
@@ -81,7 +81,7 @@ impl Terminals {
     pub(crate) fn edit(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         note: &Value,
     ) -> Result<Edit> {

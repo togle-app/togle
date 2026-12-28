@@ -122,12 +122,15 @@ mod tests {
                 phone.host.reach_setup.set_control(&device, true, right)?;
             }
             assert!(phone.host.reach_setup.status()?.phones[0].terminal);
-            assert!(!shares(&shared, &root));
+            assert!(!shares(&sharing::SharedFolder::test(&shared), &root));
             phone.asks(set(Some(shared.clone()), true))?;
-            assert!(shares(&shared, &root));
+            assert!(shares(&sharing::SharedFolder::test(&shared), &root));
             assert!(!phone.host.reach_setup.status()?.phones[0].terminal);
             phone.asks(set(Some(shared.clone()), false))?;
-            assert!(shares(&shared, &shared) && !shares(&shared, &root));
+            assert!(
+                shares(&sharing::SharedFolder::test(&shared), &shared)
+                    && !shares(&sharing::SharedFolder::test(&shared), &root)
+            );
             assert!(!phone.host.reach_setup.status()?.phones[0].terminal);
             phone.asks(set(None, false))?;
             sharing::load(&root);
@@ -135,6 +138,56 @@ mod tests {
             assert!(!status.shared_project && !status.all_projects);
             assert_eq!(status.phones.len(), 1);
             assert!(!status.phones[0].chat);
+
+            let other = phone.group.add_computer()?;
+            let set_one = |id: &str, folder: Option<&PathBuf>, all| Action::SetDeviceSharing {
+                device: id.into(),
+                sharing: ProjectSharing {
+                    folder: folder.cloned(),
+                    all_projects: all,
+                },
+            };
+            assert!(phone.asks(set_one("unknown", Some(&shared), true)).is_err());
+            phone.asks(set_one(&other, Some(&shared), false))?;
+            phone.asks(set_one(&device, Some(&shared), true))?;
+            for id in [&device, &other] {
+                for right in [Permission::Chat, Permission::Terminal] {
+                    phone.host.reach_setup.set_control(id, true, right)?;
+                }
+            }
+            sharing::load(&root);
+            let status = phone.host.reach_setup.status()?;
+            let scopes = status.device_sharing.unwrap();
+            assert!(status.shared_project && !status.all_projects);
+            assert!(status.phones[0].terminal && status.hosts[0].terminal_access == Some(true));
+            assert!(scopes[&device].all_projects && !scopes[&other].all_projects);
+            // Legacy builds cannot accidentally expose either device's choice.
+            let old: ProjectSharing =
+                serde_json::from_slice(&fs::read(root.join("device-sharing.json"))?)?;
+            assert_eq!(old, ProjectSharing::default());
+            phone.asks(set_one(&device, None, false))?;
+            let status = phone.host.reach_setup.status()?;
+            assert!(!status.phones[0].terminal && !status.phones[0].chat);
+            assert_eq!(status.hosts[0].terminal_access, Some(true));
+            assert!(
+                phone
+                    .host
+                    .reach_setup
+                    .set_control(&device, true, Permission::Chat)
+                    .is_err()
+            );
+            phone.asks(set_one(&device, Some(&shared), true))?;
+            assert!(!phone.host.reach_setup.status()?.phones[0].chat);
+            phone.group.remove()?;
+            phone.group.pair()?;
+            let status = phone.host.reach_setup.status()?;
+            assert_eq!(
+                status.device_sharing.unwrap()[&device],
+                ProjectSharing::default()
+            );
+            assert_eq!(status.hosts[0].terminal_access, Some(true));
+            phone.asks(set(None, false))?;
+            assert!(!phone.host.reach_setup.status()?.shared_project);
             return Ok(fs::write(root.join("completed"), b"")?);
         }
         let dir = tempfile::tempdir()?;

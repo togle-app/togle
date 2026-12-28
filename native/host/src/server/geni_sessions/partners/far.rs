@@ -20,7 +20,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 use togle_session::{
@@ -163,7 +162,7 @@ pub(in crate::server) struct Visitor {
     /// When it joined.
     pub joined: u64,
     pub name: String,
-    pub folder: PathBuf,
+    pub folder: crate::reach_setup::SharedFolder,
     /// It may type into the sessions here.
     pub terminal: bool,
 }

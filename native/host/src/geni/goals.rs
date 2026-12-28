@@ -33,7 +33,7 @@ pub(crate) enum Audience {
         device: String,
         channel: String,
         grant: String,
-        folder: std::path::PathBuf,
+        folder: crate::reach_setup::SharedFolder,
         terminal: bool,
     },
 }
@@ -50,7 +50,7 @@ impl Audience {
     /// The only folder this audience may see, or `None` for every project.
     fn limit(&self) -> Option<&Path> {
         #[cfg(feature = "reach-setup")]
-        if crate::reach_setup::shares_everything() {
+        if matches!(self, Self::Phone { folder, .. } if folder.everything) {
             return None;
         }
         self.folder()

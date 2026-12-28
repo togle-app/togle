@@ -55,7 +55,7 @@ getrandom = { version = "0.4", optional = true }
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"], optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSArray", "NSBundle", "NSError", "NSFileCoordinator", "NSGeometry", "NSString", "NSURL"], optional = true }
-objc2-ui-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "UIActivity", "UIActivityViewController", "UIDocumentPickerViewController", "UIAccessibility", "UIInterface", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UITraitCollection", "UIView", "UIViewController", "UIWindow", "objc2-uniform-type-identifiers"], optional = true }
+objc2-ui-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "UIActivity", "UIActivityViewController", "UIDevice", "UIDocumentPickerViewController", "UIAccessibility", "UIInterface", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UITraitCollection", "UIView", "UIViewController", "UIWindow", "objc2-uniform-type-identifiers"], optional = true }
 objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTCoreTypes", "UTType"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }

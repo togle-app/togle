@@ -30,6 +30,27 @@ pub(crate) fn list<R>(
     widest: f32,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    show_list(popup, opener, widest, true, content)
+}
+
+/// Suggestions belong to an editable field. Keep its keyboard until an
+/// arrow key explicitly moves into the list.
+pub(crate) fn suggestions<R>(
+    popup: Popup<'_>,
+    opener: &Response,
+    widest: f32,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    show_list(popup, opener, widest, false, content)
+}
+
+fn show_list<R>(
+    popup: Popup<'_>,
+    opener: &Response,
+    widest: f32,
+    focus_first: bool,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     let style = opener.ctx.style();
     let colors = palette(&style.visuals);
     let frame = Frame::new()
@@ -49,7 +70,7 @@ pub(crate) fn list<R>(
         ui.set_max_width(ui.available_width().min(widest.min(room)));
         ui.data_mut(|data| data.insert_temp(names(), Vec::<Id>::new()));
         let inner = content(ui);
-        keys(ui, opener);
+        keys(ui, opener, focus_first);
         inner
     });
     output.map(|output| output.inner)
@@ -86,7 +107,7 @@ fn names() -> Id {
 }
 
 /// The arrows go through the rows. Escape and Tab close the list.
-fn keys(ui: &mut Ui, opener: &Response) {
+fn keys(ui: &mut Ui, opener: &Response, focus_first: bool) {
     let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
     let [down, up, home, end, escape, tab] = [
         Key::ArrowDown,
@@ -115,7 +136,7 @@ fn keys(ui: &mut Ui, opener: &Response) {
         Some(index) if up => (index + last) % rows.len(),
         None if up => last,
         // Someone who opened the list with the keyboard starts at its top.
-        None if down || opener.has_focus() => 0,
+        None if down || (focus_first && opener.has_focus()) => 0,
         _ => return,
     };
     ui.memory_mut(|memory| {

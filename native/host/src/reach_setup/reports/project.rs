@@ -37,7 +37,7 @@ pub(crate) fn request_id(request: &Value, now: u64) -> Result<&str> {
 pub(crate) fn shared_tasks<'a>(
     workspace: &Workspace,
     sessions: &'a [Session],
-    folder: &'a Path,
+    folder: &'a crate::reach_setup::SharedFolder,
 ) -> impl Iterator<Item = Task> + 'a {
     // A phone put these into this folder, so they need no session.
     let copied: std::collections::BTreeSet<u64> = workspace
@@ -64,7 +64,7 @@ pub(crate) fn shared_tasks<'a>(
 pub(super) fn linked_tasks(
     workspace: &Workspace,
     sessions: &[Session],
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
 ) -> std::collections::BTreeMap<u64, bool> {
     let mut linked = std::collections::BTreeMap::new();
     for task in shared_tasks(workspace, sessions, folder) {
@@ -102,7 +102,7 @@ fn row(task: &Task, epoch: Option<&str>) -> Option<PairedProjectTask> {
 /// than one message holds.
 pub(crate) fn shared_schedules<'a>(
     jobs: &'a [togle_session::ScheduledJob],
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
 ) -> Vec<&'a togle_session::ScheduledJob> {
     let mut jobs: Vec<_> = jobs
         .iter()
@@ -115,7 +115,10 @@ pub(crate) fn shared_schedules<'a>(
     jobs
 }
 
-pub(crate) fn shared_schedule(job: &togle_session::ScheduledJob, folder: &Path) -> bool {
+pub(crate) fn shared_schedule(
+    job: &togle_session::ScheduledJob,
+    folder: &crate::reach_setup::SharedFolder,
+) -> bool {
     job.schedule.service.is_none()
         && job.schedule.meeting.is_none()
         && shares(folder, &job.schedule.folder)
@@ -123,7 +126,7 @@ pub(crate) fn shared_schedule(job: &togle_session::ScheduledJob, folder: &Path) 
 
 pub fn project_report(
     workspace: &crate::workspace::Workspace,
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     sessions: &[Session],
     grant: ViewGrant,
     now: u64,
@@ -221,7 +224,7 @@ pub fn project_report(
 pub(crate) fn change_task(
     workspace: &mut Workspace,
     sessions: &[Session],
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     epoch: Option<&str>,
     planned: impl Fn(u64) -> bool,
     now: u64,
@@ -244,7 +247,7 @@ pub(crate) fn change_task(
 fn save(
     workspace: &mut Workspace,
     sessions: &[Session],
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     epoch: &str,
     planned: impl Fn(u64) -> bool,
     change: ProjectTaskChange,

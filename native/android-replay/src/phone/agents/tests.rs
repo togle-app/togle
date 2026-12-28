@@ -247,6 +247,28 @@ fn queued_taps_follow_the_selected_host_and_current_permissions() {
 }
 
 #[test]
+fn a_computer_with_no_shared_projects_is_online_after_an_empty_reply() {
+    let mut agents = hosts();
+    agents.receive("pc", &sessions("Old project", true));
+    agents.unavailable("pc");
+    assert_eq!(agents.link("pc", Instant::now()), DeviceLink::Offline);
+    let empty: DeviceTasks = serde_json::from_value(serde_json::json!({
+        "kind": "tasks", "at": 1000, "canAct": false,
+        "phoneReports": true, "desktopReports": true, "tasks": [],
+        "agentUsage": false, "nativeUsageShared": false
+    }))
+    .unwrap();
+    agents.receive("pc", &empty);
+    let now = Instant::now();
+    assert_eq!(agents.link("pc", now), DeviceLink::Online);
+    assert!(agents.report("pc", now).unwrap().tasks.is_empty());
+    assert!(agents.session("pc", "7").is_none());
+    assert!(!agents.takes_replies("pc", "7"));
+    agents.unavailable("pc");
+    assert_eq!(agents.link("pc", Instant::now()), DeviceLink::Offline);
+}
+
+#[test]
 fn a_silent_device_keeps_its_last_sessions_without_their_rights() {
     let mut agents = hosts();
     let now = Instant::now();

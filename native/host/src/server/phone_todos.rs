@@ -27,7 +27,7 @@ impl Host {
 
     pub(super) fn add_phone_task(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Value> {
@@ -40,7 +40,7 @@ impl Host {
 
     fn task_from_phone(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
         id: &str,
@@ -130,7 +130,13 @@ mod tests {
         };
         let ask = |host: &mut Host, id: u32, add: &ProjectTaskAdd| {
             let note = json!({"n": format!("{id:0>24}"), "at": now, "request": add});
-            let answer = host.add_phone_task(&shared, &peer, &note).unwrap();
+            let answer = host
+                .add_phone_task(
+                    &crate::reach_setup::SharedFolder::test(&shared),
+                    &peer,
+                    &note,
+                )
+                .unwrap();
             assert_eq!(answer["kind"], "native-add-task-report");
             serde_json::from_value::<Outcome>(answer["response"].clone()).unwrap()
         };
@@ -189,7 +195,8 @@ mod tests {
 
         // Devices see it in the shared folder, though no agent has it.
         let seen = |folder: &Path| {
-            let tasks = crate::reach_setup::shared_tasks(&host.workspace, &[], folder);
+            let scope = crate::reach_setup::SharedFolder::test(folder);
+            let tasks = crate::reach_setup::shared_tasks(&host.workspace, &[], &scope);
             tasks.map(|task| task.id).collect::<Vec<_>>()
         };
         assert_eq!(seen(&shared), [id]);

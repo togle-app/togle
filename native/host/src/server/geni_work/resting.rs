@@ -2,9 +2,13 @@
 //! the ones that agent programs keep themselves. Geni can read them. It never
 //! sends to them and never stops them.
 use super::{Host, log::now};
+#[cfg(feature = "reach-setup")]
+use crate::reach_setup::SharedFolder;
 use crate::{credentials::redacted, geni::account::digest};
 use anyhow::Result;
-use std::{cmp::Reverse, path::Path};
+use std::cmp::Reverse;
+#[cfg(not(feature = "reach-setup"))]
+type SharedFolder = std::path::Path;
 use togle_session::{
     AgentGroups, AgentProfile, Session,
     geni_work::Marks,
@@ -18,7 +22,7 @@ const MOST: usize = 60;
 impl Host {
     /// The newest ones, for everyone here or for the devices that see only
     /// one folder.
-    pub(super) fn resting_sessions(&mut self, folder: Option<&Path>) -> Vec<SessionUpdate> {
+    pub(super) fn resting_sessions(&mut self, folder: Option<&SharedFolder>) -> Vec<SessionUpdate> {
         let now = now();
         let mut sessions = self.list_sessions();
         let Ok(groups) = self.groups.read() else {
@@ -41,12 +45,12 @@ impl Host {
 }
 
 #[cfg(feature = "reach-setup")]
-fn shared(session: &Session, folder: &Path) -> bool {
+fn shared(session: &Session, folder: &SharedFolder) -> bool {
     crate::reach_setup::in_scope(session, folder)
 }
 
 #[cfg(not(feature = "reach-setup"))]
-fn shared(_: &Session, _: &Path) -> bool {
+fn shared(_: &Session, _: &SharedFolder) -> bool {
     false
 }
 

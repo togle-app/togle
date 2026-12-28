@@ -157,7 +157,11 @@ mod tests {
                     device: &peer.pass.keys.device,
                     connection: peer.connection,
                 };
-                Paired::new(&self.host).respond(&self.shared, &from, note)
+                Paired::new(&self.host).respond(
+                    &crate::reach_setup::SharedFolder::test(&self.shared),
+                    &from,
+                    note,
+                )
             })??;
             answers.saves.wait()?;
             Ok(answers.notes)
@@ -167,7 +171,7 @@ mod tests {
         fn hears(&self) -> Result<Vec<Value>> {
             let news = self.group.connected(|peer| {
                 let paired = Paired::new(&self.host);
-                paired.news(&self.shared, peer.book, Room::of(34))
+                paired.news(peer.book, Room::of(34))
             })??;
             Ok(news.notes.into_iter().map(|(_, note)| note).collect())
         }

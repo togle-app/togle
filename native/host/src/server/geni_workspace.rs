@@ -164,13 +164,13 @@ impl Host {
     #[cfg(feature = "reach-setup")]
     pub(super) fn phone_workspace_answer(
         &mut self,
-        folder: &std::path::Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &crate::reach_setup::Peer<'_>,
         plan: Plan,
         text: String,
     ) -> Result<togle_session::DeviceGeniResult> {
         use togle_session::{DeviceGeniResult as Device, WorkspaceView};
-        if plan.folder != folder
+        if plan.folder != **folder
             || self.geni.connection()?.context.as_ref() != Some(&plan.context)
             || (plan.includes_jobs
                 && !self.reach_setup.access.project(

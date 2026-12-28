@@ -555,6 +555,10 @@ mod tests {
             Action::SetProjectSharing {
                 sharing: Default::default(),
             },
+            Action::SetDeviceSharing {
+                device: "phone".into(),
+                sharing: Default::default(),
+            },
             Action::SetDeviceTerminal {
                 device: "phone".into(),
                 enabled: true,

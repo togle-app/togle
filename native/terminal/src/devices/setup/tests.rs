@@ -140,7 +140,7 @@ fn only_confirmation_changes_what_this_computer_shares() {
         ProjectSharing::default(),
     ] {
         assert!(devices.plan(Press::ApplySharing, &ctx).is_empty());
-        let ask = Press::Ask(Some(Ask::Sharing(choice.clone())));
+        let ask = Press::Ask(Some(Ask::Sharing(None, choice.clone())));
         assert!(devices.plan(ask.clone(), &ctx).is_empty());
         devices.plan(Press::Ask(None), &ctx);
         assert!(devices.plan(Press::ApplySharing, &ctx).is_empty());
@@ -148,6 +148,58 @@ fn only_confirmation_changes_what_this_computer_shares() {
         assert!(matches!(devices.plan(Press::ApplySharing, &ctx).as_slice(),
             [Action::SetProjectSharing { sharing }] if sharing == &choice));
     }
+}
+
+#[test]
+fn a_folder_review_cannot_switch_to_another_device_or_the_entire_group() {
+    let ctx = Context::default();
+    let mut devices = solo();
+    let mut status = manager(None);
+    let one = ProjectSharing {
+        folder: Some("repos".into()),
+        all_projects: false,
+    };
+    status.project_sharing = Some(ProjectSharing::default());
+    status.hosts.push(laptop("DESKTOP-LAB01"));
+    status.phones.push(phone("Ari’s phone"));
+    status.device_sharing = Some(
+        [
+            ("phone".into(), ProjectSharing::default()),
+            ("laptop".into(), one.clone()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    devices.receive(status.clone());
+    let laptop = Some("laptop".to_owned());
+    devices.choose(laptop.clone());
+    // Reuse this device’s start folder when switching to all projects.
+    devices.plan(
+        Press::PickFolder {
+            device: laptop.clone(),
+            all_projects: true,
+        },
+        &ctx,
+    );
+    let all = ProjectSharing {
+        all_projects: true,
+        ..one.clone()
+    };
+    assert_eq!(devices.ask, Some(Ask::Sharing(laptop.clone(), all.clone())));
+    assert!(matches!(devices.plan(Press::ApplySharing, &ctx).as_slice(),
+        [Action::SetDeviceSharing { device, sharing }] if device == "laptop" && sharing == &all));
+    devices.choose(Some("phone".into()));
+    devices.ask = Some(Ask::Sharing(laptop.clone(), all.clone()));
+    assert!(devices.plan(Press::ApplySharing, &ctx).is_empty());
+    devices.ask = Some(Ask::Sharing(Some("phone".into()), one.clone()));
+    assert!(matches!(devices.plan(Press::ApplySharing, &ctx).as_slice(),
+        [Action::SetDeviceSharing { device, sharing }] if device == "phone" && sharing == &one));
+    devices.choose(laptop.clone());
+    devices.ask = Some(Ask::Sharing(laptop, all));
+    status.hosts.clear();
+    status.device_sharing.as_mut().unwrap().remove("laptop");
+    devices.receive(status);
+    assert!(devices.plan(Press::ApplySharing, &ctx).is_empty());
 }
 
 fn phone(name: &str) -> togle_session::PairedPhone {
@@ -218,18 +270,103 @@ fn an_unknown_computer_starts_with_the_same_suggestion_for_joining_and_inviting(
 }
 
 #[test]
-fn nicknames_match_the_type_and_skip_names_in_use() {
+fn the_dropdown_lists_actual_devices_and_never_invites_an_existing_member() {
     let mut status = manager(None);
-    status.name = Some("MY MAC".into());
-    status.hosts = vec![laptop(" Work laptop ")];
-    let offers = |phone, name| {
-        page::nicknames(&status, phone)
-            .iter()
-            .any(|(choice, _, _)| choice == name)
+    status.name = Some("Studio-Mac".into());
+    status.hosts = vec![laptop("DESKTOP-LAB01")];
+    status.phones = vec![phone("Ari’s phone")];
+    status.account_devices = ["Studio-Mac", "desktop-lab01", "Studio Mini", "studio mini"]
+        .map(|name| togle_session::AccountDevice {
+            name: name.into(),
+            phone: false,
+        })
+        .into();
+    let choices = page::device_choices(&status, false);
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0].0, "DESKTOP-LAB01");
+    assert_eq!(choices[0].2, Press::Choose(Some("laptop".into())));
+    assert_eq!(choices[1].2, Press::AccountDevice("Studio Mini".into()));
+    let phones = page::device_choices(&status, true);
+    assert_eq!(phones.len(), 1);
+    assert_eq!(phones[0].0, "Ari’s phone");
+    assert_eq!(phones[0].2, Press::Choose(Some("phone".into())));
+    assert!(page::device_choices(&manager(None), false).is_empty());
+    let mut devices = solo();
+    let ctx = Context::default();
+    devices.receive(status);
+    devices.plan(Press::Add, &ctx);
+    assert!(devices.plan(choices[0].2.clone(), &ctx).is_empty());
+    assert!(devices.form.is_none() && devices.adding.is_none());
+    assert_eq!(devices.chosen.as_deref(), Some("laptop"));
+}
+
+#[test]
+fn an_account_name_never_renames_or_approves_a_different_device() {
+    let mut devices = solo();
+    let ctx = Context::default();
+    devices.receive(manager(None));
+    devices.plan(Press::Add, &ctx);
+    assert!(
+        devices
+            .plan(Press::AccountDevice("Studio Mini".into()), &ctx)
+            .is_empty()
+    );
+    devices.plan(Press::Submit, &ctx);
+    assert!(devices.adding.as_ref().unwrap().name.is_none());
+    devices.receive(manager(Some(DeviceInvitation::Review {
+        device: "other".into(),
+        name: "Different computer".into(),
+        role: "Computer".into(),
+        expires_at: 1,
+    })));
+    assert!(
+        devices
+            .plan(Press::Approve("other".into()), &ctx)
+            .is_empty()
+    );
+    assert!(devices.joins.is_none());
+}
+
+#[test]
+fn choosing_a_phone_fills_the_name_and_still_requires_the_matching_review() {
+    let (mut devices, ctx) = (solo(), Context::default());
+    let mut status = manager(None);
+    status.account_directory = Some(togle_session::DeviceDirectory::Ready);
+    status.account_devices.push(togle_session::AccountDevice {
+        name: "Studio Phone".into(),
+        phone: true,
+    });
+    let options = page::device_choices(&status, true);
+    assert_eq!(options.len(), 1);
+    assert!(page::device_choices(&status, false).is_empty());
+    devices.receive(status);
+    devices.plan(Press::Add, &ctx);
+    devices.plan(Press::Kind(true), &ctx);
+    assert!(devices.plan(options[0].2.clone(), &ctx).is_empty());
+    assert_eq!(devices.form.as_ref().unwrap().name, "Studio Phone");
+    assert!(matches!(
+        devices.plan(Press::Submit, &ctx).as_slice(),
+        [Action::ManageDevices {
+            request: ManageDevices::Invite
+        }]
+    ));
+    let review = |role: &str| {
+        manager(Some(DeviceInvitation::Review {
+            device: "new".into(),
+            name: "Studio Phone".into(),
+            role: role.into(),
+            expires_at: 1,
+        }))
     };
-    assert!(!offers(false, "My Mac") && !offers(false, "Work laptop"));
-    assert!(offers(false, "Windows PC") && !offers(false, "iPhone"));
-    assert!(offers(true, "iPhone") && !offers(true, "Windows PC"));
+    devices.receive(review("Computer"));
+    assert!(devices.plan(Press::Approve("new".into()), &ctx).is_empty());
+    devices.receive(review("Phone"));
+    assert!(devices.follow().is_empty());
+    assert!(devices.joins.is_none());
+    assert!(matches!(
+        devices.plan(Press::Approve("new".into()), &ctx).as_slice(),
+        [Action::ManageDevices { request: ManageDevices::Approve { device } }] if device == "new"
+    ));
 }
 
 #[test]
@@ -273,7 +410,7 @@ fn choosing_a_nickname_never_invites_or_renames_a_device() {
     devices.plan(Press::Add, &ctx);
     assert!(
         devices
-            .plan(Press::Nickname("Work laptop".into()), &ctx)
+            .plan(Press::AccountDevice("Work laptop".into()), &ctx)
             .is_empty()
     );
     assert_eq!(devices.form.as_ref().unwrap().name, "Work laptop");

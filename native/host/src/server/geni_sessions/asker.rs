@@ -1,7 +1,10 @@
 //! Who asks about Geni sessions. The window of this computer may do everything.
 //! A paired device sees what this computer shares with it and does what its
 //! owner allowed.
-use std::path::PathBuf;
+#[cfg(feature = "reach-setup")]
+use crate::reach_setup::SharedFolder;
+#[cfg(not(feature = "reach-setup"))]
+type SharedFolder = std::path::PathBuf;
 use togle_session::{FromDevice, team::Request};
 
 /// The window of this computer, as one device.
@@ -25,7 +28,7 @@ pub(in crate::server) struct Paired {
     pub id: String,
     pub phone: bool,
     /// The folder that this computer shares with it.
-    pub folder: PathBuf,
+    pub folder: SharedFolder,
     /// It may type into the sessions here.
     pub writes: bool,
     /// It may start new agents here.
@@ -124,7 +127,10 @@ mod tests {
         Asker::paired(Paired {
             id: "phone-1".into(),
             phone: true,
-            folder: PathBuf::from("shared"),
+            #[cfg(feature = "reach-setup")]
+            folder: SharedFolder::test(std::path::Path::new("shared")),
+            #[cfg(not(feature = "reach-setup"))]
+            folder: "shared".into(),
             writes,
             starts,
             devices: Vec::new(),

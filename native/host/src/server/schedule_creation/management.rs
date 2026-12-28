@@ -6,7 +6,6 @@ use anyhow::Result;
 use chrono::DateTime;
 use chrono_tz::Tz;
 use serde_json::{Value, json};
-use std::path::Path;
 use togle_session::{
     ScheduledJob,
     schedules::{Create, Manage, ManagedReply, Management, Outcome, ScheduleRef},
@@ -30,14 +29,14 @@ impl Offer {
         &mut self,
         workspace: &Workspace,
         jobs: &[ScheduledJob],
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         device: &str,
         epoch: String,
     ) {
         for job in shared_schedules(jobs, folder) {
             // Ownership survives a run. Disable actions while it is active
             // without invalidating an open menu when the result appears.
-            if job.schedule.folder != folder || job.schedule.timezone != self.setup.timezone {
+            if job.schedule.folder != **folder || job.schedule.timezone != self.setup.timezone {
                 continue;
             }
             if let Ok(Some((owner, _))) = workspace.phone_job(job.id, job.version)
@@ -85,7 +84,7 @@ impl Offer {
 impl Host {
     pub(in crate::server) fn manage_schedule(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Value> {

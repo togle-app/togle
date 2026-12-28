@@ -277,6 +277,38 @@ fn a_hidden_question_blocks_dev_reload_only_for_its_live_pairing_and_session() {
 }
 
 #[test]
+fn an_empty_report_restores_the_connection_and_clears_old_sessions() {
+    let mut computer = host("mac", "pairing");
+    computer.server = false;
+    let mut entry = Entry::new(computer);
+    let at = Instant::now();
+    report(&mut entry, at, vec![row("old")]);
+    entry.requested = Some(at + POLL);
+    entry.receive(None, at + POLL);
+    assert_eq!(entry.reach(at + POLL), Reach::Offline);
+    assert_eq!(entry.rows().len(), 1);
+    let back = at + 2 * POLL;
+    entry.requested = Some(back);
+    entry.receive(
+        Some(Reply::PairedSessions {
+            sessions: Vec::new(),
+            history: None,
+            can_setup: false,
+            geni_sessions: false,
+            can_usage: Some(false),
+            services: None,
+            group_access: None,
+        }),
+        back,
+    );
+    assert_eq!(entry.reach(back), Reach::Online);
+    assert!(entry.rows().is_empty());
+    let current = entry.current(back).unwrap();
+    assert!(!current.can_setup && current.can_usage == Some(false));
+    assert_ne!(entry.reach(back + EXPIRY), Reach::Online);
+}
+
+#[test]
 fn late_or_failed_reports_cannot_authorize_a_session() {
     let mut entry = Entry::new(host("one", "original"));
     let start = Instant::now();

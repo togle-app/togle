@@ -344,7 +344,7 @@ impl Workspace {
     #[cfg(feature = "reach-setup")]
     pub(crate) fn shared_inbox_target(
         &self,
-        folder: &std::path::Path,
+        folder: &crate::reach_setup::SharedFolder,
         target: InboxTarget,
     ) -> bool {
         self.topic(target).is_ok()

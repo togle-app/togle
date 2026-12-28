@@ -60,6 +60,8 @@ The VPS needs a Linux login over SSH, Rust, C and C++ build tools, OpenSSL devel
 
 Open **Settings → Devices & access** on the desktop and sign in with a test address such as `dev@example.com`. The first **Add device** creates the group. For local services, get the code from the [Dev mailbox](http://127.0.0.1:55434). Use that account on the other Dev devices.
 
+To test name suggestions, sign in on two updated installations of the same Dev service. Before pairing, open **Add device** on the managing computer, choose the other device type and search by part of its name. This requires the account service’s `my_togle_devices_v1` function. Without it, paired names and manual invitations still work. After pairing, test **One folder**, **All projects** and **Stop sharing** on the host. A reachable host with sharing off should show **No sessions shared**.
+
 On mobile, sign in and join using a fresh invitation from **Settings → Devices & access → Add device** on the desktop. Approve the phone there and choose what it may do. [Add a device](reach.md#add-a-device) To pair a Dev VPS:
 
 1. Run `npm run dev:cli -- --host my-vps device-code dev@example.com`.

@@ -5,7 +5,6 @@ use crate::server::Host;
 use crate::workspace::Workspace;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::path::Path;
 use togle_session::{
     DeviceInboxRequest, DeviceInboxResult, InboxCommand, InboxDiscussion, InboxTarget, REPLY_LIMIT,
 };
@@ -13,7 +12,7 @@ use togle_session::{
 impl Host {
     pub(in crate::server) fn paired_inbox(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         note: &Value,
     ) -> Result<Value> {
@@ -29,7 +28,7 @@ impl Host {
 
     fn inbox_request(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         note: &Value,
         id: &str,

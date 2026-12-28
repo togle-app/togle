@@ -112,6 +112,25 @@ impl Group {
         self.vault.save(Record::Membership, &saved)
     }
 
+    #[cfg(feature = "geni-api")]
+    pub fn add_computer(&self) -> Result<String> {
+        let at = now()?;
+        let mut book = self.book(at)?;
+        let computer = Candidate {
+            keys: Identity::generate()?.public_keys(),
+            kind: DeviceKind::Computer,
+            name: "Other computer".into(),
+            presence: None,
+        };
+        let id = computer.keys.device.clone();
+        book.roster.add_approved(&self.manager, computer, at)?;
+        self.vault.save(
+            Record::Membership,
+            &book.store_payload(&self.manager, &self.scope, at)?,
+        )?;
+        Ok(id)
+    }
+
     /// Takes the device out of the group without telling the host, like another
     /// computer does.
     pub fn remove(&self) -> Result<()> {

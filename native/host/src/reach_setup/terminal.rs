@@ -14,11 +14,12 @@ use base64::{
 use flate2::{Compression, write::DeflateEncoder};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
+#[cfg(test)]
+use std::path::Path;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io::Write as _,
-    path::Path,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -502,7 +503,7 @@ impl Terminals {
     pub(crate) fn news(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         id: &str,
@@ -533,7 +534,7 @@ impl Terminals {
     fn next(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         id: &str,
@@ -705,7 +706,7 @@ impl Terminals {
     pub fn request(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         note: Value,
@@ -799,7 +800,7 @@ impl Terminals {
     fn open(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Option<Answer>> {
@@ -938,7 +939,7 @@ impl Terminals {
     fn update(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         operation: &str,
         note: &Value,
@@ -1160,7 +1161,7 @@ fn is(view: &View, peer: &Peer<'_>) -> bool {
 
 fn scoped<'a>(
     sessions: &'a BTreeMap<u64, SessionState>,
-    root: &Path,
+    root: &crate::reach_setup::SharedFolder,
     primary: u64,
     session: u64,
 ) -> Result<&'a SessionState> {
@@ -2151,7 +2152,13 @@ mod tests {
         assert_eq!(code(Refusal::Closed.into()), "pane-closed");
         assert_eq!(code(Refusal::InUse.into()), "in-use");
         assert_eq!(code(Refusal::Earlier.into()), "update");
-        let gone = scoped(&BTreeMap::new(), Path::new("folder"), 7, 7).err();
+        let gone = scoped(
+            &BTreeMap::new(),
+            &crate::reach_setup::SharedFolder::test(Path::new("folder")),
+            7,
+            7,
+        )
+        .err();
         let gone = refused("id", &gone.unwrap());
         assert_eq!(gone["code"], "no-access");
         assert_eq!(gone["error"], "This session has no open terminal");

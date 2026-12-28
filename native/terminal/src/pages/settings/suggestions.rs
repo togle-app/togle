@@ -1,6 +1,6 @@
 //! A field can offer choices while still accepting free text. Picking a row
 //! and submitting the surrounding form are separate actions.
-use crate::ui::{MenuItem, wide_menu};
+use crate::ui::{MenuItem, suggestion_menu};
 use egui::{Context, Id, Key, Popup, Response, ScrollArea};
 
 pub(super) struct Suggestions<K> {
@@ -96,7 +96,7 @@ impl<K: Clone> Suggestions<K> {
         let room = (ctx.content_rect().width() - 30.).max(1.);
         let width = (input.rect.width() - 14.).max(280.).min(room);
         let list = Popup::menu(input).id(popup).open_memory(None).gap(4.);
-        wide_menu(list, input, width, |ui| {
+        suggestion_menu(list, input, width, |ui| {
             ui.set_min_width(width);
             if self.matches.is_empty()
                 && let Some(message) = self.empty

@@ -35,7 +35,7 @@ pub(crate) struct Authority {
 pub(crate) fn authority(
     access: &mut Access,
     peer: &Peer<'_>,
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     groups: &AgentGroups,
     rows: &[Session],
     sections: &BTreeMap<u64, SharedAgentGroup>,
@@ -76,7 +76,7 @@ impl Authority {
         groups: &AgentGroups,
         rows: &[Session],
         sections: &BTreeMap<u64, SharedAgentGroup>,
-        shared: &Path,
+        shared: &crate::reach_setup::SharedFolder,
         revision: String,
     ) -> Self {
         let mut keys = BTreeMap::new();
@@ -191,7 +191,7 @@ impl Authority {
 pub(crate) fn authorize(
     access: &mut Access,
     peer: &Peer<'_>,
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     groups: &AgentGroups,
     rows: &[Session],
     revision: &str,

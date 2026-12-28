@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::Result;
 use serde_json::{Value, json};
+#[cfg(test)]
 use std::path::Path;
 use togle_session::{
     JobState,
@@ -17,7 +18,7 @@ use togle_session::{
 
 fn check(
     workspace: &Workspace,
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     grant: Option<&str>,
     now: i64,
     request: &Value,
@@ -54,7 +55,7 @@ fn check(
 /// this schedule. Like the report, they say when and how a run ended.
 fn earlier(
     workspace: &Workspace,
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     grant: Option<&str>,
     now: i64,
     request: &Value,
@@ -98,7 +99,7 @@ fn earlier(
 impl Host {
     pub(super) fn paired_schedule_runs(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Value> {
@@ -118,7 +119,7 @@ impl Host {
 
     pub(super) fn paired_schedule(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Value> {
@@ -213,8 +214,9 @@ mod tests {
         let grant = "f".repeat(32);
         let request =
             json!({"target":{"id":job.id,"version":job.version,"grant":grant},"action":"run"});
-        let check_job =
-            |w: &Workspace, p: &Path, g: Option<&str>, r: &Value| check(w, p, g, now, r);
+        let check_job = |w: &Workspace, p: &Path, g: Option<&str>, r: &Value| {
+            check(w, &crate::reach_setup::SharedFolder::test(p), g, now, r)
+        };
         assert!(check_job(&workspace, &folder, Some(&grant), &request).is_ok());
         assert_eq!(
             check_job(&workspace, &folder, None, &request).unwrap_err(),
@@ -285,12 +287,24 @@ mod tests {
         for action in ["pause", "resume"] {
             let target = json!({"id": job.id, "version": version, "grant": grant});
             let request = json!({"target": target, "action": action});
-            let change = check(&workspace, &folder, Some(&grant), now, &request);
+            let change = check(
+                &workspace,
+                &crate::reach_setup::SharedFolder::test(&folder),
+                Some(&grant),
+                now,
+                &request,
+            );
             let Change { target, action } = change.expect("The page shows its latest state.");
             let enabled = action == Action::Resume;
             workspace.enable_job(target.id, target.version, enabled, now)?;
             // The same request does nothing a second time.
-            let again = check(&workspace, &folder, Some(&grant), now, &request);
+            let again = check(
+                &workspace,
+                &crate::reach_setup::SharedFolder::test(&folder),
+                Some(&grant),
+                now,
+                &request,
+            );
             assert_eq!(again.unwrap_err(), Outcome::Changed);
             let jobs = workspace.scheduled_jobs(now).jobs;
             let find = |id| jobs.iter().find(|job| job.id == id).unwrap();
@@ -349,7 +363,13 @@ mod tests {
                 },
                 before,
             };
-            earlier(&workspace, folder, held, now, &json!(query))
+            earlier(
+                &workspace,
+                &crate::reach_setup::SharedFolder::test(folder),
+                held,
+                now,
+                &json!(query),
+            )
         };
         let (mut before, mut parts) = (None, 0);
         loop {
@@ -375,7 +395,13 @@ mod tests {
         );
         let words = json!({"target": {"id": job.id}, "folder": "/"});
         assert_eq!(
-            earlier(&workspace, &folder, Some(&grant), now, &words)?,
+            earlier(
+                &workspace,
+                &crate::reach_setup::SharedFolder::test(&folder),
+                Some(&grant),
+                now,
+                &words
+            )?,
             None
         );
         Ok(())

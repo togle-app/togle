@@ -5,15 +5,14 @@
 //! it takes the lock again only if someone ended a view meanwhile.
 use super::{Host, Mutex, conversations, device_shell, gate_closed, terminals};
 use crate::reach_setup::{
-    Answers, Caller, News, Peer, Room, Service, TerminalAccess, Terminals, Unsent, View, Written,
-    now,
+    Answers, Caller, News, Peer, Room, Service, SharedFolder, TerminalAccess, Terminals, Unsent,
+    View, Written, now,
 };
 use crate::{process::picture::Coming, renderer::patience, save};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    path::Path,
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
@@ -57,7 +56,7 @@ fn written(host: &Mutex<Host>, book: &Roster, notes: Vec<(View, Unsent)>) -> Vec
 }
 
 impl Service for Paired {
-    fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Answers> {
+    fn respond(&self, folder: &SharedFolder, from: &Caller<'_>, request: Value) -> Result<Answers> {
         let Some(host) = self.0.upgrade() else {
             return Ok(Answers::default());
         };
@@ -111,7 +110,7 @@ impl Service for Paired {
         })
     }
 
-    fn news(&self, folder: &Path, book: &Roster, room: Room) -> Result<News> {
+    fn news(&self, book: &Roster, room: Room) -> Result<News> {
         let Some(host) = self.0.upgrade() else {
             return Ok(News::default());
         };
@@ -126,7 +125,7 @@ impl Service for Paired {
             }
             table = host.lock().unwrap();
         }
-        let news = table.paired_news(folder, book, room, asked)?;
+        let news = table.paired_news(book, room, asked)?;
         drop(table);
         Ok(News {
             notes: written(&host, book, news.notes),
@@ -175,7 +174,6 @@ impl Host {
     /// What paired devices hear now about the terminals that they follow.
     fn paired_news(
         &mut self,
-        folder: &Path,
         book: &Roster,
         room: Room,
         mut asked: BTreeMap<String, Coming>,
@@ -192,6 +190,10 @@ impl Host {
                 self.device_terminals.left(&view);
                 continue;
             };
+            let Some(folder) = SharedFolder::for_peer(book, pass) else {
+                self.device_terminals.left(&view);
+                continue;
+            };
             let peer = Peer {
                 book,
                 pass,
@@ -205,12 +207,12 @@ impl Host {
                 over.into_iter()
                     .map(|note| (view.clone(), Unsent::from(note))),
             );
-            views.insert(view, (pass, input, yolo));
+            views.insert(view, (pass, input, yolo, folder));
         }
         let clock = Instant::now();
         let room = room.less(notes.len());
         let say = |terminals: &mut Terminals, view: &View, id: &str| {
-            let &(pass, input, yolo) = views.get(view)?;
+            let &(pass, input, yolo, ref folder) = views.get(view)?;
             let peer = Peer {
                 book,
                 pass,

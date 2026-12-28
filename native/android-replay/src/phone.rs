@@ -52,6 +52,8 @@ mod projects;
 #[path = "phone/share.rs"]
 mod share;
 use projects::{ProjectPage, read_project};
+#[path = "phone/device_name.rs"]
+mod device_name;
 #[path = "live_terminal.rs"]
 mod live_terminal;
 #[path = "phone/navigation.rs"]
@@ -470,6 +472,10 @@ impl Phone {
         #[cfg(target_os = "android")] android: AndroidApp,
         #[cfg(target_os = "ios")] activity_observer: crate::foreground::Observer,
     ) -> Self {
+        #[cfg(target_os = "android")]
+        device_name::detect(&android);
+        #[cfg(target_os = "ios")]
+        device_name::detect();
         let prefs = settings::Prefs::read(&store);
         // A new activity starts with the look of the phone.
         #[cfg(target_os = "android")]
@@ -1079,9 +1085,5 @@ fn android_main(app: AndroidApp) {
 }
 
 fn phone_name() -> &'static str {
-    if cfg!(target_os = "ios") {
-        "iPhone"
-    } else {
-        "Android"
-    }
+    device_name::name()
 }

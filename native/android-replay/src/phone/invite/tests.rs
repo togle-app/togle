@@ -69,7 +69,8 @@ fn draw(stage: &Stage, label: &str) -> (Vec<String>, Option<Press>) {
             ..Default::default()
         };
         ctx.run(input, |ctx| {
-            let shown = dialog(Fields::new(ctx), stage, None);
+            let mut computers = Computers::default();
+            let shown = dialog(Fields::new(ctx), stage, None, &mut computers);
             let seen = view::dialog(ctx, Id::new("add-device"), true, shown);
             press = press.or(seen.actions.into_iter().next());
         })
@@ -187,4 +188,117 @@ fn problems_name_the_managing_computer() {
     assert!(!invite.run(Err(anyhow::anyhow!("This host is offline"))));
     assert!(matches!(&invite.progress().stage, Stage::Failed(why) if why == closed));
     assert!(!invite.is_running());
+}
+
+#[test]
+fn only_other_computers_are_suggested_and_a_mismatch_cannot_join() {
+    let invite = Invitation::new("Home PC");
+    {
+        let mut progress = invite.progress();
+        let picker = &mut progress.computers;
+        picker.options(
+            ["Home PC", "Office PC", "office pc", "bad\nname"]
+                .map(str::to_owned)
+                .to_vec(),
+            &[("owner".into(), "Home PC".into())],
+        );
+        assert_eq!(picker.names, ["Office PC"]);
+        picker.chosen = Some(picker.names[0].clone());
+    }
+    for reply in [
+        review("Other PC"),
+        InviteStep::Review {
+            name: "Office PC".into(),
+            kind: DeviceKind::Phone,
+        },
+    ] {
+        let selected = Invitation::new("Home PC");
+        selected.progress().computers.chosen = invite.progress().computers.chosen.clone();
+        let held = script(vec![InviteStep::Joined, reply], |_| {});
+        let canceled = held.canceled.clone();
+        assert!(!selected.hold(held).unwrap());
+        assert!(*canceled.lock().unwrap());
+        assert!(
+            matches!(&selected.progress().stage, Stage::Failed(why) if why.contains("Office PC"))
+        );
+    }
+    let screen = invite.clone();
+    let held = script(vec![review("Office PC"), InviteStep::Added], move |turn| {
+        if turn == 2 {
+            assert!(matches!(&screen.progress().stage, Stage::Review(_)));
+            screen.add();
+        }
+    });
+    assert!(invite.hold(held).unwrap());
+}
+
+#[test]
+fn the_phone_can_filter_and_pick_a_computer_without_sharing_the_invitation() {
+    let ctx = Context::default();
+    togle_native_terminal::theme::apply(&ctx);
+    ctx.enable_accesskit();
+    let stage = Stage::Open {
+        code: Zeroizing::new("togle-pair:v2:fixture".into()),
+        expires: u64::MAX,
+    };
+    let mut computers = Computers::default();
+    computers.options(vec!["Office PC".into(), "Studio Mac".into()], &[]);
+    let mut frame = |events: Vec<Event>| {
+        let mut rect = None;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(360., 720.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                let shown = dialog(Fields::new(ctx), &stage, None, &mut computers);
+                let seen = view::dialog(ctx, Id::new("add-device"), true, shown);
+                rect = seen.place("computer");
+                computers.pick(ctx, rect);
+                assert!(seen.actions.is_empty());
+            },
+        );
+        (
+            rect.unwrap(),
+            out.platform_output.accesskit_update.unwrap().nodes,
+        )
+    };
+    frame(vec![]);
+    let (field, _) = frame(vec![]);
+    let click = |pos| {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    frame(click(field.center()));
+    frame(vec![Event::Text("studio".into())]);
+    let (_, nodes) = frame(vec![]);
+    let option = nodes.iter().find(|(_, n)| n.label() == Some("Studio Mac"));
+    assert!(!nodes.iter().any(|(_, n)| n.label() == Some("Office PC")));
+    let (target, _) = option.expect("matching computer in the list");
+    frame(vec![Event::AccessKitActionRequest(
+        accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target: *target,
+            data: None,
+        },
+    )]);
+    assert_eq!(computers.chosen.as_deref(), Some("Studio Mac"));
+    assert_eq!(computers.query, "Studio Mac");
 }

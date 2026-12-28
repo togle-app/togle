@@ -91,7 +91,7 @@ impl Host {
 impl Host {
     pub(super) fn paired_terminal(
         &mut self,
-        folder: &std::path::Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &crate::reach_setup::Peer<'_>,
         mut note: serde_json::Value,
         input: bool,
@@ -266,7 +266,14 @@ mod tests {
                 };
                 let say = |terminals: &mut Terminals, _: &View, id: &str| {
                     let coming = asked.remove(id);
-                    terminals.news(&host.sessions, &folder, peer, &access, id, coming)
+                    terminals.news(
+                        &host.sessions,
+                        &crate::reach_setup::SharedFolder::test(&folder),
+                        peer,
+                        &access,
+                        id,
+                        coming,
+                    )
                 };
                 terminals.speak(Instant::now(), room, say)
             })?;
@@ -319,7 +326,15 @@ mod tests {
             let folder = self.folder.clone();
             let note = json!({"id": sent.id, "at": AT, "request": sent.request});
             let written = self
-                .as_phone(|host, peer| host.paired_terminal(&folder, peer, note, true, false))??
+                .as_phone(|host, peer| {
+                    host.paired_terminal(
+                        &crate::reach_setup::SharedFolder::test(&folder),
+                        peer,
+                        note,
+                        true,
+                        false,
+                    )
+                })??
                 .written();
             assert!(!written.ends());
             let answers = written.notes();

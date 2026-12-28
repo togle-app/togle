@@ -47,6 +47,16 @@ public final class TogleActivity extends GameActivity {
     private int look;
     private ConnectivityManager.NetworkCallback network;
 
+    public String pairingDeviceName() {
+        try {
+            String name = Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME);
+            if (name != null && !name.trim().isEmpty()) return name;
+        } catch (SecurityException ignored) {
+            // Some systems keep the chosen name private.
+        }
+        return Build.MODEL;
+    }
+
     // Android reports Back as a key, or through this callback once an app
     // targets Android 16. It never does both for one press.
     @Override

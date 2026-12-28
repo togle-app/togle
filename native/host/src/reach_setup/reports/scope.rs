@@ -2,7 +2,9 @@
 //! about each of them.
 use super::super::{broker::shares, now, terminal::retained_master};
 use crate::server::SessionState;
-use std::{cmp::Reverse, collections::BTreeMap, path::Path};
+#[cfg(test)]
+use std::path::Path;
+use std::{cmp::Reverse, collections::BTreeMap};
 use togle_session::{Session, SessionPage, SessionWindow};
 
 /// How long a conversation from outside Togle stays in the report after its
@@ -11,7 +13,7 @@ const RECENT: u64 = 7 * 24 * 60 * 60 * 1000;
 const RECENT_ROWS: usize = 60;
 const OLDER_ROWS: usize = 24;
 
-pub(crate) fn in_scope(session: &Session, root: &Path) -> bool {
+pub(crate) fn in_scope(session: &Session, root: &crate::reach_setup::SharedFolder) -> bool {
     !session.sign_in
         && session.imported.is_none()
         && session.parent.is_none()
@@ -22,7 +24,7 @@ pub(crate) fn in_scope(session: &Session, root: &Path) -> bool {
 /// Match the order and limit used in the most recent shared report.
 pub(crate) fn scope_sessions(
     rows: &mut Vec<Session>,
-    root: &Path,
+    root: &crate::reach_setup::SharedFolder,
     terminals: Option<&BTreeMap<u64, SessionState>>,
 ) {
     page(rows, root, terminals, None);
@@ -39,7 +41,7 @@ pub(super) struct Visible {
 /// the focused session is an authorization to see an unshared project.
 pub(super) fn page(
     rows: &mut Vec<Session>,
-    root: &Path,
+    root: &crate::reach_setup::SharedFolder,
     terminals: Option<&BTreeMap<u64, SessionState>>,
     window: Option<SessionWindow>,
 ) -> Visible {
@@ -155,6 +157,43 @@ mod tests {
     }
 
     #[test]
+    fn the_same_starting_folder_can_have_different_limits_for_each_device() {
+        use crate::reach_setup::SharedFolder;
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("repos");
+        let nested = folder.join("project");
+        let other = root.path().join("repos-private");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let one = SharedFolder {
+            folder: folder.canonicalize().unwrap(),
+            everything: false,
+        };
+        let all = SharedFolder {
+            everything: true,
+            ..one.clone()
+        };
+        let rows = vec![
+            session(1, &folder, 4),
+            session(2, &nested, 3),
+            session(3, &other, 2),
+            Session {
+                sign_in: true,
+                ..session(4, &folder, 1)
+            },
+        ];
+        for (scope, expected) in [
+            (&one, vec![1, 2]),
+            (&all, vec![1, 2, 3]),
+            (&one, vec![1, 2]),
+        ] {
+            let mut sessions = rows.clone();
+            scope_sessions(&mut sessions, scope, None);
+            assert_eq!(ids(&sessions), expected);
+        }
+    }
+
+    #[test]
     fn devices_see_open_work_first_and_a_week_of_the_rest() {
         let root = tempfile::tempdir().unwrap();
         let shared = root.path().canonicalize().unwrap();
@@ -174,7 +213,11 @@ mod tests {
             },
             outside(6, &shared, now - day, Outside::Window),
         ];
-        scope_sessions(&mut rows, &shared, None);
+        scope_sessions(
+            &mut rows,
+            &crate::reach_setup::SharedFolder::test(&shared),
+            None,
+        );
         // Togle's own sessions stay, however old they are.
         assert_eq!(ids(&rows), [5, 4, 6, 2, 1]);
         let states: Vec<_> = rows.iter().map(state).collect();
@@ -200,7 +243,12 @@ mod tests {
                 page: number,
                 focus,
             };
-            let visible = page(&mut set, &folder, None, Some(window));
+            let visible = page(
+                &mut set,
+                &crate::reach_setup::SharedFolder::test(&folder),
+                None,
+                Some(window),
+            );
             let mut keys = ids(&set[..visible.recent]);
             keys.extend(visible.extra.iter().map(|&index| set[index].id));
             let history = visible.history.unwrap();
@@ -229,7 +277,7 @@ mod tests {
         let mut rows: Vec<_> = (1..=62).map(|id| session(id, &folder, now)).collect();
         let visible = page(
             &mut rows,
-            &folder,
+            &crate::reach_setup::SharedFolder::test(&folder),
             None,
             Some(SessionWindow {
                 page: 1,
@@ -268,7 +316,7 @@ mod tests {
                 let mut set = rows.clone();
                 let visible = page(
                     &mut set,
-                    &shared,
+                    &crate::reach_setup::SharedFolder::test(&shared),
                     None,
                     Some(SessionWindow {
                         page: number,
@@ -307,7 +355,11 @@ mod tests {
         ];
         let seen = || {
             let mut rows = rows.clone();
-            scope_sessions(&mut rows, &shared, None);
+            scope_sessions(
+                &mut rows,
+                &crate::reach_setup::SharedFolder::test(&shared),
+                None,
+            );
             let mut ids = ids(&rows);
             ids.sort();
             ids

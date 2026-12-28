@@ -33,7 +33,6 @@ use pictures::{Location, Pictures, Scope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
 use togle_native_reach::{DeviceKind, Pass, Roster};
 use togle_session::{
     Chat, ChatMessage, ChatPage, Delivery, Outside, PairedQueue, PairedReply, Service, ServiceRows,
@@ -92,7 +91,7 @@ enum ReadQuery {
 }
 
 pub struct Shared<'a> {
-    pub folder: &'a Path,
+    pub folder: &'a crate::reach_setup::SharedFolder,
     pub workspace: &'a crate::workspace::Workspace,
     pub meter: &'a mut crate::usage::Meter,
     pub sessions: Vec<Session>,
@@ -749,7 +748,7 @@ pub fn event_key(job: u64, remote: &str) -> String {
 
 fn calendar_view(
     workspace: &crate::workspace::Workspace,
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     mut report: Value,
     now: i64,
 ) -> Value {
@@ -1566,7 +1565,7 @@ mod tests {
         )?;
         fn prepare(
             workspace: &mut crate::workspace::Workspace,
-            folder: &Path,
+            folder: &std::path::Path,
             meeting: &togle_session::Meeting,
             at: i64,
         ) -> Result<()> {
@@ -1588,7 +1587,7 @@ mod tests {
         let report = |workspace: &crate::workspace::Workspace, allowed| {
             project_report(
                 workspace,
-                &folder,
+                &crate::reach_setup::SharedFolder::test(&folder),
                 &[],
                 ViewGrant {
                     terminal: false,
@@ -1681,7 +1680,10 @@ mod tests {
         );
         assert!(
             workspace
-                .paired_preparation(&paired_preparation, &folder.join("other-project"))
+                .paired_preparation(
+                    &paired_preparation,
+                    &crate::reach_setup::SharedFolder::test(&folder.join("other-project"))
+                )
                 .is_none()
         );
         let changed = workspace.set_meeting_sources(
@@ -1815,7 +1817,7 @@ mod tests {
         let request = json!({"kind": "project-tasks", "n": "fixture", "at": 1000});
         let denied = project_report(
             &workspace,
-            &shared,
+            &crate::reach_setup::SharedFolder::test(&shared),
             &sessions,
             ViewGrant {
                 terminal: false,
@@ -1832,7 +1834,7 @@ mod tests {
         assert!(denied.get("tasks").is_none());
         let report = project_report(
             &workspace,
-            &shared,
+            &crate::reach_setup::SharedFolder::test(&shared),
             &sessions,
             ViewGrant {
                 terminal: true,
@@ -1855,7 +1857,7 @@ mod tests {
         let epoch = "b".repeat(32);
         let controlled = project_report(
             &workspace,
-            &shared,
+            &crate::reach_setup::SharedFolder::test(&shared),
             &sessions,
             ViewGrant {
                 terminal: false,
@@ -1883,7 +1885,7 @@ mod tests {
         let inbox_request = json!({"kind": "project-inbox", "n": "fixture", "at": 1000});
         let denied_inbox = project_report(
             &workspace,
-            &shared,
+            &crate::reach_setup::SharedFolder::test(&shared),
             &[],
             ViewGrant {
                 terminal: false,
@@ -1899,7 +1901,7 @@ mod tests {
         assert!(denied_inbox.get("items").is_none());
         let inbox = project_report(
             &workspace,
-            &shared,
+            &crate::reach_setup::SharedFolder::test(&shared),
             &[],
             ViewGrant {
                 terminal: false,
@@ -1914,9 +1916,17 @@ mod tests {
         )?;
         assert_eq!(inbox["items"].as_array().unwrap().len(), 1);
         assert_eq!(inbox["items"][0]["title"], "Shared Inbox row");
-        assert_eq!(inbox::Inbox::shared(&workspace, &shared).open(), 1);
         assert_eq!(
-            project::linked_tasks(&workspace, &sessions, &shared),
+            inbox::Inbox::shared(&workspace, &crate::reach_setup::SharedFolder::test(&shared))
+                .open(),
+            1
+        );
+        assert_eq!(
+            project::linked_tasks(
+                &workspace,
+                &sessions,
+                &crate::reach_setup::SharedFolder::test(&shared)
+            ),
             BTreeMap::from([(1, true)])
         );
         assert!(inbox["items"][0].get("draft").is_none());
@@ -1931,7 +1941,8 @@ mod tests {
         assert!(row.get("access").is_none() && row.get("reply").is_none());
         // Checks that nobody ended wait for someone to resume them.
         let checks = |workspace: &crate::workspace::Workspace| {
-            let shared = inbox::Inbox::shared(workspace, &shared);
+            let shared =
+                inbox::Inbox::shared(workspace, &crate::reach_setup::SharedFolder::test(&shared));
             shared.report(workspace, json!({}), None, false)["checks"][0].clone()
         };
         let row = checks(&workspace);
@@ -1942,7 +1953,8 @@ mod tests {
             row.get("paused").cloned().unwrap_or(json!(false))
         );
         let opened = |workspace: &crate::workspace::Workspace, epoch| {
-            let shared = inbox::Inbox::shared(workspace, &shared);
+            let shared =
+                inbox::Inbox::shared(workspace, &crate::reach_setup::SharedFolder::test(&shared));
             shared.report(workspace, json!({}), epoch, false)["items"][0].clone()
         };
         // CAL-07: without the calendar it only learns that the letter asks.
@@ -1965,7 +1977,7 @@ mod tests {
         workspace.save_job(Some(current.id), Some(current.version), schedule, at)?;
         let inbox = project_report(
             &workspace,
-            &shared,
+            &crate::reach_setup::SharedFolder::test(&shared),
             &[],
             ViewGrant {
                 terminal: false,

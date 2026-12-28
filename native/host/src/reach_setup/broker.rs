@@ -1,5 +1,5 @@
 use super::{
-    Caller, Connection, Setup, Signal, View,
+    Caller, Connection, Setup, SharedFolder, Signal, View,
     manager::{Manager, Owner},
     now, pace,
     reads::{FOR_ANSWERS, Follows, Read, ReadProgress, Way},
@@ -45,9 +45,9 @@ pub struct Broker(Arc<AtomicBool>);
 
 /// The host, as its paired devices use it.
 pub(crate) trait Service: Send + 'static {
-    fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Answers>;
+    fn respond(&self, folder: &SharedFolder, from: &Caller<'_>, request: Value) -> Result<Answers>;
     /// What devices hear without asking.
-    fn news(&self, folder: &Path, book: &Roster, room: Room) -> Result<News>;
+    fn news(&self, book: &Roster, room: Room) -> Result<News>;
     /// The secure channel of this view ended.
     fn left(&self, view: &View);
 }
@@ -179,11 +179,23 @@ pub(crate) fn shares_everything() -> bool {
 }
 
 /// Whether paired devices may see work that happens in `place`.
-pub(crate) fn shares(folder: &Path, place: &Path) -> bool {
-    shares_everything()
+pub(crate) fn shares(folder: &SharedFolder, place: &Path) -> bool {
+    folder.everything
         || place
             .canonicalize()
-            .is_ok_and(|place| place.starts_with(folder))
+            .is_ok_and(|place| place.starts_with(&folder.folder))
+}
+
+/// A greeting also establishes protocol compatibility. Even a host with
+/// no project to show must answer, without exposing capabilities or paths.
+pub(super) fn unshared_report(request: &Value, at: u64) -> Option<Value> {
+    (request["kind"] == "want").then(|| {
+        json!({
+            "kind": "tasks", "at": at, "canAct": false,
+            "phoneReports": true, "desktopReports": true, "tasks": [],
+            "agentUsage": false, "nativeUsageShared": false
+        })
+    })
 }
 
 /// All that the connection works with, whatever relay it is on.
@@ -285,8 +297,6 @@ impl Work {
             signal,
             manager,
         } = self;
-        let shared = shared_folder();
-        let folder = shared.as_deref();
         let vault = Vault::of(root, &connection.service())?;
         let scope = connection.scope();
         let data = vault
@@ -403,10 +413,7 @@ impl Work {
                 if signal.take_left() {
                     return Ok(());
                 }
-                let news = match folder {
-                    Some(folder) => link.tell(folder, signal.take_changed())?,
-                    None => None,
-                };
+                let news = link.tell(signal.take_changed())?;
                 (news, link.answer_late()?)
             };
             let next = follows_on.into_iter().chain(news).chain(late).min();
@@ -529,11 +536,11 @@ impl Work {
                         if signal.take_left() {
                             return Ok(());
                         }
-                        let Some(folder) = folder else {
-                            // A paired computer with nothing shared is still online.
-                            if request["kind"] == "want" {
-                                let empty = json!({"kind":"tasks", "at":now()?, "canAct":false,
-                                    "phoneReports":true, "desktopReports":true, "tasks":[]});
+                        let Some(pass) = link.joined.roster.trusted(&id, at) else {
+                            continue;
+                        };
+                        let Some(folder) = SharedFolder::for_peer(&link.joined.roster, pass) else {
+                            if let Some(empty) = unshared_report(&request, now()?) {
                                 link.late.push(Late {
                                     device: id,
                                     connection: peer.connection_id().to_owned(),
@@ -543,10 +550,6 @@ impl Work {
                             }
                             continue;
                         };
-                        ensure!(
-                            folder.canonicalize()? == folder,
-                            "The shared project folder moved"
-                        );
                         if request["kind"] == "terminal-request" {
                             // What it asked can be the start of more.
                             link.news = Some(Instant::now());
@@ -557,7 +560,7 @@ impl Work {
                             connection: peer.connection_id(),
                         };
                         let connection = peer.connection_id().to_owned();
-                        if let Ok(answers) = service.respond(folder, &from, request) {
+                        if let Ok(answers) = service.respond(&folder, &from, request) {
                             link.late.push(Late {
                                 device: id,
                                 connection,
@@ -678,7 +681,7 @@ impl Link<'_> {
 
     /// Tells devices what they hear without asking. Returns when there is
     /// more to say.
-    fn tell(&mut self, folder: &Path, changed: bool) -> Result<Option<Instant>> {
+    fn tell(&mut self, changed: bool) -> Result<Option<Instant>> {
         let clock = Instant::now();
         if !changed && self.news.is_none_or(|at| at > clock) {
             return Ok(self.news);
@@ -692,7 +695,7 @@ impl Link<'_> {
         }
         let service = &self.work.service;
         let roster = &self.joined.roster;
-        let Ok(news) = service.news(folder, roster, room) else {
+        let Ok(news) = service.news(roster, room) else {
             self.news = None;
             return Ok(None);
         };
@@ -913,19 +916,25 @@ pub(crate) mod tests {
         std::fs::create_dir(&beside).unwrap();
         let shared = shared.canonicalize().unwrap();
         let gone = shared.join("gone");
-        assert!(shares(&shared, &shared) && shares(&shared, &inside));
-        assert!(!shares(&shared, &beside) && !shares(&shared, &gone));
+        assert!(
+            shares(&SharedFolder::test(&shared), &shared)
+                && shares(&SharedFolder::test(&shared), &inside)
+        );
+        assert!(
+            !shares(&SharedFolder::test(&shared), &beside)
+                && !shares(&SharedFolder::test(&shared), &gone)
+        );
         assert!(!shares(
-            &shared,
+            &SharedFolder::test(&shared),
             &inside.join("..").join("..").join("shared-notes")
         ));
         sharing_everything(|| {
             assert!(
                 [&shared, &inside, &beside, &gone]
                     .iter()
-                    .all(|place| shares(&shared, place))
+                    .all(|place| shares(&SharedFolder::test(&shared), place))
             );
         });
-        assert!(!shares(&shared, &beside));
+        assert!(!shares(&SharedFolder::test(&shared), &beside));
     }
 }

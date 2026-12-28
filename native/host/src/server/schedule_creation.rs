@@ -72,7 +72,7 @@ impl Offer {
 impl Host {
     pub(super) fn schedule_offer(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
     ) -> Result<Option<Offer>> {
         self.review_schedule_offer(folder, peer, None)
@@ -81,7 +81,7 @@ impl Host {
     // Only a current scheduling grant can request a fresh reading.
     pub(super) fn review_schedule_offer(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         review: Option<&str>,
     ) -> Result<Option<Offer>> {
@@ -117,7 +117,7 @@ impl Host {
 
     pub(super) fn include_schedule_setup(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         report: &mut Value,
         review: Option<&str>,
@@ -133,7 +133,7 @@ impl Host {
 
     pub(super) fn create_schedule(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Value> {

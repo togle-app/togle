@@ -435,6 +435,16 @@ impl Host {
                 Ok(Reply::Ok)
             }
             Action::DeviceSetup => self.device_setup(),
+            Action::PairingDevices => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    Ok(Reply::DeviceSetup(self.reach_setup.setup_for_picker(true)?))
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    self.device_setup()
+                }
+            }
             Action::ReviewServerAssistant { request } => {
                 #[cfg(all(feature = "geni-api", feature = "reach-setup"))]
                 {
@@ -608,10 +618,15 @@ impl Host {
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
-            Action::SetProjectSharing { sharing } => {
+            action @ (Action::SetProjectSharing { .. } | Action::SetDeviceSharing { .. }) => {
                 #[cfg(feature = "reach-setup")]
                 {
-                    let changed = self.reach_setup.set_sharing(sharing)?;
+                    let (device, sharing) = match action {
+                        Action::SetDeviceSharing { device, sharing } => (Some(device), sharing),
+                        Action::SetProjectSharing { sharing } => (None, sharing),
+                        _ => unreachable!(),
+                    };
+                    let changed = self.reach_setup.set_sharing(device.as_deref(), sharing)?;
                     for device in changed {
                         self.device_control.clear(&device);
                         self.device_terminals.clear(&device);
@@ -624,7 +639,7 @@ impl Host {
                 }
                 #[cfg(not(feature = "reach-setup"))]
                 {
-                    let _ = sharing;
+                    let _ = action;
                     anyhow::bail!("This host has no device controls")
                 }
             }
@@ -2019,7 +2034,7 @@ impl Host {
     #[cfg(feature = "reach-setup")]
     fn device_notices(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         sessions: &[togle_session::Session],
     ) -> BTreeMap<u64, togle_session::DeviceNotice> {
         let waiting: BTreeSet<_> = sessions
@@ -2052,7 +2067,7 @@ impl Host {
     #[cfg(feature = "reach-setup")]
     fn device_request(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         book: &togle_native_reach::Roster,
         device: &str,
         connection: &str,
@@ -2092,7 +2107,7 @@ impl Host {
     #[cfg(feature = "reach-setup")]
     fn device_answer(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         context: crate::reach_setup::Peer<'_>,
         request: serde_json::Value,
     ) -> Result<Vec<serde_json::Value>> {
@@ -2626,7 +2641,7 @@ impl Host {
     #[cfg(feature = "reach-setup")]
     fn device_meeting_request(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &crate::reach_setup::Peer<'_>,
         request: &serde_json::Value,
     ) -> Result<togle_session::DeviceMeetingResult> {
@@ -2651,7 +2666,7 @@ impl Host {
     fn prepare_from_device(
         &mut self,
         target: togle_session::group_reports::Preparation,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &crate::reach_setup::Peer<'_>,
         request: &serde_json::Value,
         at: u64,
@@ -2727,7 +2742,7 @@ impl Host {
     #[cfg(feature = "reach-setup")]
     fn device_agent_request(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &crate::reach_setup::Peer<'_>,
         request: &serde_json::Value,
     ) -> Result<togle_session::DeviceAgentResult> {

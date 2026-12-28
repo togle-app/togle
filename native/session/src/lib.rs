@@ -132,6 +132,8 @@ pub enum Action {
     /// Someone has read which saved files were damaged.
     SeenDamage,
     DeviceSetup,
+    /// Device setup while the local owner is choosing another installation.
+    PairingDevices,
     ReviewServerAssistant {
         request: server_setup::assistant::Request,
     },
@@ -288,6 +290,11 @@ pub enum Action {
     },
     /// Only the local computer may change which projects its peers can see.
     SetProjectSharing {
+        sharing: ProjectSharing,
+    },
+    /// A local decision for one current member of the group.
+    SetDeviceSharing {
+        device: String,
         sharing: ProjectSharing,
     },
     SetDeviceChat {
@@ -3036,6 +3043,24 @@ pub struct ProjectSharing {
     pub all_projects: bool,
 }
 
+/// A name suggested by another signed-in installation. This is never a
+/// membership, a presence signal or an authorization to read a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDevice {
+    pub name: String,
+    pub phone: bool,
+}
+
+/// An older host has no directory. A missing service still allows invitations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceDirectory {
+    #[default]
+    Loading,
+    Ready,
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct DeviceSetup {
     pub available: bool,
@@ -3059,6 +3084,14 @@ pub struct DeviceSetup {
     /// Absent on servers and on hosts without editable project sharing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_sharing: Option<ProjectSharing>,
+    /// Effective choices for the local computer's peers. Absent on older hosts.
+    /// Only the local device settings receive these private paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_sharing: Option<std::collections::BTreeMap<String, ProjectSharing>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_devices: Vec<AccountDevice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_directory: Option<DeviceDirectory>,
     /// Paired devices see every project here, not only the shared folder.
     #[serde(default, skip_serializing_if = "is_false")]
     pub all_projects: bool,

@@ -7,15 +7,15 @@ A development build needs the addresses of an account service and a relay. [Devi
 ## Add a device
 
 1. On the computer that will manage the group, open **Settings → Devices & access** and sign in with the code from the email. This is also possible under **Account & plan**.
-2. Choose **Add device**, then **Computer** or **Phone**. Leave **Nickname** blank to keep the name the other device sends. You can also pick a suggested nickname or type your own.
-3. Choose **Add computer** or **Review pairing**. The first time, this creates the group. Sign in to the same account on the new device.
+2. Open Togle on the other device and sign in to the same account. On the managing computer choose **Add device**, then **Computer** or **Phone**. Open **Device name** or start typing to filter the list. Choose the device you want. A device marked **Paired** opens its access settings.
+3. Choose **Add computer** or **Review pairing**. The first time, this creates the group. If your device is missing from the list, leave the field blank to use its own name or type a nickname.
 4. For a computer, choose **Copy invitation**. On the other computer, open **Settings → Devices & access → Use this computer in an existing group**. Keep the suggested name or edit it, paste the invitation and choose **Join device group**. For a phone, choose **Paste invitation** on the phone or scan the QR code if the app offers it.
 5. On the managing computer, check that the request matches the name on the new device. Choose **Approve computer** or **Approve phone**. Any nickname you chose takes effect after approval.
 6. Choose what to share. Every switch starts off.
 
-Under **Settings → Devices & access**, open **Find a device** or start typing a name or device type to select a computer or phone. The list includes devices in the group and requests waiting for approval. A new device appears after it answers an invitation.
+Under **Settings → Devices & access**, open **Find a device** or start typing a name or device type to select a computer or phone. The list includes devices in the group and requests waiting for approval. A new device appears in the group after it answers an invitation. The **Add device** list can also show signed-in devices before pairing. Both installations and their account service need to support name suggestions. A name alone grants no access. If you selected a name and the reply differs, check the name on the other device and start a new invitation.
 
-A group has one phone. Remove it before you pair another one. The phone can add computers too, from **Add device** in the app. The new device needs a name that no other device in the group has. It then shares the access of that phone and leaves the group together with it. A server cannot invite anyone.
+A group has one phone. Remove it before you pair another one. A phone can also invite a computer. Open **Add device** in the app, select a signed-in computer when available, then tap **Share invitation**. The new device needs a name that no other device in the group has. It then shares the access of that phone and leaves the group together with it. A server cannot invite anyone.
 
 [Pair devices](development.md#pair-devices) has the steps for the Dev account and a server.
 
@@ -23,15 +23,17 @@ A group has one phone. Remove it before you pair another one. The phone can add 
 
 A new device can see the shared sessions and read their Chat. The computer that runs the work decides about everything else, separately for each device. Set it there under **Settings → Devices & access**.
 
-On the computer running the sessions, open **Settings → Devices & access**, select **This computer** and find **Project sharing**. Each computer has its own setting.
+On the computer running the sessions, open **Settings → Devices & access**. Select the computer or phone that should see them. Under **Share** check the two device names, then choose how much this device can see.
 
-- **Choose folder** shares sessions and chats from that folder and its subfolders.
+- **One folder** shares sessions and chats from that folder and its subfolders.
 - **All projects** shares sessions and chats across this computer. Pick a starting folder for new sessions.
 - **Stop sharing** hides this computer’s sessions while keeping the devices paired.
 
-Review the choice and confirm it. Changing the selection resets device permissions on this computer. For remote control, select the other device and turn on **Share tasks and chat** and **Allow terminal input**. The folder limits which projects appear. Terminal input can run commands with the permissions of your user account.
+Review the choice and confirm it. A change resets the permissions of that device. To apply one choice to all current and future devices, select this computer and use **Sharing for all devices**. Confirming that change replaces individual choices and resets permissions across the group on this computer.
 
-If a computer shows **No sessions shared**, check its own project selection and make sure it has a session in that folder. A computer without a shared folder stays paired. Before the first choice, the desktop uses its launcher settings. A server uses its configured shared folder and `TOGLE_NATIVE_SHARE_ALL`.
+For remote control, select the other device and turn on **Share tasks and chat** and **Allow terminal input**. The folder limits which projects appear. Terminal input can run commands with the permissions of your user account.
+
+If a computer shows **No sessions shared**, check its own project selection and make sure it has a session in that folder. A computer that answers is online even when it shares no projects. To see sessions in the opposite direction, set up sharing on the computer that runs those sessions too. Before the first choice, the desktop uses its launcher settings. A server uses its configured shared folder and `TOGLE_NATIVE_SHARE_ALL`.
 
 | Switch | What it allows |
 | --- | --- |
@@ -87,6 +89,7 @@ Choose **Recovery options → Copy recovery key** on the managing computer and k
 - The messages that open the handshake are protected by X25519 alone. An earlier Togle also sends its device list that way.
 - A device accepts each record once. The host checks membership and permission again before it acts.
 - The relay knows the account, the devices of the group and which of them are online.
+- For name suggestions the account service stores the display name and device type with the sign-in. Other installations on the same account and service can see those labels. Removing the sign-in from the service removes its suggestion. Paired names come from the group.
 
 The `snow` and `ml-kem` libraries have had no independent audit. Someone who controls a paired device can use everything that device may do.
 

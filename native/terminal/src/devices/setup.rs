@@ -29,7 +29,7 @@ const EMAIL: &str = "Email";
 const CODE: &str = "Code from email";
 const NAME: &str = "Name for this computer";
 const DEVICE_NAME: &str = "Device name";
-const NICKNAME: &str = "Nickname (optional)";
+const NICKNAME: &str = "Device name (optional)";
 const FIND_DEVICE: &str = "Find a device";
 const INVITATION: &str = "Invitation";
 const RECOVERY: &str = "Saved recovery key";
@@ -51,8 +51,8 @@ pub enum Press {
     Add,
     /// The device to add is a phone, or a computer.
     Kind(bool),
-    /// Pick a nickname without sending the invitation.
-    Nickname(String),
+    /// Select a signed-in device without starting an invitation.
+    AccountDevice(String),
     /// Opens the form that renames a device. `None` is this computer.
     Rename(Option<String>),
     /// Does what the open form says.
@@ -75,6 +75,7 @@ pub enum Press {
     /// Shows what this device may do on this computer.
     Guest(String),
     PickFolder {
+        device: Option<String>,
         all_projects: bool,
     },
     ApplySharing,
@@ -97,7 +98,7 @@ pub enum Wish {
 /// A box below the line that asked for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
-    Sharing(ProjectSharing),
+    Sharing(Option<String>, ProjectSharing),
     SignOut,
     Clear,
     Recovery,
@@ -119,12 +120,14 @@ struct Form {
     rename: Option<Option<String>>,
     phone: bool,
     name: String,
+    selected_name: Option<String>,
 }
 
 impl Form {
     fn add() -> Self {
         Self {
             rename: None,
+            selected_name: None,
             phone: false,
             name: String::new(),
         }
@@ -134,6 +137,8 @@ impl Form {
 /// The device that someone adds.
 struct Adding {
     phone: bool,
+    /// A name from the account is for comparison only.
+    expected: Option<String>,
     /// Leave the joining device's own name alone unless a nickname was chosen.
     name: Option<String>,
     /// The invitation waits until this computer has its group.
@@ -142,6 +147,15 @@ struct Adding {
     invited: bool,
     /// The device that answered and joined, which gets the name now.
     joined: Option<String>,
+}
+
+impl Adding {
+    fn mismatch(&self, name: &str, role: &str) -> Option<&str> {
+        let wanted = if self.phone { "phone" } else { "computer" };
+        self.expected
+            .as_deref()
+            .filter(|expected| *expected != name || !role.eq_ignore_ascii_case(wanted))
+    }
 }
 
 /// A device that was approved and joins now.
@@ -153,7 +167,7 @@ struct Joins {
 
 #[derive(Default)]
 pub struct Devices {
-    folder: crate::file_dialog::Choosing<bool>,
+    folder: crate::file_dialog::Choosing<(Option<String>, bool)>,
     status: Option<DeviceSetup>,
     checked: Option<Instant>,
     read: Pending,
@@ -250,7 +264,17 @@ impl Devices {
 
     fn refresh_status(&mut self, ctx: &Context, client: &mut Client) {
         let (last, every) = (&mut self.checked, Duration::from_secs(1));
-        let read = self.read.renew(ctx, client, last, every, Query::Devices);
+        let picking = self.form.as_ref().is_some_and(|form| form.rename.is_none())
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.account_directory.is_some());
+        let query = if picking {
+            Query::PairingDevices
+        } else {
+            Query::Devices
+        };
+        let read = self.read.renew(ctx, client, last, every, query);
         match read {
             None => {}
             Some(Ok(Reply::DeviceSetup(state))) => self.receive(state),
@@ -262,11 +286,16 @@ impl Devices {
     /// Reads the state while one of the two pages shows.
     pub fn refresh(&mut self, ctx: &Context, client: &mut Client) {
         ctx.request_repaint_after(Duration::from_secs(1));
-        if let Some((all_projects, folder)) = self.folder.take_path() {
-            self.ask = Some(Ask::Sharing(ProjectSharing {
-                folder: Some(folder),
-                all_projects,
-            }));
+        if let Some(((device, all_projects), folder)) = self.folder.take_path()
+            && self.sharing_target(device.as_deref()).is_some()
+        {
+            self.ask = Some(Ask::Sharing(
+                device,
+                ProjectSharing {
+                    folder: Some(folder),
+                    all_projects,
+                },
+            ));
         }
         self.renames = client.supports_device_names();
         self.settle(ctx, client);
@@ -468,43 +497,85 @@ impl Devices {
         }
     }
 
+    /// A file dialog may return after a selection or membership changed.
+    /// A missing target can never fall back to sharing with the entire group.
+    fn sharing_target(&self, device: Option<&str>) -> Option<&ProjectSharing> {
+        let status = self.status.as_ref().filter(|s| s.paired && !s.headless)?;
+        match device {
+            None if self.chosen.is_none() => status.project_sharing.as_ref(),
+            Some(id) => {
+                let choices = status.device_sharing.as_ref()?;
+                let selected = self
+                    .chosen
+                    .as_deref()
+                    .or_else(|| {
+                        self.guest
+                            .as_deref()
+                            .filter(|guest| choices.contains_key(*guest))
+                    })
+                    .or_else(|| {
+                        Peer::all(status)
+                            .find(|p| choices.contains_key(p.id()))
+                            .map(|p| p.id())
+                    });
+                if selected != Some(id) {
+                    return None;
+                }
+                choices.get(id)
+            }
+            None => None,
+        }
+    }
+
     /// What the host has to do after a press.
     pub(crate) fn plan(&mut self, press: Press, ctx: &Context) -> Vec<Action> {
         self.error = None;
         let asked = self.ask.take();
         let action = match press {
             Press::Go(_) => return Vec::new(),
-            Press::PickFolder { all_projects } => {
+            Press::PickFolder {
+                device,
+                all_projects,
+            } => {
+                let Some(current) = self.sharing_target(device.as_deref()) else {
+                    return Vec::new();
+                };
+                if all_projects
+                    && !current.all_projects
+                    && let Some(folder) = current.folder.clone()
+                {
+                    self.ask = Some(Ask::Sharing(
+                        device,
+                        ProjectSharing {
+                            folder: Some(folder),
+                            all_projects: true,
+                        },
+                    ));
+                    return Vec::new();
+                }
                 let title = if all_projects {
                     "Choose a starting folder for new sessions"
                 } else {
                     "Choose a folder to share"
                 };
                 let mut dialog = crate::file_dialog::FileDialog::folder().title(title);
-                if let Some(current) = self
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.project_sharing.as_ref())
-                    && let Some(folder) = &current.folder
-                {
+                if let Some(folder) = &current.folder {
                     dialog = dialog.starts_in(folder);
                 }
-                self.folder.open(ctx, dialog, all_projects);
+                self.folder.open(ctx, dialog, (device, all_projects));
                 return Vec::new();
             }
             Press::ApplySharing => {
-                let Some(Ask::Sharing(sharing)) = asked else {
+                let Some(Ask::Sharing(device, sharing)) = asked else {
                     return Vec::new();
                 };
-                if self.chosen.is_some()
-                    || !self
-                        .status
-                        .as_ref()
-                        .is_some_and(|s| s.paired && s.project_sharing.is_some())
-                {
+                if self.sharing_target(device.as_deref()).is_none() {
                     return Vec::new();
                 }
-                Action::SetProjectSharing { sharing }
+                match device {
+                    Some(device) => Action::SetDeviceSharing { device, sharing },
+                    None => Action::SetProjectSharing { sharing },
+                }
             }
             Press::Ask(ask) => {
                 self.recovery_copied = false;
@@ -535,16 +606,18 @@ impl Devices {
                 if let Some(form) = &mut self.form
                     && form.phone != phone
                 {
+                    form.selected_name = None;
                     form.phone = phone;
                     form.name.clear();
                     forget(ctx, NICKNAME);
                 }
                 return Vec::new();
             }
-            Press::Nickname(name) => {
+            Press::AccountDevice(name) => {
                 if let Some(form) = &mut self.form
                     && form.rename.is_none()
                 {
+                    form.selected_name = Some(name.clone());
                     form.name = name;
                     forget(ctx, NICKNAME);
                 }
@@ -557,6 +630,7 @@ impl Devices {
                 };
                 self.form = Some(Form {
                     rename: Some(device),
+                    selected_name: None,
                     phone: false,
                     name: name.unwrap_or_default(),
                 });
@@ -582,9 +656,12 @@ impl Devices {
                     },
                     None => {
                         let member = status.paired || status.membership_saved;
+                        let expected = form.selected_name.filter(|found| found == &name);
                         self.adding = Some(Adding {
                             phone: form.phone,
-                            name: (self.renames && !name.is_empty()).then_some(name),
+                            name: (self.renames && !name.is_empty() && expected.is_none())
+                                .then_some(name),
+                            expected,
                             invite: !member,
                             invited: false,
                             joined: None,
@@ -664,6 +741,15 @@ impl Devices {
                 }
             }
             Press::Approve(device) => {
+                if let Some(adding) = &self.adding
+                    && adding.expected.is_some()
+                    && !self.review().is_some_and(|(id, name, role)| {
+                        id == device && adding.mismatch(name, role).is_none()
+                    })
+                {
+                    self.error = Some("The device answering the invitation is different. Check its name and start pairing again.".into());
+                    return Vec::new();
+                }
                 self.joins = self.review().map(|(device, name, role)| Joins {
                     device: device.to_owned(),
                     name: name.to_owned(),

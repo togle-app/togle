@@ -1,7 +1,7 @@
 //! The fields and boxes that the dialogs for new work have in common.
 use crate::{
     theme::{Palette, palette},
-    ui::{AgentMark, MenuItem, Symbol, menu_divider, wide_menu},
+    ui::{AgentMark, MenuItem, Symbol, menu_divider, suggestion_menu, wide_menu},
     view::*,
 };
 use egui::{Context, Id, Key, Modifiers, Rect, Response};
@@ -86,7 +86,7 @@ impl Choices {
         }
         let popup = egui::Popup::menu(&answer).gap(4.);
         let wide = answer.rect.width() - 14.;
-        wide_menu(popup, &answer, wide, |ui| {
+        suggestion_menu(popup, &answer, wide, |ui| {
             let mut taken = None;
             for (index, option) in &options {
                 let item = MenuItem::new(option).checked(self.at == Some(*index));

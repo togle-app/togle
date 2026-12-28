@@ -139,7 +139,7 @@ impl Pair {
                 device: studio().into(),
                 joined: 0,
                 name: "Studio PC".into(),
-                folder: here.folder.clone().into(),
+                folder: crate::reach_setup::SharedFolder::test(std::path::Path::new(&here.folder)),
                 terminal: true,
             },
             here,
@@ -337,7 +337,7 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     // The same for a folder that is not shared.
     pair.visitor.terminal = true;
     let shared = pair.visitor.folder.clone();
-    pair.visitor.folder = shared.join("elsewhere");
+    pair.visitor.folder = crate::reach_setup::SharedFolder::test(&shared.join("elsewhere"));
     let ask = Ask::Allow {
         from: Party {
             key: Key::here(one),
@@ -457,7 +457,7 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
         answers: Vec::new(),
     };
     let shared = pair.visitor.folder.clone();
-    pair.visitor.folder = shared.join("elsewhere");
+    pair.visitor.folder = crate::reach_setup::SharedFolder::test(&shared.join("elsewhere"));
     let restricted = pair.there.host.serve_partner(&pair.visitor, read());
     assert!(matches!(restricted, FarSays::Followed { receipts, answers }
         if receipts.is_empty() && answers.is_empty()));

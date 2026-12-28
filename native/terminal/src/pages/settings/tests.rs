@@ -114,6 +114,33 @@ fn arrow_keys_move_among_choices_and_escape_dismisses_them() {
 }
 
 #[test]
+fn opening_the_device_results_keeps_the_keyboard_in_the_search_field() {
+    let mut query = String::new();
+    let mut pressed = Vec::new();
+    let mut draw = |ui: &mut egui::Ui| {
+        let choices = vec![
+            ("Lab PC".into(), "Computer".into(), 1),
+            ("Lab Mac".into(), "Computer".into(), 2),
+        ];
+        let field = Field::new("Device name", &mut query).suggest(
+            "Show devices",
+            choices,
+            Some("No matches"),
+        );
+        pressed.extend(show_parts(ui, "test", vec![Part::Line(field.into())]));
+    };
+    let mut probe = Probe::new(Density::Desktop);
+    probe.show(&mut draw);
+    probe.write("Device name", "ma", &mut draw);
+    assert!(probe.offers("Lab Mac") && !probe.offers("Lab PC"));
+    // Keystrokes after the menu opens must still edit the search query.
+    probe.key(Key::Backspace, &mut draw);
+    assert!(probe.offers("Lab Mac") && probe.offers("Lab PC"));
+    probe.press("Lab PC", &mut draw);
+    assert_eq!(pressed, [1]);
+}
+
+#[test]
 fn typing_opens_suggestions_and_a_click_chooses_one() {
     let mut query = String::new();
     let mut pressed = Vec::new();
