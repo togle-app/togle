@@ -661,6 +661,27 @@ mod tests {
     }
 
     #[test]
+    fn a_followed_terminal_keeps_passive_and_navigation_traffic_unsized() {
+        let now = Instant::now();
+        let follows = follows(now);
+        // Earlier viewers measured on Follow. An updated desktop sends
+        // that information on Input instead, also while resizing a split.
+        follows.take(LEASE, Some((95, 23)), now).unwrap();
+        assert!(due(&follows, now).is_empty());
+        assert!(follows.type_at(LEASE, "\x1b[A", Some((81, 36))).unwrap());
+        let scroll = due(&follows, now);
+        assert_eq!(scroll[0].2["input"], "\x1b[A");
+        assert!(scroll[0].2.get("size").is_none());
+        assert!(follows.type_at(LEASE, "z", Some((137, 41))).unwrap());
+        let key = due(&follows, now);
+        assert_eq!(key[0].2["size"], json!({"cols":137,"rows":41}));
+        follows.take(LEASE, None, now).unwrap();
+        let beat = due(&follows, now + Duration::from_secs(9));
+        assert_eq!(beat[0].2["op"], "keep");
+        assert!(beat[0].2.get("size").is_none());
+    }
+
+    #[test]
     fn bursts_share_relay_messages_without_delaying_ordinary_typing_or_close() {
         let now = Instant::now();
         let follows = follows(now);

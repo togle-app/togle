@@ -58,6 +58,10 @@ A task created on the phone from **Manage session → Make task** points to that
 
 On the desktop, click a pane and type. The first key takes the input from a phone or another window that nobody is typing in. On a phone, tap the screen or **Open keyboard** to type, and use **Stop typing** to put the keys away. Scroll the shortcut row for more keys. A held Ctrl or Alt applies to one key and clears when you leave that terminal.
 
+When two desktops show the same terminal, each keeps its own text size. Opening a paired view, scrolling or resizing a split leaves the running program’s grid alone. Typing can adapt the grid to the desktop in use. If the grid is larger than your pane, use the scrollbars to reach the other cells. The view follows the cursor and search matches. Update both desktops and their session hosts for full support. An older local host can ignore your preferred grid size.
+
+In **Sessions**, expand **Archived** under the computer that owns a session to see its archived items. Each computer’s list opens independently. The sidebar uses the host’s archive flag even while displaying a cached list. Older hosts that omit this flag cannot identify which sessions belong in **Archived**.
+
 If the desktop loses its connection to a local terminal, it keeps the last screen visible and reconnects automatically to the same process. Togle never replays unconfirmed keystrokes. If you see a warning about the last input, check the terminal before typing it again. If the program has changed, open it from **Sessions**.
 
 When a paired terminal loses its connection, keep the pane visible. Togle retries while the other computer is unavailable, waiting up to eight seconds between attempts. If the connection keeps dropping, check the last line before typing again. Togle discards queued keys on repeated interruptions. If the other computer refuses access, check **Settings → Devices & access** there.

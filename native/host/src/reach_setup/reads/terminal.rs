@@ -689,6 +689,29 @@ mod tests {
     ];
 
     #[test]
+    fn keyboard_measurements_are_optional_on_either_version_of_the_local_host() -> Result<()> {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OlderRequest {
+            Input { text: String },
+        }
+        let old = json!({"kind":"input", "text":"hello"});
+        let request: PairedTerminalRequest = serde_json::from_value(old.clone())?;
+        assert_eq!(serde_json::to_value(&request)?, old);
+        let PairedTerminalRequest::Input { text, size: None } = request else {
+            panic!("an older viewer sends ordinary keys")
+        };
+        let new = serde_json::to_value(PairedTerminalRequest::Input {
+            text,
+            size: Some((102, 31)),
+        })?;
+        assert_eq!(new["size"], json!([102, 31]));
+        let OlderRequest::Input { text } = serde_json::from_value(new)?;
+        assert_eq!(text, "hello");
+        Ok(())
+    }
+
+    #[test]
     fn polling_a_legacy_host_keeps_the_grid_local_until_typing() -> Result<()> {
         if std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some() {
             return Ok(());
