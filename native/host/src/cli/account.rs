@@ -138,7 +138,11 @@ impl Journal {
             account_agent: true,
         };
         record.verify(&session)?;
-        let path = root.join(DIRECTORY).join(format!("{id}.json"));
+        // This can be the first record of the computer: a check ran before
+        // anyone opened a terminal.
+        let saved = root.join(DIRECTORY);
+        std::fs::create_dir_all(&saved)?;
+        let path = saved.join(format!("{id}.json"));
         history::persist(&path, &Archive::fresh(session.clone(), Some(record))?)?;
         Ok(session)
     }
