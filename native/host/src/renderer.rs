@@ -53,6 +53,7 @@ enum Render {
     Inspect(Inspection),
     /// Someone begins to type at the prompt.
     Begin,
+    CancelLine,
     Printed(SyncSender<Result<Printed>>),
 }
 
@@ -112,6 +113,9 @@ impl Renderer {
                             let _ = shell::begin(&mut terminal, &frame);
                         }
                     }
+                    Render::CancelLine => {
+                        let _ = terminal.cancel_line();
+                    }
                     Render::Printed(reply) => {
                         let _ = reply.send(shell::read(&mut terminal));
                     }
@@ -154,7 +158,8 @@ impl Renderer {
                     Render::Printed(reply) => {
                         let _ = reply.send(Ok(Printed::default()));
                     }
-                    Render::Data(_) | Render::Resize(_, _) | Render::Begin => {}
+                    Render::Data(_) | Render::Resize(_, _) | Render::Begin | Render::CancelLine => {
+                    }
                 }
             }
         });
@@ -238,6 +243,10 @@ impl Renderer {
     /// because the key that follows it must not wait either.
     pub(crate) fn begin(&self) {
         let _ = self.0.try_send(Render::Begin);
+    }
+
+    pub(crate) fn cancel_line(&self) {
+        let _ = self.0.try_send(Render::CancelLine);
     }
 
     /// The last command of a shell and what it printed.

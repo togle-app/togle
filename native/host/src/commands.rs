@@ -109,6 +109,17 @@ pub(crate) fn has_started(pid: u32) -> bool {
     !below(&system::list(), pid).is_empty()
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn started_millis(pid: u32) -> Option<u64> {
+    let start = system::one(pid)?.started;
+    start
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .try_into()
+        .ok()
+}
+
 /// The file of a program of this user, or at least its name.
 pub(crate) fn program(pid: u32) -> Option<String> {
     let mut all = system::list().into_iter();
@@ -474,7 +485,7 @@ mod system {
 
     pub fn list() -> Vec<Process> {
         let mut ps = Command::new("/bin/ps");
-        ps.args(["-A", "-o", "pid=,ppid=,etime=,comm="]);
+        ps.args(["-A", "-o", "state=,pid=,ppid=,etime=,comm="]);
         let Ok(output) = ps.output() else {
             return Vec::new();
         };
@@ -482,6 +493,11 @@ mod system {
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         let row = |line: &str| {
             let mut words = line.split_whitespace();
+            // An exited child stays in ps until its parent calls wait.
+            // That parent may itself be waiting for takeover to finish.
+            if words.next()?.starts_with('Z') {
+                return None;
+            }
             Some(Process {
                 pid: words.next()?.parse().ok()?,
                 parent: words.next()?.parse().ok()?,
@@ -506,6 +522,9 @@ mod system {
             );
             (read == size).then(|| info.assume_init())?
         };
+        if info.pbi_status == libc::SZOMB {
+            return None;
+        }
         let long = info.pbi_name.iter().take_while(|letter| **letter != 0);
         let short = info.pbi_comm.iter().take_while(|letter| **letter != 0);
         let name: Vec<u8> = long.map(|letter| *letter as u8).collect();

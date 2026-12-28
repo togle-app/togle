@@ -4,7 +4,7 @@
 //! At its prompt it writes down each line. These lines do more:
 //! `trust` asks a question, `exit` ends the program, and
 //! `__fixture_progress__` starts a turn. In a turn it shows its own box, takes
-//! words, and stops at Escape (Ctrl+C for Hermes) or `__fixture_finished__`.
+//! words, and stops at Escape (Ctrl+C for Hermes and Grok) or `__fixture_finished__`.
 //! `__fixture_writes__ <conversation>` makes Codex the writer of one more
 //! conversation, and `__fixture_leaves__ <conversation>` ends that.
 //! `tool <name> <arguments>` calls a tool that Togle gave this start, and
@@ -126,6 +126,16 @@ fn main() -> io::Result<()> {
             }
             "❯"
         }
+        "GROK_HOME" => {
+            assert_eq!(&args[2..], ["--fullscreen"]);
+            assert!(matches!(args[0].as_str(), "--session-id" | "--resume"));
+            assert_eq!(args[1].len(), 36);
+            "❯"
+        }
+        "AGY" => {
+            assert!(args.is_empty() || (args.len() == 2 && args[0] == "--conversation"));
+            ">"
+        }
         "HERMES_HOME" => {
             if args[0] == "chat" {
                 assert_eq!(&args[..3], ["chat", "--tui", "-c"]);
@@ -163,7 +173,8 @@ fn main() -> io::Result<()> {
     let hermes = *name == "HERMES_HOME";
     // Cooked Windows console input discards embedded LF in a paste.
     // Use the same input mode as the interactive CLI.
-    let raw = hermes || cfg!(windows);
+    let framed = matches!(*name, "GROK_HOME" | "AGY");
+    let raw = hermes || framed || cfg!(windows);
     if raw {
         input_mode(Mode::Keys)?;
     }
@@ -181,6 +192,7 @@ fn main() -> io::Result<()> {
         note,
         marker,
         hermes,
+        framed,
         raw,
     };
     // An account terminal shows the box of the real program, so that the host
@@ -190,7 +202,9 @@ fn main() -> io::Result<()> {
         if hermes {
             println!("\r ─ ready │ test model");
         }
-        if held {
+        if framed {
+            agent.editor(&[], false)?;
+        } else if held {
             let rule = "─".repeat(48);
             print!("\r\n{rule}\r\n{marker} \x1b7\r\n{rule}\r\n  fixture\x1b8");
         } else {
@@ -527,9 +541,27 @@ impl Account {
     }
 
     fn find() -> io::Result<Self> {
-        let mut homes = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME"]
-            .into_iter()
-            .filter_map(|name| Some((name, PathBuf::from(env::var_os(name)?))));
+        if env::var_os("AGY_CLI_OSC7501").is_some() {
+            let person = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            let person = PathBuf::from(env::var_os(person).expect("A home folder"));
+            if person.join("data/isolated-test").is_file() {
+                let home = person.join(".gemini/antigravity-cli");
+                return Ok(Self {
+                    name: "AGY",
+                    notes: home.clone(),
+                    home,
+                    given: "AGY".into(),
+                });
+            }
+        }
+        let mut homes = [
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "HERMES_HOME",
+            "GROK_HOME",
+        ]
+        .into_iter()
+        .filter_map(|name| Some((name, PathBuf::from(env::var_os(name)?))));
         let given = homes.next();
         assert!(
             homes.next().is_none(),
@@ -904,6 +936,7 @@ struct Agent {
     note: Option<Note>,
     marker: &'static str,
     hermes: bool,
+    framed: bool,
     /// The program draws what is typed. Otherwise the terminal does.
     raw: bool,
 }
@@ -926,6 +959,10 @@ impl Agent {
                 Key::Escape | Key::Interrupt => writeln!(self.record, "Escape at the prompt")?,
             }
             if self.raw && self.keys.rest() {
+                if self.framed && marker == self.marker {
+                    self.editor(&typed, false)?;
+                    continue;
+                }
                 print!("\r\x1b[2K{marker} {}", String::from_utf8_lossy(&typed));
                 io::stdout().flush()?;
             }
@@ -985,8 +1022,8 @@ impl Agent {
                         said.push(line);
                     }
                 }
-                Key::Escape if self.hermes => continue,
-                Key::Interrupt if !self.hermes => continue,
+                Key::Escape if self.ctrl_c() => continue,
+                Key::Interrupt if !self.ctrl_c() => continue,
                 Key::Escape | Key::Interrupt => {
                     writeln!(self.record, "interrupted")?;
                     break "Interrupted\r\n";
@@ -1002,9 +1039,48 @@ impl Agent {
         Ok(true)
     }
 
+    fn ctrl_c(&self) -> bool {
+        self.hermes || self.framed && self.marker == "❯"
+    }
+
+    /// Grok and AGY keep a framed editor even when idle.
+    fn editor(&self, typed: &[u8], busy: bool) -> io::Result<()> {
+        let rule = "─".repeat(48);
+        let words = text(typed)?;
+        print!("\x1b[?25l\x1b[2J\x1b[H");
+        if self.marker == "❯" {
+            print!("  ╭{rule}╮\r\n");
+            let mut lines = words.split('\n').peekable();
+            let mut prefix = "❯ ";
+            while let Some(line) = lines.next() {
+                print!("  │ {prefix}{line}");
+                if lines.peek().is_none() {
+                    print!("\x1b7");
+                }
+                print!("\x1b[52G│\r\n");
+                prefix = "  ";
+            }
+            print!("  ╰{rule}╯\r\n");
+            if busy {
+                print!("  Ctrl+c:cancel");
+            }
+        } else {
+            let words = words.replace('\n', "\r\n  ");
+            print!("{rule}\r\n> {words}\x1b7\r\n{rule}\r\n");
+            if busy {
+                print!("esc to cancel");
+            }
+        }
+        print!("\x1b8\x1b[?25h");
+        io::stdout().flush()
+    }
+
     /// What happened in this turn, and the box between two lines. The host
     /// finds the box by its shape and reads what is typed in it.
     fn draw(&self, said: &[String], typed: &[u8]) -> io::Result<()> {
+        if self.framed {
+            return self.editor(typed, true);
+        }
         let key = if self.hermes { "Ctrl+C" } else { "Esc" };
         let rule = "─".repeat(48);
         let mut screen =

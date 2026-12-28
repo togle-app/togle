@@ -75,6 +75,8 @@ A conversation runs in one program at a time. The host keeps commands such as `/
 
 For Grok and Antigravity CLI, start a session in Togle to get Chat. After the agent saves its conversation, **Continue** can reopen it in the original folder with the original profile. Sessions you started elsewhere stay in the agent's own history.
 
+Togle starts Grok with its full-screen editor so Chat can tell when it can send a message. This leaves your standalone Grok settings unchanged. Grok may put your message back in the editor after **Stop**. Send or clear that draft in **Terminal** before sending another message from Chat. A suggested follow-up can stay on screen.
+
 Install `grok` or `agy` on the computer where you want to run it. Antigravity CLI uses the account on that computer. Grok supports separate profiles and shows usage when its session records include it. Both agents handle sign-in, folder trust and approvals in **Terminal**. Togle keeps YOLO off for both and leaves them out of scheduled jobs and unattended checks.
 
 Togle also starts these programs when they are installed: Gemini CLI, goose, OpenCode, GitHub Copilot, Qwen Code, Cursor and Aider. They run in a terminal without Chat, approvals or usage. You answer them there.

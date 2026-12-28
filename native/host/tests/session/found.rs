@@ -363,7 +363,8 @@ fn a_host_reads_and_continues_what_the_persons_own_agents_keep() -> anyhow::Resu
         assert_eq!((agent.id, &agent.folder), (found.id, &found.folder));
         let thread = made["thread"].as_str().unwrap();
         let args = match provider {
-            Provider::Claude | Provider::Grok => format!("--resume {thread}"),
+            Provider::Claude => format!("--resume {thread}"),
+            Provider::Grok => format!("--resume {thread} --fullscreen"),
             Provider::Antigravity => format!("--conversation {thread}"),
             Provider::Codex => format!("--no-daemon resume {thread}"),
             Provider::Hermes => format!("--tui --resume {thread} --no-restore-cwd"),

@@ -766,11 +766,13 @@ impl Journal {
             }
             Provider::Claude | Provider::Grok => {
                 let thread = thread_id()?;
-                (
-                    vec!["--session-id".into(), thread.clone()],
-                    None,
-                    Some(thread),
-                )
+                let mut args = vec!["--session-id".into(), thread.clone()];
+                // The Chat adapter needs Grok's framed editor, even if the
+                // user's standalone terminal defaults to minimal mode.
+                if provider == Provider::Grok {
+                    args.push("--fullscreen".into());
+                }
+                (args, None, Some(thread))
             }
             Provider::Hermes => {
                 let launch = hermes::Launch::new(&account, &folder)?;
@@ -1396,7 +1398,8 @@ impl Ready {
         }
         let record = self.record.resume.as_ref().filter(|_| self.copy.is_none());
         let words: &[&str] = match self.profile.provider {
-            Provider::Claude | Provider::Grok => &["--resume", &self.thread],
+            Provider::Claude => &["--resume", &self.thread],
+            Provider::Grok => &["--resume", &self.thread, "--fullscreen"],
             Provider::Antigravity => &["--conversation", &self.thread],
             Provider::Hermes => &["--tui", "--resume", &self.thread, "--no-restore-cwd"],
             Provider::Codex if record.is_some_and(|record| record.original_header.is_some()) => &[

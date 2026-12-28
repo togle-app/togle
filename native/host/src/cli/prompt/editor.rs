@@ -18,8 +18,8 @@ fn place(frame: &Frame, lines: &[String], provider: Provider) -> Option<Range<us
     }
 }
 
-/// What is typed in the box, without white space. None if no box can be told
-/// from other text, for example while a question takes its place.
+/// What is typed in the box, with whitespace removed except where it
+/// separates numbers in a paste label. None if a question replaces the box.
 pub(in crate::cli) fn draft(frame: &Frame, provider: Provider) -> Option<String> {
     let lines = rows(frame);
     if provider.interactive_only() {
@@ -75,6 +75,7 @@ pub(in crate::cli) fn holds(
     let expected = compact(message);
     !draft.is_empty()
         && (draft == expected
+            || provider == Provider::Antigravity && draft == message.trim()
             || match provider {
                 Provider::Claude => label("[Pastedtext#"),
                 Provider::Codex => {

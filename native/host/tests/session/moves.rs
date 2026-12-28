@@ -60,13 +60,21 @@ impl Terminal {
             keys.write_all(b"\x1b[1;1R")?;
             keys.flush()?;
         }
-        let terminal = Self {
+        let mut terminal = Self {
             program,
             keys,
             screen,
             _window: window.master,
         };
-        until(|| terminal.shows("Terminal ready").then_some(()));
+        until(|| {
+            if let Some(status) = terminal.program.try_wait().unwrap() {
+                panic!(
+                    "Terminal fixture exited ({status}): {}",
+                    String::from_utf8_lossy(&terminal.screen.lock().unwrap())
+                );
+            }
+            terminal.shows("Terminal ready").then_some(())
+        });
         Ok(terminal)
     }
 

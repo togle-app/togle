@@ -632,7 +632,10 @@ fn each_check_and_each_account_keeps_its_own_history() -> Result<()> {
             let back = made.open(one)?;
             assert_eq!(back.id, first.id);
             assert!(made.launched(&back)?.contains(&first_thread));
-            assert!(!made.host.live_terminal(fresh.id));
+            wait(
+                || !made.host.live_terminal(fresh.id),
+                "the previous account's terminal to end",
+            )?;
             Ok(())
         },
     )

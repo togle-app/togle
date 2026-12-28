@@ -26,6 +26,7 @@ struct Line {
     row: Handle,
     number: u64,
     prompt: String,
+    cancelled: bool,
 }
 
 /// A row where someone began to type.
@@ -37,6 +38,8 @@ pub struct Begun {
     pub row: u32,
     /// The words that stood in front of the cursor.
     pub prompt: String,
+    /// The user interrupted this draft before submitting it.
+    pub cancelled: bool,
 }
 
 impl Terminal {
@@ -74,7 +77,24 @@ impl Terminal {
             row: Handle(raw, self.api.ghostty_tracked_grid_ref_free),
             number: self.begun.count,
             prompt,
+            cancelled: false,
         });
+        Ok(())
+    }
+
+    /// Some shells leave the abandoned words visible without printing ^C.
+    /// Keep the row as a boundary for the preceding command's output.
+    pub fn cancel_line(&mut self) -> Result<()> {
+        let Some((row, _)) = self.cursor_line()? else {
+            return Ok(());
+        };
+        if let Some(line) = self.begun.lines.back_mut() {
+            let point = self.api.ghostty_tracked_grid_ref_point;
+            let mut place = Place::default();
+            if unsafe { point(line.row.0, SCREEN, &mut place) } == OK && place.y == row {
+                line.cancelled = true;
+            }
+        }
         Ok(())
     }
 
@@ -89,6 +109,7 @@ impl Terminal {
                 number: line.number,
                 row: place.y,
                 prompt: line.prompt.clone(),
+                cancelled: line.cancelled,
             })
         });
         lines.collect()

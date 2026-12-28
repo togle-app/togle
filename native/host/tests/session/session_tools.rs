@@ -110,7 +110,15 @@ impl Desk {
 
     fn starts(&mut self) {
         self.client = None;
-        self.host = None;
+        if let Some(previous) = self.host.take() {
+            // Running kills and waits for this fixture's host. A forced exit
+            // leaves its Unix socket behind in the temporary directory.
+            drop(previous);
+            #[cfg(unix)]
+            if self.endpoint.exists() {
+                fs::remove_file(&self.endpoint).unwrap();
+            }
+        }
         let mut host = fixture_host();
         host.arg(&self.endpoint)
             .arg("serve")
@@ -546,6 +554,13 @@ fn the_tools_leave_nothing_behind(desk: &mut Desk) {
             desk.types(&agent, "exit");
         }
         until(|| (!runs(server)).then_some(()));
+        // The tool subprocess can exit while its parent is still shutting
+        // down. Check cleanup once the host observes the agent's exit.
+        until(|| {
+            let rows = list(desk.client.as_mut().unwrap());
+            let row = rows.iter().find(|row| row.id == agent.session.id);
+            row.is_none_or(|row| row.ended).then_some(())
+        });
         // A program that got away with the key has no use for it.
         assert_eq!(desk.stranger(Some(&key)).unwrap_err(), NO_KEY);
         // Only the first Claude Code still runs, and Codex needs no file.

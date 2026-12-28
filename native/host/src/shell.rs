@@ -171,7 +171,11 @@ fn choose(tail: &Tail, begun: &[Begun], older: impl Fn(usize) -> Option<String>)
             number: begun.number,
             row,
             prompt: prompt.trim_end().to_owned(),
-            command: command.trim().to_owned(),
+            command: if begun.cancelled {
+                String::new()
+            } else {
+                command.trim().to_owned()
+            },
             next,
         });
     }
@@ -364,12 +368,30 @@ mod tests {
             number: at as u64 + 1,
             row: *row,
             prompt: (*prompt).to_owned(),
+            cancelled: false,
         };
         rows.iter().enumerate().map(begun).collect()
     }
 
     fn found(rows: &[&str], typed: &[(u32, &str)]) -> Printed {
         choose(&tail(rows), &begun(typed), |_| None)
+    }
+
+    #[test]
+    fn an_interrupted_draft_without_a_visible_control_character_is_not_a_quiet_command() {
+        let rows = tail(&[
+            "sh-3.2$ ./dev",
+            "Port 3000 is already in use",
+            "sh-3.2$ abc",
+            "sh-3.2$ ",
+        ]);
+        let mut marks = begun(&[(0, "sh-3.2$ "), (2, "sh-3.2$ ")]);
+        assert!(choose(&rows, &marks, |_| None).over);
+        marks[1].cancelled = true;
+        let printed = choose(&rows, &marks, |_| None);
+        assert_eq!(printed.number, 1);
+        assert_eq!(printed.lines, ["Port 3000 is already in use"]);
+        assert!(printed.ready && !printed.over);
     }
 
     #[test]

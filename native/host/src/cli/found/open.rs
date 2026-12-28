@@ -306,7 +306,12 @@ pub(crate) fn alive(pid: u32) -> Option<u64> {
     Some(boot * 1000 + ticks * 1000 / rate.max(1))
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub(crate) fn alive(pid: u32) -> Option<u64> {
+    crate::commands::started_millis(pid)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 pub(crate) fn alive(pid: u32) -> Option<u64> {
     // SAFETY: Signal 0 only asks whether the process is there.
     let there = i32::try_from(pid).is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0);

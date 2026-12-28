@@ -2,7 +2,7 @@
 //! generating. Only a cursor inside the provider's complete input box can
 //! establish readiness. A prompt printed in an answer is never enough.
 use super::{Prompt, Provider, editor::compact, foot};
-use togle_session::{ColorSource, Frame};
+use togle_session::{CellStyle, ColorSource, Frame};
 
 struct Editor {
     text: String,
@@ -128,6 +128,27 @@ fn editor(frame: &Frame, lines: &[String], provider: Provider) -> Option<Editor>
         };
         text.push_str(line);
     }
+    // Grok draws a suggested follow-up inside an empty editor. A plain
+    // draft can also have its cursor at the start, so require the shortcut
+    // below the box and the italic style of every suggested word.
+    let suggestion = grok
+        && x == left
+        && y == start
+        && !scrollbar
+        && !text.trim().is_empty()
+        && under
+            .iter()
+            .any(|line| line.contains("Tab/→:accept suggestion"))
+        && frame.rows[start..end].iter().all(|row| {
+            let Some(last) = row.iter().rposition(|cell| cell.text == "│") else {
+                return false;
+            };
+            row.get(left..last).is_some_and(|cells| {
+                cells
+                    .iter()
+                    .all(|cell| cell.text.trim().is_empty() || cell.style.has(CellStyle::ITALIC))
+            })
+        });
     if !grok
         && x == left
         && start == y
@@ -140,8 +161,16 @@ fn editor(frame: &Frame, lines: &[String], provider: Provider) -> Option<Editor>
     {
         text.clear();
     }
-    let mut text = compact(&text);
-    if text.is_empty() && (x != left || end != start + 1) {
+    // Keep the separator between Antigravity's paste number and character
+    // count. Removing it makes "#1 2413" indistinguishable from "#12 413".
+    let mut text = if suggestion {
+        String::new()
+    } else if !grok && text.trim_start().starts_with("[Pasted text #") {
+        text.trim().to_owned()
+    } else {
+        compact(&text)
+    };
+    if !suggestion && text.is_empty() && (x != left || end != start + 1) {
         // Spaces and empty lines are a real draft too.
         return None;
     }
@@ -159,11 +188,23 @@ fn editor(frame: &Frame, lines: &[String], provider: Provider) -> Option<Editor>
                     && matches!(line.chars().next(), Some('\u{2800}'..='\u{28ff}'))
             })
     } else {
-        under.iter().any(|line| {
-            line.trim_start()
-                .to_ascii_lowercase()
-                .starts_with("esc to cancel")
-        })
+        // AGY also shows "esc to cancel" for its slash-command picker.
+        // Only the selected command immediately below the editor counts.
+        let menu = text.starts_with('/')
+            && under.first().is_some_and(|line| {
+                line.trim_start()
+                    .strip_prefix("> ")
+                    .is_some_and(|item| item.split_whitespace().next() == Some(text.as_str()))
+            })
+            && under
+                .iter()
+                .any(|line| line.contains("enter Select") && line.contains("tab Complete"));
+        !menu
+            && under.iter().any(|line| {
+                line.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("esc to cancel")
+            })
     };
     Some(Editor { text, busy })
 }
@@ -177,13 +218,15 @@ pub(super) fn shortened(draft: &str, message: &str, provider: Provider) -> bool 
                 tail.chars().count() >= 128 && compact(message).ends_with(tail)
             });
     }
-    let Some(label) = draft.strip_prefix("[Pastedtext#") else {
+    let Some(label) = draft.strip_prefix("[Pasted text #") else {
         return false;
     };
     let n = label.bytes().take_while(u8::is_ascii_digit).count();
-    n > 0
-        && (&label[n..] == format!("+{lines}lines]")
-            || label.ends_with(&format!("{}chars]", message.chars().count())))
+    if n == 0 {
+        return false;
+    }
+    let size = compact(&label[n..]);
+    size == format!("+{lines}lines]") || size == format!("{}chars]", message.chars().count())
 }
 
 #[cfg(test)]
@@ -231,6 +274,27 @@ mod tests {
     }
 
     #[test]
+    fn grok_suggestions_do_not_block_the_next_turn_or_confirm_a_paste() {
+        let mut frame = at(
+            "  ╭──────────────────╮\n  │ ❯ Next question  │\n  ╰─ Grok · default ─╯\n  Tab/→:accept suggestion  │  Shift+Tab:mode",
+            6,
+            1,
+        );
+        assert_eq!(prompt::inspect(&frame, Grok, false), Typed);
+        for cell in &mut frame.rows[1][6..19] {
+            cell.style.flags = togle_session::CellStyle::ITALIC;
+        }
+        assert!(prompt::open(&frame, Grok));
+        assert_eq!(prompt::inspect(&frame, Grok, false), Ready);
+        assert!(!prompt::echoed(&frame, Grok, "Next question"));
+        frame.rows[1][6].style.flags = 0;
+        assert!(!prompt::open(&frame, Grok));
+        frame.rows[1][6].style.flags = togle_session::CellStyle::ITALIC;
+        frame.rows.pop();
+        assert!(!prompt::open(&frame, Grok));
+    }
+
+    #[test]
     fn agy_only_ignores_the_real_placeholder_and_handles_a_live_turn() {
         let mut hint = at(
             "─────────────────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n─────────────────────\n? for shortcuts    auto · Gemini",
@@ -259,6 +323,32 @@ mod tests {
         );
         assert_eq!(prompt::inspect(&typed, Antigravity, false), Typed);
         assert!(prompt::echoed(&typed, Antigravity, "First\nsecond"));
+    }
+
+    #[test]
+    fn agy_finish_requires_the_exact_exit_command_even_in_the_picker() {
+        let picker = |typed, selected| {
+            at(
+                &format!(
+                    "────────────\n> {typed}\n────────────\n> {selected}  Exit the CLI\n  ↑/↓ Navigate · enter Select · tab Complete\nesc to cancel   auto · Gemini"
+                ),
+                7,
+                1,
+            )
+        };
+        let exit = picker("/exit", "/exit");
+        assert_eq!(prompt::inspect(&exit, Antigravity, true), Typed);
+        assert!(prompt::exit_command(&exit, Antigravity));
+        assert!(!prompt::exit_command(
+            &picker("/exit", "/export"),
+            Antigravity
+        ));
+        assert!(!prompt::exit_command(
+            &picker("/exit now", "/exit"),
+            Antigravity
+        ));
+        let busy = at("────────────\n> /exit\n────────────\nesc to cancel", 7, 1);
+        assert!(!prompt::exit_command(&busy, Antigravity));
     }
 
     #[test]
@@ -314,29 +404,33 @@ mod tests {
         let words = "first\nsecond\nthird";
         assert!(prompt::holds("[Pasted:3lines]", words, Grok, false));
         assert!(prompt::holds(
-            "[Pastedtext#1+3lines]",
+            "[Pasted text #1 +3 lines]",
             words,
             Antigravity,
             false
         ));
         assert!(!prompt::holds("[Pasted:8lines]", words, Grok, false));
         assert!(!prompt::holds(
-            "[Pastedtext#1+4lines]",
+            "[Pasted text #1 +4 lines]",
             words,
             Antigravity,
             false
         ));
-        assert!(prompt::holds(
-            "[Pastedtext#12413chars]",
-            &"a".repeat(2413),
+        let pasted = |label| at(&format!("────────────\n> {label}\n────────────"), 2, 1);
+        let first = pasted("[Pasted text #1 2413 chars]");
+        let later = pasted("[Pasted text #12 413 chars]");
+        let literal = "[Pasted text #1] is a label";
+        assert!(prompt::echoed(&pasted(literal), Antigravity, literal));
+        let long = "a".repeat(2413);
+        let short = "a".repeat(413);
+        assert!(prompt::echoed(&first, Antigravity, &long));
+        assert!(!prompt::echoed(&first, Antigravity, &short));
+        assert!(prompt::echoed(&later, Antigravity, &short));
+        assert!(!prompt::echoed(&later, Antigravity, &long));
+        assert!(!prompt::echoed(
+            &pasted("[Pasted text #12413 chars]"),
             Antigravity,
-            false
-        ));
-        assert!(!prompt::holds(
-            "[Pastedtext#12413chars]",
-            &"a".repeat(2414),
-            Antigravity,
-            false
+            &long
         ));
     }
 }

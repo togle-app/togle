@@ -1198,7 +1198,10 @@ mod tests {
             stage.copied(true),
             "receipt words → words in Your text box false | esc false"
         );
-        assert_eq!(stage.shows(), (BarPhase::Ready, "Press Ctrl+V to paste."));
+        assert_eq!(
+            stage.shows(),
+            (BarPhase::Ready, format!("Press {PASTE} to paste.").as_str())
+        );
         assert!(stage.controller.view().copied && stage.controller.waits_for_paste());
         assert_eq!(stage.controller.view().text, "words");
         stage.controller.pasted(&mut stage.system);
@@ -1223,7 +1226,10 @@ mod tests {
         stage.copied(true);
         assert_eq!(
             stage.shows(),
-            (BarPhase::Done, "Copied. Press Ctrl+V to paste.")
+            (
+                BarPhase::Done,
+                format!("Copied. Press {PASTE} to paste.").as_str()
+            )
         );
     }
 
@@ -1394,7 +1400,9 @@ mod tests {
         stage.copied(true);
         assert_eq!(
             stage.shows().1,
-            "The screenshot was already sent to the original field. Press Ctrl+V to paste."
+            format!(
+                "The screenshot was already sent to the original field. Press {PASTE} to paste."
+            )
         );
         assert_eq!(stage.controller.held_picture(), Some(Path::new("show.png")));
     }

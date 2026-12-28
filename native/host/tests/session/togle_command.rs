@@ -74,7 +74,12 @@ fn a_task_from_a_terminal_opens_an_agent_that_gets_its_words() {
 
     if std::env::var_os("TOGLE_GHOSTTY_VT").is_some() {
         let log = home.join(format!("fixture-{}.txt", row.pid));
-        assert!(!std::fs::read_to_string(&log).unwrap().contains("Sum up"));
+        // The command returns before the child has necessarily opened its log.
+        let started = until(|| {
+            let text = std::fs::read_to_string(&log).ok()?;
+            (text.lines().count() >= 3).then_some(text)
+        });
+        assert!(!started.contains("Sum up"));
         std::fs::remove_file(&hold).unwrap();
         until(|| {
             let log = std::fs::read_to_string(&log).unwrap();

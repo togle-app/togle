@@ -215,15 +215,6 @@ fn press(which: Key) -> Vec<Event> {
         .into()
 }
 
-/// Ctrl+C before a terminal has the keyboard. A Mac has a key for it.
-fn copy() -> Vec<Event> {
-    if cfg!(target_os = "macos") {
-        press(Key::Escape)
-    } else {
-        vec![Event::Copy]
-    }
-}
-
 fn click(at: egui::Pos2) -> Vec<Event> {
     [true, false]
         .map(|pressed| Event::PointerButton {
@@ -479,11 +470,20 @@ fn the_rest_of_a_lost_line_goes_nowhere_either() {
     // Ctrl+C leaves the line as well. The window calls that a copy until the
     // terminal has the keyboard.
     let interrupt = [true, false].map(|pressed| key(Key::C, pressed, Modifiers::CTRL));
-    for (keys, got) in [(interrupt.to_vec(), "\x03ls"), (copy(), "ls")] {
-        let mut desk = lost();
-        desk.frame(keys);
-        desk.types("ls");
-        assert_eq!(desk.got(), [(1, got)]);
+    let mut desk = lost();
+    desk.frame(interrupt.to_vec());
+    desk.types("ls");
+    assert_eq!(desk.got(), [(1, "\x03ls")]);
+
+    let mut desk = lost();
+    desk.frame(vec![Event::Copy]);
+    desk.types("ls");
+    if cfg!(target_os = "macos") {
+        // Cmd+C copies a selection. It does not interrupt the lost line.
+        assert!(desk.got.is_empty());
+        assert_eq!(desk.says, Says::Drops(TOO_LONG));
+    } else {
+        assert_eq!(desk.got(), [(1, "ls")]);
     }
 }
 
@@ -608,7 +608,12 @@ fn escape_and_commands_take_back_what_waits() {
             .map(|pressed| key(which, pressed, Modifiers::CTRL))
             .to_vec()
     };
-    for way in [press(Key::Escape), ctrl(Key::U), copy()] {
+    let interrupt = if cfg!(target_os = "macos") {
+        ctrl(Key::C)
+    } else {
+        vec![Event::Copy]
+    };
+    for way in [press(Key::Escape), ctrl(Key::U), interrupt] {
         let mut desk = Desk::open();
         desk.types("old");
         desk.frame(way);

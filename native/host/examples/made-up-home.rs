@@ -230,7 +230,7 @@ pub fn build(folder: &Path, agent: &Path, editor: u32) -> Result<Value> {
         "unset": [
             "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HERMES_HOME", "ANTHROPIC_API_KEY",
             "OPENAI_API_KEY", "HERMES_YOLO_MODE", "TOGLE_NATIVE_CLAUDE", "TOGLE_NATIVE_CODEX",
-            "TOGLE_NATIVE_HERMES",
+            "TOGLE_NATIVE_HERMES", "TOGLE_SESSION_KEY", "TOGLE_SESSION_KEY_COPY",
         ],
     }))
 }

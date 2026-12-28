@@ -158,10 +158,18 @@ mod tests {
         };
         #[cfg(unix)]
         let mut program = {
-            let copy = folder.join(name);
-            std::fs::copy("/bin/sh", &copy).unwrap();
-            let mut program = Command::new(copy);
-            program.args(["-c", "sleep 60; true", "--model", "opus", "--effort=high"]);
+            // macOS can kill a relocated system binary before it runs.
+            // Give the shell the fixture's name as the script's $0.
+            let mut program = Command::new("/bin/sh");
+            program.current_dir(folder);
+            program.args([
+                "-c",
+                "sleep 60; true",
+                name,
+                "--model",
+                "opus",
+                "--effort=high",
+            ]);
             program
         };
         let child = Fixture(program.spawn().unwrap());

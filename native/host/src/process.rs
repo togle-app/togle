@@ -1581,7 +1581,11 @@ impl Line {
             renderer.begin();
         }
         let mut output = self.transcript.lock().unwrap();
+        let cancelled = output.manual_edit && bytes == [3];
         self.enqueue_checked(&mut output, bytes, Some(!submitted), retry)?;
+        if cancelled && let Some(renderer) = &self.renderer {
+            renderer.cancel_line();
+        }
         Ok(None)
     }
 

@@ -758,7 +758,9 @@ impl Journal {
                         let since = *shown.get_or_insert_with(Instant::now);
                         // Some symbols come back in another form.
                         if prompt::holds(&draft, text, provider, question.is_some())
-                            || question.is_none() && since.elapsed() >= Duration::from_millis(600)
+                            || !provider.interactive_only()
+                                && question.is_none()
+                                && since.elapsed() >= Duration::from_millis(600)
                         {
                             if let Some(id) = question {
                                 state.confirm_question(id)?;
