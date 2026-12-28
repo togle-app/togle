@@ -85,6 +85,7 @@ export function SourceTerminal({target:t}){
  const auth=t.issue==='expired'
  const ready=setup||t.issue==='check'
  const status=t.appOnly&&!setup?'No server configured':ready?'Connected · Read access available':auth?'Sign-in required':'Tool unavailable'
+ const commandHint=t.cli==='Codex'?'/mcp':'status'
  const run=()=>{probe(true);help(false)}
  function submit(e){
   e.preventDefault()
@@ -106,14 +107,14 @@ export function SourceTerminal({target:t}){
   <div className="console-top"><I n="terminal" s={15}/><b>{t.tool} MCP</b><span>Terminal preview</span></div>
   <div className="console-scroll scroller" role="log" aria-live="polite">
    <div>{t.cli} · {t.profile}</div>
-   <div className="console-soft">Type status to inspect the connection.</div>
-   {checked&&<><div className="console-command">❯ status</div>
+   <div className="console-soft">{t.cli==='Codex'?'Type /mcp to see available tools.':'Type status to inspect the connection.'}</div>
+   {checked&&<><div className="console-command">❯ {commandHint}</div>
     {t.appOnly&&!setup&&<div className="console-ok">Gmail app · Available in this terminal</div>}
     <div className={ready?'console-ok':'console-issue'}>{t.tool} MCP · {status}</div>
     <div>{ready?'Retry to verify the source.':t.appOnly?'Configure a read-only mail MCP for this profile, then retry.':auth?'Sign in to the original account, then retry.':'Enable the tool for this profile, then retry.'}</div></>}
-   {other&&<div className="console-soft">This preview supports status and clear only.</div>}
+   {other&&<div className="console-soft">Try {commandHint} or clear in this preview.</div>}
   </div>
-  <form onSubmit={submit} autoComplete="off"><b>❯</b><input data-start="" aria-label="Terminal preview command" name="command" autoComplete="off" spellCheck={false} placeholder="status" maxLength={36}/><Btn kind="text" icon="enter" label="Run preview command" type="submit"/></form>
+  <form onSubmit={submit} autoComplete="off"><b>❯</b><input data-start="" aria-label="Terminal preview command" name="command" autoComplete="off" spellCheck={false} placeholder={commandHint} maxLength={36}/><Btn kind="text" icon="enter" label="Run preview command" type="submit"/></form>
  </div>
  <div className="source-actions">
   <Btn icon="plug" kind="soft" onClick={run}>Check MCP</Btn>
