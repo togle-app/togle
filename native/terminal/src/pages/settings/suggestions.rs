@@ -13,6 +13,20 @@ pub(super) struct Suggestions<K> {
 }
 
 impl<K> Suggestions<K> {
+    /// Full-width fields have room for the message below the input. A popup
+    /// with no action would cover the buttons directly under the field.
+    pub(super) fn inline_message(&mut self) -> Option<&'static str> {
+        if self.matches.is_empty() {
+            self.empty.take()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn has_menu(&self) -> bool {
+        !self.matches.is_empty() || self.empty.is_some()
+    }
+
     /// Search the name and the detail, so e.g. “phone” finds a named phone.
     pub fn new(
         label: &str,
@@ -72,12 +86,15 @@ impl<K: Clone> Suggestions<K> {
         let ctx = &input.ctx;
         let popup = id.with("suggestions");
         let changed = ctx.data_mut(|data| {
-            let before = data.get_temp_mut_or_default::<String>(id.with("query"));
-            let changed = *before != self.query;
-            before.clone_from(&self.query);
+            // A signed-in device can arrive after the user finished typing.
+            let before = data.get_temp_mut_or_default::<(String, bool)>(id.with("query"));
+            let available = !self.matches.is_empty();
+            let changed = before.0 != self.query || (available && !before.1);
+            before.0.clone_from(&self.query);
+            before.1 = available;
             changed
         });
-        if self.matches.is_empty() && self.empty.is_none() {
+        if !self.has_menu() {
             Popup::close_id(ctx, popup);
             return None;
         }

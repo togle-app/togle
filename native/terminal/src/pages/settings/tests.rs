@@ -141,6 +141,34 @@ fn opening_the_device_results_keeps_the_keyboard_in_the_search_field() {
 }
 
 #[test]
+fn a_late_device_opens_the_results_and_an_empty_list_keeps_the_actions_clear() {
+    let ready = Cell::new(false);
+    let mut query = String::new();
+    let mut pressed = Vec::new();
+    let mut draw = |ui: &mut egui::Ui| {
+        let choices = if ready.get() {
+            vec![("Studio PC".into(), "Computer · Signed in".into(), 1)]
+        } else {
+            vec![]
+        };
+        let field = Field::new("Device name", &mut query)
+            .suggest("Show devices", choices, Some("No matching devices"))
+            .enter(2);
+        pressed.extend(show_parts(ui, "test", vec![Part::Line(field.into())]));
+    };
+    let mut probe = Probe::new(Density::Desktop);
+    probe.show(&mut draw);
+    assert!(probe.says("No matching devices") && !probe.offers("Show devices"));
+    probe.write("Device name", "stu", &mut draw);
+    ready.set(true);
+    probe.show(&mut draw);
+    assert!(probe.offers("Studio PC") && !probe.says("No matching devices"));
+    probe.key(Key::Enter, &mut draw);
+    assert!(!probe.offers("Studio PC"));
+    assert_eq!(pressed, [1]);
+}
+
+#[test]
 fn typing_opens_suggestions_and_a_click_chooses_one() {
     let mut query = String::new();
     let mut pressed = Vec::new();

@@ -161,7 +161,24 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
     let devices = work.settings.devices.as_mut()?;
     let status = |devices: &Value| reply("device_setup", devices.clone());
     match name {
-        "device_setup" => status(devices),
+        "device_setup" => {
+            let mut current = devices.clone();
+            current["account_devices"] = json!([]);
+            status(&current)
+        }
+        "pairing_devices" => status(devices),
+        "set_device_sharing" => {
+            let id = action["device"].as_str()?;
+            devices["device_sharing"][id] = action["sharing"].clone();
+            devices["shared_project"] = json!(
+                devices["project_sharing"]["folder"].is_string()
+                    || devices["device_sharing"]
+                        .as_object()?
+                        .values()
+                        .any(|v| v["folder"].is_string())
+            );
+            status(devices)
+        }
         "set_project_sharing" => {
             devices["project_sharing"] = action["sharing"].clone();
             devices["shared_project"] = json!(action["sharing"]["folder"].is_string());
@@ -187,6 +204,10 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
                 "approve" => {
                     let joiner = devices["manager"]["invite"].take();
                     let called = joiner["name"].as_str()?;
+                    if devices["device_sharing"].is_object() {
+                        let id = joiner["device"].as_str()?;
+                        devices["device_sharing"][id] = devices["project_sharing"].clone();
+                    }
                     let list = if joiner["role"] == "Phone" {
                         ("phones", phone(called))
                     } else {
@@ -393,24 +414,78 @@ fn tour_settings_devices_shares_one_folder_or_all_projects() {
         return;
     };
     let dialog = crate::file_dialog::MadeUp::over(&tour.ctx);
-    tour.press("Choose folder");
+    tour.press("One folder");
     dialog.choose(["/Users/alex/Code"]);
     tour.see("Share this folder?");
-    tour.scroll(105.);
+    tour.scroll(260.);
     tour.picture("settings-share-folder");
     assert!(tour.host.asked("set_project_sharing").is_empty());
     tour.press("Share folder");
     tour.see("Only /Users/alex/Code");
     tour.press("All projects");
-    dialog.choose(["/Users/alex/Code"]);
     tour.see("Share all projects?");
+    tour.scroll(120.);
+    assert_eq!(dialog.asked().len(), 1);
     tour.press("Share all projects");
     tour.see("All projects. New sessions");
     tour.press("Stop sharing");
     tour.see("Stop sharing projects?");
     tour.press("Stop sharing");
-    tour.see("Off. Paired devices");
+    tour.see("Off. This computer stays online");
     assert_eq!(tour.host.asked("set_project_sharing").len(), 3);
+}
+
+/// Choose what a single recipient sees without applying the choice to everyone.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_settings_devices_limits_sharing_to_the_selected_phone() {
+    let mut status = group();
+    status["phones"] = json!([phone("Pixel")]);
+    status["hosts"] = json!([computer("Studio")]);
+    status["shared_project"] = json!(false);
+    let off = json!({"folder": null, "all_projects": false});
+    status["project_sharing"] = off.clone();
+    status["device_sharing"] = json!({"pixel": off, "studio": off});
+    let Some(mut tour) = devices_of(status) else {
+        return;
+    };
+    let dialog = crate::file_dialog::MadeUp::over(&tour.ctx);
+    tour.press("Pixel Online");
+    tour.see("Share My computer with Pixel");
+    tour.see("Off. This computer stays online");
+    tour.press("One folder");
+    dialog.choose(["/Users/alex/Code"]);
+    tour.see("Pixel will see sessions and chats");
+    assert!(tour.host.asked("set_device_sharing").is_empty());
+    tour.press("Share folder");
+    tour.see("Only /Users/alex/Code");
+    tour.picture("settings-phone-folder");
+    tour.press("All projects");
+    tour.see("Changing this selection resets permissions for this device only.");
+    assert_eq!(dialog.asked().len(), 1);
+    tour.press("Share all projects");
+    tour.see("All projects. New sessions");
+    tour.press("Stop sharing");
+    tour.see("Pixel will lose access");
+    tour.press("Stop sharing");
+    tour.see("Off. This computer stays online");
+    assert!(tour.host.asked("set_project_sharing").is_empty());
+    let sent = tour.host.asked("set_device_sharing");
+    assert_eq!(sent.len(), 3);
+    let actions: Vec<Value> = sent
+        .iter()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert!(actions.iter().all(|a| a["device"] == "pixel"));
+    assert_eq!(
+        actions[0]["sharing"],
+        json!({"folder": "/Users/alex/Code", "all_projects": false})
+    );
+    assert_eq!(
+        actions[1]["sharing"],
+        json!({"folder": "/Users/alex/Code", "all_projects": true})
+    );
+    assert_eq!(actions[2]["sharing"], off);
 }
 
 /// Pairs a phone by its name, as the pictures of the design do.
@@ -439,7 +514,7 @@ fn tour_settings_devices_pairs_a_phone() {
     tour.answers("Personal phone", "Phone");
     tour.picture("dev-pair");
     tour.press("Approve phone");
-    tour.see("Access for Personal phone");
+    tour.see("Share My computer with Personal phone");
     let asked = tour.host.asked("manage_devices");
     assert!(asked.last().unwrap().contains("\"approve\""), "{asked:?}");
     tour.picture("dev-paired");
@@ -494,31 +569,48 @@ fn tour_settings_devices_joins_with_the_suggested_name() {
     assert_ne!(action["replace"], true);
 }
 
-/// Adds a computer and gives it access to this one.
+/// Discover the other computer by its own signed-in name and check it on approval.
 #[test]
 #[ignore = "it needs a home of its own"]
 fn tour_settings_devices_adds_a_computer() {
-    let Some(mut tour) = devices_of(alone()) else {
+    let mut status = alone();
+    status["account_directory"] = json!("ready");
+    status["shared_project"] = json!(false);
+    status["project_sharing"] = json!({"folder": null, "all_projects": false});
+    status["device_sharing"] = json!({});
+    status["account_devices"] = json!([
+        {"name":"DESKTOP-RIVER", "phone":false},
+        {"name":"River phone", "phone":true}
+    ]);
+    let Some(mut tour) = devices_of(status) else {
         return;
     };
     tour.press("Add device");
-    tour.enter("lap");
+    tour.press("Phone");
+    tour.press("Show devices");
+    tour.see("River phone");
+    assert!(!tour.offers("DESKTOP-RIVER"));
+    tour.picture("dev-suggest-phone");
+    tour.press("River phone");
+    assert!(tour.host.asked("create_device_group").is_empty());
+    tour.press("Computer");
+    tour.focus("Device name (optional)");
+    tour.enter("riv");
+    tour.see("DESKTOP-RIVER");
+    assert!(!tour.offers("River phone"));
+    assert!(!tour.host.asked("pairing_devices").is_empty());
     tour.picture("dev-suggest");
-    tour.press("Work laptop");
+    tour.press("DESKTOP-RIVER");
     assert!(tour.host.asked("create_device_group").is_empty());
     tour.picture("dev-add-typed");
     tour.press("Add computer");
-    tour.see("Pairing invitation");
-    tour.answers("Workstation", "Computer");
+    tour.see("Pairing invitation for DESKTOP-RIVER");
+    tour.answers("DESKTOP-RIVER", "Computer");
     tour.press("Approve computer");
-    // It joins with its own name and gets the one that was typed.
-    tour.see("Work laptop Online");
+    tour.see("DESKTOP-RIVER Online");
     let asked = tour.host.asked("manage_devices");
-    let renamed = asked.last().unwrap();
-    assert!(
-        renamed.contains("\"rename\"") && renamed.contains("Work laptop"),
-        "{asked:?}"
-    );
+    assert!(asked.last().unwrap().contains("\"approve\""), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.contains("\"rename\"")));
     tour.picture("dev-two");
     tour.fill("Find a device", "my comp");
     tour.picture("dev-find");
@@ -685,6 +777,7 @@ fn tour_settings_devices_shares_the_inbox_and_usage_with_a_phone() {
         tour.press("Share Inbox with phone");
         tour.rest(0.8);
     }
+    tour.scroll(320.);
     tour.press("Share agent usage");
     tour.rest(0.8);
     let asked = tour.host.asked("set_device_workspace");
