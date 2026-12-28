@@ -735,7 +735,7 @@ mod tests {
                     if step % 16 == 0 {
                         assert!(follows.type_keys(lease, "x").unwrap());
                     }
-                } else if (step + 30 * index as u64) % 100 == 0 {
+                } else if (step + 30 * index as u64).is_multiple_of(100) {
                     let mut note = screen(2 + step / 100, "more", json!({}));
                     note["frame"]["lease"] = json!(lease);
                     assert!(follows.receive(DEVICE, &note, at(step)));
