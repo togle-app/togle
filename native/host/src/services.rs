@@ -22,6 +22,21 @@ pub struct Check {
     to: i64,
     github: Option<Found>,
     app: Option<FromApp>,
+    pub(crate) way: Way,
+}
+
+/// How a check gets to its account.
+#[derive(Clone, Default)]
+pub(crate) struct Way {
+    /// Under whose name the servers of this check are noted.
+    pub owner: String,
+    /// The servers of the profile that a verified check of this job called.
+    pub noted: Vec<String>,
+    /// The servers that this run called.
+    pub called: Vec<String>,
+    /// The account that a server verified, when the person chose an account of
+    /// the app since. The report of the app takes its place.
+    pub replaces: Option<String>,
 }
 
 /// What Togle read through an app of the profile.
@@ -150,6 +165,7 @@ impl Check {
             to: at + 7 * 86_400,
             github: None,
             app: None,
+            way: Way::default(),
         })
     }
 

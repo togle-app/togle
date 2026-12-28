@@ -6,6 +6,7 @@ use super::{
 };
 use serde_json::Value;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
@@ -40,6 +41,8 @@ pub(crate) struct Batch {
     keep: Option<Option<String>>,
     /// The conversation that Codex named.
     thread: Arc<Mutex<Option<String>>>,
+    /// The server of each tool call of this run, by the ID of the call.
+    calls: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Batch {
@@ -128,6 +131,7 @@ impl Batch {
             job: None,
             keep: None,
             thread: Arc::default(),
+            calls: Arc::default(),
         })
     }
 
@@ -144,6 +148,15 @@ impl Batch {
         );
         self.keep = Some(thread);
         Ok(())
+    }
+
+    /// The servers of the profile that this run called a tool of.
+    pub fn called(&self) -> Vec<String> {
+        let Ok(calls) = self.calls.lock() else {
+            return Vec::new();
+        };
+        let servers: BTreeSet<_> = calls.values().cloned().collect();
+        servers.into_iter().collect()
     }
 
     /// The conversation of a run that keeps one, as soon as Codex has named it.
@@ -192,7 +205,8 @@ impl Batch {
             .as_ref()
             .context("Missing CLI profile")?
             .provider;
-        if matches!(rights, Rights::Reading(tools) if !tools.is_empty()) {
+        let reads = matches!(rights, Rights::Reading(tools) if !tools.is_empty());
+        if reads {
             self.keep = None;
         }
         let folder = &self.initial.session.folder;
@@ -211,7 +225,8 @@ impl Batch {
                 None => command.env_remove(name),
             };
         }
-        let keeps = provider == Provider::Codex && self.keep.is_some();
+        // A run that may call tools says which servers it called.
+        let told = provider == Provider::Codex && (reads || self.keep.is_some());
         command.stdout(Stdio::piped()).stderr(match limits {
             Some(_) => Stdio::piped(),
             None => Stdio::null(),
@@ -238,7 +253,7 @@ impl Batch {
                 let limits = limits.unwrap_or_else(|| own().into());
                 command
                     .arg("exec")
-                    .args(exec_line(limits, self.keep.as_ref()))
+                    .args(exec_line(limits, self.keep.as_ref(), told))
                     .stdin(Stdio::piped());
             }
         }
@@ -299,6 +314,7 @@ impl Batch {
             .take()
             .context("Missing scheduled CLI output")?;
         let thread = self.thread.clone();
+        let calls = self.calls.clone();
         std::thread::Builder::new()
             .name("togle-scheduled-cli".into())
             .spawn(move || {
@@ -307,8 +323,8 @@ impl Batch {
                         stdin.write_all(prompt.as_bytes())?;
                     }
                     let mut text = String::new();
-                    if keeps {
-                        text = events(stdout, &thread)?;
+                    if told {
+                        text = events(stdout, &thread, &calls)?;
                     } else {
                         stdout
                             .take((MAX_REPLY + 1) as u64)
@@ -411,14 +427,16 @@ impl Batch {
 
 /// The words of one non-interactive Codex run after `exec`. The prompt comes on
 /// stdin.
-fn exec_line(mut line: Vec<String>, keep: Option<&Option<String>>) -> Vec<String> {
-    if let Some(thread) = keep {
+fn exec_line(mut line: Vec<String>, keep: Option<&Option<String>>, told: bool) -> Vec<String> {
+    if keep.is_some() {
         line.retain(|word| word != "--ephemeral");
-        // Its events name the conversation.
+    }
+    // Its events name the conversation and the servers that it called.
+    if told {
         line.push("--json".into());
-        if let Some(thread) = thread {
-            line.extend(["resume".into(), thread.clone()]);
-        }
+    }
+    if let Some(Some(thread)) = keep {
+        line.extend(["resume".into(), thread.clone()]);
     }
     line.push("-".into());
     line
@@ -429,8 +447,13 @@ fn is_thread(id: &str) -> bool {
     id.len() == 36 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
-/// The answer of a run that prints its events, and the conversation it names.
-fn events(output: impl Read, thread: &Mutex<Option<String>>) -> Result<String> {
+/// The answer of a run that prints its events. It notes the conversation that
+/// the events name, and the server of each tool call that didn't fail.
+fn events(
+    output: impl Read,
+    thread: &Mutex<Option<String>>,
+    calls: &Mutex<BTreeMap<String, String>>,
+) -> Result<String> {
     let mut output = BufReader::new(output);
     let mut line = Vec::new();
     let mut answer = String::new();
@@ -454,6 +477,16 @@ fn events(output: impl Read, thread: &Mutex<Option<String>>) -> Result<String> {
             && let Ok(mut thread) = thread.lock()
         {
             *thread = Some(id.to_owned());
+        }
+        if event["item"]["type"] == "mcp_tool_call"
+            && let Some(id) = event["item"]["id"].as_str()
+            && let Ok(mut calls) = calls.lock()
+        {
+            if event["item"]["status"] == "failed" {
+                calls.remove(id);
+            } else if let Some(server) = event["item"]["server"].as_str() {
+                calls.insert(id.to_owned(), server.to_owned());
+            }
         }
         if event["type"] == "item.completed"
             && event["item"]["type"] == "agent_message"

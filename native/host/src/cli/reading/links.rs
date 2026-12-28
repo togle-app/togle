@@ -48,6 +48,9 @@ struct Entry {
     /// The accounts that wait for the person.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     offered: Vec<Account>,
+    /// The servers of the profile that a verified check called.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    servers: Vec<String>,
 }
 
 pub(crate) struct Links(PathBuf);
@@ -89,9 +92,28 @@ impl Links {
             .filter(|entry| entry.owner == owner))
     }
 
-    /// Whether the app of this job has been asked before.
-    pub fn knows(&self, job: u64, owner: &str) -> Result<bool> {
-        Ok(self.entry(job, owner)?.is_some())
+    /// The servers of the profile that a verified check of this job called.
+    pub fn servers(&self, job: u64, owner: &str) -> Result<Vec<String>> {
+        let entry = self.entry(job, owner)?;
+        Ok(entry.map(|entry| entry.servers).unwrap_or_default())
+    }
+
+    /// Notes the servers that a verified check read through.
+    pub fn keep_servers(&self, job: u64, owner: &str, servers: &[String]) -> Result<()> {
+        self.change(job, owner, |entry| {
+            entry.servers = servers.to_vec();
+            entry.offered.clear();
+        })
+    }
+
+    /// Takes back a question that no longer applies, because the check reads
+    /// through a server.
+    pub fn withdraw(&self, job: u64, owner: &str) -> Result<()> {
+        let asked = self.entry(job, owner)?;
+        if asked.is_some_and(|entry| !entry.offered.is_empty()) {
+            self.change(job, owner, |entry| entry.offered.clear())?;
+        }
+        Ok(())
     }
 
     pub fn bound(&self, job: u64, owner: &str) -> Result<Option<Account>> {
@@ -271,8 +293,8 @@ mod tests {
         ));
         // A removed check takes its choice with it.
         assert!(links.states(&[]).unwrap().is_empty());
-        assert!(!links.knows(7, "work|email").unwrap());
+        assert!(links.bound(7, "work|email").unwrap().is_none());
         std::fs::write(data.path().join(FILE), b"{").unwrap();
-        assert!(links.knows(7, "work|email").is_err());
+        assert!(links.bound(7, "work|email").is_err());
     }
 }

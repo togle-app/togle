@@ -228,10 +228,11 @@ impl Host {
             let mut through_app = None;
             let mut review = String::new();
             let prompt = if let Some(service) = schedule.service {
-                let request = Check::new(service, id, at)?;
+                let mut request = Check::new(service, id, at)?;
                 if repository.is_none() {
                     let folder = &schedule.folder;
-                    through_app = self.app_ask(id, &profile, &home, folder, service, &request)?;
+                    let ask = self.app_ask(id, &profile, &home, folder, service, &mut request)?;
+                    through_app = ask;
                     review.clone_from(&schedule.instructions);
                 }
                 let text = if repository.is_some() {
@@ -241,7 +242,8 @@ impl Host {
                 };
                 rights = Rights::Reading(reading::tools(service));
                 if profile.provider == Provider::Codex {
-                    unlisted = crate::cli::reading::unlisted(&home, service);
+                    let noted = &request.way.noted;
+                    unlisted = crate::cli::reading::unlisted(&home, service, noted);
                 }
                 check = Some(request);
                 text
@@ -423,13 +425,18 @@ impl Host {
                         .context("The service agent did not return a final report")
                         .and_then(|text| request.parse(text))
                     {
-                        Ok(report) => self.workspace.publish_service_check(
-                            job.job,
-                            job.run.clone(),
-                            request,
-                            report,
-                            at,
-                        ),
+                        Ok(report) => {
+                            let run = job.run.clone();
+                            let published = self
+                                .workspace
+                                .publish_service_check(job.job, run, request, report, at);
+                            if published.is_ok() {
+                                let (data, workspace) = (&self.data, &self.workspace);
+                                let (id, run) = (job.job, job.run.id);
+                                app_reading::note_servers(data, workspace, id, run, &request.way);
+                            }
+                            published
+                        }
                         Err(error) => {
                             job.run.state = JobState::Failed;
                             let unlisted = job.unlisted.clone();
@@ -575,6 +582,9 @@ impl JobDispatch {
         };
         match batch.poll() {
             Ok(Some(answer)) => {
+                if let Some(check) = &mut self.check {
+                    check.way.called = batch.called();
+                }
                 self.answer = Some(answer);
                 self.run.state = JobState::Finished;
             }

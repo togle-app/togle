@@ -322,7 +322,7 @@ fn unlisted_with(settings: &str, service: Service) -> Option<String> {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("config.toml");
     fs::write(&file, settings).unwrap();
-    unlisted_in([file].into_iter(), service)
+    unlisted_in([file].into_iter(), service, &[])
 }
 
 #[test]

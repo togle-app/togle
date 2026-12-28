@@ -7,7 +7,8 @@ use crate::{
     cli::reading::{self, Rights, apps, links::Links},
     local,
     server::Host,
-    services::{self, Check},
+    services::{self, Check, Way},
+    workspace::Workspace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -64,7 +65,7 @@ impl Host {
         home: &Path,
         folder: &Path,
         service: Service,
-        check: &Check,
+        check: &mut Check,
     ) -> Result<Option<Through>> {
         let codex = profile.provider == Provider::Codex;
         let Some(app) = apps::app_for(service).filter(|_| codex) else {
@@ -72,12 +73,27 @@ impl Host {
         };
         let links = Links::new(&self.data);
         let owner = owner(&profile.schedule_key(), service);
+        let scope = services::account_scope(service, job);
         let verified = self.workspace.service_account(job);
-        // A check keeps going through a server of the profile only when that
-        // server may hold what it reads.
-        if !links.knows(job, &owner)? && reading::unlisted(home, service).is_none() {
+        let bound = links.bound(job, &owner)?;
+        check.way.owner.clone_from(&owner);
+        check.way.noted = links.servers(job, &owner)?;
+        // A chosen account of the app stays. Until then a check keeps the server
+        // that verified it, or takes one that may hold what it reads.
+        if bound.is_none() && reading::through_server(home, service, &check.way.noted) {
+            links.withdraw(job, &owner)?;
             return Ok(None);
         }
+        // What a server verified gives way to an account that the person chose.
+        check.way.replaces = bound
+            .as_ref()
+            .zip(verified)
+            .filter(|(bound, verified)| services::digest(&scope, &bound.tenant) != *verified)
+            .map(|(_, verified)| verified.to_owned());
+        let server_before = bound.is_none()
+            && verified.is_some()
+            && check.way.noted.is_empty()
+            && reading::has_server(home, "");
         let (from, to) = check.window()?;
         let ask = apps::Ask {
             app,
@@ -89,9 +105,9 @@ impl Host {
             settings: reading::server_arguments(home)?,
             from,
             to,
-            bound: links.bound(job, &owner)?,
-            verified: verified
-                .map(|digest| (services::account_scope(service, job), digest.to_owned())),
+            bound,
+            verified: verified.map(|digest| (scope, digest.to_owned())),
+            server_before,
         };
         Ok(Some((ask, owner)))
     }
@@ -164,20 +180,38 @@ impl Host {
         let service = job.schedule.service.context(CHANGED)?;
         let links = Links::new(&self.data);
         let owner = owner(&job.schedule.profile, service);
+        let previous = links.bound(id, &owner)?;
         let workspace = &mut self.workspace;
         links.choose(id, &owner, offer, key, |account| {
             let scope = services::account_scope(service, id);
             let chosen = services::digest(&scope, &account.tenant);
-            // Reports of another account would refuse this one.
-            if workspace
-                .service_account(id)
-                .is_some_and(|verified| verified != chosen)
-            {
+            // Reports of another account of the app would refuse this one. What
+            // a server read stays, because only the way to it changes.
+            let of_another = previous.is_some_and(|previous| {
+                let last = services::digest(&scope, &previous.tenant);
+                last != chosen && workspace.service_account(id) == Some(last.as_str())
+            });
+            if of_another {
                 workspace.forget_service_account(id)?;
             }
             Ok(())
         })?;
         Ok(Reply::SourceLink(links.state(id, &owner)?))
+    }
+}
+
+/// Notes which servers a check read through, once its verified report is in.
+/// The check goes on reading there while one of them is on, whatever its name
+/// says.
+pub(super) fn note_servers(data: &Path, workspace: &Workspace, job: u64, run: u64, way: &Way) {
+    let verified = workspace.service_account(job).is_some()
+        && workspace
+            .service_report(job)
+            .iter()
+            .any(|report| report.published_run == Some(run));
+    if verified && !way.called.is_empty() && !way.owner.is_empty() {
+        // Without the note the words of the server still count.
+        let _ = Links::new(data).keep_servers(job, &way.owner, &way.called);
     }
 }
 
