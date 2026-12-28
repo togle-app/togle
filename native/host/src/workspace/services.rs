@@ -545,11 +545,10 @@ impl Workspace {
             return self.replace(records);
         }
         if let Some(binding) = report.binding {
-            if records
-                .bindings
-                .get(&job)
-                .is_some_and(|previous| previous != &binding)
-            {
+            if records.bindings.get(&job).is_some_and(|previous| {
+                // The person chose to reach the account another way.
+                previous != &binding && request.way.replaces.as_ref() != Some(previous)
+            }) {
                 run.state = JobState::Failed;
                 run.notice = Some("The connected account changed. Review the CLI profile and create a new connection.".into());
                 *previous_run = run;

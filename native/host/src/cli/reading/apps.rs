@@ -87,6 +87,9 @@ pub(crate) struct Ask {
     pub bound: Option<Account>,
     /// The scope and digest of the account that earlier checks verified.
     pub verified: Option<(String, String)>,
+    /// A server of the profile verified this check before Togle noted which
+    /// one, and a server is on. Where there is no app, it goes on reading there.
+    pub server_before: bool,
 }
 
 #[derive(Debug)]
@@ -796,27 +799,28 @@ fn read(ask: &Ask) -> Result<Answer, Answer> {
             app.not("Togle couldn’t turn off this profile’s other tools, so it didn’t read {app}.")
         );
     }
-    // Where there is no app to read through, a server of the profile may still
-    // hold what the check reads, under a name that Togle can't tell.
-    let absent = |rest: String| {
-        if ask.bound.is_none() && super::has_server(&ask.home, "") {
-            Answer::Not {
-                notice: None,
-                passes: false,
-            }
-        } else {
-            app.absent(&rest)
-        }
+    // Where there is no app to read through, the server that verified the check
+    // may be there under a name that Togle can't tell.
+    let absent = |rest: String| match ask.server_before {
+        true => Answer::Not {
+            notice: None,
+            passes: false,
+        },
+        false => app.absent(&rest),
+    };
+    let kind = match ask.service {
+        Service::Calendar => "calendar",
+        _ => "mail",
     };
     let none = || {
         absent(format!(
-            "and its Codex has no {0} app. Connect {0} with /apps in a Codex terminal, then check again.",
+            "and its Codex has no {0} app. Connect {0} with /apps in a Codex terminal or add a {kind} server to the profile, then check again.",
             app.name
         ))
     };
     if config["features"]["apps"] == false {
         return Err(absent(format!(
-            "and apps are turned off there, so Togle can’t read {} either.",
+            "and apps are turned off there, so Togle can’t read {} either. Turn apps on or add a {kind} server to the profile, then check again.",
             app.name
         )));
     }
