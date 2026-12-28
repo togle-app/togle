@@ -610,6 +610,9 @@ fn a_focused_terminal_accepts_keys_after_repeated_losses_without_a_click() {
     };
     scene.write("one");
     scene.until("the first keys", |scene| scene.got(0) == "one");
+    // The plain Disconnected banner used to wait here for a click.
+    scene.programs[0].pane.follow_failed = true;
+    scene.until("automatic reconnect", |scene| scene.programs[0].pane.runs());
     for (error, keys, expected) in [
         (
             std::io::Error::from(std::io::ErrorKind::ConnectionReset).into(),
@@ -649,6 +652,7 @@ fn a_button_over_a_terminal_gives_the_keyboard_back() {
 
     let pane = &mut scene.programs[0].pane;
     pane.follow_failed = true;
+    pane.message = Some("Unknown session".into());
     scene.frame(Vec::new());
     let button = scene.place("Reconnect").center();
     scene.click(button);

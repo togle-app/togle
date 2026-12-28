@@ -178,6 +178,11 @@ impl Pane {
     pub(crate) fn refresh(&mut self, ctx: &egui::Context) {
         let Some(live) = &mut self.live else { return };
         if self.follow_failed {
+            // A plain Disconnected pane has no refusal to show. Start the
+            // same process check as Reconnect, without resetting a backoff.
+            if self.message.is_none() && !live.ended && !live.recovering() {
+                live.reconnect();
+            }
             match live.recovered(ctx) {
                 Ok(false) => return,
                 Err(error) => {
