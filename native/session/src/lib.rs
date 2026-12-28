@@ -3416,6 +3416,10 @@ pub enum PairedTerminalRequest {
     },
     Input {
         text: String,
+        /// Only when the person types. Older local hosts ignore the
+        /// preference, keeping the original program's geometry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<(u16, u16)>,
     },
     History {
         rows: u32,

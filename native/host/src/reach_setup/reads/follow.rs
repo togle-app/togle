@@ -131,8 +131,13 @@ impl Follows {
         Some(self.all().follows.get(lease)?.live.seen())
     }
 
-    /// Whether there was room for the words. If not, the window keeps them.
+    #[cfg(test)]
     pub fn type_keys(&self, lease: &str, words: &str) -> Result<bool> {
+        self.type_at(lease, words, None)
+    }
+
+    /// Change the preferred size only with an accepted batch of keys.
+    pub fn type_at(&self, lease: &str, words: &str, size: Option<(u16, u16)>) -> Result<bool> {
         let mut all = self.all();
         let follow = all.follows.get_mut(lease);
         let follow = follow.filter(|follow| follow.fault.is_none());
@@ -146,7 +151,11 @@ impl Follows {
         {
             return Ok(false);
         }
-        Ok(follow.live.type_keys(words))
+        let fits = follow.live.type_keys(words);
+        if fits && size.is_some() && !togle_session::Wheel::navigation_only(words) {
+            follow.live.resize(size);
+        }
+        Ok(fits)
     }
 
     /// The requests that go out now, with the device that gets each.

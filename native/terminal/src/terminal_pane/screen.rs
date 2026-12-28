@@ -2135,6 +2135,99 @@ mod tests {
     }
 
     #[test]
+    fn two_desktops_keep_their_own_letters_and_can_read_the_whole_shared_grid() {
+        let mut mac = Stage::new(Wheel::Mouse);
+        let mut pc = Stage::new(Wheel::Mouse);
+        mac.window = vec2(1800., 980.);
+        pc.window = vec2(520., 340.);
+        let mut frame = mac.screen.frame.take().unwrap();
+        frame.rows = vec![vec![frame.rows[0][0].clone(); 205]; 52];
+        frame.cursor = Some((204, 51));
+        for (stage, away) in [(&mut mac, false), (&mut pc, true)] {
+            stage.shows(frame.clone());
+            let look = Look { away, ..LOOK };
+            let letters = stage.letters();
+            let zoom = stage.ctx.zoom_factor();
+            stage.frame(&look, vec![]);
+            // The old fitter shrank the letters only after the host had
+            // kept the other desktop's size for two seconds.
+            stage.time += 3.;
+            let shown = stage.frame(&look, vec![]);
+            let grid = shown.response.rect;
+            let cell = vec2(8., 15.);
+            assert_eq!(grid.size(), vec2(205., 52.) * cell);
+            assert_eq!(stage.letters(), letters);
+            assert_eq!(stage.ctx.zoom_factor(), zoom);
+            let cursor = grid.max - cell * 0.5;
+            assert!(shown.response.interact_rect.contains(cursor));
+            assert_eq!(
+                pointer::hit(&frame, shown.room, grid, cell, cursor)
+                    .unwrap()
+                    .0,
+                (204, 51)
+            );
+        }
+        assert_eq!((mac.screen.viewport.left, mac.screen.viewport.top), (0, 0));
+        assert!(pc.screen.viewport.left > 0 && pc.screen.viewport.top > 0);
+        // A read-only viewer can drag to either edge without sending
+        // mouse input to a full-screen program or changing any other view.
+        let look = Look {
+            away: true,
+            writable: false,
+            ..LOOK
+        };
+        let room = pc.frame(&look, vec![]).room;
+        for at in [
+            room.left_bottom() + vec2(2., -TRACK * 0.5),
+            room.right_top() + vec2(TRACK * 0.5, 2.),
+        ] {
+            let down = pc.frame(&look, vec![Event::PointerMoved(at), button(at, true)]);
+            let up = pc.frame(&look, vec![button(at, false)]);
+            assert!(down.turns.is_empty() && up.turns.is_empty());
+            assert_eq!((down.scroll, up.scroll), (0, 0));
+        }
+        pc.time += 3.;
+        let shown = pc.frame(&look, vec![]);
+        assert_eq!(shown.response.rect.min, room.min);
+        assert_eq!((pc.screen.viewport.left, pc.screen.viewport.top), (0, 0));
+        // A changed cursor brings the typing position back into view.
+        frame.cursor = Some((203, 50));
+        pc.shows(frame);
+        let next = pc.frame(&look, vec![]).response;
+        assert!(next.interact_rect.contains(next.rect.max - vec2(12., 22.5)));
+        assert_eq!((mac.screen.viewport.left, mac.screen.viewport.top), (0, 0));
+    }
+
+    #[test]
+    fn search_reaches_offscreen_columns_and_rows_without_typing_or_resizing() {
+        let mut pc = Stage::new(Wheel::History);
+        let look = Look { away: true, ..LOOK };
+        let mut frame = pc.screen.frame.take().unwrap();
+        frame.rows = vec![vec![frame.rows[0][0].clone(); 121]; 39];
+        for (i, ch) in "needle".chars().enumerate() {
+            frame.rows[37][113 + i].text = ch.into();
+        }
+        pc.shows(frame);
+        pc.rest();
+        let before = pc.told.clone();
+        assert_eq!((pc.screen.viewport.left, pc.screen.viewport.top), (0, 0));
+        pc.screen.look_for_words(0);
+        pc.frame(&look, vec![]);
+        pc.frame(&look, vec![]);
+        let typed = pc.frame(&look, vec![Event::Text("needle".into())]);
+        assert!(typed.words.is_empty());
+        for _ in 0..20 {
+            pc.frame(&look, vec![]);
+        }
+        let shown = pc.frame(&look, vec![]).response;
+        for x in [113., 118.] {
+            let at = shown.rect.min + vec2((x + 0.5) * 8., 37.5 * 15.);
+            assert!(shown.interact_rect.contains(at));
+        }
+        assert_eq!(pc.told, before);
+    }
+
+    #[test]
     fn a_codex_card_keeps_the_editor_size_and_mouse_coordinates_of_every_visible_pixel() {
         let mut stage = Stage::new(Wheel::Mouse);
         stage.screen.pointer = true;

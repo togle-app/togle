@@ -127,6 +127,7 @@ fn view(client: &mut Client, session: u64, mut sequence: u64) -> Result<()> {
     output.write_all(b"\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b[2J")?;
     let input = keyboard()?;
     let mut size = None;
+    let mut different_grid = false;
     let mut revision = None;
     let mut notice: Option<String> = None;
     let mut redraw = true;
@@ -159,6 +160,8 @@ fn view(client: &mut Client, session: u64, mut sequence: u64) -> Result<()> {
             bail!("The original terminal screen is unavailable")
         };
         if let Some(frame) = screen.picture()? {
+            different_grid = frame.rows.len() != usize::from(rows)
+                || frame.rows.first().map_or(0, Vec::len) != usize::from(cols);
             // The shell around this takes a paste as the agent does.
             let whole = screen.view.is_none_or(|view| view.pastes);
             output.write_all(if whole {
@@ -201,13 +204,22 @@ fn view(client: &mut Client, session: u64, mut sequence: u64) -> Result<()> {
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
         interval = Duration::from_millis(20);
+        let typing = different_grid
+            && !std::str::from_utf8(&bytes).is_ok_and(togle_session::Wheel::navigation_only);
         let reply = checked(client.call(Action::Input {
             session,
             sequence,
             bytes,
         })?)?;
         notice = match reply {
-            Reply::Queued => None,
+            Reply::Queued => {
+                // A paired writer can hold the grid when Hand back opens.
+                // Reclaim it after local typing, never just from viewing it.
+                if typing {
+                    size = None;
+                }
+                None
+            }
             Reply::InputNotice(note) => Some(note),
             _ => bail!("The terminal did not confirm the last keys. Reopen the original item."),
         };

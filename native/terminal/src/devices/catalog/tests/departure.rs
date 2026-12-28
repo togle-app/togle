@@ -23,7 +23,7 @@ impl TerminalClient for Connection {
         Ok(match action {
             Action::PairedTerminal {
                 handle,
-                request: PairedTerminalRequest::Input { text },
+                request: PairedTerminalRequest::Input { text, .. },
             } => {
                 self.received.push((handle, text));
                 self.waiting = true;

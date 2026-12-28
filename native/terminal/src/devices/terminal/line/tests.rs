@@ -219,10 +219,7 @@ impl Net {
         };
         match request {
             PairedTerminalRequest::Follow { size } => {
-                if let Some((cols, rows)) = size.filter(|_| size != far.asked_size) {
-                    far.asked_size = size;
-                    far.there.push_back((there, Way::Size(cols, rows)));
-                }
+                assert!(size.is_none(), "a passive view must not send a size");
                 let mut news = None;
                 while far.back.front().is_some_and(|(at, _)| *at <= now) {
                     news = far.back.pop_front().map(|(_, view)| view);
@@ -232,7 +229,12 @@ impl Net {
                 }
                 news.map_or(Reply::DeviceReadPending, Reply::PairedTerminal)
             }
-            PairedTerminalRequest::Input { text } => {
+            PairedTerminalRequest::Input { text, size } => {
+                if let Some((cols, rows)) = size.filter(|_| size != far.asked_size && !self.refuses)
+                {
+                    far.asked_size = size;
+                    far.there.push_back((there, Way::Size(cols, rows)));
+                }
                 far.there.push_back((there, Way::Keys(text)));
                 Reply::Ok
             }
@@ -339,11 +341,10 @@ impl Scene {
             let panes = &scene.group.panes;
             panes.len() == scene.net().far.len() && panes.values().all(|p| p.screen.frame.is_some())
         });
-        // The pane told its size, and the program drew itself for it.
-        scene.until("its own size", |scene| {
-            let net = scene.net();
-            net.far.iter().all(|far| Some(far.size) == far.asked_size)
+        scene.until("measured panes", |scene| {
+            scene.group.panes.values().all(|pane| pane.size.is_some())
         });
+        assert!(scene.net().far.iter().all(|far| far.asked_size.is_none()));
         scene.rest(Duration::from_millis(2 * delay + 100));
         scene.click(pos2(200., 200.));
         Some(scene)
@@ -518,7 +519,7 @@ fn a_thread_that_fails_tells_its_panes_and_serves_the_next_question() {
         Ok(Box::new(move |action| match action {
             Action::Tasks => panic!("made up"),
             Action::PairedTerminal {
-                request: PairedTerminalRequest::Input { text },
+                request: PairedTerminalRequest::Input { text, .. },
                 ..
             } => {
                 typed.lock().unwrap().push(text);
@@ -531,7 +532,10 @@ fn a_thread_that_fails_tells_its_panes_and_serves_the_next_question() {
     let pane = |request| Action::PairedTerminal { handle: 7, request };
     let follow = || pane(PairedTerminalRequest::Follow { size: None });
     assert!(matches!(line.call(follow()), Ok(Reply::DeviceReadPending)));
-    let key = pane(PairedTerminalRequest::Input { text: "a".into() });
+    let key = pane(PairedTerminalRequest::Input {
+        text: "a".into(),
+        size: None,
+    });
     assert!(matches!(line.call(key), Ok(Reply::Ok)));
     Held::until(|| line.arrived(7).then_some(()));
     assert!(line.call(follow()).is_err(), "the pane connects again");

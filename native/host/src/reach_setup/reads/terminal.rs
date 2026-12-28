@@ -235,9 +235,9 @@ impl Reads {
                 }
                 return Ok(news.map_or(Reply::DeviceReadPending, |news| news.view(handle)));
             }
-            PairedTerminalRequest::Input { text } if lease.live => {
+            PairedTerminalRequest::Input { text, size } if lease.live => {
                 ensure!(valid_input(&text), "Invalid terminal input");
-                let fits = self.follows.type_keys(&lease.remote, &text)?;
+                let fits = self.follows.type_at(&lease.remote, &text, size)?;
                 self.signal.raise();
                 return Ok(match fits {
                     true => Reply::Ok,
@@ -298,11 +298,11 @@ impl Reads {
                 }
                 note
             }
-            PairedTerminalRequest::Input { text } => {
+            PairedTerminalRequest::Input { text, size } => {
                 ensure!(valid_input(&text), "Invalid terminal input");
                 sequence = sequence.checked_add(1).context("Reopen the terminal")?;
                 let mut note = json!({"op": "sync", "lease": lease.remote, "from": lease.revision, "sequence": sequence, "input": text});
-                if let Some((cols, rows)) = lease.size
+                if let Some((cols, rows)) = size.or(lease.size)
                     && !Wheel::navigation_only(&text)
                 {
                     note["size"] = json!({"cols": cols, "rows": rows});
@@ -719,13 +719,21 @@ mod tests {
             assert_eq!(keep["op"], "keep");
             assert!(keep.get("size").is_none());
         }
-        let input = |text: &str| PairedTerminalRequest::Input { text: text.into() };
+        let input = |text: &str| PairedTerminalRequest::Input {
+            text: text.into(),
+            size: None,
+        };
         assert!(post(input("\x1b[<64;5;10M"))?.get("size").is_none());
         for key in ["a", "\r"] {
             let sync = post(input(key))?;
             assert_eq!(sync["op"], "sync");
             assert_eq!(sync["size"], json!({"cols":120,"rows":32}));
         }
+        let sized = post(PairedTerminalRequest::Input {
+            text: "y".into(),
+            size: Some((111, 42)),
+        })?;
+        assert_eq!(sized["size"], json!({"cols":111,"rows":42}));
         Ok(())
     }
 

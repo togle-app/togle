@@ -162,6 +162,8 @@ impl Pane {
             after(ctx, wait);
             return None;
         }
+        // Line uses this only for local polling frequency. It never
+        // forwards the measurement to the host on a Follow.
         let request = PairedTerminalRequest::Follow { size };
         let mut panes = None;
         let mut empty = false;
@@ -227,9 +229,7 @@ impl Pane {
                 .filter(|_| self.live.on && !self.read_only && !reads)
         {
             let end = piece(&self.input);
-            let request = PairedTerminalRequest::Input {
-                text: self.input[..end].to_owned(),
-            };
+            let request = self.keys(self.input[..end].to_owned());
             match client.call(Action::PairedTerminal { handle, request }) {
                 Ok(Reply::Ok) => {
                     self.input.drain(..end);
@@ -453,7 +453,7 @@ mod tests {
                 {
                     Reply::Error("The other computer disconnected".into())
                 }
-                PairedTerminalRequest::Input { text } => {
+                PairedTerminalRequest::Input { text, .. } => {
                     self.typed.push_str(&text);
                     if self.lose_receipt {
                         return Err(std::io::ErrorKind::ConnectionReset.into());

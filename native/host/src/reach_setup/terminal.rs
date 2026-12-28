@@ -566,6 +566,9 @@ impl Terminals {
         if let Some(refusal) = lease.retry(state, peer.pass.role, now, look)? {
             return Ok(Some(refusal.into()));
         }
+        // A retry can have accepted the keys and resized the process.
+        // Never publish a picture of the previous grid after that handoff.
+        let coming = coming.filter(|coming| coming.shows(&state.process));
         let (compressed, before) = (lease.compressed, lease.sent.clone());
         let here = Arc::downgrade(&lease.here);
         let types = lease.types(now);

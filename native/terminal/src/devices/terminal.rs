@@ -356,6 +356,11 @@ impl Terminals {
 }
 
 impl Pane {
+    fn keys(&self, text: String) -> PairedTerminalRequest {
+        let size = self.size.filter(|_| !Wheel::navigation_only(&text));
+        PairedTerminalRequest::Input { text, size }
+    }
+
     fn needs_drain(&self) -> bool {
         self.writing
             || self.live.sending
@@ -522,9 +527,8 @@ impl Pane {
                 self.sent(end);
                 self.echo = Some(0);
                 self.writing = true;
-                PairedTerminalRequest::Input {
-                    text: self.input.drain(..end).collect(),
-                }
+                let text = self.input.drain(..end).collect();
+                self.keys(text)
             } else {
                 if let Some(wait) = self
                     .next_poll
@@ -534,8 +538,9 @@ impl Pane {
                     return None;
                 }
                 if self.history == 0 {
-                    let size = self.size.filter(|_| visible && !self.read_only);
-                    PairedTerminalRequest::Read { size }
+                    // An older local host would relay this size as a
+                    // resize, even for someone merely reading the pane.
+                    PairedTerminalRequest::Read { size: None }
                 } else {
                     self.back(self.history)
                 }
@@ -1759,7 +1764,7 @@ mod tests {
                     far.actions.last(),
                     Some(Action::PairedTerminal {
                         handle: 6,
-                        request: PairedTerminalRequest::Input { text },
+                        request: PairedTerminalRequest::Input { text, .. },
                     }) if text == "waiting"
                 ));
             }
@@ -1943,7 +1948,7 @@ mod tests {
     }
 
     #[test]
-    fn a_visible_pane_asks_for_its_own_size() {
+    fn a_polling_pane_only_sends_dimensions_with_real_keys() {
         let ctx = egui::Context::default();
         let asks = |visible, read_only| {
             let mut pane = Pane {
@@ -1967,9 +1972,20 @@ mod tests {
                 action => panic!("Unexpected {action:?}"),
             }
         };
-        assert_eq!(asks(true, false), Some((220, 64)));
+        assert_eq!(asks(true, false), None);
         assert_eq!(asks(false, false), None);
         assert_eq!(asks(true, true), None, "a stopped program keeps its size");
+        let pane = Pane {
+            size: Some((220, 64)),
+            ..open_pane()
+        };
+        for (keys, expected) in [("z", pane.size), ("\x1b[<64;5;10M", None)] {
+            let PairedTerminalRequest::Input { text, size } = pane.keys(keys.into()) else {
+                unreachable!()
+            };
+            assert_eq!(text, keys);
+            assert_eq!(size, expected);
+        }
     }
 
     #[test]

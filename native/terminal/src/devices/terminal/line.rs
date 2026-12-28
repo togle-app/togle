@@ -49,10 +49,16 @@ type Answer = io::Result<Reply>;
 type Host = Box<dyn FnMut(Action) -> Answer + Send>;
 type Connect = Box<dyn FnMut() -> io::Result<Host> + Send>;
 
+#[derive(Clone)]
+struct Batch {
+    text: String,
+    size: Option<(u16, u16)>,
+}
+
 enum Job {
     /// The answer comes later, under a ticket of this window.
     Ask(u64, Box<Action>),
-    Keys(u64, String),
+    Keys(u64, Batch),
     /// Look whether something came.
     Look,
     Close(u64),
@@ -249,7 +255,7 @@ impl TerminalClient for Line {
                 }
                 news.unwrap_or(Ok(Reply::DeviceReadPending))
             }
-            PairedTerminalRequest::Input { text } => {
+            PairedTerminalRequest::Input { text, size } => {
                 let lease = shared.leases.entry(handle).or_default();
                 if lease.left.is_some() {
                     let news = lease.news.take();
@@ -260,7 +266,7 @@ impl TerminalClient for Line {
                 }
                 lease.unsent += text.len();
                 lease.typed = Some(Instant::now());
-                send(Job::Keys(handle, text))?;
+                send(Job::Keys(handle, Batch { text, size }))?;
                 Ok(Reply::Ok)
             }
             PairedTerminalRequest::Close => {
@@ -313,7 +319,7 @@ impl Shared {
 /// The keys of one terminal that the host has not taken yet.
 #[derive(Default)]
 struct Keys {
-    waiting: VecDeque<String>,
+    waiting: VecDeque<Batch>,
     /// The host took the start of them.
     partly: bool,
     /// The first ones are on their way, without a receipt.
@@ -500,7 +506,7 @@ impl Worker {
             let left = match (keys.unsure, keys.partly) {
                 (true, _) => Err(UNSURE.to_owned()),
                 (_, true) => Err(PARTLY.to_owned()),
-                _ => Ok(keys.waiting.into_iter().collect()),
+                _ => Ok(keys.waiting.into_iter().map(|batch| batch.text).collect()),
             };
             lease.left.get_or_insert(left);
             shared.news(handle, answer);
@@ -518,11 +524,11 @@ impl Worker {
     /// Sends the keys in their order, until the host has no room.
     fn type_keys(&mut self, handle: u64) {
         while let Some(keys) = self.keys.get_mut(&handle)
-            && let Some(text) = keys.waiting.front().cloned()
+            && let Some(Batch { text, size }) = keys.waiting.front().cloned()
         {
             keys.unsure = true;
             let bytes = text.len();
-            let request = PairedTerminalRequest::Input { text };
+            let request = PairedTerminalRequest::Input { text, size };
             let answer = self.call(Action::PairedTerminal { handle, request });
             // After an error `call` told the pane already.
             let Some(keys) = self.keys.get_mut(&handle) else {
@@ -558,12 +564,14 @@ impl Worker {
             let next = lease.next(self.looked.get(handle).copied(), now);
             if next.is_some_and(|at| at <= now) {
                 lease.wanted = false;
-                due.push((*handle, lease.size));
+                due.push(*handle);
             }
         }
-        for (handle, size) in due {
+        for handle in due {
             self.looked.insert(handle, Instant::now());
-            let request = PairedTerminalRequest::Follow { size };
+            // Opening, repainting and focus changes must be safe even on
+            // an older local host that would relay a size right away.
+            let request = PairedTerminalRequest::Follow { size: None };
             match self.call(Action::PairedTerminal { handle, request }) {
                 Ok(Reply::DeviceReadPending) => {}
                 Ok(view @ Reply::PairedTerminal(_)) => self.shared().news(handle, Ok(view)),
