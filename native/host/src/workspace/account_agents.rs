@@ -7,7 +7,7 @@ use super::Workspace;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use togle_session::{Provider, ScheduledJob, source_links::SourceLink};
+use togle_session::{Provider, ScheduledJob};
 
 /// What was verified about the account that a check reads. It holds
 /// fingerprints, never an address.
@@ -76,6 +76,10 @@ pub(crate) struct AccountAgent {
     pub provider: Provider,
     /// The ID of the CLI profile.
     pub profile: String,
+    /// The last check that started is part of its conversation. One whose
+    /// agent held mail or calendar tools is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
     /// Every conversation that it had, so that none of them shows up as one
     /// that someone else started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -120,12 +124,9 @@ impl Workspace {
 }
 
 impl Workspace {
-    pub(crate) fn source_identity(&self, job: u64) -> Identity {
-        let jobs = self.scheduled_jobs(super::now());
-        let link = match jobs.source_links.get(&job) {
-            Some(SourceLink::Bound { name }) => Some(fingerprint(name)),
-            _ => None,
-        };
+    /// `link` stands for the account of an app that the person picked.
+    pub(crate) fn source_identity(&self, job: u64, link: Option<&str>) -> Identity {
+        let link = link.map(fingerprint);
         // A GitHub check reads one repository.
         let repository = || self.records.github.get(&job).map(|source| &source.repository);
         let account = self.records.bindings.get(&job).or_else(repository);

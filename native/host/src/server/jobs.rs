@@ -42,6 +42,11 @@ pub(super) struct JobDispatch {
     trouble: Option<Trouble>,
     /// The run belongs to an account agent.
     account: Option<AccountRun>,
+    /// While Togle reads an app of the profile. The agent starts with what
+    /// came back.
+    app: Option<app_reading::AppRead>,
+    /// The app wasn't read, and whether another try may work.
+    refused: Option<bool>,
 }
 
 /// Store a fingerprint of the reviewed input and host setup. No credential
@@ -217,6 +222,7 @@ impl Host {
         let mut unlisted = None;
         let mut looks = None;
         let mut account = None;
+        let mut app = None;
         // Send while the host still holds the reviewed grant. The child
         // reads stdin and will never receive a second copy of this prompt.
         let started = (|| -> Result<()> {
@@ -226,8 +232,15 @@ impl Host {
             let private = schedule.service.is_some() || meeting.is_some();
             let repository = self.workspace.github_repository(id).map(str::to_owned);
             let mut rights = Rights::Profile;
+            let mut through_app = None;
+            let mut review = String::new();
             let prompt = if let Some(service) = schedule.service {
                 let request = Check::new(service, id, at)?;
+                if repository.is_none() {
+                    let folder = &schedule.folder;
+                    through_app = self.app_ask(id, &profile, &home, folder, service, &request)?;
+                    review.clone_from(&schedule.instructions);
+                }
                 let text = if repository.is_some() {
                     schedule.instructions
                 } else {
@@ -264,9 +277,12 @@ impl Host {
                 operation.keep_conversation(thread)?;
                 account = Some(run);
             }
-            match repository {
-                Some(repository) => looks = Some((github::fetch(repository)?, prompt)),
-                None => operation.send(prompt, rights)?,
+            match (repository, through_app) {
+                (Some(repository), _) => looks = Some((github::fetch(repository)?, prompt)),
+                (None, Some(ask)) => {
+                    app = Some(app_reading::AppRead::start(ask, review, (prompt, rights))?);
+                }
+                (None, None) => operation.send(prompt, rights)?,
             }
             Ok(())
         })();
@@ -299,6 +315,8 @@ impl Host {
                     looks,
                     trouble: None,
                     account,
+                    app,
+                    refused: None,
                 },
             );
         }
@@ -373,6 +391,7 @@ impl Host {
         }
         self.tell_from_github();
         self.note_account_threads();
+        self.tell_from_apps();
         #[cfg(feature = "reach-setup")]
         self.remote_signins.retain(|_, login| {
             login.active();
@@ -416,6 +435,7 @@ impl Host {
                             job: job.job,
                             run,
                             thread: batch.conversation(),
+                            kept: batch.kept(),
                             failed: job.run.state == JobState::Failed,
                             other,
                         });
@@ -461,6 +481,9 @@ impl Host {
                 } else if let Some(trouble) = job.trouble {
                     self.workspace
                         .fail_github_check(job.job, job.run.clone(), trouble)
+                } else if let Some(passes) = job.refused {
+                    self.workspace
+                        .fail_service_check(job.job, job.run.clone(), passes)
                 } else if job.run.state == JobState::Finished
                     && let Some(meeting) = job.meeting
                 {
@@ -580,7 +603,7 @@ impl JobDispatch {
     }
 
     fn advance(&mut self) {
-        if self.looks.is_some() {
+        if self.looks.is_some() || self.app.is_some() {
             return;
         }
         let Some(batch) = self.batch.as_mut() else {
@@ -601,6 +624,7 @@ impl JobDispatch {
     }
 }
 
+mod app_reading;
 #[cfg(test)]
 mod unwatched;
 
@@ -625,7 +649,7 @@ mod tests {
                 workspace.connect_service(profile, service, folder.path().into(), true, at)?;
             let back = at + 7 * 86_400;
             // A new connection cannot catch up before its first verified read.
-            assert!(workspace.due(back).is_none());
+            assert!(workspace.due(back, &Default::default()).is_none());
             let (_, mut run) = workspace.claim(job.id, job.version, at, false, None)?;
             run.state = JobState::Finished;
             let rows = match service {
@@ -647,7 +671,7 @@ mod tests {
             )?;
             drop(workspace);
             let mut workspace = Workspace::open(folder.path())?;
-            let due = workspace.due(back).expect("an overdue service check");
+            let due = workspace.due(back, &Default::default()).expect("an overdue service check");
             assert!(!missed(&due, back));
             let (_, mut run) = workspace.claim(due.id, due.version, back, true, None)?;
             assert_eq!(run.at, back);
@@ -656,12 +680,12 @@ mod tests {
             run.state = JobState::Failed;
             workspace.fail_service_check(job.id, run, true)?;
             assert_eq!(workspace.service_report(job.id)[0].updated_at, at);
-            assert!(workspace.due(back).is_none());
+            assert!(workspace.due(back, &Default::default()).is_none());
             let next = workspace.scheduled_jobs(back).jobs[0].next_at.unwrap();
             assert!(next > back);
-            let job = workspace.due(next).expect("the next recurring check");
+            let job = workspace.due(next, &Default::default()).expect("the next recurring check");
             workspace.enable_job(job.id, job.version, false, next)?;
-            assert!(workspace.due(next + 86_400).is_none());
+            assert!(workspace.due(next + 86_400, &Default::default()).is_none());
         }
         Ok(())
     }

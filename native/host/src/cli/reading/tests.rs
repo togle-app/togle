@@ -47,6 +47,38 @@ enabled_tools = ["send_message"]
 }
 
 #[test]
+fn a_read_through_an_app_starts_without_anything_else_that_acts() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let settings = r#"
+profile = "work"
+sandbox_mode = "danger-full-access"
+[features]
+apps = true
+plugins = true
+[mcp_servers.other]
+command = "server"
+"#;
+    fs::write(&file, settings).unwrap();
+    let line = server([file].into_iter()).unwrap();
+    assert_eq!(line[..2], ["--disable", "shell_tool"]);
+    assert!(line[2..].chunks(2).all(|pair| pair[0] == "-c"));
+    // Whether apps are on stays as the person has it.
+    assert!(after(&line, "features.apps=").is_empty());
+    assert!(after(&line, "profiles.work.features.apps=").is_empty());
+    for feature in ["plugins", "hooks", "unified_exec", "shell_snapshot"] {
+        assert_eq!(after(&line, &format!("features.{feature}=")), ["false"]);
+    }
+    assert_eq!(
+        after(&line, "profiles.work.features.shell_tool="),
+        ["false"]
+    );
+    assert_eq!(after(&line, "mcp_servers."), ["other.enabled=false"]);
+    assert_eq!(after(&line, "sandbox_mode="), [r#""read-only""#]);
+    assert_eq!(after(&line, "approval_policy="), [r#""never""#]);
+}
+
+#[test]
 fn codex_gets_the_listed_tools_of_its_servers_and_nothing_else() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("config.toml");

@@ -25,4 +25,7 @@ pub struct Row {
     /// view.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check_waits: bool,
+    /// The last check of this account is part of its conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }

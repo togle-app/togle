@@ -41,6 +41,8 @@ pub(super) struct Over {
     pub failed: bool,
     /// It found another account than the one that the check read before.
     pub other: bool,
+    /// Whether Codex keeps its conversation, once it started.
+    pub kept: Option<bool>,
 }
 
 fn name_thread(threads: &mut Vec<String>, thread: &str) {
@@ -57,6 +59,16 @@ fn key(job: &ScheduledJob) -> String {
 }
 
 impl Host {
+    /// What is verified about the account that this check reads.
+    fn identity(&self, job: &ScheduledJob) -> Identity {
+        // A connection and the address behind it, whatever it is called.
+        let link = self.bound_account(job).map(|account| {
+            let parts = (account.link, account.profile, account.address);
+            serde_json::to_string(&parts).expect("three names")
+        });
+        self.workspace.source_identity(job.id, link.as_deref())
+    }
+
     /// "Open terminal": shows the terminal that the account has, or starts it
     /// once. `again` gives up a conversation that can't open any more.
     pub(super) fn open_account_agent(&mut self, job: u64, again: bool) -> Result<Reply> {
@@ -66,7 +78,7 @@ impl Host {
         ensure!(profile.provider != Provider::Hermes, cli::NO_HERMES);
         // What a change of account leaves behind stays hidden.
         self.note_account_threads();
-        let identity = self.workspace.source_identity(job.id);
+        let identity = self.identity(&job);
         let known = self.account_agent_of(&key, &identity)?;
         if let Some(known) = &known
             && !known.identity.differs(&identity)
@@ -131,6 +143,7 @@ impl Host {
             identity,
             former,
             closed: false,
+            kept: false,
             provider,
             profile: profile.id,
             threads,
@@ -151,7 +164,7 @@ impl Host {
         }
         let job = self.workspace.check_job(job)?;
         self.note_account_threads();
-        let identity = self.workspace.source_identity(job.id);
+        let identity = self.identity(&job);
         // Without its agent the check starts a conversation of its own.
         let agent = self.account_agent_of(&key(&job), &identity).ok().flatten();
         let agent = agent.filter(|agent| !agent.closed && !agent.identity.differs(&identity));
@@ -164,14 +177,21 @@ impl Host {
     /// Keeps the conversation of a check that is over for its account agent,
     /// and out of every list of sessions.
     pub(super) fn check_is_over(&mut self, over: Over) {
-        let Over { job, run, thread, failed, other } = over;
+        let Over {
+            job,
+            run,
+            thread,
+            failed,
+            other,
+            kept,
+        } = over;
         let Some(job) = self.workspace.check_job(job) else {
             return;
         };
         let key = key(&job);
         // The person can pick another account while the check runs. What it
         // read stays with the account that it was asked to read.
-        let now = self.workspace.source_identity(job.id);
+        let now = self.identity(&job);
         let identity = match run.identity.differs(&now) {
             true => run.identity,
             false => run.identity.and(&now),
@@ -180,12 +200,12 @@ impl Host {
             // The folder of the checks is hidden too, so a miss shows nothing.
             let _ = self.keep_account_thread(&job, &key, identity, thread);
         }
-        // Codex names a conversation before it works in it, so one that it
-        // was to go on with and never named can't be opened.
-        if (other || failed && run.resumed && thread.is_none())
-            && let Some(mut agent) = self.workspace.account_agent(&key).cloned()
-        {
-            agent.closed = true;
+        if let Some(mut agent) = self.workspace.account_agent(&key).cloned() {
+            // Codex names a conversation before it works in it, so one that it
+            // was to go on with and never named can't be opened.
+            let lost = failed && run.resumed && kept == Some(true) && thread.is_none();
+            agent.closed |= other || lost;
+            agent.kept = kept.unwrap_or(agent.kept);
             let _ = self.workspace.keep_account_agent(&key, agent);
         }
     }
@@ -248,6 +268,7 @@ impl Host {
             identity,
             former,
             closed: false,
+            kept: false,
             provider: profile.provider,
             profile: profile.id,
             threads,
@@ -340,6 +361,7 @@ impl Host {
             job: agent.job,
             session,
             check_waits,
+            kept: agent.kept,
         })
     }
 

@@ -396,7 +396,7 @@ impl Host {
                 meeting_reviews: cfg!(feature = "reach-setup"),
                 meeting_requests: cfg!(feature = "geni-api"),
                 meeting_results: cfg!(feature = "geni-api"),
-                source_links: false,
+                source_links: true,
                 account_agents: true,
                 voice: cfg!(feature = "voice"),
                 take_over: true,
@@ -1051,9 +1051,7 @@ impl Host {
                     linked,
                 )?))
             }
-            Action::ScheduledJobs => Ok(Reply::ScheduledJobs(
-                self.workspace.scheduled_jobs(crate::workspace::now()),
-            )),
+            Action::ScheduledJobs => Ok(Reply::ScheduledJobs(self.listed_jobs())),
             Action::ServiceReports { job } => {
                 Ok(Reply::ServiceReports(self.workspace.service_report(job)))
             }
@@ -1397,9 +1395,12 @@ impl Host {
             }
             Action::OpenAccountAgent { job, again } => self.open_account_agent(job, again),
             Action::AccountAgents => Ok(Reply::AccountAgents(self.account_agent_rows())),
-            Action::ChooseSourceLink { .. } => {
-                anyhow::bail!(togle_session::source_links::CHANGED)
-            }
+            Action::ChooseSourceLink {
+                job,
+                version,
+                offer,
+                key,
+            } => self.choose_source_link(job, version, &offer, &key),
             Action::EndChecks { id, version } => {
                 self.workspace.end_checks(id, version)?;
                 Ok(Reply::Ok)

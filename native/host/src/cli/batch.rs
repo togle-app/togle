@@ -134,6 +134,8 @@ impl Batch {
 
     /// Codex keeps the conversation of this run, and goes on with `thread` when
     /// there is one. Call it before [`Batch::send`]. Other programs ignore it.
+    /// A run whose agent holds tools isn't kept, because its history would
+    /// hold all that they return.
     pub fn keep_conversation(&mut self, thread: Option<String>) -> Result<()> {
         ensure!(self.reader.is_none(), "This schedule already started");
         ensure!(
@@ -142,6 +144,12 @@ impl Batch {
         );
         self.keep = Some(thread);
         Ok(())
+    }
+
+    /// Whether Codex keeps the conversation of this run: `None` until the run
+    /// starts.
+    pub fn kept(&self) -> Option<bool> {
+        self.reader.as_ref().map(|_| self.keep.is_some())
     }
 
     /// The conversation of a run that keeps one, as soon as Codex has named it.
@@ -189,6 +197,9 @@ impl Batch {
             .as_ref()
             .context("Missing CLI profile")?
             .provider;
+        if matches!(rights, Rights::Reading(tools) if !tools.is_empty()) {
+            self.keep = None;
+        }
         let folder = &self.initial.session.folder;
         let (folder, limits) = match rights {
             Rights::Profile => (folder.clone(), None),

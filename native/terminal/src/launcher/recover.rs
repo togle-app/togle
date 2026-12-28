@@ -9,7 +9,7 @@ use crate::{
 };
 use eframe::egui;
 use togle_native_terminal::{pages::recover::ACCESS, view::Look};
-use togle_session::{Action, Provider, Reply, account_agents};
+use togle_session::{Action, Reply, account_agents};
 
 const SILENT: &str = "Togle did not answer, so no terminal was opened. Try again.";
 
@@ -125,12 +125,12 @@ impl Launcher {
                 let answer = Answer::Gone(words);
                 self.asked_account = Some(Asked { answer, ..asked });
             }
-            Ok(Reply::Error(words)) => self.no_terminal(asked, words),
-            Ok(_) | Err(_) => self.no_terminal(asked, SILENT.to_owned()),
+            Ok(Reply::Error(words)) => self.not_opened(asked, words),
+            Ok(_) | Err(_) => self.not_opened(asked, SILENT.to_owned()),
         }
     }
 
-    fn no_terminal(&mut self, asked: Asked, words: String) {
+    fn not_opened(&mut self, asked: Asked, words: String) {
         let panel = match asked.calendar {
             true => &mut self.meetings,
             false => &mut self.inbox,
@@ -215,10 +215,9 @@ impl Launcher {
             false => &self.inbox,
         };
         let row = self.account_agents.row(front.session);
-        let profile = row.and_then(|row| row.session.cli.as_ref());
-        let history = match profile.map(|profile| profile.provider) {
-            Some(Provider::Codex) => "Codex keeps each new check of this account here.",
-            _ => "The checks are not part of this conversation. Details shows the last one.",
+        let history = match row.is_some_and(|row| row.kept) {
+            true => "Codex keeps each new check of this account here.",
+            false => "The last check is not part of this conversation. Details shows what it said.",
         };
         let mut words = format!(
             "This is the agent for {}. Togle starts it without tools for this account and runs the checks itself. {history}",

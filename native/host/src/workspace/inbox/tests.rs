@@ -140,7 +140,7 @@ fn an_agent_whose_checks_end_stays_connected_with_its_report_and_chat() -> Resul
     let mut ws = Workspace::open(root.path())?;
     let (ended, enabled, now) = saved(&ws);
     assert!(ended && !enabled && now > on.version);
-    assert!(ws.due(i64::MAX).is_none());
+    assert!(ws.due(i64::MAX, &Default::default()).is_none());
     assert_eq!(ws.inbox_unread(), 2);
     assert_eq!(ws.inbox_discussion(target(&ws, job, Some(0)))?.turns, turns);
 
@@ -191,7 +191,7 @@ fn a_removed_agent_takes_its_updates_and_chat_and_only_its_task_stays() -> Resul
     assert!(ws.records.tasks.iter().any(|row| row.id == task));
 
     // Neither the clock nor a late answer of the last check brings it back.
-    assert!(ws.due(i64::MAX).is_none());
+    assert!(ws.due(i64::MAX, &Default::default()).is_none());
     assert!(ws.update_run(run).is_err());
     let again = ws.connect_service(
         AgentProfile {
