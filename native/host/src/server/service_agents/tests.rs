@@ -11,6 +11,19 @@ use togle_session::{InboxItem, JobState, ServiceRows};
 
 const CHILD: &str = "TOGLE_TEST_SERVICE_CHILD";
 
+/// Profile discovery requires an executable, even when no agent starts.
+/// Give each test its own so discovery never falls back to an installed CLI.
+pub(super) fn pretend_codex(folder: &Path) -> Result<PathBuf> {
+    let program = folder.join("codex.exe");
+    fs::write(&program, b"#!/bin/sh\nexit 1\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(program)
+}
+
 /// Profiles belong to the data folder of the process, so the test runs in one
 /// of its own.
 #[test]
@@ -25,8 +38,7 @@ fn only_the_device_that_set_checks_up_ends_them() -> Result<()> {
     let root = dir.path().join("data");
     fs::create_dir(&root)?;
     fs::write(root.join("isolated-test"), b"")?;
-    let program = dir.path().join("codex.exe");
-    fs::write(&program, b"not a program")?;
+    let program = pretend_codex(dir.path())?;
     let child = Command::new(env::current_exe()?)
         .args([
             "--exact",

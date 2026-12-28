@@ -26,8 +26,7 @@ fn checks_stay_paused_until_someone_verifies_them_again() -> Result<()> {
     let root = dir.path().join("data");
     fs::create_dir(&root)?;
     fs::write(root.join("isolated-test"), b"")?;
-    let program = dir.path().join("codex.exe");
-    fs::write(&program, b"not a program")?;
+    let program = super::tests::pretend_codex(dir.path())?;
     let child = Command::new(env::current_exe()?)
         .args([
             "--exact",
