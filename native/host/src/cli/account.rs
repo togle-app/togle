@@ -14,6 +14,20 @@ use togle_session::{Provider, Session};
 
 const ONLY_CODEX: &str = "Only Codex keeps the conversation of a check";
 
+/// How the conversation that the record of an account agent names stands.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AccountThread {
+    /// It can go on.
+    Goes(String),
+    /// Nobody wrote in it, so there is none yet.
+    Unwritten,
+    /// It can't go on any more: its profile holds no rollout of it, or is
+    /// signed in otherwise than then.
+    Gone,
+    /// It can't be opened now, and another try may work.
+    NotNow,
+}
+
 /// Where the terminal works, which is where its check reads.
 pub(crate) fn account_folder(project: &Path) -> Result<PathBuf> {
     super::reading::folder(Provider::Codex, project)
@@ -78,23 +92,42 @@ impl Journal {
         ready.start(root)
     }
 
-    /// Whether the conversation of this account agent can open again. A CLI
-    /// that ended before anybody wrote has saved none.
-    pub(crate) fn account_resumable(root: &Path, id: u64) -> bool {
-        Self::account_thread(root, id).is_some()
-    }
-
-    /// The saved conversation of this account agent, when it can go on.
-    pub(crate) fn account_thread(root: &Path, id: u64) -> Option<String> {
-        let record = archive(root, id).ok()?;
-        let resume = record.resume.as_ref()?;
-        resume.verify(&record.session).ok()?;
-        Some(resume.thread.clone())
-    }
-
-    /// Whether the record of this account agent has no conversation yet.
-    pub(crate) fn account_unwritten(root: &Path, id: u64) -> bool {
-        archive(root, id).is_ok_and(|record| record.resume.is_none())
+    /// The saved conversation of an account agent whose terminal doesn't run.
+    /// Codex writes its preferences into a profile and the person changes
+    /// settings there. The limits of the terminal are asked of Codex each
+    /// time, so of all changes to a profile only another sign-in ends a
+    /// conversation.
+    pub(crate) fn account_thread(root: &Path, id: u64) -> AccountThread {
+        let path = root.join(DIRECTORY).join(format!("{id}.json"));
+        let Ok(mut record) = archive(root, id) else {
+            return match path.try_exists() {
+                Ok(false) => AccountThread::Gone,
+                _ => AccountThread::NotNow,
+            };
+        };
+        let Some(mut resume) = record.resume.clone() else {
+            return AccountThread::Unwritten;
+        };
+        let thread = resume.thread.clone();
+        if resume.verify(&record.session).is_ok() {
+            return AccountThread::Goes(thread);
+        }
+        if let Ok(now) = resume.binding.codex_at_exit() {
+            resume.binding = now;
+            if resume.verify(&record.session).is_ok() {
+                record.resume = Some(resume);
+                return match history::persist(&path, &record) {
+                    Ok(()) => AccountThread::Goes(thread),
+                    Err(_) => AccountThread::NotNow,
+                };
+            }
+        }
+        let missing = crate::local::home(Provider::Codex, &resume.binding.id)
+            .is_ok_and(|home| resume::rollout_missing(&home, &thread));
+        match missing || resume.binding.signed_in_otherwise() {
+            true => AccountThread::Gone,
+            false => AccountThread::NotNow,
+        }
     }
 
     /// Points the saved record of an account agent at the conversation that a

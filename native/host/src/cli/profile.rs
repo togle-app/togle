@@ -46,6 +46,15 @@ fn setup_files(provider: Provider) -> &'static [&'static str] {
 }
 
 impl Binding {
+    /// Whether the profile is signed in otherwise than then. False when nobody
+    /// can tell.
+    pub(super) fn signed_in_otherwise(&self) -> bool {
+        let now = self.account().and_then(|account| Self::read(&account));
+        now.is_ok_and(|now| {
+            now.generation != self.generation || now.settings.first() != self.settings.first()
+        })
+    }
+
     /// Codex writes UI preferences on first launch. Verify that its profile
     /// and credentials stayed put, then pin the settings present at exit.
     pub(super) fn codex_at_exit(&self) -> Result<Self> {

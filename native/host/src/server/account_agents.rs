@@ -6,7 +6,7 @@
 
 use super::{Host, Mutex, unused::LOOKING};
 use crate::{
-    cli::{self, Journal, reading},
+    cli::{self, AccountThread, Journal, reading},
     local,
     workspace::account_agents::{AccountAgent, Former, Identity},
 };
@@ -32,6 +32,7 @@ pub(super) const NO_CONVERSATION: &str =
 pub(super) const STILL_WORKING: &str =
     "An account agent of this profile is still working. Try again when it rests.";
 const CHANGED_MEANWHILE: &str = "This check changed. Open its terminal again.";
+const NOT_NOW: &str = "Togle couldn’t open the saved conversation just now. Try again shortly. Details shows what each check said.";
 
 /// What Codex said about the limits of an account terminal.
 pub(super) struct Held {
@@ -81,8 +82,6 @@ pub(super) fn open(host: &Mutex<Host>, job: u64, again: bool) -> Result<Reply> {
 
 /// What a run has to tell its account agent once it is over.
 pub(super) struct AccountRun {
-    /// Codex was to go on with a conversation.
-    resumed: bool,
     /// The account that the check was to read.
     identity: Identity,
 }
@@ -93,7 +92,6 @@ pub(super) struct Over {
     pub run: AccountRun,
     /// The conversation that Codex named.
     pub thread: Option<String>,
-    pub failed: bool,
     /// It found another account than the one that the check read before.
     pub other: bool,
     /// Whether Codex keeps its conversation, once it started.
@@ -192,15 +190,28 @@ impl Host {
         let folder = cli::account_folder(&job.schedule.folder)?;
         let view = cli::view(&home)?;
         let root = self.cli_ids.root()?.to_owned();
-        if !known.closed && Journal::account_resumable(&root, known.session) {
-            self.resume_account_terminal(&root, known.session, view)?;
-            return self.account_opened(&key);
-        }
-        // One that nothing was ever said in has nothing to lose.
-        let empty = !known.closed && Journal::account_unwritten(&root, known.session);
-        if !again && !empty {
-            let words = GONE.into();
-            return Ok(Reply::AccountAgent(Opened::Gone { words }));
+        let saved = match known.closed {
+            true => AccountThread::Gone,
+            false => Journal::account_thread(&root, known.session),
+        };
+        match saved {
+            AccountThread::Goes(_) => {
+                self.resume_account_terminal(&root, known.session, view)?;
+                return self.account_opened(&key);
+            }
+            // One that nothing was ever said in has nothing to lose.
+            AccountThread::Unwritten => {}
+            // Starting another is the person's to ask for, and only once this
+            // one is past opening.
+            AccountThread::Gone if again => {}
+            AccountThread::Gone => {
+                let words = GONE.into();
+                return Ok(Reply::AccountAgent(Opened::Gone { words }));
+            }
+            AccountThread::NotNow => {
+                let words = NOT_NOW.into();
+                return Ok(Reply::AccountAgent(Opened::NoConversation { words }));
+            }
         }
         let provider = profile.provider;
         let program = local::executable(provider)
@@ -237,9 +248,14 @@ impl Host {
         let agent = self.account_agent_of(&key(&job), &identity).ok().flatten();
         let agent = agent.filter(|agent| !agent.closed && !agent.identity.differs(&identity));
         let root = self.cli_ids.root().ok()?;
-        let thread = agent.and_then(|agent| Journal::account_thread(root, agent.session));
-        let resumed = thread.is_some();
-        Some((thread, AccountRun { resumed, identity }))
+        let thread = match agent.map(|agent| Journal::account_thread(root, agent.session)) {
+            Some(AccountThread::Goes(thread)) => Some(thread),
+            // It keeps its place. This check starts a conversation that
+            // nobody keeps.
+            Some(AccountThread::NotNow) => return None,
+            _ => None,
+        };
+        Some((thread, AccountRun { identity }))
     }
 
     /// Keeps the conversation of a check that is over for its account agent,
@@ -249,7 +265,6 @@ impl Host {
             job,
             run,
             thread,
-            failed,
             other,
             kept,
         } = over;
@@ -269,10 +284,9 @@ impl Host {
             let _ = self.keep_account_thread(&job, &key, identity, thread);
         }
         if let Some(mut agent) = self.workspace.account_agent(&key).cloned() {
-            // Codex names a conversation before it works in it, so one that it
-            // was to go on with and never named can't be opened.
-            let lost = failed && run.resumed && kept == Some(true) && thread.is_none();
-            agent.closed |= other || lost;
+            // A run that failed says nothing about the conversation. Whether
+            // it can go on is read from the disk when someone asks for it.
+            agent.closed |= other;
             agent.kept = kept.unwrap_or(agent.kept);
             let _ = self.workspace.keep_account_agent(&key, agent);
         }
@@ -293,7 +307,8 @@ impl Host {
         self.forget_ended();
         let mut unwritten = None;
         if let Some(own) = own {
-            let same = Journal::account_thread(&root, own.session).as_deref() == Some(thread);
+            let saved = Journal::account_thread(&root, own.session);
+            let same = saved == AccountThread::Goes(thread.to_owned());
             // A terminal that someone uses keeps what it has.
             if same && !own.closed || self.live_terminal(own.session) {
                 let mut agent = own.clone();
@@ -301,8 +316,7 @@ impl Host {
                 return self.workspace.keep_account_agent(key, agent);
             }
             let free = !self.cli.contains_key(&own.session);
-            unwritten = Some(own.session)
-                .filter(|&session| free && Journal::account_unwritten(&root, session));
+            unwritten = (free && saved == AccountThread::Unwritten).then_some(own.session);
         }
         let profile = local::scheduled_profile(&job.schedule.profile)?;
         let folder = cli::account_folder(&job.schedule.folder)?;
@@ -314,11 +328,12 @@ impl Host {
             Journal::keep_account_thread(&root, session, profile.clone(), &folder, job.id, thread)?;
         self.saved.retain(|saved| saved.id != session);
         self.saved.push(row);
-        let other = own.is_none();
+        // Whatever another one takes the place of stays in the record.
+        let replaces = unwritten.is_none();
         let (mut former, mut threads) = Default::default();
         if let Some(known) = known {
             (former, threads) = (known.former, known.threads);
-            if other {
+            if replaces {
                 former.push(Former {
                     identity: known.identity,
                     session: known.session,
@@ -352,7 +367,7 @@ impl Host {
         } else if let Some(at) = agent
             .former
             .iter()
-            .position(|former| former.identity.matches(identity))
+            .rposition(|former| former.identity.matches(identity))
         {
             if self.live_terminal(agent.session) {
                 ensure!(self.rests_for_good(agent.session, true), BUSY);

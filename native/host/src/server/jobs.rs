@@ -459,7 +459,6 @@ impl Host {
                             run,
                             thread: batch.conversation(),
                             kept: batch.kept(),
-                            failed: job.run.state == JobState::Failed,
                             other,
                         });
                     }
