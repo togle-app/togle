@@ -6,7 +6,7 @@ import {roomVisible} from './team-chat.js'
 import {serviceAllowed,inboxKinds} from './account-scope.js'
 export {serviceAllowed,inboxKinds}
 import {canEditJob,jobVisible} from './scheduled-job.js'
-const sources={
+export const sources={
  work:{mail:'northstar/mail/a17',slack:'northstar/slack/a17',jira:'northstar/jira/a17',cal:'northstar/calendar/a17'},
  personal:{mail:'personal/mail/42',cal:'personal/calendar/42'}
 }
@@ -242,6 +242,7 @@ export function agentView(s,device='desk'){
  const inbox=inboxItems(view),events=readFeed(view,'cal')
  Object.assign(view,{access,inbox,mail:inbox.filter(m=>kindOf(m)==='mail'),events})
  if(device==='desk')return view
+ delete view.pendingSourceSetup
  // Membership and input access are independent. Exclude the owner's
  // earlier discussions, private replies and the agent's delivery context.
  view.rooms=(s.rooms||[]).filter(r=>roomVisible(s,device,r)).map(({prior,seen,pending,...r})=>{

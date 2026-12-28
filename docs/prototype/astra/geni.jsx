@@ -8,6 +8,7 @@ import {workCounts} from './geni-notices.js'
 import {jobVisible,scheduleFromText} from './scheduled-job.js'
 import {requestWork,stopWork} from './automatic-tasks.js'
 import {checksAccess} from './task-checks.js'
+import {SourceNotice} from './source-recovery.jsx'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {computers,appointments,accounts,uid,visible,time,people,niceDate,scheduleDefaults} from './model'
 import {useDesk,Btn,Orb,I,Seg,Avatar,Dot,Choice,Badge,Status,Host} from './ui'
@@ -370,14 +371,11 @@ function AutomaticReply({result,earlier}){
  </>
 }
 function AccountCoverage({report,details=false}){
- const {s}=useDesk()
  const current=report.agents.filter(a=>a.inputs.some(i=>report.allows(a.account,i.kind)))
  return <div className="area-inputs">
   {details?report.agents.map(a=><div key={a.account}><strong>{accounts[a.account].name}</strong> · {a.inputs.map(i=>roles[i.kind]+(i.summaryOnly?' (summaries)':'')).join(', ')}</div>):
    !!current.length&&<span>{current.map(a=>accounts[a.account].name).join(' + ')} · {report.notices.length?'Partial results':'Connected sources'}</span>}
-  {report.notices.map(({account,kind,stale})=><div role="status" className="warning" key={account+kind}>
-   {accounts[account].name} · {roles[kind]} · {stale?'Last check failed. Showing the previous results.':s.live[s.bindings[account][kind].host]?'Unavailable. Check the connection.':'Offline. Results excluded.'}
-  </div>)}
+  {report.notices.map(n=><SourceNotice answer key={n.account+n.kind} {...n}/>)}
  </div>
 }
 function TaskWelcome({view}){
@@ -514,7 +512,7 @@ function Answer({entry:q,append}){
   const agenda=cal.filter(e=>e.day===day)
   const hasMail=Object.keys(s.access).some(id=>(!account||id===account)&&inboxKinds.some(k=>(!q.source||k===q.source)&&s.access[id][k]))
   const hasCal=Object.keys(s.access).some(id=>(!account||id===account)&&s.access[id].cal)
-  if(report&&report.agents.length&&(calendar?!hasCal:!hasMail))return <><AccountCoverage report={report}/><p>Check the sources before trying again.</p></>
+  if(report&&report.agents.length&&(calendar?!hasCal:!hasMail))return <AccountCoverage report={report}/>
   if(intent==='agenda'&&!hasCal)return choose('cal')
   if(intent==='summary'&&q.source&&!hasMail&&account==='personal'&&q.source!=='mail')return <p>{roles[q.source]} isn’t available for Personal. Try your Work account.</p>
   if(intent==='summary'&&q.wantsMail&&!hasMail)return choose(q.source||'both')

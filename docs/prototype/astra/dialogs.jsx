@@ -12,6 +12,7 @@ import {pages,people,accounts,appointments,visible,time,uid,niceDate} from './mo
 import {Sources} from './sources'
 import {Invite} from './meetings'
 import {Settings} from './settings'
+import {SourceTerminal} from './source-recovery.jsx'
 import {AccountAgent,AgentRoute,RepairAgent,RouteLine} from './agents'
 import {canAct,execute,inspect,kindOf,replyAction,roles,writeReview} from './mcp'
 import {LinkTask,UnlinkTask} from './groups'
@@ -178,6 +179,7 @@ export function Dialogs(){
  if(name==='usage'||name==='commands')return <Settings tab={name==='usage'?'usage':'keys'}/>
  if(name==='accountAgent')return <AccountAgent {...d}/>
  if(name==='agentRoute')return <AgentRoute {...d}/>
+ if(name==='sourceTerminal')return <SourceTerminal {...d}/>
  if(name==='repairAgent')return <RepairAgent {...d}/>
  if(name==='palette')return <Palette/>
  if(name==='sources')return <Sources {...d}/>

@@ -12,6 +12,14 @@ node --test
 
 The build includes the Togle and Geni artwork, two embedded fonts, CSS, one bundled script and a readable copy of the case catalog. It writes only the Astra HTML under the ignored `dist-prototype` folder. It never replaces `Togle.html`.
 
+## Recover an unavailable account
+
+In [Personal Email](../../../dist-prototype/togle-astra-design.html#try/tools-codex-email), ask Geni to check your Personal inbox. Choose **Open terminal** on the warning, the empty view or the answer. Each action targets the same computer, profile and project. The original background check had no interactive terminal. Opening a fresh one leaves the question and drafts in place and sends no commands.
+
+Choose **Check MCP** to compare the simulated interactive app and background tools. A connected Codex app can be usable in a terminal while the background profile lacks a mail MCP server. **Retry** checks only that source. In the preview, simulate setup and try again to see the working inbox. The preview command field accepts sample commands only. Nothing is sent to a CLI.
+
+Also try [expired sign-in](../../../dist-prototype/togle-astra-design.html#try/tools-email-terminal), [working mail alongside a failed connection](../../../dist-prototype/togle-astra-design.html#try/tools-partial-terminal) and [Calendar](../../../dist-prototype/togle-astra-design.html#try/tools-calendar-terminal). A phone with feed access can inspect shared connections. Setup stays on the owning desktop. Changing a connection invalidates the old recovery action.
+
 ## Review product behavior
 
 Open [Cases](../../../dist-prototype/togle-astra-design.html#cases) to look up a workflow, permission, failure or unresolved question. [Decisions](../../../dist-prototype/togle-astra-design.html#cases/rules) groups the rules with their rationale and sources. Each case describes the starting conditions, steps, expected behavior and recovery. Search by title, code, source, device, review note or keyword. Filter by area, case type or review status.

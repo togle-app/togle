@@ -5,9 +5,11 @@ import {hasPro,serviceReady} from './plans'
 import {outdatedDraft,setReplyDraft} from './release-drafts'
 import {Suggestions} from './setup'
 import {problem} from './agents'
+import {failedSources} from './source-recovery.js'
+import {SourceNotice,UnavailableSources} from './source-recovery.jsx'
 import {ThreadLink} from './conversation-history'
 import {ManageArea} from './account-panel'
-import {postThread,threadRef,validThread,connectionIssues,inboxKinds,inspect,kindOf,kindsFor,roles} from './mcp'
+import {postThread,threadRef,validThread,inboxKinds,inspect,kindOf,kindsFor,roles} from './mcp'
 import {accounts,people,time,niceDate,range,isNew,scheduleDefaults,times,uid,visible} from './model'
 
 export function AccountChoice({kind,onSelect}){
@@ -20,6 +22,8 @@ export function Connect({kind,account,title}){
  const only=kind==='cal'?'calendar':roles[kind]||'inbox'
  const id=account==='all'?null:account
  const r=id&&kind!=='both'&&inspect(s,id,kind)
+ const failed=failedSources(s,kind==='both'?inboxKinds:[kind],id||'all')
+ if(device==='desk'&&failed.length)return <UnavailableSources routes={failed}/>
  if(device==='phone')return <Empty icon="lock" title={title||'No shared '+only} text="Check the connection and phone access on your desktop.">
   <Btn kind="soft" onClick={()=>show('settings',{tab:'accounts'})}>Shared connections</Btn></Empty>
  return <Empty icon="orb" title={title||'Connect your '+only} text={r?.id?problem(s,r):'Choose an account to use with Geni across your devices.'}>
@@ -69,7 +73,7 @@ export function Inbox(){
  const inScope=id=>v.scope==='all'||v.scope===id
  const connected=Object.keys(s.access).some(id=>inScope(id)&&filtered.some(k=>s.access[id][k]))
  const email=Object.keys(s.access).find(id=>inScope(id)&&s.access[id].mail&&!s.access[id].mail.summaryOnly)
- const trouble=connectionIssues(s,filtered,v.scope)
+ const trouble=failedSources(s,filtered,v.scope)
  const changeScope=scope=>navigate({scope,source:'all',mailQuery:'',mailId:null,detail:!narrow})
  const feature=source==='all'?'both':source
  const openSetup=(feature)=>device==='phone'?show('settings',{tab:'accounts'}):ask('Connect '+(roles[feature]||'my inbox'),{intent:'connect',account:v.scope==='all'?null:v.scope,feature,resume:'summary'})
@@ -82,8 +86,8 @@ export function Inbox(){
    <div className="tabs">{[['focus','Priority'],['all','All'],['later','Later'],['handled','Handled']].map(([id,text])=><button key={id} className={v.mailbox===id?'active':''} aria-pressed={v.mailbox===id} onClick={()=>navigate({mailbox:id,mailId:null})}>{text}</button>)}</div>
   </header>
   <div className="scroller grow">
-   {trouble.map(r=><button className="warning box-link" key={r.account+r.kind} onClick={()=>r.issue==='offline'?show('settings',{tab:'devices',host:r.host}):device==='phone'?show('settings',{tab:'accounts'}):ask('Check my '+accounts[r.account].name+' inbox',{intent:'connect',feature:r.kind,account:r.account,resume:'summary'})}><I n="alert" s={16}/><span>{accounts[r.account].name} · {r.kinds.map(k=>roles[k]).join(', ')} · {problem(s,r)}</span><I n="right" s={14}/></button>)}
-   {!connected?(narrow?<Connect kind={feature} account={v.scope}/>:<div className="empty-list"><I n="mail" s={21}/><b>{trouble.length?'Inbox unavailable':'Connect your inbox'}</b><span>Choose an account for {roles[feature]||'your tools'}.</span><Btn kind="soft" onClick={()=>openSetup(feature)}>Connect</Btn></div>):rows.length===0?<Empty title={hiddenMatches?'No matches in this view':v.mailQuery?'No messages found':v.mailbox==='later'?'Nothing snoozed':v.mailbox==='handled'?'Nothing handled yet':'You’re caught up'} text={hiddenMatches?'Matching conversations are in All.':v.mailQuery?'Try a different word or account.':'Other conversations are still in All.'}><Btn kind="soft" onClick={resetSearch}>{hiddenMatches?'Show matching messages':'See all messages'}</Btn></Empty>:sets[v.mailbox].map(([title,group])=>group.length>0&&<section key={title} className="mailgroup">
+   {(connected||!narrow)&&trouble.map(r=><SourceNotice compact stale={r.stale} account={r.account} kind={r.kind} key={r.account+r.kind}/>)}
+   {!connected?(narrow?<Connect kind={feature} account={v.scope}/>:trouble.length?null:<div className="empty-list"><I n="mail" s={21}/><b>Connect your inbox</b><span>Choose an account for {roles[feature]||'your tools'}.</span><Btn kind="soft" onClick={()=>openSetup(feature)}>Connect</Btn></div>):rows.length===0?<Empty title={hiddenMatches?'No matches in this view':v.mailQuery?'No messages found':v.mailbox==='later'?'Nothing snoozed':v.mailbox==='handled'?'Nothing handled yet':'You’re caught up'} text={hiddenMatches?'Matching conversations are in All.':v.mailQuery?'Try a different word or account.':'Other conversations are still in All.'}><Btn kind="soft" onClick={resetSearch}>{hiddenMatches?'Show matching messages':'See all messages'}</Btn></Empty>:sets[v.mailbox].map(([title,group])=>group.length>0&&<section key={title} className="mailgroup">
    <div className="sectionCap">{title} <span>{group.length}</span></div>{group.map(item=><ThreadRow key={item.id} m={item} selected={(!narrow||v.detail)&&item.id===m?.id}/>)}</section>)}
   </div>
   {connected&&<div className="listfoot"><button className="row" onClick={()=>ask('Summarize '+(roles[source]||'my inbox'),{intent:'summary',source:roles[source]?source:undefined,wantsMail:true})}><Orb s={20}/>Summarize inbox<span className="grow"/><I n="arrowNE" s={14}/></button></div>}
