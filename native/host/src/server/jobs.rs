@@ -37,6 +37,11 @@ pub(super) struct JobDispatch {
     /// starts with its answer.
     looks: Option<(Receiver<Result<Found, Trouble>>, String)>,
     trouble: Option<Trouble>,
+    /// While Togle reads an app of the profile. The agent starts with what
+    /// came back.
+    app: Option<app_reading::AppRead>,
+    /// The app wasn't read, and whether another try may work.
+    refused: Option<bool>,
 }
 
 /// Store a fingerprint of the reviewed input and host setup. No credential
@@ -208,6 +213,7 @@ impl Host {
         let mut check = None;
         let mut unlisted = None;
         let mut looks = None;
+        let mut app = None;
         // Send while the host still holds the reviewed grant. The child
         // reads stdin and will never receive a second copy of this prompt.
         let started = (|| -> Result<()> {
@@ -217,8 +223,15 @@ impl Host {
             let private = schedule.service.is_some() || meeting.is_some();
             let repository = self.workspace.github_repository(id).map(str::to_owned);
             let mut rights = Rights::Profile;
+            let mut through_app = None;
+            let mut review = String::new();
             let prompt = if let Some(service) = schedule.service {
                 let request = Check::new(service, id, at)?;
+                if repository.is_none() {
+                    let folder = &schedule.folder;
+                    through_app = self.app_ask(id, &profile, &home, folder, service, &request)?;
+                    review.clone_from(&schedule.instructions);
+                }
                 let text = if repository.is_some() {
                     schedule.instructions
                 } else {
@@ -247,9 +260,12 @@ impl Host {
             )?;
             run.session = operation.archived().then_some(operation.session().id);
             let operation = batch.insert(operation);
-            match repository {
-                Some(repository) => looks = Some((github::fetch(repository)?, prompt)),
-                None => operation.send(prompt, rights)?,
+            match (repository, through_app) {
+                (Some(repository), _) => looks = Some((github::fetch(repository)?, prompt)),
+                (None, Some(ask)) => {
+                    app = Some(app_reading::AppRead::start(ask, review, (prompt, rights))?);
+                }
+                (None, None) => operation.send(prompt, rights)?,
             }
             Ok(())
         })();
@@ -281,6 +297,8 @@ impl Host {
                     meeting,
                     looks,
                     trouble: None,
+                    app,
+                    refused: None,
                 },
             );
         }
@@ -354,6 +372,7 @@ impl Host {
             return;
         }
         self.tell_from_github();
+        self.tell_from_apps();
         #[cfg(feature = "reach-setup")]
         self.remote_signins.retain(|_, login| {
             login.active();
@@ -424,6 +443,9 @@ impl Host {
                 } else if let Some(trouble) = job.trouble {
                     self.workspace
                         .fail_github_check(job.job, job.run.clone(), trouble)
+                } else if let Some(passes) = job.refused {
+                    self.workspace
+                        .fail_service_check(job.job, job.run.clone(), passes)
                 } else if job.run.state == JobState::Finished
                     && let Some(meeting) = job.meeting
                 {
@@ -539,7 +561,7 @@ impl JobDispatch {
     }
 
     fn advance(&mut self) {
-        if self.looks.is_some() {
+        if self.looks.is_some() || self.app.is_some() {
             return;
         }
         let Some(batch) = self.batch.as_mut() else {
@@ -560,6 +582,7 @@ impl JobDispatch {
     }
 }
 
+mod app_reading;
 #[cfg(test)]
 mod unwatched;
 

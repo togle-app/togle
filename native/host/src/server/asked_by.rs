@@ -214,6 +214,15 @@ impl Line {
             self.ask(host, stream);
             *looks_only = self.caller != Some(Caller::Person);
         }
+        // The names of a person's accounts are for the person.
+        if let Reply::ScheduledJobs(jobs) = reply
+            && !jobs.source_links.is_empty()
+        {
+            self.ask(host, stream);
+            if self.caller != Some(Caller::Person) {
+                jobs.source_links.clear();
+            }
+        }
     }
 
     /// Gives the action back, or the answer for a program that may not ask it.

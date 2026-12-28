@@ -170,6 +170,22 @@ impl Workspace {
         Ok(job)
     }
 
+    /// The digest of the account that the reports of this check come from.
+    pub(crate) fn service_account(&self, id: u64) -> Option<&str> {
+        self.records.bindings.get(&id).map(String::as_str)
+    }
+
+    /// Lets this check read another account, which the person chose. The report
+    /// of the earlier one goes, because it says nothing about it.
+    pub(crate) fn forget_service_account(&mut self, id: u64) -> Result<()> {
+        let mut records = self.records.clone();
+        records.bindings.remove(&id);
+        records.reports.remove(&id);
+        records.inbox_marks.remove(&id);
+        records.inbox.remove(id);
+        self.replace(records)
+    }
+
     /// The repository that this check reads through GitHub CLI.
     pub(crate) fn github_repository(&self, id: u64) -> Option<&str> {
         let source = self.records.github.get(&id)?;

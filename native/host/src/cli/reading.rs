@@ -12,6 +12,9 @@ use std::{
 };
 use togle_session::{Provider, Service};
 
+pub(crate) mod apps;
+pub(crate) mod links;
+
 /// What an agent may do in a run that nobody watches.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Rights {
@@ -76,9 +79,38 @@ fn view(files: impl Iterator<Item = PathBuf>) -> Result<Vec<String>> {
     Ok(line)
 }
 
+/// The settings of the `codex app-server` with which a check reads through an
+/// app. Apps stay as the person set them up. The shell, plugins, hooks and
+/// every MCP server of the settings are off.
+pub(crate) fn server_arguments(home: &Path) -> Result<Vec<String>> {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    server(files.into_iter().flatten())
+}
+
+fn server(files: impl Iterator<Item = PathBuf>) -> Result<Vec<String>> {
+    let mut line: Vec<String> = ["--disable", "shell_tool"].map(str::to_owned).into();
+    let mut words = codex(files, &[])?.into_iter();
+    while let Some(word) = words.next() {
+        if word != "-c" {
+            continue;
+        }
+        let setting = words.next().context(UNREADABLE)?;
+        if !setting.ends_with("features.apps=false") {
+            line.extend([word, setting]);
+        }
+    }
+    for setting in [
+        r#"sandbox_mode="read-only""#,
+        "features.shell_snapshot=false",
+    ] {
+        line.extend(["-c".to_owned(), setting.to_owned()]);
+    }
+    Ok(line)
+}
+
 /// Codex takes more settings from the project, and those can start programs.
 /// It needs nothing of the project to read a service.
-pub(super) fn folder(provider: Provider, project: &Path) -> Result<PathBuf> {
+pub(crate) fn folder(provider: Provider, project: &Path) -> Result<PathBuf> {
     if provider != Provider::Codex {
         return Ok(project.to_owned());
     }
@@ -230,7 +262,6 @@ fn codex(files: impl Iterator<Item = PathBuf>, tools: &[&str]) -> Result<Vec<Str
 /// Whether a Codex profile has an MCP server for this, by its name or its
 /// address. Unreadable settings count as none, because the check itself says
 /// what is wrong with them.
-#[cfg(feature = "geni-api")]
 pub(crate) fn has_server(home: &Path, word: &str) -> bool {
     let files = [Some(home.join("config.toml")), codex_of_computer()];
     files.into_iter().flatten().any(|file| {
@@ -289,9 +320,9 @@ fn unlisted_in(files: impl Iterator<Item = PathBuf>, service: Service) -> Option
     // Togle can't see the tools of a server without starting it, so it goes by
     // these words. A server with another name can still have them, which is why
     // the notice says no more than what Togle could identify.
-    let (what, app, words): (_, _, &[&str]) = match service {
-        Service::Email => ("mail", "Gmail", &["mail"]),
-        Service::Calendar => ("calendars", "Google Calendar", &["calendar", "gcal"]),
+    let (what, words): (_, &[&str]) = match service {
+        Service::Email => ("mail", &["mail"]),
+        Service::Calendar => ("calendars", &["calendar", "gcal"]),
         _ => return None,
     };
     const SUITES: [&str; 6] = [
@@ -324,7 +355,7 @@ fn unlisted_in(files: impl Iterator<Item = PathBuf>, service: Service) -> Option
         }
     }
     Some(format!(
-        "{NO_SERVER}{what} in this profile’s Codex settings. A check leaves Codex apps off, so a {app} app can work in a Codex terminal and still be missing here. Review the profile’s MCP servers."
+        "{NO_SERVER}{what} in this profile’s Codex settings. Review the profile’s MCP servers."
     ))
 }
 
