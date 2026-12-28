@@ -79,6 +79,39 @@ fn wait(mut done: impl FnMut() -> bool, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a Codex reports when every limit of an account terminal holds.
+fn held_config() -> serde_json::Value {
+    let off = [
+        "shell_tool",
+        "unified_exec",
+        "code_mode",
+        "js_repl",
+        "hooks",
+        "plugins",
+        "apps",
+        "multi_agent",
+        "multi_agent_v2",
+        "browser_use",
+        "in_app_browser",
+        "computer_use",
+        "image_generation",
+        "view_image",
+        "memories",
+        "goals",
+        "tool_suggest",
+        "skill_mcp_dependency_install",
+        "request_permissions_tool",
+        "exec_permission_approvals",
+    ];
+    let features: serde_json::Map<_, _> = off
+        .into_iter()
+        .map(|name| (name.to_owned(), false.into()))
+        .collect();
+    serde_json::json!({"config": {"features": features, "sandbox_mode": "read-only",
+        "approval_policy": "never", "web_search": "disabled",
+        "mcp_servers": {"mail": {"enabled": false}}, "notify": []}, "layers": []})
+}
+
 struct Made {
     host: Host,
     root: PathBuf,
@@ -101,6 +134,7 @@ impl Made {
             home.join("fixture-report.txt"),
             r#"{"jsonrpc":"2.0","id":"@id@","result":{"items":[]}}"#,
         )?;
+        fs::write(home.join("fixture-config.json"), held_config().to_string())?;
         Ok(Self {
             host,
             root: root.to_owned(),
@@ -448,6 +482,84 @@ fn a_check_that_holds_tools_opens_nothing() -> Result<()> {
         assert_eq!(made.host.account_threads().len(), 1);
         Ok(())
     })
+}
+
+#[test]
+fn an_account_terminal_stays_closed_while_a_limit_does_not_hold() -> Result<()> {
+    isolated(
+        "an_account_terminal_stays_closed_while_a_limit_does_not_hold",
+        |root| {
+            let mut made = Made::new(root)?;
+            let job = made.connect(Service::Github, "Project")?;
+            made.check(job)?;
+            let rules = made.home.join("fixture-requirements.json");
+            let config = made.home.join("fixture-config.json");
+            let launches = made.launches();
+            let closed = |made: &mut Made, why: &str| -> Result<()> {
+                let Opened::NoConversation { words } = made.ask(job, false)? else {
+                    bail!("A terminal opened: {why}");
+                };
+                ensure!(words.starts_with(why), "{words}");
+                Ok(())
+            };
+            let organization = "Your organization manages";
+            let loose = "Togle couldn’t turn off";
+
+            fs::write(&rules, r#"{"requirements":{}}"#)?;
+            closed(&mut made, organization)?;
+            fs::remove_file(&rules)?;
+            // A managed file outranks the command line.
+            let mut said = held_config();
+            said["layers"] = serde_json::json!([{
+                "name": {"type": "legacyManagedConfigTomlFromFile"},
+                "config": {"features": {"apps": true}},
+            }]);
+            fs::write(&config, said.to_string())?;
+            closed(&mut made, organization)?;
+            for (name, value) in [
+                ("features.apps", serde_json::json!(true)),
+                ("features.browser_use", serde_json::json!(true)),
+                ("features.shell_tool", serde_json::json!(true)),
+                ("sandbox_mode", serde_json::json!("danger-full-access")),
+                ("approval_policy", serde_json::json!("on-request")),
+                ("web_search", serde_json::json!("live")),
+                ("mcp_servers.mail.enabled", serde_json::json!(true)),
+                ("notify", serde_json::json!(["send"])),
+            ] {
+                let mut said = held_config();
+                let mut part = &mut said["config"];
+                for step in name.split('.') {
+                    part = &mut part[step];
+                }
+                *part = value;
+                fs::write(&config, said.to_string())?;
+                closed(&mut made, loose).context(name)?;
+            }
+            // Codex says nothing.
+            fs::remove_file(&config)?;
+            closed(&mut made, "Togle couldn’t check")?;
+            ensure!(made.launches() == launches, "Something started");
+
+            // A check still runs, and goes on with nothing meanwhile.
+            fs::write(&config, held_config().to_string())?;
+            fs::write(&rules, r#"{"requirements":{}}"#)?;
+            let said = |made: &Made| {
+                made.conversations()
+                    .join("")
+                    .matches("user_message")
+                    .count()
+            };
+            made.check(job)?;
+            ensure!(said(&made) == 1, "It went on with the conversation");
+            closed(&mut made, organization)?;
+            // Without the rules the next one does, and the terminal opens.
+            fs::remove_file(&rules)?;
+            made.check(job)?;
+            ensure!(said(&made) == 2, "It didn't go on");
+            made.open(job)?;
+            Ok(())
+        },
+    )
 }
 
 #[test]

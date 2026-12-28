@@ -3,7 +3,7 @@
 //! to the corresponding workspace record.
 use super::{
     Host,
-    account_agents::{AccountRun, Over},
+    account_agents::{self, AccountRun, Over},
 };
 use crate::{
     cli::reading::Rights,
@@ -42,6 +42,8 @@ pub(super) struct JobDispatch {
     trouble: Option<Trouble>,
     /// The run belongs to an account agent.
     account: Option<AccountRun>,
+    /// While Codex says whether this run may go on with its conversation.
+    rules: Option<Receiver<bool>>,
     /// While Togle reads an app of the profile. The agent starts with what
     /// came back.
     app: Option<app_reading::AppRead>,
@@ -224,6 +226,7 @@ impl Host {
         let mut unlisted = None;
         let mut looks = None;
         let mut account = None;
+        let mut rules = None;
         let mut app = None;
         // Send while the host still holds the reviewed grant. The child
         // reads stdin and will never receive a second copy of this prompt.
@@ -265,6 +268,11 @@ impl Host {
                 true => self.account_run(id, profile.provider),
                 false => None,
             };
+            // Only a run that goes on with a conversation has to ask first.
+            let resumes = own.as_ref().is_some_and(|(thread, _)| thread.is_some());
+            let view = resumes
+                .then(|| self.view_of(&home, &schedule.folder).ok())
+                .flatten();
             let operation = crate::cli::Batch::new(
                 self.cli_ids.reserve()?,
                 profile,
@@ -275,16 +283,26 @@ impl Host {
             )?;
             run.session = operation.archived().then_some(operation.session().id);
             let operation = batch.insert(operation);
-            if let Some((thread, run)) = own {
+            if let Some((thread, run)) = own
+                && (!resumes || view.is_some())
+            {
                 operation.keep_conversation(thread)?;
                 account = Some(run);
+                rules = view.map(account_agents::ask_beside);
             }
             match (repository, through_app) {
                 (Some(repository), _) => looks = Some((github::fetch(repository)?, prompt)),
                 (None, Some(ask)) => {
                     app = Some(app_reading::AppRead::start(ask, review, (prompt, rights))?);
                 }
-                (None, None) => operation.send(prompt, rights)?,
+                (None, None) => {
+                    // This one starts at once, so it goes on with nothing.
+                    if rules.take().is_some() {
+                        operation.keep_nothing();
+                        account = None;
+                    }
+                    operation.send(prompt, rights)?;
+                }
             }
             Ok(())
         })();
@@ -318,6 +336,7 @@ impl Host {
                     choosing: false,
                     trouble: None,
                     account,
+                    rules,
                     app,
                     refused: None,
                 },
@@ -366,7 +385,10 @@ impl Host {
     /// device whose access ended in the meantime gets no report.
     fn tell_from_github(&mut self) {
         let mut answers = Vec::new();
-        for dispatch in self.jobs.values() {
+        for dispatch in self.jobs.values_mut() {
+            if !dispatch.ruled() {
+                continue;
+            }
             let Some((asked, _)) = &dispatch.looks else {
                 continue;
             };
@@ -581,6 +603,24 @@ fn missed(job: &ScheduledJob, at: i64) -> bool {
 }
 
 impl JobDispatch {
+    /// Whether it is known how this run may start. Without every limit it goes
+    /// on with no conversation, and its account agent stays as it was.
+    fn ruled(&mut self) -> bool {
+        let Some(asked) = &self.rules else {
+            return true;
+        };
+        let held = match asked.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            held => held == Ok(true),
+        };
+        self.rules = None;
+        if !held && let Some(batch) = self.batch.as_mut() {
+            batch.keep_nothing();
+            self.account = None;
+        }
+        true
+    }
+
     /// Gives the agent what GitHub CLI told, as data and with no tools.
     fn begin(&mut self, answer: Result<Found, Trouble>, current: bool, repository: Option<&str>) {
         let Some((_, review)) = self.looks.take() else {

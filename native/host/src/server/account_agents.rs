@@ -4,14 +4,18 @@
 //! checks and the person take turns in it. A check whose agent holds mail or
 //! calendar tools keeps none, so there is nothing to open.
 
-use super::{Host, unused::LOOKING};
+use super::{Host, Mutex, unused::LOOKING};
 use crate::{
-    cli::{self, Journal},
+    cli::{self, Journal, reading},
     local,
     workspace::account_agents::{AccountAgent, Former, Identity},
 };
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, sync_channel},
+};
 use togle_session::{
     Provider, Reply, ScheduledJob,
     account_agents::{Opened, Row},
@@ -27,6 +31,53 @@ pub(super) const NO_CONVERSATION: &str =
     "There is no conversation to open for this check. Details shows what it said and how it ended.";
 pub(super) const STILL_WORKING: &str =
     "An account agent of this profile is still working. Try again when it rests.";
+const CHANGED_MEANWHILE: &str = "This check changed. Open its terminal again.";
+
+/// What Codex said about the limits of an account terminal.
+pub(super) struct Held {
+    /// The profile that was asked.
+    home: PathBuf,
+    /// Why the terminal stays closed.
+    refused: Option<&'static str>,
+}
+
+impl Held {
+    /// It takes as long as Codex needs to start, so ask beside the session table.
+    pub fn ask(view: reading::apps::View) -> Self {
+        let refused = view.held().err();
+        Self {
+            home: view.home,
+            refused,
+        }
+    }
+}
+
+/// Asks on a thread of its own whether every limit holds, for a check that is
+/// to go on with a conversation.
+pub(super) fn ask_beside(view: reading::apps::View) -> Receiver<bool> {
+    let (tell, told) = sync_channel(1);
+    // Nobody to tell is the same as a limit that doesn't hold.
+    let _ = std::thread::Builder::new()
+        .name("togle-account-rules".into())
+        .spawn(move || {
+            let _ = tell.send(view.held().is_ok());
+        });
+    told
+}
+
+/// "Open terminal". Codex says which of the limits hold before anything opens,
+/// and nobody waits for the session table meanwhile.
+pub(super) fn open(host: &Mutex<Host>, job: u64, again: bool) -> Result<Reply> {
+    let view = {
+        let mut host = host.lock().unwrap();
+        host.admit(false)?;
+        host.account_view(job)?
+    };
+    let held = view.map(Held::ask);
+    let mut host = host.lock().unwrap();
+    host.admit(false)?;
+    host.open_account_agent(job, again, held)
+}
 
 /// What a run has to tell its account agent once it is over.
 pub(super) struct AccountRun {
@@ -73,10 +124,48 @@ impl Host {
         self.workspace.source_identity(job.id, link.as_deref())
     }
 
+    /// How to ask the Codex of this profile about an account terminal.
+    pub(super) fn view_of(&self, home: &Path, project: &Path) -> Result<reading::apps::View> {
+        Ok(reading::apps::View {
+            program: local::executable(Provider::Codex).context("Install Codex first")?,
+            home: home.to_owned(),
+            folder: cli::account_folder(project)?,
+            settings: reading::view_settings(home)?,
+        })
+    }
+
+    /// What to ask before the terminal of this check opens. Nothing when no
+    /// terminal would start.
+    pub(super) fn account_view(&mut self, job: u64) -> Result<Option<reading::apps::View>> {
+        let Some(job) = self.workspace.check_job(job) else {
+            return Ok(None);
+        };
+        if !self.account_terminals().contains(&job.id) {
+            return Ok(None);
+        }
+        let identity = self.identity(&job);
+        let agent = self.workspace.account_agent(&key(&job));
+        let runs = agent.is_some_and(|agent| {
+            !agent.identity.differs(&identity) && self.live_terminal(agent.session)
+        });
+        if runs {
+            return Ok(None);
+        }
+        let profile = local::scheduled_profile(&job.schedule.profile)?;
+        let home = local::home(profile.provider, &profile.id)?;
+        self.view_of(&home, &job.schedule.folder).map(Some)
+    }
+
     /// "Open terminal": shows the terminal that the account has, or goes on
     /// with its conversation. `again` gives up one that can't open any more.
-    /// Where Togle keeps no conversation, nothing starts.
-    pub(super) fn open_account_agent(&mut self, job: u64, again: bool) -> Result<Reply> {
+    /// Where Togle keeps no conversation, nothing starts, and neither does
+    /// anything while `held` says that a limit doesn't hold.
+    pub(super) fn open_account_agent(
+        &mut self,
+        job: u64,
+        again: bool,
+        held: Option<Held>,
+    ) -> Result<Reply> {
         let job = self.workspace.check_job(job).context(NOT_A_CHECK)?;
         let key = key(&job);
         // What a change of account leaves behind stays hidden.
@@ -95,6 +184,11 @@ impl Host {
         let profile = local::scheduled_profile(&job.schedule.profile)?;
         let home = local::home(profile.provider, &profile.id)?;
         self.ensure_sign_in_idle(&home)?;
+        let held = held.filter(|held| held.home == home);
+        if let Some(words) = held.context(CHANGED_MEANWHILE)?.refused {
+            let words = words.into();
+            return Ok(Reply::AccountAgent(Opened::NoConversation { words }));
+        }
         let folder = cli::account_folder(&job.schedule.folder)?;
         let view = cli::view(&home)?;
         let root = self.cli_ids.root()?.to_owned();

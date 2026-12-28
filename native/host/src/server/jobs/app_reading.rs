@@ -103,7 +103,10 @@ impl Host {
     /// Starts the agents of the checks whose app has answered.
     pub(super) fn tell_from_apps(&mut self) {
         let mut answers = Vec::new();
-        for dispatch in self.jobs.values() {
+        for dispatch in self.jobs.values_mut() {
+            if !dispatch.ruled() {
+                continue;
+            }
             let Some(read) = &dispatch.app else {
                 continue;
             };

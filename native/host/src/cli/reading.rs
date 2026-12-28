@@ -29,6 +29,28 @@ const UNREADABLE: &str =
 /// More servers than a person connects. The command line stays short enough.
 const SERVERS: usize = 40;
 const SETTINGS: u64 = 32 * 1024 * 1024;
+/// What a Codex that only looks has turned off.
+const FEATURES: [&str; 19] = [
+    "unified_exec",
+    "code_mode",
+    "js_repl",
+    "hooks",
+    "plugins",
+    "apps",
+    "multi_agent",
+    "multi_agent_v2",
+    "browser_use",
+    "in_app_browser",
+    "computer_use",
+    "image_generation",
+    "view_image",
+    "memories",
+    "goals",
+    "tool_suggest",
+    "skill_mcp_dependency_install",
+    "request_permissions_tool",
+    "exec_permission_approvals",
+];
 
 /// The part of the command line that limits this agent. It stands between the
 /// command and the place for the prompt.
@@ -83,10 +105,17 @@ fn view(files: impl Iterator<Item = PathBuf>) -> Result<Vec<String>> {
 /// every MCP server of the settings are off.
 pub(crate) fn server_arguments(home: &Path) -> Result<Vec<String>> {
     let files = [Some(home.join("config.toml")), codex_of_computer()];
-    server(files.into_iter().flatten())
+    server(files.into_iter().flatten(), false)
 }
 
-fn server(files: impl Iterator<Item = PathBuf>) -> Result<Vec<String>> {
+/// The limits of [`view_arguments`] as `codex app-server` takes them, to ask
+/// Codex which of them hold.
+pub(crate) fn view_settings(home: &Path) -> Result<Vec<String>> {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    server(files.into_iter().flatten(), true)
+}
+
+fn server(files: impl Iterator<Item = PathBuf>, no_apps: bool) -> Result<Vec<String>> {
     let mut line: Vec<String> = ["--disable", "shell_tool"].map(str::to_owned).into();
     let mut words = codex(files, &[])?.into_iter();
     while let Some(word) = words.next() {
@@ -94,7 +123,7 @@ fn server(files: impl Iterator<Item = PathBuf>) -> Result<Vec<String>> {
             continue;
         }
         let setting = words.next().context(UNREADABLE)?;
-        if !setting.ends_with("features.apps=false") {
+        if no_apps || !setting.ends_with("features.apps=false") {
             line.extend([word, setting]);
         }
     }
@@ -208,27 +237,6 @@ fn codex(files: impl Iterator<Item = PathBuf>, tools: &[&str]) -> Result<Vec<Str
     set("agents.enabled=false".into());
     // Codex refuses a `-c` name that it doesn’t know, so each of these has to
     // be one of its names.
-    let features = [
-        "unified_exec",
-        "code_mode",
-        "js_repl",
-        "hooks",
-        "plugins",
-        "apps",
-        "multi_agent",
-        "multi_agent_v2",
-        "browser_use",
-        "in_app_browser",
-        "computer_use",
-        "image_generation",
-        "view_image",
-        "memories",
-        "goals",
-        "tool_suggest",
-        "skill_mcp_dependency_install",
-        "request_permissions_tool",
-        "exec_permission_approvals",
-    ];
     for part in &parts {
         set(format!(r#"{part}approval_policy="never""#));
         set(format!(r#"{part}web_search="disabled""#));
@@ -236,7 +244,7 @@ fn codex(files: impl Iterator<Item = PathBuf>, tools: &[&str]) -> Result<Vec<Str
         if !part.is_empty() {
             set(format!("{part}features.shell_tool=false"));
         }
-        for feature in features {
+        for feature in FEATURES {
             set(format!("{part}features.{feature}=false"));
         }
     }

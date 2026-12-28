@@ -597,7 +597,7 @@ mod tests {
         let mut host = Host::new(workspace, root.path().to_owned()).unwrap();
         // Number 7 runs and is an account agent, 8 is one that ended, and 9
         // is an ended session of the person.
-        let mut cli = Cli::new(Mode::Idle);
+        let cli = Cli::new(Mode::Idle);
         let mut process = cli.terminal();
         process.session.account_agent = true;
         let row = process.session.clone();

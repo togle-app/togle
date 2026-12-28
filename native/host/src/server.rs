@@ -1393,7 +1393,10 @@ impl Host {
                 self.workspace.remove_job(id, version)?;
                 Ok(Reply::Ok)
             }
-            Action::OpenAccountAgent { job, again } => self.open_account_agent(job, again),
+            Action::OpenAccountAgent { job, again } => {
+                let held = self.account_view(job)?.map(account_agents::Held::ask);
+                self.open_account_agent(job, again, held)
+            }
             Action::AccountAgents => Ok(Reply::AccountAgents(self.account_agent_rows())),
             Action::ChooseSourceLink {
                 job,
@@ -3767,6 +3770,7 @@ fn answer(
         #[cfg(feature = "geni-api")]
         Action::PreviousGeniHistory { request } => previous_geni::read(host, request),
         Action::ResumeCodex { session } => continuation::resume(host, session),
+        Action::OpenAccountAgent { job, again } => account_agents::open(host, job, again),
         Action::TakeOver { session } => conversations::take_over(host, session),
         #[cfg(windows)]
         Action::LocalConsole { session } => crate::codex::dev_home().and_then(|root| {
