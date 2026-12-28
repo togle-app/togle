@@ -120,7 +120,7 @@ mod tests {
         send.send(Ok(vec![name.clone()])).unwrap();
         directory.collect();
         assert_eq!(directory.state, DeviceDirectory::Ready);
-        assert_eq!(directory.names, [name.clone()]);
+        assert_eq!(directory.names, std::slice::from_ref(&name));
         let (send, receive) = sync_channel(1);
         directory.pending = Some(receive);
         send.send(Err(NoAnswer::Missing)).unwrap();
