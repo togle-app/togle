@@ -810,6 +810,13 @@ fn batch(
         "CLAUDE_CONFIG_DIR" => assert_eq!(args, ["--print", "--output-format", "text"]),
         _ => assert_eq!(args.first().unwrap(), "exec"),
     }
+    // A Codex that rejects how it was started says nothing of a conversation.
+    if name == "CODEX_HOME"
+        && args.iter().any(|arg| arg == "resume")
+        && home.join("fixture-refuses-resume").exists()
+    {
+        std::process::exit(1);
+    }
     let mut prompt = String::new();
     io::stdin().read_to_string(&mut prompt)?;
     writeln!(record, "{prompt}")?;

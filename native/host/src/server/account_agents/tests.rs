@@ -230,7 +230,6 @@ impl Made {
             job,
             run,
             thread: Some(thread.clone()),
-            failed: false,
             other,
             kept: Some(true),
         });
@@ -444,7 +443,10 @@ fn a_check_and_the_person_take_turns() -> Result<()> {
             "nobody to look",
         )?;
         assert!(made.host.checks_that_wait(due).contains(&job));
-        assert!(!made.host.live_terminal(shown.id));
+        wait(
+            || !made.host.live_terminal(shown.id),
+            "the end of the terminal",
+        )?;
         assert!(made.host.checks_that_wait(due).is_empty());
         Ok(())
     })
@@ -525,6 +527,10 @@ fn an_account_terminal_stays_closed_while_a_limit_does_not_hold() -> Result<()> 
                 ("web_search", serde_json::json!("live")),
                 ("mcp_servers.mail.enabled", serde_json::json!(true)),
                 ("notify", serde_json::json!(["send"])),
+                ("notify", serde_json::json!("send")),
+                ("notify", serde_json::Value::Null),
+                ("mcp_servers", serde_json::json!("mail")),
+                ("mcp_servers", serde_json::Value::Null),
             ] {
                 let mut said = held_config();
                 let mut part = &mut said["config"];
@@ -552,6 +558,12 @@ fn an_account_terminal_stays_closed_while_a_limit_does_not_hold() -> Result<()> 
             made.check(job)?;
             ensure!(said(&made) == 1, "It went on with the conversation");
             closed(&mut made, organization)?;
+            // A check that has kept nothing yet keeps nothing either, so no
+            // button offers what would be refused.
+            let other = made.connect(Service::Github, "Other")?;
+            made.check(other)?;
+            ensure!(!made.host.account_terminals().contains(&other));
+            ensure!(said(&made) == 1, "It kept a conversation");
             // Without the rules the next one does, and the terminal opens.
             fs::remove_file(&rules)?;
             made.check(job)?;
@@ -594,7 +606,10 @@ fn each_check_and_each_account_keeps_its_own_history() -> Result<()> {
             made.picks(again, "cy")?;
             made.nothing_to_open(again)?;
             made.kept(again, false)?;
-            assert_ne!(made.open(again)?.id, second.id);
+            let third = made.open(again)?;
+            assert_ne!(third.id, second.id);
+            // Its program has started, before anything counts them again.
+            made.launched(&third)?;
             assert_eq!(
                 made.host.account_threads().len(),
                 3,
@@ -678,6 +693,62 @@ fn a_lost_conversation_starts_again_only_when_asked() -> Result<()> {
 }
 
 #[test]
+fn a_start_that_fails_keeps_the_conversation() -> Result<()> {
+    isolated("a_start_that_fails_keeps_the_conversation", |root| {
+        let mut made = Made::new(root)?;
+        let job = made.connect(Service::Github, "Project")?;
+        made.check(job)?;
+        let thread = made.host.account_threads()[0].thread.clone();
+        let said = |made: &Made| {
+            let all = made.conversations().join("");
+            (
+                made.conversations().len(),
+                all.matches("user_message").count(),
+            )
+        };
+
+        // Codex ends before it names the conversation, as with a flag or a
+        // setting that it rejects.
+        let refuses = made.home.join("fixture-refuses-resume");
+        fs::write(&refuses, b"")?;
+        let run = made.start(job)?;
+        made.over(job, run.id)?;
+        let run = made.job(job)?.latest.context("No run")?;
+        ensure!(run.state == JobState::Failed);
+        fs::remove_file(&refuses)?;
+        made.check(job)?;
+        ensure!(said(&made) == (1, 2), "{:?}", said(&made));
+
+        // A changed setting ends nothing either.
+        fs::write(
+            made.home.join("config.toml"),
+            "model_reasoning_effort = \"low\"\n[mcp_servers.mail]\ncommand = \"a\"\n",
+        )?;
+        let shown = made.open(job)?;
+        ensure!(made.launched(&shown)?.contains(&thread));
+        made.rests(shown.id)?;
+        made.host.stop_terminal(shown.id)?;
+        wait(
+            || !made.host.live_terminal(shown.id),
+            "the end of the terminal",
+        )?;
+
+        // Another sign-in does, and the old record stays with the agent.
+        fs::write(made.home.join("auth.json"), br#"{"other":true}"#)?;
+        ensure!(matches!(made.ask(job, false)?, Opened::Gone { .. }));
+        made.check(job)?;
+        ensure!(made.open(job)?.id != shown.id);
+        let kept = made
+            .host
+            .workspace
+            .account_agents()
+            .any(|(_, agent)| agent.former.iter().any(|one| one.session == shown.id));
+        ensure!(kept, "The earlier conversation left the record");
+        Ok(())
+    })
+}
+
+#[test]
 fn removing_the_profile_waits_for_its_agent_and_forgets_it() -> Result<()> {
     isolated(
         "removing_the_profile_waits_for_its_agent_and_forgets_it",
@@ -705,7 +776,10 @@ fn removing_the_profile_waits_for_its_agent_and_forgets_it() -> Result<()> {
             };
             made.host.request(WINDOW, hide)?;
             made.host.request(WINDOW, delete())?;
-            assert!(!made.host.live_terminal(shown.id));
+            wait(
+                || !made.host.live_terminal(shown.id),
+                "the end of the terminal",
+            )?;
             assert_eq!(made.host.workspace.account_agents().count(), 0);
             assert_eq!(error(made.open(job)), NOT_A_CHECK);
             Ok(())

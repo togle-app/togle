@@ -15,7 +15,7 @@ use togle_session::{
 };
 
 mod account;
-pub(crate) use account::{account_folder, view};
+pub(crate) use account::{AccountThread, account_folder, view};
 mod batch;
 pub(crate) use batch::Batch;
 #[cfg(feature = "reach-setup")]

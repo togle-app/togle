@@ -204,6 +204,22 @@ fn check_rollout(path: &Path, thread: &str, folder: &Path, account: bool) -> Res
 
 // Only explicit continuation scans the profile for duplicate IDs.
 pub(super) fn unique_rollout(home: &Path, thread: &str, links: bool) -> Result<PathBuf> {
+    let rollout = rollout(home, thread, links)?;
+    rollout.context("The original Codex session is missing from this profile")
+}
+
+/// Whether the profile holds no rollout of this conversation at all. False
+/// when nobody can tell.
+pub(super) fn rollout_missing(home: &Path, thread: &str) -> bool {
+    match home.join("sessions").symlink_metadata() {
+        // A profile without sessions holds none.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => home.is_dir(),
+        _ => matches!(rollout(home, thread, false), Ok(None)),
+    }
+}
+
+/// The one rollout of this conversation, or none.
+fn rollout(home: &Path, thread: &str, links: bool) -> Result<Option<PathBuf>> {
     ensure!(
         legacy_claude::valid_thread(thread),
         "Invalid saved Codex thread ID"
@@ -243,7 +259,7 @@ pub(super) fn unique_rollout(home: &Path, thread: &str, links: bool) -> Result<P
             }
         }
     }
-    candidate.context("The original Codex session is missing from this profile")
+    Ok(candidate)
 }
 
 fn find_rollout(home: &Path, thread: &str, started: u64, folder: &Path) -> Result<(PathBuf, u64)> {

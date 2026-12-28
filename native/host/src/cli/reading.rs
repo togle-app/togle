@@ -284,12 +284,101 @@ pub(crate) fn has_server(home: &Path, word: &str) -> bool {
     })
 }
 
+/// Whether a check of this service goes through a server of its Codex profile.
+/// That is one that is on and that a verified check called before, or whose
+/// name, address or program names the service. Settings that Togle can't read
+/// count as one, because the usual check says what is wrong with them.
+pub(crate) fn through_server(home: &Path, service: Service, noted: &[String]) -> bool {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    through_server_in(files.into_iter().flatten(), service, noted)
+}
+
+fn through_server_in(
+    files: impl Iterator<Item = PathBuf>,
+    service: Service,
+    noted: &[String],
+) -> bool {
+    for file in files {
+        let text = match text(&file) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(_) => return true,
+        };
+        let Ok(settings) = text.parse::<toml_edit::DocumentMut>() else {
+            return true;
+        };
+        let held = servers_on(&settings)
+            .any(|server| noted.iter().any(|name| name == server.name) || server.holds(service));
+        if held {
+            return true;
+        }
+    }
+    false
+}
+
 /// What the settings say about one MCP server.
 struct Server<'a> {
     name: &'a str,
     url: Option<&'a str>,
     program: Option<&'a str>,
     args: Vec<&'a str>,
+}
+
+impl<'a> Server<'a> {
+    /// Whether its name, address or program says that it may hold what a check
+    /// of this service reads. Togle can't see the tools of a server without
+    /// starting it, so it goes by these words.
+    fn holds(&self, service: Service) -> bool {
+        let words: &[&str] = match service {
+            Service::Email => &["mail", "imap", "smtp", "jmap", "pop3", "thunderbird"],
+            Service::Calendar => &["calendar", "gcal", "caldav", "calendly"],
+            _ => return false,
+        };
+        // Each of these can hold both.
+        const SUITES: [&str; 9] = [
+            "outlook",
+            "workspace",
+            "gsuite",
+            "365",
+            "composio",
+            "zapier",
+            "icloud",
+            "nylas",
+            "zimbra",
+        ];
+        let places = [Some(self.name), self.url].into_iter().flatten();
+        places.chain(self.programs()).any(|text| {
+            let text = text.to_ascii_lowercase();
+            words.iter().chain(&SUITES).any(|word| text.contains(word))
+        })
+    }
+
+    /// The program that runs. A launcher runs what its words name, which can be
+    /// a package or an address. The folders and files that a program works on
+    /// say nothing about it.
+    fn programs(&self) -> impl Iterator<Item = &'a str> {
+        const LAUNCHERS: [&str; 15] = [
+            "bun", "bunx", "cmd", "deno", "docker", "node", "npm", "npx", "pipx", "pnpm", "podman",
+            "python", "python3", "uv", "uvx",
+        ];
+        let file = self
+            .program
+            .and_then(|path| path.rsplit(['/', '\\']).next());
+        let launcher = file.is_some_and(|file| {
+            let stem = file.split('.').next().unwrap_or(file).to_ascii_lowercase();
+            LAUNCHERS.contains(&stem.as_str())
+        });
+        let words = if launcher {
+            self.args.clone()
+        } else {
+            Vec::new()
+        };
+        let named = words.into_iter().filter(|word| {
+            let path = word.starts_with(['/', '.', '~']) || word.get(1..2) == Some(":");
+            !path && !word.starts_with('-') && !word.contains(['\\', '='])
+        });
+        file.into_iter().chain(named)
+    }
 }
 
 /// The MCP servers of these Codex settings that are on.
@@ -316,53 +405,30 @@ const NO_SERVER: &str = "Togle couldn’t identify an MCP server for ";
 
 /// What to say about a Codex check that reached no tool, when Togle can't
 /// identify an MCP server for the service in the settings of its profile.
-/// Nothing for another service, for settings that Togle can't read, and when a
-/// server's name, address, program or arguments point to the service.
-pub(crate) fn unlisted(home: &Path, service: Service) -> Option<String> {
+/// Nothing for another service, and when the check had a server to go through,
+/// see [`through_server`].
+pub(crate) fn unlisted(home: &Path, service: Service, noted: &[String]) -> Option<String> {
     let files = [Some(home.join("config.toml")), codex_of_computer()];
-    unlisted_in(files.into_iter().flatten(), service)
+    unlisted_in(files.into_iter().flatten(), service, noted)
 }
 
-fn unlisted_in(files: impl Iterator<Item = PathBuf>, service: Service) -> Option<String> {
-    // Togle can't see the tools of a server without starting it, so it goes by
-    // these words. A server with another name can still have them, which is why
-    // the notice says no more than what Togle could identify.
-    let (what, words): (_, &[&str]) = match service {
-        Service::Email => ("mail", &["mail"]),
-        Service::Calendar => ("calendars", &["calendar", "gcal"]),
+fn unlisted_in(
+    files: impl Iterator<Item = PathBuf>,
+    service: Service,
+    noted: &[String],
+) -> Option<String> {
+    // A server with another name can still have the tools, which is why the
+    // notice says no more than what Togle could identify.
+    let (what, app, kind) = match service {
+        Service::Email => ("mail", "Gmail", "mail"),
+        Service::Calendar => ("calendars", "Google Calendar", "calendar"),
         _ => return None,
     };
-    const SUITES: [&str; 6] = [
-        "outlook",
-        "workspace",
-        "gsuite",
-        "365",
-        "composio",
-        "zapier",
-    ];
-    for file in files {
-        let Some(text) = text(&file).ok()? else {
-            continue;
-        };
-        let settings: toml_edit::DocumentMut = text.parse().ok()?;
-        let may = servers_on(&settings).any(|server| {
-            // The folders of a program say nothing about it.
-            let program = server
-                .program
-                .and_then(|path| path.rsplit(['/', '\\']).next());
-            let place = [Some(server.name), server.url, program];
-            let mut said = place.into_iter().flatten().chain(server.args);
-            said.any(|text| {
-                let text = text.to_ascii_lowercase();
-                words.iter().chain(&SUITES).any(|word| text.contains(word))
-            })
-        });
-        if may {
-            return None;
-        }
+    if through_server_in(files, service, noted) {
+        return None;
     }
     Some(format!(
-        "{NO_SERVER}{what} in this profile’s Codex settings. Review the profile’s MCP servers."
+        "{NO_SERVER}{what} in this profile’s Codex settings. Connect {app} with /apps in a Codex terminal or add a {kind} server to the profile, then check again."
     ))
 }
 

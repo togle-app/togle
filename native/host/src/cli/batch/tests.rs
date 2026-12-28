@@ -5,7 +5,7 @@ const THREAD: &str = "01900000-0000-7000-8000-0000000000ab";
 
 fn line(keep: Option<&Option<String>>) -> Vec<String> {
     let limits = ["--sandbox", "read-only", "--ephemeral"].map(str::to_owned);
-    exec_line(limits.into(), keep)
+    exec_line(limits.into(), keep, keep.is_some())
 }
 
 #[test]
@@ -35,13 +35,12 @@ fn the_events_of_a_run_give_its_conversation_and_last_answer() {
 "#
     );
     let thread = Mutex::new(None);
-    assert_eq!(events(output.as_bytes(), &thread).unwrap(), "last");
+    let calls = Mutex::default();
+    assert_eq!(events(output.as_bytes(), &thread, &calls).unwrap(), "last");
     assert_eq!(thread.lock().unwrap().as_deref(), Some(THREAD));
     // A run that couldn't open its conversation names none.
     let thread = Mutex::new(None);
-    assert_eq!(
-        events(&b"Error: no rollout found\n"[..], &thread).unwrap(),
-        ""
-    );
+    let answer = events(&b"Error: no rollout found\n"[..], &thread, &calls);
+    assert_eq!(answer.unwrap(), "");
     assert!(thread.lock().unwrap().is_none());
 }

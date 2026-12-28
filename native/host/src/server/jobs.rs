@@ -240,10 +240,11 @@ impl Host {
             let mut through_app = None;
             let mut review = String::new();
             let prompt = if let Some(service) = schedule.service {
-                let request = Check::new(service, id, at)?;
+                let mut request = Check::new(service, id, at)?;
                 if repository.is_none() {
                     let folder = &schedule.folder;
-                    through_app = self.app_ask(id, &profile, &home, folder, service, &request)?;
+                    let ask = self.app_ask(id, &profile, &home, folder, service, &mut request)?;
+                    through_app = ask;
                     review.clone_from(&schedule.instructions);
                 }
                 let text = if repository.is_some() {
@@ -253,7 +254,8 @@ impl Host {
                 };
                 rights = Rights::Reading(reading::tools(service));
                 if profile.provider == Provider::Codex {
-                    unlisted = crate::cli::reading::unlisted(&home, service);
+                    let noted = &request.way.noted;
+                    unlisted = crate::cli::reading::unlisted(&home, service, noted);
                 }
                 check = Some(request);
                 text
@@ -268,9 +270,11 @@ impl Host {
                 true => self.account_run(id, profile.provider),
                 false => None,
             };
-            // Only a run that goes on with a conversation has to ask first.
-            let resumes = own.as_ref().is_some_and(|(thread, _)| thread.is_some());
-            let view = resumes
+            // A run with tools keeps no conversation. Before any other keeps
+            // one or goes on with one, Codex says whether the limits of the
+            // account terminal hold.
+            let keeps = repository.is_some() || through_app.is_some();
+            let view = (own.is_some() && keeps)
                 .then(|| self.view_of(&home, &schedule.folder).ok())
                 .flatten();
             let operation = crate::cli::Batch::new(
@@ -283,26 +287,22 @@ impl Host {
             )?;
             run.session = operation.archived().then_some(operation.session().id);
             let operation = batch.insert(operation);
-            if let Some((thread, run)) = own
-                && (!resumes || view.is_some())
-            {
-                operation.keep_conversation(thread)?;
-                account = Some(run);
-                rules = view.map(account_agents::ask_beside);
+            match (own, view) {
+                (Some((thread, run)), Some(view)) => {
+                    operation.keep_conversation(thread)?;
+                    account = Some(run);
+                    rules = Some(account_agents::ask_beside(view));
+                }
+                // Its account agent learns that this run kept none.
+                (Some((_, run)), None) if !keeps => account = Some(run),
+                _ => {}
             }
             match (repository, through_app) {
                 (Some(repository), _) => looks = Some((github::fetch(repository)?, prompt)),
                 (None, Some(ask)) => {
                     app = Some(app_reading::AppRead::start(ask, review, (prompt, rights))?);
                 }
-                (None, None) => {
-                    // This one starts at once, so it goes on with nothing.
-                    if rules.take().is_some() {
-                        operation.keep_nothing();
-                        account = None;
-                    }
-                    operation.send(prompt, rights)?;
-                }
+                (None, None) => operation.send(prompt, rights)?,
             }
             Ok(())
         })();
@@ -461,7 +461,6 @@ impl Host {
                             run,
                             thread: batch.conversation(),
                             kept: batch.kept(),
-                            failed: job.run.state == JobState::Failed,
                             other,
                         });
                     }
@@ -483,13 +482,18 @@ impl Host {
                         .context("The service agent did not return a final report")
                         .and_then(|text| request.parse(text))
                     {
-                        Ok(report) => self.workspace.publish_service_check(
-                            job.job,
-                            job.run.clone(),
-                            request,
-                            report,
-                            at,
-                        ),
+                        Ok(report) => {
+                            let run = job.run.clone();
+                            let published = self
+                                .workspace
+                                .publish_service_check(job.job, run, request, report, at);
+                            if published.is_ok() {
+                                let (data, workspace) = (&self.data, &self.workspace);
+                                let (id, run) = (job.job, job.run.id);
+                                app_reading::note_servers(data, workspace, id, run, &request.way);
+                            }
+                            published
+                        }
                         Err(error) => {
                             job.run.state = JobState::Failed;
                             let unlisted = job.unlisted.clone();
@@ -657,6 +661,9 @@ impl JobDispatch {
         };
         match batch.poll() {
             Ok(Some(answer)) => {
+                if let Some(check) = &mut self.check {
+                    check.way.called = batch.called();
+                }
                 self.answer = Some(answer);
                 self.run.state = JobState::Finished;
             }
