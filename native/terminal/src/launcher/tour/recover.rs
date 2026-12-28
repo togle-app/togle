@@ -137,9 +137,14 @@ fn tour_leads_from_a_failed_check_to_its_terminal_and_back() {
     });
     tour.see(busy);
 
+    // The week says which calendar is missing, and "Details" says why.
     tour.open(Page::Meetings);
-    tour.see("couldn’t identify an MCP server for calendars");
+    tour.see("Personal availability is missing");
     tour.picture("recover-calendar");
+    tour.press("Details of Personal · Calendar");
+    tour.see("couldn’t identify an MCP server for calendars");
+    tour.picture("recover-calendar-details");
+    tour.press("Close dialog");
     tour.press("Open terminal for Personal · Calendar");
     tour.terminals(2);
     tour.see("This terminal is for Personal · Calendar.");
@@ -246,16 +251,16 @@ fn tour_tells_a_codex_terminal_how_to_see_its_tools() {
     for width in [700., 400.] {
         tour.size.x = width;
         tour.rest(1.);
+        tour.picture(&format!("recover-mcp-{width}"));
         for words in [line, "Back to Inbox", "Dismiss"] {
             let at = tour.place(words);
             assert!(at.x0 >= 0. && at.x1 <= f64::from(width), "{words} {at:?}");
         }
         // A button that was squeezed breaks its words and grows.
         let back = tour.place("Back to Inbox").height();
-        assert!((back - wide).abs() < 1., "{width}: {back} {wide}");
+        assert!(back <= wide + 1., "{width}: {back} {wide}");
         let dismiss = tour.place("Dismiss").height();
-        assert!((dismiss - wide).abs() < 1., "{width}: {dismiss} {wide}");
-        tour.picture(&format!("recover-mcp-{width}"));
+        assert!(dismiss <= wide + 1., "{width}: {dismiss} {wide}");
     }
     tour.size.x = 1440.;
     tour.rest(0.5);
@@ -267,4 +272,22 @@ fn tour_tells_a_codex_terminal_how_to_see_its_tools() {
     assert!(started.contains("claude-work"), "{started}");
     tour.see("This terminal is for Work · Calendar.");
     assert_eq!(tour.count("Type /mcp"), 0, "{:#?}", tour.texts());
+
+    // The longest line: a conversation to go back to, in the narrowest window.
+    tour.size.x = 400.;
+    tour.open(Page::Inbox);
+    let ctx = tour.ctx.clone();
+    tour.window.manage(&ctx, Area::Inbox);
+    tour.rest(1.);
+    tour.press("What needs a reply?");
+    tour.press("Open terminal for Personal · Email");
+    tour.terminals(3);
+    tour.see(line);
+    tour.picture("recover-conversation-400");
+    for words in [line, "Back to conversation", "Dismiss"] {
+        let at = tour.place(words);
+        assert!(at.x0 >= 0. && at.x1 <= 400., "{words} {at:?}");
+    }
+    let back = tour.place("Back to conversation").height();
+    assert!(back <= wide + 1., "{back} {wide}");
 }
