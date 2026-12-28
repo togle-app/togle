@@ -52,7 +52,7 @@ impl Program {
         let picture = client.call(read)?;
         match &picture {
             Reply::Error(error) if super::watch::late(error) => {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, error.clone()).into());
+                Err(io::Error::new(io::ErrorKind::TimedOut, error.clone()).into())
             }
             Reply::Error(error) => bail!("{error}"),
             _ => Ok((client, Box::new(picture))),
