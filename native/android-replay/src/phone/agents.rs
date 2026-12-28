@@ -559,6 +559,27 @@ impl Agents {
         }
     }
 
+    pub(super) fn list_timed_out(&self, id: &str) -> bool {
+        self.hosts.get(id).is_some_and(|host| host.list_timeout)
+    }
+
+    pub(super) fn mark_list_timeout(&mut self, id: &str) {
+        if let Some(host) = self
+            .hosts
+            .get_mut(id)
+            .filter(|h| h.failed && !h.is_outdated())
+        {
+            host.list_timeout = true;
+        }
+    }
+
+    pub(super) fn retry_device(&mut self, id: &str) {
+        if let Some(host) = self.hosts.get_mut(id) {
+            host.ask_again();
+            self.last = None;
+        }
+    }
+
     /// The device answered something else, so its list can come again.
     pub(super) fn answered(&mut self, id: &str) {
         if let Some(host) = self.hosts.get_mut(id).filter(|host| host.is_silent()) {

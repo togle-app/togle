@@ -84,7 +84,12 @@ impl Phone {
     }
 
     /// Why nobody can use a computer that answers, or None when they can.
-    pub(super) fn outdated(&self, device: &str, now: Instant) -> Option<&'static str> {
+    pub(super) fn connection_help(&self, device: &str, now: Instant) -> Option<&'static str> {
+        if self.agents.list_timed_out(device) {
+            return Some(
+                "The device connected but didn’t return its session list. Check for a pending Togle update there, then reconnect.",
+            );
+        }
         let link = self.agents.link(device, now);
         (link == DeviceLink::Update)
             .then(|| UpdateHelp::of(device_channel()).text(self.agents.is_server(device)))

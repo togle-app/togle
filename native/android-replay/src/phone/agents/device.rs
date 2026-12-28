@@ -33,6 +33,8 @@ pub(super) struct Device {
     pub selected_panes: BTreeMap<String, String>,
     /// It did not answer the last time.
     pub failed: bool,
+    /// The channel opened but the session list timed out.
+    pub list_timeout: bool,
     /// Only the first list read after losing contact gets a quicker retry.
     pub retry_early: bool,
     /// It runs another version of Togle.
@@ -111,6 +113,9 @@ impl Device {
             let help = UpdateHelp::of(device_channel());
             return help.text(self.server).to_owned();
         }
+        if self.list_timeout {
+            return format!("{} didn’t return its session list.", self.name);
+        }
         format!("{} is offline.", self.name)
     }
 
@@ -152,6 +157,7 @@ impl Device {
         }
         self.seen = Some(now);
         self.failed = false;
+        self.list_timeout = false;
         self.retry_early = false;
         self.outdated = false;
         self.selected_panes.retain(|key, id| {
@@ -171,6 +177,7 @@ impl Device {
             self.retry_early = !self.outdated;
         }
         self.failed = true;
+        self.list_timeout = false;
         let Some(report) = &mut self.report else {
             return;
         };
@@ -196,6 +203,7 @@ impl Device {
     pub fn ask_again(&mut self) {
         self.checked = None;
         self.failed = false;
+        self.list_timeout = false;
         self.retry_early = false;
     }
 }

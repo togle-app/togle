@@ -27,7 +27,10 @@ impl Phone {
         let p = view::colors(ui);
         let machines = computers.iter().map(|computer| {
             let mut machine = Machine::of(p, computer);
-            if let Some(help) = self.outdated(&computer.key(), now) {
+            if self.agents.list_timed_out(&computer.key()) {
+                machine.absent = Some("No reply");
+            }
+            if let Some(help) = self.connection_help(&computer.key(), now) {
                 machine.impact = Some(help.to_owned());
             }
             machine

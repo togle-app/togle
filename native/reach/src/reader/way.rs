@@ -35,6 +35,31 @@ impl fmt::Display for GaveWay {
 
 impl std::error::Error for GaveWay {}
 
+/// A read deadline expired. The handshake and the session list are
+/// separate steps, even when they share a deadline.
+#[derive(Debug)]
+pub(super) struct ReplyTimeout;
+
+impl fmt::Display for ReplyTimeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The host did not reply")
+    }
+}
+
+impl std::error::Error for ReplyTimeout {}
+
+/// The channel opened, but the requested session list did not arrive.
+#[derive(Debug)]
+pub struct SessionListTimeout;
+
+impl fmt::Display for SessionListTimeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The host did not reply")
+    }
+}
+
+impl std::error::Error for SessionListTimeout {}
+
 /// How long someone waits for a device.
 #[derive(Clone, Default)]
 pub struct Patience {

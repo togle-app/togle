@@ -247,6 +247,52 @@ fn queued_taps_follow_the_selected_host_and_current_permissions() {
 }
 
 #[test]
+fn a_missing_list_after_connecting_keeps_actions_disabled_and_retries_only_that_computer() {
+    let mut agents = hosts();
+    agents.receive("server", &sessions("Other work", true));
+    let mut desktop = sessions("Desktop work", true);
+    desktop.agent_setup = true;
+    desktop.tasks[0].can_stop = true;
+    agents.receive("pc", &desktop);
+    agents.unavailable("pc");
+    agents.mark_list_timeout("pc");
+    let now = Instant::now();
+    assert!(agents.list_timed_out("pc"));
+    assert!(agents.report("pc", now).is_none());
+    let cached = agents.last_report("pc").unwrap();
+    assert!(!cached.agent_setup && !cached.tasks[0].can_stop);
+    assert!(matches!(agents.way_into("pc", "7"), Some(Open::Chat(_))));
+    let (list, _) = tree(&agents.hosts, &Look::default(), now, None);
+    let pc = list.computers.iter().find(|c| c.key == "pc").unwrap();
+    assert!(!pc.live);
+    assert_eq!(pc.tip, "No reply");
+    assert!(pc.branches.iter().any(|branch| matches!(
+        branch, Branch::Line(line) if line.words == "No session list received" && !line.press
+    )));
+    agents.retry_device("pc");
+    assert!(!agents.list_timed_out("pc"));
+    assert!(agents.report("pc", now).is_none());
+    assert!(agents.report("server", now).is_some());
+    assert_eq!(agents.next(Some("server"), now).as_deref(), Some("pc"));
+    agents.receive("pc", &sessions("Back", true));
+    assert!(agents.report("pc", Instant::now()).is_some());
+    agents.unavailable("pc");
+    assert!(!agents.list_timed_out("pc"));
+}
+
+#[test]
+fn retrying_one_device_keeps_another_read_in_flight() {
+    let mut agents = hosts();
+    agents.unavailable("pc");
+    let now = Instant::now();
+    assert_eq!(agents.poll_host("server", now).as_deref(), Some("server"));
+    agents.retry_device("pc");
+    assert!(agents.next(None, now).is_none());
+    agents.receive("server", &sessions("Still here", true));
+    assert_eq!(agents.next(None, now + BETWEEN * 2).as_deref(), Some("pc"));
+}
+
+#[test]
 fn a_computer_with_no_shared_projects_is_online_after_an_empty_reply() {
     let mut agents = hosts();
     agents.receive("pc", &sessions("Old project", true));

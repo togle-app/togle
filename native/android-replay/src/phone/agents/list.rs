@@ -162,6 +162,9 @@ fn lines(id: &str, host: &Device, now: Instant, shown: bool) -> Vec<Branch> {
         DeviceLink::Online => {}
         DeviceLink::Connecting => lines.push(line("state", None, "Connecting", false)),
         DeviceLink::Offline => {
+            if host.list_timeout {
+                lines.push(line("timeout", None, "No session list received", false));
+            }
             lines.push(line("again", Some(Symbol::Refresh), "Try again", true));
         }
         DeviceLink::Update => {
@@ -279,7 +282,11 @@ pub(super) fn tree(
             },
             name: host.name.clone(),
             live: link == DeviceLink::Online,
-            tip: link_words(link).unwrap_or_default().to_owned(),
+            tip: if host.list_timeout {
+                "No reply".into()
+            } else {
+                link_words(link).unwrap_or_default().to_owned()
+            },
             open: filtered || !look.folds.contains(id),
             branches,
         });

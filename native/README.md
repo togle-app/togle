@@ -462,6 +462,8 @@ Inbox and Calendar each have their own project-sharing grant. The phone reads th
 
 On an Apple Silicon Mac with Xcode and an iPhone simulator runtime, install the Rust target with `rustup target add aarch64-apple-ios-sim` and run `npm run dev:ios` from the checkout. The launcher builds the paired Rust workspace with Ghostty 1.1.0 and opens `app.togle.native.dev.ios` in the simulator. It reuses a booted iPhone simulator when available. Choose a specific simulator with `npm run dev:ios -- --simulator <name-or-UDID>` or set `TOGLE_DEV_IOS_SIMULATOR` in the ignored `dist-dev/tools.env` file.
 
+From the repository root, run `bash native/tests/ios-phone.sh` to test the phone client on a booted simulator. The test executable uses its own Keychain group and leaves the installed Dev app in place. To select a simulator and run only session tests, use `bash native/tests/ios-phone.sh <UDID> phone::agents::`.
+
 To build for a physical iPhone, pass the device build of the library and use `build-ios.sh <dylib> <device-id> workspace device`. Set `TOGLE_NATIVE_IOS_SIGN_IDENTITY` to an Apple Development identity and `TOGLE_NATIVE_IOS_PROVISION` to a development profile for `app.togle.native.dev.ios` that includes the device. Use an empty device ID to package without installing. [Apple device command line](https://developer.apple.com/documentation/xcode/interacting-with-devices-using-the-command-line) · [Apple provisioning profiles](https://developer.apple.com/documentation/Technotes/tn3125-inside-code-signing-provisioning-profiles)
 
 ```sh

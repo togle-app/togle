@@ -51,6 +51,7 @@ enum Press {
     Show(Whose),
     /// Asks the computers again whether they are there.
     Reconnect,
+    RetryDevice(String),
     /// The sessions of one computer.
     Sessions(String),
     /// The sessions of all computers.
@@ -120,6 +121,7 @@ struct Shared {
     symbol: Symbol,
     online: bool,
     connects: bool,
+    list_timeout: bool,
     /// Why nobody can use it, although it answers.
     help: Option<&'static str>,
     access: &'static str,
@@ -168,7 +170,8 @@ impl Phone {
         let accounts = computer.accounts.into_iter();
         let broken = self.broken_accounts(&id);
         Shared {
-            help: self.outdated(&id, Instant::now()),
+            help: self.connection_help(&id, Instant::now()),
+            list_timeout: self.agents.list_timed_out(&id),
             id,
             name: computer.name,
             kind: computer.system,
@@ -291,6 +294,7 @@ impl Phone {
             Press::SignOut => self.run(Operation::SignOut),
             Press::Show(whose) => self.settings_show = whose,
             Press::Reconnect => self.agents.ask_again(),
+            Press::RetryDevice(id) => self.agents.retry_device(&id),
             Press::Sessions(id) => {
                 self.close_settings();
                 self.select_tab(ctx, Tab::Agents);
@@ -447,7 +451,12 @@ fn devices_page<'a>(known: &Known<'a>) -> Page<'a, Press> {
     let tiles = computers.iter().map(|one| Tile {
         symbol: one.symbol,
         name: one.name.clone(),
-        state: state(one.online, one.connects).into(),
+        state: if one.list_timeout && paused.is_none() {
+            "No reply"
+        } else {
+            state(one.online, one.connects)
+        }
+        .into(),
         online: one.online,
         chosen: chosen.is_some_and(|chosen| chosen.id == one.id),
         press: Press::Show(Whose::Computer(one.id.clone())),
@@ -518,7 +527,11 @@ fn computer_access<'a>(one: &Shared, manages: bool, phone: &str, retries: bool) 
     let about = if one.online || one.connects || !retries {
         about
     } else {
-        let again = Button::new(Look::Outline, "Reconnect", Press::Reconnect);
+        let again = Button::new(
+            Look::Outline,
+            "Reconnect",
+            Press::RetryDevice(one.id.clone()),
+        );
         about.end(End::Group(vec![End::Button(again)]))
     };
     let shares = |rights: &PairedPhone| rights.chat || rights.project_tasks;

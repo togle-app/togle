@@ -35,6 +35,8 @@ For remote control, select the other device and turn on **Share tasks and chat**
 
 If a computer shows **No sessions shared**, check its own project selection and make sure it has a session in that folder. A computer that answers is online even when it shares no projects. To see sessions in the opposite direction, set up sharing on the computer that runs those sessions too. Before the first choice, the desktop uses its launcher settings. A server uses its configured shared folder and `TOGLE_NATIVE_SHARE_ALL`.
 
+If the phone shows **No reply** or **No session list received**, the connection opened but the session list took too long to arrive. Check **Settings → Updates** on that computer. If a host update is waiting, save your work before closing the terminals listed there. Keep Togle open. On the phone, open **Settings → Devices & access**, select that computer and tap **Reconnect**. This retries just that computer and keeps the existing pairing.
+
 | Switch | What it allows |
 | --- | --- |
 | **Share tasks and chat** | Read the shared tasks, send Chat replies, stop a turn, decide approvals and watch terminals. **More permissions** has the two halves, **Reply in Chat** and **Share project tasks**. |

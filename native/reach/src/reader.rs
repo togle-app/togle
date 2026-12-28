@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use togle_session::{AgentStatus, PairedQueue, TerminalNeed, whole::Refusal};
-pub use way::{GaveWay, Patience, Way};
+pub use way::{GaveWay, Patience, SessionListTimeout, Way};
 
 #[derive(Clone, Deserialize)]
 pub struct DeviceTask {
@@ -983,9 +983,17 @@ impl DeviceReader {
         let window = self.session_window;
         let request = json!({"kind": "want", "at": now()?, "greeting": true, "nativeAgentUsage": true, "nativeBadges": true,
             "nativeSessionWindow": window});
-        let reply = self.query_by(&request, limit, |note| {
-            note["kind"] == "tasks" && matches_session_window(note, window)
-        })?;
+        let reply = self
+            .query_by(&request, limit, |note| {
+                note["kind"] == "tasks" && matches_session_window(note, window)
+            })
+            .map_err(|error| {
+                if error.is::<way::ReplyTimeout>() {
+                    error.context(SessionListTimeout)
+                } else {
+                    error
+                }
+            })?;
         let tasks = DeviceTasks::from_reply(reply)?;
         self.geni_queries = tasks.geni_queries;
         Ok(tasks)
@@ -1540,7 +1548,7 @@ impl DeviceReader {
 
     fn arrive(&mut self, deadline: Instant) -> Result<Arrived> {
         ensure!(!self.way.is_given(), GaveWay);
-        ensure!(Instant::now() < deadline, "The host did not reply");
+        ensure!(Instant::now() < deadline, way::ReplyTimeout);
         match self.relay.next_packet()? {
             Some(packet) => self.open(packet),
             None => Ok(Arrived::Nothing),
@@ -1840,6 +1848,39 @@ pub(crate) mod tests {
         assert!(page.can_show(0) && !page.can_show(3));
         report["nativeSessionPage"] = json!({"page":2,"more":"yes"});
         assert!(DeviceTasks::from_reply(report).is_err());
+    }
+
+    #[test]
+    fn only_a_missing_session_reply_after_connecting_is_a_list_timeout() {
+        let (mut reader, mut computer) = paired();
+        reader
+            .relay
+            .set_idle_poll(Duration::from_millis(10))
+            .unwrap();
+        let device = std::thread::spawn(move || {
+            assert_eq!(computer.hears()["kind"], "want");
+            assert_eq!(computer.hears()["kind"], "want");
+            computer.says(json!({"kind": "tasks", "tasks": []}));
+            computer.listens();
+        });
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let error = reader.poll_tasks(deadline).err().expect("no list arrived");
+        assert!(error.is::<SessionListTimeout>(), "{error}");
+        assert!(reader.tasks().unwrap().tasks.is_empty());
+
+        let (peer, _) = PeerExchange::begin(
+            &reader.local,
+            &reader.joined.roster,
+            &reader.remote,
+            now().unwrap(),
+        )
+        .unwrap();
+        reader.peer = peer;
+        let deadline = Some(Instant::now());
+        let result = reader.establish(Patience::new(deadline, Way::default()));
+        let error = result.err().expect("the handshake timed out");
+        assert!(error.is::<way::ReplyTimeout>() && !error.is::<SessionListTimeout>());
+        device.join().unwrap();
     }
 
     #[test]

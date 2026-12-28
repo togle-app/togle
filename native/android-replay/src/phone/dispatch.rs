@@ -616,6 +616,9 @@ impl Phone {
                     .flatten();
                 if let Some(host) = self.agents.fail_read().or(listed) {
                     self.device_lost(&host, outdated);
+                    if error.is::<togle_native_reach::SessionListTimeout>() {
+                        self.agents.mark_list_timeout(&host);
+                    }
                     return;
                 }
                 if let Some(host) = self.task_feeds.reading_host().map(str::to_owned) {
