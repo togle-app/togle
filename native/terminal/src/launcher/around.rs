@@ -320,7 +320,7 @@ impl Launcher {
             microphone: self.preparation.microphone(),
             controls: chrome::controls(ctx, to_tray),
         };
-        for action in chrome::titlebar(ctx, &bar) {
+        for action in chrome::titlebar(ctx, &bar, self.voice.as_ref()) {
             self.follow_frame(ctx, action);
         }
     }
@@ -337,7 +337,7 @@ impl Launcher {
             microphone: None,
             controls: chrome::controls(ctx, to_tray),
         };
-        chrome::titlebar(ctx, &bar);
+        chrome::titlebar(ctx, &bar, self.voice.as_ref());
     }
 
     fn follow_frame(&mut self, ctx: &Context, action: FrameAction) {

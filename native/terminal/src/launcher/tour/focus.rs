@@ -50,6 +50,149 @@ impl Tour {
 
 #[test]
 #[ignore = "it needs a home of its own"]
+fn tour_clicks_yolo_in_the_terminal_footer() {
+    let mut work = super::sample::Work::new();
+    work.yolo_available = true;
+    let Some(mut tour) = Tour::beside(work) else {
+        return;
+    };
+    tour.size = Vec2::new(955., 666.);
+    tour.session("Storefront, Linked task");
+    let (voice, host) = crate::voice::Pretend::start(&tour.ctx, super::keys::voice(), Vec::new());
+    host.ready();
+    tour.window.voice = Some(voice);
+    tour.rest(0.5);
+    #[cfg(not(windows))]
+    tour.see("Start dictation");
+    tour.types("terminal has the keyboard");
+    tour.until("YOLO control ready below terminal", |tour| {
+        tour.nodes.iter().any(|(_, n)| {
+            n.label() == Some("YOLO off")
+                && !n.is_disabled()
+                && n.bounds().is_some_and(|b| b.y0 > 580.)
+        })
+    });
+    tour.picture("session-yolo-button");
+    let (_, button) = tour
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("YOLO off"))
+        .unwrap();
+    let rect = button.bounds().unwrap();
+    let center = eframe::egui::pos2(
+        (rect.x0 + rect.x1) as f32 * 0.5,
+        (rect.y0 + rect.y1) as f32 * 0.5,
+    );
+    tour.click(center);
+    tour.see("Enable YOLO for this session?");
+    tour.picture("session-yolo-review");
+    tour.press("Cancel");
+    assert!(tour.host.asked("set_codex_yolo").is_empty());
+}
+
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_refocuses_terminal_across_the_screen_with_dictation_visible() {
+    use crate::launcher::keys::terminal_types;
+    use eframe::egui::pos2;
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.size = Vec2::new(955., 666.);
+    tour.session("Storefront, Linked task");
+    let (voice, host) = crate::voice::Pretend::start(&tour.ctx, super::keys::voice(), Vec::new());
+    host.ready();
+    tour.window.voice = Some(voice);
+    tour.rest(0.5);
+    tour.types("terminal opened");
+    let mut misses = Vec::new();
+    let id = tour.ctx.memory(|m| m.focused()).unwrap();
+    let layer = tour.ctx.read_response(id).unwrap().layer_id;
+    // No transparent floating layer can claim clicks anywhere in the pane.
+    tour.ctx.memory(|m| {
+        for y in 146..627 {
+            for x in 338..955 {
+                let at = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                assert_eq!(m.layer_id_at(at), Some(layer), "{at:?}");
+            }
+        }
+    });
+    // This window's grid is below the tab strip, above the footer and
+    // between the session list and the scrollbar. Include the empty rows.
+    for y in [156., 213., 313., 404., 477., 550., 602., 620.] {
+        for x in [350., 411., 476., 535., 606., 666., 786., 922., 953.] {
+            tour.ctx.memory_mut(|mem| {
+                if let Some(id) = mem.focused() {
+                    mem.surrender_focus(id);
+                }
+            });
+            tour.frame(Vec::new());
+            assert!(
+                !terminal_types(&tour.ctx),
+                "focus did not leave the terminal"
+            );
+            let at = pos2(x, y);
+            tour.click(at);
+            if !terminal_types(&tour.ctx) {
+                misses.push(at);
+            }
+        }
+    }
+    assert!(misses.is_empty(), "Clicks that missed: {misses:?}");
+}
+
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_answers_a_codex_question_without_shrinking_the_editor() {
+    let mut work = super::sample::Work::new();
+    work.question_terminal = Some((80, 24));
+    work.answered = true;
+    let Some(mut tour) = Tour::beside(work) else {
+        return;
+    };
+    tour.size = Vec2::new(955., 666.);
+    tour.session("Storefront, Linked task");
+    tour.types("the terminal takes the keyboard");
+    tour.until("the program received its first size", |tour| {
+        !tour.host.asked("resize").is_empty()
+    });
+    tour.rest(0.5);
+    let full = tour.host.asked("resize");
+    let size = tour.host.work.lock().unwrap().question_terminal.unwrap();
+    assert!(size.1 >= 24, "{size:?}");
+    tour.host.work.lock().unwrap().answered = false;
+    let choice = "Click to focus, then type";
+    tour.see(choice);
+    tour.rest(0.6);
+    tour.picture("terminal-question");
+    assert_eq!(tour.host.asked("resize"), full);
+    tour.click(eframe::egui::pos2(630., 551.));
+    tour.types("the lower middle of the terminal takes the keyboard");
+    let (_, button) = tour
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(choice))
+        .unwrap();
+    let rect = button.bounds().unwrap();
+    tour.click(eframe::egui::pos2(
+        (rect.x0 + rect.x1) as f32 * 0.5,
+        (rect.y0 + rect.y1) as f32 * 0.5,
+    ));
+    tour.until("the answer was delivered", |tour| {
+        !tour.host.asked("codex_answer").is_empty()
+    });
+    tour.until("the card closed", |tour| !tour.mentions(choice));
+    tour.rest(0.5);
+    let answers = tour.host.asked("codex_answer");
+    assert_eq!(answers.len(), 1);
+    let sent: serde_json::Value = serde_json::from_str(&answers[0]).unwrap();
+    assert_eq!(sent["request"], 7);
+    assert_eq!(sent["answers"][0][1], choice);
+    assert_eq!(tour.host.asked("resize"), full);
+}
+
+#[test]
+#[ignore = "it needs a home of its own"]
 fn tour_gives_a_terminal_the_page() {
     let Some(mut tour) = Tour::begin() else {
         return;

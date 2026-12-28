@@ -2,7 +2,7 @@
 //! the system draws, so it also moves the window, and an edge changes its size.
 use eframe::egui::{Context, Frame, TopBottomPanel, Ui};
 use togle_native_terminal::{
-    pages::frame::{Bar, Controls, FrameAction, bar, bar_height},
+    pages::frame::{Bar, Controls, FrameAction, bar_height, bar_with_voice},
     theme,
     view::{self, Seen},
 };
@@ -29,7 +29,11 @@ pub(super) fn controls(ctx: &Context, to_tray: bool) -> Option<Controls> {
 
 /// Shows the title bar and returns what someone pressed in it. The buttons of
 /// the window itself have done their work by then.
-pub(super) fn titlebar(ctx: &Context, shown: &Bar) -> Vec<FrameAction> {
+pub(super) fn titlebar(
+    ctx: &Context,
+    shown: &Bar,
+    voice: Option<&crate::voice::Voice>,
+) -> Vec<FrameAction> {
     let p = theme::palette(&ctx.style().visuals);
     let size = ctx.content_rect().size();
     let panel = TopBottomPanel::top("workspace-titlebar")
@@ -39,7 +43,11 @@ pub(super) fn titlebar(ctx: &Context, shown: &Bar) -> Vec<FrameAction> {
         .frame(Frame::NONE);
     let show = |ui: &mut Ui| -> Seen<FrameAction> {
         let place = ui.max_rect();
-        let seen = view::show(ui, place, bar(p, shown, size));
+        // Windows has its own floating voice window.
+        let voice = voice
+            .filter(|_| !cfg!(windows))
+            .and_then(crate::voice::Voice::bar);
+        let seen = view::show(ui, place, bar_with_voice(p, shown, size, voice));
         #[cfg(windows)]
         caption::handle(ui, place, &seen, shown.controls);
         seen

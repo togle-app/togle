@@ -149,6 +149,11 @@ pub(super) fn wakes(
 /// The folder in which paired devices start work here. Unless this computer
 /// shares every project, it also limits what they see.
 pub fn shared_folder() -> Option<PathBuf> {
+    if let Some(choice) = super::sharing::local() {
+        return choice.folder.filter(|folder| {
+            folder.is_dir() && folder.canonicalize().as_ref().ok() == Some(folder)
+        });
+    }
     let folder = std::env::var_os("TOGLE_NATIVE_SHARED_FOLDER").map(PathBuf::from)?;
     if !folder.is_absolute() {
         return None;
@@ -163,6 +168,9 @@ pub(crate) fn shares_everything() -> bool {
     #[cfg(test)]
     if tests::EVERYTHING.get() {
         return true;
+    }
+    if let Some(all) = super::sharing::all() {
+        return all;
     }
     match std::env::var_os("TOGLE_NATIVE_SHARE_ALL") {
         Some(value) => value == "1",
@@ -181,7 +189,6 @@ pub(crate) fn shares(folder: &Path, place: &Path) -> bool {
 /// All that the connection works with, whatever relay it is on.
 struct Work {
     root: PathBuf,
-    folder: Option<PathBuf>,
     connection: Connection,
     running: Arc<AtomicBool>,
     service: Box<dyn Service>,
@@ -205,7 +212,6 @@ impl Broker {
         let running = Arc::new(AtomicBool::new(true));
         let work = Work {
             root,
-            folder: shared_folder(),
             connection,
             running: running.clone(),
             service: Box::new(service),
@@ -271,7 +277,6 @@ impl Work {
     fn connect(&self) -> Result<()> {
         let Self {
             root,
-            folder,
             connection,
             running,
             service,
@@ -280,7 +285,8 @@ impl Work {
             signal,
             manager,
         } = self;
-        let folder = folder.as_deref();
+        let shared = shared_folder();
+        let folder = shared.as_deref();
         let vault = Vault::of(root, &connection.service())?;
         let scope = connection.scope();
         let data = vault
@@ -392,11 +398,17 @@ impl Work {
             // A terminal closes before the same one opens again.
             let follows_on = link.follow(heard)?;
             link.send_reads(reads)?;
-            let news = match folder {
-                Some(folder) => link.tell(folder, signal.take_changed())?,
-                None => None,
+            let (news, late) = {
+                let _serving = signal.0.serving.lock().unwrap();
+                if signal.take_left() {
+                    return Ok(());
+                }
+                let news = match folder {
+                    Some(folder) => link.tell(folder, signal.take_changed())?,
+                    None => None,
+                };
+                (news, link.answer_late()?)
             };
-            let late = link.answer_late()?;
             let next = follows_on.into_iter().chain(news).chain(late).min();
             let wait = next.map_or(IDLE, |at| {
                 at.saturating_duration_since(Instant::now()).min(IDLE)
@@ -513,7 +525,24 @@ impl Work {
                             // A late reply cannot start a new request to the peer.
                             continue;
                         }
-                        let Some(folder) = folder else { continue };
+                        let _serving = signal.0.serving.lock().unwrap();
+                        if signal.take_left() {
+                            return Ok(());
+                        }
+                        let Some(folder) = folder else {
+                            // A paired computer with nothing shared is still online.
+                            if request["kind"] == "want" {
+                                let empty = json!({"kind":"tasks", "at":now()?, "canAct":false,
+                                    "phoneReports":true, "desktopReports":true, "tasks":[]});
+                                link.late.push(Late {
+                                    device: id,
+                                    connection: peer.connection_id().to_owned(),
+                                    answers: vec![empty].into(),
+                                });
+                                link.answer_late()?;
+                            }
+                            continue;
+                        };
                         ensure!(
                             folder.canonicalize()? == folder,
                             "The shared project folder moved"

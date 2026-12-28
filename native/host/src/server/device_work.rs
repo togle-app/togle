@@ -103,6 +103,60 @@ mod tests {
     const SESSION: u64 = 7;
 
     #[test]
+    fn switching_projects_resets_control_and_survives_restart() -> Result<()> {
+        use crate::reach_setup::{shares, sharing};
+        use togle_session::ProjectSharing;
+        if let Some(root) = env::var_os("TOGLE_TEST_SHARING_CHILD") {
+            let root = PathBuf::from(root);
+            ensure!(env::var_os("TOGLE_NATIVE_DEV_DATA").as_deref() == Some(root.as_os_str()));
+            let mut phone = Work::new(&root)?;
+            let device = phone.group.device().to_owned();
+            let shared = phone.shared.clone();
+            let set = |folder: Option<PathBuf>, all_projects| Action::SetProjectSharing {
+                sharing: ProjectSharing {
+                    folder,
+                    all_projects,
+                },
+            };
+            for right in [Permission::Chat, Permission::Terminal] {
+                phone.host.reach_setup.set_control(&device, true, right)?;
+            }
+            assert!(phone.host.reach_setup.status()?.phones[0].terminal);
+            assert!(!shares(&shared, &root));
+            phone.asks(set(Some(shared.clone()), true))?;
+            assert!(shares(&shared, &root));
+            assert!(!phone.host.reach_setup.status()?.phones[0].terminal);
+            phone.asks(set(Some(shared.clone()), false))?;
+            assert!(shares(&shared, &shared) && !shares(&shared, &root));
+            assert!(!phone.host.reach_setup.status()?.phones[0].terminal);
+            phone.asks(set(None, false))?;
+            sharing::load(&root);
+            let status = phone.host.reach_setup.status()?;
+            assert!(!status.shared_project && !status.all_projects);
+            assert_eq!(status.phones.len(), 1);
+            assert!(!status.phones[0].chat);
+            return Ok(fs::write(root.join("completed"), b"")?);
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("data");
+        let shared = dir.path().join("Shared");
+        fs::create_dir(&root)?;
+        fs::create_dir(&shared)?;
+        let mut child = Command::new(env::current_exe()?);
+        fixture::surroundings(&mut child, &shared);
+        let result = child.args(["--exact", "server::device_work::tests::switching_projects_resets_control_and_survives_restart", "--nocapture"])
+            .env("TOGLE_TEST_SHARING_CHILD", &root)
+            .env("TOGLE_NATIVE_DEV_DATA", &root)
+            .env("TOGLE_NATIVE_FIND_AGENTS", "0")
+            .status()?;
+        ensure!(
+            result.success() && root.join("completed").exists(),
+            "Sharing test failed"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn every_way_to_lose_a_right_ends_the_work_that_needs_it() -> Result<()> {
         if let Some(root) = env::var_os("TOGLE_TEST_DEVICE_WORK_CHILD") {
             let root = PathBuf::from(root);

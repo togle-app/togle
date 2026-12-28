@@ -36,6 +36,7 @@ fn provider(key: &str) -> Option<Provider> {
 
 /// Keeps a choice about a profile that is there.
 pub(crate) fn choose(provider: Provider, id: &str, choice: ProfileChoice) -> Result<()> {
+    let _changes = super::accounts::CHANGES.lock().unwrap();
     let root = super::dev_home()?;
     let profile = super::profile_in(&root, provider, id)?;
     Offers::new(&root).choose(&profile, choice)

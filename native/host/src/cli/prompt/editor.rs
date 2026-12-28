@@ -36,24 +36,54 @@ pub(in crate::cli) fn draft(frame: &Frame, provider: Provider) -> Option<String>
     if place.len() == 1 && suggestion(typed) {
         return Some(String::new());
     }
+    // Codex adds a dim scroll indicator at the far right of the first
+    // visible row when the editor clips the beginning of a paste. An arrow
+    // in the person's words, or a down arrow after the cursor, is significant.
+    let typed = match typed.split_last() {
+        Some((cell, rest))
+            if provider == Provider::Codex
+                && place.len() > 1
+                && cell.text == "↑"
+                && cell.style.has(CellStyle::FAINT) =>
+        {
+            rest
+        }
+        _ => typed,
+    };
     let mut text: String = typed.iter().map(|cell| cell.text.as_str()).collect();
     text.extend(lines[place.start + 1..place.end].iter().map(String::as_str));
     Some(compact(&text))
 }
 
 /// Whether this is the message. The programs shorten a long paste to a label.
-pub(in crate::cli) fn holds(draft: &str, message: &str, provider: Provider) -> bool {
+pub(in crate::cli) fn holds(
+    draft: &str,
+    message: &str,
+    provider: Provider,
+    question: bool,
+) -> bool {
     let label = |start| {
         draft
             .strip_prefix(start)
             .and_then(|rest| rest.strip_suffix(']'))
             .is_some_and(|rest| !rest.contains('['))
     };
+    let expected = compact(message);
     !draft.is_empty()
-        && (draft == compact(message)
+        && (draft == expected
             || match provider {
                 Provider::Claude => label("[Pastedtext#"),
-                Provider::Codex => label("[PastedContent"),
+                Provider::Codex => {
+                    // Codex scrolls the beginning of a wrapped reply out of
+                    // its editor. Only a structured answer to a live card can
+                    // use this path. Every visible character must match, with
+                    // both the complete item id and the answer still in view.
+                    label("[PastedContent")
+                        || question
+                            && draft.contains(r#""questionItemId":"#)
+                            && draft.contains(r#""answer":"#)
+                            && expected.ends_with(draft)
+                }
                 Provider::Hermes => hermes::shortened(draft, message),
             })
 }
@@ -418,6 +448,39 @@ mod tests {
         ] {
             assert_eq!(claude_shows(rows), Prompt::Waiting, "{rows:?}");
         }
+    }
+
+    #[test]
+    fn codex_scroll_marks_and_typed_arrows_are_distinct() {
+        let mut editor = screen("──────────\n› last ↑\n  line\n──────────");
+        editor.cursor = Some((6, 2));
+        let text = |frame: &Frame| draft(frame, Provider::Codex).unwrap();
+        assert_eq!(text(&editor), "last↑line");
+        let row = &mut editor.rows[1];
+        let marker = row.last_mut().unwrap();
+        marker.text = "↑".into();
+        assert_eq!(text(&editor), "last↑↑line");
+        editor.rows[1].last_mut().unwrap().style.flags = CellStyle::FAINT;
+        assert_eq!(text(&editor), "last↑line");
+        editor.rows[1].last_mut().unwrap().text = "↓".into();
+        assert_eq!(text(&editor), "last↑↓line");
+    }
+
+    #[test]
+    fn a_clipped_reply_must_show_the_right_question_and_answer() {
+        let end = r#""questionItemId":"[\"request_user_input_async\",\"call_one\",0]","answer":"Yes"}]</send_user_message_question_reply>"#;
+        let message =
+            format!(r#"<send_user_message_question_reply>[{{"question":"Continue?",{end}"#);
+        let matches = |draft: &str| holds(draft, &message, Provider::Codex, true);
+        assert!(matches(end));
+        assert!(matches(&message));
+        assert!(!matches(&end.replace("Yes", "No")));
+        assert!(!matches(&end.replace("call_one", "call_two")));
+        assert!(!matches(&end.replace(",0]", ",1]")));
+        assert!(!matches(&end[end.find("\"answer\"").unwrap()..]));
+        assert!(!matches(&format!("extra{end}")));
+        assert!(!holds(end, &message, Provider::Codex, false));
+        assert!(!holds(end, &message, Provider::Claude, true));
     }
 
     #[test]

@@ -54,6 +54,7 @@ impl State {
             "local_setup",
             json!({
                 "agents": agents, "profiles": rows.0, "hidden": rows.1,
+                "can_delete_profiles": true,
                 "defaults": self.defaults,
             }),
         )
@@ -135,6 +136,14 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
     let state = &mut work.profiles;
     match name {
         "local_setup" => state.setup(),
+        "delete_profile" => {
+            let id = action["profile"]["id"].as_str()?;
+            assert!(state.hides(id));
+            state
+                .all
+                .retain(|(provider, name)| format!("{provider}-{}", name.to_lowercase()) != id);
+            state.setup()
+        }
         "choose_profile" => {
             let id = action["id"].as_str()?.to_owned();
             state.hidden.retain(|hidden| *hidden != id);
@@ -180,6 +189,32 @@ fn began(all: &[(&'static str, &'static str)]) -> Option<Tour> {
     work.profiles.geni = "codex-work".into();
     drop(work);
     Some(tour)
+}
+
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_permanently_deletes_a_removed_profile() {
+    let Some(mut tour) = began(&[("codex", "Roman"), ("codex", "Work"), ("claude", "Default")])
+    else {
+        return;
+    };
+    tour.window.reload_setup();
+    tour.until("local profiles ready", |tour| {
+        tour.window.setup.can_delete_profiles
+    });
+    tour.open(Page::AiConnection);
+    tour.press("Agent profiles");
+    tour.press("Remove Codex · Roman");
+    tour.press("Delete permanently Codex · Roman");
+    tour.see("Permanently delete Codex · Roman?");
+    tour.picture("profile-delete-review");
+    tour.press("Keep Codex · Roman");
+    assert!(tour.host.asked("delete_profile").is_empty());
+    tour.press("Delete permanently Codex · Roman");
+    tour.press("Confirm deletion of Codex · Roman");
+    tour.until("profile gone", |tour| tour.count("Roman") == 0);
+    assert_eq!(tour.host.asked("delete_profile").len(), 1);
+    tour.see("Work");
 }
 
 /// CHT-05. Geni waits for the CLI profile that someone hid. Another profile

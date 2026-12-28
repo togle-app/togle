@@ -74,11 +74,21 @@ impl Pending {
 
     /// Codex accepts one answer without closing the other items in the call.
     pub fn reply(&self, answer: &str) -> String {
-        let body = json!([{
-            "questionItemId": self.id(),
-            "question": self.title,
-            "answer": answer,
-        }]);
+        // A small editor shows only the end of a paste. Keep the complete
+        // item id and answer together there, independent of map key order.
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Reply<'a> {
+            question: &'a str,
+            question_item_id: String,
+            answer: &'a str,
+        }
+        let body = serde_json::to_string(&[Reply {
+            question: &self.title,
+            question_item_id: self.id(),
+            answer,
+        }])
+        .expect("a question reply contains only strings");
         format!("{OPEN}\n{body}\n{CLOSE}")
     }
 }

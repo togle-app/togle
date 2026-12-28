@@ -11,6 +11,11 @@ use std::{
 };
 
 type Job = Box<dyn FnOnce() + Send>;
+
+fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "Terminal worker stopped")
+}
+
 pub(super) enum Done {
     /// What the host said to an order, and the input that is left after it.
     Ordered(Result<Option<PathBuf>>, Option<u64>),
@@ -59,7 +64,7 @@ impl<T: Send + 'static> Worker<T> {
                     ctx.request_repaint_after(Duration::from_millis(1));
                 }
             }))
-            .map_err(|_| io::Error::other("Terminal worker stopped"))?;
+            .map_err(|_| stopped())?;
         self.answer = Some(answer);
         Ok(())
     }
@@ -72,7 +77,7 @@ impl<T: Send + 'static> Worker<T> {
         let result = match read.recv_timeout(left) {
             Ok(done) => Ok(Some(done)),
             Err(RecvTimeoutError::Timeout) => return Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("Terminal worker stopped")),
+            Err(RecvTimeoutError::Disconnected) => Err(stopped()),
         };
         self.answer = None;
         result
@@ -124,10 +129,9 @@ impl Connection {
         bytes: usize,
         job: impl FnOnce(&mut Client) -> Done + Send + 'static,
     ) -> io::Result<()> {
-        let mut client = self
-            .client
-            .take()
-            .ok_or_else(|| io::Error::other("The terminal is disconnected."))?;
+        let mut client = self.client.take().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "The terminal is disconnected.")
+        })?;
         self.work.start(ctx, move || {
             let done = job(&mut client);
             (client, done)
@@ -139,7 +143,8 @@ impl Connection {
     pub(super) fn poll(&mut self, left: Duration) -> io::Result<Option<Done>> {
         let Some((client, done)) = self.work.poll(left)? else {
             if !self.busy() && self.client.is_none() {
-                return Err(io::Error::other(
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
                     "The terminal connection stopped. Reconnect to continue.",
                 ));
             }
@@ -153,6 +158,14 @@ impl Connection {
     pub(super) fn abandon(&mut self) {
         self.work.answer = None;
         self.sending = 0;
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        // Closing this connection lets the host give back the keyboard,
+        // even when the last acknowledgement was lost.
+        self.abandon();
+        self.client = None;
+        self.work.queue = None;
     }
 }
 
@@ -278,7 +291,9 @@ pub(super) fn write(
             bytes: bytes.to_vec(),
         })
     });
-    if result.is_err() {
+    // A broken socket already gave up its lease. A release now would
+    // silently open a new, unverified connection.
+    if result.as_ref().is_err_and(|error| !error.is::<io::Error>()) {
         let _ = client.call(Action::Release { session });
     }
     Done::Input(result)

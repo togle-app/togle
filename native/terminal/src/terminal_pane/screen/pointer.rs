@@ -25,6 +25,25 @@ struct Press {
     target: Option<((u16, u16), Rect)>,
 }
 
+/// The grid origin can be above the visible area when a question is open.
+/// Compute the program's original cell and restrict input to the visible part.
+pub(super) fn hit(
+    frame: &Frame,
+    room: Rect,
+    grid: Rect,
+    cell: Vec2,
+    at: Pos2,
+) -> Option<((u16, u16), Rect)> {
+    if !room.contains(at) || !grid.contains(at) {
+        return None;
+    }
+    let pos = (at - grid.min) / cell;
+    let (x, y) = (pos.x as usize, pos.y as usize);
+    frame.rows.get(y)?.get(x)?;
+    let origin = grid.min + cell * egui::vec2(x as f32, y as f32);
+    Some(((x as u16, y as u16), Rect::from_min_size(origin, cell)))
+}
+
 impl Gestures {
     /// A link uses both halves of the click. The finger that stopped a
     /// fling must lift before it can activate anything.
@@ -82,14 +101,12 @@ impl Gestures {
                 });
             // A fling through history must never turn into arrow keys for
             // the next program, even if the finger is still on the glass.
-            let new_input = i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    Event::Key { pressed: true, .. }
-                        | Event::Text(_)
-                        | Event::Paste(_)
-                        | Event::MouseWheel { .. }
-                )
+            let new_input = i.events.iter().any(|e| match e {
+                Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) => true,
+                Event::MouseWheel {
+                    delta, modifiers, ..
+                } => super::motion::wheel_distance(*delta, *modifiers) != 0.,
+                _ => false,
             });
             if interrupted
                 || new_input
@@ -133,16 +150,7 @@ impl Gestures {
         if let Some(press) = &mut self.button {
             // A narrow TUI can have padding. Anchor both the cell and its
             // geometry on press so a resize cannot redirect a pending tap.
-            let hit = |at: Pos2| {
-                if !touched.room.contains(at) || !response.rect.contains(at) {
-                    return None;
-                }
-                let pos = (at - response.rect.min) / cell;
-                let (x, y) = (pos.x as usize, pos.y as usize);
-                frame?.rows.get(y)?.get(x)?;
-                let origin = response.rect.min + cell * egui::vec2(x as f32, y as f32);
-                Some(((x as u16, y as u16), Rect::from_min_size(origin, cell)))
-            };
+            let hit = |at| hit(frame?, touched.room, response.rect, cell, at);
             let clicked = response.clicked_by(PointerButton::Primary);
             let down = ui.input(|i| i.pointer.primary_pressed());
             if down && (clicked || response.is_pointer_button_down_on()) {
@@ -153,7 +161,11 @@ impl Gestures {
                 self.flash = None;
             } else if (clicked || down)
                 && let Some((target, rect)) = press.target
-                && response.interact_pointer_pos().and_then(hit) == press.target
+                && let Some(at) = response.interact_pointer_pos()
+                && let Some((end, _)) = hit(at)
+                // A small mouse movement can cross a character boundary.
+                // Keep the original target. Touch taps still require the same cell.
+                && (end == target || (!self.touch && press.origin.distance(at) <= cell.min_elem() / 2.))
                 && let Some(report) = press.mode.click(target)
             {
                 if clicked {

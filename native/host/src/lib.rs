@@ -933,7 +933,11 @@ impl Client {
         };
         let reply = write_frame(stream, &request)
             .and_then(|()| read_frame(stream))
-            .and_then(|response| response.ok_or_else(|| io::Error::other("Host disconnected")));
+            .and_then(|response| {
+                response.ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "Host disconnected")
+                })
+            });
         if reply.is_err() {
             self.stream = None;
             self.compatible = false;

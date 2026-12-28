@@ -1,7 +1,7 @@
 //! What moves a terminal in its pane: the wheel, the handle beside the
 //! screen, and a new size. This part only counts. It draws nothing and sends
 //! nothing.
-use eframe::egui::{Event, Key, MouseWheelUnit};
+use eframe::egui::{Event, Key, Modifiers, MouseWheelUnit, Vec2};
 use std::{ops::Range, time::Duration};
 use togle_session::Wheel;
 
@@ -24,6 +24,18 @@ pub(super) struct Turned {
     pub letters: f32,
 }
 
+/// A trackpad can announce a scroll phase without moving. Some systems
+/// turn the wheel to the side while Shift is down.
+pub(super) fn wheel_distance(delta: Vec2, modifiers: Modifiers) -> f32 {
+    if !delta.is_finite() {
+        0.
+    } else if modifiers.shift && !modifiers.command && delta.x.abs() > delta.y.abs() {
+        delta.x
+    } else {
+        delta.y
+    }
+}
+
 /// `row` is the height of a row, and `page` the rows of the pane.
 pub(super) fn turned(events: &[Event], row: f32, page: f32) -> Turned {
     let mut turned = Turned::default();
@@ -36,22 +48,17 @@ pub(super) fn turned(events: &[Event], row: f32, page: f32) -> Turned {
         else {
             continue;
         };
-        if !delta.is_finite() {
+        let turn = wheel_distance(*delta, *modifiers);
+        if turn == 0. {
             continue;
         }
         if modifiers.command {
             turned.letters += match unit {
-                MouseWheelUnit::Point => delta.y / LETTER,
-                MouseWheelUnit::Line | MouseWheelUnit::Page => delta.y,
+                MouseWheelUnit::Point => turn / LETTER,
+                MouseWheelUnit::Line | MouseWheelUnit::Page => turn,
             };
             continue;
         }
-        // Some systems turn the wheel to the side while Shift is down.
-        let turn = if modifiers.shift && delta.x.abs() > delta.y.abs() {
-            delta.x
-        } else {
-            delta.y
-        };
         let rows = match unit {
             MouseWheelUnit::Line => turn * NOTCH,
             MouseWheelUnit::Point => turn / row,
@@ -242,7 +249,7 @@ impl Fitting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Modifiers, Vec2, vec2};
+    use eframe::egui::vec2;
 
     fn wheel(unit: MouseWheelUnit, delta: Vec2, modifiers: Modifiers) -> Event {
         Event::MouseWheel {

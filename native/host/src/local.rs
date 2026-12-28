@@ -127,6 +127,7 @@ impl Account {
         let notes = root.join(provider.key()).join(id);
         fs::create_dir_all(&notes).unwrap();
         let saved = Saved {
+            deleted: false,
             profile: profile.clone(),
             home: Some(home.to_owned()),
         };
@@ -225,6 +226,7 @@ pub fn setup() -> Result<LocalSetup> {
     }
     let mut setup = LocalSetup {
         agents,
+        can_delete_profiles: true,
         profiles,
         ..LocalSetup::default()
     };
@@ -238,6 +240,10 @@ pub fn profile(provider: Provider, id: &str) -> Result<AgentProfile> {
 
 pub(crate) fn profile_in(root: &Path, provider: Provider, id: &str) -> Result<AgentProfile> {
     let mut saved = read_saved(&notes_in(root, provider, id)?, provider, id)?;
+    ensure!(
+        !saved.deleted,
+        "This profile was permanently removed from Togle."
+    );
     if let Some(labels) = labels::Labels::load(root) {
         let ordinary = saved
             .home
@@ -251,6 +257,10 @@ pub(crate) fn profile_in(root: &Path, provider: Provider, id: &str) -> Result<Ag
 /// What Togle keeps about an account. Only the profile leaves the host.
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
+    /// Keep the id reserved and remember which account discovery must skip.
+    /// The agent owns its home and the history that existing sessions use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
     #[serde(flatten)]
     profile: AgentProfile,
     /// The agent's own folder, unless Togle made the account.
@@ -311,7 +321,12 @@ pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentP
     );
     let mut found = None;
     let id = if let Some(id) = id {
-        found = read_saved(&notes_in(&dev_home()?, provider, &id)?, provider, &id)?.home;
+        let saved = read_saved(&notes_in(&dev_home()?, provider, &id)?, provider, &id)?;
+        ensure!(
+            !saved.deleted,
+            "This profile was permanently removed from Togle."
+        );
+        found = saved.home;
         id
     } else {
         let parent = dev_home()?.join(provider.key());
@@ -332,6 +347,7 @@ pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentP
     };
     let notes = notes_in(&dev_home()?, provider, &id)?;
     let saved = Saved {
+        deleted: false,
         profile: AgentProfile {
             provider,
             id,
@@ -341,6 +357,20 @@ pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentP
     };
     write_saved(&notes, &saved, true)?;
     Ok(saved.profile)
+}
+
+pub(crate) fn delete_profile(root: &Path, profile: &AgentProfile) -> Result<()> {
+    let _changes = accounts::CHANGES.lock().unwrap();
+    let (provider, id) = (profile.provider, &profile.id);
+    ensure!(
+        profile_in(root, provider, id)? == *profile && offers::Offers::new(root).hides(profile),
+        "This profile changed. Remove it from the launcher and review it again."
+    );
+    let notes = notes_in(root, provider, id)?;
+    let mut saved = read_saved(&notes, provider, id)?;
+    saved.profile.name.clear();
+    saved.deleted = true;
+    write_saved(&notes, &saved, true)
 }
 
 fn write_saved(notes: &Path, saved: &Saved, replace: bool) -> Result<()> {
@@ -471,6 +501,7 @@ pub fn import_profiles(source: &Path, apply: bool) -> Result<ProfileImport> {
             )?;
             fs::create_dir(&directory)?;
             let saved = Saved {
+                deleted: false,
                 profile: profile.clone(),
                 home: None,
             };
@@ -506,6 +537,9 @@ pub(crate) fn profiles_in(root: &Path, provider: Provider) -> Result<Vec<AgentPr
             continue;
         };
         let mut saved = read_saved(&entry.path(), provider, &id)?;
+        if saved.deleted {
+            continue;
+        }
         let ordinary = saved
             .home
             .as_ref()

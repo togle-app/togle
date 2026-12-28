@@ -58,6 +58,100 @@ fn parts_outside_the_settings_answer_for_themselves() {
 }
 
 #[test]
+fn a_dropdown_selects_the_matching_device_without_submitting_the_form() {
+    let mut query = String::new();
+    let mut pressed = Vec::new();
+    let mut draw = |ui: &mut egui::Ui| {
+        let choices = vec![
+            ("Office Mac".into(), "Computer · Online".into(), 1),
+            ("Pixel".into(), "Phone · Paired".into(), 2),
+        ];
+        let field = Field::new("Find a device", &mut query)
+            .suggest("Show devices", choices, Some("No devices found"))
+            .enter(3);
+        pressed.extend(show_parts(ui, "test", vec![Part::Line(field.into())]));
+    };
+    let mut probe = Probe::new(Density::Desktop);
+    probe.show(&mut draw);
+    probe.press("Show devices", &mut draw);
+    assert!(
+        probe.offers("Office Mac") && probe.offers("Pixel"),
+        "{:?}",
+        probe.texts()
+    );
+    probe.write("Find a device", "PHone pi", &mut draw);
+    assert!(probe.offers("Pixel") && !probe.offers("Office Mac"));
+    probe.key(Key::Enter, &mut draw);
+    assert!(!probe.offers("Pixel"));
+    assert_eq!(pressed, [2]);
+}
+
+#[test]
+fn arrow_keys_move_among_choices_and_escape_dismisses_them() {
+    let mut query = String::new();
+    let mut pressed = Vec::new();
+    let mut draw = |ui: &mut egui::Ui| {
+        let choices = vec![
+            ("Laptop".into(), "Computer".into(), 1),
+            ("iPhone".into(), "Phone".into(), 2),
+        ];
+        let field =
+            Field::new("Device", &mut query).suggest("Devices", choices, Some("No matches"));
+        pressed.extend(show_parts(ui, "test", vec![Part::Line(field.into())]));
+    };
+    let mut probe = Probe::new(Density::Desktop);
+    probe.show(&mut draw);
+    probe.focus("Device", &mut draw);
+    probe.key(Key::ArrowDown, &mut draw);
+    assert!(probe.offers("Laptop"));
+    probe.key(Key::Escape, &mut draw);
+    assert!(!probe.offers("Laptop"));
+    probe.focus("Device", &mut draw);
+    probe.key(Key::ArrowDown, &mut draw);
+    probe.key(Key::ArrowDown, &mut draw);
+    probe.key(Key::Enter, &mut draw);
+    assert_eq!(pressed, [2]);
+}
+
+#[test]
+fn typing_opens_suggestions_and_a_click_chooses_one() {
+    let mut query = String::new();
+    let mut pressed = Vec::new();
+    let mut draw = |ui: &mut egui::Ui| {
+        let choices = vec![("Work laptop".into(), "Nickname".into(), 1)];
+        let field = Field::new("Nickname", &mut query).suggest("Suggestions", choices, None);
+        pressed.extend(show_parts(ui, "test", vec![Part::Line(field.into())]));
+    };
+    let mut probe = Probe::new(Density::Touch);
+    probe.show(&mut draw);
+    probe.write("Nickname", "lap", &mut draw);
+    probe.press("Work laptop", &mut draw);
+    assert!(!probe.offers("Work laptop"));
+    assert_eq!(pressed, [1]);
+}
+
+#[test]
+fn custom_names_and_complete_names_leave_the_form_buttons_available() {
+    for text in ["My custom Mac", "Work laptop"] {
+        let mut query = String::new();
+        let mut pressed = Vec::new();
+        let mut draw = |ui: &mut egui::Ui| {
+            let choices = vec![("Work laptop".into(), "Nickname".into(), 1)];
+            let field = Field::new("Nickname", &mut query)
+                .suggest("Suggestions", choices, None)
+                .enter(2);
+            pressed.extend(show_parts(ui, "test", vec![Part::Line(field.into())]));
+        };
+        let mut probe = Probe::new(Density::Desktop);
+        probe.show(&mut draw);
+        probe.write("Nickname", text, &mut draw);
+        assert!(!probe.offers("Work laptop"));
+        probe.key(Key::Enter, &mut draw);
+        assert_eq!(pressed, [2]);
+    }
+}
+
+#[test]
 fn a_control_keeps_the_focus_when_parts_above_it_come_or_go() {
     let pressed = Cell::new(0);
     let part = |above: bool| {

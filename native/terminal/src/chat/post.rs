@@ -115,8 +115,20 @@ enum Asked {
     Attach(#[expect(dead_code)] Picture),
     RemoveImage,
     Act,
+    Question(u64),
     Yolo,
     Earlier(String),
+}
+
+fn question_card(action: &Action) -> Option<u64> {
+    match action {
+        Action::CodexAnswer {
+            request, answers, ..
+        } if matches!(answers.as_slice(), [(id, _)] if togle_session::codex_questions::is_async(id)) => {
+            Some(*request)
+        }
+        _ => None,
+    }
 }
 
 impl Order {
@@ -180,7 +192,10 @@ impl Order {
                 };
                 (action, Asked::RemoveImage)
             }
-            Self::Act(action) => (*action, Asked::Act),
+            Self::Act(action) => {
+                let asked = question_card(&action).map_or(Asked::Act, Asked::Question);
+                (*action, asked)
+            }
             Self::Yolo(action) => (*action, Asked::Yolo),
             Self::Earlier(before) => {
                 let asked = Asked::Earlier(before.clone());
@@ -211,6 +226,7 @@ pub(super) enum Event {
     /// Something other than the words of the reply changed.
     Done,
     Failed(String),
+    QuestionFailed(u64, String),
     Back(Back),
     /// The turns before this message, or none when they could not be read.
     Earlier(String, Option<ChatPage>),
@@ -334,7 +350,16 @@ impl State {
                     self.lost();
                 }
             }
-            (Asked::Act, Ok(Reply::Queued | Reply::Ok)) => self.events.push(Event::Done),
+            (Asked::Act | Asked::Question(_), Ok(Reply::Queued | Reply::Ok)) => {
+                self.events.push(Event::Done)
+            }
+            (Asked::Question(id), reply) => {
+                let error = refused(reply, UNCONFIRMED);
+                self.events.push(Event::QuestionFailed(id, error));
+                if lost {
+                    self.lost();
+                }
+            }
             (Asked::Act, Ok(Reply::Draft(saved))) => {
                 self.version = saved.version;
                 self.events.push(Event::Done);
@@ -387,7 +412,10 @@ impl State {
                     back.words = mem::take(&mut back.words).and(words);
                     newest = Words::default();
                 }
-                Order::Act(_) if lost => self.events.push(Event::Failed(UNCONFIRMED.into())),
+                Order::Act(action) if lost => self.events.push(match question_card(&action) {
+                    Some(id) => Event::QuestionFailed(id, UNCONFIRMED.into()),
+                    None => Event::Failed(UNCONFIRMED.into()),
+                }),
                 Order::Yolo(_) if lost => {
                     let problem = "Check the session before trying again.";
                     self.events.push(Event::Yolo(Some(problem.into())));

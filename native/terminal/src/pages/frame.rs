@@ -7,7 +7,7 @@ mod jump;
 mod mark;
 mod room;
 mod side;
-pub use bar::{Bar, Call, Controls, Microphone, bar, bar_height, controls_above};
+pub use bar::{Bar, Call, Controls, Microphone, bar, bar_height, bar_with_voice, controls_above};
 pub use jump::{Found, Jump, JumpAction, find, jump};
 pub use room::{ICONS, Panel, Room, Sides, saved};
 pub use side::{Edge, Person, Side, divider, sidebar, strip, strip_height};

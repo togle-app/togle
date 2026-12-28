@@ -125,6 +125,16 @@ pub fn overflow(ui: &egui::Ui, frame: &Frame, room: f32) -> f32 {
     ((last + 1) as f32 * row - room).max(0.)
 }
 
+/// Under a question, show the bottom of the original terminal at normal
+/// size, including the status line. Keep the cursor visible if it moved up.
+pub fn below_question(ui: &egui::Ui, frame: &Frame, room: f32) -> f32 {
+    let height = Letters::of(ui, Density::Desktop).cell(ui).y;
+    let offset = (frame.rows.len() as f32 * height - room).max(0.);
+    frame
+        .cursor
+        .map_or(offset, |(_, y)| offset.min(f32::from(y) * height))
+}
+
 /// The same when a certain row has to be in view as well.
 pub fn reveal(ui: &egui::Ui, up: f32, row: usize, room: f32) -> f32 {
     let height = Letters::of(ui, Density::Desktop).cell(ui).y;

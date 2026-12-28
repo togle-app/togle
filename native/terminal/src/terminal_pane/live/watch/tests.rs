@@ -401,6 +401,10 @@ fn unchanged_and_busy_reads_never_wake_a_quiet_window() {
         "Ghostty renderer is busy".into()
     ))));
     assert_eq!(request.next, now + BURST + QUIET);
+    assert!(request.poll(request.next, |_| Some(Reply::Error(
+        "Ghostty renderer did not answer".into()
+    ))));
+    assert_eq!(request.next, now + BURST + QUIET * 2);
     assert!(matches!(watch.update(), Err(TryRecvError::Empty)));
     assert!(!ctx.has_requested_repaint());
 

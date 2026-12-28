@@ -53,7 +53,7 @@ impl Devices {
             let words = "This build of Togle can’t sign in or connect devices.";
             return vec![Part::About(words.into())];
         }
-        let here = computers.first().map_or("This computer", |one| &one.name);
+        let here = computer_name(status);
         let signed_in = status.email.is_some();
         let member = status.paired || status.membership_saved;
         let manager = status.manager.as_ref();
@@ -81,6 +81,10 @@ impl Devices {
             None if member => {
                 "Add and remove devices on the computer that manages this group.".to_owned()
             }
+            None if signed_in => {
+                "Add a device here or use an invitation below to join another computer’s group."
+                    .to_owned()
+            }
             _ => ADD_MORE.to_owned(),
         };
         let chosen = self.chosen.as_deref();
@@ -89,7 +93,9 @@ impl Devices {
         let copied = self.recovery_copied;
         let ask = self.ask.as_ref();
 
-        let mut page: Page<'_, Press> = vec![header(count, note, adds, self.needs_access())];
+        let devices = tiles(status, computers, chosen, joiner, paused);
+        let needs = self.needs_access();
+        let mut page: Page<'_, Press> = vec![header(&devices, &mut self.search, note, adds, needs)];
         if let Some(invite) = pending {
             let shared = status.shared_project;
             page.push(Part::Line(invited(
@@ -97,6 +103,7 @@ impl Devices {
                 (online, paused),
                 here,
                 shared,
+                self.adding.as_ref(),
                 &mut self.qr,
             )));
         }
@@ -109,9 +116,7 @@ impl Devices {
         page.extend(kept_elsewhere(status).map(|words| Part::Line(Line::Small(words))));
         page.extend(error);
         if count > 1 {
-            page.push(Part::Tiles(tiles(
-                status, computers, chosen, joiner, paused,
-            )));
+            page.push(Part::Tiles(devices));
         }
         if let Some(joiner) = joiner
             && chosen == Some(joiner.device)
@@ -119,6 +124,13 @@ impl Devices {
             let kind = if joiner.phone { "Phone" } else { "Computer" };
             let row = Row::new(joiner.name.to_owned()).note(kind);
             page.push(Block::default().line(row).into());
+        }
+        // Keep the folder choice and its confirmation close to the device tiles.
+        if status.paired
+            && chosen.is_none()
+            && let Some(current) = &status.project_sharing
+        {
+            page.push(sharing(current, ask, !busy && !self.folder.waits()));
         }
         let own = part(status);
         page.extend(selected(
@@ -135,16 +147,19 @@ impl Devices {
                 (true, true) => Lock::Paused,
                 (true, false) => Lock::Open,
             };
-            page.extend(rights(status, here, guest, lock, ask));
+            if status.shared_project || status.project_sharing.is_none() {
+                page.extend(rights(status, here, guest, lock, ask));
+            }
         }
         if !signed_in {
             return page;
         }
-        let name = !self.name.trim().is_empty();
-        let hint = status.name.clone().unwrap_or_default();
+        // The name shown as a hint is also the name sent when the field is empty.
+        let joins = !self.invitation.trim().is_empty() && !busy;
+        let hint = computer_name(status).to_owned();
         if !member {
-            let joins = name && !self.invitation.trim().is_empty() && !busy;
-            let recovers = name && !self.recovery.trim().is_empty() && !busy;
+            let recovers =
+                !self.name.trim().is_empty() && !self.recovery.trim().is_empty() && !busy;
             let field = name_field(&mut self.name, &mut self.name_edited, hint);
             let invitation = Field::new(INVITATION, &mut self.invitation).secret();
             let invitation = invitation.hint("From your managing computer").limit(1200);
@@ -153,6 +168,9 @@ impl Devices {
             let join = More::new(
                 "Use this computer in an existing group",
                 vec![
+                    Line::Small(format!(
+                        "This computer will join as “{here}” unless you choose another name. Paste the invitation from your managing computer below."
+                    )),
                     Line::Field(field),
                     Line::Field(invitation),
                     Line::Buttons(vec![
@@ -189,7 +207,6 @@ impl Devices {
                 page.push(block.lines(clear(untouched, ask)).into());
             }
             None => {
-                let ready = name && !self.invitation.trim().is_empty() && !busy;
                 let field = name_field(&mut self.name, &mut self.name_edited, hint);
                 let invitation = Field::new(INVITATION, &mut self.invitation).secret();
                 let invitation = invitation.hint("From the managing computer").limit(1200);
@@ -198,7 +215,7 @@ impl Devices {
                     Line::Field(field),
                     Line::Field(invitation),
                     Line::Buttons(vec![
-                        Button::new(Look::Soft, "Pair again", Press::Replace).when(ready),
+                        Button::new(Look::Soft, "Pair again", Press::Replace).when(joins),
                     ]),
                 ];
                 let more = More::new("Pair this computer again", form);
@@ -214,7 +231,7 @@ impl Devices {
         let problem = self.form_problem();
         let taken = problem == Some(ONE_PHONE);
         let busy = self.busy();
-        let Some(form) = &mut self.form else {
+        let (Some(form), Some(status)) = (&mut self.form, &self.status) else {
             return Vec::new();
         };
         let rename = form.rename.is_some();
@@ -237,25 +254,46 @@ impl Devices {
         }
         let about = if rename {
             "This changes the label everywhere. Sessions and tasks stay on the same device."
-        } else if phone {
-            "Review the phone on both screens. You choose what to share after pairing."
+                .to_owned()
         } else {
-            "Give the computer a name. It starts with its own projects and sessions. Your current work stays here."
+            let here = computer_name(status);
+            let next = if phone {
+                "Next, scan the QR code or paste the invitation on your phone. Its name will appear here for approval."
+            } else {
+                "Next, copy the invitation to your other computer. Its name will appear here for approval."
+            };
+            format!("You’re on “{here}”. {next}")
         };
-        page.push(Part::Lead(about.into()));
+        page.push(Part::Lead(about));
         let ready = problem.is_none() && !busy;
         let shows = problem.filter(|_| taken || !form.name.is_empty());
-        let hint = if phone {
-            "For example, Personal phone"
-        } else {
-            "For example, Work laptop"
-        };
-        let field = Field::new(DEVICE_NAME, &mut form.name)
-            .hint(hint)
-            .limit(togle_session::DEVICE_NAME)
-            .start()
-            .enter(ready.then_some(Press::Submit));
-        page.push(Part::Line(Line::Field(field)));
+        if rename || self.renames && !taken {
+            let field = if rename {
+                Field::new(DEVICE_NAME, &mut form.name).hint("Enter a unique name")
+            } else {
+                let hint = if phone {
+                    "Use the phone’s name"
+                } else {
+                    "Use the other computer’s name"
+                };
+                let mut choices = vec![(
+                    hint.into(),
+                    "Default".into(),
+                    Press::Nickname(String::new()),
+                )];
+                choices.extend(nicknames(status, phone));
+                Field::new(NICKNAME, &mut form.name).hint(hint).suggest(
+                    "Suggest nicknames",
+                    choices,
+                    None,
+                )
+            };
+            let field = field
+                .limit(togle_session::DEVICE_NAME)
+                .start()
+                .enter(ready.then_some(Press::Submit));
+            page.push(Part::Line(Line::Field(field)));
+        }
         page.extend(shows.map(|words| Part::Line(Line::Warning(words.into()))));
         page.extend(error);
         let label = if rename {
@@ -284,12 +322,47 @@ pub(super) fn part(status: &DeviceSetup) -> &'static str {
     }
 }
 
-/// How many devices there are, with the way to add one.
-fn header(count: usize, note: String, adds: bool, needs: bool) -> Part<'static, Press> {
-    let title = match count {
+/// Search the same devices that are shown in the tiles, including a request
+/// waiting for approval. Selecting a result only opens its settings.
+fn header<'a>(
+    devices: &[Tile<Press>],
+    search: &'a mut String,
+    note: String,
+    adds: bool,
+    needs: bool,
+) -> Part<'a, Press> {
+    let title = match devices.len() {
         1 => "One computer".to_owned(),
         count => format!("{count} devices"),
     };
+    let mut row = Row::new(title).note(note);
+    if devices.len() > 1 {
+        let choices = devices
+            .iter()
+            .map(|tile| {
+                let kind = match tile.press {
+                    Press::Choose(None) => "This computer",
+                    _ if tile.symbol == Symbol::Phone => "Phone",
+                    _ if tile.symbol == Symbol::Server => "Server",
+                    _ => "Computer",
+                };
+                (
+                    tile.name.clone(),
+                    format!("{kind} · {}", tile.state),
+                    tile.press.clone(),
+                )
+            })
+            .collect();
+        let find = Field::new(FIND_DEVICE, search)
+            .hint(FIND_DEVICE)
+            .limit(60)
+            .suggest(
+                "Show devices",
+                choices,
+                Some("No matching devices in this group"),
+            );
+        row = row.end(End::Field(find));
+    }
     let press = if needs {
         Press::Go(Wish::Remote)
     } else {
@@ -298,14 +371,35 @@ fn header(count: usize, note: String, adds: bool, needs: bool) -> Part<'static, 
     let add = Button::new(Look::Soft, "Add device", press)
         .symbol(Symbol::Plus)
         .when(adds);
-    Part::Line(Row::new(title).note(note).button(add).into())
+    Part::Line(row.button(add).into())
 }
 
 fn name_field<'a>(name: &'a mut String, edited: &'a mut bool, hint: String) -> Field<'a, Press> {
     // A name that someone typed is unfinished work, also after a reload of
     // the page.
-    *edited |= !name.is_empty();
+    *edited = !name.trim().is_empty() && name.trim() != hint;
     Field::new(NAME, name).hint(hint).limit(60)
+}
+
+pub(super) fn nicknames(status: &DeviceSetup, phone: bool) -> Vec<(String, String, Press)> {
+    let names: &[&str] = if phone {
+        &["iPhone", "Android phone", "Personal phone", "Work phone"]
+    } else {
+        &[
+            "Windows PC",
+            "MacBook",
+            "My Mac",
+            "Work laptop",
+            "Home desktop",
+            "Linux PC",
+        ]
+    };
+    names
+        .iter()
+        .copied()
+        .filter(|name| device_name_problem(name, Devices::other_names(status, None)).is_none())
+        .map(|name| (name.into(), "Nickname".into(), Press::Nickname(name.into())))
+        .collect()
 }
 
 fn clear(nothing: bool, ask: Option<&Ask>) -> Vec<Line<'static, Press>> {
@@ -443,7 +537,10 @@ fn selected(
         }
         let mut parts: Vec<Part<'static, Press>> = vec![block.into()];
         if chosen.is_some() && !one.server {
-            let words = format!("Change what other devices may do there on {}.", one.name);
+            let words = format!(
+                "On {}, open Settings → Devices & access and select that computer to choose which projects to share and who can control them.",
+                one.name
+            );
             parts.push(Part::About(words));
         }
         return parts;
@@ -477,6 +574,86 @@ fn selected(
         Part::Title("Shared computers".into(), String::new()),
         rows.into(),
     ]
+}
+
+fn sharing(current: &ProjectSharing, ask: Option<&Ask>, enabled: bool) -> Part<'static, Press> {
+    let summary = match &current.folder {
+        None => "Off. Paired devices can’t see sessions on this computer.".to_owned(),
+        Some(folder) if current.all_projects => {
+            format!("All projects. New sessions start in {}.", folder.display())
+        }
+        Some(folder) => format!("Only {} and its subfolders.", folder.display()),
+    };
+    let mut block = Block::default().line(Row::new("Project sharing").note(summary));
+    if let Some(Ask::Sharing(next)) = ask {
+        let (title, detail, apply) = match &next.folder {
+            None => (
+                "Stop sharing projects?",
+                "Paired devices will lose access to sessions on this computer.".into(),
+                "Stop sharing",
+            ),
+            Some(folder) if next.all_projects => (
+                "Share all projects?",
+                format!(
+                    "Paired devices can read sessions and chats in every project on this computer. New sessions start in {}.",
+                    folder.display()
+                ),
+                "Share all projects",
+            ),
+            Some(folder) => (
+                "Share this folder?",
+                format!(
+                    "Paired devices can read sessions and chats in {} and its subfolders.",
+                    folder.display()
+                ),
+                "Share folder",
+            ),
+        };
+        let mut lines = vec![Line::Strong(title.into()), Line::Text(detail)];
+        if current.folder.is_some() {
+            lines.push(Line::Warning(
+                "Changing sharing resets device permissions on this computer.".into(),
+            ));
+        }
+        lines.push(Line::Buttons(vec![
+            Button::new(Look::Outline, "Cancel", Press::Ask(None)),
+            Button::new(Look::Soft, apply, Press::ApplySharing).when(enabled && next != current),
+        ]));
+        return block.line(Line::Review(lines)).into();
+    }
+    let mut buttons = vec![
+        Button::new(
+            Look::Outline,
+            "Choose folder",
+            Press::PickFolder {
+                all_projects: false,
+            },
+        )
+        .when(enabled),
+        Button::new(
+            Look::Outline,
+            "All projects",
+            Press::PickFolder { all_projects: true },
+        )
+        .when(enabled),
+    ];
+    if current.folder.is_some() {
+        buttons.push(
+            Button::new(
+                Look::Text,
+                "Stop sharing",
+                Press::Ask(Some(Ask::Sharing(ProjectSharing::default()))),
+            )
+            .when(enabled),
+        );
+    }
+    block = block.line(Line::Buttons(buttons));
+    let note = if current.folder.is_some() {
+        "For remote control, select a device below and allow tasks, chat and terminal input."
+    } else {
+        "Choose one folder or share all projects with paired devices. For all projects, choose where new sessions start."
+    };
+    block.line(Line::Small(note.into())).into()
 }
 
 /// What the other devices may do on this computer.
@@ -539,15 +716,18 @@ fn invited<'a>(
     (online, paused): (bool, bool),
     here: &str,
     shared: bool,
+    adding: Option<&Adding>,
     qr: &'a mut invitation::InvitationQr,
 ) -> Line<'a, Press> {
     let cancel = |words: &str| Button::new(Look::Outline, words, Press::CancelInvitation);
     Line::Review(match invite {
         DeviceInvitation::Share { code, .. } => vec![
             Line::Strong("Pairing invitation".into()),
-            Line::Text(
-                "Sign in to the same account on the other device and check the invitation.".into(),
-            ),
+            Line::Text(match adding.map(|a| a.phone) {
+                Some(true) => "Sign in to the same account on your phone. On “Pair this phone”, scan the QR code or choose Paste invitation.",
+                Some(false) => "Sign in to the same account on the other computer. In Settings → Devices & access, open “Use this computer in an existing group”, paste this invitation and choose Join device group.",
+                None => "Sign in to the same account on the other device and check the invitation.",
+            }.into()),
             Line::Own(block().kid(flow("invitation", move |ui: &mut Ui| {
                 qr.show(ui, &code.0);
             }))),
@@ -571,10 +751,16 @@ fn invited<'a>(
                 "Sharing starts off."
             };
             let approve = Press::Approve(device.clone());
+            let nickname = adding
+                .filter(|a| a.phone == kind.eq_ignore_ascii_case("phone"))
+                .and_then(|a| a.name.as_ref())
+                .filter(|nickname| *nickname != name)
+                .map(|nickname| format!(" After approval, it will appear as “{nickname}”."))
+                .unwrap_or_default();
             let mut lines = vec![
                 Line::Strong(format!("{name} · {role}")),
                 Line::Text(format!(
-                    "Confirm this name on the {kind} before granting access. {access}"
+                    "Confirm this name on the {kind} before granting access.{nickname} {access}"
                 )),
                 Line::Buttons(vec![
                     Button::new(Look::Outline, "Doesn’t match", Press::Reject),
@@ -658,7 +844,7 @@ fn step(
             "Choose what to share on each computer. Permissions start off.",
             vec![done()],
         ),
-        Ask::SignOut | Ask::Clear | Ask::Right(..) => return None,
+        Ask::SignOut | Ask::Clear | Ask::Right(..) | Ask::Sharing(_) => return None,
     };
     Some(Line::Review(vec![
         Line::Strong(title),

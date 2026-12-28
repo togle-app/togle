@@ -120,6 +120,36 @@ fn laptop(name: &str) -> togle_session::PairedHost {
     serde_json::from_value(serde_json::json!({ "device": "laptop", "name": name })).unwrap()
 }
 
+#[test]
+fn only_confirmation_changes_what_this_computer_shares() {
+    let mut devices = solo();
+    let ctx = Context::default();
+    let mut status = manager(None);
+    status.hosts.push(laptop("Other computer"));
+    status.project_sharing = Some(ProjectSharing::default());
+    devices.receive(status);
+    for choice in [
+        ProjectSharing {
+            folder: Some("work".into()),
+            all_projects: false,
+        },
+        ProjectSharing {
+            folder: Some("start".into()),
+            all_projects: true,
+        },
+        ProjectSharing::default(),
+    ] {
+        assert!(devices.plan(Press::ApplySharing, &ctx).is_empty());
+        let ask = Press::Ask(Some(Ask::Sharing(choice.clone())));
+        assert!(devices.plan(ask.clone(), &ctx).is_empty());
+        devices.plan(Press::Ask(None), &ctx);
+        assert!(devices.plan(Press::ApplySharing, &ctx).is_empty());
+        devices.plan(ask, &ctx);
+        assert!(matches!(devices.plan(Press::ApplySharing, &ctx).as_slice(),
+            [Action::SetProjectSharing { sharing }] if sharing == &choice));
+    }
+}
+
 fn phone(name: &str) -> togle_session::PairedPhone {
     let fields = serde_json::json!({ "device": "phone", "name": name, "chat": false });
     serde_json::from_value(fields).unwrap()
@@ -127,6 +157,133 @@ fn phone(name: &str) -> togle_session::PairedPhone {
 
 fn named(devices: &mut Devices, name: &str) {
     devices.form.as_mut().unwrap().name = name.into();
+}
+
+#[test]
+fn join_uses_the_detected_name_and_preserves_edits_across_refreshes() {
+    let ctx = Context::default();
+    let mut devices = Devices::default();
+    let state = solo().status.unwrap();
+    devices.receive(state.clone());
+    assert_eq!(devices.name, "My computer");
+    let _ = devices.page(&[], &|_| Vec::new());
+    assert!(!devices.has_unfinished_input());
+    devices.invitation = "fixture".into();
+    let actions = devices.plan(Press::Join, &ctx);
+    assert!(matches!(actions.as_slice(),
+        [Action::JoinDeviceGroup { name, replace: false, .. }] if name == "My computer"
+    ));
+    devices.name = "Office Mac".into();
+    devices.receive(state);
+    let _ = devices.page(&[], &|_| Vec::new());
+    assert_eq!(devices.name, "Office Mac");
+    assert!(devices.has_unfinished_input());
+    devices.clear_fields();
+    assert_eq!(devices.name, "My computer");
+    assert!(!devices.has_unfinished_input());
+}
+
+#[test]
+fn joining_with_only_an_invitation_uses_the_name_in_the_placeholder() {
+    let ctx = Context::default();
+    for (press, replace) in [(Press::Join, false), (Press::Replace, true)] {
+        let mut devices = solo();
+        devices.name = "  ".into();
+        assert!(devices.plan(press.clone(), &ctx).is_empty());
+        devices.invitation = "fixture invitation".into();
+        devices.status.as_mut().unwrap().busy = true;
+        assert!(devices.plan(press.clone(), &ctx).is_empty());
+        devices.status.as_mut().unwrap().busy = false;
+        assert!(matches!(devices.plan(press, &ctx).as_slice(),
+            [Action::JoinDeviceGroup { name, invitation, replace: replacing }]
+                if name == "My computer" && invitation.0 == "fixture invitation" && *replacing == replace
+        ));
+        assert!(devices.invitation.is_empty());
+    }
+}
+
+#[test]
+fn an_unknown_computer_starts_with_the_same_suggestion_for_joining_and_inviting() {
+    let mut devices = Devices::default();
+    let mut status = solo().status.unwrap();
+    status.name = None;
+    devices.receive(status);
+    let default = devices.name.clone();
+    assert!(!default.is_empty());
+    let ctx = Context::default();
+    devices.plan(Press::Add, &ctx);
+    assert!(matches!(devices.plan(Press::Submit, &ctx).as_slice(),
+        [Action::CreateDeviceGroup { name }] if name == &default
+    ));
+}
+
+#[test]
+fn nicknames_match_the_type_and_skip_names_in_use() {
+    let mut status = manager(None);
+    status.name = Some("MY MAC".into());
+    status.hosts = vec![laptop(" Work laptop ")];
+    let offers = |phone, name| {
+        page::nicknames(&status, phone)
+            .iter()
+            .any(|(choice, _, _)| choice == name)
+    };
+    assert!(!offers(false, "My Mac") && !offers(false, "Work laptop"));
+    assert!(offers(false, "Windows PC") && !offers(false, "iPhone"));
+    assert!(offers(true, "iPhone") && !offers(true, "Windows PC"));
+}
+
+#[test]
+fn a_blank_nickname_keeps_the_name_confirmed_on_both_devices() {
+    for (phone_kind, role, name) in [(false, "Computer", "Studio Mac"), (true, "Phone", "iPhone")] {
+        let (mut devices, ctx) = (solo(), Context::default());
+        devices.receive(manager(None));
+        devices.plan(Press::Add, &ctx);
+        devices.plan(Press::Kind(phone_kind), &ctx);
+        assert_eq!(devices.form_problem(), None);
+        assert!(matches!(
+            devices.plan(Press::Submit, &ctx).as_slice(),
+            [Action::ManageDevices {
+                request: ManageDevices::Invite
+            }]
+        ));
+        devices.receive(manager(Some(DeviceInvitation::Review {
+            device: if phone_kind { "phone" } else { "laptop" }.into(),
+            name: name.into(),
+            role: role.into(),
+            expires_at: 1,
+        })));
+        assert!(devices.follow().is_empty());
+        let id = devices.chosen.clone().unwrap();
+        devices.plan(Press::Approve(id), &ctx);
+        let mut joined = manager(None);
+        if phone_kind {
+            joined.phones.push(phone(name));
+        } else {
+            joined.hosts.push(laptop(name));
+        }
+        devices.receive(joined);
+        assert_eq!(devices.ask, Some(Ask::Paired(name.into(), phone_kind)));
+        assert!(devices.follow().is_empty() && devices.adding.is_none());
+    }
+}
+
+#[test]
+fn choosing_a_nickname_never_invites_or_renames_a_device() {
+    let (mut devices, ctx) = (solo(), Context::default());
+    devices.plan(Press::Add, &ctx);
+    assert!(
+        devices
+            .plan(Press::Nickname("Work laptop".into()), &ctx)
+            .is_empty()
+    );
+    assert_eq!(devices.form.as_ref().unwrap().name, "Work laptop");
+    assert!(devices.adding.is_none());
+    devices.plan(Press::Kind(true), &ctx);
+    assert!(devices.form.as_ref().unwrap().name.is_empty());
+    devices.plan(Press::Rename(None), &ctx);
+    named(&mut devices, "  ");
+    assert!(devices.form_problem().is_some());
+    assert!(devices.plan(Press::Submit, &ctx).is_empty());
 }
 
 #[test]
@@ -235,6 +392,7 @@ fn a_group_takes_one_phone() {
     devices.receive(status);
     devices.plan(Press::Add, &ctx);
     devices.plan(Press::Kind(true), &ctx);
+    assert_eq!(devices.form_problem(), Some(ONE_PHONE));
     named(&mut devices, "Tablet");
     assert_eq!(devices.form_problem(), Some(ONE_PHONE));
     assert!(devices.plan(Press::Submit, &ctx).is_empty());

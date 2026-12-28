@@ -366,16 +366,20 @@ impl ChatPanel {
     }
 
     /// The requests that need more than the agent's own screen, over its
-    /// terminal.
-    pub fn show_approvals(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) {
+    /// terminal. Only asynchronous Codex questions leave the live editor
+    /// running underneath the cards.
+    pub fn show_approvals(&mut self, ui: &mut Ui, client: &mut Client, original: &Session) -> bool {
         let agent = provider(original);
         let above = std::mem::take(&mut self.above);
         let shows = |view: &Chat| {
             !view.disconnected && !requests::over_terminal(agent, &view.pending, above).is_empty()
         };
-        if !self.view.as_ref().is_some_and(shows) {
-            return;
-        }
+        let Some(view) = self.view.as_ref().filter(|view| shows(view)) else {
+            return false;
+        };
+        let keeps_editor = agent == Provider::Codex && view.pending.iter().all(|request| {
+            matches!(&request.prompt, Prompt::Questions { questions } if requests::asynchronous(questions))
+        });
         let mut pressed = Pressed::default();
         lend::open(
             self,
@@ -404,6 +408,7 @@ impl ChatPanel {
             },
         );
         self.apply(ui.ctx(), client, original.id, pressed);
+        keeps_editor
     }
 
     /// The line stands above the terminal in this frame.
@@ -946,6 +951,7 @@ impl ChatPanel {
                     self.requests.refused();
                     self.error = Some(error);
                 }
+                Event::QuestionFailed(id, error) => self.requests.question_failed(id, error),
                 Event::Back(back) => save |= self.take_back(back),
                 Event::Earlier(before, page) => self.earlier(&before, page),
                 Event::Yolo(problem) => self.yolo_problem = problem,
