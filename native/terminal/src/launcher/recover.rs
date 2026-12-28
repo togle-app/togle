@@ -6,6 +6,7 @@ use super::{Launcher, Page, notes, notes::Tone};
 use crate::services::{GONE, ServiceDestination, ServicePanel};
 use eframe::egui;
 use togle_native_terminal::view::Look;
+use togle_session::Provider;
 
 /// Where someone was when a failed check opened a terminal.
 pub(super) struct WayBack {
@@ -14,6 +15,8 @@ pub(super) struct WayBack {
     panel: bool,
     /// "Personal · Email"
     check: String,
+    /// Codex shows its tools to someone who types "/mcp".
+    codex: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -35,10 +38,13 @@ impl Launcher {
                 continue;
             };
             let end = end.and_then(|place| {
-                let known = self.setup.known_profiles();
-                let there = matches!(&place, ServiceDestination::Setup { profile, .. }
-                    if known.iter().any(|one| one.schedule_key() == *profile));
-                there.then_some(place).ok_or(GONE)
+                let ServiceDestination::Setup { profile, .. } = &place else {
+                    return Err(GONE);
+                };
+                let mut known = self.setup.known_profiles().into_iter();
+                let own = known.find(|one| one.schedule_key() == *profile);
+                let codex = own.ok_or(GONE)?.provider == Provider::Codex;
+                Ok((codex, place))
             });
             ctx.request_repaint();
             match end {
@@ -46,10 +52,10 @@ impl Launcher {
                     panel.refuse(failure.job, words);
                     self.check_note = Some(words);
                 }
-                Ok(place) => {
+                Ok((codex, place)) => {
                     let check = panel.recovery_of(failure.job);
                     let check = check.map_or_else(|| "a check".to_owned(), |one| one.name());
-                    self.leave_for_terminal(ctx, check, place);
+                    self.leave_for_terminal(ctx, check, codex, place);
                 }
             }
         }
@@ -59,12 +65,14 @@ impl Launcher {
         &mut self,
         ctx: &egui::Context,
         check: String,
+        codex: bool,
         place: ServiceDestination,
     ) {
         self.way_back = Some(WayBack {
             page: self.page,
             panel: self.geni.open,
             check,
+            codex,
         });
         self.check_note = None;
         // Ask Geni shows the same conversation and draft on the way back.
@@ -105,7 +113,11 @@ impl Launcher {
             (false, Page::Meetings) => "Back to Calendar",
             _ => "Back to conversation",
         };
-        let words = format!("This terminal is for {}.", way.check);
+        let tools = match way.codex {
+            true => " Type /mcp to see available tools.",
+            false => "",
+        };
+        let words = format!("This terminal is for {}.{tools}", way.check);
         let buttons = [
             (Look::Soft, back, Press::Back),
             (Look::Text, "Dismiss", Press::Dismiss),
