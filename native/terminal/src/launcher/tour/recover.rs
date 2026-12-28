@@ -291,3 +291,176 @@ fn tour_tells_a_codex_terminal_how_to_see_its_tools() {
     let back = tour.place("Back to conversation").height();
     assert!(back <= wide + 1., "{back} {wide}");
 }
+
+const PENDING: &str = "The terminal for this check has not opened yet.";
+const MISSING: &str = "Togle could not confirm a new terminal for this check.";
+
+impl Tour {
+    /// No line names an account for the terminal in front.
+    #[track_caller]
+    fn names_no_account(&mut self) {
+        self.rest(1.5);
+        assert_eq!(self.count("This terminal is for"), 0, "{:#?}", self.texts());
+    }
+
+    /// Someone chooses a session of this computer in the list.
+    #[track_caller]
+    fn choose(&mut self, title: &str, id: u64) {
+        self.press(title);
+        self.until("the session is in front", |tour| {
+            tour.window.desk.shown() == Some(id) && !tour.window.paired.in_use()
+        });
+    }
+}
+
+/// The account is named under the terminal that its check opened, and under no
+/// other: not that of the same profile, of another computer, of a second check
+/// or of a new process.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_names_an_account_only_under_its_own_terminal() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.checks(&[(21, "email", "Work", true), (25, "email", "Personal", true)]);
+    tour.rest(1.5);
+    tour.open(Page::Inbox);
+    tour.press("Open terminal for Work · Email");
+    tour.terminals(1);
+    let work = "This terminal is for Work · Email.";
+    tour.see(work);
+    assert_eq!(tour.window.desk.shown(), Some(71));
+
+    // Both of these run in Codex · Work too, or in another profile.
+    for (title, id) in [("Storefront", 11), ("Welcome screen", 12)] {
+        tour.choose(title, id);
+        tour.names_no_account();
+        assert_eq!(tour.count("Back to Inbox"), 0, "{:#?}", tour.texts());
+        tour.choose("Checkout form", 71);
+        tour.see(work);
+    }
+
+    tour.press("Release notes");
+    tour.until("the other computer is in front", |tour| {
+        tour.window.paired.in_use()
+    });
+    tour.names_no_account();
+    tour.picture("recover-other-computer");
+    tour.choose("Checkout form", 71);
+    tour.see(work);
+
+    // The same session runs in another process now.
+    tour.host.work.lock().unwrap().changes.restarted = true;
+    tour.until("the session has its new process", |tour| {
+        let mut rows = tour.window.sessions.iter();
+        rows.any(|row| (row.id, row.pid) == (71, 2071))
+    });
+    tour.names_no_account();
+    tour.host.work.lock().unwrap().changes.restarted = false;
+    tour.see(work);
+
+    // A second check takes the place of the first.
+    tour.open(Page::Inbox);
+    tour.press("Open terminal for Personal · Email");
+    tour.terminals(2);
+    let personal = "This terminal is for Personal · Email.";
+    tour.see(personal);
+    assert_eq!(tour.window.desk.shown(), Some(72));
+    tour.choose("Checkout form", 71);
+    tour.names_no_account();
+    tour.choose("Later start 1", 72);
+    tour.see(personal);
+}
+
+/// Nothing names the account before the host has the session, and the way back
+/// is there meanwhile. A second check does not take the answer to the first.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_waits_for_a_slow_terminal_before_naming_its_account() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.checks(&[(21, "email", "Work", true), (25, "email", "Personal", true)]);
+    tour.rest(1.5);
+    // Another agent is in front when someone asks.
+    tour.open(Page::Agents);
+    tour.choose("Storefront", 11);
+    tour.host.work.lock().unwrap().changes.holds_start = true;
+    tour.open(Page::Inbox);
+    tour.press("Open terminal for Personal · Email");
+    tour.see(PENDING);
+    tour.picture("recover-pending");
+    tour.names_no_account();
+    assert!(tour.window.page == Page::Agents);
+    tour.press("Back to Inbox");
+    assert!(tour.window.page == Page::Inbox);
+    tour.press("Open terminal for Personal · Email");
+    tour.choose("Welcome screen", 12);
+    tour.see(PENDING);
+    tour.names_no_account();
+    tour.host.work.lock().unwrap().changes.holds_start = false;
+    tour.terminals(1);
+    // Someone went on, so the new session waits in the list.
+    assert_eq!(tour.window.desk.shown(), Some(12));
+    tour.names_no_account();
+    tour.choose("Checkout form", 71);
+    tour.see("This terminal is for Personal · Email.");
+    tour.press("Back to Inbox");
+
+    // Work is asked for, then Personal while the host still works on Work.
+    tour.host.work.lock().unwrap().changes.holds_start = true;
+    tour.press("Open terminal for Work · Email");
+    tour.press("Back to Inbox");
+    tour.press("Open terminal for Personal · Email");
+    tour.see(PENDING);
+    tour.host.work.lock().unwrap().changes.holds_start = false;
+    tour.terminals(3);
+    // Work's terminal came to the front.
+    assert_eq!(tour.window.desk.shown(), Some(72));
+    tour.names_no_account();
+    tour.choose("Later start 2", 73);
+    tour.see("This terminal is for Personal · Email.");
+}
+
+/// A refused start and one that cannot be shown keep "Back" and "Dismiss",
+/// with words that claim no terminal.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_keeps_the_way_back_when_no_terminal_opens() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.checks(&[(25, "email", "Personal", true)]);
+    tour.rest(1.5);
+    // Another agent stays in front of a start that fails.
+    tour.open(Page::Agents);
+    tour.choose("Storefront", 11);
+    let refused = "This computer has no room for another terminal.";
+    tour.host.work.lock().unwrap().changes.refuses_start = Some(refused);
+    tour.open(Page::Inbox);
+    tour.press("Open terminal for Personal · Email");
+    tour.see(refused);
+    tour.see(MISSING);
+    tour.names_no_account();
+    assert_eq!(tour.window.desk.shown(), Some(11));
+    tour.picture("recover-refused");
+    tour.press("Back to Inbox");
+    assert!(tour.window.page == Page::Inbox);
+    tour.press("Open terminal for Personal · Email");
+    tour.see(MISSING);
+    tour.press("Dismiss");
+    assert!(tour.window.page == Page::Agents);
+    assert_eq!(tour.count(MISSING), 0);
+
+    let mut work = tour.host.work.lock().unwrap();
+    work.changes.refuses_start = None;
+    work.changes.loses_start = true;
+    drop(work);
+    tour.open(Page::Inbox);
+    tour.press("Open terminal for Personal · Email");
+    tour.see("The session changed.");
+    tour.see(MISSING);
+    tour.names_no_account();
+    tour.press("Back to Inbox");
+    assert!(tour.window.page == Page::Inbox);
+}

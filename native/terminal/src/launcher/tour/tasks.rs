@@ -21,8 +21,16 @@ pub struct Changes {
     talks: BTreeMap<u64, Talk>,
     /// What someone sent to the paired computer.
     paired: Vec<String>,
-    /// Someone started a session for a task.
-    started: bool,
+    /// How many sessions someone started. Each one is a session of its own.
+    started: u64,
+    /// The host turns every new start down with these words.
+    pub(super) refuses_start: Option<&'static str>,
+    /// The host does not answer a new start while this is set.
+    pub(super) holds_start: bool,
+    /// The list does not have the session that the next start makes.
+    pub(super) loses_start: bool,
+    /// The first started session runs in a new process now.
+    pub(super) restarted: bool,
     /// More agents are open, of both accounts, and work on no task.
     free: bool,
     /// The sessions whose work someone stopped.
@@ -73,12 +81,18 @@ struct Talk {
     sent: Vec<(String, u32)>,
 }
 
-/// The session that the window starts for a task.
+/// The first session that the window starts, such as for a task.
 const STARTED: u64 = 71;
 
-fn started(now: i64) -> Value {
+/// The session that a start makes after so many others.
+fn started(now: i64, earlier: u64) -> Value {
+    let id = STARTED + earlier;
+    let label = match earlier {
+        0 => "Checkout form".to_owned(),
+        _ => format!("Later start {earlier}"),
+    };
     json!({
-        "id": STARTED, "pid": 1071, "folder": "/fixture/storefront", "label": "Checkout form",
+        "id": id, "pid": id + 1000, "folder": "/fixture/storefront", "label": label,
         "cli": {"provider": "codex", "id": "codex-work", "name": "Work"},
         "updated_at": now * 1000, "waiting": 0, "working": false,
     })
@@ -184,8 +198,12 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
                     row["commands_running"] = json!(true);
                 }
             }
-            if work.changes.started {
-                rows.as_array_mut()?.push(started(now));
+            for earlier in 0..work.changes.started {
+                let mut row = started(now, earlier);
+                if work.changes.restarted && earlier == 0 {
+                    row["pid"] = json!(2000 + STARTED);
+                }
+                rows.as_array_mut()?.push(row);
             }
             if work.changes.free {
                 rows.as_array_mut()?.extend([
@@ -287,8 +305,14 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
             )
         }
         "launch_profile" => {
-            work.changes.started = true;
-            reply("started", started(now))
+            if let Some(words) = work.changes.refuses_start {
+                return reply("error", json!(words));
+            }
+            let row = started(now, work.changes.started);
+            if !work.changes.loses_start {
+                work.changes.started += 1;
+            }
+            reply("started", row)
         }
         "link_task_session" if action["linked"] == true => {
             let rows = tasks(work);

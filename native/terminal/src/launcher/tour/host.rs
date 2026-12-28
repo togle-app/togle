@@ -193,6 +193,10 @@ fn answer(
     table: &Mutex<()>,
 ) -> serde_json::Value {
     let name = action["action"].as_str().unwrap_or_default().to_owned();
+    // A slow start answers when its tour lets it.
+    while name == "launch_profile" && work.lock().unwrap().changes.holds_start {
+        thread::sleep(Duration::from_millis(20));
+    }
     let _table = (!BESIDE.contains(&name.as_str())).then(|| table.lock().unwrap());
     if matches!(name.as_str(), "list" | "attention" | "device_setup") {
         let scan = work.lock().unwrap().scan;
