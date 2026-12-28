@@ -75,7 +75,7 @@ impl TaskAgent<'_> {
         if self.desk.visit(self.sessions, id).is_err() {
             return Shows::Nothing;
         }
-        let Some(window) = self.desk.draw() else {
+        let Some(window) = self.desk.draw(ui.ctx()) else {
             return Shows::Nothing;
         };
         // Someone can read this conversation in Sessions meanwhile.

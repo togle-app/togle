@@ -536,8 +536,20 @@ impl<K: Clone> Drawing<K> {
         K: 'a,
     {
         let p = self.p;
+        let suggestions = field.suggestions.filter(|_| field.enabled && !field.secret);
+        let arrow = suggestions.as_ref().map(|list| {
+            press(p)
+                .w(32.)
+                .ink(p.muted)
+                .kid(icon(Symbol::Chevron, 16.))
+                .label(&list.label)
+                .like_select()
+                .sense(Sense::click())
+                .id(field.id.with("arrow"))
+        });
         self.fields.push(Typed {
             id: field.id,
+            suggestions,
             enter: field.enter,
             leave: field.leave,
             start: field.start,
@@ -559,7 +571,10 @@ impl<K: Clone> Drawing<K> {
             secret: field.secret,
             limit: field.limit,
         };
-        shape(el).kid(entry(p, typing)).disabled(!field.enabled)
+        shape(el)
+            .kid(entry(p, typing))
+            .maybe(arrow)
+            .disabled(!field.enabled)
     }
 
     /// `details` with its `summary`.

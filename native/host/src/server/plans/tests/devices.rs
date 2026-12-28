@@ -111,7 +111,11 @@ impl Phone {
         let (id, host) = (self.requests, &mut self.run.host);
         let answer = self.group.connected(|peer| {
             let note = json!({"n": format!("{id:0>24}"), "at": peer.now, "request": command});
-            host.paired_plans(&self.shared, peer, &note)
+            host.paired_plans(
+                &crate::reach_setup::SharedFolder::test(&self.shared),
+                peer,
+                &note,
+            )
         })??;
         Ok(serde_json::from_value(answer["response"].clone())?)
     }

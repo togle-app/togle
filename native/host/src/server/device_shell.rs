@@ -5,7 +5,6 @@ use super::{Host, Mutex, gate_closed, terminals::Found};
 use crate::reach_setup::{Caller, Peer, ShellQuestion, now};
 use anyhow::Result;
 use serde_json::Value;
-use std::path::Path;
 use togle_native_reach::{DeviceKind, check_device_protocol};
 use togle_session::shell::Helped;
 
@@ -13,7 +12,7 @@ use togle_session::shell::Helped;
 /// ordinary way refuses that one and ends what it has open.
 pub(super) fn answer(
     host: &Mutex<Host>,
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     from: &Caller<'_>,
     note: &Value,
 ) -> Option<Value> {
@@ -49,7 +48,7 @@ pub(super) fn answer(
 impl Host {
     fn asked_about(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         from: &Caller<'_>,
         note: &Value,
     ) -> Option<Result<ShellQuestion>> {

@@ -132,6 +132,8 @@ fn details(checks: Checks) -> Details {
         ],
         warning: None,
         summary_only: false,
+        failed: None,
+        terminal: None,
         control: Control::Checks(Box::new(checks)),
         agent: Some("Open Work Inbox agent".into()),
         geni: true,

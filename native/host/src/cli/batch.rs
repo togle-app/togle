@@ -4,8 +4,10 @@ use super::{
     reading::{self, Rights},
     *,
 };
+use serde_json::Value;
 use std::{
-    io::{Read, Write},
+    collections::{BTreeMap, BTreeSet},
+    io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -16,6 +18,8 @@ use std::{
 
 const MAX_REPLY: usize = 128 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30 * 60);
+/// The longest event of a run that keeps its conversation that Togle reads.
+const MAX_EVENT: u64 = 4 * 1024 * 1024;
 
 pub(crate) struct Batch {
     program: PathBuf,
@@ -32,6 +36,13 @@ pub(crate) struct Batch {
     failed: Option<Instant>,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
+    /// Set when Codex keeps the conversation of this run, with the one that the
+    /// run goes on with.
+    keep: Option<Option<String>>,
+    /// The conversation that Codex named.
+    thread: Arc<Mutex<Option<String>>>,
+    /// The server of each tool call of this run, by the ID of the call.
+    calls: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Batch {
@@ -76,6 +87,7 @@ impl Batch {
                 agent_status: None,
                 working: true,
                 background_job: Some(job),
+                account_agent: false,
                 can_resume: false,
                 legacy_chat: false,
                 cli: Some(profile),
@@ -118,7 +130,55 @@ impl Batch {
             failed: None,
             #[cfg(windows)]
             job: None,
+            keep: None,
+            thread: Arc::default(),
+            calls: Arc::default(),
         })
+    }
+
+    /// Codex keeps the conversation of this run, and goes on with `thread` when
+    /// there is one. Call it before [`Batch::send`]. Other programs ignore it.
+    /// A run whose agent holds tools isn't kept, because its history would
+    /// hold all that they return.
+    pub fn keep_conversation(&mut self, thread: Option<String>) -> Result<()> {
+        ensure!(self.reader.is_none(), "This schedule already started");
+        ensure!(
+            thread.as_deref().is_none_or(is_thread),
+            "Togle can’t read the saved conversation of this check."
+        );
+        self.keep = Some(thread);
+        Ok(())
+    }
+
+    /// Gives up the conversation that this run was to keep, before it starts.
+    pub fn keep_nothing(&mut self) {
+        if self.reader.is_none() {
+            self.keep = None;
+        }
+    }
+
+    /// Whether Codex keeps the conversation of this run: `None` until the run
+    /// starts.
+    pub fn kept(&self) -> Option<bool> {
+        self.reader.as_ref().map(|_| self.keep.is_some())
+    }
+
+    /// The servers of the profile that this run called a tool of.
+    pub fn called(&self) -> Vec<String> {
+        let Ok(calls) = self.calls.lock() else {
+            return Vec::new();
+        };
+        let servers: BTreeSet<_> = calls.values().cloned().collect();
+        servers.into_iter().collect()
+    }
+
+    /// The conversation of a run that keeps one, as soon as Codex has named it.
+    /// Nothing after a run that couldn't open the one it was given.
+    pub fn conversation(&self) -> Option<String> {
+        // A run that isn’t kept names its conversation too, and nothing can go
+        // on with that one.
+        self.keep.as_ref()?;
+        self.thread.lock().ok()?.clone()
     }
 
     pub fn archived(&self) -> bool {
@@ -160,6 +220,10 @@ impl Batch {
             .as_ref()
             .context("Missing CLI profile")?
             .provider;
+        let reads = matches!(rights, Rights::Reading(tools) if !tools.is_empty());
+        if reads {
+            self.keep = None;
+        }
         let folder = &self.initial.session.folder;
         let (folder, limits) = match rights {
             Rights::Profile => (folder.clone(), None),
@@ -176,6 +240,8 @@ impl Batch {
                 None => command.env_remove(name),
             };
         }
+        // A run that may call tools says which servers it called.
+        let told = provider == Provider::Codex && (reads || self.keep.is_some());
         command.stdout(Stdio::piped()).stderr(match limits {
             Some(_) => Stdio::piped(),
             None => Stdio::null(),
@@ -199,10 +265,10 @@ impl Batch {
                 // One non-interactive result. Keep instructions off the command
                 // line and take no input lease.
                 let own = || ["--sandbox", "read-only", "--ephemeral"].map(str::to_owned);
+                let limits = limits.unwrap_or_else(|| own().into());
                 command
                     .arg("exec")
-                    .args(limits.unwrap_or_else(|| own().into()))
-                    .arg("-")
+                    .args(exec_line(limits, self.keep.as_ref(), told))
                     .stdin(Stdio::piped());
             }
         }
@@ -262,6 +328,8 @@ impl Batch {
             .stdout
             .take()
             .context("Missing scheduled CLI output")?;
+        let thread = self.thread.clone();
+        let calls = self.calls.clone();
         std::thread::Builder::new()
             .name("togle-scheduled-cli".into())
             .spawn(move || {
@@ -270,9 +338,13 @@ impl Batch {
                         stdin.write_all(prompt.as_bytes())?;
                     }
                     let mut text = String::new();
-                    stdout
-                        .take((MAX_REPLY + 1) as u64)
-                        .read_to_string(&mut text)?;
+                    if told {
+                        text = events(stdout, &thread, &calls)?;
+                    } else {
+                        stdout
+                            .take((MAX_REPLY + 1) as u64)
+                            .read_to_string(&mut text)?;
+                    }
                     ensure!(text.len() <= MAX_REPLY, "The agent response exceeds 128 KB");
                     ensure!(
                         !text.trim().is_empty(),
@@ -368,6 +440,78 @@ impl Batch {
     }
 }
 
+/// The words of one non-interactive Codex run after `exec`. The prompt comes on
+/// stdin.
+fn exec_line(mut line: Vec<String>, keep: Option<&Option<String>>, told: bool) -> Vec<String> {
+    if keep.is_some() {
+        line.retain(|word| word != "--ephemeral");
+    }
+    // Its events name the conversation and the servers that it called.
+    if told {
+        line.push("--json".into());
+    }
+    if let Some(Some(thread)) = keep {
+        line.extend(["resume".into(), thread.clone()]);
+    }
+    line.push("-".into());
+    line
+}
+
+/// Whether this is an ID as Codex gives one to a conversation.
+fn is_thread(id: &str) -> bool {
+    id.len() == 36 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// The answer of a run that prints its events. It notes the conversation that
+/// the events name, and the server of each tool call that didn't fail.
+fn events(
+    output: impl Read,
+    thread: &Mutex<Option<String>>,
+    calls: &Mutex<BTreeMap<String, String>>,
+) -> Result<String> {
+    let mut output = BufReader::new(output);
+    let mut line = Vec::new();
+    let mut answer = String::new();
+    loop {
+        line.clear();
+        let read = (&mut output).take(MAX_EVENT).read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(answer);
+        }
+        // A tool can return more than Togle reads. The answer has an event of
+        // its own.
+        if read as u64 == MAX_EVENT && !line.ends_with(b"\n") {
+            output.skip_until(b'\n')?;
+            continue;
+        }
+        let Ok(event) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if event["type"] == "thread.started"
+            && let Some(id) = event["thread_id"].as_str().filter(|id| is_thread(id))
+            && let Ok(mut thread) = thread.lock()
+        {
+            *thread = Some(id.to_owned());
+        }
+        if event["item"]["type"] == "mcp_tool_call"
+            && let Some(id) = event["item"]["id"].as_str()
+            && let Ok(mut calls) = calls.lock()
+        {
+            if event["item"]["status"] == "failed" {
+                calls.remove(id);
+            } else if let Some(server) = event["item"]["server"].as_str() {
+                calls.insert(id.to_owned(), server.to_owned());
+            }
+        }
+        if event["type"] == "item.completed"
+            && event["item"]["type"] == "agent_message"
+            && let Some(text) = event["item"]["text"].as_str()
+        {
+            text.clone_into(&mut answer);
+        }
+    }
+}
+
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -389,3 +533,6 @@ impl Drop for Batch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

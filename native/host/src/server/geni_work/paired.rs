@@ -17,7 +17,6 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::path::Path;
 use togle_session::{
     AgentProfile, DeviceGeniRequest, DeviceGeniResult, PairedReply, Schedule, WorkspaceView,
     geni_work::Detail,
@@ -32,7 +31,7 @@ impl Host {
     /// the versions that only this computer can read back.
     pub(in crate::server) fn goal_request(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         note: &Value,
     ) -> Result<Report> {
@@ -219,7 +218,7 @@ impl Host {
     /// A session of the shared project, whether an agent runs it now or not.
     fn shared_detail(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         target: &GoalTarget,
         terminal: bool,
         before: Option<&str>,
@@ -246,7 +245,7 @@ impl Host {
 
     fn shared_workers(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         phone: Option<&peer::Viewer>,
     ) -> Result<Report> {
@@ -299,7 +298,7 @@ impl Host {
     /// while the one that asked is off.
     fn save_shared_plan(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: (&str, u64),
         worker: &str,
@@ -323,7 +322,7 @@ impl Host {
             title: plan.title,
             instructions: plan.text,
             profile: profile.clone(),
-            folder: folder.to_owned(),
+            folder: folder.to_path_buf(),
             first_day: plan.first_day,
             time: plan.time,
             timezone: plan.timezone,
@@ -351,7 +350,7 @@ impl Host {
     /// Pages, reviews and the progress of an answer for a phone.
     pub(in crate::server) fn device_work(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         note: &Value,
     ) -> Result<DeviceGeniResult> {
@@ -400,7 +399,7 @@ impl Host {
     /// A question of a phone that may read agent work here.
     pub(in crate::server) fn device_work_job(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         words: &str,
     ) -> Result<Option<crate::geni::work::Job>> {

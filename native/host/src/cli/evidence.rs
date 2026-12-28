@@ -182,6 +182,11 @@ impl Evidence {
         Some(())
     }
 
+    /// It was just given something, and its record does not show that yet.
+    pub(super) fn began(&self) -> bool {
+        self.began.is_some()
+    }
+
     fn codex(&mut self, archive: &Archive) -> Option<Said> {
         self.bind_turns(archive)?;
         let works = self.turns.as_mut()?.look(self.since)?;

@@ -17,6 +17,7 @@ use eframe::egui::Pos2;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 use togle_native_terminal::{
     pages::{
@@ -148,12 +149,15 @@ impl Shown<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(in crate::launcher) struct Plan {
-    pub tree: Tree,
+    /// The page of the sidebar has it too, as long as it shows it.
+    pub tree: Rc<Tree>,
     pub targets: HashMap<String, Target>,
     /// The rows that show what is in them.
     pub open: HashSet<String>,
+    /// A search or a filter leaves some rows out.
+    pub part: bool,
     /// The groups of this computer that a new task can go to.
     pub groups: Vec<GroupTarget>,
     /// The groups of each paired computer that take its sessions.
@@ -215,6 +219,7 @@ struct Card<'a> {
 struct Maker<'a> {
     facts: &'a Facts<'a>,
     shown: &'a Shown<'a>,
+    tree: Tree,
     plan: Plan,
 }
 
@@ -223,7 +228,11 @@ impl Plan {
         let mut maker = Maker {
             facts,
             shown,
-            plan: Self::default(),
+            tree: Tree::default(),
+            plan: Self {
+                part: shown.part(),
+                ..Self::default()
+            },
         };
         if shown.which.takes(None) {
             maker.here();
@@ -233,6 +242,7 @@ impl Plan {
                 maker.there(one);
             }
         }
+        maker.plan.tree = Rc::new(maker.tree);
         maker.plan
     }
 
@@ -303,6 +313,12 @@ impl Facts<'_> {
                     | SessionStatus::Failed
             )
             && !SessionFilter::Recent.matches(status, row.updated_at, self.now)
+    }
+
+    /// Until then no session gets too old only because time goes on.
+    pub fn until(&self) -> u64 {
+        let turns = |row: &Session| SessionFilter::Recent.turns(row.updated_at, self.now);
+        self.rows.iter().filter_map(turns).min().unwrap_or(u64::MAX)
     }
 }
 
@@ -437,12 +453,8 @@ impl<'a> Maker<'a> {
             }
         }
         self.computer(None, Symbol::Monitor, facts.computer, Reach::Online, open);
-        self.plan
-            .tree
-            .computers
-            .last_mut()
-            .expect("it was added")
-            .branches = branches;
+        let added = self.tree.computers.last_mut().expect("it was added");
+        added.branches = branches;
     }
 
     fn computer(
@@ -456,7 +468,7 @@ impl<'a> Maker<'a> {
         let key = computer_key(device);
         let target = Target::Computer(device.map(str::to_owned));
         self.plan.targets.insert(key.clone(), target);
-        self.plan.tree.computers.push(Computer {
+        self.tree.computers.push(Computer {
             key,
             symbol,
             name: name.to_owned(),
@@ -809,7 +821,7 @@ impl<'a> Maker<'a> {
             false => Symbol::Monitor,
         };
         self.computer(Some(device), symbol, name, one.reach, open);
-        if let Some(computer) = self.plan.tree.computers.last_mut() {
+        if let Some(computer) = self.tree.computers.last_mut() {
             computer.branches = branches;
         }
     }

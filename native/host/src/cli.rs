@@ -14,6 +14,8 @@ use togle_session::{
     PairedReply, Provider, QueuedMessage, Session, Usage,
 };
 
+mod account;
+pub(crate) use account::{AccountThread, account_folder, view};
 mod batch;
 pub(crate) use batch::Batch;
 #[cfg(feature = "reach-setup")]
@@ -89,6 +91,9 @@ const CARD: std::time::Duration = std::time::Duration::from_millis(700);
 /// How long a chat waits before it sends a person to the terminal, because it
 /// can't tell what the agent does.
 const UNCLEAR: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long the last screen of an agent counts while it draws and nobody can
+/// read the new one.
+const UNREAD: std::time::Duration = std::time::Duration::from_secs(2);
 const HERMES_ARCHIVE_NOTICE: &str = "Hermes Chat archive. Continuing the original thread requires a verified account. Start a new Hermes task in this project and review any unsent messages here.";
 
 /// Loading older archives still requires their original project and profile.
@@ -105,6 +110,10 @@ struct ResumeRecord {
     /// identifies it, since its agent can change folders on the way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     found: bool,
+    /// A check of an account started this conversation with `codex exec`. Only
+    /// the account agent of that check opens it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    account: bool,
     /// How the person had started it in a terminal, such as its model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     flags: Vec<String>,
@@ -119,13 +128,14 @@ impl ResumeRecord {
             rollout: None,
             original_header: None,
             found: false,
+            account: false,
             flags: Vec::new(),
         }
     }
 
     fn check(&self, session: &Session) -> Result<()> {
         ensure!(
-            session.agent_item()
+            (session.agent_item() || session.account_agent)
                 && session
                     .cli
                     .as_ref()
@@ -207,6 +217,27 @@ struct Archive {
 
 impl Archive {
     /// A record without messages, for reading a conversation of this source.
+    /// The record of a session that just started.
+    fn fresh(session: Session, resume: Option<ResumeRecord>) -> Result<Self> {
+        Ok(Self {
+            session,
+            draft: Draft::default(),
+            messages: Vec::new(),
+            progress: Default::default(),
+            queue: Vec::new(),
+            delivered_replies: Vec::new(),
+            context_usage: None,
+            next: 0,
+            next_review: 0,
+            resume,
+            imported_images: BTreeMap::new(),
+            native_images: BTreeMap::new(),
+            legacy_loaded: false,
+            copied_messages: 0,
+            binding: Some(thread_id()?),
+        })
+    }
+
     fn blank(source: &ResumeRecord) -> Self {
         Self {
             session: Session {
@@ -231,6 +262,7 @@ impl Archive {
                 imported: None,
                 outside: None,
                 program: None,
+                account_agent: false,
             },
             binding: None,
             draft: Draft::default(),
@@ -357,7 +389,7 @@ impl PendingSend {
 
 pub(crate) struct Outgoing {
     journal: Journal,
-    _write: crate::process::ChatWrite,
+    write: Option<crate::process::ChatWrite>,
 }
 
 impl Outgoing {
@@ -369,6 +401,25 @@ impl Outgoing {
         interrupt: bool,
     ) -> Result<()> {
         self.journal.send_or_wait(text, version, quote, interrupt)
+    }
+
+    /// Sends now, or fails without typing anything.
+    pub(crate) fn send_now(self, text: String) -> Result<()> {
+        self.journal.send(text, None, None)
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn send_image(self, text: String, name: &str, bytes: &[u8]) -> Result<()> {
+        self.journal.send_image(text, name.to_owned(), bytes)
+    }
+
+    pub(crate) fn answer(self, request: u64, answers: &[(String, String)]) -> Result<()> {
+        self.journal.answer(request, answers)
+    }
+
+    /// Ends the program. Its session cannot start again before this is over.
+    pub(crate) fn finish(self) -> Result<()> {
+        self.journal.finish_terminal()
     }
 
     /// Sends what waited for the agent, unless it does something else by now.
@@ -387,7 +438,12 @@ impl Outgoing {
 
 impl Drop for Outgoing {
     fn drop(&mut self) {
-        if let Some(send) = self.journal.sending.lock().unwrap().take() {
+        let mut sending = self.journal.sending.lock().unwrap();
+        // Whoever waited for this one can begin at once.
+        self.write = None;
+        let send = sending.take();
+        drop(sending);
+        if let Some(send) = send {
             let _ = send.pending.done.set(());
         }
     }
@@ -408,6 +464,8 @@ struct State {
     evidence: evidence::Evidence,
     /// What its screen shows, whether that counts or not.
     screen: prompt::Prompt,
+    /// Since when it shows something else that nobody has read.
+    unread: Option<std::time::Instant>,
     shown: Option<requests::Shown>,
     /// Its input box is empty, so it also takes words while it works.
     open: bool,
@@ -447,6 +505,7 @@ impl State {
             status: prompt::Prompt::Unknown,
             evidence: evidence::Evidence::starting(after),
             screen: prompt::Prompt::Unknown,
+            unread: None,
             shown: None,
             open: false,
             need: Default::default(),
@@ -508,9 +567,26 @@ impl State {
             return (revision, prompt::Prompt::Working);
         }
         let provider = self.archive.session.cli.as_ref().map(|cli| cli.provider);
-        let fresh = self.observed != Some(revision);
+        let new = self.observed != Some(revision);
+        let read = !new || self.read_screen(port, revision, provider);
+        let (mut earlier, mut kept) = (false, false);
+        if read {
+            self.unread = None;
+        } else if !crate::process::ahead::waits() {
+            let shows = !self.evidence.began();
+            earlier = shows && self.read_earlier(port, provider);
+            let now = std::time::Instant::now();
+            let since = self.unread.get_or_insert(now);
+            if earlier {
+                *since = now;
+            }
+            // Without a look at it, the last screen counts for a moment. So no
+            // state goes back only because the terminal drew something just now.
+            kept = shows && !earlier && since.elapsed() < UNREAD;
+        }
+        let fresh = new && !kept;
         // A busy renderer can recover without another byte of output.
-        let screen = if !fresh || self.read_screen(port, revision, provider) {
+        let screen = if read || earlier || kept {
             self.screen
         } else {
             prompt::Prompt::Unknown
@@ -584,20 +660,34 @@ impl State {
         let Some((frame, editing)) = port.frame(revision) else {
             return false;
         };
-        self.shown = provider.and_then(|provider| requests::shown(&frame, provider));
+        self.see(&frame, editing, provider);
+        self.observed = Some(revision);
+        true
+    }
+
+    /// The same with a screen that is not the last one. It never counts as
+    /// observed, so nothing is typed by it.
+    fn read_earlier(&mut self, port: &AgentPort, provider: Option<Provider>) -> bool {
+        let Some((frame, editing)) = port.earlier_frame() else {
+            return false;
+        };
+        self.see(&frame, editing, provider);
+        true
+    }
+
+    fn see(&mut self, frame: &togle_session::Frame, editing: bool, provider: Option<Provider>) {
+        self.shown = provider.and_then(|provider| requests::shown(frame, provider));
         self.screen = match provider {
             _ if self.shown.is_some() => prompt::Prompt::Waiting,
-            Some(provider) => prompt::inspect(&frame, provider, editing),
+            Some(provider) => prompt::inspect(frame, provider, editing),
             None => prompt::Prompt::Unknown,
         };
-        self.open = !editing && provider.is_some_and(|provider| prompt::open(&frame, provider));
+        self.open = !editing && provider.is_some_and(|provider| prompt::open(frame, provider));
         self.need = if self.shown.is_some() {
             togle_session::TerminalNeed::Approval
         } else {
-            prompt::need(&frame)
+            prompt::need(frame)
         };
-        self.observed = Some(revision);
-        true
     }
 }
 
@@ -624,6 +714,16 @@ fn interactive(provider: Provider) -> &'static [&'static str] {
         ],
         Provider::Claude | Provider::Hermes => &[],
     }
+}
+
+/// Where the record of a new session goes.
+fn new_archive(root: &Path, id: u64) -> Result<PathBuf> {
+    let path = root.join(DIRECTORY).join(format!("{id}.json"));
+    ensure!(
+        !crate::save::exists(&path)?,
+        "The session ID already exists"
+    );
+    Ok(path)
 }
 
 fn thread_id() -> Result<String> {
@@ -704,28 +804,8 @@ impl Journal {
         process.session.label = Some(profile.label());
         process.session.cli = Some(profile);
         process.session.updated_at = process.updated_millis();
-        let record = Archive {
-            session: process.session.clone(),
-            draft: Draft::default(),
-            messages: Vec::new(),
-            progress: Default::default(),
-            queue: Vec::new(),
-            delivered_replies: Vec::new(),
-            context_usage: None,
-            next: 0,
-            next_review: 0,
-            resume,
-            imported_images: BTreeMap::new(),
-            native_images: BTreeMap::new(),
-            legacy_loaded: false,
-            copied_messages: 0,
-            binding: Some(thread_id()?),
-        };
-        let path = root.join(DIRECTORY).join(format!("{id}.json"));
-        ensure!(
-            !crate::save::exists(&path)?,
-            "The session ID already exists"
-        );
+        let record = Archive::fresh(process.session.clone(), resume)?;
+        let path = new_archive(root, id)?;
         let (process, journal) = Self::attach(process, path, record, hearing)?;
         journal.keep_tools(handed.map(|handed| handed.tools));
         journal.state.lock().unwrap().launch = launch;
@@ -776,6 +856,7 @@ impl Journal {
         check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
     ) -> Result<(Process, Self)> {
         let mut ready = Ready::check(root, id, archive(root, id)?, check_home)?;
+        ready.ordinary()?;
         // Without new ones the session keeps those it had.
         if let Some(record) = ready.record.resume.as_mut().filter(|_| !flags.is_empty()) {
             record.flags = flags;
@@ -792,6 +873,7 @@ impl Journal {
         check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
     ) -> Result<Option<found::Takeover>> {
         let ready = Ready::check(root, id, archive(root, id)?, check_home)?;
+        ready.ordinary()?;
         ensure!(
             ready.record.session.folder.is_dir(),
             "The folder of this conversation is gone, so it can’t continue here."
@@ -880,7 +962,7 @@ impl Journal {
                 since: self.since,
                 bound: self.bound.clone(),
             },
-            _write: write,
+            write: Some(write),
         })
     }
 
@@ -920,6 +1002,12 @@ impl Journal {
             session.set_agent_status(status);
         }
         session
+    }
+
+    /// Its terminal shows something that nobody has read yet.
+    pub(crate) fn unread(&self) -> bool {
+        let state = self.state.try_lock();
+        !state.is_ok_and(|state| state.unread.is_none())
     }
 
     /// Review and confirmation both need a fresh, empty prompt. The process
@@ -1136,6 +1224,8 @@ struct Ready {
     account: crate::local::Account,
     thread: String,
     program: PathBuf,
+    /// The command line that holds an account agent to looking.
+    view: Option<Vec<String>>,
 }
 
 impl Ready {
@@ -1146,7 +1236,8 @@ impl Ready {
         check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
     ) -> Result<Self> {
         ensure!(
-            record.session.id == id && record.session.agent_item(),
+            record.session.id == id
+                && (record.session.agent_item() || record.session.account_agent),
             "Choose an interactive agent"
         );
         ensure!(!is_hermes_archive(&record.session), HERMES_ARCHIVE_NOTICE);
@@ -1186,7 +1277,18 @@ impl Ready {
             account,
             thread,
             program,
+            view: None,
         })
+    }
+
+    /// The terminal of an account agent opens only through its account, which
+    /// holds it to looking.
+    fn ordinary(&self) -> Result<()> {
+        ensure!(
+            !self.record.session.account_agent,
+            "Open this conversation from its account."
+        );
+        Ok(())
     }
 
     fn start(self, root: &Path) -> Result<(Process, Journal)> {
@@ -1205,6 +1307,12 @@ impl Ready {
             );
         }
         let attaching = job.is_some();
+        let held = self.view.is_some();
+        // A screen that already runs has the rights it started with.
+        ensure!(
+            !(attaching && held),
+            "This conversation is open in another program."
+        );
         let mut args = self.arguments(job);
         let Self {
             id,
@@ -1214,6 +1322,7 @@ impl Ready {
             account,
             thread,
             program,
+            view: _,
         } = self;
         let (folder, path) = if let Some(copy) = copy {
             let folder = copy.provider_folder()?;
@@ -1246,13 +1355,13 @@ impl Ready {
         };
         let agent = (provider, account.home.as_path());
         // A screen of an agent that already runs takes no new options.
-        let handed = (!attaching)
+        let handed = (!attaching && !held)
             .then(|| tools::Tools::open(root, provider))
             .flatten();
         if let Some(handed) = &handed {
             tools::join(provider, &mut args, &handed.arguments);
         }
-        let hearing = if attaching {
+        let hearing = if attaching || held {
             requests::Hearing::terminal_only(record.next_review)
         } else {
             requests::Hearing::open(root, provider, &folder, record.next_review)
@@ -1268,6 +1377,7 @@ impl Ready {
             .or_else(|| Some(profile.label()));
         process.session.cli = Some(profile);
         process.session.background_job = record.session.background_job;
+        process.session.account_agent = record.session.account_agent;
         process.session.updated_at = process.updated_millis();
         record.session = process.session.clone();
         record.progress.forget_queue();
@@ -1280,6 +1390,9 @@ impl Ready {
     fn arguments(&self, job: Option<String>) -> Vec<String> {
         if let Some(job) = job {
             return vec!["attach".into(), job];
+        }
+        if let Some(view) = &self.view {
+            return account::resume_line(view, &self.thread);
         }
         let record = self.record.resume.as_ref().filter(|_| self.copy.is_none());
         let words: &[&str] = match self.profile.provider {

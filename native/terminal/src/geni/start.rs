@@ -701,6 +701,7 @@ mod tests {
             name: name.into(),
         };
         LocalSetup {
+            can_delete_profiles: false,
             agents: vec![agent(Provider::Codex), agent(Provider::Claude)],
             profiles: vec![
                 profile(Provider::Claude, "claude-work", "Work"),

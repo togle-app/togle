@@ -1,18 +1,22 @@
 //! The screen of one terminal in the window, on this computer or on a paired
 //! one. It draws, marks and scrolls, and collects what a person types, pastes
 //! and drops on it. The pane around it decides where that goes.
+mod composed;
 mod find;
 mod motion;
 mod pointer;
 
+use super::PASTE;
 use crate::{
     clipboard::{self, Clip, Reading},
+    enter::{ASKS, Rest, SECOND, Says, TOO_MUCH, UNSENT, interrupts, writes, written},
     file_dialog::{Choosing, FileDialog},
 };
 use anyhow::Result;
+use composed::Composed;
 use eframe::egui::{
-    self, Align2, Color32, Event, Id, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder,
-    Vec2, WidgetInfo, WidgetType, vec2,
+    self, Align2, Color32, Event, Id, ImeEvent, Key, Margin, Modifiers, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, vec2,
 };
 use motion::{Bar, Fitting, HISTORY, TRACK, Turning, size_key, turned};
 use std::{
@@ -22,6 +26,7 @@ use std::{
 };
 use togle_native_terminal::{
     Frame,
+    ahead::{Ahead, caret::secret},
     canvas::{self, Grid, Selection, draw_interactive_terminal, draw_selectable_terminal},
     keyboard,
     terminal_look::{self, TerminalLook},
@@ -35,9 +40,17 @@ use togle_session::{ScreenView, Wheel};
 
 /// How long a note stays, unless someone puts it away.
 const NOTE: Duration = Duration::from_secs(15);
+/// Keys after a paste wait so long, in seconds, for the clipboard. The program
+/// can show something else after that.
+const BEHIND: f64 = 10.;
+const SLOW: &str = "The paste took too long.";
 /// The row of the buttons under the screen.
 const FOOT: f32 = togle_native_terminal::pages::terminal::desk::FOOT;
 const NOT_ATTACHED: &str = "Couldn’t attach the file.";
+/// A fresh shell has its prompt in one of so many rows.
+const FIRST_ROWS: u16 = 4;
+/// A note with two lines is about this high.
+const NOTE_HEIGHT: f32 = 60.;
 
 /// The height of that row. A low pane needs all of its room for the screen.
 fn foot(pane: Rect) -> f32 {
@@ -56,6 +69,8 @@ struct Note {
     until: Option<Instant>,
     /// Opens with "Open anyway".
     link: Option<String>,
+    /// It asks for an Enter, and is over with that.
+    enter: bool,
 }
 
 #[derive(Default)]
@@ -67,8 +82,25 @@ pub(crate) struct Screen {
     gestures: pointer::Gestures,
     selection: Selection,
     composing: bool,
+    /// The same word with its place, for the input method.
+    composed: Composed,
     note: Option<Note>,
     clip: Option<Reading>,
+    /// Keys that came after a paste whose words or files are not there yet.
+    /// The program gets them behind those, but no Enter.
+    after: Vec<Event>,
+    /// When the first of them came. The time before Togle looks into the
+    /// clipboard does not count.
+    since: f64,
+    /// An Enter came after them.
+    ended: bool,
+    rest: Rest,
+    /// What became of words that came before the first screen.
+    early: Says,
+    /// The place of the note about that in the last frame, and whether
+    /// someone presses it.
+    early_note: Option<Rect>,
+    on_note: bool,
     turning: Turning,
     fitting: Fitting,
     /// Where someone holds the handle beside the screen, from its top.
@@ -76,12 +108,18 @@ pub(crate) struct Screen {
     /// The keyboard was here with the last frame.
     focused: Option<egui::Id>,
     focused_pane: Option<(egui::Id, egui::Rect)>,
+    /// What takes the keyboard for this screen.
+    grid: Option<egui::Id>,
+    /// Someone holds the button down beside the letters.
+    beside: bool,
     /// Someone looks for words in it.
     find: Option<find::Find>,
     /// The height of the line for that.
     line: f32,
     /// What stays free around the letters.
     pub pad: Vec2,
+    /// A temporary question should not shrink the editor that takes its reply.
+    pub question_height: f32,
     /// Someone wants to choose files for the program.
     pub wants_files: bool,
     /// The dialog for that. Its files come here, whatever shows meanwhile.
@@ -118,6 +156,9 @@ pub(crate) struct Look<'a> {
     pub files: Option<bool>,
     /// The program runs on another computer.
     pub away: bool,
+    /// Files are on their way there. What someone types meanwhile comes after
+    /// their paths.
+    pub uploads: bool,
 }
 
 /// Pictures and files whose paths go to the program.
@@ -149,6 +190,20 @@ impl Files {
     }
 }
 
+/// Writes into the line. A letter comes as a text beside its key.
+fn line(event: &Event) -> bool {
+    match event {
+        Event::Key {
+            key,
+            pressed,
+            modifiers,
+            ..
+        } => *pressed && writes(*key, *modifiers),
+        Event::Ime(ime) => written(ime),
+        event => matches!(event, Event::Text(_) | Event::Paste(_)),
+    }
+}
+
 /// On Linux a program reads Ctrl+V itself, and Ctrl+Shift+V pastes words.
 fn program_pastes(linux: bool, away: bool, modifiers: egui::Modifiers) -> bool {
     linux && !away && modifiers.ctrl && !modifiers.shift
@@ -165,6 +220,8 @@ pub(crate) struct Touched {
     /// Someone works in another field by now. It keeps the keyboard when the
     /// files come.
     pub elsewhere: bool,
+    /// Ctrl+C took back a paste that was not in the program yet.
+    pub takes_back: bool,
     /// Rows to look further back, or forward below zero.
     pub scroll: i32,
     /// The place of the screen without what stands beside and under it.
@@ -195,6 +252,7 @@ impl Screen {
             text: text.into(),
             until: Some(Instant::now() + NOTE),
             link: None,
+            enter: false,
         });
     }
 
@@ -219,7 +277,7 @@ impl Screen {
 
     /// A person is in the middle of a word, or a paste is on its way.
     pub fn busy(&self) -> bool {
-        self.composing || self.clip.is_some()
+        self.composing || self.clip.is_some() || self.ended || !self.after.is_empty()
     }
 
     /// Someone still chooses files for the program, or it did not get them yet.
@@ -227,11 +285,31 @@ impl Screen {
         self.choosing.waits()
     }
 
+    /// Its pane in the last frame.
+    pub fn place(&self) -> Option<Rect> {
+        self.free.map(|(pane, _)| pane)
+    }
+
+    /// Where the keyboard was when it was here with the last frame.
+    pub fn keyboard(&self) -> Option<Id> {
+        self.focused
+    }
+
+    /// Someone pressed a button that stands over this screen, and types here
+    /// next.
+    pub fn take_keyboard(&self, ctx: &egui::Context) {
+        if let Some(grid) = self.grid {
+            ctx.memory_mut(|memory| memory.request_focus(grid));
+        }
+    }
+
     /// A key can precede drawing only when the last settled grid is still
     /// the focused widget in the very same pane. Otherwise let grid() decide.
     pub(super) fn settled_focus(&self, ui: &Ui) -> Option<egui::Id> {
         let id = self.focused?;
         if self.busy()
+            || self.rest.why().is_some()
+            || self.rest.down()
             || !self.selection.is_empty()
             || self.grip.is_some()
             || self.focused_pane != Some((ui.id(), ui.available_rect_before_wrap()))
@@ -251,6 +329,22 @@ impl Screen {
         let (pane, notes) = self.free.filter(|_| self.frame.is_some())?;
         let foot = foot(pane);
         (notes + foot < pane.bottom()).then(|| (pane.with_min_y(notes), foot))
+    }
+
+    /// The program asks something. An Enter would answer that.
+    fn asks(&self) -> bool {
+        let frame = self.frame.as_ref();
+        frame.is_some_and(|frame| Ahead::takes_words(frame) == Some(false))
+    }
+
+    /// Where a note over the first prompt of a shell stands instead. None when
+    /// the prompt is further down, or the pane too low.
+    fn below_prompt(&self, ui: &Ui, pane: Rect) -> Option<f32> {
+        let frame = self.frame.as_ref()?;
+        frame.cursor.filter(|(_, row)| *row < FIRST_ROWS)?;
+        let end = self.line + self.pad.y + canvas::overflow(ui, frame, 0.);
+        let top = pane.top() + end + 6.;
+        (top + NOTE_HEIGHT <= pane.bottom() - foot(pane)).then_some(top)
     }
 
     /// How far down the line with the cursor ends.
@@ -275,10 +369,63 @@ impl Screen {
     pub fn stop_typing(&mut self) {
         self.focused_pane = None;
         self.composing = false;
+        self.composed.ends();
         self.clip = None;
+        self.forget_waiting();
         self.turning = Turning::default();
         self.grip = None;
         self.gestures = pointer::Gestures::default();
+    }
+
+    /// What became of words that came before the first screen.
+    pub fn hears(&mut self, says: Says) {
+        self.early = says;
+        if says.once()
+            && let Some((title, text)) = says.note()
+        {
+            self.note(&title, text);
+            self.note
+                .iter_mut()
+                .for_each(|note| note.enter = says.wants_enter());
+        }
+    }
+
+    /// How many letters wait, for the text of a terminal that opens. It needs
+    /// no note then.
+    pub fn waiting(&mut self) -> Option<String> {
+        let waits = self.early.waiting()?;
+        self.early = Says::Nothing;
+        Some(waits)
+    }
+
+    /// The note about words that went nowhere, for a pane without a screen.
+    pub fn unsent(&self) -> Option<&str> {
+        let note = self.note.as_ref().filter(|note| note.title == UNSENT)?;
+        note.until
+            .is_some_and(|until| until > Instant::now())
+            .then_some(&note.title)
+    }
+
+    /// The keys that wait for a paste go nowhere, and neither does the rest of
+    /// their line.
+    fn lose_waiting(&mut self, why: &'static str) {
+        self.after.clear();
+        self.ended = false;
+        self.rest.begins(why);
+    }
+
+    /// The keys that wait for a paste go nowhere. They must not come to the
+    /// program much later, when someone looks at it again.
+    pub fn forget_waiting(&mut self) {
+        self.rest = Rest::default();
+        self.ended = false;
+        if self.after.is_empty() {
+            return;
+        }
+        self.after.clear();
+        if self.note.as_ref().is_none_or(|note| note.until.is_none()) {
+            self.note(UNSENT, "Type them again.");
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui, look: &Look<'_>) -> Touched {
@@ -335,27 +482,52 @@ impl Screen {
         whole |= self.find.is_some() && look.fit && self.fits(ui, all);
         let mut place = room;
         if whole && let Some(frame) = &self.frame {
-            let mut up = canvas::overflow(ui, frame, room.height());
+            let mut up = if self.question_height > 0. {
+                canvas::below_question(ui, frame, room.height())
+            } else {
+                canvas::overflow(ui, frame, room.height())
+            };
             let found = self.find.as_ref();
             if let Some(row) = found.and_then(|find| find.row(frame, &self.view, look.shown)) {
                 up = canvas::reveal(ui, up, row, room.height());
             }
             place = place.translate(vec2(0., -up));
         }
+        // Put the background behind the cells. A short screen may leave
+        // unused space below or beside them, including during a resize.
+        let background = look.fit
+            && ui
+                .interact(around, ui.id().with("terminal-background"), Sense::CLICK)
+                .clicked_by(egui::PointerButton::Primary);
         let mut screen = ui.new_child(UiBuilder::new().max_rect(place));
         screen.set_clip_rect(room.intersect(ui.clip_rect()));
         let mut touched = self.grid(&mut screen, room, look, whole, preview);
         touched.room = all;
         touched.scroll += wants.scroll;
         // A press beside the letters is meant for them too.
-        let beside = ui.input(|input| {
-            let pressed = input.pointer.primary_pressed();
-            input.pointer.interact_pos().filter(|_| pressed)
+        let (pressed, released, at) = ui.input(|input| {
+            let pointer = &input.pointer;
+            let (pressed, released) = (pointer.primary_pressed(), pointer.primary_released());
+            (pressed, released, pointer.interact_pos())
         });
-        let beside = beside
-            .filter(|at| around.contains(*at) && !room.contains(*at) && !track.contains(*at))
+        // The rows seldom fill the room. A screen for a smaller pane leaves
+        // even more of it empty.
+        let rows = if look.fit {
+            room.intersect(touched.response.rect)
+        } else {
+            room
+        };
+        let beside = at
+            .filter(|_| pressed)
+            .filter(|at| around.contains(*at) && !rows.contains(*at) && !track.contains(*at))
             .is_some_and(|_| ui.is_enabled() && ui.rect_contains_pointer(around));
-        if wants.closes || beside {
+        if pressed {
+            self.beside = beside;
+        }
+        // egui takes the keyboard from the letters when that press ends.
+        let ends = released && std::mem::take(&mut self.beside);
+        let ends = ends && ui.memory(|memory| memory.focused().is_none());
+        if wants.closes || beside || ends || background {
             touched.response.request_focus();
         }
         // Someone can change the letters while this frame is drawn.
@@ -363,6 +535,7 @@ impl Screen {
         if look.fit {
             self.bar(ui, track, look, &mut touched);
         }
+        self.grid = Some(touched.response.id);
         self.focused = touched.response.has_focus().then_some(touched.response.id);
         self.focused_pane = (touched.rests && self.focused.is_some()).then_some((ui.id(), pane));
         ui.advance_cursor_after_rect(pane);
@@ -396,6 +569,15 @@ impl Screen {
             });
         }
         self.pasted(&ctx, look, &mut touched);
+        if self.ended || !self.after.is_empty() {
+            // They go out in the next frame, or when the files are there.
+            let wait = if self.clip.is_some() || look.uploads {
+                100
+            } else {
+                0
+            };
+            ctx.request_repaint_after(Duration::from_millis(wait));
+        }
         touched
     }
 
@@ -430,10 +612,17 @@ impl Screen {
         })
     }
 
+    /// Keep the PTY at the height it had before the question appeared. Only
+    /// the visible rows receive clicks. Codex can still show the whole answer
+    /// to the host, including when a host update is waiting on this session.
+    pub(super) fn program_room(&self, room: Rect) -> Rect {
+        room.with_max_y(room.bottom() + self.question_height)
+    }
+
     /// Whether the size of the pane rests, and whether the letters keep
     /// theirs because the program soon draws its screen for that size.
     fn fit(&mut self, ui: &mut Ui, room: Rect, look: &Look<'_>) -> (bool, bool) {
-        let place = ui.new_child(UiBuilder::new().max_rect(room));
+        let place = ui.new_child(UiBuilder::new().max_rect(self.program_room(room)));
         let size = canvas::fit(&place, true);
         let (now, held) = ui.input(|input| (input.time, input.pointer.any_down()));
         let rests = self.fitting.rests(size, now, held);
@@ -446,7 +635,11 @@ impl Screen {
             (cols as u16, rows.len() as u16)
         });
         let follows = look.fit && look.follows && look.writable;
-        (rests, follows && self.fitting.redraws(drawn, now))
+        let covered = self.question_height > 0. && drawn == size;
+        (
+            rests,
+            follows && (covered || self.fitting.redraws(drawn, now)),
+        )
     }
 
     fn grid(
@@ -476,6 +669,7 @@ impl Screen {
             cursor: self.view.cursor,
         };
         let cell = grid.cell(ui);
+        let fits = grid.room;
         let wheel = self.wheel(look);
         let mut paste = false;
         let selection = &mut self.selection;
@@ -537,6 +731,7 @@ impl Screen {
             turns: String::new(),
             files: None,
             elsewhere: false,
+            takes_back: false,
             scroll: 0,
             room,
             rests: false,
@@ -549,18 +744,33 @@ impl Screen {
             0.
         };
         self.turned(ui, look, cell, swipe, &mut touched);
+        paste |= self.follow_paste(ui.input(|input| input.time), look, &mut touched);
+        if ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(room) {
+            self.rest.ends();
+        }
         // A key that pressed a control of the pane must not reach the program.
         let typing = !look.focus && !look.quiet && !look.keys_taken && touched.response.has_focus();
         if typing && look.writable {
+            let waits = paste
+                || self.clip.is_some()
+                || look.uploads
+                || touched.files.is_some()
+                || !self.after.is_empty();
             // Only encode here. Clipboard I/O and sending stay outside the
             // input lock, without cloning a potentially large paste.
-            paste |= ui.input(|input| {
+            paste = ui.input_mut(|input| {
+                self.rest.drop(input);
                 let own = program_pastes(cfg!(target_os = "linux"), look.away, input.modifiers);
-                self.typed(&input.events, own, look, &mut touched)
+                if waits {
+                    let now = input.time;
+                    return !self.wait(&input.events, own, now, &mut touched) && paste;
+                }
+                self.typed(&input.events, own, input.time, look, &mut touched)
             });
         } else {
             self.composing = false;
         }
+        self.compose(ui, look, fits, typing, &touched.response);
         if touched.response.has_focus() {
             // What is left of these keys would change the size of the window.
             ui.input_mut(|input| input.events.retain(|event| !zooms(event)));
@@ -569,6 +779,51 @@ impl Screen {
             self.read_clipboard();
         }
         touched
+    }
+
+    /// The input method stays on while this program takes keys, also when it
+    /// hides its cursor. `fits` is the room of the drawn screen.
+    fn compose(
+        &mut self,
+        ui: &Ui,
+        look: &Look<'_>,
+        fits: Option<Vec2>,
+        typing: bool,
+        response: &egui::Response,
+    ) {
+        let older = look.back > 0 || look.shown > 0;
+        let takes = look.writable && response.has_focus();
+        if !typing || !takes || older || self.rest.why().is_some() {
+            self.composed.ends();
+        }
+        let Some(frame) = self.frame.as_ref().filter(|_| takes) else {
+            return;
+        };
+        let grid = Grid {
+            frame,
+            marks: &self.view.marks,
+            room: fits,
+            title: look.title,
+            typing: true,
+            cursor: self.view.cursor,
+        };
+        if older {
+            // They have no place for a letter. The cursor can still be in view.
+            if let Some(at) = frame.cursor {
+                canvas::words_at(ui, &grid, response.rect, at);
+            }
+            return;
+        }
+        let places = ui.input(|input| {
+            let events = if typing { &input.events[..] } else { &[] };
+            self.composed.follow(frame, events, input.time)
+        });
+        let Some(places) = places else { return };
+        canvas::words_at(ui, &grid, response.rect, places.list);
+        let word = self.composed.word();
+        if !word.is_empty() && !secret(frame, places.word) {
+            canvas::draw_composed(ui, &grid, response.rect, places.word, word);
+        }
     }
 
     fn wheel(&self, look: &Look<'_>) -> Wheel {
@@ -770,20 +1025,27 @@ impl Screen {
         &mut self,
         events: &[Event],
         own: bool,
+        now: f64,
         look: &Look<'_>,
         touched: &mut Touched,
     ) -> bool {
         let mut empty = false;
         let mut problem = None;
+        let mut done = 0;
         for part in
             events.chunk_by(|a, b| !matches!(a, Event::Paste(_)) && !matches!(b, Event::Paste(_)))
         {
+            done += part.len();
             if let [Event::Paste(words)] = part {
                 if own {
                     touched.words.push('\x16');
-                } else {
-                    empty |= words.is_empty();
-                    self.paste(words, look, touched);
+                    continue;
+                }
+                empty = words.is_empty();
+                self.paste(words, look, touched);
+                if empty || touched.files.is_some() {
+                    empty &= !self.wait(&events[done..], own, now, touched);
+                    break;
                 }
                 continue;
             }
@@ -799,7 +1061,144 @@ impl Screen {
         if !touched.words.is_empty() {
             self.selection.clear();
         }
+        // With Shift or Alt it begins another line of the message. One that
+        // chooses a composed word sends nothing.
+        let enter = |event: &Event| {
+            matches!(event, Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
+                if !modifiers.shift && !modifiers.alt)
+        };
+        if touched.words.contains('\r') && events.iter().any(enter) {
+            self.note.take_if(|note| note.enter);
+        }
         empty
+    }
+
+    /// The keys after a paste follow it into the program, unless that asks
+    /// something by now. Returns whether they hold another paste that only the
+    /// clipboard knows.
+    fn follow_paste(&mut self, now: f64, look: &Look<'_>, touched: &mut Touched) -> bool {
+        if !look.writable {
+            self.forget_waiting();
+        }
+        if self.clip.is_none() {
+            // Files can take longer on their way to another computer.
+            self.since = now;
+        } else if !self.after.is_empty() && now - self.since >= BEHIND {
+            // The next line must not wait for it, and a late answer is for
+            // nobody.
+            self.clip = None;
+            self.lose_waiting(SLOW);
+        }
+        if self.clip.is_some() || look.uploads {
+            return false;
+        }
+        let ended = std::mem::take(&mut self.ended);
+        let mut asks = false;
+        if !self.after.is_empty() {
+            if look.back > 0 || look.shown > 0 {
+                // Older lines don't show what the program does.
+                if look.back > 0 {
+                    touched.scroll = -(look.back as i32);
+                }
+                self.ended = ended;
+                return false;
+            }
+            if self.asks() {
+                self.lose_waiting(ASKS);
+                return false;
+            }
+            let after = std::mem::take(&mut self.after);
+            asks = self.typed(&after, false, now, look, touched);
+        }
+        if asks || touched.files.is_some() || !self.after.is_empty() {
+            // Another paste is on its way in front of that Enter.
+            self.ended = ended;
+        } else if ended && self.note.is_none() {
+            // A note about the paste itself says more.
+            self.hears(Says::Stands);
+        }
+        asks
+    }
+
+    /// These keys come after a paste that is not in the program yet. An Enter
+    /// goes nowhere, because the program can ask something by then. Ctrl+C
+    /// goes at once, and takes back all before it, as in any terminal.
+    /// Returns whether it did.
+    fn wait(&mut self, mut events: &[Event], own: bool, now: f64, touched: &mut Touched) -> bool {
+        let interrupt = events.iter().rposition(interrupts);
+        // The input method has the keys until its word is there.
+        let mut chooses = matches!(self.after.last(), Some(Event::Ime(ImeEvent::Preedit(words)))
+            if !words.is_empty());
+        if let Some(at) = interrupt {
+            self.after.clear();
+            self.ended = false;
+            self.clip = None;
+            touched.files = None;
+            touched.takes_back = true;
+            chooses = false;
+            touched.words.push('\x03');
+            events = &events[at + 1..];
+        }
+        let keys = |event: &&Event| {
+            matches!(
+                event,
+                Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Ime(_)
+            )
+        };
+        let mut events = events.iter().filter(keys).peekable();
+        while let Some(event) = events.next() {
+            if let Event::Key {
+                key: Key::Enter,
+                pressed,
+                ..
+            } = event
+            {
+                // One beside a composed word chooses that word.
+                let next = matches!(events.peek(), Some(Event::Ime(ime)) if written(ime));
+                let chosen = std::mem::take(&mut chooses) || next;
+                // After Ctrl+C no paste stands in front of it.
+                let behind = interrupt.is_none() || !self.after.is_empty();
+                self.ended |= *pressed && !chosen && behind;
+                continue;
+            }
+            if let Event::Ime(ime) = event {
+                chooses |= written(ime);
+                if self.ended && !written(ime) {
+                    continue;
+                }
+            }
+            if matches!(event, Event::Key { pressed: false, .. }) {
+                continue;
+            }
+            // Page Up or Escape begins no line.
+            if self.ended && line(event) {
+                // Without the Enter, both lines would be one.
+                self.lose_waiting(SECOND);
+                break;
+            }
+            if self.after.is_empty() {
+                self.since = now;
+            }
+            self.after.push(match event {
+                // The program reads the clipboard itself then.
+                Event::Paste(_) if own => Event::Key {
+                    key: Key::V,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL,
+                },
+                event => event.clone(),
+            });
+        }
+        let size = |event: &Event| match event {
+            Event::Text(words) | Event::Paste(words) => words.len(),
+            _ => 1,
+        };
+        if self.after.iter().map(size).sum::<usize>() > PASTE {
+            self.lose_waiting(TOO_MUCH);
+        }
+        interrupt.is_some()
     }
 
     fn paste(&mut self, words: &str, look: &Look<'_>, touched: &mut Touched) {
@@ -850,6 +1249,11 @@ impl Screen {
         self.clip = None;
         match clip {
             Ok(_) if !look.writable => {}
+            Ok(Clip::Empty) if !self.after.iter().any(line) => {
+                if std::mem::take(&mut self.ended) {
+                    self.hears(Says::Again);
+                }
+            }
             Ok(Clip::Empty) => {}
             Ok(Clip::Words(words)) => self.paste(&words, look, touched),
             Ok(Clip::Files(paths)) => {
@@ -881,7 +1285,51 @@ impl Screen {
             again = shown.0 == Some(NoteAction::Act);
             room = shown.1;
         }
+        // It says that a click leads into the terminal, and can be gone in the
+        // frame of that click.
+        let note = self.early_note.take();
+        let pressed = ui.input(|input| {
+            let at = input
+                .pointer
+                .interact_pos()
+                .filter(|_| input.pointer.any_pressed());
+            at.is_some_and(|at| note.is_some_and(|note| note.contains(at)))
+        });
+        if pressed {
+            self.on_note = true;
+            self.rest.ends();
+        }
+        if self.on_note {
+            // egui takes the keyboard from the letters for that press.
+            self.on_note = ui.input(|input| input.pointer.any_down());
+            self.take_keyboard(ui.ctx());
+        }
+        let early = match self.rest.why() {
+            Some(why) => Says::Drops(why),
+            None => self.early,
+        };
+        self.early = Says::Nothing;
+        if self.note.as_ref().is_some_and(|note| note.enter) && self.asks() {
+            self.note = None;
+        }
+        // A fresh shell has its prompt where notes stand.
+        let prompt = self.below_prompt(ui, pane);
+        let below = |room: Rect| room.with_min_y(prompt.map_or(room.top(), |y| y.max(room.top())));
+        if !early.once()
+            && let Some((title, text)) = early.note()
+        {
+            room = below(room);
+            let shown = PaneNote {
+                title: Some(&title),
+                text: &text,
+                action: None,
+            }
+            .show(ui, id.with("early"), room);
+            self.early_note = Some(room.with_max_y(shown.1.top()));
+            room = shown.1;
+        }
         if let Some(note) = &self.note {
+            room = below(room);
             let left = note
                 .until
                 .map(|until| until.saturating_duration_since(Instant::now()));
@@ -899,6 +1347,9 @@ impl Screen {
                 && let Some(link) = &note.link
             {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+            }
+            if shown.0.is_some() {
+                self.take_keyboard(ui.ctx());
             }
             if shown.0.is_some() || left.is_some_and(|left| left.is_zero()) {
                 self.note = None;
@@ -990,8 +1441,8 @@ fn drop_point(ctx: &egui::Context) -> Option<Pos2> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file_dialog::MadeUp;
-    use eframe::egui::{Modifiers, MouseWheelUnit, pos2};
+    use crate::{file_dialog::MadeUp, made_up_host::drawn};
+    use eframe::egui::{MouseWheelUnit, pos2};
     use togle_native_terminal::{Cell, Rgb};
 
     fn screen(pastes: bool) -> Screen {
@@ -1029,6 +1480,7 @@ mod tests {
         keys_taken: false,
         files: Some(true),
         away: false,
+        uploads: false,
     };
 
     /// What a focused screen makes of these events.
@@ -1058,6 +1510,9 @@ mod tests {
         time: f64,
         window: Vec2,
         shapes: Vec<egui::epaint::ClippedShape>,
+        /// The corner of its screen, and where the input method has its list.
+        corner: Pos2,
+        ime: Option<Rect>,
         opened: Vec<String>,
         copied: Vec<String>,
         preview: Option<usize>,
@@ -1073,6 +1528,8 @@ mod tests {
                 time: 0.,
                 window: vec2(500., 300.),
                 shapes: Vec::new(),
+                corner: Pos2::ZERO,
+                ime: None,
                 opened: Vec::new(),
                 copied: Vec::new(),
                 preview: None,
@@ -1103,7 +1560,9 @@ mod tests {
                 page.show(ctx, |ui| {
                     let shown = self.screen.show_with_preview(ui, look, self.preview);
                     if shown.rests {
-                        let grid = ui.new_child(UiBuilder::new().max_rect(shown.room));
+                        let grid = ui.new_child(
+                            UiBuilder::new().max_rect(self.screen.program_room(shown.room)),
+                        );
                         self.told.push(canvas::fit(&grid, true));
                         self.told.dedup();
                     }
@@ -1111,6 +1570,7 @@ mod tests {
                 });
             });
             self.shapes = output.shapes;
+            self.ime = output.platform_output.ime.map(|ime| ime.rect);
             self.opened.extend(
                 output
                     .platform_output
@@ -1125,7 +1585,33 @@ mod tests {
                         _ => None,
                     }),
             );
-            touched.unwrap()
+            let touched = touched.unwrap();
+            self.corner = touched.response.rect.min;
+            touched
+        }
+
+        fn shows(&mut self, frame: Frame) {
+            let view = self.screen.view.clone();
+            self.screen.set(frame, view);
+        }
+
+        /// The column and the row of the list of an input method.
+        fn list(&self) -> Option<(u16, u16)> {
+            self.ime.map(|list| self.cell(list.min))
+        }
+
+        /// The same for this word on the screen.
+        fn word(&self, word: &str) -> Option<(u16, u16)> {
+            let shape = self.shapes.iter().find(|shape| match &shape.shape {
+                egui::Shape::Text(text) => text.galley.text() == word,
+                _ => false,
+            })?;
+            Some(self.cell(shape.clip_rect.min))
+        }
+
+        fn cell(&self, at: Pos2) -> (u16, u16) {
+            let cell = (at - self.corner) / self.ime.unwrap().size();
+            (cell.x.round() as u16, cell.y.round() as u16)
         }
 
         fn rest(&mut self) {
@@ -1166,6 +1652,138 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    /// The box of Claude Code below this many rows. It hides the cursor and
+    /// draws its own.
+    fn claude(above: usize) -> Frame {
+        let line = "─".repeat(40);
+        let mut rows = vec!["● Works"; above];
+        rows.extend([&line, "❯ fix", &line, "  ? for shortcuts"]);
+        let mut frame = drawn(&rows);
+        frame.rows[above + 1][5].style.flags = togle_session::CellStyle::INVERSE;
+        frame
+    }
+
+    fn part(word: &str) -> Event {
+        Event::Ime(ImeEvent::Preedit(word.into()))
+    }
+
+    fn whole(word: &str) -> Event {
+        Event::Ime(ImeEvent::Commit(word.into()))
+    }
+
+    #[test]
+    fn the_input_method_stays_on_while_a_program_hides_its_cursor() {
+        // The last one hides the cursor and draws none.
+        for (frame, at) in [
+            (drawn(&["$ |"]), (2, 0)),
+            (claude(1), (5, 2)),
+            (drawn(&["$ ", "Works"]), (2, 0)),
+        ] {
+            let mut stage = Stage::new(Wheel::History);
+            stage.shows(drawn(&["$ |"]));
+            stage.rest();
+            stage.shows(frame);
+            stage.rest();
+            stage.rest();
+            assert_eq!((stage.list(), stage.word("한")), (Some(at), None));
+            for event in [Event::Ime(ImeEvent::Enabled), part("ㅎ"), part("한")] {
+                assert_eq!(stage.frame(&LOOK, vec![event]).words, "");
+                assert_eq!(stage.list(), Some(at));
+            }
+            // The program doesn't know this word, so it isn't on its screen.
+            assert_eq!(stage.word("한"), Some(at));
+            assert_eq!(stage.frame(&LOOK, vec![part(""), whole("한")]).words, "한");
+            assert_eq!(stage.word("한"), None);
+            // The next letter comes behind it.
+            assert_eq!(stage.list(), Some((at.0 + 2, at.1)));
+        }
+    }
+
+    #[test]
+    fn a_moving_cursor_leaves_the_list_of_a_composed_word_alone() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.shows(drawn(&["$ |"]));
+        stage.frame(&LOOK, vec![part("に")]);
+        let mut screens = Vec::new();
+        for step in 0..12 {
+            let mut frame = drawn(&["$ ", "Works"]);
+            frame.cursor = (step % 3 > 0).then_some((step * 3, step % 5));
+            screens.push(frame);
+        }
+        for frame in screens {
+            stage.shows(frame);
+            stage.frame(&LOOK, vec![]);
+            assert_eq!(
+                (stage.list(), stage.word("に")),
+                (Some((2, 0)), Some((2, 0)))
+            );
+        }
+        stage.frame(&LOOK, vec![Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!((stage.list(), stage.word("に")), (Some((33, 1)), None));
+
+        // An agent that works moves its box. The word goes with it.
+        stage.shows(claude(1));
+        stage.rest();
+        stage.rest();
+        stage.frame(&LOOK, vec![part("に")]);
+        for above in 2..7 {
+            stage.shows(claude(above));
+            stage.frame(&LOOK, vec![]);
+            assert_eq!(stage.list(), Some((5, 2)));
+            assert_eq!(stage.word("に"), Some((5, above as u16 + 1)));
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_takes_no_keys_has_no_input_method() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.shows(claude(1));
+        stage.frame(&LOOK, vec![part("に")]);
+        assert!(stage.ime.is_some() && stage.word("に").is_some());
+        let locked = Look {
+            writable: false,
+            ..LOOK
+        };
+        let older = Look {
+            back: 5,
+            shown: 5,
+            above: Some(100),
+            ..LOOK
+        };
+        for look in [locked, older] {
+            stage.frame(&look, vec![]);
+            assert_eq!(stage.ime, None);
+            stage.frame(&LOOK, vec![]);
+            assert!(stage.ime.is_some() && stage.word("に").is_none());
+        }
+        // A dialog has the keyboard.
+        let ctx = stage.ctx.clone();
+        for _ in 0..2 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| stage.screen.show(ui, &LOOK));
+                egui::Modal::new("dialog".into()).show(ctx, |ui| ui.label("Sure?"));
+            });
+            stage.ime = output.platform_output.ime.map(|ime| ime.rect);
+        }
+        assert_eq!(stage.ime, None);
+    }
+
+    #[test]
+    fn a_composed_word_stays_off_the_screen_when_it_is_a_secret_or_goes_nowhere() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.shows(drawn(&["Password: |"]));
+        stage.frame(&LOOK, vec![part("に")]);
+        assert_eq!((stage.list(), stage.word("に")), (Some((10, 0)), None));
+        // The beginning of this line got lost while someone composed a word.
+        let mut stage = Stage::new(Wheel::History);
+        stage.shows(drawn(&["$ |"]));
+        stage.frame(&LOOK, vec![part("に")]);
+        assert_eq!(stage.word("に"), Some((2, 0)));
+        stage.screen.rest.begins(SLOW);
+        stage.frame(&LOOK, vec![part("に")]);
+        assert_eq!((stage.list(), stage.word("に")), (Some((2, 0)), None));
     }
 
     #[test]
@@ -1212,6 +1830,26 @@ mod tests {
         // Over the button below, the wheel is not for the terminal.
         editor.frame(&long, vec![Event::PointerMoved(pos2(450., 290.))]);
         assert_eq!(editor.turn(&long, 1., none), lines(0));
+    }
+
+    #[test]
+    fn a_click_beside_the_letters_leaves_the_keyboard_here() {
+        // The second one is below the last row.
+        let places = [pos2(8., 50.), pos2(50., 150.)];
+        for (at, quick) in places.into_iter().flat_map(|at| [(at, false), (at, true)]) {
+            let mut stage = Stage::new(Wheel::History);
+            stage.screen.pad = vec2(20., 10.);
+            stage.ctx.memory_mut(|memory| memory.stop_text_input());
+            let [down, up] = [true, false].map(|pressed| button(at, pressed));
+            if quick {
+                stage.frame(&LOOK, vec![Event::PointerMoved(at), down, up]);
+            } else {
+                stage.frame(&LOOK, vec![Event::PointerMoved(at), down]);
+                stage.frame(&LOOK, vec![up]);
+            }
+            let touched = stage.frame(&LOOK, vec![Event::Text("ls".into())]);
+            assert_eq!(touched.words, "ls");
+        }
     }
 
     #[test]
@@ -1338,6 +1976,145 @@ mod tests {
     }
 
     #[test]
+    fn a_small_pointer_drift_keeps_the_pressed_cell() {
+        for away in [false, true] {
+            let look = Look { away, ..LOOK };
+            let mut stage = Stage::new(Wheel::Codex);
+            stage.screen.pointer = true;
+            // The boundary between columns 6 and 7 is at x=48, the one
+            // between rows 3 and 4 at y=45.
+            let start = pos2(47.5, 44.5);
+            let end = pos2(48.5, 45.5);
+            for buffered in [false, true] {
+                stage.frame(&look, vec![Event::PointerMoved(start)]);
+                let mut events = vec![button(start, true)];
+                if !buffered {
+                    let down = stage.frame(&look, std::mem::take(&mut events));
+                    assert!(down.turns.is_empty());
+                }
+                events.extend([Event::PointerMoved(end), button(end, false)]);
+                let up = stage.frame(&look, events);
+                assert_eq!(up.turns, "\x1b[<0;6;3M\x1b[<0;6;3m");
+                assert!(stage.screen.selection.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_trackpad_wheel_event_that_does_nothing_keeps_the_click() {
+        let at = pos2(50., 50.);
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        for delta in [Vec2::ZERO, vec2(1., 0.), vec2(0., 45.)] {
+            stage.frame(&LOOK, vec![button(at, true)]);
+            let event = Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta,
+                modifiers: Modifiers::NONE,
+            };
+            let wheel = stage.frame(&LOOK, vec![event]);
+            let up = stage.frame(&LOOK, vec![button(at, false)]);
+            if delta.y == 0. {
+                assert!(wheel.turns.is_empty());
+                assert_eq!(up.turns, "\x1b[<0;7;4M\x1b[<0;7;4m");
+            } else {
+                assert!(!wheel.turns.is_empty());
+                assert!(up.turns.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn unused_space_inside_a_pane_accepts_focus_without_a_program_click() {
+        for follows in [false, true] {
+            let look = Look { follows, ..LOOK };
+            let mut stage = Stage::new(Wheel::Mouse);
+            stage.screen.pointer = true;
+            for at in [pos2(300., 50.), pos2(50., 120.)] {
+                let grid = stage.frame(&look, vec![Event::PointerMoved(at)]);
+                assert!(grid.room.contains(at));
+                grid.response.surrender_focus();
+                let down = stage.frame(&look, vec![button(at, true)]);
+                let up = stage.frame(&look, vec![button(at, false)]);
+                assert!(down.turns.is_empty() && up.turns.is_empty());
+                let typed = stage.frame(&look, vec![Event::Text("k".into())]);
+                assert_eq!(typed.words, "k", "click at {at:?}, follows={follows}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_codex_card_keeps_the_editor_size_and_mouse_coordinates_of_every_visible_pixel() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        let cell = vec2(8., 15.);
+        let pad = vec2(23., 18.);
+        stage.screen.pad = pad;
+        // The scrollbar fits inside this pane's right padding.
+        stage.window = vec2(89. * cell.x, 30. * cell.y + FOOT) + pad * 2.;
+        let frame = stage.screen.frame.as_mut().unwrap();
+        let one = frame.rows[0][0].clone();
+        frame.rows = vec![vec![one; 89]; 30];
+        frame.cursor = Some((2, 25));
+        for _ in 0..12 {
+            stage.frame(&LOOK, vec![]);
+        }
+        assert_eq!(stage.told.last(), Some(&(89, 30)));
+        stage.told.clear();
+        // A large card in a short window leaves eleven rows in view.
+        stage.screen.question_height = 19. * cell.y;
+        stage.window.y -= stage.screen.question_height;
+        stage.time += 3.;
+        stage.frame(&LOOK, vec![]);
+        let visible = stage.frame(&LOOK, vec![]);
+        assert_eq!(stage.told, [(89, 30)]);
+        let grid = visible.response.rect;
+        let room = visible.room;
+        assert_eq!(room.min, egui::Pos2::ZERO + pad);
+        assert_eq!(room.size(), cell * vec2(89., 11.));
+        let pane = stage.screen.focused_pane.unwrap().0;
+        let background = stage
+            .ctx
+            .read_response(pane.with("terminal-background"))
+            .unwrap();
+        assert_eq!(
+            background.interact_rect,
+            Rect::from_min_size(Pos2::ZERO, stage.window - vec2(0., FOOT))
+        );
+        let frame = stage.screen.frame.as_ref().unwrap();
+        for y in 0..165 {
+            for x in 0..712 {
+                let at = room.min + vec2(x as f32 + 0.5, y as f32 + 0.5);
+                assert!(visible.response.interact_rect.contains(at), "{at:?}");
+                let (target, rect) = pointer::hit(frame, room, grid, cell, at).unwrap();
+                assert!(rect.contains(at));
+                assert_eq!(target, (x / 8, y / 15 + 19));
+            }
+        }
+        assert!(pointer::hit(frame, room, grid, cell, room.min - vec2(0., 1.)).is_none());
+        for (x, y) in [(0, 0), (33, 6), (44, 7), (88, 10)] {
+            let at = room.min + vec2(x as f32 + 0.5, y as f32 + 0.5) * cell;
+            stage.frame(&LOOK, vec![Event::PointerMoved(at), button(at, true)]);
+            let up = stage.frame(&LOOK, vec![button(at, false)]);
+            assert_eq!(up.turns, Wheel::Mouse.click((x, y + 19)).unwrap());
+        }
+    }
+
+    #[test]
+    fn an_empty_scrollbar_gutter_also_accepts_focus() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        let at = pos2(stage.window.x - 1., 95.);
+        let grid = stage.frame(&LOOK, vec![Event::PointerMoved(at)]);
+        grid.response.surrender_focus();
+        stage.frame(&LOOK, vec![button(at, true)]);
+        let up = stage.frame(&LOOK, vec![button(at, false)]);
+        assert!(up.turns.is_empty());
+        let typed = stage.frame(&LOOK, vec![Event::Text("k".into())]);
+        assert_eq!(typed.words, "k");
+    }
+
+    #[test]
     fn a_click_cannot_cross_a_resize_or_start_in_padding() {
         let mut stage = Stage::new(Wheel::Mouse);
         stage.screen.pointer = true;
@@ -1363,6 +2140,12 @@ mod tests {
         assert!(up.turns.is_empty(), "padding: {:?}", up.turns);
         let up = stage.frame(&look, vec![button(last, true), button(last, false)]);
         assert_eq!(up.turns, "\x1b[<0;20;2M\x1b[<0;20;2m");
+        stage.frame(&look, vec![button(last, true)]);
+        let up = stage.frame(
+            &look,
+            vec![Event::PointerMoved(empty), button(empty, false)],
+        );
+        assert!(up.turns.is_empty(), "released in padding: {:?}", up.turns);
     }
 
     #[test]
@@ -1874,6 +2657,360 @@ mod tests {
             ..LOOK
         };
         assert_eq!(typed(&mut screen(true), &quiet, &events).words, "");
+    }
+
+    #[test]
+    fn keys_after_a_paste_wait_for_its_words_or_files() {
+        let text = |words: &str| Event::Text(words.into());
+        let enter = || key(Key::Enter, Modifiers::NONE);
+        let words = |stage: &mut Stage, look: &Look<'_>, events: Vec<Event>| {
+            stage.frame(look, events).words
+        };
+        // Only the clipboard knows what this paste holds.
+        let pastes = |then: Vec<Event>| {
+            let mut stage = Stage::new(Wheel::History);
+            let mut touched = stage.frame(&LOOK, vec![]);
+            let events = [vec![text("a"), Event::Paste(String::new())], then].concat();
+            let now = stage.time;
+            let asks = stage.screen.typed(&events, false, now, &LOOK, &mut touched);
+            let (send, read) = std::sync::mpsc::sync_channel(1);
+            stage.screen.clip = asks.then_some(read);
+            (stage, touched.words, send)
+        };
+        let clip = |clip| anyhow::Ok(clip);
+
+        let (mut stage, first, send) = pastes(vec![text("b")]);
+        assert_eq!(first, "a");
+        assert_eq!(words(&mut stage, &LOOK, vec![text("c")]), "");
+        send.send(clip(Clip::Words("one".into()))).unwrap();
+        let got = [vec![text("d")], vec![], vec![text("e")]]
+            .map(|events| words(&mut stage, &LOOK, events));
+        assert_eq!(got.concat(), "\x1b[200~one\x1b[201~bcde");
+        // An Enter from now goes to a prompt that someone sees.
+        assert_eq!(words(&mut stage, &LOOK, vec![enter()]), "\r");
+
+        let (mut stage, _, send) = pastes(vec![text("b")]);
+        send.send(clip(Clip::Files(vec!["a.png".into()]))).unwrap();
+        let touched = stage.frame(&LOOK, vec![]);
+        assert!(touched.files.is_some() && touched.words.is_empty());
+        // The other computer gets the files first.
+        let uploads = Look {
+            uploads: true,
+            ..LOOK
+        };
+        assert_eq!(words(&mut stage, &uploads, vec![text("c")]), "");
+        assert_eq!(words(&mut stage, &LOOK, vec![text("d")]), "bcd");
+
+        // Nothing was in the clipboard.
+        let (mut stage, _, send) = pastes(vec![text("b")]);
+        drop(send);
+        stage.frame(&LOOK, vec![]);
+        assert_eq!(words(&mut stage, &LOOK, vec![]), "b");
+        // The Enter behind it did nothing, and the terminal says so. The key of
+        // the paste comes up in between.
+        let (mut stage, _, send) = pastes(vec![]);
+        let up = Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        };
+        assert_eq!(words(&mut stage, &LOOK, vec![up, enter()]), "");
+        send.send(clip(Clip::Empty)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(words(&mut stage, &LOOK, vec![]), "");
+        }
+        let note = stage.screen.note.as_ref().expect("the note");
+        assert_eq!(note.title, "The terminal was not ready for your Enter.");
+        assert_eq!(words(&mut stage, &LOOK, vec![enter()]), "\r");
+        assert!(stage.screen.note.is_none());
+    }
+
+    /// The keys that come while files are on their way to another computer.
+    fn behind_a_paste(waits: &[Vec<Event>]) -> Stage {
+        let uploads = Look {
+            uploads: true,
+            ..LOOK
+        };
+        let mut stage = Stage::new(Wheel::History);
+        for events in waits {
+            assert_eq!(stage.frame(&uploads, events.clone()).words, "");
+        }
+        stage
+    }
+
+    fn says(words: &str) -> Frame {
+        let mut frame = screen(true).frame.unwrap();
+        let blank = togle_native_terminal::Cell {
+            text: String::new(),
+            ..frame.rows[0][0].clone()
+        };
+        frame.rows = vec![vec![blank.clone(); 40]; 5];
+        for (cell, letter) in frame.rows[1].iter_mut().zip(words.chars()) {
+            cell.text = letter.into();
+        }
+        frame.cursor = Some((words.chars().count() as u16, 1));
+        frame
+    }
+
+    #[test]
+    fn an_enter_behind_a_paste_is_never_sent() {
+        let text = |words: &str| Event::Text(words.into());
+        let enter = || key(Key::Enter, Modifiers::NONE);
+        let title = |stage: &Stage| stage.screen.note.as_ref().map(|note| note.title.clone());
+        for waits in [
+            vec![vec![enter()]],
+            vec![vec![text("hi")], vec![enter()]],
+            vec![vec![text("hi"), enter()]],
+        ] {
+            let expected = if waits.concat().len() > 1 { "hi" } else { "" };
+            let mut stage = behind_a_paste(&waits);
+            assert_eq!(title(&stage), None);
+            assert_eq!(stage.frame(&LOOK, vec![]).words, expected);
+            let said = title(&stage).unwrap();
+            assert_eq!(said, "Your words are at the prompt.");
+            // This begins another line of the message.
+            let next = key(Key::Enter, Modifiers::SHIFT);
+            assert_eq!(stage.frame(&LOOK, vec![next]).words, "\x1b\r");
+            assert_eq!(title(&stage), Some(said));
+            // The note must not ask for one more, which could be an answer.
+            assert_eq!(stage.frame(&LOOK, vec![enter()]).words, "\r");
+            assert_eq!(title(&stage), None);
+        }
+        // Without the Enter, the second line would join the first.
+        let mut stage = behind_a_paste(&[vec![text("cd a"), enter()], vec![text("rm")]]);
+        assert_eq!(stage.screen.rest.why(), Some(SECOND));
+        for events in [vec![text(" b")], vec![enter()]] {
+            assert_eq!(stage.frame(&LOOK, events).words, "");
+        }
+        assert_eq!(stage.frame(&LOOK, vec![text("ls")]).words, "ls");
+        // An arrow changes the line. These two keys only go behind it.
+        let press = |which| vec![key(which, Modifiers::NONE)];
+        let stage = behind_a_paste(&[vec![text("hi"), enter()], press(Key::ArrowUp)]);
+        assert_eq!(stage.screen.rest.why(), Some(SECOND));
+        let keys = [Key::PageUp, Key::Escape].map(press);
+        let mut stage = behind_a_paste(&[vec![text("hi"), enter()], keys.concat()]);
+        assert_eq!(stage.screen.rest.why(), None);
+        assert_eq!(stage.frame(&LOOK, vec![]).words, "hi\x1b[5~\x1b");
+        // This one chooses a word. The next one ends the line.
+        let word = || Event::Ime(ImeEvent::Commit("한".into()));
+        let stage = behind_a_paste(&[vec![word(), enter()]]);
+        assert!(!stage.screen.ended);
+        let stage = behind_a_paste(&[vec![word()], vec![enter()]]);
+        assert!(stage.screen.ended);
+    }
+
+    #[test]
+    fn keys_behind_a_paste_never_answer_a_question() {
+        let text = |words: &str| Event::Text(words.into());
+        let mut stage = behind_a_paste(&[vec![text("y")]]);
+        let view = stage.screen.view.clone();
+        stage.screen.set(says("Overwrite the file (y/n)? "), view);
+        assert_eq!(stage.frame(&LOOK, vec![]).words, "");
+        assert_eq!(stage.screen.rest.why(), Some(ASKS));
+        // The rest of the line is no answer either.
+        assert_eq!(stage.frame(&LOOK, vec![text("es")]).words, "");
+        for pressed in [true, false] {
+            stage.frame(&LOOK, vec![button(pos2(50., 150.), pressed)]);
+        }
+        assert_eq!(stage.frame(&LOOK, vec![text("n")]).words, "n");
+    }
+
+    #[test]
+    fn keys_behind_a_paste_wait_only_so_long_and_for_the_newest_lines() {
+        let text = |words: &str| Event::Text(words.into());
+        let uploads = Look {
+            uploads: true,
+            ..LOOK
+        };
+        let mut stage = Stage::new(Wheel::History);
+        let (send, read) = std::sync::mpsc::sync_channel(1);
+        stage.screen.clip = Some(read);
+        stage.frame(&LOOK, vec![text("hi")]);
+        assert_eq!(stage.screen.rest.why(), None);
+        stage.time += BEHIND;
+        stage.frame(&LOOK, vec![]);
+        assert_eq!(stage.screen.rest.why(), Some(SLOW));
+        assert_eq!(stage.frame(&LOOK, vec![text("s")]).words, "");
+        // The next line does not wait for that clipboard.
+        let enter = key(Key::Enter, Modifiers::NONE);
+        assert_eq!(stage.frame(&LOOK, vec![enter]).words, "");
+        assert_eq!(stage.frame(&LOOK, vec![text("ls")]).words, "ls");
+        // Its late answer goes nowhere.
+        assert!(send.send(Ok(Clip::Words("late".into()))).is_err());
+        assert_eq!(stage.frame(&LOOK, vec![]).words, "");
+
+        // Large files can take longer to the other computer.
+        let mut stage = behind_a_paste(&[vec![text("hi")]]);
+        stage.time += BEHIND * 3.;
+        assert_eq!(stage.frame(&uploads, vec![text("!")]).words, "");
+        // The clipboard has its own time after that.
+        let (send, read) = std::sync::mpsc::sync_channel(1);
+        stage.screen.clip = Some(read);
+        assert_eq!(stage.frame(&uploads, vec![]).words, "");
+        send.send(Ok(Clip::Empty)).unwrap();
+        stage.frame(&uploads, vec![]);
+        assert_eq!(stage.frame(&LOOK, vec![]).words, "hi!");
+
+        // Older lines don't show what the program asks.
+        let mut stage = behind_a_paste(&[vec![text("hi")]]);
+        let back = Look {
+            back: 3,
+            shown: 3,
+            ..LOOK
+        };
+        let touched = stage.frame(&back, vec![]);
+        assert_eq!((touched.words.as_str(), touched.scroll), ("", -3));
+        assert_eq!(stage.frame(&LOOK, vec![]).words, "hi");
+    }
+
+    /// Draws the screen with its notes. Returns where the note about early
+    /// words begins, where the notes end, and the end of the cursor's row.
+    fn noted(stage: &mut Stage, early: Says) -> (Option<f32>, f32, f32) {
+        let ctx = stage.ctx.clone();
+        let mut end = None;
+        stage.time += 0.02;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, stage.window)),
+            time: Some(stage.time),
+            focused: true,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
+            page.show(ctx, |ui| {
+                let pane = ui.available_rect_before_wrap();
+                stage.screen.show(ui, &LOOK);
+                stage.screen.hears(early);
+                stage.screen.notes(ui, pane, None);
+                end = stage.screen.cursor_end(ui);
+            });
+        });
+        let early = stage.screen.early_note.map(|note| note.top());
+        (early, stage.screen.free.unwrap().1, end.unwrap())
+    }
+
+    #[test]
+    fn a_note_leaves_the_first_prompt_in_sight() {
+        let mut stage = Stage::new(Wheel::History);
+        theme::apply_desktop(&stage.ctx);
+        let at = |stage: &mut Stage, row| {
+            stage.screen.frame.as_mut().unwrap().cursor = Some((0, row));
+        };
+        let mut ends = Vec::new();
+        for row in [0, FIRST_ROWS - 1, FIRST_ROWS] {
+            at(&mut stage, row);
+            // Without a note, nothing below it moves.
+            stage.screen.note = None;
+            assert_eq!(noted(&mut stage, Says::Nothing).1, 12.);
+            let (top, _, end) = noted(&mut stage, Says::Waits(3));
+            assert_eq!(top.unwrap() > end, row < FIRST_ROWS, "{row}");
+            let (_, under, _) = noted(&mut stage, Says::Lost(SLOW));
+            ends.push(under);
+        }
+        assert!(ends[0] < ends[1] && ends[2] < ends[0], "{ends:?}");
+        // A low pane has no other place for it.
+        stage.window.y = 100.;
+        at(&mut stage, FIRST_ROWS - 1);
+        assert_eq!(noted(&mut stage, Says::Waits(3)).0, Some(12.));
+    }
+
+    #[test]
+    fn a_question_takes_the_place_of_a_note_that_asks_for_an_enter() {
+        let mut stage = Stage::new(Wheel::History);
+        theme::apply_desktop(&stage.ctx);
+        for (says_it, stays) in [
+            (Says::Stands, false),
+            (Says::Again, false),
+            (Says::Lost(SLOW), true),
+        ] {
+            let view = stage.screen.view.clone();
+            stage.screen.set(says("$ "), view.clone());
+            noted(&mut stage, says_it);
+            assert!(stage.screen.note.is_some());
+            stage.screen.set(says("Overwrite the file (y/n)? "), view);
+            noted(&mut stage, Says::Nothing);
+            assert_eq!(stage.screen.note.is_some(), stays, "{says_it:?}");
+        }
+    }
+
+    /// A page can send a letter before it draws the terminal. Not one that
+    /// belongs to a lost line.
+    #[test]
+    fn the_rest_of_a_lost_line_takes_no_shortcut() {
+        let settled = |stage: &mut Stage| {
+            let ctx = stage.ctx.clone();
+            stage.time += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, stage.window)),
+                time: Some(stage.time),
+                focused: true,
+                ..Default::default()
+            };
+            let mut found = None;
+            let _ = ctx.run(input, |ctx| {
+                let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                page.show(ctx, |ui| {
+                    found = stage.screen.settled_focus(ui);
+                    stage.screen.show(ui, &LOOK);
+                });
+            });
+            found.is_some()
+        };
+        let enter = |pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut stage = Stage::new(Wheel::History);
+        stage.rest();
+        assert!(settled(&mut stage));
+        stage.screen.rest.begins(SLOW);
+        assert!(!settled(&mut stage));
+        // The Enter that ends the line is still down.
+        stage.frame(&LOOK, vec![enter(true)]);
+        assert_eq!(stage.screen.rest.why(), None);
+        assert!(!settled(&mut stage));
+        stage.frame(&LOOK, vec![enter(false)]);
+        assert!(settled(&mut stage));
+    }
+
+    #[test]
+    fn an_interrupt_does_not_wait_and_takes_back_what_does() {
+        let text = |words: &str| Event::Text(words.into());
+        let interrupt = key(Key::C, Modifiers::CTRL);
+        let mut stage = Stage::new(Wheel::History);
+        let (_send, read) = std::sync::mpsc::sync_channel(1);
+        stage.screen.clip = Some(read);
+        stage.frame(&LOOK, vec![text("rm")]);
+        let events = vec![text(" a"), interrupt, text("ls")];
+        let touched = stage.frame(&LOOK, events);
+        assert_eq!(touched.words, "\x03");
+        assert!(touched.takes_back);
+        assert_eq!(stage.frame(&LOOK, vec![]).words, "ls");
+        assert!(!stage.screen.busy());
+
+        // The terminal is out of sight, or its program ended.
+        let locked = Look {
+            writable: false,
+            ..LOOK
+        };
+        let ways: [fn(&mut Stage, &Look<'_>); 2] = [
+            |stage, _| stage.screen.forget_waiting(),
+            |stage, locked| drop(stage.frame(locked, vec![])),
+        ];
+        for leaves in ways {
+            let uploads = Look {
+                uploads: true,
+                ..LOOK
+            };
+            stage.frame(&uploads, vec![text("rm")]);
+            leaves(&mut stage, &locked);
+            assert_eq!(stage.frame(&LOOK, vec![]).words, "");
+        }
     }
 
     #[test]

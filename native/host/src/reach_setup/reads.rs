@@ -21,7 +21,7 @@ mod services;
 mod shell;
 mod terminal;
 
-pub use follow::Follows;
+pub use follow::{FOR_ANSWERS, Follows, Way};
 use togle_session::group_reports::Request as ServiceRequest;
 
 const PROJECT_TASK_READ_TIMEOUT: Duration = Duration::from_secs(12);
@@ -1077,6 +1077,49 @@ fn shared_chat(note: &Value, task: &str) -> Result<Reply> {
 mod tests {
     use super::*;
     use togle_session::{PairedChatPrompt, PairedReplyState, SecretText};
+
+    #[test]
+    fn a_host_sharing_nothing_answers_both_clients_without_granting_access() -> Result<()> {
+        use crate::reach_setup::broker::unshared_report;
+        let (reply, answer) = sync_channel(1);
+        let mut read = Read {
+            host: "paired-host".into(),
+            binding: None,
+            query: Query::Sessions {
+                include_setup: true,
+                window: Default::default(),
+            },
+            reply,
+            requested: Instant::now(),
+            sent: true,
+            protocol_checked: false,
+        };
+        let greeting = read.note(1_000);
+        let mut empty = unshared_report(&greeting, 1_001).unwrap();
+        togle_native_reach::stamp_device_protocol(&mut empty);
+        togle_native_reach::check_device_protocol(&empty)?;
+        assert!(matches!(read.receive(&empty), Some(ReadProgress::Complete)));
+        let ReadReply::Local(reply) = answer.try_recv()?? else {
+            panic!("expected local reply")
+        };
+        assert!(matches!(*reply, Reply::PairedSessions {
+            ref sessions, can_setup: false, can_usage: Some(false),
+            group_access: None, services: None, ..
+        } if sessions.is_empty()));
+
+        let hello = json!({"kind":"want", "greeting":true, "nativeAgentUsage":true,
+            "nativeBadges":true, "nativeSessionWindow":{"page":0}});
+        let phone = unshared_report(&hello, 1_001).unwrap();
+        assert!(togle_native_reach::session_rows(&phone)?.is_empty());
+        let report: togle_native_reach::DeviceTasks = serde_json::from_value(phone.clone())?;
+        assert!(report.tasks.is_empty() && report.access.is_none());
+        assert!(!report.agent_setup && !report.shares_limits());
+        assert_eq!(phone["canAct"], false);
+        for kind in ["terminal-request", "act", "phone-read", "tasks"] {
+            assert!(unshared_report(&json!({"kind":kind}), 1_001).is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn history_reads_accept_only_the_requested_session_page() -> Result<()> {

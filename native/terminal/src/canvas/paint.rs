@@ -128,6 +128,24 @@ pub(super) fn grid(
     page.publish(ui);
 }
 
+/// One row of cells over what stands at `place`.
+pub(super) fn row(ui: &egui::Ui, place: Rect, cells: &[Cell], style: &Style) {
+    let painter = ui.painter_at(place);
+    if !painter.is_visible() || !painter.clip_rect().is_positive() {
+        return;
+    }
+    let scale = ui.pixels_per_point();
+    let mut colors = Colors::new(style.palette);
+    painter.rect_filled(place, 0, style.palette.background);
+    let letters = Letters::new(ui, &painter, style);
+    let line = Row::new(cells, |_| false, place.top(), place.height());
+    let (shapes, _) = letters.row(cells, &line, &mut colors, |left, right| {
+        let at = |x: usize| (place.left() + x as f32 * style.cell.x).round_to_pixels(scale);
+        Rect::from_x_y_ranges(at(left)..=at(right), place.y_range())
+    });
+    painter.extend(shapes);
+}
+
 /// Reuse the original glyphs at their exact coordinates. Changing a glyph's
 /// ink during layout would also recolor the part of a bold or slanted letter
 /// that extends past the cell. The painter clips this overlay to the caret.

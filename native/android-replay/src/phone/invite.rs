@@ -3,10 +3,16 @@
 use super::{Operation, Phone, now, share};
 use anyhow::Result;
 use eframe::egui::{Context, Id};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
 use togle_native_reach::{DeviceInvite, DeviceReader, DeviceUpdateRequired, InviteStep};
 use togle_native_terminal::{
-    pages::{route::warning, tree::form::Fields},
+    pages::{
+        route::warning,
+        tree::form::{Choices, Fields, Took},
+    },
     view::{self, Dialog, Look},
 };
 use zeroize::Zeroizing;
@@ -36,8 +42,59 @@ enum Wish {
     Cancel,
 }
 
+/// Suggestions exist only while this invitation is open. A search is
+/// not a pairing decision. Only tapping a result pins its name for review.
+#[derive(Default)]
+struct Computers {
+    query: String,
+    chosen: Option<String>,
+    names: Vec<String>,
+    checked: Option<Instant>,
+    looking: bool,
+}
+
+impl Computers {
+    fn field() -> Id {
+        Id::new("add-device").with("computer")
+    }
+
+    fn options(&mut self, names: Vec<String>, members: &[(String, String)]) {
+        self.names.clear();
+        for name in names {
+            let used = members
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .chain(self.names.iter().map(String::as_str));
+            if togle_session::device_name_problem(&name, used).is_none() {
+                self.names.push(name);
+            }
+        }
+        self.looking = false;
+    }
+
+    fn pick(&mut self, ctx: &Context, place: Option<eframe::egui::Rect>) {
+        if self.chosen.as_ref() != Some(&self.query) {
+            self.chosen = None;
+        }
+        let at = self
+            .names
+            .iter()
+            .position(|name| Some(name) == self.chosen.as_ref());
+        let choices = Choices::new(self.names.iter().cloned(), at);
+        let query = self.query.trim().to_lowercase();
+        let fits = |name: &str| self.chosen.is_some() || name.to_lowercase().contains(&query);
+        if let Some(Took::One(index)) = choices.suggest(ctx, Self::field(), place, fits) {
+            self.query.clone_from(&choices.options[index]);
+            self.chosen = Some(self.query.clone());
+            ctx.memory_mut(|m| m.surrender_focus(Self::field()));
+            ctx.request_repaint();
+        }
+    }
+}
+
 struct Progress {
     stage: Stage,
+    computers: Computers,
     wish: Wish,
     /// The worker has it.
     started: bool,
@@ -80,6 +137,7 @@ impl Invitation {
             owner: owner.into(),
             progress: Arc::new(Mutex::new(Progress {
                 stage: Stage::Creating,
+                computers: Computers::default(),
                 wish: Wish::Wait,
                 started: false,
                 problem: None,
@@ -161,7 +219,17 @@ impl Invitation {
             }
             match invite.poll()? {
                 Some(InviteStep::Joined) => self.step(Stage::Checking),
-                Some(InviteStep::Review { name, .. }) => self.step(Stage::Review(name)),
+                Some(InviteStep::Review { name, kind }) => {
+                    let selected = self.progress().computers.chosen.clone();
+                    if let Some(expected) = selected
+                        && (expected != name || kind != togle_native_reach::DeviceKind::Computer)
+                    {
+                        invite.cancel();
+                        self.fail(&format!("You chose “{expected}”. The reply didn’t match. Check the computer name and try again."));
+                        return Ok(false);
+                    }
+                    self.step(Stage::Review(name));
+                }
                 Some(InviteStep::Added) => {
                     let name = match &self.progress().stage {
                         Stage::Adding(name) | Stage::Review(name) => name.clone(),
@@ -201,7 +269,12 @@ enum Press {
 }
 
 /// The dialog of this step. `problem` is what went wrong meanwhile.
-fn dialog(form: Fields, stage: &Stage, problem: Option<&str>) -> Dialog<'static, Press> {
+fn dialog<'a>(
+    form: Fields,
+    stage: &Stage,
+    problem: Option<&str>,
+    computers: &'a mut Computers,
+) -> Dialog<'a, Press> {
     let p = form.p;
     let button = |look, words: &str, press| view::btn(p, look, words).reach(44.).on(press);
     let main = |words: &str, press| button(Look::Primary, words, press);
@@ -238,11 +311,26 @@ fn dialog(form: Fields, stage: &Stage, problem: Option<&str>) -> Dialog<'static,
         Stage::Added(_) => "Device added",
         _ => "Add device",
     };
+    let mut body = form.rows();
+    if matches!(stage, Stage::Open { .. })
+        && (!computers.names.is_empty() || computers.chosen.is_some())
+    {
+        let label = "Computer (optional)";
+        let names = form.input(
+            Computers::field(),
+            label,
+            &mut computers.query,
+            "Find a signed-in computer",
+        );
+        body = body.kid(view::para(label)).kid(names.id("computer"));
+        if let Some(expected) = &computers.chosen {
+            body = body.kid(form.quiet(format!("Check the reply against “{expected}”.")));
+        }
+    }
     Dialog {
         title: title.to_owned(),
         width: 478.,
-        body: form
-            .rows()
+        body: body
             .kids(words.into_iter().map(view::para))
             .maybe(failed.map(|why| warning(p, why).m(0.).alert())),
         footer,
@@ -278,18 +366,56 @@ impl Phone {
         }
     }
 
+    /// Refreshing suggestions never holds up creating or sharing the code.
+    fn find_computers(&self, ctx: &Context, invite: &Invitation) {
+        let Some(scope) = &self.drafts_scope else {
+            return;
+        };
+        let delay = Duration::from_secs(5);
+        let mut progress = invite.progress();
+        if !matches!(progress.stage, Stage::Creating | Stage::Open { .. }) {
+            return;
+        }
+        let chooser = &mut progress.computers;
+        if chooser.looking || chooser.chosen.is_some() {
+            return;
+        }
+        ctx.request_repaint_after(delay);
+        if chooser.checked.is_some_and(|at| at.elapsed() < delay) {
+            return;
+        }
+        chooser.checked = Some(Instant::now());
+        let member = invite.clone();
+        let members = self.devices.clone();
+        let (root, user, ctx) = (self.store.clone(), scope[0].clone(), ctx.clone());
+        chooser.looking = std::thread::Builder::new()
+            .name("togle-signed-in-computers".into())
+            .spawn(move || {
+                let names = super::connection::account_computers(&root, &user).unwrap_or_default();
+                member.progress().computers.options(names, &members);
+                ctx.request_repaint();
+            })
+            .is_ok();
+    }
+
     pub(super) fn show_invitation(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let Some(invite) = self.invite.clone() else {
             return;
         };
-        let (stage, problem) = {
-            let progress = invite.progress();
-            (progress.stage.clone(), progress.problem.clone())
+        self.find_computers(ctx, &invite);
+        let (stage, press) = {
+            let mut progress = invite.progress();
+            let stage = progress.stage.clone();
+            let problem = progress.problem.clone();
+            let form = Fields::new(ctx);
+            let computers = &mut progress.computers;
+            let shown = dialog(form, &stage, problem.as_deref(), computers);
+            let seen = view::dialog(ctx, Id::new("add-device"), form.narrow, shown);
+            if matches!(stage, Stage::Open { .. }) {
+                computers.pick(ctx, seen.place("computer"));
+            }
+            (stage, seen.actions.into_iter().next())
         };
-        let form = Fields::new(ctx);
-        let shown = dialog(form, &stage, problem.as_deref());
-        let seen = view::dialog(ctx, Id::new("add-device"), form.narrow, shown);
-        let press = seen.actions.into_iter().next();
         match press {
             Some(Press::Add) => invite.add(),
             Some(Press::Share) => {

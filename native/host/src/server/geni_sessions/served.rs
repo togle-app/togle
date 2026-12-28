@@ -254,7 +254,7 @@ impl Host {
     /// asks for, may type into the sessions here.
     pub(in crate::server) fn goal_team(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         phone: Option<&Viewer>,
         control: bool,
@@ -277,7 +277,7 @@ impl Host {
     /// The paired phone asks, with the permission that Ask Geni has.
     pub(in crate::server) fn device_team(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         note: &Value,
     ) -> Result<DeviceGeniResult> {

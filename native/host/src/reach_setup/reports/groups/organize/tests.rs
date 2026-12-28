@@ -9,8 +9,18 @@ fn row(id: u64, folder: &Path) -> Session {
 }
 
 fn snapshot(groups: &AgentGroups, rows: &[Session], shared: &Path) -> Authority {
-    let sections = visible(groups, rows, shared);
-    Authority::build(groups, rows, &sections, shared, "a".repeat(64))
+    let sections = visible(
+        groups,
+        rows,
+        &crate::reach_setup::SharedFolder::test(shared),
+    );
+    Authority::build(
+        groups,
+        rows,
+        &sections,
+        &crate::reach_setup::SharedFolder::test(shared),
+        "a".repeat(64),
+    )
 }
 
 #[test]

@@ -54,6 +54,8 @@ struct Sent {
 #[derive(Default)]
 pub(super) struct Requests {
     answers: BTreeMap<(u64, String), String>,
+    /// A late error belongs solely to the card whose submission failed.
+    errors: BTreeMap<u64, String>,
     selected: Option<Selected>,
     sent: Option<Sent>,
 }
@@ -143,6 +145,7 @@ impl Requests {
     pub fn keep(&mut self, pending: &[ChatRequest]) {
         let open = |id: u64| pending.iter().any(|request| request.id == id);
         self.answers.retain(|(id, _), _| open(*id));
+        self.errors.retain(|id, _| open(*id));
         if self.sent.as_ref().is_some_and(|sent| !open(sent.request)) {
             self.sent = None;
         }
@@ -158,6 +161,13 @@ impl Requests {
     /// The agent did not get the answer. Its card takes another one.
     pub fn refused(&mut self) {
         self.sent = None;
+    }
+
+    pub fn question_failed(&mut self, id: u64, error: String) {
+        if self.sent.as_ref().is_some_and(|sent| sent.request == id) {
+            self.sent = None;
+        }
+        self.errors.insert(id, error);
     }
 
     pub fn reveal(&mut self, pending: &[ChatRequest]) -> Reveal {
@@ -233,6 +243,7 @@ impl Requests {
 
     fn press(&mut self, request: u64, press: Press) {
         let at = Instant::now();
+        self.errors.remove(&request);
         self.sent = Some(Sent { request, press, at });
     }
 
@@ -289,6 +300,9 @@ impl Requests {
             let mut typed = None;
             let index = card.show(ui, |ui| {
                 card.question(ui, &only.text, only.plan);
+                if let Some(error) = self.errors.get(&request) {
+                    super::shared::foot_problem(ui, error);
+                }
                 let chosen = card.answers(ui, &only.options, listed, sent.is_none());
                 if asynchronous(questions) {
                     let draft = self.answers.entry((request, only.id.clone())).or_default();
@@ -561,6 +575,28 @@ mod tests {
             secret,
             plan: false,
         }
+    }
+
+    #[test]
+    fn a_late_failure_cannot_cover_a_new_question_or_clear_its_pending_click() {
+        let item = r#"["request_user_input_async","call_name",0]"#;
+        let prompt = Prompt::Questions {
+            questions: vec![question(item, &["Use the default"], false)],
+        };
+        let mut desk = Desk::new(Provider::Codex, prompt);
+        let message = "Check the draft in Terminal.";
+        assert!(desk.press("Use the default").is_some());
+        desk.requests.question_failed(7, message.into());
+        assert!(desk.look().has(message));
+        assert!(desk.press("Use the default").is_some());
+        assert!(!desk.look().has(message));
+        desk.pending[0].id = 8;
+        desk.requests.keep(&desk.pending);
+        assert!(desk.press("Use the default").is_some());
+        desk.requests.question_failed(7, message.into());
+        desk.requests.keep(&desk.pending);
+        assert!(!desk.look().has(message));
+        assert!(!desk.look().takes("Use the default"));
     }
 
     #[test]

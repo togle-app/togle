@@ -18,6 +18,32 @@ pub fn check_library(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// A picture that takes longer than this is as good as none.
+#[cfg(not(test))]
+pub(crate) fn patience() -> Duration {
+    Duration::from_millis(400)
+}
+
+#[cfg(test)]
+thread_local!(static PATIENCE: std::cell::Cell<Duration> = const {
+    std::cell::Cell::new(Duration::from_secs(20))
+});
+
+/// A test that holds the renderer has more time, because its computer can be
+/// busy. One about this limit sets its own.
+#[cfg(test)]
+pub(crate) fn patience() -> Duration {
+    PATIENCE.get()
+}
+
+#[cfg(test)]
+pub(crate) fn with_patience<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
+    let before = PATIENCE.replace(limit);
+    let done = work();
+    PATIENCE.set(before);
+    done
+}
+
 type Inspection = Box<dyn FnOnce(Option<&Frame>) + Send>;
 
 enum Render {
@@ -135,6 +161,53 @@ impl Renderer {
         Self(requests)
     }
 
+    /// Its screen is always the one that the asking one has.
+    #[cfg(all(test, feature = "reach-setup"))]
+    pub fn unchanged() -> Self {
+        let (requests, queue) = mpsc::sync_channel(32);
+        thread::spawn(move || {
+            for request in queue {
+                if let Render::Snapshot(revision, _, _, reply) = request {
+                    let _ = reply.send(Ok(Snapshot::owned(Screen {
+                        revision: revision.unwrap_or_default(),
+                        frame: None,
+                        exit_code: None,
+                        history_rows: 0,
+                        kept: Some(0),
+                        view: None,
+                    })));
+                }
+            }
+        });
+        Self(requests)
+    }
+
+    /// Says when someone asks for the screen, and answers with the next one
+    /// that the test sends.
+    #[cfg(test)]
+    pub fn held() -> (Self, mpsc::Receiver<()>, mpsc::Sender<Frame>) {
+        let (requests, queue) = mpsc::sync_channel(32);
+        let (ask, asked) = mpsc::channel();
+        let (show, shown) = mpsc::channel();
+        thread::spawn(move || {
+            for request in queue {
+                if let Render::Snapshot(_, _, _, reply) = request {
+                    let _ = ask.send(());
+                    let Ok(frame) = shown.recv() else { return };
+                    let _ = reply.send(Ok(Snapshot::owned(Screen {
+                        revision: 0,
+                        frame: Some(frame),
+                        exit_code: None,
+                        history_rows: 0,
+                        kept: Some(0),
+                        view: None,
+                    })));
+                }
+            }
+        });
+        (Self(requests), asked, show)
+    }
+
     /// Keep the allocation when the owner has to wait for space. A dead
     /// renderer no longer consumes bytes, but raw PTY history still does.
     pub(super) fn try_feed(&self, bytes: &[u8]) -> Result<(), Vec<u8>> {
@@ -192,12 +265,23 @@ impl Renderer {
         history_rows: u32,
         viewer: bool,
     ) -> Result<Snapshot> {
+        self.ask(revision, history_rows, viewer)?
+            .recv_timeout(patience())
+            .context("Ghostty renderer did not answer")?
+    }
+
+    /// The same for someone who waits later, or for many at once.
+    pub(crate) fn ask(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+        viewer: bool,
+    ) -> Result<mpsc::Receiver<Result<Snapshot>>> {
         let (reply, read) = mpsc::sync_channel(1);
         self.0
             .try_send(Render::Snapshot(revision, history_rows, viewer, reply))
             .map_err(|_| anyhow!("Ghostty renderer is busy"))?;
-        read.recv_timeout(Duration::from_millis(400))
-            .context("Ghostty renderer did not answer")?
+        Ok(read)
     }
 }
 
@@ -209,8 +293,14 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    fn owned(screen: Screen) -> Self {
+    pub(crate) fn owned(screen: Screen) -> Self {
         Self { screen, live: None }
+    }
+
+    /// All of it but the pixels.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn screen(&self) -> &Screen {
+        &self.screen
     }
 
     pub(crate) fn frame(&self) -> Option<&Frame> {

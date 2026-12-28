@@ -150,8 +150,9 @@ impl Keys {
     }
 
     /// The key of the window that this frame brings. It is out of the input
-    /// then. A dialog keeps all keys.
-    fn take(&mut self, ctx: &Context) -> Option<Press> {
+    /// then. A dialog keeps all keys. `waits` says that a terminal opens, and
+    /// what someone types is for that one.
+    fn take(&mut self, ctx: &Context, waits: bool) -> Option<Press> {
         self.leaves = false;
         if ctx.memory(|memory| memory.top_modal_layer().is_some()) {
             return None;
@@ -178,7 +179,7 @@ impl Keys {
                     return Some(Press::Go(tab));
                 }
                 let plain = !input.modifiers.command && !input.modifiers.ctrl;
-                let plain = plain && self.types_on.is_none();
+                let plain = plain && self.types_on.is_none() && !waits;
                 if plain && slash(input) {
                     return Some(Press::Jump);
                 }
@@ -240,7 +241,8 @@ fn slash(input: &mut InputState) -> bool {
 
 impl Launcher {
     pub(super) fn press_keys(&mut self, ctx: &Context) {
-        let Some(press) = self.keys.take(ctx) else {
+        let waits = self.desk.expects_words(ctx) || self.paired.expects_words(ctx);
+        let Some(press) = self.keys.take(ctx, waits) else {
             return;
         };
         match press {
@@ -305,6 +307,8 @@ mod tests {
         dialog: bool,
         /// The page has something of its own to close.
         menu: bool,
+        /// A terminal opens.
+        waits: bool,
     }
 
     #[derive(Debug, Default, PartialEq)]
@@ -382,7 +386,7 @@ mod tests {
             let mut frame = Frame::default();
             let _ = self.ctx.run(input, |ctx| {
                 self.keys.arrived();
-                frame.press = self.keys.take(ctx);
+                frame.press = self.keys.take(ctx, self.waits);
                 frame.left = ctx.input(|input| {
                     let keys = input.events.iter().filter_map(|event| match event {
                         Event::Key { key, .. } => Some(*key),
@@ -474,6 +478,13 @@ mod tests {
         assert!(window.escape());
         let slash = vec![key(Key::Slash, Modifiers::NONE), Event::Text("/".into())];
         assert_eq!(window.frame(slash).press, Some(Press::Jump));
+        // A terminal opens. The path that someone types is for that one.
+        window.waits = true;
+        let slash = vec![key(Key::Slash, Modifiers::NONE), Event::Text("/".into())];
+        let frame = window.frame(slash);
+        assert_eq!((frame.press, frame.left), (None, vec![Key::Slash]));
+        assert_eq!(window.press(Key::K, COMMAND), Some(Press::Jump));
+        window.waits = false;
         // AltGr is Ctrl and Alt, and types letters.
         let other = Modifiers::CTRL | Modifiers::ALT;
         assert_eq!(window.press(Key::G, other), None);

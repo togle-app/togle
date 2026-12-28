@@ -36,7 +36,10 @@ impl Access {
             if off || device.role == DeviceKind::Server {
                 break;
             }
-            if let Some(grant) = self.current(roster, parent)? {
+            let scope = self.scope_for(roster, pass);
+            if let Some(grant) = self.current(roster, parent)?
+                && grant.scope == scope
+            {
                 return Ok(Some(Grant {
                     chat_epoch: grant.chat_epoch.clone(),
                     control_epoch: grant.control_epoch.clone(),

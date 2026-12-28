@@ -541,6 +541,7 @@ fn data(p: &Palette, state: &State, room: Room, phone: bool) -> Calendar {
             .map(|why| Trouble {
                 words: format!("Work · {why}"),
                 missing: "Work availability is missing · Check connection".into(),
+                recover: None,
             })
             .into_iter()
             .collect(),

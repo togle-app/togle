@@ -482,6 +482,21 @@ impl Scene {
             .1
     }
 
+    /// The row of the prompt as the last frame painted it, without blanks.
+    fn prompt(&self) -> String {
+        let y = self.place("›").center().y;
+        let row = self
+            .painted
+            .iter()
+            .filter(|(_, at)| at.y_range().contains(y));
+        let mut row: Vec<_> = row.collect();
+        row.sort_by(|(_, a), (_, b)| a.left().total_cmp(&b.left()));
+        // The cursor paints the letter below it once more.
+        row.dedup();
+        let letters = row.iter().flat_map(|(text, _)| text.chars());
+        letters.filter(|letter| !letter.is_whitespace()).collect()
+    }
+
     fn got(&self, terminal: usize) -> String {
         self.net().far[terminal].cli.got.clone()
     }
@@ -537,6 +552,86 @@ fn a_thread_that_fails_tells_its_panes_and_serves_the_next_question() {
     assert_eq!(*typed.lock().unwrap(), ["a"], "no key goes out twice");
 }
 
+/// Nobody types and no pane asks again. The window still wakes up when
+/// something comes.
+#[test]
+fn a_quiet_terminal_in_view_wakes_the_window_by_itself() {
+    use crate::made_up_host::Held;
+    let far = Arc::new(Mutex::new((0, None)));
+    let host = Arc::clone(&far);
+    let mut line = Line::to(Box::new(move || {
+        let host = Arc::clone(&host);
+        Ok(Box::new(move |_| {
+            let (looks, news) = &mut *host.lock().unwrap();
+            *looks += 1;
+            Ok(news
+                .take()
+                .map_or(Reply::DeviceReadPending, Reply::PairedTerminal))
+        }))
+    }));
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+    }
+    line.wakes(&ctx);
+    let size = Some((80, 24));
+    let request = PairedTerminalRequest::Follow { size };
+    let answer = line.call(Action::PairedTerminal { handle: 7, request });
+    assert!(matches!(answer, Ok(Reply::DeviceReadPending)));
+    // The look that the pane asked for is over.
+    Held::until(|| (far.lock().unwrap().0 > 0).then_some(()));
+    assert!(!ctx.has_requested_repaint());
+    far.lock().unwrap().1 = Some(PairedTerminalView {
+        handle: 7,
+        live: true,
+        ..Default::default()
+    });
+    Held::until(|| line.arrived(7).then_some(()));
+    assert!(ctx.has_requested_repaint());
+    // Then the thread rests until the pane takes it.
+    let looks = far.lock().unwrap().0;
+    std::thread::sleep(OUTPUT * 5);
+    assert_eq!(far.lock().unwrap().0, looks);
+}
+
+/// How often the thread asks the host of this computer in one second.
+#[test]
+fn looks_get_rare_when_nobody_types_and_end_when_nobody_sees_the_terminal() {
+    let start = Instant::now() + Duration::from_secs(3_600);
+    let ago = |seconds| Some(start - Duration::from_secs(seconds));
+    let lease = |typed, shown| Lease {
+        size: Some((120, 40)),
+        asked: ago(0),
+        typed: ago(typed),
+        shown: ago(shown),
+        ..Lease::default()
+    };
+    let looks = |lease: &Lease| {
+        let (mut last, mut count) = (None, 0);
+        for ms in 0..1_000 {
+            let now = start + Duration::from_millis(ms);
+            if lease.next(last, now).is_some_and(|at| at <= now) {
+                (last, count) = (Some(now), count + 1);
+            }
+        }
+        count
+    };
+    assert_eq!(looks(&lease(0, 900)), 167, "right after a key");
+    assert_eq!(looks(&lease(30, 900)), 63, "an answer can start");
+    assert_eq!(looks(&lease(900, 30)), 63, "someone just opened it");
+    assert_eq!(looks(&lease(900, 900)), 13, "nobody typed for long");
+    let mut writes = lease(900, 900);
+    writes.came = ago(0);
+    assert_eq!(looks(&writes), 63, "the program writes");
+    // The window is in the tray, or another terminal covers this one.
+    let mut unseen = lease(30, 30);
+    unseen.asked = ago(5);
+    assert_eq!(looks(&unseen), 0);
+    let mut covered = lease(30, 30);
+    covered.size = None;
+    assert_eq!(looks(&covered), 0);
+}
+
 #[test]
 fn keys_after_a_long_idle_leave_at_once_and_arrive_in_order() {
     for (codex, delay) in [(true, 80), (false, 80), (true, 250), (false, 250)] {
@@ -568,6 +663,30 @@ fn keys_after_a_long_idle_leave_at_once_and_arrive_in_order() {
         let prompt = format!("{mark} fix the test again");
         scene.until("the prompt", |scene| scene.rows(None).contains(&prompt));
     }
+}
+
+/// Someone sees a letter in the frame that took its key, and not one frame
+/// later. That frame is drawn twice, and its key goes out once.
+#[test]
+fn a_letter_stands_in_the_frame_that_took_its_key() {
+    let Some(mut scene) = Scene::one(true, 250, 3) else {
+        return;
+    };
+    // The program has to show one letter first.
+    scene.write("a");
+    let echo = "› a".to_owned();
+    scene.until("the first echo", |scene| scene.rows(None).contains(&echo));
+    scene.rest(Duration::from_millis(100));
+    assert_eq!(scene.prompt(), "›a");
+    for (letter, row) in [("b", "›ab"), ("c", "›abc")] {
+        scene.write(letter);
+        assert_eq!(scene.prompt(), row);
+        assert!(scene.rows(None).contains(&echo), "the real one comes later");
+    }
+    scene.until("all keys", |scene| scene.got(0) == "abc");
+    scene.rest(LATE);
+    assert_eq!(scene.got(0), "abc");
+    assert_eq!(scene.prompt(), "›abc");
 }
 
 #[test]

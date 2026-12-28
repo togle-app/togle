@@ -490,9 +490,11 @@ impl Journal {
                 || status == prompt::Prompt::Waiting
                     && state.status == prompt::Prompt::Working
                     && state.requests.has_questions());
+        // Whoever only shows the agent can know its prompt by an earlier screen.
+        let read = crate::process::ahead::waits() || state.observed == Some(observed);
         let typed = if joins {
             self.join(state, &text, question)
-        } else if question.is_none() && status == prompt::Prompt::Ready {
+        } else if question.is_none() && status == prompt::Prompt::Ready && read {
             self.paste(observed, input)
         } else {
             Err(Changed.into())
@@ -625,7 +627,7 @@ impl Journal {
                     Some(draft) if !draft.is_empty() => {
                         let since = *shown.get_or_insert_with(Instant::now);
                         // Some symbols come back in another form.
-                        if prompt::holds(&draft, text, provider)
+                        if prompt::holds(&draft, text, provider, question.is_some())
                             || question.is_none() && since.elapsed() >= Duration::from_millis(600)
                         {
                             if let Some(id) = question {
@@ -639,10 +641,16 @@ impl Journal {
                     _ => shown = None,
                 }
             }
-            ensure!(
-                !self.port.ended() && start.elapsed() < Duration::from_millis(1250),
-                "The agent did not take the message. Check Terminal before sending it again."
-            );
+            if self.port.ended() || start.elapsed() >= Duration::from_millis(1250) {
+                if question.is_some() {
+                    anyhow::bail!(
+                        "Couldn’t confirm your answer. Check the draft in Terminal before trying again."
+                    );
+                }
+                anyhow::bail!(
+                    "The agent did not take the message. Check Terminal before sending it again."
+                );
+            }
         }
     }
 

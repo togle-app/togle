@@ -65,6 +65,16 @@ impl LiveTerminal {
         }
     }
 
+    /// The host looked again after so many bytes, and the last screen that
+    /// came is still the one that it has. The receipt for them follows.
+    pub(super) fn still(&mut self, taken: Option<u64>) {
+        let known = taken.is_some() && self.typed.received;
+        if let Some(frame) = self.screen.received().filter(|_| known) {
+            self.typed.ahead.still(frame, taken, Instant::now());
+            self.draw_typed();
+        }
+    }
+
     /// Shows the newest screen of the host with what was typed since.
     fn draw_typed(&mut self) {
         let Some(frame) = self.screen.received().filter(|_| self.typed.received) else {

@@ -1,8 +1,8 @@
 use super::{
-    Caller, Connection, Setup, Signal, View,
+    Caller, Connection, Setup, SharedFolder, Signal, View,
     manager::{Manager, Owner},
-    now,
-    reads::{Follows, Read, ReadProgress},
+    now, pace,
+    reads::{FOR_ANSWERS, Follows, Read, ReadProgress, Way},
     signed_in,
     vault::{Record, Vault},
 };
@@ -30,9 +30,14 @@ const SAVING: Duration = Duration::from_millis(15);
 /// Nothing waits longer than this for a look at the rest.
 const IDLE: Duration = Duration::from_millis(500);
 /// The relay takes so many messages in a second. Screens leave this room for
-/// answers and keys, and keys leave some for answers.
+/// answers and keys.
 const FOR_OTHERS: usize = 8;
-const FOR_ANSWERS: usize = 3;
+/// A terminal in which nobody types leaves this room for the others, so a
+/// letter shows at once beside a program that prints all the time.
+const FOR_KEYS: usize = 3;
+/// Echoes that go out evenly leave another place for a terminal that waited
+/// too long. It takes its turn between two of them.
+const FOR_TURNS: usize = 1;
 /// A connection that held this long comes back at once.
 const STEADY: Duration = Duration::from_secs(30);
 
@@ -40,9 +45,9 @@ pub struct Broker(Arc<AtomicBool>);
 
 /// The host, as its paired devices use it.
 pub(crate) trait Service: Send + 'static {
-    fn respond(&self, folder: &Path, from: &Caller<'_>, request: Value) -> Result<Answers>;
+    fn respond(&self, folder: &SharedFolder, from: &Caller<'_>, request: Value) -> Result<Answers>;
     /// What devices hear without asking.
-    fn news(&self, folder: &Path, book: &Roster, room: usize) -> Result<News>;
+    fn news(&self, book: &Roster, room: Room) -> Result<News>;
     /// The secure channel of this view ended.
     fn left(&self, view: &View);
 }
@@ -69,15 +74,86 @@ struct Late {
 }
 
 #[derive(Default)]
-pub(crate) struct News {
-    pub notes: Vec<(View, Value)>,
-    /// When there is more to say.
+pub(crate) struct News<N = Value> {
+    pub notes: Vec<(View, N)>,
+    /// When there is more to say about a terminal in which someone types, or
+    /// about one that waited too long.
     pub next: Option<Instant>,
+    /// The same for all the others.
+    pub rest: Option<Instant>,
+}
+
+/// How many messages can go out now that nobody asked for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Room {
+    /// For the terminals in which someone types.
+    pub keys: usize,
+    /// For all the others.
+    pub rest: usize,
+    /// How far apart echoes go so that each of them finds room.
+    pub apart: Duration,
+}
+
+impl Room {
+    /// `spare` is what the relay takes now.
+    pub fn of(spare: usize) -> Self {
+        let keys = spare.saturating_sub(FOR_OTHERS);
+        let rest = keys.saturating_sub(FOR_KEYS);
+        Self {
+            keys,
+            rest,
+            apart: Duration::ZERO,
+        }
+    }
+
+    /// The same with a look at the second that comes. As long as echoes could
+    /// not go out evenly in it, terminals in which nobody types wait.
+    pub fn ahead(spare: usize, spare_in: impl FnMut(usize) -> Duration) -> Self {
+        let room = Self::of(spare);
+        let apart = pace::apart(FOR_OTHERS + FOR_TURNS, spare_in);
+        let rest = if apart > pace::EVEN { 0 } else { room.rest };
+        Self {
+            rest,
+            apart,
+            ..room
+        }
+    }
+
+    pub fn less(self, sent: usize) -> Self {
+        Self {
+            keys: self.keys.saturating_sub(sent),
+            rest: self.rest.saturating_sub(sent),
+            ..self
+        }
+    }
+}
+
+/// When the terminals have more to say and there is room for it. `due` are the
+/// two times of `News`, and `spare_in` says how long until the relay takes so
+/// many messages more.
+pub(super) fn wakes(
+    due: (Option<Instant>, Option<Instant>),
+    now: Instant,
+    mut spare_in: impl FnMut(usize) -> Duration,
+) -> Option<Instant> {
+    // Without room a terminal has to wait, however long ago it drew.
+    let mut once =
+        |due: Option<Instant>, others: usize| due.map(|at| at.max(now + spare_in(others + 1)));
+    let next = once(due.0, FOR_OTHERS);
+    let rest = once(due.1, FOR_OTHERS + FOR_KEYS);
+    let calm = now + pace::calm(FOR_OTHERS + FOR_TURNS, spare_in);
+    let rest = rest.map(|at| at.max(calm));
+    next.into_iter().chain(rest).min()
 }
 
 /// The folder in which paired devices start work here. Unless this computer
 /// shares every project, it also limits what they see.
 pub fn shared_folder() -> Option<PathBuf> {
+    if let Some(choice) = super::sharing::local() {
+        return choice.folder.filter(|folder| {
+            folder.is_dir() && folder.canonicalize().as_ref().ok() == Some(folder)
+        });
+    }
     let folder = std::env::var_os("TOGLE_NATIVE_SHARED_FOLDER").map(PathBuf::from)?;
     if !folder.is_absolute() {
         return None;
@@ -93,6 +169,9 @@ pub(crate) fn shares_everything() -> bool {
     if tests::EVERYTHING.get() {
         return true;
     }
+    if let Some(all) = super::sharing::all() {
+        return all;
+    }
     match std::env::var_os("TOGLE_NATIVE_SHARE_ALL") {
         Some(value) => value == "1",
         None => !cfg!(debug_assertions) && std::env::var_os("TOGLE_NATIVE_HEADLESS").is_none(),
@@ -100,17 +179,28 @@ pub(crate) fn shares_everything() -> bool {
 }
 
 /// Whether paired devices may see work that happens in `place`.
-pub(crate) fn shares(folder: &Path, place: &Path) -> bool {
-    shares_everything()
+pub(crate) fn shares(folder: &SharedFolder, place: &Path) -> bool {
+    folder.everything
         || place
             .canonicalize()
-            .is_ok_and(|place| place.starts_with(folder))
+            .is_ok_and(|place| place.starts_with(&folder.folder))
+}
+
+/// A greeting also establishes protocol compatibility. Even a host with
+/// no project to show must answer, without exposing capabilities or paths.
+pub(super) fn unshared_report(request: &Value, at: u64) -> Option<Value> {
+    (request["kind"] == "want").then(|| {
+        json!({
+            "kind": "tasks", "at": at, "canAct": false,
+            "phoneReports": true, "desktopReports": true, "tasks": [],
+            "agentUsage": false, "nativeUsageShared": false
+        })
+    })
 }
 
 /// All that the connection works with, whatever relay it is on.
 struct Work {
     root: PathBuf,
-    folder: Option<PathBuf>,
     connection: Connection,
     running: Arc<AtomicBool>,
     service: Box<dyn Service>,
@@ -134,7 +224,6 @@ impl Broker {
         let running = Arc::new(AtomicBool::new(true));
         let work = Work {
             root,
-            folder: shared_folder(),
             connection,
             running: running.clone(),
             service: Box::new(service),
@@ -200,7 +289,6 @@ impl Work {
     fn connect(&self) -> Result<()> {
         let Self {
             root,
-            folder,
             connection,
             running,
             service,
@@ -209,7 +297,6 @@ impl Work {
             signal,
             manager,
         } = self;
-        let folder = folder.as_deref();
         let vault = Vault::of(root, &connection.service())?;
         let scope = connection.scope();
         let data = vault
@@ -299,6 +386,8 @@ impl Work {
             work: self,
         };
         link.refresh_peers()?;
+        // Whether all that came was heard.
+        let mut heard = false;
         while running.load(Ordering::Acquire) {
             if signal.take_left() {
                 return Ok(());
@@ -317,18 +406,22 @@ impl Work {
                 link.refresh_peers()?;
             }
             // A terminal closes before the same one opens again.
-            let follows_on = link.follow()?;
+            let follows_on = link.follow(heard)?;
             link.send_reads(reads)?;
-            let news = match folder {
-                Some(folder) => link.tell(folder, signal.take_changed())?,
-                None => None,
+            let (news, late) = {
+                let _serving = signal.0.serving.lock().unwrap();
+                if signal.take_left() {
+                    return Ok(());
+                }
+                let news = link.tell(signal.take_changed())?;
+                (news, link.answer_late()?)
             };
-            let late = link.answer_late()?;
             let next = follows_on.into_iter().chain(news).chain(late).min();
             let wait = next.map_or(IDLE, |at| {
                 at.saturating_duration_since(Instant::now()).min(IDLE)
             });
             let packet = link.relay.wait(wait)?;
+            heard = packet.is_none();
             while let Some(device) = link.relay.undelivered() {
                 trace(|| "A device did not get a message".into());
                 link.lose(&device);
@@ -439,11 +532,24 @@ impl Work {
                             // A late reply cannot start a new request to the peer.
                             continue;
                         }
-                        let Some(folder) = folder else { continue };
-                        ensure!(
-                            folder.canonicalize()? == folder,
-                            "The shared project folder moved"
-                        );
+                        let _serving = signal.0.serving.lock().unwrap();
+                        if signal.take_left() {
+                            return Ok(());
+                        }
+                        let Some(pass) = link.joined.roster.trusted(&id, at) else {
+                            continue;
+                        };
+                        let Some(folder) = SharedFolder::for_peer(&link.joined.roster, pass) else {
+                            if let Some(empty) = unshared_report(&request, now()?) {
+                                link.late.push(Late {
+                                    device: id,
+                                    connection: peer.connection_id().to_owned(),
+                                    answers: vec![empty].into(),
+                                });
+                                link.answer_late()?;
+                            }
+                            continue;
+                        };
                         if request["kind"] == "terminal-request" {
                             // What it asked can be the start of more.
                             link.news = Some(Instant::now());
@@ -454,7 +560,7 @@ impl Work {
                             connection: peer.connection_id(),
                         };
                         let connection = peer.connection_id().to_owned();
-                        if let Ok(answers) = service.respond(folder, &from, request) {
+                        if let Ok(answers) = service.respond(&folder, &from, request) {
                             link.late.push(Late {
                                 device: id,
                                 connection,
@@ -543,17 +649,19 @@ impl Link<'_> {
         self.refresh = self.refresh.min(Instant::now() + SEARCH);
     }
 
-    /// Says what the terminals need that a window here follows. Returns when
-    /// there is more to say.
-    fn follow(&mut self) -> Result<Option<Instant>> {
+    /// Says what the terminals need that a window here follows. `heard`
+    /// says that nothing waits in the connection. Returns when there is more to
+    /// say.
+    fn follow(&mut self, heard: bool) -> Result<Option<Instant>> {
         let follows = &self.work.follows;
         let clock = Instant::now();
-        let room = self.relay.spare().saturating_sub(FOR_ANSWERS);
+        let spare = self.relay.spare();
+        let way = Way::of(spare, |messages| self.relay.spare_in(messages), heard);
         let at = now()?;
         let roster = &self.joined.roster;
         let me = self.identity.public_keys().device;
         let account = self.joined.relay_pass.account_id();
-        let due = follows.due(clock, room, |binding| {
+        let due = follows.due(clock, way, |binding| {
             binding.matches(roster, &me, account, at)
         })?;
         for (device, id, request) in due {
@@ -573,19 +681,21 @@ impl Link<'_> {
 
     /// Tells devices what they hear without asking. Returns when there is
     /// more to say.
-    fn tell(&mut self, folder: &Path, changed: bool) -> Result<Option<Instant>> {
+    fn tell(&mut self, changed: bool) -> Result<Option<Instant>> {
         let clock = Instant::now();
         if !changed && self.news.is_none_or(|at| at > clock) {
             return Ok(self.news);
         }
-        let room = self.relay.spare().saturating_sub(FOR_OTHERS);
-        if room == 0 {
-            self.news = Some(clock + self.relay.spare_in(FOR_OTHERS + 1));
+        let spare = self.relay.spare();
+        let room = Room::ahead(spare, |messages| self.relay.spare_in(messages));
+        if room.keys == 0 {
+            let due = (Some(clock), None);
+            self.news = wakes(due, clock, |messages| self.relay.spare_in(messages));
             return Ok(self.news);
         }
         let service = &self.work.service;
         let roster = &self.joined.roster;
-        let Ok(news) = service.news(folder, roster, room) else {
+        let Ok(news) = service.news(roster, room) else {
             self.news = None;
             return Ok(None);
         };
@@ -600,7 +710,9 @@ impl Link<'_> {
             stamp_device_protocol(&mut note);
             self.relay.post(peer.seal(&note, roster, at)?)?;
         }
-        self.news = news.next;
+        let due = (news.next, news.rest);
+        let spare_in = |messages| self.relay.spare_in(messages);
+        self.news = wakes(due, Instant::now(), spare_in);
         Ok(self.news)
     }
 
@@ -759,6 +871,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_broker_wakes_up_when_there_is_room_for_what_is_due() {
+        const MESSAGES: usize = 34;
+        let start = Instant::now();
+        let at = |count: usize| start + Duration::from_millis(count as u64);
+        let now = at(900);
+        // So many messages went out, one each 20 ms.
+        for sent in 0..=MESSAGES {
+            let spare_in = |when: Instant, messages: usize| {
+                let missing = messages.saturating_sub(MESSAGES - sent);
+                let last = missing.checked_sub(1).map(|last| at(1_000 + last * 20));
+                last.map_or(Duration::ZERO, |last| last.saturating_duration_since(when))
+            };
+            let room = |when: Instant| {
+                let gone = (0..sent).filter(|sent| at(1_000 + sent * 20) <= when);
+                let spare = MESSAGES - sent + gone.count();
+                Room::ahead(spare, |messages| spare_in(when, messages))
+            };
+            let spare_in = |messages: usize| spare_in(now, messages);
+            for due in [at(700), at(1_110)] {
+                let first = due.max(now);
+                let echo = wakes((Some(due), None), now, spare_in).unwrap();
+                let rest = wakes((None, Some(due)), now, spare_in).unwrap();
+                assert!(first <= echo && echo <= rest, "{sent}");
+                // It never wakes up for nothing, and never too late.
+                assert!(room(echo).keys > 0 && room(rest).rest > 0, "{sent}");
+                let before = |when: Instant| room(when - Duration::from_millis(1));
+                assert!(echo == first || before(echo).keys == 0, "{sent}");
+                assert!(rest == first || before(rest).rest == 0, "{sent}");
+                let both = wakes((Some(due), Some(due)), now, spare_in);
+                assert_eq!(both, Some(echo));
+            }
+        }
+        assert_eq!(wakes((None, None), now, |_| Duration::ZERO), None);
+    }
+
+    #[test]
     fn a_chosen_folder_limits_what_devices_see() {
         let root = tempfile::tempdir().unwrap();
         let shared = root.path().join("shared");
@@ -768,19 +916,25 @@ pub(crate) mod tests {
         std::fs::create_dir(&beside).unwrap();
         let shared = shared.canonicalize().unwrap();
         let gone = shared.join("gone");
-        assert!(shares(&shared, &shared) && shares(&shared, &inside));
-        assert!(!shares(&shared, &beside) && !shares(&shared, &gone));
+        assert!(
+            shares(&SharedFolder::test(&shared), &shared)
+                && shares(&SharedFolder::test(&shared), &inside)
+        );
+        assert!(
+            !shares(&SharedFolder::test(&shared), &beside)
+                && !shares(&SharedFolder::test(&shared), &gone)
+        );
         assert!(!shares(
-            &shared,
+            &SharedFolder::test(&shared),
             &inside.join("..").join("..").join("shared-notes")
         ));
         sharing_everything(|| {
             assert!(
                 [&shared, &inside, &beside, &gone]
                     .iter()
-                    .all(|place| shares(&shared, place))
+                    .all(|place| shares(&SharedFolder::test(&shared), place))
             );
         });
-        assert!(!shares(&shared, &beside));
+        assert!(!shares(&SharedFolder::test(&shared), &beside));
     }
 }

@@ -30,6 +30,16 @@ pub(super) enum Key {
     Other,
 }
 
+impl Key {
+    /// Whether typing means the same after this key.
+    pub fn goes_on(self) -> bool {
+        matches!(
+            self,
+            Self::Letter(_) | Self::Wide(_) | Self::Back | Self::Left | Self::Right | Self::Still
+        )
+    }
+}
+
 /// The most letters that count as typed when they come in one piece. Programs
 /// hold a longer paste back, or show only a label for it.
 const PIECE: usize = 20;

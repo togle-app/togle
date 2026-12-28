@@ -117,7 +117,7 @@ impl Computer {
         let phone = devices.find(|pass| pass.role == DeviceKind::Phone);
         let terminals = BTreeMap::new();
         let shared = Shared {
-            folder: &folder,
+            folder: &crate::reach_setup::SharedFolder::test(&folder),
             workspace: &self.workspace,
             meter: &mut Default::default(),
             sessions: vec![self.agents[&7].session.clone()],

@@ -59,6 +59,9 @@ fn main() -> io::Result<()> {
     assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
     assert!(env::var_os("OPENAI_API_KEY").is_none());
     assert!(env::var_os("HERMES_YOLO_MODE").is_none());
+    if *name == "CODEX_HOME" && args.first().is_some_and(|arg| arg == "app-server") {
+        return app_server(home);
+    }
     if *name == "CLAUDE_CONFIG_DIR" && args == ["auth", "status", "--json"] {
         assert_eq!(home.canonicalize()?, env::current_dir()?.canonicalize()?);
         print!("{}", fs::read_to_string(notes.join("fixture-status.json"))?);
@@ -90,12 +93,18 @@ fn main() -> io::Result<()> {
         return background(&account, &args);
     }
     if !io::stdin().is_terminal() {
-        return batch(name, notes, &args, &log, record);
+        return batch(&account, &args, &log, record);
     }
     assert!(io::stdout().is_terminal());
     let marker = match *name {
         "CODEX_HOME" => {
-            assert!(args == ["--no-daemon"] || args.get(1).is_some_and(|arg| arg == "resume"));
+            // An account terminal states its limits.
+            assert!(
+                args == ["--no-daemon"]
+                    || args
+                        .get(1)
+                        .is_some_and(|arg| arg == "resume" || arg == "--sandbox")
+            );
             "›"
         }
         "CLAUDE_CONFIG_DIR" => {
@@ -174,11 +183,19 @@ fn main() -> io::Result<()> {
         hermes,
         raw,
     };
+    // An account terminal shows the box of the real program, so that the host
+    // sees a prompt with nothing typed.
+    let held = *name == "CODEX_HOME" && args.iter().any(|arg| arg == "never");
     loop {
         if hermes {
             println!("\r ─ ready │ test model");
         }
-        print!("\r{marker} ");
+        if held {
+            let rule = "─".repeat(48);
+            print!("\r\n{rule}\r\n{marker} \x1b7\r\n{rule}\r\n  fixture\x1b8");
+        } else {
+            print!("\r{marker} ");
+        }
         io::stdout().flush()?;
         let Some(line) = agent.line(marker)? else {
             return Ok(());
@@ -750,14 +767,41 @@ fn quoted(words: &str) -> String {
 }
 
 /// A scheduled job starts the program without a terminal.
+/// The little of `codex app-server` that an account terminal asks about. It
+/// answers from files in the home: the rules of an organization, and the
+/// settings that count.
+fn app_server(home: &Path) -> io::Result<()> {
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let Some((_, rest)) = line.split_once("\"id\":") else {
+            continue;
+        };
+        let id = rest.split([',', '}']).next().unwrap_or_default();
+        let result = if line.contains("\"configRequirements/read\"") {
+            fs::read_to_string(home.join("fixture-requirements.json"))
+                .unwrap_or_else(|_| "{\"requirements\":null}".into())
+        } else if line.contains("\"config/read\"") {
+            fs::read_to_string(home.join("fixture-config.json"))?
+        } else {
+            "{}".into()
+        };
+        println!("{{\"id\":{id},\"result\":{}}}", result.trim());
+        io::stdout().flush()?;
+    }
+    Ok(())
+}
+
 fn batch(
-    name: &str,
-    notes: &Path,
+    account: &Account,
     args: &[String],
     log: &Path,
     mut record: fs::File,
 ) -> io::Result<()> {
     assert!(!io::stdout().is_terminal());
+    let Account {
+        name, home, notes, ..
+    } = account;
+    let name = *name;
     match name {
         "HERMES_HOME" => assert_eq!(
             args,
@@ -766,25 +810,90 @@ fn batch(
         "CLAUDE_CONFIG_DIR" => assert_eq!(args, ["--print", "--output-format", "text"]),
         _ => assert_eq!(args.first().unwrap(), "exec"),
     }
+    // A Codex that rejects how it was started says nothing of a conversation.
+    if name == "CODEX_HOME"
+        && args.iter().any(|arg| arg == "resume")
+        && home.join("fixture-refuses-resume").exists()
+    {
+        std::process::exit(1);
+    }
     let mut prompt = String::new();
     io::stdin().read_to_string(&mut prompt)?;
     writeln!(record, "{prompt}")?;
-    if let (Some(node), Some(script)) = (
+    let reply = if let (Some(node), Some(script)) = (
         env::var_os("TOGLE_TEST_NODE"),
         env::var_os("TOGLE_TEST_BATCH_RESPONSE"),
     ) {
-        let status = std::process::Command::new(node)
+        let output = std::process::Command::new(node)
             .arg(script)
             .arg(name)
             .arg(log)
             .env_remove("NODE_OPTIONS")
-            .status()?;
-        assert!(status.success());
-    } else if let Ok(reply) = fs::read_to_string(notes.join("fixture-report.txt")) {
-        print!("{reply}");
+            .stderr(Stdio::inherit())
+            .output()?;
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).into_owned()
     } else {
-        println!("Scheduled response");
+        let reply = fs::read_to_string(notes.join("fixture-report.txt"));
+        reply.unwrap_or_else(|_| "Scheduled response\n".into())
+    };
+    // A report names the request that it answers.
+    let asked = prompt.split(r#""id":""#).skip(1).find_map(|rest| {
+        let id = rest.get(..32)?;
+        let hex = id.bytes().all(|byte| byte.is_ascii_hexdigit());
+        (hex && rest[32..].starts_with('"')).then_some(id)
+    });
+    let reply = reply.replace("@id@", asked.unwrap_or_default());
+    // Codex keeps the conversation of a check of an account and names it.
+    if name == "CODEX_HOME" && args.iter().any(|arg| arg == "--json") {
+        return keep(home, args, &prompt, &reply);
     }
+    print!("{reply}");
+    Ok(())
+}
+
+/// As `codex exec --json`: events name the conversation, which is saved unless
+/// the run is ephemeral.
+fn keep(home: &Path, args: &[String], prompt: &str, reply: &str) -> io::Result<()> {
+    if args.iter().any(|arg| arg == "--ephemeral") {
+        let thread = format!("{:08x}-0000-4000-8000-000000000000", std::process::id());
+        return told(&thread, reply);
+    }
+    let resumed = args.iter().position(|arg| arg == "resume");
+    let (thread, file) = match resumed {
+        Some(at) => {
+            let thread = args[at + 1].clone();
+            let file = record(&home.join("sessions"), &format!("-{thread}.jsonl"));
+            (thread, file.expect("No conversation found with this ID"))
+        }
+        None => {
+            let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let millis = since.as_millis() as u64 & 0xffff_ffff_ffff;
+            let thread = format!("{:08x}-0000-4000-8000-{millis:012x}", std::process::id());
+            let folder = home.join("sessions/2026/12/21");
+            fs::create_dir_all(&folder)?;
+            let file = folder.join(format!("rollout-2026-12-21T10-00-00-{thread}.jsonl"));
+            let meta = format!(
+                r#"{{"type":"session_meta","payload":{{"id":"{thread}","timestamp":"2026-12-21T10:00:00Z","source":"exec","originator":"codex_exec","thread_source":"user","cwd":{}}}}}"#,
+                here()?
+            );
+            fs::write(&file, meta + "\n")?;
+            (thread, file)
+        }
+    };
+    let mut file = fs::OpenOptions::new().append(true).open(file)?;
+    let asked = quoted(prompt);
+    writeln!(
+        file,
+        r#"{{"type":"event_msg","payload":{{"type":"user_message","message":{asked}}}}}"#
+    )?;
+    told(&thread, reply)
+}
+
+fn told(thread: &str, reply: &str) -> io::Result<()> {
+    let said = quoted(reply);
+    println!(r#"{{"type":"thread.started","thread_id":"{thread}"}}"#);
+    println!(r#"{{"type":"item.completed","item":{{"type":"agent_message","text":{said}}}}}"#);
     Ok(())
 }
 

@@ -513,7 +513,7 @@ impl Host {
             return Err(told("The agent did not start."));
         };
         if self
-            .queue_agent_task(session.id, session.pid, text, None)
+            .queue_agent_task(session.id, session.pid, text)
             .is_err()
         {
             return Err(told(

@@ -10,7 +10,7 @@ use togle_session::{AgentGroups, SharedAgentGroup, SharedGroupKind, project_fold
 pub(super) fn visible(
     groups: &AgentGroups,
     sessions: &[Session],
-    shared: &Path,
+    shared: &crate::reach_setup::SharedFolder,
 ) -> BTreeMap<u64, SharedAgentGroup> {
     // Only accept a project placement when an existing authorized agent
     // actually belongs to that project. Never consult a placed path on disk.
@@ -112,10 +112,24 @@ mod tests {
         groups.names.insert(foreign, "Hidden project".into());
         let canonical = share.canonicalize().unwrap();
         let root = canonical.as_path();
-        assert!(rows.iter().all(|s| super::super::in_scope(s, root)));
+        assert!(
+            rows.iter()
+                .all(|s| super::super::in_scope(s, &crate::reach_setup::SharedFolder::test(root)))
+        );
         let narrower = nested.canonicalize().unwrap();
-        assert!(visible(&groups, &rows[2..3], &narrower).is_empty());
-        let sections = visible(&groups, &rows, root);
+        assert!(
+            visible(
+                &groups,
+                &rows[2..3],
+                &crate::reach_setup::SharedFolder::test(&narrower)
+            )
+            .is_empty()
+        );
+        let sections = visible(
+            &groups,
+            &rows,
+            &crate::reach_setup::SharedFolder::test(root),
+        );
         assert_eq!(sections[&41].member, 31);
         assert_eq!(sections[&41], sections[&31]);
         assert_ne!(sections[&41], sections[&42]);
@@ -125,10 +139,26 @@ mod tests {
         assert!(!text.contains("root") && !text.contains("Hidden") && !text.contains("Private"));
         groups.placed.insert(41, "made:2".into());
         groups.made[0].name = "Review".into();
-        assert_eq!(visible(&groups, &rows, root)[&41].name, "Review");
+        assert_eq!(
+            visible(
+                &groups,
+                &rows,
+                &crate::reach_setup::SharedFolder::test(root)
+            )[&41]
+                .name,
+            "Review"
+        );
         for invalid in ["password=dummy", "C:\\Private\\Client", "/home/secret"] {
             groups.made[0].name = invalid.into();
-            assert_eq!(visible(&groups, &rows, root)[&41].name, "Your group");
+            assert_eq!(
+                visible(
+                    &groups,
+                    &rows,
+                    &crate::reach_setup::SharedFolder::test(root)
+                )[&41]
+                    .name,
+                "Your group"
+            );
         }
     }
 }

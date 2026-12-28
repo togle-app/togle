@@ -205,6 +205,35 @@ fn new_work_starts_with_the_chosen_profile_and_a_removed_one_comes_back() {
 }
 
 #[test]
+fn permanent_deletion_needs_a_local_removed_profile_and_a_second_press() {
+    let mut desk = Desk::new();
+    let delete = "Delete permanently Claude Code · Old";
+    let confirm = "Confirm deletion of Claude Code · Old";
+    desk.show();
+    assert!(!desk.bench.offers(delete));
+    desk.setup.can_delete_profiles = true;
+    desk.show();
+    assert!(!desk.bench.offers("Delete permanently Claude Code · Work"));
+    assert!(desk.press(delete).is_none());
+    assert!(desk.press("Keep Claude Code · Old").is_none());
+    desk.show();
+    assert!(!desk.bench.offers(confirm));
+    assert!(desk.press(delete).is_none());
+    let profile = desk.setup.hidden[0].clone();
+    assert_eq!(desk.press(confirm), change(Change::Delete(profile.clone())));
+    assert!(Change::Delete(profile.clone()).there().is_none());
+    assert!(desk.press(delete).is_none());
+    desk.setup.hidden.clear();
+    let mut roster = Roster::here(&desk.setup, None);
+    roster.choices = true;
+    assert!(
+        desk.settings
+            .take(Press::ConfirmDelete(profile), Some(&roster))
+            .is_none()
+    );
+}
+
+#[test]
 fn a_profile_needs_a_name_of_its_own() {
     let mut desk = Desk::new();
     assert!(desk.press("Add agent profile").is_none());

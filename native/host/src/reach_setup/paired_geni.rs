@@ -3,7 +3,6 @@ use crate::geni::{AskMode, Geni, Turn};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::mpsc::TryRecvError;
 use togle_session::{DeviceGeniRequest, DeviceGeniResult, DeviceGeniScope, GeniConnection};
 
@@ -77,7 +76,7 @@ impl Pending {
 fn activity(
     assistant: &Assistant<'_>,
     setup: &mut Setup,
-    folder: &Path,
+    folder: &crate::reach_setup::SharedFolder,
     peer: &Peer<'_>,
 ) -> Result<togle_session::GeniActivity> {
     let mut report = togle_session::GeniActivity::count(
@@ -156,7 +155,7 @@ impl PairedGeni {
     pub(crate) fn reply(
         &mut self,
         setup: &mut Setup,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         assistant: Assistant<'_>,
         note: &Value,
@@ -268,7 +267,7 @@ impl PairedGeni {
                     device: device.clone(),
                     channel: peer.connection.into(),
                     grant: scope.grant,
-                    folder: folder.into(),
+                    folder: folder.clone(),
                     terminal: setup.access.terminal(peer.book, peer.pass)?,
                 };
                 return Ok(Reply::Goal {
@@ -361,7 +360,7 @@ impl PairedGeni {
                 };
                 workspace = Some(crate::geni::workspace::Input {
                     context: scope.connection.clone(),
-                    folder: folder.to_owned(),
+                    folder: folder.to_path_buf(),
                     grant,
                     question: assistant.question.take(),
                     prior,

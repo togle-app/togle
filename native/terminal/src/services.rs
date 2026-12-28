@@ -26,6 +26,8 @@ mod opened;
 pub(crate) use opened::OpenLetter;
 mod page;
 mod readers;
+mod recover;
+pub(crate) use recover::GONE;
 mod repair;
 pub(crate) use readers::{Reader, Standing};
 mod status;
@@ -289,6 +291,16 @@ pub struct ServicePanel {
     status: Option<status::Shown>,
     /// The agent whose tool someone is setting up.
     repair: Option<repair::Repair>,
+    /// The checks that someone runs again, by their schedule.
+    retried: BTreeMap<u64, recover::Retried>,
+    /// "Open terminal" on a failed check, until the host listed its schedules.
+    opening: Option<recover::Opening>,
+    /// What came of it, for the window to take.
+    opened: Option<recover::Opened>,
+    /// The schedule whose terminal did not open, and why.
+    refusal: Option<(u64, String)>,
+    /// The host that runs has no account agent terminals.
+    older_host: bool,
     /// What happened to letters, for Geni to keep with its conversation.
     events: Vec<(LetterKey, &'static str)>,
     calendar: calendar::CalendarView,
@@ -399,9 +411,11 @@ impl ServicePanel {
                 return;
             };
             self.offline = false;
+            self.older_host = !client.supports_account_agents();
             self.reads.due = self.inbox.due(&jobs);
             self.jobs = Some(jobs);
             self.forget_removed();
+            self.settle_retries();
         }
         for (job, reply) in self
             .reads

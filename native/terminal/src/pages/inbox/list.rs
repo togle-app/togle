@@ -24,6 +24,8 @@ pub struct List {
     pub compose: bool,
     /// What keeps an agent from an account, one line for each.
     pub trouble: Vec<String>,
+    /// The buttons of the line at the same place, for a failed check.
+    pub recovery: Vec<Option<Recovery>>,
     pub groups: Vec<Group>,
     /// Shows when there are no groups.
     pub nothing: Option<Nothing>,
@@ -87,17 +89,18 @@ pub(super) fn list<'a>(
         .flexes(1., 1., 0.)
         .min_h(0.)
         .scroll()
-        .id("inbox-list")
-        .kids(
-            list.trouble
-                .iter()
-                .enumerate()
-                .map(|(index, words)| trouble(p, words).on(InboxAction::Trouble(index))),
-        );
+        .id("inbox-list");
+    for (index, words) in list.trouble.iter().enumerate() {
+        rows = rows.kid(trouble(p, words).on(InboxAction::Trouble(index)));
+        if let Some(Some(one)) = list.recovery.get(index) {
+            let buttons = recover::buttons(p, one, InboxAction::Recover);
+            rows = rows.kid(buttons.m((8., 12., 0.)));
+        }
+    }
     if let Some(page) = &list.nobody {
         rows = rows.kid(match room.narrow {
             true => start::connect(p, page, room),
-            false => nobody(p, &page.list.0, &page.list.1),
+            false => nobody(p, page),
         });
     } else if let Some(empty) = &list.nothing {
         rows = rows.kid(nothing(p, empty));
@@ -393,7 +396,7 @@ fn message<'a>(p: &'static Palette, one: &'a Row, room: Room) -> Part<'a> {
 }
 
 /// `.empty-list`.
-fn nobody<'a>(p: &'static Palette, title: &'a str, words: &'a str) -> Part<'a> {
+fn nobody<'a>(p: &'static Palette, page: &'a start::Connect) -> Part<'a> {
     col()
         .align(AlignItems::CENTER)
         .gap(10.)
@@ -404,10 +407,13 @@ fn nobody<'a>(p: &'static Palette, title: &'a str, words: &'a str) -> Part<'a> {
         .text_align(Align::Center)
         .kids([
             icon(Symbol::Mail, 21.),
-            strong(p, title),
-            text(words),
-            btn(p, Look::Soft, "Connect").on(InboxAction::Connect),
+            strong(p, &page.list.0),
+            text(&page.list.1),
         ])
+        // An account whose check failed is connected already.
+        .kid_if(page.recover.is_empty(), || {
+            btn(p, Look::Soft, "Connect").on(InboxAction::Connect)
+        })
 }
 
 pub(super) fn nothing<'a>(p: &'static Palette, nothing: &'a Nothing) -> Part<'a> {

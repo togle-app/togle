@@ -207,7 +207,7 @@ pub(super) fn provider(key: &str) -> Provider {
 }
 
 /// Reports from other computers have no number of their own.
-fn number(of: &impl Hash) -> u64 {
+pub(super) fn number(of: &impl Hash) -> u64 {
     let mut state = DefaultHasher::new();
     of.hash(&mut state);
     state.finish()

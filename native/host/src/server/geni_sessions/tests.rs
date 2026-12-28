@@ -723,6 +723,9 @@ fn paired(phone: bool, folder: &str, writes: bool, starts: bool) -> Asker {
     Asker::paired(PairedAsker {
         id: if phone { "phone-1" } else { "laptop-1" }.into(),
         phone,
+        #[cfg(feature = "reach-setup")]
+        folder: crate::reach_setup::SharedFolder::test(std::path::Path::new(folder)),
+        #[cfg(not(feature = "reach-setup"))]
         folder: folder.into(),
         writes,
         starts,

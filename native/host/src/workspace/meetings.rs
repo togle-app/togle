@@ -140,7 +140,11 @@ impl Workspace {
     }
 
     #[cfg(feature = "reach-setup")]
-    fn in_calendar_scope(&self, meeting: &Meeting, folder: &std::path::Path) -> bool {
+    fn in_calendar_scope(
+        &self,
+        meeting: &Meeting,
+        folder: &crate::reach_setup::SharedFolder,
+    ) -> bool {
         meeting.calendar.as_ref().is_some_and(|calendar| {
             self.records.jobs.iter().any(|job| {
                 job.id == calendar.job
@@ -466,7 +470,7 @@ impl Workspace {
     pub fn paired_preparation(
         &self,
         meeting: &Meeting,
-        folder: &std::path::Path,
+        folder: &crate::reach_setup::SharedFolder,
     ) -> Option<(&ScheduledJob, &str)> {
         if !meeting.device_preparation
             || !meeting.preparation_current
@@ -484,7 +488,7 @@ impl Workspace {
         &self,
         job: u64,
         event: &str,
-        folder: &std::path::Path,
+        folder: &crate::reach_setup::SharedFolder,
     ) -> Option<(u64, u64, Option<togle_session::JobState>)> {
         let meeting = self.records.meetings.iter().find(|item| {
             item.calendar
@@ -500,7 +504,7 @@ impl Workspace {
     }
 
     #[cfg(feature = "reach-setup")]
-    pub fn shared_inbox_source(&self, id: u64, folder: &std::path::Path) -> bool {
+    pub fn shared_inbox_source(&self, id: u64, folder: &crate::reach_setup::SharedFolder) -> bool {
         self.records.jobs.iter().any(|job| {
             job.id == id
                 && job

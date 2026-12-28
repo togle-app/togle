@@ -17,6 +17,7 @@ use togle_native_terminal::{
         Account, Calendar, CalendarField, CalendarText, Day, Finder, Form, Hours, Meeting, Owners,
         OwnersAction, Room, Row, Section, Tile, Trouble, owners,
     },
+    pages::recover::Recovery,
     theme::{Palette, palette},
     view::{self, account_color},
 };
@@ -484,13 +485,22 @@ impl View {
                 Source::Agent(job) => Cause::Agent(job),
                 _ => Cause::Calendars,
             };
-            let missing = format!("{} availability is missing · Check connection", row.account);
-            Some((Trouble { words, missing }, cause))
+            let missing = match row.recover.as_ref().and_then(Recovery::pick) {
+                Some(pick) => format!("{} · {pick}", row.account),
+                None => format!("{} availability is missing · Check connection", row.account),
+            };
+            let trouble = Trouble {
+                words,
+                missing,
+                recover: row.recover.clone(),
+            };
+            Some((trouble, cause))
         });
         let notes = scene.notes.iter().map(|words| {
             let trouble = Trouble {
                 words: words.clone(),
                 missing: words.clone(),
+                recover: None,
             };
             (trouble, Cause::Calendars)
         });

@@ -312,6 +312,7 @@ impl Scene {
                     let from = all.min + vec2(width * index as f32, 0.);
                     let room = Rect::from_min_size(from, vec2(width - 8., all.height()));
                     let view = PaneView {
+                        question_height: 0.,
                         master_title: None,
                         mark: None,
                         alone: false,
@@ -600,6 +601,35 @@ fn the_wheel_and_the_keys_go_back_and_to_the_end_while_lines_come() {
         scene.write("typed");
         scene.until("all keys", |scene| scene.got(0) == "typed");
     }
+}
+
+/// Someone presses a button over the terminal and types on.
+#[test]
+fn a_button_over_a_terminal_gives_the_keyboard_back() {
+    let Some(mut scene) = Scene::open(&[CODEX]) else {
+        return;
+    };
+    for _ in 0..6 {
+        scene.wheel(2.);
+    }
+    scene.until("older lines", |scene| scene.position() > 0);
+    scene.still();
+    let button = scene.place("Jump to latest").center();
+    scene.click(button);
+    scene.write("one");
+    scene.until("the keys after the way back", |scene| scene.got(0) == "one");
+
+    let pane = &mut scene.programs[0].pane;
+    pane.follow_failed = true;
+    scene.frame(Vec::new());
+    let button = scene.place("Reconnect").center();
+    scene.click(button);
+    // The host still has to notice that the old connection ended.
+    scene.rest(Duration::from_millis(400));
+    scene.write("two");
+    scene.until("the keys after the new connection", |scene| {
+        scene.got(0) == "onetwo"
+    });
 }
 
 #[test]

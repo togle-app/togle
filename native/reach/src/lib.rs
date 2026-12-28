@@ -14,6 +14,7 @@ mod protocol;
 mod reader;
 mod relay;
 mod roster;
+mod rows;
 mod service;
 #[cfg(test)]
 mod stand_in;
@@ -47,10 +48,11 @@ pub use reader::{
     reported_status as reported_agent_status, rests, session_rows,
 };
 pub use relay::{
-    AccountRefused, Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization,
-    RelayEndpoint, RoomEvent, Waker,
+    AccountRefused, Courier, DevicePresence, InvitationRoom, MESSAGES as RELAY_MESSAGES,
+    MemberPass, RelayAuthorization, RelayEndpoint, RoomEvent, Waker,
 };
 pub use roster::{BookData, Pass, PresenceKey, Removal, Roster};
+pub use rows::{CHANGES, Rows, Screens, Sent, Shown};
 pub use service::{Found, Marked, Named, Place, Service, service_folders};
 pub use terminal::{
     ClosedPane, NoTerminalAccess, TerminalInUse, TerminalPlace, TerminalStream, TerminalUpdate,

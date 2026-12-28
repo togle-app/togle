@@ -1,10 +1,11 @@
 //! Claude Code writes one file per conversation, in a folder per project.
 //! The start says where it ran and what was asked first, the end has the name
 //! it goes by now.
-use super::{Head, Heads, Record, Row, heads, millis, number, open, stamp, title};
+use super::{Head, Heads, Record, Row, files::Files, heads, millis, number, open, title};
 use crate::cli::{legacy_claude, status, transcript::claude::asked};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -17,23 +18,25 @@ const END: [u64; 3] = [64 * 1024, 1024 * 1024, 4 * 1024 * 1024];
 const FAR: u64 = 64 * 1024 * 1024;
 const LONGEST: usize = 24 * 1024 * 1024;
 
-fn records(home: &Path) -> Vec<Record> {
+fn records(home: &Path, running: &HashMap<String, open::Open>, files: &mut Files) -> Vec<Record> {
     let folders = std::fs::read_dir(home.join("projects"));
-    let files = folders
+    let listed = folders
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
         .flatten()
         .flatten();
-    files
+    listed
         .filter_map(|file| {
             let path = file.path();
             let thread = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
             legacy_claude::valid_thread(thread).then_some(())?;
+            let stamp = files.stamp(&file, &path, running.contains_key(thread))?;
+            (stamp.size > 0).then_some(())?;
             Some(Record {
                 thread: thread.to_owned(),
-                stamp: stamp(&path).filter(|stamp| stamp.size > 0)?,
+                stamp,
                 path,
             })
         })
@@ -45,9 +48,10 @@ pub(super) fn rows(
     profile: &AgentProfile,
     before: &Heads,
     kept: &mut Heads,
+    files: &mut Files,
 ) -> Vec<Row> {
     let running = open::claude(home);
-    heads(records(home), before, kept, |record| {
+    heads(records(home, &running, files), before, kept, |record| {
         head(record, running.contains_key(&record.thread))
     })
     .into_iter()

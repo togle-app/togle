@@ -414,31 +414,42 @@ impl Voice {
         }
     }
 
-    /// Where no window of Togle can stand above other apps, the bar shows in
-    /// this one.
-    #[cfg(any(not(windows), test))]
-    pub fn bar(&self, ctx: &Context) {
+    /// The collapsed voice bar is a title bar control. Only the open details
+    /// float over the page, and only at their current size.
+    pub fn bar<A>(&self) -> Option<togle_native_terminal::view::El<'_, A>> {
         use egui::{Align2, Area, Id, Order, UiBuilder};
-        use togle_native_terminal::ui::voice_bar::{BAR_ROOM, voice_bar};
+        use togle_native_terminal::{ui::voice_bar::voice_bar, view};
         let seen = self.board.seen();
         let shows = seen.state.as_ref().map(|state| state.settings.show_bar);
         if seen.view.phase == BarPhase::Idle && shows != Some(true) {
-            return;
+            return None;
         }
         let (view, open, wave) = (seen.view.clone(), seen.open, seen.wave.clone());
         drop(seen);
-        let id = Id::new("voice-bar");
-        Area::new(id)
-            .order(Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, egui::vec2(0., -12.))
-            .interactable(true)
-            .show(ctx, |ui| {
-                let (_, place) = ui.allocate_space(BAR_ROOM);
-                let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
-                if let Some(action) = voice_bar(&mut ui, id, &view, open, &wave) {
-                    self.bell.ask(Ask::Bar(action));
-                }
-            });
+        let slot = view.size(false);
+        let add = move |ui: &mut Ui| {
+            let id = Id::new(("voice-bar", open));
+            let press = if open {
+                let size = view.size(true);
+                Area::new(id)
+                    .order(Order::Foreground)
+                    .pivot(Align2::CENTER_TOP)
+                    .fixed_pos(ui.max_rect().center_bottom())
+                    .default_size(size)
+                    .show(ui.ctx(), |ui| {
+                        let (_, place) = ui.allocate_space(size);
+                        let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
+                        voice_bar(&mut ui, id, &view, true, &wave)
+                    })
+                    .inner
+            } else {
+                voice_bar(ui, id, &view, false, &wave)
+            };
+            if let Some(action) = press {
+                self.bell.ask(Ask::Bar(action));
+            }
+        };
+        Some(view::widget(add).w(slot.x).h(slot.y.min(40.)).fixed())
     }
 }
 
@@ -499,6 +510,11 @@ impl Pretend {
             changes: Vec::new(),
         };
         (voice, own)
+    }
+
+    /// As after the initial read of the voice settings on startup.
+    pub fn ready(&self) {
+        self.board.seen().state = Some(self.state.clone());
     }
 
     /// Answers like the host, and returns what the window asked for.
@@ -663,7 +679,13 @@ mod tests {
             let output = self.ctx.run(input, |ctx| {
                 opens = self.voice.update(ctx, false);
                 opens.extend(self.voice.offer(ctx));
-                self.voice.bar(ctx);
+                if let Some(bar) = self.voice.bar::<()>() {
+                    TopBottomPanel::top("voice-test")
+                        .exact_height(46.)
+                        .show(ctx, |ui| {
+                            togle_native_terminal::view::show(ui, ui.max_rect(), bar);
+                        });
+                }
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let field = ui.add(TextEdit::singleline(&mut String::new()));
                     field.request_focus();

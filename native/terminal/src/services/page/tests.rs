@@ -29,6 +29,7 @@ use togle_native_terminal::{
     },
     theme::palette,
 };
+use togle_session::source_links::{LinkChoice, SourceLink};
 use togle_session::{
     Action, InboxCommand, InboxDiscussion, InboxItem, InboxRole, InboxTarget, InboxTurn, JobRun,
     JobState, Reply, Service, ServiceReport, group_reports::CheckStatus,
@@ -948,6 +949,38 @@ fn a_problem_leads_to_the_agent_or_to_its_computer() {
     page.panel.desk.source = None;
     page.panel.desk.account = None;
     assert_eq!(nobody(&mut page), None);
+}
+
+#[test]
+fn a_check_that_waits_for_a_choice_says_what_to_choose() {
+    let mut inbox = panel();
+    let choice = LinkChoice {
+        key: "first".into(),
+        name: "ada@example.org".into(),
+    };
+    let link = SourceLink::Choose {
+        offer: "shown".into(),
+        choices: vec![choice],
+    };
+    inbox.jobs.as_mut().unwrap().source_links.insert(3, link);
+    let mut page = Page::new(inbox);
+    // The line names the check once.
+    assert_eq!(
+        page.shown().page.list.trouble,
+        ["Work · Email · Choose a mailbox"]
+    );
+    page.panel.desk.account = Some("Work".into());
+    page.panel.desk.source = Some(Service::Email);
+    let nobody = page.shown().page.list.nobody.expect("Nothing to read");
+    let (title, words) = nobody.list;
+    assert_eq!(title, "Choose a mailbox");
+    assert_eq!(words, "Pick one to run the check.");
+    // Togle keeps no conversation yet, so there is no terminal to offer.
+    assert!(!nobody.recover[0].terminal);
+    let jobs = page.panel.jobs.as_mut().unwrap();
+    jobs.account_terminals.insert(3);
+    let nobody = page.shown().page.list.nobody.expect("Nothing to read");
+    assert!(nobody.recover[0].terminal);
 }
 
 #[test]

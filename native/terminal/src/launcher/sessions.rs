@@ -18,12 +18,12 @@ use super::{
 };
 use crate::devices::PairedSelection;
 use eframe::egui::{Context, Rect, Ui, pos2};
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 use togle_native_terminal::{
     pages::tree::{
         self, Beside, Filter, List, Room, TreeAction,
         foot::{Foot, News, foot},
-        search_id, sidebar, slim,
+        search_id, slim,
         start::Kind,
     },
     theme::palette,
@@ -53,7 +53,7 @@ impl Launcher {
         }
         let room = self.show_foot(ui, room);
         let plan = self.arrange(ui, false);
-        let seen = view::show(ui, room, sidebar(p, &plan.tree));
+        let seen = self.agents.kept.show(ui, room, p, &plan.tree);
         self.follow_rows(ui, seen, &plan);
     }
 
@@ -123,7 +123,7 @@ impl Launcher {
         self.follow_rows(ui, seen, &plan);
     }
 
-    fn arrange(&mut self, ui: &Ui, wide: bool) -> Plan {
+    fn arrange(&mut self, ui: &Ui, wide: bool) -> Rc<Plan> {
         let leads = self.leads().into_iter();
         let leads: HashMap<_, _> = leads.map(|lead| (lead.place, lead.name)).collect();
         let view = View {

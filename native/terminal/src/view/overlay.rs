@@ -7,7 +7,8 @@ use crate::{
     ui::{Symbol, edges::edges, motion::Curve},
 };
 use egui::{
-    Align, Area, Context, Id, Key, LayerId, Modifiers, Order, Rect, Sense, Vec2, ViewportId, vec2,
+    Align, Area, Context, Event, Id, Key, LayerId, Modifiers, Order, RawInput, Rect, Sense, Vec2,
+    ViewportId, vec2,
 };
 use std::{sync::Arc, time::Duration};
 use taffy::prelude::{AlignItems, Dimension, FlexDirection, JustifyContent};
@@ -63,6 +64,23 @@ struct Keys {
     before: Option<Id>,
     /// The field that still has to get the focus.
     start: Option<Id>,
+    /// The last frame that showed it, and whether someone did something in
+    /// that frame that can close it.
+    frame: u64,
+    acted: bool,
+    /// What had the focus at the end of its last pass.
+    last: Option<Id>,
+}
+
+/// What a dialog leaves behind. The page below it gets its keys back only one
+/// frame later.
+#[derive(Clone, Default)]
+struct Left {
+    /// The frame that brought these words.
+    frame: u64,
+    words: Vec<Event>,
+    /// The keys that went down in the dialog, as long as someone holds them.
+    held: Vec<Key>,
 }
 
 /// A dialog has the keys for itself. What had them before gets them back when
@@ -73,6 +91,8 @@ fn keep_keys(ctx: &Context, layer: LayerId, start: Option<Id>) {
     let known = |id| ctx.read_response(id).map(|known| known.layer_id);
     let focused = ctx.memory(|memory| memory.focused());
     let before = focused.filter(|id| known(*id) != Some(layer));
+    let frame = ctx.cumulative_frame_nr();
+    let acted = ctx.input(|input| input.raw.events.iter().any(acts));
     let keys = ctx.data_mut(|data| {
         let open = data.get_temp_mut_or_default::<Open>(list);
         let at = open.0.iter().position(|keys| keys.layer == layer);
@@ -83,11 +103,18 @@ fn keep_keys(ctx: &Context, layer: LayerId, start: Option<Id>) {
                 pass,
                 before,
                 start,
+                frame: 0,
+                acted: false,
+                last: None,
             });
             open.0.len() - 1
         });
         let keys = &mut open.0[at];
         keys.pass = pass;
+        // The second pass of a frame has no events.
+        if keys.frame != frame {
+            (keys.frame, keys.acted) = (frame, acted);
+        }
         // Fields are not ready in the first pass of a new area.
         if focused == keys.start || pass > keys.opened + 3 {
             keys.start = None;
@@ -109,6 +136,17 @@ fn keep_keys(ctx: &Context, layer: LayerId, start: Option<Id>) {
     if !ctx.data(|data| data.get_temp::<bool>(watched).unwrap_or_default()) {
         ctx.data_mut(|data| data.insert_temp(watched, true));
         ctx.on_end_pass("dialogs", Arc::new(give_back_keys));
+    }
+}
+
+/// Someone can close a dialog with that.
+fn acts(event: &Event) -> bool {
+    match event {
+        Event::Key { key, pressed, .. } => *pressed && matches!(key, Key::Enter | Key::Escape),
+        Event::PointerButton { .. } | Event::Touch { .. } => true,
+        #[cfg(feature = "terminal-accessibility")]
+        Event::AccessKitActionRequest(_) => true,
+        _ => false,
     }
 }
 
@@ -162,25 +200,138 @@ fn give_back_keys(ctx: &Context) {
     }
     let list = Id::new(("dialogs-open", ctx.viewport_id()));
     let pass = ctx.cumulative_pass_nr();
-    let gone: Vec<Keys> = ctx.data_mut(|data| {
+    let focused = ctx.memory(|memory| memory.focused());
+    let (gone, alone) = ctx.data_mut(|data| {
         let open = data.get_temp_mut_or_default::<Open>(list);
         let all = std::mem::take(&mut open.0);
-        let (still, gone) = all.into_iter().partition(|keys| keys.pass >= pass);
+        let (still, gone): (Vec<_>, Vec<_>) = all.into_iter().partition(|keys| keys.pass >= pass);
         open.0 = still;
-        gone
+        open.0.iter_mut().for_each(|keys| keys.last = focused);
+        (gone, open.0.is_empty())
     });
+    let of_gone = |id| {
+        let known = ctx.read_response(id);
+        known.is_none_or(|known| gone.iter().any(|keys| keys.layer == known.layer_id))
+    };
+    if alone && gone.iter().all(|keys| keys.last.is_none_or(of_gone)) {
+        leave(ctx, &gone);
+    }
     let Some(before) = gone.iter().find_map(|keys| keys.before) else {
         return;
     };
     // Something else can have taken the focus meanwhile.
-    let focused = ctx.memory(|memory| memory.focused());
-    let free = focused.is_none_or(|id| {
-        let known = ctx.read_response(id);
-        known.is_none_or(|known| gone.iter().any(|keys| keys.layer == known.layer_id))
-    });
-    if free {
+    if focused.is_none_or(of_gone) {
         ctx.memory_mut(|memory| memory.request_focus(before));
         ctx.request_repaint();
+    }
+}
+
+/// This pass was the first one without these dialogs, and nothing below them
+/// got its keys. Someone who closed one types for the page by now. A dialog
+/// that closes by itself can still have a letter coming, so that goes nowhere.
+fn leave(ctx: &Context, gone: &[Keys]) {
+    let frame = ctx.cumulative_frame_nr();
+    let closed = |keys: &Keys| keys.acted && frame == keys.frame + 1;
+    let closed = gone.iter().any(closed);
+    let (words, held) = ctx.input(|input| {
+        // A key that went down in this frame is not from the dialog.
+        let older = |down: &&Key| {
+            !input.events.iter().any(|event| {
+                matches!(event, Event::Key { key, pressed: true, repeat: false, .. } if key == *down)
+            })
+        };
+        let words = closed.then(|| late_words(&input.events));
+        let held: Vec<_> = input.keys_down.iter().filter(older).copied().collect();
+        (words.unwrap_or_default(), held)
+    });
+    if words.is_empty() && held.is_empty() {
+        return;
+    }
+    let left = Left { frame, words, held };
+    // Asked before, because it takes the same lock.
+    let id = left_behind(ctx.viewport_id());
+    ctx.data_mut(|data| data.insert_temp(id, left));
+    ctx.request_repaint();
+}
+
+/// The letters of a frame up to the first key that is more than one. Another
+/// Enter can still be for the dialog.
+fn late_words(events: &[Event]) -> Vec<Event> {
+    let mut words = Vec::new();
+    let mut events = events.iter().peekable();
+    while let Some(event) = events.next() {
+        match event {
+            Event::Key {
+                pressed: true,
+                repeat: true,
+                ..
+            } => drop(events.next_if(|next| matches!(next, Event::Text(_)))),
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => match events.peek() {
+                // The terminal needs only the text of a letter.
+                Some(Event::Text(_)) => {}
+                _ if matches!(key, Key::Enter | Key::Escape)
+                    || modifiers.alt
+                    || modifiers.ctrl
+                    || modifiers.command =>
+                {
+                    break;
+                }
+                _ => words.push(event.clone()),
+            },
+            Event::Text(_) | Event::Paste(_) => words.push(event.clone()),
+            Event::Copy | Event::Cut => break,
+            _ => {}
+        }
+    }
+    words
+}
+
+fn left_behind(window: ViewportId) -> Id {
+    Id::new(("dialog-left", window))
+}
+
+/// Runs before egui sees the input of a frame. What someone typed right after
+/// they closed a dialog comes with this frame, when `types` says that the page
+/// below takes it now. A key that went down in the dialog stays out of the page
+/// until someone lets it go.
+pub fn after_dialog(ctx: &Context, input: &mut RawInput, types: impl FnOnce() -> bool) {
+    let place = left_behind(ctx.viewport_id());
+    let left = ctx.data_mut(|data| data.remove_temp::<Left>(place));
+    let Some(Left {
+        frame,
+        words,
+        mut held,
+    }) = left
+    else {
+        return;
+    };
+    ctx.input(|input| held.retain(|key| input.keys_down.contains(key)));
+    let mut led = false;
+    input.events.retain(|event| match event {
+        Event::Key { key, pressed, .. } => {
+            if !pressed {
+                held.retain(|held| held != key);
+            }
+            led = *pressed && held.contains(key);
+            !led
+        }
+        Event::Text(_) => !std::mem::take(&mut led),
+        _ => true,
+    });
+    if !words.is_empty() && ctx.cumulative_frame_nr() == frame + 1 && types() {
+        input.events.splice(0..0, words);
+    }
+    if !held.is_empty() {
+        let left = Left {
+            held,
+            ..Left::default()
+        };
+        ctx.data_mut(|data| data.insert_temp(place, left));
     }
 }
 
@@ -645,16 +796,23 @@ mod tests {
         end: impl Fn(&Context),
     ) -> Vec<&'static str> {
         let mut closed = Vec::new();
-        let input = RawInput {
+        let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 700.))),
             events,
             focused: true,
             ..Default::default()
         };
+        let page = Id::new("page");
+        let types = || ctx.memory(|memory| memory.focused()) == Some(page);
+        after_dialog(ctx, &mut input, types);
         let _ = ctx.run(input, |ctx| {
             crate::view::page(ctx, |ui| {
                 let mut words = String::new();
-                ui.add(egui::TextEdit::singleline(&mut words).id(Id::new("page")));
+                ui.add(egui::TextEdit::singleline(&mut words).id(page));
+                ctx.data_mut(|data| {
+                    let all = data.get_temp_mut_or_default::<String>(page);
+                    all.push_str(&words);
+                });
             });
             for name in open {
                 let mut words = String::new();
@@ -713,6 +871,85 @@ mod tests {
         settle(&[]);
         assert_eq!(focused(), Some(page));
         assert!(!under_dialog(&ctx));
+    }
+
+    fn key(key: Key, pressed: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// Someone typed in the page, and a dialog opened over it.
+    fn over_page() -> Context {
+        let ctx = Context::default();
+        crate::theme::apply_desktop_style(&ctx);
+        fields(&ctx, &[], Vec::new());
+        ctx.memory_mut(|memory| memory.request_focus(Id::new("page")));
+        let open: [&[&'static str]; 2] = [&[], &["one"]];
+        for open in open {
+            for _ in 0..5 {
+                fields(&ctx, open, Vec::new());
+            }
+        }
+        ctx
+    }
+
+    /// What reached the page.
+    fn typed(ctx: &Context) -> String {
+        let words = ctx.data(|data| data.get_temp::<String>(Id::new("page")));
+        words.unwrap_or_default()
+    }
+
+    #[test]
+    fn letters_right_after_a_dialog_reach_the_page_that_gets_its_keys_back() {
+        let down = |which, text: &str| [key(which, true), Event::Text(text.into())];
+        let (a, b) = (down(Key::A, "a"), down(Key::B, "b"));
+        let enter = [true, false].map(|pressed| key(Key::Enter, pressed));
+        let after = |last: &[&[Event]], next: &[&[Event]]| {
+            let ctx = over_page();
+            fields(&ctx, &["one"], last.concat());
+            // The page has no keys yet in the first frame without the dialog.
+            fields(&ctx, &[], next.concat());
+            fields(&ctx, &[], down(Key::C, "c").to_vec());
+            typed(&ctx)
+        };
+        assert_eq!(after(&[&enter], &[&a, &b]), "abc");
+        let click = [true, false].map(|pressed| Event::PointerButton {
+            pos: pos2(5., 5.),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        assert_eq!(after(&[&click], &[&a, &b]), "abc");
+        // It closed by itself, and someone was still typing in it.
+        assert_eq!(after(&[], &[&a, &b]), "c");
+        assert_eq!(after(&[&a], &[&b]), "c");
+        // What came with the Enter was for the dialog too.
+        assert_eq!(after(&[&enter, &a], &[]), "c");
+        // So can be another Enter, and all after it.
+        assert_eq!(after(&[&enter], &[&a, &enter, &b]), "ac");
+        // Someone holds a letter down since the dialog.
+        assert_eq!(after(&[&a, &enter], &[&a, &b]), "bc");
+    }
+
+    #[test]
+    fn a_key_that_went_down_in_a_dialog_stays_out_of_the_page() {
+        let ctx = over_page();
+        fields(&ctx, &["one"], vec![key(Key::Enter, true)]);
+        for _ in 0..3 {
+            // The Enter would take the cursor out of the field.
+            fields(&ctx, &[], vec![key(Key::Enter, true)]);
+        }
+        let focused = || ctx.memory(|memory| memory.focused());
+        assert_eq!(focused(), Some(Id::new("page")));
+        fields(&ctx, &[], vec![key(Key::Enter, false)]);
+        assert_eq!(focused(), Some(Id::new("page")));
+        fields(&ctx, &[], vec![key(Key::Enter, true)]);
+        assert_eq!(focused(), None);
     }
 
     #[test]

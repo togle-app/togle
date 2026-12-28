@@ -1,5 +1,6 @@
 mod blink;
 mod colors;
+mod composed;
 mod cursor;
 mod links;
 mod paint;
@@ -12,6 +13,7 @@ mod shapes;
 use crate::Rgb;
 use crate::{Frame, terminal_look::TerminalLook, ui::Density};
 pub(crate) use colors::readable;
+pub use composed::{draw_composed, words_at};
 use egui::{FontId, Pos2, Vec2};
 pub use links::LinkAction;
 pub use reflow::Reflow;
@@ -121,6 +123,16 @@ pub fn overflow(ui: &egui::Ui, frame: &Frame, room: f32) -> f32 {
         None => frame.rows.iter().rposition(used).unwrap_or_default(),
     };
     ((last + 1) as f32 * row - room).max(0.)
+}
+
+/// Under a question, show the bottom of the original terminal at normal
+/// size, including the status line. Keep the cursor visible if it moved up.
+pub fn below_question(ui: &egui::Ui, frame: &Frame, room: f32) -> f32 {
+    let height = Letters::of(ui, Density::Desktop).cell(ui).y;
+    let offset = (frame.rows.len() as f32 * height - room).max(0.);
+    frame
+        .cursor
+        .map_or(offset, |(_, y)| offset.min(f32::from(y) * height))
 }
 
 /// The same when a certain row has to be in view as well.
@@ -276,25 +288,7 @@ pub fn draw_interactive_terminal(
         link: &mut link,
     };
     let response = drawing.show(ui, hands);
-    if grid.typing && response.has_focus() {
-        words_at_cursor(ui, grid, response.rect);
-    }
     (response, link)
-}
-
-/// Where the system shows the words that a person is still composing.
-fn words_at_cursor(ui: &egui::Ui, grid: &Grid<'_>, rect: egui::Rect) {
-    let Some((x, y)) = grid.frame.cursor else {
-        return;
-    };
-    let cell = grid.cell(ui);
-    let place = rect.min + Vec2::new(f32::from(x), f32::from(y)) * cell;
-    ui.ctx().output_mut(|output| {
-        output.ime = Some(egui::output::IMEOutput {
-            rect,
-            cursor_rect: egui::Rect::from_min_size(place, Vec2::new(1., cell.y)),
-        });
-    });
 }
 
 /// As wide as the page, and as high as it needs to be.
@@ -628,6 +622,9 @@ fn describe_terminal(
             text.push_str(cell_text(row, x));
         }
         text.truncate(text.trim_end_matches(' ').len());
+    }
+    if crate::ui::reader::waits(ctx, response.id, &text) {
+        return;
     }
     let galley = ctx.fonts_mut(|fonts| {
         let mut layout = egui::text::LayoutJob::simple(

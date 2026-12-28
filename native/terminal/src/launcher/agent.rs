@@ -85,6 +85,8 @@ impl Launcher {
             if let Some(session) = self.sessions.iter().find(|session| session.id == id) {
                 workspace.heading = self.agents.heading(session);
                 workspace.heading.tasks = self.tasks.linked_to(id);
+            } else if let Some(heading) = self.account_agents.heading(id) {
+                workspace.heading = heading;
             }
             workspace.heading.computer = computer;
             (Place::Local(id), window.header(ctx, around))
@@ -138,7 +140,7 @@ impl Launcher {
             return;
         }
         self.desk.stay();
-        self.desk.draw();
+        self.desk.draw(ctx);
         self.mark_seen(ctx, self.in_sight());
         if let Some((_, window)) = &mut self.desk.active {
             let before = window.master_process();

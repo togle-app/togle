@@ -332,6 +332,7 @@ pub(super) fn shown<'a>(
         what: "inbox".to_owned(),
         why: None,
         list: Default::default(),
+        recover: Vec::new(),
     });
 
     let open = inbox
@@ -396,6 +397,8 @@ pub(super) fn shown<'a>(
             .iter()
             .filter_map(|one| trouble(one.computer, one.check))
             .collect(),
+        // A phone has no profile or folder of a computer's check.
+        recovery: Vec::new(),
         groups,
         nothing,
         nobody,

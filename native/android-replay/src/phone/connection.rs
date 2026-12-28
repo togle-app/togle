@@ -77,7 +77,62 @@ pub(super) fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         }
         Operation::Status => {}
     }
-    kept(&vault, root, session, scope, recovery_failed)
+    let signed_in = session.is_some();
+    let update = kept(&vault, root, session, scope.clone(), recovery_failed)?;
+    if signed_in {
+        // A missing directory must never delay sign-in, pairing, or the
+        // first session list. A signed-out phone has nothing to publish.
+        let _ = std::thread::Builder::new()
+            .name("togle-phone-name".into())
+            .spawn(move || {
+                let _ = register_name(&vault, &account, &scope, origin, None);
+            });
+    }
+    Ok(update)
+}
+
+/// Use the account of this particular pairing, even if the sign-in
+/// changes while the Add device sheet is looking up other installations.
+pub(super) fn account_computers(root: &Path, user: &str) -> Result<Vec<String>> {
+    let origin = ACCOUNT.context("No account endpoint")?;
+    let account = Account::new(origin, PUBLIC.context("No account key")?)?;
+    let scope = device_scope(origin, RELAY.context("No relay endpoint")?);
+    let vault = services::vault(root)?;
+    let names = register_name(&vault, &account, &scope, origin, Some(user))?;
+    Ok(names
+        .into_iter()
+        .filter(|name| !name.phone)
+        .map(|row| row.name)
+        .collect())
+}
+
+fn register_name(
+    vault: &Vault,
+    account: &Account,
+    scope: &str,
+    origin: &str,
+    user: Option<&str>,
+) -> Result<Vec<togle_session::AccountDevice>> {
+    let at = now()?;
+    let saved = saved_session(vault, account)?.context("Sign in first")?;
+    ensure!(user.is_none_or(|u| u == saved.user()), "Account changed");
+    let session = current(vault, account, saved, at)?.context("Sign in first")?;
+    let mut name = super::phone_name().to_owned();
+    if let Some(data) = vault.read(Record::Membership)?
+        && let Ok((identity, joined)) = JoinedDevice::restore(&data, scope, at)
+        && joined.relay_pass.account_id() == session.user()
+    {
+        let me = identity.public_keys().device;
+        if let Some(pass) = joined.roster.trusted(&me, at) {
+            name = joined
+                .roster
+                .display_names(at)
+                .display(&me, &pass.name)
+                .to_owned();
+        }
+    }
+    let service = togle_native_reach::Service::new(scope, origin);
+    Ok(account.device_names(&session, at, &service, &name, true)?)
 }
 
 /// The relay of this build. No other channel has an address of this one.
@@ -375,10 +430,10 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
             let result = reader.geni(serde_json::to_value(&request)?)?;
             Ok(Update::Geni(host, request, serde_json::from_value(result)?))
         }
-        Operation::Chat(host, task) => Ok(match shared(reader.chat(&task))? {
-            Some(chat) => Update::Chat(host, chat.into()),
-            None => Update::ChatUnshared(host, task),
-        }),
+        Operation::Chat(host, task) => {
+            let chat = reader.chat(&task);
+            chat_update(host, task, chat)
+        }
         Operation::EarlierRuns(host, query) => {
             let runs = reader.earlier_runs(&query)?;
             Ok(Update::EarlierRuns(host, query.target.id, runs))
@@ -466,6 +521,14 @@ pub(super) fn remote_operation(reader: &mut DeviceReader, operation: Operation) 
         }
         _ => unreachable!("Expected a paired device action"),
     }
+}
+
+/// What a page gets for its read of a conversation.
+pub(super) fn chat_update(host: String, task: String, chat: Result<DeviceChat>) -> Result<Update> {
+    Ok(match shared(chat)? {
+        Some(chat) => Update::Chat(host, chat.into()),
+        None => Update::ChatUnshared(host, task),
+    })
 }
 
 /// A conversation, or nothing when its computer does not share it any more.

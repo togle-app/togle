@@ -37,6 +37,26 @@ fn archive() -> Result<Archive> {
 
 #[test]
 fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -> Result<()> {
+    answers_a_question(QuestionEditor::Open)
+}
+
+#[test]
+fn an_answer_is_not_entered_after_the_program_ended() -> Result<()> {
+    answers_a_question(QuestionEditor::Ended)
+}
+
+#[test]
+fn a_narrow_codex_editor_can_confirm_an_answer_while_compacting() -> Result<()> {
+    answers_a_question(QuestionEditor::Narrow)
+}
+
+enum QuestionEditor {
+    Open,
+    Ended,
+    Narrow,
+}
+
+fn answers_a_question(editor: QuestionEditor) -> Result<()> {
     use crate::cli::{Journal, requests::Requests, scripted::screen};
     use crate::process::Stage;
     use std::sync::Arc;
@@ -82,10 +102,16 @@ fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -
         })
     };
     writeln!(file, "{}", row("event_msg", json!({"type":"task_started"})))?;
+    let narrow = matches!(editor, QuestionEditor::Narrow);
+    let title = if narrow {
+        "Which part of the window misses clicks? Describe where the pointer was, what you clicked, and what you expected to happen when you released the button."
+    } else {
+        "Second?"
+    };
     let ask = row(
         "response_item",
         json!({"type":"function_call","name":"request_user_input_async",
-        "call_id":"call_one","arguments":r#"{"questions":[{"title":"First?"},{"title":"Second?"}]}"#}),
+        "call_id":"call_one","arguments":json!({"questions":[{"title":"First?"},{"title":title}]}).to_string()}),
     );
     writeln!(file, "{ask}")?;
     let mut tracker = togle_session::codex_questions::Questions::default();
@@ -94,11 +120,16 @@ fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -
     assert_eq!(status, AgentStatus::Waiting);
     assert_eq!(chat.pending.len(), 2);
     let cards = &chat.pending;
+    let choice = if narrow {
+        "Clicks miss in one area, regardless of what is there"
+    } else {
+        "Yes"
+    };
     let answer = |i: usize| {
         let Asked::Questions { questions } = &cards[i].prompt else {
             panic!("question")
         };
-        [(questions[0].id.clone(), "Yes".to_owned())]
+        [(questions[0].id.clone(), choice.to_owned())]
     };
     assert!(journal.answer(cards[0].id, &answer(1)).is_err());
     let old = tracker.pending()[0].reply("Answered elsewhere");
@@ -114,21 +145,65 @@ fn a_live_resumed_codex_pty_rechecks_the_question_and_enters_only_its_answer() -
     assert!(journal.answer(cards[0].id, &answer(0)).is_err());
     assert!(typed.try_recv().is_err());
     let shown = stage.clone();
+    let first = journal.outgoing()?;
+    // Nobody else answers meanwhile.
+    assert!(journal.outgoing().is_err());
+    if matches!(editor, QuestionEditor::Ended) {
+        let worker = std::thread::spawn(move || {
+            typed.recv_timeout(Duration::from_secs(3)).unwrap();
+            shown.end();
+            typed
+        });
+        assert!(first.answer(cards[1].id, &answer(1)).is_err());
+        let typed = worker.join().unwrap();
+        assert!(typed.try_recv().is_err(), "Enter came after its end");
+        return Ok(());
+    }
     let worker = std::thread::spawn(move || {
         let paste = typed.recv_timeout(Duration::from_secs(3)).unwrap();
-        shown.show(frame("[Pasted Content #1]"));
+        if narrow {
+            let text = std::str::from_utf8(&paste).unwrap();
+            let text = text
+                .strip_prefix("\x1b[200~")
+                .unwrap()
+                .strip_suffix("\x1b[201~")
+                .unwrap();
+            // Codex keeps the prompt mark and scrolls the first lines
+            // out of the editor as the cursor moves to the end.
+            let rows = text
+                .lines()
+                .flat_map(|line| line.as_bytes().chunks(54))
+                .map(|part| std::str::from_utf8(part).unwrap())
+                .collect::<Vec<_>>();
+            assert!(rows.len() > 5);
+            let visible = rows[rows.len() - 5..].join("\n  ");
+            let mut clipped = screen(&format!(
+                "• Compacting context (56s • esc to interrupt)\n  Making room to continue.\n──────\n› {visible}\n──────"
+            ));
+            clipped.cursor = Some(((rows.last().unwrap().len() + 2) as u16, 7));
+            // Codex 0.180 marks an editor scrolled to its end with a faint
+            // arrow at the right edge of the first visible row.
+            let scroll = clipped.rows[3].last_mut().unwrap();
+            assert!(scroll.text.trim().is_empty());
+            scroll.text = "↑".into();
+            scroll.style.flags = togle_session::CellStyle::FAINT;
+            shown.show(clipped);
+        } else {
+            shown.show(frame("[Pasted Content #1]"));
+        }
         let enter = typed.recv_timeout(Duration::from_secs(3)).unwrap();
         (paste, enter)
     });
-    journal.answer(cards[1].id, &answer(1))?;
+    first.answer(cards[1].id, &answer(1))?;
     let (paste, enter) = worker.join().unwrap();
-    let expected = tracker.pending()[1].reply("Yes");
+    let expected = tracker.pending()[1].reply(choice);
     assert_eq!(
         String::from_utf8(paste)?,
         format!("\x1b[200~{expected}\x1b[201~")
     );
     assert_eq!(enter, b"\r");
-    assert!(journal.answer(cards[1].id, &answer(1)).is_err());
+    let second = journal.outgoing()?;
+    assert!(second.answer(cards[1].id, &answer(1)).is_err());
     assert!(journal.chat().pending.is_empty());
     Ok(())
 }

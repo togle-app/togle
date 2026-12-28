@@ -295,7 +295,7 @@ fn check_schedule(
     host.tick_jobs();
     let initial = result(host, confirmed.id).unwrap();
     assert_eq!(initial.state, JobState::Working, "{initial:?}");
-    assert!(host.workspace.due(at).is_none());
+    assert!(host.workspace.due(at, &Default::default()).is_none());
     wait(
         || {
             host.tick_jobs();

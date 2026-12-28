@@ -2,7 +2,7 @@
 //! of the cursor. How a box is told from other text follows the host's
 //! cli/prompt.
 use super::words::{BREAK, FILL, WRAP, Words, starts_row};
-use std::iter;
+use std::{iter, ops::Range};
 use togle_session::{Cell, CellStyle, ColorSource, Frame, Rgb};
 use unicode_width::UnicodeWidthStr as _;
 
@@ -68,6 +68,8 @@ pub(super) struct Place {
 const FOOT: usize = 3;
 /// Claude Code lists its helper agents under that.
 const HELPERS: usize = 24;
+/// A program asks something in this many of its last rows.
+const ASKED: usize = 10;
 
 pub(super) fn blank(cell: &Cell) -> bool {
     cell.text.chars().all(char::is_whitespace)
@@ -139,10 +141,104 @@ fn credential_prompt(text: &str) -> bool {
             .any(|word| matches!(word, "pin" | "otp" | "2fa" | "mfa" | "token"))
 }
 
+/// Whether a command on these rows can have switched the echo off. The prompt
+/// of the shell looks the same after it.
+pub(super) fn mutes<'a>(mut rows: impl Iterator<Item = &'a Vec<Cell>>) -> bool {
+    rows.any(|row| line(row).contains("stty"))
+}
+
 /// The last row that has something in it.
 fn last_row(rows: &[Vec<Cell>]) -> Option<usize> {
     rows.iter()
         .rposition(|row| row.iter().any(|cell| !blank(cell)))
+}
+
+/// A row of a numbered list that has the mark of the choice.
+fn listed(row: &str) -> bool {
+    let choice = row
+        .trim_start_matches(['│', '┃', '╎', ' '])
+        .strip_prefix(['❯', '›', '»', '>']);
+    choice.is_some_and(|choice| {
+        let mut letters = choice.trim_start().chars();
+        letters.next().is_some_and(|letter| letter.is_ascii_digit())
+            && matches!(letters.next(), Some('.' | ')'))
+    })
+}
+
+/// Whether Codex takes a message in a box without lines. That is a bold mark
+/// between blank rows, above the state of the program. The host's cli/prompt
+/// has the same rule.
+///
+/// › words
+///
+///   gpt-5.4 · D:\plan
+pub(super) fn open_box(frame: &Frame) -> bool {
+    const CHOICES: [&str; 4] = ["enter submit", "enter to ", "esc to cancel", "f fork"];
+    let rows = &frame.rows;
+    let (Some((col, row)), Some(last)) = (frame.cursor, last_row(rows)) else {
+        return false;
+    };
+    let (col, row) = (usize::from(col), usize::from(row));
+    let foot = &rows[last.saturating_sub(1)..=last];
+    let asks = |row: &Vec<Cell>| {
+        let row = line(row);
+        CHOICES.iter().any(|choice| row.contains(choice))
+    };
+    let Some(mut bottom) = rows.len().checked_sub(3).filter(|_| !foot.iter().any(asks)) else {
+        return false;
+    };
+    let empty = |y: usize| rows[y].iter().all(blank);
+    let indented = |y: usize| rows[y].iter().take(2).all(blank);
+    let marked = |y: usize| rows[y].first().is_some_and(|cell| cell.text == "›");
+    while bottom > row && bottom + 5 > rows.len() && indented(bottom) && !empty(bottom) {
+        bottom -= 1;
+    }
+    if row >= bottom || col < 2 || !empty(bottom) {
+        return false;
+    }
+    let state = indented(bottom + 1) && line(&rows[bottom + 1]).contains(" · ")
+        || line(&rows[rows.len() - 1]).ends_with("? for shortcuts");
+    let mut above = (0..=row).rev().take_while(|&y| indented(y) || marked(y));
+    let first = above.find(|&y| marked(y));
+    state
+        && first.is_some_and(|first| {
+            first > 0
+                && empty(first - 1)
+                && rows[first][0].style.has(CellStyle::BOLD)
+                && !listed(&line(&rows[first]))
+        })
+}
+
+/// Whether the last rows ask for a choice, a permission or a sign-in. The
+/// host's cli/prompt looks for the same words.
+pub(super) fn asks(rows: &[Vec<Cell>]) -> bool {
+    const WORDS: [&str; 20] = [
+        "do you trust",
+        "do you want to",
+        "yes, proceed",
+        "allow once",
+        "allow this",
+        "approve this",
+        "confirm to continue",
+        "select an option",
+        "enter to confirm",
+        "enter to continue",
+        "enter to select",
+        "enter to submit answer",
+        "esc to cancel",
+        "esc to deny",
+        "esc to reject",
+        "choose a login",
+        "sign in with",
+        "enter the code",
+        "(y/n)",
+        "[y/n]",
+    ];
+    let end = last_row(rows).map_or(0, |last| last + 1);
+    rows[end.saturating_sub(ASKED)..end].iter().any(|row| {
+        let row = line(row);
+        listed(&row) || WORDS.iter().any(|words| row.contains(words))
+    })
 }
 
 /// How long the line is that edges a box. It can carry a title.
@@ -181,9 +277,19 @@ fn hint(cells: &[Cell]) -> bool {
 }
 
 impl Place {
-    fn find(rows: &[Vec<Cell>], cursor: Option<(usize, usize)>) -> Option<Self> {
+    pub fn find(rows: &[Vec<Cell>], cursor: Option<(usize, usize)>) -> Option<Self> {
         let last = last_row(rows)?;
         Self::edged(rows, last).or_else(|| Self::hermes(rows, last, cursor))
+    }
+
+    /// The rows of the message.
+    pub fn rows(&self) -> Range<usize> {
+        self.top..self.bottom
+    }
+
+    /// Whether a letter in this cell belongs to the message.
+    pub fn holds(&self, (x, y): (usize, usize)) -> bool {
+        self.rows().contains(&y) && x >= self.left
     }
 
     /// ──────────
@@ -512,6 +618,20 @@ impl Spot {
         // when it has said nothing. An editor has something below.
         let silent = words.trim().is_empty() && self.last;
         self.place().is_none() && (silent || asks.iter().any(|ask| words.contains(ask)))
+    }
+
+    /// The cells of a shell prompt with nothing behind it. Many programs have
+    /// a bare `$` or `>`, so only one with a name or a folder counts.
+    pub fn prompt(&self) -> Option<&[Cell]> {
+        let known = self.place().is_none() && self.last && !self.secret();
+        let col = self.col.filter(|_| known)?;
+        let (prompt, rest) = (self.cells.get(..col)?, self.cells.get(col..)?);
+        let mark = prompt.iter().rfind(|cell| !blank(cell))?;
+        let named = |cell: &&Cell| cell.text.chars().any(char::is_alphanumeric);
+        (matches!(mark.text.as_str(), "$" | "%" | "#" | ">" | "❯")
+            && prompt.iter().filter(named).count() >= 3
+            && rest.iter().all(blank))
+        .then_some(prompt)
     }
 
     fn stand(&mut self, rows: &[Vec<Cell>], y: usize) {

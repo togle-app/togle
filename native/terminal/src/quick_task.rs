@@ -761,6 +761,7 @@ mod tests {
 
     fn setup() -> LocalSetup {
         LocalSetup {
+            can_delete_profiles: false,
             agents: Provider::ALL
                 .into_iter()
                 .map(|provider| InstalledAgent {

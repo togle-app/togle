@@ -596,6 +596,7 @@ impl Scene {
                 mailbox: self.mailbox,
                 compose: true,
                 trouble,
+                recovery: Vec::new(),
                 groups,
                 nothing,
                 nobody: self.nobody.then(|| Connect {
@@ -605,6 +606,7 @@ impl Scene {
                         "Connect your inbox".into(),
                         "Choose an account for your tools.".into(),
                     ),
+                    recover: Vec::new(),
                 }),
                 summary: !self.nobody,
             },

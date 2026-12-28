@@ -26,6 +26,25 @@ function extraTask(s){
  s.tasks.push({id:'checkout-copy',account:'work',host:'pc',status:'todo',title:'Proofread the checkout summary',prompt:'Check the revised labels.',time:'now'})
 }
 export const fixtures={
+ codexMail:s=>{
+  const email=structuredClone(s.agents.find(a=>a.id==='home').tools.mail)
+  s.agents.push({id:'personal-email',profile:'personal-codex',host:'pc',project:'experiments',name:'Codex',tools:{mail:email}})
+  if(!bind(s,'personal',{mail:'personal-email'}))return false
+  s.bindings.work={cal:s.bindings.work.cal}
+  email.issue='missing'
+  email.appOnly=true
+  // Two connected Gmail links. No choice inferred from list order.
+  email.links=[
+   {id:'secondary',address:'alex.team@example.net',source:email.source,items:[]},
+   {id:'primary',address:'alex.m@example.net',source:email.source}
+  ]
+ },
+ emailAccess:s=>{
+  s.bindings.work={cal:s.bindings.work.cal}
+  s.agents.find(a=>a.id==='home').tools.mail.issue='expired'
+ },
+ partialMail:s=>{s.agents.find(a=>a.id==='home').tools.mail.issue='missing'},
+ calendarAccess:s=>{s.agents.find(a=>a.id==='home').tools.cal.issue='expired'},
  freeGuest:s=>{s.liveAI=null;signIn(s,'desk',false)},
  directTeam:s=>{
   fixtures.freeGuest(s)

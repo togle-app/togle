@@ -568,6 +568,8 @@ impl Agenda {
             .map(|words| Trouble {
                 missing: words.clone(),
                 words,
+                // A phone has no profile or folder of a computer's check.
+                recover: None,
             })
             .collect();
         let dates = |form: &str| format!("{} – {}", days[0].format(form), days[6].format(form));

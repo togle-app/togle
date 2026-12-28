@@ -1,13 +1,15 @@
 import React,{useState} from 'react'
 import {ThreadLink} from './conversation-history'
 import {ManageArea} from './account-panel'
-import {RouteLine,problem} from './agents'
+import {RouteLine} from './agents'
 import {canAct,inspect,execute,prepareBrief,briefStatus,shareBrief,calendarVersion,writeReview} from './mcp'
 import {selectedSources,SourceLinks} from './sources'
 import {accounts,people,visible,relative,niceDate,offsetDate,appointments,conflict,range,time,times,scheduleDefaults,uid} from './model'
 import {Week} from './week'
 import {savePreference} from './projects'
 import {Connect} from './inbox'
+import {failedSources} from './source-recovery.js'
+import {SourceNotice} from './source-recovery.jsx'
 import {RecapActions} from './goals.jsx'
 import {MeetingActions,LocalTranscript} from './live.jsx'
 import {useDesk,MobileActions,Top,I,Choice,Seg,Btn,Empty,Badge,Avatar,People,Orb,Field,Modal,Toggle} from './ui'
@@ -30,7 +32,7 @@ export function Meetings(){
   draft.at=times(s,draft.day,30,null,[]).find(x=>!x.reason&&x.at>=600)?.at||840
   show('invite',{event:draft,more:true})
  }
- const trouble=Object.keys(accounts).map(id=>inspect(s,id,'cal')).filter(r=>r.id&&r.issue&&r.issue!=='denied'&&(v.calScope==='all'||v.calScope===r.account))
+ const trouble=failedSources(s,['cal'],v.calScope)
  const wide=!narrow&&remain-railWidth>=745
  const grid=wide&&week&&cal.length>0
  function changeView(calMode,day=v.day){
@@ -67,8 +69,8 @@ export function Meetings(){
  <div className="week"><div className="row"><b>{offsetDate(v.day).toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'})}</b><span className="grow"/><Btn kind="quiet" onClick={()=>changeDay(0)}>Today</Btn><Btn label="Previous week" icon="left" disabled={v.day<=-13} onClick={()=>changeDay(v.day-7)}/><Btn label="Next week" icon="right" disabled={v.day>20} onClick={()=>changeDay(v.day+7)}/></div>
  {!week&&<div className="days">{days.map(day=><button title={niceDate(day)} key={day} onClick={()=>changeDay(day)} aria-pressed={day===v.day} className={day===v.day?'today':''}><small>{['Mo','Tu','We','Th','Fr','Sa','Su'][((day+8)%7+7)%7]}</small><b>{offsetDate(day).getUTCDate()}</b><i className={list.some(e=>e.day===day)?'has-day':''}/></button>)}</div>}
  {week&&<small>{niceDate(days[0])} – {niceDate(days.at(-1))}</small>}</div>
- {trouble.map(r=><button className="warning box-link" key={r.account} onClick={()=>device==='phone'?show('settings',{tab:'accounts'}):ask('Check my '+accounts[r.account].name+' calendar connection',{intent:'connect',feature:'cal',account:r.account,resume:'agenda'})}><I n="alert" s={16}/><span>{accounts[r.account].name} · {problem(s,r)}</span><I n="right" s={14}/></button>)}
- {cal.length===0?(narrow?<Connect kind="cal" account={v.calScope}/>:<div className="empty-list">Connect a calendar</div>):<>
+ {(cal.length>0||!narrow)&&trouble.map(r=><SourceNotice compact stale={r.stale} account={r.account} kind="cal" key={r.account}/>)}
+ {cal.length===0?(narrow?<Connect kind="cal" account={v.calScope}/>:trouble.length?null:<div className="empty-list">Connect a calendar</div>):<>
  {narrow&&<Btn kind="text" className="mobile-find" onClick={findTime}><Orb s={19}/>Find a time</Btn>}
  {rows.map((row,i)=><React.Fragment key={row.id}>
  {rows[i-1]?.day!==row.day&&<div className="sectionCap">{relative(row.day)} <span>{rows.filter(r=>r.day===row.day).length}</span></div>}

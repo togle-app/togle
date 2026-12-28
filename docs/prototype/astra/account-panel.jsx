@@ -1,3 +1,4 @@
+import {SourceNotice,AccountTerminalButton} from './source-recovery.jsx'
 import React,{useEffect,useRef,useState} from 'react'
 import {accounts,people,time,niceDate,range,uid} from './model.js'
 import {accountRecipient,accountRecipients,iconFor,kindOf,postAccountQuestion,roles,threadRef,validThread} from './mcp.js'
@@ -59,7 +60,7 @@ function SourceControls({r,kinds,manage=false}){
    if(!row)return null
    return <div className="direct-source" key={kind}>
     <div className="row"><I n={iconFor(kind)}/><b className="grow">{roles[kind]}</b><small>{issue?'Unavailable':row.schedule==='active'?'Scheduled':row.schedule==='paused'?'Paused':row.next}</small></div>
-    {issue?<p className="warning">{row.reason}</p>:<small>{row.latest?.failed?'Last check failed · ':''}Last update · {row.updated}{row.schedule==='active'&&' · Next '+row.next}</small>}
+    {issue?<SourceNotice account={r.account} kind={kind}/>:<small>{row.latest?.failed?'Last check failed · ':''}Last update · {row.updated}{row.schedule==='active'&&' · Next '+row.next}</small>}
     <div className="row wrap">
      <Btn kind="soft" label={'Review '+roles[kind]+' checks'} onClick={()=>show('checkStatus',{kind:r.page==='inbox'?'inbox':'calendar',account:r.account,service:kind,direct:r})}>{row.reason?'Check status':'Review checks'}</Btn>
      {manage&&device==='desk'&&<Btn kind="text" label={'Manage '+roles[kind]+' connection'} onClick={()=>show('agentRoute',{account:r.account,kind})}>Connection</Btn>}
@@ -118,12 +119,13 @@ function AccountChat({r,draft,edit}){
  const suggestions=r.page==='inbox'?[['What needs a reply?','inbox'],['Draft a reply','reply']]:
   [['What’s on my calendar today?','calendar2'],['Find 30 free minutes','clock']]
  if(!r.ready)return <div className="library-body direct-unavailable scroller grow">
-  <h3>{stateLabel(r)}</h3><p>{r.access==='offline'?'Reconnect '+s.devices[r.host].name+' to continue here.':'Review this connection to continue.'} Your question stays with this agent.</p>
+  <h3>{stateLabel(r)}</h3><p>{r.access==='offline'?'Reconnect '+s.devices[r.host].name+' to continue here. ':''}Your question stays with this agent.</p>
+  {r.inputs.filter(i=>i.issue).map(i=><SourceNotice key={i.kind} account={r.account} kind={i.kind}/>)}
   <Btn kind="soft" onClick={()=>setAccountPane(old=>({...old,controls:true}))}>Review controls</Btn>
  </div>
  return <>
   <div className="grow scroller g-chat" ref={scroller}>
-   {r.inputs.some(i=>i.issue)&&<p className="warning">{r.inputs.filter(i=>i.issue).map(i=>roles[i.kind]).join(', ')} unavailable. Results may be incomplete.</p>}
+   {r.inputs.filter(i=>i.issue).map(i=><SourceNotice key={i.kind} account={r.account} kind={i.kind}/>)}
    {!latest?<div className="g-welcome">
     <ToolMark name={r.name} s={34}/><h2>{accounts[r.account].name} · {areaNames[r.page]}</h2>
     <p>Talk directly to {r.name} on {s.devices[r.host].name}. Only this account’s {areaNames[r.page].toLowerCase()} is in scope.</p>
@@ -158,6 +160,7 @@ export function AccountPanel({hidden,fromLibrary}){
  return <aside className="geni direct-agent" aria-label={label}>
   <header className="row">{(!returnClosed||recipient)&&<Btn autoFocus icon="back" label={backLabel} onClick={backFromAccount}/>}
    <h2 className="grow ellipsis" title={label}>{label}</h2>
+   {r?.ready&&!r.inputs.some(i=>i.issue)&&<AccountTerminalButton quiet account={r.account} kind={r.inputs[0].kind}/>}
    <Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)}/>
   </header>
   {!recipient?<Recipients page={page} manage={manage}/>:!r?<div className="library-body grow" role="alert">

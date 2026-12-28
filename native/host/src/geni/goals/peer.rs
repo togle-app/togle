@@ -328,7 +328,11 @@ pub(crate) fn can_start(
 
 impl Sessions<'_> {
     /// Whether a paired computer may know about this agent at all.
-    pub(crate) fn shared(&self, journal: &crate::cli::Journal, folder: &Path) -> bool {
+    pub(crate) fn shared(
+        &self,
+        journal: &crate::cli::Journal,
+        folder: &crate::reach_setup::SharedFolder,
+    ) -> bool {
         let id = &journal.session.id;
         !self.groups.archived.contains(id)
             && !self.active_jobs.contains(id)
@@ -342,7 +346,7 @@ impl Sessions<'_> {
     pub(crate) fn share_goals(
         &self,
         setup: &mut Setup,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         fresh: Fresh<'_>,
         resting: Vec<SessionUpdate>,

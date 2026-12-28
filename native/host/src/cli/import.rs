@@ -240,6 +240,7 @@ fn new_archive(id: u64, title: &str, copy: &Copy) -> Archive {
         agent_status: None,
         working: false,
         background_job: None,
+        account_agent: false,
         can_resume: false,
         legacy_chat: false,
         cli: None,

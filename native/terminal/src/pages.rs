@@ -17,6 +17,7 @@ pub mod limits;
 pub mod live;
 pub mod partners;
 pub mod plans;
+pub mod recover;
 pub mod route;
 pub mod session;
 pub mod settings;

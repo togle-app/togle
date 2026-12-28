@@ -170,6 +170,40 @@ impl Workspace {
         Ok(job)
     }
 
+    /// Ends a run that waits for the person to choose an account. A new
+    /// connection keeps its plan to repeat after the first report.
+    pub(crate) fn await_choice(&mut self, job: u64, run: JobRun) -> Result<()> {
+        let mut records = self.records.clone();
+        let schedule = records
+            .jobs
+            .iter_mut()
+            .find(|record| record.id == job)
+            .context("This service connection is no longer available")?;
+        let current = schedule
+            .latest
+            .as_mut()
+            .filter(|current| current.id == run.id && current.state.active())
+            .context("The service check is no longer active")?;
+        *current = run;
+        self.replace(records)
+    }
+
+    /// The digest of the account that the reports of this check come from.
+    pub(crate) fn service_account(&self, id: u64) -> Option<&str> {
+        self.records.bindings.get(&id).map(String::as_str)
+    }
+
+    /// Lets this check read another account, which the person chose. The report
+    /// of the earlier one goes, because it says nothing about it.
+    pub(crate) fn forget_service_account(&mut self, id: u64) -> Result<()> {
+        let mut records = self.records.clone();
+        records.bindings.remove(&id);
+        records.reports.remove(&id);
+        records.inbox_marks.remove(&id);
+        records.inbox.remove(id);
+        self.replace(records)
+    }
+
     /// The repository that this check reads through GitHub CLI.
     pub(crate) fn github_repository(&self, id: u64) -> Option<&str> {
         let source = self.records.github.get(&id)?;
@@ -511,11 +545,10 @@ impl Workspace {
             return self.replace(records);
         }
         if let Some(binding) = report.binding {
-            if records
-                .bindings
-                .get(&job)
-                .is_some_and(|previous| previous != &binding)
-            {
+            if records.bindings.get(&job).is_some_and(|previous| {
+                // The person chose to reach the account another way.
+                previous != &binding && request.way.replaces.as_ref() != Some(previous)
+            }) {
                 run.state = JobState::Failed;
                 run.notice = Some("The connected account changed. Review the CLI profile and create a new connection.".into());
                 *previous_run = run;

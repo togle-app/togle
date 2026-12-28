@@ -3,7 +3,6 @@
 use super::shares;
 use crate::workspace::Workspace;
 use serde_json::{Value, json};
-use std::path::Path;
 use togle_session::{InboxItem, InboxTarget, InboxUpdateRef, ScheduledJob, Service, ServiceRows};
 
 const MAX_SOURCES: usize = 40;
@@ -41,7 +40,10 @@ fn line(text: &str, limit: usize) -> String {
 }
 
 impl<'a> Inbox<'a> {
-    pub(super) fn shared(workspace: &'a Workspace, folder: &Path) -> Self {
+    pub(super) fn shared(
+        workspace: &'a Workspace,
+        folder: &crate::reach_setup::SharedFolder,
+    ) -> Self {
         let mut inbox = Self {
             now: crate::workspace::now(),
             ..Self::default()

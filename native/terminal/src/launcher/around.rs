@@ -281,6 +281,7 @@ impl Launcher {
     /// The page in view. The terminal is not on the screen while a Geni
     /// session lies over it.
     pub(super) fn show_page(&mut self, ctx: &Context) {
+        self.show_check_notes(ctx);
         let covered = self.over().is_some();
         let lead = (!covered).then(|| self.leads_here()).flatten();
         match self.in_view() {
@@ -319,7 +320,7 @@ impl Launcher {
             microphone: self.preparation.microphone(),
             controls: chrome::controls(ctx, to_tray),
         };
-        for action in chrome::titlebar(ctx, &bar) {
+        for action in chrome::titlebar(ctx, &bar, self.voice.as_ref()) {
             self.follow_frame(ctx, action);
         }
     }
@@ -336,7 +337,7 @@ impl Launcher {
             microphone: None,
             controls: chrome::controls(ctx, to_tray),
         };
-        chrome::titlebar(ctx, &bar);
+        chrome::titlebar(ctx, &bar, self.voice.as_ref());
     }
 
     fn follow_frame(&mut self, ctx: &Context, action: FrameAction) {

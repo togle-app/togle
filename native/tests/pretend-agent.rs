@@ -65,6 +65,10 @@ fn main() {
     let place = env::current_exe().unwrap();
     let place = place.parent().unwrap();
     let words: Vec<_> = env::args().skip(1).collect();
+    // Like a Codex without an app server, so a check goes its usual way.
+    if words.first().is_some_and(|word| word == "app-server") {
+        exit(2);
+    }
     fs::write(place.join("words.txt"), words.join("\n")).unwrap();
     fs::write(place.join("folder.txt"), env::current_dir().unwrap().to_string_lossy().as_bytes())
         .unwrap();
@@ -80,12 +84,24 @@ fn main() {
     // The answer to a check. Anything else gets one plain line.
     let id = question.split("\"id\":\"").nth(1).and_then(|rest| rest.split('"').next());
     let answer = match id {
+        // This one says that it reaches no tool.
+        Some(id) if place.join("without.txt").exists() => {
+            let error = r#"{"code":-32001,"message":"Unavailable"}"#;
+            format!(r#"{{"jsonrpc":"2.0","id":"{id}","error":{error}}}"#)
+        }
         Some(id) => {
             let items = fs::read_to_string(place.join("items.txt")).unwrap_or("[]".into());
             let account = if question.contains("tenantId") { r#""tenantId":"made-up","# } else { "" };
             format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{{{account}"items":{items}}}}}"#)
         }
         None => "Done.".into(),
+    };
+    // A Codex run that prints its events carries the answer in one of them.
+    let answer = if words.iter().any(|word| word == "--json") {
+        let text = answer.replace('\\', "\\\\").replace('"', "\\\"");
+        format!(r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"{text}"}}}}"#)
+    } else {
+        answer
     };
     std::io::stdout().write_all(answer.as_bytes()).unwrap();
 }

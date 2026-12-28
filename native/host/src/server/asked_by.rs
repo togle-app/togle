@@ -26,6 +26,31 @@ use togle_session::{
 
 pub(super) const REFUSED: &str = "An agent opened this window or program, so it can only look. Open Togle yourself to make changes.";
 
+/// What an agent hears when it asks for an account agent, whose conversation
+/// holds mail and calendar entries.
+const ACCOUNTS: &str =
+    "This conversation belongs to an account. Only the person’s own Togle window can read it.";
+
+/// The session whose words or screen `action` reads.
+fn reads(action: &Action) -> Option<u64> {
+    match action {
+        Action::Screen { session, .. }
+        | Action::Read { session, .. }
+        | Action::CodexChat { session }
+        | Action::EarlierChat { session, .. }
+        | Action::ChatPicture { session, .. } => Some(*session),
+        _ => None,
+    }
+}
+
+/// Whether this session is the account agent of a check. A running terminal
+/// answers without the session table.
+fn of_an_account(host: &Mutex<Host>, terminals: &Terminals, session: u64) -> bool {
+    terminals
+        .of_an_account(session)
+        .unwrap_or_else(|| host.lock().unwrap().is_account_agent(session))
+}
+
 /// What everyone may ask, also a program that an agent started. The rest is for
 /// a person, so a new action belongs to the person until it stands here.
 pub fn an_agent_may(action: &Action) -> bool {
@@ -147,7 +172,12 @@ impl Checked {
 impl Line {
     /// The next request that may have an answer. It answers the refused ones
     /// itself. Nothing when the connection is over.
-    pub fn next(&mut self, host: &Mutex<Host>, stream: &mut Stream) -> Option<(Checked, Doing)> {
+    pub fn next(
+        &mut self,
+        host: &Mutex<Host>,
+        terminals: &Terminals,
+        stream: &mut Stream,
+    ) -> Option<(Checked, Doing)> {
         while let Ok(Some(request)) = read_frame::<Request<serde_json::Value>>(stream) {
             let name = request.action["action"].as_str().unwrap_or("unnamed");
             // HostInfo is a read-only probe with the same envelope across protocol versions.
@@ -157,7 +187,7 @@ impl Line {
             }
             let doing = doing(name);
             let action = serde_json::from_value(request.action).ok()?;
-            match self.check(host, stream, action) {
+            match self.check(host, terminals, stream, action) {
                 Ok(checked) => return Some((checked, doing)),
                 Err(reply) => write_frame(stream, &*reply).ok()?,
             }
@@ -214,6 +244,17 @@ impl Line {
             self.ask(host, stream);
             *looks_only = self.caller != Some(Caller::Person);
         }
+        // The names of a person's accounts are for the person, and only their
+        // own window opens the terminal of one.
+        if let Reply::ScheduledJobs(jobs) = reply
+            && !(jobs.source_links.is_empty() && jobs.account_terminals.is_empty())
+        {
+            self.ask(host, stream);
+            if self.caller != Some(Caller::Person) {
+                jobs.source_links.clear();
+                jobs.account_terminals.clear();
+            }
+        }
     }
 
     /// Gives the action back, or the answer for a program that may not ask it.
@@ -221,12 +262,24 @@ impl Line {
     fn check(
         &mut self,
         host: &Mutex<Host>,
+        terminals: &Terminals,
         stream: &Stream,
         action: Action,
     ) -> Result<Checked, Box<Reply>> {
         self.look = Look::of(&action);
         let starts = matches!(action, Action::StartAgentTask { .. });
         if an_agent_may(&action) && !starts {
+            // Only a person reads what an account agent holds, and someone
+            // that nobody can name is not known to be one.
+            if self.caller != Some(Caller::Person)
+                && let Some(session) = reads(&action)
+                && of_an_account(host, terminals, session)
+            {
+                self.ask(host, stream);
+                if self.caller != Some(Caller::Person) {
+                    return Err(Box::new(Reply::Error(ACCOUNTS.into())));
+                }
+            }
             return Ok(Checked(action));
         }
         self.ask(host, stream);
@@ -492,6 +545,20 @@ mod tests {
                 program: "togle".into(),
             },
             Action::SignOutDevices,
+            Action::DeleteProfile {
+                profile: togle_session::AgentProfile {
+                    provider: togle_session::Provider::Codex,
+                    id: "profile-1".into(),
+                    name: "Old".into(),
+                },
+            },
+            Action::SetProjectSharing {
+                sharing: Default::default(),
+            },
+            Action::SetDeviceSharing {
+                device: "phone".into(),
+                sharing: Default::default(),
+            },
             Action::SetDeviceTerminal {
                 device: "phone".into(),
                 enabled: true,
@@ -519,6 +586,89 @@ mod tests {
             manage(geni_manage::Command::Status),
         ] {
             assert!(an_agent_may(&other), "{other:?}");
+        }
+    }
+
+    /// The conversation of an account agent holds mail, so no agent reads it
+    /// by its number.
+    #[test]
+    fn only_a_person_reads_an_account_agent() {
+        use crate::cli::scripted::{Cli, Mode};
+        use interprocess::local_socket::traits::Stream as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let workspace = crate::workspace::Workspace::open(root.path()).unwrap();
+        let mut host = Host::new(workspace, root.path().to_owned()).unwrap();
+        // Number 7 runs and is an account agent, 8 is one that ended, and 9
+        // is an ended session of the person.
+        let cli = Cli::new(Mode::Idle);
+        let mut process = cli.terminal();
+        process.session.account_agent = true;
+        let row = process.session.clone();
+        host.cli.insert(7, cli.journal);
+        host.insert(process).unwrap();
+        for (id, account) in [(8, true), (9, false)] {
+            host.saved.push(Session {
+                id,
+                ended: true,
+                account_agent: account,
+                ..row.clone()
+            });
+        }
+        let terminals = host.terminals.clone();
+        let host = Mutex::new(host);
+
+        let pipe = format!("togle-asked-by-{}", std::process::id());
+        #[cfg(unix)]
+        let pipe = root.path().join(pipe);
+        let listener = crate::server::listen(pipe.as_ref()).unwrap();
+        let _client = Stream::connect(crate::endpoint(pipe.as_ref()).unwrap()).unwrap();
+        let stream = loop {
+            use interprocess::local_socket::traits::Listener as _;
+            match listener.accept() {
+                Ok(stream) => break stream,
+                Err(_) => std::thread::yield_now(),
+            }
+        };
+
+        let reads = |session| {
+            [
+                Action::Screen {
+                    session,
+                    revision: None,
+                    history_rows: 0,
+                    packed: false,
+                },
+                Action::Read { session, after: 0 },
+                Action::CodexChat { session },
+                Action::EarlierChat {
+                    session,
+                    before: String::new(),
+                },
+                Action::ChatPicture {
+                    session,
+                    message: String::new(),
+                    image: 0,
+                    large: false,
+                },
+            ]
+        };
+        for (caller, may) in [
+            (Caller::Person, [true, true, true]),
+            (Caller::Agent(None), [false, false, true]),
+            (Caller::Agent(Some(1)), [false, false, true]),
+        ] {
+            let mut line = Line {
+                caller: Some(caller),
+                ..Line::default()
+            };
+            for (session, may) in [7, 8, 9].into_iter().zip(may) {
+                for action in reads(session) {
+                    let asked = format!("{action:?}");
+                    let checked = line.check(&host, &terminals, &stream, action);
+                    assert_eq!(checked.is_ok(), may, "{caller:?} {asked}");
+                }
+            }
         }
     }
 

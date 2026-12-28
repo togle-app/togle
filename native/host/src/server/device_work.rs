@@ -103,6 +103,113 @@ mod tests {
     const SESSION: u64 = 7;
 
     #[test]
+    fn switching_projects_resets_control_and_survives_restart() -> Result<()> {
+        use crate::reach_setup::{shares, sharing};
+        use togle_session::ProjectSharing;
+        if let Some(root) = env::var_os("TOGLE_TEST_SHARING_CHILD") {
+            let root = PathBuf::from(root);
+            ensure!(env::var_os("TOGLE_NATIVE_DEV_DATA").as_deref() == Some(root.as_os_str()));
+            let mut phone = Work::new(&root)?;
+            let device = phone.group.device().to_owned();
+            let shared = phone.shared.clone();
+            let set = |folder: Option<PathBuf>, all_projects| Action::SetProjectSharing {
+                sharing: ProjectSharing {
+                    folder,
+                    all_projects,
+                },
+            };
+            for right in [Permission::Chat, Permission::Terminal] {
+                phone.host.reach_setup.set_control(&device, true, right)?;
+            }
+            assert!(phone.host.reach_setup.status()?.phones[0].terminal);
+            assert!(!shares(&sharing::SharedFolder::test(&shared), &root));
+            phone.asks(set(Some(shared.clone()), true))?;
+            assert!(shares(&sharing::SharedFolder::test(&shared), &root));
+            assert!(!phone.host.reach_setup.status()?.phones[0].terminal);
+            phone.asks(set(Some(shared.clone()), false))?;
+            assert!(
+                shares(&sharing::SharedFolder::test(&shared), &shared)
+                    && !shares(&sharing::SharedFolder::test(&shared), &root)
+            );
+            assert!(!phone.host.reach_setup.status()?.phones[0].terminal);
+            phone.asks(set(None, false))?;
+            sharing::load(&root);
+            let status = phone.host.reach_setup.status()?;
+            assert!(!status.shared_project && !status.all_projects);
+            assert_eq!(status.phones.len(), 1);
+            assert!(!status.phones[0].chat);
+
+            let other = phone.group.add_computer()?;
+            let set_one = |id: &str, folder: Option<&PathBuf>, all| Action::SetDeviceSharing {
+                device: id.into(),
+                sharing: ProjectSharing {
+                    folder: folder.cloned(),
+                    all_projects: all,
+                },
+            };
+            assert!(phone.asks(set_one("unknown", Some(&shared), true)).is_err());
+            phone.asks(set_one(&other, Some(&shared), false))?;
+            phone.asks(set_one(&device, Some(&shared), true))?;
+            for id in [&device, &other] {
+                for right in [Permission::Chat, Permission::Terminal] {
+                    phone.host.reach_setup.set_control(id, true, right)?;
+                }
+            }
+            sharing::load(&root);
+            let status = phone.host.reach_setup.status()?;
+            let scopes = status.device_sharing.unwrap();
+            assert!(status.shared_project && !status.all_projects);
+            assert!(status.phones[0].terminal && status.hosts[0].terminal_access == Some(true));
+            assert!(scopes[&device].all_projects && !scopes[&other].all_projects);
+            // Legacy builds cannot accidentally expose either device's choice.
+            let old: ProjectSharing =
+                serde_json::from_slice(&fs::read(root.join("device-sharing.json"))?)?;
+            assert_eq!(old, ProjectSharing::default());
+            phone.asks(set_one(&device, None, false))?;
+            let status = phone.host.reach_setup.status()?;
+            assert!(!status.phones[0].terminal && !status.phones[0].chat);
+            assert_eq!(status.hosts[0].terminal_access, Some(true));
+            assert!(
+                phone
+                    .host
+                    .reach_setup
+                    .set_control(&device, true, Permission::Chat)
+                    .is_err()
+            );
+            phone.asks(set_one(&device, Some(&shared), true))?;
+            assert!(!phone.host.reach_setup.status()?.phones[0].chat);
+            phone.group.remove()?;
+            phone.group.pair()?;
+            let status = phone.host.reach_setup.status()?;
+            assert_eq!(
+                status.device_sharing.unwrap()[&device],
+                ProjectSharing::default()
+            );
+            assert_eq!(status.hosts[0].terminal_access, Some(true));
+            phone.asks(set(None, false))?;
+            assert!(!phone.host.reach_setup.status()?.shared_project);
+            return Ok(fs::write(root.join("completed"), b"")?);
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("data");
+        let shared = dir.path().join("Shared");
+        fs::create_dir(&root)?;
+        fs::create_dir(&shared)?;
+        let mut child = Command::new(env::current_exe()?);
+        fixture::surroundings(&mut child, &shared);
+        let result = child.args(["--exact", "server::device_work::tests::switching_projects_resets_control_and_survives_restart", "--nocapture"])
+            .env("TOGLE_TEST_SHARING_CHILD", &root)
+            .env("TOGLE_NATIVE_DEV_DATA", &root)
+            .env("TOGLE_NATIVE_FIND_AGENTS", "0")
+            .status()?;
+        ensure!(
+            result.success() && root.join("completed").exists(),
+            "Sharing test failed"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn every_way_to_lose_a_right_ends_the_work_that_needs_it() -> Result<()> {
         if let Some(root) = env::var_os("TOGLE_TEST_DEVICE_WORK_CHILD") {
             let root = PathBuf::from(root);

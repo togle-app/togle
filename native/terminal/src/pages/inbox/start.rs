@@ -1,5 +1,6 @@
 //! What the page says before an agent reads the accounts.
 use super::*;
+use crate::pages::recover::{self, Recovery};
 use egui::{Mesh, Painter, Pos2, Shape, Stroke, Vec2, pos2, vec2};
 
 /// `<Connect>`: no agent can read an account now.
@@ -10,10 +11,15 @@ pub struct Connect {
     pub why: Option<String>,
     /// The words of the list, which stands beside the page.
     pub list: (String, String),
+    /// The failed checks that keep the accounts away, with their buttons.
+    pub recover: Vec<Recovery>,
 }
 
 /// `.empty` beside the list, or in its place where only one of them fits.
 pub(super) fn connect<'a>(p: &'static Palette, page: &'a Connect, room: Room) -> Part<'a> {
+    if !page.recover.is_empty() {
+        return failed(p, page);
+    }
     if room.phone {
         return empty(
             p,
@@ -35,6 +41,28 @@ pub(super) fn connect<'a>(p: &'static Palette, page: &'a Connect, room: Room) ->
         .on(InboxAction::Find),
         btn(p, Look::Text, "Manage connections").on(InboxAction::Connections),
     ])
+}
+
+/// The accounts have agents, and their last checks did not reach them.
+fn failed<'a>(p: &'static Palette, page: &'a Connect) -> Part<'a> {
+    let mut what = page.what.chars();
+    let first = what.next().into_iter().flat_map(char::to_uppercase);
+    let (symbol, title, words) = match recover::waiting(&page.recover) {
+        Some(one) => (Symbol::Mail, one.title.to_owned(), one.page),
+        None => (
+            Symbol::Alert,
+            format!("{} unavailable", first.chain(what).collect::<String>()),
+            recover::behind(&page.recover),
+        ),
+    };
+    let cards = page.recover.iter().map(|one| {
+        recover::card(p, one, InboxAction::Recover)
+            .css(|css| css.align_self = Some(AlignSelf::STRETCH))
+            .text_align(Align::Min)
+    });
+    empty(p, icon(symbol, 29.), &title, words)
+        .kids(cards)
+        .kid(btn(p, Look::Text, "Manage connections").on(InboxAction::Connections))
 }
 
 /// The whole page before any account has an agent.

@@ -192,6 +192,7 @@ pub(crate) fn says(action: &Action) -> &'static str {
         Action::InstallAgent { .. } => "Starting the installation…",
         Action::SignInCodex { .. } | Action::SignInProfile { .. } => "Opening the sign-in…",
         Action::SaveProfile { .. }
+        | Action::DeleteProfile { .. }
         | Action::ChooseProfile { .. }
         | Action::SaveAgentProgram { .. }
         | Action::ListAgent { .. } => "Saving…",
@@ -206,6 +207,7 @@ pub(crate) fn unconfirmed(action: &Action) -> &'static str {
             "The installation is unconfirmed. Check the agent before trying again."
         }
         Action::SaveProfile { .. }
+        | Action::DeleteProfile { .. }
         | Action::ChooseProfile { .. }
         | Action::SaveAgentProgram { .. }
         | Action::ListAgent { .. } => {
@@ -355,7 +357,7 @@ impl Launcher {
         for (press, stand, end) in self.asked.take(&mut self.client) {
             ctx.request_repaint();
             match end {
-                Ok(Did::Started(started)) => self.started(press, stand, *started),
+                Ok(Did::Started(started)) => self.started(ctx, press, stand, *started),
                 Ok(Did::Changed(known)) => self.saved(press.from, known),
                 Err(problem) => self.refused(press.from, problem),
             }
@@ -366,7 +368,7 @@ impl Launcher {
         self.settle_visit(ctx);
     }
 
-    fn started(&mut self, press: Press, stand: Stand, started: Started) {
+    fn started(&mut self, ctx: &Context, press: Press, stand: Stand, started: Started) {
         let Started {
             session,
             sessions,
@@ -398,7 +400,7 @@ impl Launcher {
             self.page = Page::Agents;
         }
         let focus = session.cli.is_some() || session.program.is_some();
-        let opened = listed.and_then(|()| self.show_listed(session.id, session.pid, focus));
+        let opened = listed.and_then(|()| self.show_listed(ctx, session.id, session.pid, focus));
         self.error = opened.err().map(|error| error.to_string());
     }
 
@@ -537,7 +539,9 @@ impl Launcher {
             let tasks = listed.tasks.transpose().map_err(anyhow::Error::msg)?;
             match (&wish, tasks) {
                 (Wish::Session(visit), Some(tasks)) => self.show_listed_chat(visit, tasks),
-                (Wish::Session(visit), None) => self.show_listed(visit.id, visit.pid, visit.focus),
+                (Wish::Session(visit), None) => {
+                    self.show_listed(ctx, visit.id, visit.pid, visit.focus)
+                }
                 (Wish::Review(review), tasks) => {
                     self.show_request(ctx, *review, listed.alerts, tasks)
                 }

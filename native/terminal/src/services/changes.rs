@@ -26,6 +26,8 @@ pub(super) enum Step {
     Ask(Action),
     /// Saves a schedule with another agent, which then looks right away.
     Replace(Action),
+    /// Says which account a schedule reads, which then looks right away.
+    Choose(u64, Action),
     /// Takes the agent away.
     Remove(Action),
 }
@@ -51,6 +53,16 @@ impl Order {
             steps: vec![Step::Ask(action)],
             job: Some(job),
             says,
+            done: None,
+        }
+    }
+
+    /// The person's choice of an account, followed by the check.
+    pub fn choose(job: u64, action: Action) -> Self {
+        Self {
+            steps: vec![Step::Choose(job, action)],
+            job: Some(job),
+            says: "Starting the check…",
             done: None,
         }
     }
@@ -191,6 +203,8 @@ impl ServicePanel {
                 None => self.changes.sent.push(sent),
             }
         }
+        self.settle_retries();
+        self.take_opening(client);
     }
 
     fn finished(&mut self, sent: Sent, end: io::Result<Vec<io::Result<Reply>>>) {
@@ -213,7 +227,11 @@ impl ServicePanel {
                             }
                             None
                         }
-                        Ok(Reply::JobRun(_) | Reply::ServiceAgent(Response::Accepted(_))) => None,
+                        Ok(
+                            Reply::JobRun(_)
+                            | Reply::SourceLink(_)
+                            | Reply::ServiceAgent(Response::Accepted(_)),
+                        ) => None,
                         Ok(Reply::Ok) if sent.removes => {
                             gone = true;
                             None
@@ -254,15 +272,25 @@ impl ServicePanel {
 fn go(host: &mut Client, steps: Vec<Step>) -> Vec<io::Result<Reply>> {
     let mut replies = Vec::new();
     for step in steps {
-        let (action, looks) = match step {
-            Step::Ask(action) | Step::Remove(action) => (action, false),
-            Step::Replace(action) => (action, true),
+        let (action, looks, chose) = match step {
+            Step::Ask(action) | Step::Remove(action) => (action, false, None),
+            Step::Replace(action) => (action, true, None),
+            Step::Choose(job, action) => (action, false, Some(job)),
         };
         let reply = host.call(action);
         let check = match &reply {
             Ok(Reply::ScheduledJob(job)) if looks => Some(Action::RunScheduledJob {
                 id: job.id,
                 version: job.version,
+            }),
+            // The choice can change the version of the schedule.
+            Ok(Reply::SourceLink(_)) => chose.and_then(|id| {
+                let Ok(Reply::ScheduledJobs(jobs)) = host.call(Action::ScheduledJobs) else {
+                    return None;
+                };
+                let job = jobs.jobs.iter().find(|job| job.id == id)?;
+                let version = job.version;
+                Some(Action::RunScheduledJob { id, version })
             }),
             _ => None,
         };

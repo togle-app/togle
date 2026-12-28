@@ -211,6 +211,46 @@ impl Account {
         crate::access::read(answer, &session.user).map_err(|_| NoAnswer::Unavailable)
     }
 
+    /// Publish this sign-in's display name and suggest other installations
+    /// on the same account and service. No invitation or authority is exchanged.
+    pub fn device_names(
+        &self,
+        session: &AccountSession,
+        now: u64,
+        service: &crate::Service,
+        name: &str,
+        phone: bool,
+    ) -> Result<Vec<togle_session::AccountDevice>, NoAnswer> {
+        let name = name
+            .trim()
+            .chars()
+            .take(togle_session::DEVICE_NAME)
+            .collect::<String>();
+        if togle_session::device_name_problem(&name, []).is_some() {
+            return Err(NoAnswer::Unavailable);
+        }
+        let reply = self.ask(
+            "my_togle_devices_v1",
+            &json!({
+                "p_name": name, "p_phone": phone, "p_service": service.mark(),
+            }),
+            session,
+            now,
+        )?;
+        let mut devices: Vec<togle_session::AccountDevice> =
+            serde_json::from_value(reply).map_err(|_| NoAnswer::Unavailable)?;
+        if devices.len() > 64 {
+            return Err(NoAnswer::Unavailable);
+        }
+        devices.retain(|row| {
+            row.name == row.name.trim()
+                && togle_session::device_name_problem(&row.name, [name.as_str()]).is_none()
+                && !row.name.chars().any(|c| matches!(c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        });
+        Ok(devices)
+    }
+
     /// Switches remote access on for an account that has it off. Send this
     /// only after a press. The account may still need Togle Pro.
     pub fn resume_remote(&self, session: &AccountSession, now: u64) -> Result<(), NoAnswer> {
@@ -434,6 +474,39 @@ mod tests {
             "email": "fixture@example.com", "user": user, "origin": account.origin,
         });
         account.restore(&saved.to_string())
+    }
+
+    #[test]
+    fn device_names_are_limited_to_the_service_and_never_replace_pairing() -> Result<()> {
+        let rows = json!([
+            {"name":"Desktop 2","phone":false},{"name":"Ari’s phone","phone":true},
+            {"name":"desk","phone":false},{"name":" bad name","phone":false},
+            {"name":"bad\nname","phone":true},{"name":"\u{202e}hidden","phone":false}
+        ]);
+        let (account, served) = stand_in(vec![
+            (200, rows.to_string()),
+            (404, json!({"code":"PGRST202"}).to_string()),
+            (200, json!([{"name":"unverified"}]).to_string()),
+        ])?;
+        let session = signed_in(&account, "fixture")?;
+        let service = crate::Service::new("fixture-scope", &account.origin);
+        let list = |name: &str| account.device_names(&session, 0, &service, name, false);
+        assert_eq!(list(" "), Err(NoAnswer::Unavailable));
+        let devices = list("Desk").unwrap();
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].name, "Desktop 2");
+        assert!(!devices[0].phone && devices[1].phone);
+        assert_eq!(list("Desk"), Err(NoAnswer::Missing));
+        assert_eq!(list("Desk"), Err(NoAnswer::Unavailable));
+        for asked in served.join().unwrap() {
+            assert!(asked.starts_with("POST /rest/v1/rpc/my_togle_devices_v1 "));
+            let body: Value = serde_json::from_str(asked.split("\r\n\r\n").nth(1).unwrap())?;
+            assert_eq!(
+                body,
+                json!({"p_name":"Desk","p_phone":false,"p_service":service.mark()})
+            );
+        }
+        Ok(())
     }
 
     #[test]

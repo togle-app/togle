@@ -15,6 +15,7 @@ use togle_native_terminal::{
 };
 use togle_session::{Action, AgentDirectory, LocalSetup, Reply, Session};
 
+mod account_agent;
 mod accounts;
 mod agent;
 mod agent_settings;
@@ -40,6 +41,7 @@ mod person;
 mod places;
 mod plans;
 mod previous;
+mod recover;
 pub(crate) mod refresh;
 mod services;
 mod sessions;
@@ -129,6 +131,12 @@ pub struct Launcher {
     preparation: crate::meetings::Preparation,
     /// What an Inbox agent said before, on its way to its chat.
     past: Option<accounts::PastRead>,
+    /// An "Open terminal" that is on its way, or whose conversation is gone.
+    asked_account: Option<recover::Asked>,
+    /// The account agent that the window opened.
+    account_agents: account_agent::AccountAgents,
+    /// Why "Open terminal" opened nothing, until someone closes the line.
+    check_note: Option<String>,
     quick_task: crate::quick_task::QuickTask,
     shortcuts: shortcuts::Shortcuts,
     devices: crate::devices::Devices,
@@ -223,6 +231,9 @@ impl Launcher {
             meetings: crate::services::ServicePanel::default(),
             preparation: crate::meetings::Preparation::default(),
             past: None,
+            asked_account: None,
+            account_agents: Default::default(),
+            check_note: None,
             quick_task: crate::quick_task::QuickTask::load(),
             shortcuts: shortcuts::Shortcuts::load(),
             devices: crate::devices::Devices::default(),
@@ -327,7 +338,8 @@ impl Launcher {
         if !self.client.knows_agent_states() {
             self.steady.settle(&mut sessions, Instant::now());
         }
-        self.desk.follow(&sessions);
+        let all = self.with_account_agents(&sessions);
+        self.desk.follow(&all);
         self.sessions = sessions;
         self.see();
         self.refreshed = Some(Instant::now());
@@ -467,8 +479,6 @@ impl Launcher {
         };
         let mut opens = voice.update(ctx, self.preparation.is_recording());
         opens.extend(voice.offer(ctx));
-        #[cfg(not(windows))]
-        voice.bar(ctx);
         for open in opens {
             match open {
                 Open::QuickTask => self.toggle_quick_task(),
@@ -488,7 +498,13 @@ impl Launcher {
     /// Opens a session that the list has now. A fresh interactive launch can
     /// acquire its own keyboard once. A reply to an existing conversation must
     /// leave its writer alone.
-    fn show_listed(&mut self, id: u64, pid: u32, focus_cli: bool) -> Result<()> {
+    fn show_listed(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        pid: u32,
+        focus_cli: bool,
+    ) -> Result<()> {
         if !self
             .sessions
             .iter()
@@ -499,6 +515,7 @@ impl Launcher {
         let window = self.open(id)?;
         if focus_cli && window.master_process() == Some((pid, false)) {
             window.focus_cli();
+            window.wants_keys.hold(ctx);
         }
         self.last.keep(self.desk.shown());
         Ok(())
@@ -526,6 +543,15 @@ impl eframe::App for Launcher {
         if let Some(edge) = chrome::take_edge(input) {
             self.edge = Some(edge);
         }
+        // What someone typed right after they closed a dialog is for the
+        // terminal that they see now. No other place gets it.
+        togle_native_terminal::view::after_dialog(ctx, input, || {
+            let focused = ctx.memory(|memory| memory.focused());
+            let drawn = focused.is_some_and(|id| ctx.read_response(id).is_some());
+            drawn && keys::terminal_types(ctx)
+                || self.desk.expects_words(ctx)
+                || self.paired.expects_words(ctx)
+        });
         self.keys.watch(ctx, input);
     }
 
@@ -593,6 +619,8 @@ impl Launcher {
         self.preparation.collect(ctx, &mut self.client);
         self.meetings.settle(ctx, &mut self.client);
         self.inbox.settle(ctx, &mut self.client);
+        self.serve_terminals(ctx);
+        self.follow_account_agents(ctx);
         self.settle_asked(ctx);
         self.take_chosen();
         if !unseen && self.reload_when_clean(ctx) {

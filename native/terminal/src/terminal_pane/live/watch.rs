@@ -5,7 +5,7 @@ use eframe::egui::{Context, Id};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Weak,
+        Arc, Mutex, Weak,
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
     },
     time::{Duration, Instant},
@@ -18,13 +18,23 @@ const QUIET: Duration = Duration::from_millis(40);
 pub(super) const BURST: Duration = Duration::from_millis(180);
 pub(super) const BACKOFF: Duration = Duration::from_secs(5);
 
+/// Snapshot requests have a 400 ms deadline. Both results leave the PTY and
+/// the connection intact. Only another screen read is needed.
+pub(super) fn late(message: &str) -> bool {
+    matches!(
+        message,
+        "Ghostty renderer is busy" | "Ghostty renderer did not answer"
+    )
+}
+
 pub(super) struct Watch {
     // Dropping the last reference cancels this exact request, including an
     // in-flight read that returns after a resize, a scroll or a reconnect.
     alive: Arc<Context>,
-    answer: Receiver<Option<Update>>,
+    answer: Receiver<Option<Posted>>,
     sender: SyncSender<Command>,
     active_until: Instant,
+    typing_until: Instant,
     /// Relative to the last painted viewport, before any anchor correction.
     requested: u32,
 }
@@ -40,6 +50,8 @@ pub(super) struct View {
     pub history_rows: u32,
     pub scrolled: Option<u64>,
     pub previous: Option<Box<Picture>>,
+    /// Someone typed here a moment ago.
+    pub typing: bool,
 }
 
 // An animated CLI can write new terminal bytes without changing a single
@@ -51,6 +63,9 @@ pub(super) struct Picture {
 }
 
 type Update = (Screen, Option<Box<Picture>>);
+
+/// A screen on its way to the window. It is empty once a frame took it.
+type Posted = Arc<Mutex<Option<Update>>>;
 
 impl Picture {
     fn from_screen(screen: &Screen) -> Option<Box<Self>> {
@@ -82,11 +97,14 @@ pub(super) fn anchored_rows(scrolled: Option<u64>, screen: &Screen) -> Option<u3
 
 struct Request {
     alive: Weak<Context>,
-    answer: SyncSender<Option<Update>>,
+    answer: SyncSender<Option<Posted>>,
     session: u64,
     view: View,
     next: Instant,
     active_until: Instant,
+    /// Until then a newer screen takes the place of the posted one.
+    typing_until: Instant,
+    posted: Option<Posted>,
 }
 
 impl Watch {
@@ -178,6 +196,7 @@ impl Watch {
         let (answer, receive) = mpsc::sync_channel(1);
         let now = Instant::now();
         let active_until = if active { now + BURST } else { now };
+        let typing_until = if view.typing { now + BURST } else { now };
         let request = Request {
             alive: Arc::downgrade(&alive),
             answer,
@@ -185,6 +204,8 @@ impl Watch {
             view,
             next: if active { now } else { now + QUIET },
             active_until,
+            typing_until,
+            posted: None,
         };
         (
             Self {
@@ -192,6 +213,7 @@ impl Watch {
                 answer: receive,
                 sender,
                 active_until,
+                typing_until,
                 requested,
             },
             request,
@@ -202,25 +224,28 @@ impl Watch {
     /// that answer. Waking a quiet reader is only a latency hint, so never
     /// wait for queue space and never replace another pane's watch.
     pub(super) fn input(&mut self, now: Instant) {
-        if self.active_until <= now + ACTIVE
+        if self.active_until.min(self.typing_until) <= now + ACTIVE
             && self
                 .sender
                 .try_send(Command::Input(Arc::downgrade(&self.alive)))
                 .is_ok()
         {
             self.active_until = now + BURST;
+            self.typing_until = now + BURST;
         }
     }
 
     /// Empty until the revision changes or the process exits. A failed
     /// second connection falls back to the pane's original client.
     pub(super) fn update(&self) -> Result<Update, TryRecvError> {
-        self.answer.try_recv()?.ok_or(TryRecvError::Disconnected)
+        let posted = self.answer.try_recv()?.ok_or(TryRecvError::Disconnected)?;
+        let update = posted.lock().unwrap().take();
+        update.ok_or(TryRecvError::Disconnected)
     }
 }
 
 impl Request {
-    fn finish(&self, screen: Option<Update>) {
+    fn finish(&self, screen: Option<Posted>) {
         if let Some(ctx) = self.alive.upgrade()
             && self.answer.try_send(screen).is_ok()
         {
@@ -230,9 +255,52 @@ impl Request {
         }
     }
 
+    /// Gives a screen to the window. A program that writes a lot fills the
+    /// place before the letter comes that someone waits for, and the next
+    /// frame can be far. The newest screen is there for it.
+    fn post(&mut self, update: Update) {
+        if let Some(posted) = &self.posted {
+            if let Some(waiting) = &mut *posted.lock().unwrap() {
+                if update.0.frame.is_some() {
+                    *waiting = update;
+                } else {
+                    // The program ended, and its last picture still waits.
+                    waiting.0.exit_code = update.0.exit_code;
+                }
+            }
+            return;
+        }
+        let posted = Arc::new(Mutex::new(Some(update)));
+        self.finish(Some(Arc::clone(&posted)));
+        self.posted = Some(posted);
+    }
+
+    /// Whether a frame can still take a newer screen than the posted one.
+    fn refreshes(&self, now: Instant) -> bool {
+        let waits = |posted: &Posted| posted.lock().unwrap().is_some();
+        now < self.typing_until
+            && self.view.history_rows == 0
+            && self.posted.as_ref().is_some_and(waits)
+    }
+
+    /// The window has these pixels, or the next frame takes them.
+    fn shows(&self, screen: &Screen) -> bool {
+        let same = |old: &Option<Box<Picture>>| old.as_ref().is_some_and(|old| old.matches(screen));
+        match &self.posted {
+            Some(posted) => {
+                let posted = posted.lock().unwrap();
+                posted.as_ref().is_some_and(|(_, old)| same(old))
+            }
+            None => same(&self.view.previous),
+        }
+    }
+
     /// True while we are still waiting for a change.
     fn poll(&mut self, now: Instant, call: impl FnOnce(Action) -> Option<Reply>) -> bool {
         if self.alive.strong_count() == 0 {
+            return false;
+        }
+        if self.posted.is_some() && !self.refreshes(now) {
             return false;
         }
         if now < self.next {
@@ -258,6 +326,7 @@ impl Request {
                         history_rows: rows,
                         scrolled: None,
                         previous: None,
+                        typing: self.view.typing,
                     };
                     self.next = now;
                     return true;
@@ -265,11 +334,7 @@ impl Request {
                 if screen.exit_code.is_none()
                     && self.view.revision.is_some()
                     && self.view.history_rows == screen.history_rows
-                    && self
-                        .view
-                        .previous
-                        .as_ref()
-                        .is_some_and(|old| old.matches(&screen))
+                    && self.shows(&screen)
                 {
                     // Acknowledge the bytes only on this watch. A scroll,
                     // reconnect or change of pane always fetches its own image.
@@ -277,16 +342,21 @@ impl Request {
                 } else {
                     // Unpack once, here, before waking the window.
                     let previous = Picture::from_screen(&screen);
-                    let frame = screen.picture();
-                    self.finish(frame.ok().map(|frame| {
-                        screen.frame = frame;
-                        (screen, previous)
-                    }));
-                    return false;
+                    let Ok(frame) = screen.picture() else {
+                        self.finish(None);
+                        return false;
+                    };
+                    let (revision, ended) = (screen.revision, screen.exit_code.is_some());
+                    screen.frame = frame;
+                    self.post((screen, previous));
+                    if ended || !self.refreshes(now) {
+                        return false;
+                    }
+                    self.view.revision = Some(revision);
                 }
             }
             Some(Reply::Screen(_)) => {}
-            Some(Reply::Error(message)) if message == "Ghostty renderer is busy" => {}
+            Some(Reply::Error(message)) if late(&message) => {}
             _ => {
                 self.finish(None);
                 return false;
@@ -310,6 +380,7 @@ fn receive(current: &mut Vec<Request>, command: Command, now: Instant) {
             if let Some(request) = current.iter_mut().find(|r| r.alive.ptr_eq(&alive)) {
                 request.next = now;
                 request.active_until = now + BURST;
+                request.typing_until = now + BURST;
             }
         }
     }

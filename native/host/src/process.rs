@@ -1,7 +1,10 @@
+pub(crate) mod ahead;
 mod attached;
+#[cfg(feature = "reach-setup")]
+pub(crate) mod picture;
 mod shell;
 mod status;
-use crate::renderer::Renderer;
+use crate::renderer::{Renderer, Snapshot, patience};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 pub(crate) use shell::ShellRead;
@@ -46,6 +49,10 @@ struct Transcript {
     /// The host stopped the process deliberately. Shared with its journal.
     stopped: bool,
     exit_code: Option<u32>,
+    /// The last screen that its agent's journal had, or can have next.
+    looked: Option<(u64, Option<Snapshot>)>,
+    /// How often anything went to the program.
+    typed: u64,
 }
 
 impl Transcript {
@@ -90,6 +97,22 @@ impl Transcript {
         self.next += bytes.len() as u64;
         let excess = self.bytes.len().saturating_sub(OUTPUT_BYTES);
         self.bytes.drain(..excess);
+    }
+
+    /// Something goes to the program. A screen from before that says nothing
+    /// about it any more.
+    fn takes(&mut self) {
+        self.used = true;
+        self.pending_input = true;
+        self.typed += 1;
+        if let Some((_, picture)) = &mut self.looked {
+            *picture = None;
+        }
+    }
+
+    /// Nothing was drawn or typed since this revision.
+    fn still(&self, revision: u64) -> bool {
+        self.revision == revision && !self.pending_input && !self.feeding
     }
 
     fn since(&self, after: u64) -> Result<Output> {
@@ -186,25 +209,39 @@ impl ScreenRead {
         history_rows: u32,
         viewer_packed: Option<bool>,
     ) -> Result<Screen> {
-        let (exit_code, observed) = {
-            let output = self.transcript.lock().unwrap();
-            (output.exit_code, output.revision)
-        };
-        let snapshot = self
-            .renderer
-            .read(revision, history_rows, viewer_packed.is_some())?;
-        if history_rows == 0
-            && self.program
-            && let Some(frame) = snapshot.frame()
-        {
-            self.inspect_program(observed, frame);
-        }
+        let (snapshot, exit_code) =
+            self.snapshot(revision, history_rows, viewer_packed.is_some())?;
         let mut screen = match viewer_packed {
             Some(packed) => snapshot.sent(packed),
             None => snapshot.raw(),
         };
         screen.exit_code = exit_code;
         Ok(screen)
+    }
+
+    /// Nothing of the picture is copied yet. The exit code comes with it.
+    fn snapshot(
+        &self,
+        revision: Option<u64>,
+        history_rows: u32,
+        viewer: bool,
+    ) -> Result<(Snapshot, Option<u32>)> {
+        let (exit_code, observed) = {
+            let output = self.transcript.lock().unwrap();
+            (output.exit_code, output.revision)
+        };
+        let snapshot = self.renderer.read(revision, history_rows, viewer)?;
+        self.inspect(history_rows, observed, &snapshot);
+        Ok((snapshot, exit_code))
+    }
+
+    fn inspect(&self, history_rows: u32, observed: u64, snapshot: &Snapshot) {
+        if history_rows == 0
+            && self.program
+            && let Some(frame) = snapshot.frame()
+        {
+            self.inspect_program(observed, frame);
+        }
     }
 }
 
@@ -252,6 +289,75 @@ impl std::fmt::Display for InputFull {
 }
 
 impl std::error::Error for InputFull {}
+
+/// The editor of an agent, as its terminal showed it at one moment. Some keys
+/// depend on it.
+pub(crate) struct Look {
+    owner: std::sync::Weak<Mutex<Transcript>>,
+    at: (u64, bool),
+    editor: Option<attached::Editor>,
+    began: Instant,
+    count: u8,
+}
+
+impl Look {
+    /// A terminal that draws all the time gets so many looks for the same keys.
+    const MOST: u8 = 3;
+
+    /// What the keys go into now.
+    fn editor(
+        &self,
+        owner: &Arc<Mutex<Transcript>>,
+        output: &Transcript,
+    ) -> Result<Option<attached::Editor>> {
+        let same = self.owner.ptr_eq(&Arc::downgrade(owner))
+            && self.at == (output.revision, output.pending_input)
+            && !output.feeding;
+        if same || self.editor.is_none() {
+            return Ok(self.editor.clone());
+        }
+        let last = self.count >= Self::MOST || self.began.elapsed() >= patience();
+        anyhow::ensure!(last, LookFirst);
+        Ok(self.editor.clone().map(attached::Editor::outdated))
+    }
+}
+
+/// These keys depend on what the terminal shows. Nothing went in, so the same
+/// ones can come again with a look at it.
+#[derive(Debug)]
+pub(crate) struct LookFirst;
+
+impl std::fmt::Display for LookFirst {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The terminal could not be read")
+    }
+}
+
+impl std::error::Error for LookFirst {}
+
+#[cfg(test)]
+#[test]
+fn a_line_that_changes_all_the_time_counts_as_empty_after_a_while() {
+    let owner = Arc::new(Mutex::new(Transcript::default()));
+    let frame = crate::cli::scripted::screen("❯ words");
+    let look = Look {
+        owner: Arc::downgrade(&owner),
+        at: (0, false),
+        editor: Some(attached::Editor::read(&frame, Provider::Claude)),
+        began: Instant::now(),
+        count: 1,
+    };
+    let mut output = owner.lock().unwrap();
+    let empty = |output: &Transcript| {
+        let editor = look.editor(&owner, output)?;
+        anyhow::Ok(editor.unwrap().empty())
+    };
+    assert!(!empty(&output).unwrap());
+    output.append(b"more");
+    assert!(empty(&output).unwrap_err().is::<LookFirst>());
+    let over = crate::renderer::with_patience(Duration::ZERO, || empty(&output));
+    assert!(over.unwrap());
+}
 
 #[cfg(test)]
 #[test]
@@ -362,16 +468,38 @@ impl AgentPort {
     }
 
     pub(crate) fn frame(&self, observed: u64) -> Option<(togle_session::Frame, bool)> {
-        let transcript = self.transcript.lock().unwrap();
-        if observed != transcript.revision || transcript.pending_input || transcript.feeding {
+        let mut output = self.transcript.lock().unwrap();
+        if !output.still(observed) {
             return None;
         }
-        let editing = transcript.manual_edit;
-        drop(transcript);
-        let frame = self.renderer.as_ref()?.snapshot(None, 0).ok()?.frame?;
-        let output = self.transcript.lock().unwrap();
-        (!output.feeding && output.revision == observed && !output.pending_input)
-            .then_some((frame, editing))
+        let editing = output.manual_edit;
+        let look = output.looked.take_if(|look| look.0 == observed);
+        let ready = look.and_then(|(_, picture)| picture);
+        if ready.is_none() && !ahead::waits() {
+            return None;
+        }
+        drop(output);
+        let frame = match ready {
+            Some(picture) => picture.raw().frame?,
+            None => self.renderer.as_ref()?.snapshot(None, 0).ok()?.frame?,
+        };
+        let mut output = self.transcript.lock().unwrap();
+        if !output.still(observed) {
+            return None;
+        }
+        output.looked = Some((observed, None));
+        Some((frame, editing))
+    }
+
+    /// The newest screen that nobody has read yet, also if the terminal has
+    /// drawn since. It is good enough to show what the agent does. Nobody may
+    /// type by it.
+    pub(crate) fn earlier_frame(&self) -> Option<(togle_session::Frame, bool)> {
+        let mut output = self.transcript.lock().unwrap();
+        let picture = output.looked.as_mut()?.1.take()?;
+        let editing = output.manual_edit;
+        drop(output);
+        Some((picture.raw().frame?, editing))
     }
 
     /// Only paste into the same unmodified prompt that was inspected. False
@@ -389,8 +517,7 @@ impl AgentPort {
             anyhow::anyhow!("Terminal input is busy. Check the session and try again.")
         })?;
         output.entered = output.entered.wrapping_add(enters.into());
-        output.used = true;
-        output.pending_input = true;
+        output.takes();
         Ok(true)
     }
 }
@@ -486,6 +613,11 @@ impl Stage {
         (stage, port, typed)
     }
 
+    /// Its renderer draws nothing until this value goes away.
+    pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, togle_session::Frame> {
+        self.screen.lock().unwrap()
+    }
+
     pub(crate) fn show(&self, frame: togle_session::Frame) {
         let mut transcript = self.transcript.lock().unwrap();
         *self.screen.lock().unwrap() = frame;
@@ -523,6 +655,237 @@ struct LiveProcess {
     job: std::os::windows::io::OwnedHandle,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
+    /// How often the host looked whether the program ended.
+    #[cfg(test)]
+    looks: u64,
+    /// Goes away with the program.
+    #[cfg(test)]
+    also: Option<Box<dyn std::any::Any + Send>>,
+}
+
+/// The end of a program. Whoever waits here sleeps until the system tells it.
+struct End {
+    #[cfg(windows)]
+    process: Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(unix)]
+    process: Option<libc::id_t>,
+}
+
+impl End {
+    fn of(child: &(dyn Child + Send + Sync)) -> Self {
+        #[cfg(windows)]
+        let process = child.as_raw_handle().and_then(|handle| {
+            // SAFETY: The child keeps its handle open during this call.
+            let handle = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle) };
+            handle.try_clone_to_owned().ok()
+        });
+        #[cfg(unix)]
+        let process = child.process_id();
+        Self { process }
+    }
+
+    /// Returns when the program ended, or when it is time to look once more.
+    /// `true` means that the system told the end. A system that can't tell it
+    /// returns at once.
+    #[cfg(windows)]
+    fn wait(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        /// Windows can know the exit code of a program that still hangs in a
+        /// driver and doesn't end.
+        const LOOK: u32 = 1000;
+        self.process.as_ref().is_some_and(|process| {
+            // SAFETY: The handle is owned and stays open meanwhile.
+            let told = unsafe { WaitForSingleObject(process.as_raw_handle(), LOOK) };
+            told == WAIT_OBJECT_0
+        })
+    }
+
+    #[cfg(unix)]
+    fn wait(&self) -> bool {
+        let Some(process) = self.process else {
+            return false;
+        };
+        // The child stays a zombie, so its number can't pass to another
+        // program before the caller takes the exit code.
+        let how = libc::WEXITED | libc::WNOWAIT;
+        loop {
+            // SAFETY: The system only fills in the record.
+            let told = unsafe {
+                let mut told: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(libc::P_PID, process, &mut told, how)
+            };
+            let error = std::io::Error::last_os_error();
+            if told == 0 || error.kind() != std::io::ErrorKind::Interrupted {
+                return told == 0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn whoever_waits_for_the_end_of_a_program_sleeps_until_then() -> Result<()> {
+    use std::process::{Command, Stdio};
+    // It ends when its input does.
+    let mut program = if cfg!(windows) {
+        let mut program = Command::new("cmd");
+        program.args(["/d", "/c", "set /p line="]);
+        program
+    } else {
+        Command::new("cat")
+    };
+    let program = program.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut child = program.spawn()?;
+    let input = child.stdin.take();
+    let end = End::of(&child);
+    let (tell, waits) = mpsc::channel();
+    let waiting = thread::spawn(move || {
+        let start = Instant::now();
+        tell.send(()).unwrap();
+        end.wait();
+        (end, start.elapsed())
+    });
+    waits.recv()?;
+    let pause = Duration::from_millis(100);
+    thread::sleep(pause);
+    anyhow::ensure!(child.try_wait()?.is_none(), "it ended too early");
+    drop(input);
+    let (end, slept) = waiting.join().unwrap();
+    assert!(slept >= pause, "it returned after {slept:?}");
+    // On a busy computer the end can come after the first look.
+    while child.try_wait()?.is_none() {
+        end.wait();
+    }
+    // Afterwards nobody waits any more.
+    end.wait();
+    Ok(())
+}
+
+/// Windows gives this code for a program that still runs too.
+#[cfg(all(windows, test))]
+#[test]
+fn a_program_that_ends_with_259_has_ended() -> Result<()> {
+    let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
+    let args = ["/D", "/C", "exit 259"].map(String::from).to_vec();
+    let process = Process::spawn(7, program, args, std::env::temp_dir())?;
+    let began = Instant::now();
+    let code = loop {
+        if let Some(code) = process.read(0)?.exit_code {
+            break code;
+        }
+        anyhow::ensure!(
+            began.elapsed() < Duration::from_secs(60),
+            "It still counts as running"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(code, 259);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_quiet_session_is_hardly_looked_at() -> Result<()> {
+    let process = waiting()?;
+    let looks = || {
+        let live = process.live.lock().unwrap();
+        live.as_ref().map(|live| live.looks).context("It ended")
+    };
+    let (start, before) = (Instant::now(), looks()?);
+    thread::sleep(Duration::from_millis(700));
+    let more = looks()? - before;
+    // Windows looks once a second. Without a wait it would be 50 times.
+    let most = 2 + start.elapsed().as_secs();
+    assert!(more <= most, "{more} looks");
+    Ok(())
+}
+
+/// A program that waits for input that never comes.
+#[cfg(test)]
+fn waiting() -> Result<Process> {
+    let (program, args) = if cfg!(windows) {
+        let program = PathBuf::from(std::env::var("SystemRoot")?).join(r"System32\cmd.exe");
+        (program, vec!["/D".into(), "/Q".into()])
+    } else {
+        (PathBuf::from("/bin/cat"), Vec::new())
+    };
+    Process::spawn(7, program, args, std::env::temp_dir())
+}
+
+#[cfg(test)]
+#[test]
+fn a_slow_look_does_not_cut_a_key() -> Result<()> {
+    let empty = Arc::new(Mutex::new(crate::cli::scripted::screen("❯ ")));
+    let mut process = waiting()?;
+    let typed = process.as_agent(Provider::Claude, Renderer::drawn(empty));
+    let agent = process.agent();
+    let began = Instant::now();
+    process.line.send(agent, b"\x1b".to_vec(), None, None)?;
+    let look = Look {
+        began,
+        ..process.line.look(Provider::Claude, None)
+    };
+    // The two halves of a key never come this far apart.
+    thread::sleep(Duration::from_millis(80));
+    let rest = b"[D\r".to_vec();
+    let notice = process.line.send(agent, rest, None, Some(&look))?;
+    // It is still the key that leaves an agent from an empty line.
+    assert!(notice.is_some());
+    assert_eq!(typed.try_iter().flatten().collect::<Vec<_>>(), b"\x1b\r");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn keys_that_wait_with_the_session_table_get_one_look() -> Result<()> {
+    let (renderer, asked, show) = Renderer::held();
+    let mut process = waiting()?;
+    let typed = process.as_agent(Provider::Claude, renderer);
+    let line = process.line();
+    thread::scope(|scope| -> Result<()> {
+        let sent = scope.spawn(|| process.send(b"\x04".to_vec()));
+        asked.recv()?;
+        // It draws all the time, so nobody can say what is in its line.
+        line.prints(b"more");
+        show.send(crate::cli::scripted::screen("❯ words"))?;
+        assert!(sent.join().unwrap()?.is_some());
+        Ok(())
+    })?;
+    assert!(asked.try_recv().is_err() && typed.try_recv().is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn nobody_waits_while_the_terminal_of_an_ended_program_closes() -> Result<()> {
+    struct Closes(mpsc::Sender<()>, mpsc::Receiver<()>);
+    impl Drop for Closes {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+            let _ = self.1.recv();
+        }
+    }
+    let mut process = waiting()?;
+    let (tell, closes) = mpsc::channel();
+    let (go_on, waits) = mpsc::channel();
+    let mut live = process.live.lock().unwrap();
+    live.as_mut().context("It ended")?.also = Some(Box::new(Closes(tell, waits)));
+    drop(live);
+    process.stop()?;
+    closes.recv_timeout(Duration::from_secs(60))?;
+    let free = process.live.try_lock().is_ok_and(|live| live.is_none());
+    anyhow::ensure!(free, "Its keys and sizes wait until the terminal is closed");
+    // Its session can't start again before that is over.
+    assert!(!process.ended());
+    go_on.send(())?;
+    let start = Instant::now();
+    while !process.ended() {
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(60), "It never ended");
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
 }
 
 /// PowerShell renders verbatim paths as provider-qualified prompts. Use the
@@ -795,11 +1158,16 @@ impl Process {
                 return Err(error);
             }
         };
+        let end = End::of(&*child);
         let live = LiveProcess {
             master: pair.master,
             child,
             #[cfg(windows)]
             job,
+            #[cfg(test)]
+            looks: 0,
+            #[cfg(test)]
+            also: None,
         };
         let live = Arc::new(Mutex::new(Some(live)));
         let transcript = Arc::new(Mutex::new(Transcript {
@@ -863,25 +1231,39 @@ impl Process {
         let output = Arc::clone(&transcript);
         let watched = watch.clone();
         thread::spawn(move || {
-            let code = loop {
+            let mut ended = false;
+            let (code, gone) = loop {
                 {
                     let mut active = active.lock().unwrap();
-                    let status = active.as_mut().unwrap().child.try_wait();
-                    match status {
-                        Ok(None) => {}
-                        Ok(Some(status)) => {
-                            drop(active.take());
-                            break status.exit_code();
-                        }
-                        Err(_) => {
-                            drop(active.take());
-                            break 1;
-                        }
+                    let live = active.as_mut().unwrap();
+                    #[cfg(test)]
+                    {
+                        live.looks += 1;
+                    }
+                    // A program can end with 259. Windows gives the same code
+                    // for one that still runs, so `try_wait` never sees its end.
+                    let status = if ended {
+                        live.child.wait().map(Some)
+                    } else {
+                        live.child.try_wait()
+                    };
+                    let code = match status {
+                        Ok(None) => None,
+                        Ok(Some(status)) => Some(status.exit_code()),
+                        Err(_) => Some(1),
+                    };
+                    if let Some(code) = code {
+                        break (code, active.take());
                     }
                 }
+                // The last output can still be on its way to the PTY, so it
+                // stays open for a moment after the end.
+                ended = end.wait();
                 thread::sleep(Duration::from_millis(20));
             };
             // Close the PTY before joining its reader so final output precedes exit.
+            // Windows can take a while for that, so nobody waits for it.
+            drop(gone);
             let _ = read.join();
             let mut output = output.lock().unwrap();
             output.exit_code = Some(code);
@@ -905,6 +1287,7 @@ impl Process {
                 agent_status: None,
                 working: false,
                 background_job: None,
+                account_agent: false,
                 can_resume: false,
                 legacy_chat: false,
                 cli: None,
@@ -951,6 +1334,48 @@ impl Process {
         }
     }
 
+    /// The terminal of a pretend agent.
+    #[cfg(test)]
+    pub(crate) fn of(port: &AgentPort, session: Session) -> Self {
+        let mut process = Self::pretended(session, std::time::SystemTime::now());
+        let line = Arc::get_mut(&mut process.line).unwrap();
+        line.transcript = port.transcript.clone();
+        line.renderer = port.renderer.clone();
+        process
+    }
+
+    /// Makes an agent of it that draws with `renderer`. What is typed into it
+    /// comes out of the returned end.
+    #[cfg(test)]
+    pub(crate) fn as_agent(
+        &mut self,
+        provider: Provider,
+        renderer: Renderer,
+    ) -> mpsc::Receiver<Vec<u8>> {
+        let profile = serde_json::json!({"provider": provider, "id": "test", "name": "Test"});
+        self.session.cli = Some(serde_json::from_value(profile).unwrap());
+        self.draws_with(renderer)
+    }
+
+    /// What is typed into it comes out of the returned end.
+    #[cfg(test)]
+    pub(crate) fn draws_with(&mut self, renderer: Renderer) -> mpsc::Receiver<Vec<u8>> {
+        let (input, typed) = mpsc::sync_channel(32);
+        let line = Arc::new(Line {
+            attached: Mutex::default(),
+            transcript: Arc::default(),
+            live: self.live.clone(),
+            input: Mutex::new(Some(input)),
+            renderer: Some(renderer),
+            size: Mutex::new(SIZE),
+            seen: Mutex::new(Instant::now()),
+            watch: Arc::default(),
+        });
+        // The real program runs on only while its keyboard is there.
+        std::mem::forget(std::mem::replace(&mut self.line, line));
+        typed
+    }
+
     pub(crate) fn line(&self) -> Arc<Line> {
         self.line.clone()
     }
@@ -974,15 +1399,31 @@ impl Process {
     }
 
     pub fn send(&self, bytes: Vec<u8>) -> Result<Option<String>> {
-        self.send_checked(bytes, None)
+        let mut look = None;
+        loop {
+            let sent = self.send_by(bytes.clone(), None, look.as_ref());
+            match (&sent, self.agent()) {
+                (Err(error), Some(agent)) if error.is::<LookFirst>() => {
+                    // Whoever calls this has the session table, so one look
+                    // has to do.
+                    look = Some(Look {
+                        count: Look::MOST,
+                        ..self.line.look(agent, look)
+                    });
+                }
+                _ => return sent,
+            }
+        }
     }
 
-    pub(crate) fn send_checked(
+    /// Never waits. Some keys fail with `LookFirst` without a look.
+    pub(crate) fn send_by(
         &self,
         bytes: Vec<u8>,
         retry: Option<&InputFull>,
+        look: Option<&Look>,
     ) -> Result<Option<String>> {
-        self.line.send(self.agent(), bytes, retry)
+        self.line.send(self.agent(), bytes, retry, look)
     }
 
     pub fn stop(&mut self) -> Result<()> {
@@ -1048,6 +1489,11 @@ impl Line {
         self.transcript.lock().unwrap().exit()
     }
 
+    /// Whether a window or a device asked for its screen in this time.
+    pub(crate) fn looked_within(&self, time: Duration) -> bool {
+        self.seen.lock().unwrap().elapsed() < time
+    }
+
     /// A person has it in a window or on a device.
     pub(crate) fn looked(&self) {
         *self.seen.lock().unwrap() = Instant::now();
@@ -1063,12 +1509,39 @@ impl Line {
         })
     }
 
-    /// Keys of a person. `agent` keeps the terminal on its conversation.
+    /// The program draws something.
+    #[cfg(test)]
+    pub(crate) fn prints(&self, bytes: &[u8]) {
+        Transcript::output(&self.transcript, bytes, None);
+        self.watch.changed();
+    }
+
+    /// Waits for the renderer, so nobody should hold anything meanwhile.
+    pub(crate) fn look(&self, agent: Provider, earlier: Option<Look>) -> Look {
+        let (began, count) = earlier.map_or((Instant::now(), 0), |look| (look.began, look.count));
+        let output = self.transcript.lock().unwrap();
+        let at = (output.revision, output.pending_input);
+        drop(output);
+        let frame = self
+            .screen_read(false)
+            .and_then(|reader| reader.read(None, 0, None).ok()?.frame);
+        Look {
+            owner: Arc::downgrade(&self.transcript),
+            at,
+            editor: frame.map(|frame| attached::Editor::read(&frame, agent)),
+            began,
+            count: count + 1,
+        }
+    }
+
+    /// Keys of a person. `agent` keeps the terminal on its conversation. Some
+    /// of its keys need a `look` and fail with `LookFirst` without one.
     pub(crate) fn send(
         &self,
         agent: Option<Provider>,
         bytes: Vec<u8>,
         retry: Option<&InputFull>,
+        look: Option<&Look>,
     ) -> Result<Option<String>> {
         anyhow::ensure!(self.live.lock().unwrap().is_some(), "Session ended");
         // The owner retries a full queue on the same input sequence. Do
@@ -1077,14 +1550,24 @@ impl Line {
         if let Some(provider) = agent {
             let mut keys = self.attached.lock().unwrap();
             let mut next = keys.clone();
-            let filtered = next.filter(provider, &bytes, || {
-                let reader = self.screen_read(false)?;
-                reader.read(None, 0, None).ok()?.frame
+            // The terminal draws nothing between this and the keys.
+            let mut output = self.transcript.lock().unwrap();
+            let editor = match look {
+                Some(look) => look.editor(&self.transcript, &output)?,
+                None => None,
+            };
+            let mut needed = false;
+            // A look takes no part in the time between two keys.
+            let now = look.map_or_else(Instant::now, |look| look.began);
+            let filtered = next.filter_at(now, provider, &bytes, || {
+                needed = true;
+                editor
             });
+            anyhow::ensure!(!needed || look.is_some(), LookFirst);
             // Commit the line only after the PTY accepted the write. On a
             // full queue the same sequence can safely be tried again.
             if !filtered.bytes.is_empty() {
-                self.enqueue_checked(filtered.bytes, filtered.editing, retry)?;
+                self.enqueue_checked(&mut output, filtered.bytes, filtered.editing, retry)?;
             }
             *keys = next;
             return Ok(filtered.notice);
@@ -1097,7 +1580,8 @@ impl Line {
         {
             renderer.begin();
         }
-        self.enqueue_checked(bytes, Some(!submitted), retry)?;
+        let mut output = self.transcript.lock().unwrap();
+        self.enqueue_checked(&mut output, bytes, Some(!submitted), retry)?;
         Ok(None)
     }
 
@@ -1112,11 +1596,12 @@ impl Line {
 
     #[cfg(test)]
     fn enqueue(&self, bytes: Vec<u8>, editing: Option<bool>) -> Result<()> {
-        self.enqueue_checked(bytes, editing, None)
+        self.enqueue_checked(&mut self.transcript.lock().unwrap(), bytes, editing, None)
     }
 
     fn enqueue_checked(
         &self,
+        output: &mut Transcript,
         bytes: Vec<u8>,
         editing: Option<bool>,
         retry: Option<&InputFull>,
@@ -1124,8 +1609,7 @@ impl Line {
         // A longer sequence that starts with Escape is another key.
         let interrupts = bytes == b"\x1b" || bytes.contains(&3);
         let enters = enters(&bytes);
-        let mut output = self.transcript.lock().unwrap();
-        self.check_input(&output, retry)?;
+        self.check_input(output, retry)?;
         let next = output
             .monitor
             .as_ref()
@@ -1134,15 +1618,14 @@ impl Line {
             .try_send(bytes)
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => {
-                    anyhow::Error::new(InputFull::new(&self.transcript, &output))
+                    anyhow::Error::new(InputFull::new(&self.transcript, output))
                 }
                 mpsc::TrySendError::Disconnected(_) => {
                     anyhow::anyhow!("Terminal stopped accepting input")
                 }
             })?;
         output.revision = output.revision.wrapping_add(1);
-        output.used = true;
-        output.pending_input = true;
+        output.takes();
         if let (Some(monitor), Some(turn)) = (&mut output.monitor, next) {
             monitor.turn = turn;
         }

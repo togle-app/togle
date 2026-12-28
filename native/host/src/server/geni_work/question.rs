@@ -26,7 +26,7 @@ pub(in crate::server) enum Viewer {
     Phone {
         device: String,
         grant: String,
-        folder: PathBuf,
+        folder: crate::reach_setup::SharedFolder,
     },
 }
 
@@ -41,7 +41,7 @@ impl Viewer {
 
     /// The only project that a phone may see.
     #[cfg(feature = "reach-setup")]
-    pub fn folder(&self) -> Option<&Path> {
+    pub fn folder(&self) -> Option<&crate::reach_setup::SharedFolder> {
         match self {
             Self::Window(_) => None,
             Self::Phone { folder, .. } => Some(folder),
@@ -449,7 +449,11 @@ impl Host {
         }
         let terminal = rights.allow(Need::Terminal);
         let audience = viewer.audience(terminal);
-        let resting = self.resting_sessions(audience.folder());
+        #[cfg(feature = "reach-setup")]
+        let shared = viewer.folder();
+        #[cfg(not(feature = "reach-setup"))]
+        let shared = None;
+        let resting = self.resting_sessions(shared);
         let sessions = Sessions {
             journals: &self.cli,
             groups: self.groups.read()?,

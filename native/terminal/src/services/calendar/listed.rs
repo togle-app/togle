@@ -7,7 +7,10 @@ use std::{
 };
 use togle_native_terminal::pages::accounts::account;
 use togle_native_terminal::{
-    pages::route::{Agent, Issue, Route},
+    pages::{
+        recover::{CHECKING, Recovery, Retry},
+        route::{Agent, Issue, Route},
+    },
     ui::AgentMark,
 };
 use togle_session::{
@@ -41,6 +44,8 @@ pub(crate) struct ListedCalendar {
     pub route: Option<Route>,
     /// What keeps its meetings away now, such as "Work · VEGA is offline".
     pub trouble: Option<String>,
+    /// The buttons of its failed check on this computer.
+    pub recover: Option<Recovery>,
     pub synced: Option<i64>,
     pub checking: bool,
     /// The computer that shares it.
@@ -56,6 +61,7 @@ impl ListedCalendar {
             hidden,
             route: None,
             trouble: None,
+            recover: None,
             synced: None,
             checking: false,
             host: None,
@@ -169,6 +175,11 @@ impl ServicePanel {
                 ListedCalendar::new(Source::Agent(job.id), account, String::new(), hidden);
             let check = self.check(job);
             let words = check.as_ref().and_then(problem);
+            row.recover = self.recovery_of(job.id);
+            let runs = row.recover.as_ref();
+            let runs = runs.is_some_and(|one| one.retry == Retry::Checking);
+            let words = words.or(runs.then_some(CHECKING));
+            let words = row.recover.as_ref().and_then(Recovery::pick).or(words);
             row.trouble = words.map(|words| format!("{} · {words}", row.account));
             row.synced = check.as_ref().and_then(|check| check.checked_at);
             row.checking = job.latest.as_ref().is_some_and(|run| run.state.active());

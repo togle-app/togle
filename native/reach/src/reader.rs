@@ -1265,63 +1265,11 @@ impl DeviceReader {
     }
 
     fn chat_page(&mut self, task: &str, before: Option<&str>) -> Result<DeviceChat> {
-        ensure!((1..=200).contains(&task.len()), "Invalid conversation ID");
-        let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
-        let mut query = json!({"kind": "session", "task": task, "view": "chat", "longReplies":true,"native_history": true, "native_drafts": true});
-        if let Some(before) = before {
-            query["before"] = json!(before);
-        } else {
-            query["native_receipts"] = json!(true);
-            query["native_continue"] = json!(true);
-            query["native_answers"] = json!(true);
-        }
-        let request = json!({"kind": "phone-read", "n": id, "at": now()?, "query": query});
+        let (id, request) = chat_request(task, before)?;
         let reply = self.query(&request, |note| {
             note["kind"] == "phone-report" && note["n"] == id
         })?;
-        let report = &reply["report"];
-        if report["kind"] == "unavailable" {
-            return Err(NotShared.into());
-        }
-        let mut report: DeviceChat = serde_json::from_value(report.clone())
-            .context("The host sent an invalid conversation")?;
-        ensure!(
-            report.task == task,
-            "The host returned a different conversation"
-        );
-        ensure!(
-            report
-                .conversation
-                .as_ref()
-                .is_none_or(|tag| tag.len() == 64 && tag.bytes().all(|b| b.is_ascii_hexdigit())),
-            "The host returned an invalid conversation ID"
-        );
-        report.progress = report.progress.filter(|s| {
-            !s.trim().is_empty()
-                && s.encode_utf16().count() <= 600
-                && !s.chars().any(char::is_control)
-        });
-        report.activity.truncate(32);
-        for item in &mut report.activity {
-            item.text
-                .truncate(togle_session::paired_text(&item.text).len());
-            if item.kind == "you" {
-                item.attachments.truncate(8);
-                item.attachments.retain_mut(|attachment| {
-                    attachment.name.retain(|ch| {
-                        !ch.is_control()
-                            && !matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                    });
-                    attachment
-                        .name
-                        .truncate(attachment.name.floor_char_boundary(80));
-                    attachment.picture.as_deref().is_some_and(picture_id)
-                });
-            } else {
-                item.attachments.clear();
-            }
-        }
-        Ok(report)
+        chat_report(task, &reply)
     }
 
     /// `most` is the size that this device still takes, when it wants less
@@ -1560,15 +1508,25 @@ impl DeviceReader {
     /// The next note of the host. None comes back once the time is over or
     /// someone called.
     pub(crate) fn listen(&mut self, limit: Duration) -> Result<Option<Value>> {
-        let packet = self.relay.wait(limit)?;
-        while let Some(device) = self.relay.undelivered() {
-            ensure!(device != self.remote, "This host is offline");
-            self.idle_peers.remove(&device);
-        }
-        match packet.map(|packet| self.open(packet)).transpose()? {
-            None | Some(Arrived::Nothing) => Ok(None),
-            Some(Arrived::Note(note)) => Ok(Some(note)),
-            Some(Arrived::Membership) => bail!(REGROUPED),
+        let end = Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let packet = self.relay.wait(left)?;
+            while let Some(device) = self.relay.undelivered() {
+                ensure!(device != self.remote, "This host is offline");
+                self.idle_peers.remove(&device);
+            }
+            let Some(packet) = packet else {
+                return Ok(None);
+            };
+            match self.open(packet)? {
+                // A note of the host can wait behind the word of another
+                // device. One that never stops can't hold this up for long.
+                Arrived::Nothing if Instant::now() < end + Duration::from_secs(1) => {}
+                Arrived::Nothing => return Ok(None),
+                Arrived::Note(note) => return Ok(Some(note)),
+                Arrived::Membership => bail!(REGROUPED),
+            }
         }
     }
 
@@ -1633,6 +1591,67 @@ impl DeviceReader {
             }
         }
     }
+}
+
+/// What asks a host for a page of a conversation, and the id of its answer.
+pub(crate) fn chat_request(task: &str, before: Option<&str>) -> Result<(String, Value)> {
+    ensure!((1..=200).contains(&task.len()), "Invalid conversation ID");
+    let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
+    let mut query = json!({"kind": "session", "task": task, "view": "chat", "longReplies":true,"native_history": true, "native_drafts": true});
+    if let Some(before) = before {
+        query["before"] = json!(before);
+    } else {
+        query["native_receipts"] = json!(true);
+        query["native_continue"] = json!(true);
+        query["native_answers"] = json!(true);
+    }
+    let request = json!({"kind": "phone-read", "n": id, "at": now()?, "query": query});
+    Ok((id, request))
+}
+
+/// The page in this answer, without what this device never shows.
+pub(crate) fn chat_report(task: &str, reply: &Value) -> Result<DeviceChat> {
+    let report = &reply["report"];
+    if report["kind"] == "unavailable" {
+        return Err(NotShared.into());
+    }
+    let mut report: DeviceChat =
+        serde_json::from_value(report.clone()).context("The host sent an invalid conversation")?;
+    ensure!(
+        report.task == task,
+        "The host returned a different conversation"
+    );
+    ensure!(
+        report
+            .conversation
+            .as_ref()
+            .is_none_or(|tag| tag.len() == 64 && tag.bytes().all(|b| b.is_ascii_hexdigit())),
+        "The host returned an invalid conversation ID"
+    );
+    report.progress = report.progress.filter(|s| {
+        !s.trim().is_empty() && s.encode_utf16().count() <= 600 && !s.chars().any(char::is_control)
+    });
+    report.activity.truncate(32);
+    for item in &mut report.activity {
+        item.text
+            .truncate(togle_session::paired_text(&item.text).len());
+        if item.kind == "you" {
+            item.attachments.truncate(8);
+            item.attachments.retain_mut(|attachment| {
+                attachment.name.retain(|ch| {
+                    !ch.is_control()
+                        && !matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                });
+                attachment
+                    .name
+                    .truncate(attachment.name.floor_char_boundary(80));
+                attachment.picture.as_deref().is_some_and(picture_id)
+            });
+        } else {
+            item.attachments.clear();
+        }
+    }
+    Ok(report)
 }
 
 fn picture_chunk(value: &Value, offset: usize) -> Result<(PictureFormat, usize, Vec<u8>)> {
@@ -1715,7 +1734,33 @@ pub(crate) mod tests {
         pub fn says(&mut self, mut note: Value) {
             crate::stamp_device_protocol(&mut note);
             let sealed = self.peer.seal(&note, &self.roster, now().unwrap());
-            let packet = json!({"t": "box", "box": sealed.unwrap()});
+            self.sends(&sealed.unwrap());
+        }
+
+        /// A device that the phone does not know says something.
+        pub fn strays(&mut self) {
+            let packet = self.stray();
+            self.sends(&packet);
+        }
+
+        /// It says so again and again until the phone is gone.
+        fn floods(&mut self, longest: Duration) {
+            let packet = json!({"t": "box", "box": self.stray()}).to_string();
+            let begun = Instant::now();
+            while begun.elapsed() < longest
+                && self.relay.send(Message::text(packet.clone())).is_ok()
+            {}
+        }
+
+        fn stray(&mut self) -> crate::EncryptedBox {
+            let sealed = self.peer.seal(&json!({}), &self.roster, now().unwrap());
+            let mut packet = sealed.unwrap();
+            packet.from = "s".repeat(22);
+            packet
+        }
+
+        fn sends(&mut self, packet: &crate::EncryptedBox) {
+            let packet = json!({"t": "box", "box": packet});
             self.relay.send(Message::text(packet.to_string())).unwrap();
         }
     }
@@ -1837,6 +1882,18 @@ pub(crate) mod tests {
         let mut reader = reader.establish(Patience::new(None, way)).unwrap();
         assert!(!reader.peer.ready());
         assert!(reader.tasks().is_err_and(|error| error.is::<GaveWay>()));
+        drop(reader);
+        device.join().unwrap();
+    }
+
+    #[test]
+    fn a_device_that_never_stops_does_not_hold_up_a_listen() {
+        let (mut reader, mut computer) = paired();
+        let longest = Duration::from_secs(8);
+        let device = std::thread::spawn(move || computer.floods(longest));
+        let begun = Instant::now();
+        assert!(reader.listen(Duration::ZERO).unwrap().is_none());
+        assert!(begun.elapsed() < longest / 2, "it went on listening");
         drop(reader);
         device.join().unwrap();
     }

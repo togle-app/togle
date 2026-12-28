@@ -1,20 +1,23 @@
 mod access;
 mod broker;
+mod directory;
 mod drafts;
 mod files;
 pub(crate) mod folders;
 mod links;
 mod manager;
+mod pace;
 mod paired_geni;
 mod plan;
 mod reads;
 mod reports;
+pub(crate) mod sharing;
 mod sign_out;
 pub(crate) mod standing;
 mod terminal;
 pub(crate) mod vault;
 pub(crate) use access::{Permission, TaskAccess};
-pub(crate) use broker::{Answers, Broker, News, Service, shares, shares_everything};
+pub(crate) use broker::{Answers, Broker, News, Room, Service, shares, shares_everything};
 pub(crate) use links::Links;
 pub(crate) use paired_geni::{Assistant, PairedGeni};
 #[cfg(feature = "geni-api")]
@@ -31,7 +34,12 @@ pub(crate) use reports::{
     change_task, in_scope, project_report, project_request_id, read_id, redacted, response,
     scope_sessions, shared_schedule,
 };
-pub(crate) use terminal::{PaneEdit, ShellQuestion, TerminalAccess, Terminals, View, pane_key};
+pub(crate) use sharing::SharedFolder;
+#[cfg(test)]
+pub(crate) use terminal::while_writing;
+pub(crate) use terminal::{
+    PaneEdit, ShellQuestion, TerminalAccess, Terminals, Unsent, View, Written, pane_key,
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use std::collections::BTreeSet;
@@ -165,6 +173,8 @@ pub(crate) struct Signal(Arc<Called>);
 
 #[derive(Default)]
 struct Called {
+    /// Do not switch projects in the middle of serving a remote request.
+    serving: Mutex<()>,
     connection: Mutex<Option<Waker>>,
     screens: AtomicBool,
     left: AtomicBool,
@@ -256,6 +266,7 @@ pub struct Setup {
     pub links: Arc<Links>,
     pub manager: Arc<Mutex<manager::Manager>>,
     plans: plan::Plans,
+    directory: directory::Directory,
 }
 
 pub(crate) fn schedule_creation_available() -> bool {
@@ -284,6 +295,7 @@ impl Setup {
             notice: None,
             manager: Arc::default(),
             plans: plan::Plans::default(),
+            directory: directory::Directory::default(),
         }
     }
 
@@ -338,13 +350,29 @@ impl Setup {
     }
 
     pub fn status(&mut self) -> Result<DeviceSetup> {
-        match Connection::configured() {
-            Some(connection) => self.status_at(&connection),
-            None => Ok(DeviceSetup {
+        self.setup_for_picker(false)
+    }
+
+    pub(crate) fn setup_for_picker(&mut self, picking: bool) -> Result<DeviceSetup> {
+        let Some(connection) = Connection::configured() else {
+            self.directory = Default::default();
+            return Ok(DeviceSetup {
                 name: crate::computer::name(),
                 ..Default::default()
-            }),
+            });
+        };
+        let mut status = self.status_at(&connection)?;
+        if !status.headless
+            && let (Some(email), Some(name)) = (&status.email, &status.name)
+        {
+            status.account_devices = self
+                .directory
+                .update(&self.root, connection, email, name, picking);
+            status.account_directory = Some(self.directory.state);
+        } else {
+            self.directory = Default::default();
         }
+        Ok(status)
     }
 
     fn status_at(&mut self, connection: &Connection) -> Result<DeviceSetup> {
@@ -352,7 +380,14 @@ impl Setup {
         let account = Account::new(&connection.account_origin, &connection.public_key)?;
         let vault = Vault::of(&self.root, &connection.service())?;
         let email = saved_session(&vault, &account)?.map(|session| session.email().to_owned());
-        let mut name = crate::computer::name();
+        // Use the same default in the directory, the form and the invitation reply.
+        let mut name = crate::computer::name().map(|name| {
+            name.chars()
+                .take(togle_session::DEVICE_NAME)
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        });
         let mut notice = self.notice.clone();
         if email.is_none() && notice.is_none() && vault.read(Record::Account)?.is_some() {
             notice = Some(NoAnswer::SignIn.to_string());
@@ -363,6 +398,7 @@ impl Setup {
         let mut manages = false;
         let mut server_recipients = Vec::new();
         let folder = broker::shared_folder();
+        let mut device_sharing = std::collections::BTreeMap::new();
         let saved_membership = vault.read(Record::Membership)?;
         let elsewhere = match &saved_membership {
             Some(_) => None,
@@ -407,6 +443,14 @@ impl Setup {
                             && (pass.role == DeviceKind::Computer
                                 || !headless && pass.role == DeviceKind::Server)
                     }) {
+                        let scope = SharedFolder::for_peer(&members.roster, member);
+                        if member.role == DeviceKind::Computer {
+                            device_sharing.insert(
+                                member.keys.device.clone(),
+                                scope.as_ref().map(SharedFolder::choice).unwrap_or_default(),
+                            );
+                        }
+                        let folder = scope.as_deref();
                         hosts.push(PairedHost {
                             device: member.keys.device.clone(),
                             name: names.display(&member.keys.device, &member.name).to_owned(),
@@ -524,24 +568,30 @@ impl Setup {
                             },
                         });
                     }
-                    if let Some(folder) = &folder {
-                        for member in members
-                            .roster
-                            .devices(at)
-                            .filter(|pass| pass.role == DeviceKind::Phone)
-                        {
-                            let rights = self.access.phone(
-                                &members.roster,
-                                local_computer,
-                                member,
-                                folder,
-                            )?;
-                            phones.push(PairedPhone {
-                                name: names.display(&member.keys.device, &member.name).to_owned(),
-                                online: self.signal.present(&member.keys.device),
-                                ..rights
-                            });
-                        }
+                    for member in members
+                        .roster
+                        .devices(at)
+                        .filter(|pass| pass.role == DeviceKind::Phone)
+                    {
+                        let scope = SharedFolder::for_peer(&members.roster, member);
+                        device_sharing.insert(
+                            member.keys.device.clone(),
+                            scope.as_ref().map(SharedFolder::choice).unwrap_or_default(),
+                        );
+                        let rights = if let Some(folder) = scope.as_deref() {
+                            self.access
+                                .phone(&members.roster, local_computer, member, folder)?
+                        } else {
+                            PairedPhone {
+                                device: member.keys.device.clone(),
+                                ..Default::default()
+                            }
+                        };
+                        phones.push(PairedPhone {
+                            name: names.display(&member.keys.device, &member.name).to_owned(),
+                            online: self.signal.present(&member.keys.device),
+                            ..rights
+                        });
                     }
                 }
                 Err(_) => {
@@ -566,7 +616,18 @@ impl Setup {
             notice,
             phones,
             hosts,
-            shared_project: folder.is_some(),
+            shared_project: folder.is_some() || device_sharing.values().any(|s| s.folder.is_some()),
+            device_sharing: std::env::var_os("TOGLE_NATIVE_HEADLESS")
+                .is_none()
+                .then_some(device_sharing),
+            account_devices: Vec::new(),
+            account_directory: None,
+            project_sharing: std::env::var_os("TOGLE_NATIVE_HEADLESS")
+                .is_none()
+                .then(|| togle_session::ProjectSharing {
+                    folder: folder.clone(),
+                    all_projects: folder.is_some() && shares_everything(),
+                }),
             all_projects: folder.is_some() && shares_everything(),
             manager: manages.then(|| manager.status.clone()),
             server_recipients,
@@ -647,11 +708,11 @@ impl Setup {
         enabled: bool,
         permission: Permission,
     ) -> Result<()> {
+        let (_, joined, at) = self.membership()?;
         ensure!(
-            broker::shared_folder().is_some(),
+            SharedFolder::for_device(&joined.roster, device, at).is_some(),
             "This host has no shared folder"
         );
-        let (_, joined, at) = self.membership()?;
         self.access
             .set(&joined.roster, device, enabled, permission, at)
     }
@@ -661,8 +722,10 @@ impl Setup {
             !enabled || view != WorkspaceView::ScheduleCreation || schedule_creation_available(),
             "This host cannot offer schedule creation."
         );
-        let folder = broker::shared_folder().context("This host has no shared folder")?;
         let (identity, joined, at) = self.membership()?;
+        let folder = SharedFolder::for_device(&joined.roster, device, at)
+            .context("This host has no shared folder")?
+            .folder;
         if enabled
             && matches!(
                 view,
@@ -691,13 +754,16 @@ impl Setup {
         device: &str,
         service: togle_session::Service,
     ) -> Result<Option<String>> {
-        if broker::shared_folder().as_deref() != Some(folder) {
+        if !sharing::may_share(device, folder) {
             return Ok(None);
         }
         let (identity, joined, at) = self.membership()?;
         let Some(pass) = joined.roster.trusted(device, at) else {
             return Ok(None);
         };
+        if SharedFolder::for_peer(&joined.roster, pass).as_deref() != Some(folder) {
+            return Ok(None);
+        }
         if !joined
             .roster
             .trusted(&identity.public_keys().device, at)
@@ -715,13 +781,19 @@ impl Setup {
         folder: &Path,
         device: &str,
     ) -> Result<Option<String>> {
-        if !schedule_creation_available() || broker::shared_folder().as_deref() != Some(folder) {
+        if !schedule_creation_available() {
+            return Ok(None);
+        }
+        if !sharing::may_share(device, folder) {
             return Ok(None);
         }
         let (identity, joined, at) = self.membership()?;
         let Some(phone) = joined.roster.trusted(device, at) else {
             return Ok(None);
         };
+        if SharedFolder::for_peer(&joined.roster, phone).as_deref() != Some(folder) {
+            return Ok(None);
+        }
         if !joined
             .roster
             .trusted(&identity.public_keys().device, at)
@@ -733,13 +805,19 @@ impl Setup {
     }
 
     pub fn current_checks(&mut self, folder: &Path, device: &str) -> Result<Option<String>> {
-        if !cfg!(feature = "geni-api") || broker::shared_folder().as_deref() != Some(folder) {
+        if !cfg!(feature = "geni-api") {
+            return Ok(None);
+        }
+        if !sharing::may_share(device, folder) {
             return Ok(None);
         }
         let (identity, joined, at) = self.membership()?;
         let Some(phone) = joined.roster.trusted(device, at) else {
             return Ok(None);
         };
+        if SharedFolder::for_peer(&joined.roster, phone).as_deref() != Some(folder) {
+            return Ok(None);
+        }
         let Some(host) = joined
             .roster
             .trusted(&identity.public_keys().device, at)
@@ -759,8 +837,10 @@ impl Setup {
             cfg!(feature = "geni-api"),
             "This host cannot share automatic tasks."
         );
-        let folder = broker::shared_folder().context("Share a project first.")?;
         let (identity, joined, at) = self.membership()?;
+        let folder = SharedFolder::for_device(&joined.roster, device, at)
+            .context("Share a project first.")?
+            .folder;
         let host = joined
             .roster
             .trusted(&identity.public_keys().device, at)
@@ -779,8 +859,10 @@ impl Setup {
             cfg!(feature = "geni-api"),
             "This host cannot share Ask Geni."
         );
-        let folder = broker::shared_folder().context("This host has no shared folder")?;
         let (identity, joined, at) = self.membership()?;
+        let folder = SharedFolder::for_device(&joined.roster, device, at)
+            .context("This host has no shared folder")?
+            .folder;
         let host = joined
             .roster
             .trusted(&identity.public_keys().device, at)
@@ -799,8 +881,10 @@ impl Setup {
             cfg!(feature = "geni-api"),
             "This host cannot share Ask Geni."
         );
-        let folder = broker::shared_folder().context("This host has no shared folder")?;
         let (identity, joined, at) = self.membership()?;
+        let folder = SharedFolder::for_device(&joined.roster, device, at)
+            .context("This host has no shared folder")?
+            .folder;
         let host = joined
             .roster
             .trusted(&identity.public_keys().device, at)

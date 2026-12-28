@@ -5,7 +5,7 @@ mod inherited;
 mod phone;
 mod sharing;
 use super::{
-    broker::{shared_folder, shares_everything},
+    sharing::{self as projects, SharedFolder as Scope},
     vault::{self, Record, Vault},
 };
 use anyhow::{Context, Result, ensure};
@@ -35,23 +35,6 @@ pub struct Grant {
     chat_epoch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     control_epoch: Option<String>,
-}
-
-/// The shared folder of this computer. With `everything` it only says where
-/// paired devices start work.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-struct Scope {
-    folder: PathBuf,
-    everything: bool,
-}
-
-impl Scope {
-    fn now() -> Option<Self> {
-        Some(Self {
-            folder: shared_folder()?,
-            everything: shares_everything(),
-        })
-    }
 }
 
 #[derive(Serialize)]
@@ -126,8 +109,8 @@ impl TaskAccess {
 
 impl ProjectGrant {
     /// A yes to one folder is not a yes to every project.
-    fn covers(&self, folder: &Path) -> bool {
-        self.folder == folder && self.everything == shares_everything()
+    fn covers(&self, folder: &Path, everything: bool) -> bool {
+        self.folder == folder && self.everything == everything
     }
 
     fn can_read_tasks(&self, role: DeviceKind) -> bool {
@@ -167,7 +150,7 @@ impl GeniGrant {
             && self.host_membership == host.membership()
             && self.phone_membership == phone.membership()
             && self.folder == folder
-            && self.everything == shares_everything()
+            && self.everything == projects::all_for(roster, phone)
     }
 }
 
@@ -299,7 +282,7 @@ impl Access {
                 eligible_project_view(pass.role, view)
                     && grant.owner == roster.owner().device
                     && grant.membership == pass.membership()
-                    && grant.covers(folder)
+                    && grant.covers(folder, projects::all_for(roster, pass))
                     && match view {
                         WorkspaceView::Tasks => grant.can_read_tasks(pass.role),
                         WorkspaceView::GroupChanges => {
@@ -596,11 +579,12 @@ impl Access {
                         "Allow Chat and Terminal for this phone first"
                     );
                 }
+                let everything = projects::all_for(roster, pass);
                 let grant = next.entry(id.into()).or_insert_with(|| ProjectGrant {
                     owner: roster.owner().device.clone(),
                     membership: pass.membership(),
                     folder: folder.clone(),
-                    everything: shares_everything(),
+                    everything,
                     views: BTreeSet::new(),
                     computer_tasks: false,
                     task_epoch: None,
@@ -615,9 +599,9 @@ impl Access {
                     group_epoch: None,
                     creation_epoch: None,
                 });
-                if !grant.covers(&folder) {
+                if !grant.covers(&folder, everything) {
                     grant.folder = folder.clone();
-                    grant.everything = shares_everything();
+                    grant.everything = everything;
                     grant.views.clear();
                     grant.computer_tasks = false;
                     grant.task_epoch = None;
@@ -888,7 +872,7 @@ impl Access {
             grants.retain(|device, grant| {
                 roster
                     .trusted(device, at)
-                    .is_some_and(|phone| grant.matches(roster, host, phone, folder))
+                    .is_some_and(|phone| grant.matches(roster, host, phone, &grant.folder))
             });
             let mut random = [0; 16];
             getrandom::fill(&mut random)
@@ -902,7 +886,7 @@ impl Access {
                     host_membership: host.membership(),
                     phone_membership: phone.membership(),
                     folder: folder.to_owned(),
-                    everything: shares_everything(),
+                    everything: projects::all_for(roster, phone),
                     epoch: format!("{:032x}", u128::from_le_bytes(random)),
                     history: false,
                     checks: None,
@@ -915,8 +899,52 @@ impl Access {
         Ok(())
     }
 
+    fn scope_for(&self, roster: &Roster, pass: &Pass) -> Option<Scope> {
+        match projects::selected(roster, pass) {
+            Some(choice) => Scope::from_choice(choice),
+            None => self.scope.clone(),
+        }
+    }
+
+    /// Clear every permission tied to a changed scope, even if the user
+    /// later switches back to exactly the same path.
+    pub(super) fn clear_sharing(
+        &mut self,
+        roster: &Roster,
+        device: Option<&str>,
+        at: u64,
+    ) -> Result<()> {
+        let vault = vault::open(&self.root)?;
+        if let Some(id) = device {
+            let mut chat = self.grants()?.clone();
+            chat.remove(id);
+            if let Some(pass) = roster.trusted(id, at).filter(|p| p.paired_by.is_some()) {
+                chat.insert(id.into(), inherited::turned_off(roster, pass, None));
+            }
+            let mut project = self.project_grants()?.clone();
+            project.remove(id);
+            let mut geni = self.geni_grants()?.clone();
+            geni.remove(id);
+            vault.save(Record::ChatGrants, &serde_json::to_string(&chat)?)?;
+            self.grants = Some(chat);
+            vault.save(Record::ProjectTaskGrants, &serde_json::to_string(&project)?)?;
+            self.project = Some(project);
+            self.save_geni(geni)?;
+        } else {
+            for record in [
+                Record::ChatGrants,
+                Record::ProjectTaskGrants,
+                Record::GeniGrants,
+            ] {
+                vault.save(record, "{}")?;
+            }
+            *self = Access::new(&self.root);
+        }
+        Ok(())
+    }
+
     fn current(&mut self, roster: &Roster, pass: &Pass) -> Result<Option<&Grant>> {
-        let scope = self.scope.clone();
+        let scope = self.scope_for(roster, pass);
         Ok(self.grants()?.get(&pass.keys.device).filter(|grant| {
             matches!(pass.role, DeviceKind::Phone | DeviceKind::Computer)
                 && grant.scope == scope
@@ -936,15 +964,17 @@ impl Access {
         if !enabled && matches!(permission, Permission::Chat) {
             self.revoke_checks(peer)?;
         }
-        let scope = self.scope.clone();
-        let mut next: BTreeMap<String, Grant> = self
-            .grants()?
+        let scope = roster
+            .trusted(peer, at)
+            .and_then(|pass| self.scope_for(roster, pass));
+        let existing = self.grants()?.clone();
+        let mut next: BTreeMap<String, Grant> = existing
             .iter()
             .filter_map(|(device, old)| {
                 let pass = roster.trusted(device, at)?;
                 (old.owner == roster.owner().device
                     && old.membership == pass.membership()
-                    && old.scope == scope
+                    && old.scope == self.scope_for(roster, pass)
                     || inherited::is_off(old, roster, pass))
                 .then(|| (device.clone(), old.clone()))
             })

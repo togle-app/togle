@@ -407,6 +407,7 @@ fn chat(chat: Chat<'static>) -> Panel<'static> {
 fn welcome() -> Panel<'static> {
     chat(Chat {
         warning: None,
+        recover: Vec::new(),
         past: None,
         welcome: Some(Welcome {
             mark: AgentMark::from(Provider::Codex),
@@ -436,6 +437,7 @@ fn message(item: usize, person: &str, title: &str, service: &str) -> Part {
 fn answer() -> Panel<'static> {
     chat(Chat {
         warning: None,
+        recover: Vec::new(),
         past: None,
         welcome: None,
         turns: vec![Turn {

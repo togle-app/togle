@@ -620,7 +620,7 @@ impl PairedSessions {
         self.catalog.refresh(ctx, client, now, focused);
         self.prune_terminals(now);
         self.sync_selection(now);
-        self.come_back(client);
+        self.come_back(ctx, client);
         self.resume_selection(client);
         self.switch_terminal_view(&mut Line::of(client));
     }

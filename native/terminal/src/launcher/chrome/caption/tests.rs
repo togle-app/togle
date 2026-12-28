@@ -73,7 +73,7 @@ impl Window {
             if let Some(direction) = edge {
                 ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
             }
-            pressed.extend(titlebar(ctx, &bar));
+            pressed.extend(titlebar(ctx, &bar, None));
             if self.dialog {
                 let one = Dialog {
                     title: "Settings".into(),

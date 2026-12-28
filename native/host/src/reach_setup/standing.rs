@@ -2,9 +2,9 @@
 //! every step of that work asks again. The group also changes behind this
 //! host: another computer removes a device, or a pass expires.
 use super::{
-    Connection, Peer, Setup,
+    Connection, Peer, Setup, SharedFolder,
     access::Access,
-    broker::{shared_folder, shares},
+    broker::shares,
     now,
     vault::{self, Record, Vault},
 };
@@ -138,7 +138,10 @@ impl Standing {
 
     /// Whether it may sign an agent in here.
     pub fn signs_in(&self, access: &mut Access, from: &FromDevice) -> Result<bool> {
-        let (Some((book, pass)), Some(folder)) = (self.pass(from), shared_folder()) else {
+        let Some((book, pass)) = self.pass(from) else {
+            return Ok(false);
+        };
+        let Some(folder) = SharedFolder::for_peer(book, pass) else {
             return Ok(false);
         };
         access.project(book, pass, &folder, WorkspaceView::AgentSetup)
@@ -153,8 +156,12 @@ impl Standing {
         folder: &Path,
     ) -> Result<Option<String>> {
         ensure!(self.knows(&from.device), Apart);
-        let shared = shared_folder().filter(|shared| shares(shared, folder));
-        let (Some((book, pass)), Some(shared)) = (self.pass(from), shared) else {
+        let Some((book, pass)) = self.pass(from) else {
+            return Ok(None);
+        };
+        let Some(shared) =
+            SharedFolder::for_peer(book, pass).filter(|shared| shares(shared, folder))
+        else {
             return Ok(None);
         };
         let access = access.task_access(book, pass, &shared, false)?;

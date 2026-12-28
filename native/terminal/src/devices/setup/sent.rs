@@ -41,6 +41,7 @@ impl Devices {
                 | Press::Clear
                 | Press::Add
                 | Press::Kind(_)
+                | Press::AccountDevice(_)
                 | Press::Rename(_)
                 | Press::CloseForm
                 | Press::CopyInvitation

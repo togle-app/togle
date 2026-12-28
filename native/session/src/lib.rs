@@ -9,6 +9,7 @@ pub use chat::{
     ChatDelivery, ChatMeta, ChatSteps, CliContinuation, CliTakeover, PAIRED_MESSAGE_UNITS,
     PAIRED_REPLY_UNITS, keep_older, paired_text,
 };
+pub mod account_agents;
 pub mod account_plan;
 pub mod assistant;
 pub mod calls;
@@ -39,6 +40,7 @@ pub mod schedules;
 pub mod server_setup;
 pub mod service_agents;
 pub mod skills;
+pub mod source_links;
 mod task_account;
 pub use task_account::TaskAccount;
 pub mod task_launch;
@@ -130,6 +132,8 @@ pub enum Action {
     /// Someone has read which saved files were damaged.
     SeenDamage,
     DeviceSetup,
+    /// Device setup while the local owner is choosing another installation.
+    PairingDevices,
     ReviewServerAssistant {
         request: server_setup::assistant::Request,
     },
@@ -179,6 +183,26 @@ pub enum Action {
     ServiceAgent {
         folder: PathBuf,
         request: service_agents::Request,
+    },
+    /// Shows the terminal of the account agent of this check. It starts one
+    /// when the account never had one. `again` starts a new conversation after
+    /// the saved one was lost.
+    OpenAccountAgent {
+        job: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+    },
+    /// The terminals of the account agents of this computer. The list of
+    /// sessions leaves them out. Answers `Reply::AccountAgents`.
+    AccountAgents,
+    /// Says which linked account the check of this job reads, from a list that
+    /// `ScheduledJobs::source_links` offered. `Reply::SourceLink` has the
+    /// job's new state.
+    ChooseSourceLink {
+        job: u64,
+        version: u64,
+        offer: String,
+        key: String,
     },
     StartPairedService {
         device: String,
@@ -263,6 +287,15 @@ pub enum Action {
     DeviceRecoveryKey,
     ManageDevices {
         request: ManageDevices,
+    },
+    /// Only the local computer may change which projects its peers can see.
+    SetProjectSharing {
+        sharing: ProjectSharing,
+    },
+    /// A local decision for one current member of the group.
+    SetDeviceSharing {
+        device: String,
+        sharing: ProjectSharing,
     },
     SetDeviceChat {
         device: String,
@@ -703,6 +736,11 @@ pub enum Action {
         id: Option<String>,
         name: String,
     },
+    /// Permanently forget a hidden profile on this computer. The name is
+    /// included so that a stale review cannot delete a renamed profile.
+    DeleteProfile {
+        profile: AgentProfile,
+    },
     /// Which profile new work starts with and which ones the launchers offer.
     /// Answers with the setup.
     ChooseProfile {
@@ -954,6 +992,7 @@ impl Action {
             _ => matches!(
                 self,
                 Self::HostInfo
+                    | Self::AccountAgents
                     | Self::DeviceSetup
                     | Self::StartDeviceRead { .. }
                     | Self::DeviceRead { .. }
@@ -1016,7 +1055,7 @@ pub struct UpdateBlocker {
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub id: u64,
     pub pid: u32,
@@ -1065,6 +1104,10 @@ pub struct Session {
     /// Set while this conversation belongs to an agent program outside Togle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside: Option<Outside>,
+    /// The terminal of an account agent. `background_job` names its check, so
+    /// no list of sessions takes it for an agent of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_agent: bool,
 }
 
 /// Where a conversation that Togle did not start is open now.
@@ -1126,8 +1169,12 @@ impl Session {
     }
 
     pub fn opens_terminal(&self) -> bool {
-        // A running scheduled CLI is a batch job. It has no interactive PTY.
-        self.cli.is_some() && !self.ended && self.background_job.is_none() || !self.has_chat()
+        self.cli.is_some() && !self.ended && !self.scheduled_run() || !self.has_chat()
+    }
+
+    /// A run of a schedule. It is a batch job with no interactive terminal.
+    pub fn scheduled_run(&self) -> bool {
+        self.background_job.is_some() && !self.account_agent
     }
 }
 
@@ -1225,6 +1272,8 @@ impl AgentProfile {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct LocalSetup {
     pub agents: Vec<InstalledAgent>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_delete_profiles: bool,
     /// What the launchers offer. The first one of an agent is its default.
     pub profiles: Vec<AgentProfile>,
     /// The ones that someone took off the launchers. Their sign-ins, sessions
@@ -2005,6 +2054,14 @@ pub struct ScheduledJobs {
     /// older one does not say it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limits: bool,
+    /// Which linked account each check reads, or has to be told. Only for the
+    /// window on this computer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub source_links: std::collections::BTreeMap<u64, source_links::SourceLink>,
+    /// The checks whose account agent has a conversation to open. Only for the
+    /// window on this computer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub account_terminals: std::collections::BTreeSet<u64>,
 }
 
 impl ScheduledJobs {
@@ -2654,6 +2711,9 @@ pub enum Reply {
         scope: String,
     },
     ServiceAgent(service_agents::Response),
+    SourceLink(Option<source_links::SourceLink>),
+    AccountAgent(account_agents::Opened),
+    AccountAgents(Vec<account_agents::Row>),
     PairedService {
         device: String,
         scope: String,
@@ -2750,6 +2810,14 @@ pub enum Reply {
         paired_schedules: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         service_agents: bool,
+        /// A check can read one linked account of a connected app, and the
+        /// person picks which one.
+        #[serde(default, skip_serializing_if = "is_false")]
+        source_links: bool,
+        /// Each account has one agent for its mail or calendar, with a
+        /// terminal that can be opened.
+        #[serde(default, skip_serializing_if = "is_false")]
+        account_agents: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_usage: bool,
         /// Agents say themselves whether they work, wait or rest. An older
@@ -2967,6 +3035,32 @@ pub enum Reply {
     Error(String),
 }
 
+/// A computer may show every project, but still needs a starting folder
+/// for new sessions. No folder means sharing is off.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSharing {
+    pub folder: Option<PathBuf>,
+    pub all_projects: bool,
+}
+
+/// A name suggested by another signed-in installation. This is never a
+/// membership, a presence signal or an authorization to read a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDevice {
+    pub name: String,
+    pub phone: bool,
+}
+
+/// An older host has no directory. A missing service still allows invitations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceDirectory {
+    #[default]
+    Loading,
+    Ready,
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct DeviceSetup {
     pub available: bool,
@@ -2987,6 +3081,17 @@ pub struct DeviceSetup {
     pub hosts: Vec<PairedHost>,
     #[serde(default)]
     pub shared_project: bool,
+    /// Absent on servers and on hosts without editable project sharing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_sharing: Option<ProjectSharing>,
+    /// Effective choices for the local computer's peers. Absent on older hosts.
+    /// Only the local device settings receive these private paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_sharing: Option<std::collections::BTreeMap<String, ProjectSharing>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_devices: Vec<AccountDevice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_directory: Option<DeviceDirectory>,
     /// Paired devices see every project here, not only the shared folder.
     #[serde(default, skip_serializing_if = "is_false")]
     pub all_projects: bool,
@@ -3171,7 +3276,7 @@ pub enum WorkspaceView {
     CalendarChanges,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedHost {
     pub device: String,
     pub name: String,
@@ -3229,7 +3334,7 @@ impl SessionPage {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedSession {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3337,6 +3442,10 @@ pub struct PairedTerminalView {
     /// Latest input receipt. A later one can overtake this view's screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<u64>,
+    /// The program had these bytes for a while, and the screen from before is
+    /// still its newest one. Only a view without a screen says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -3654,10 +3763,17 @@ pub enum PairedReplyState {
 
 pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<T>> {
     let mut size = [0; 4];
-    match reader.read(&mut size[..1])? {
-        0 => return Ok(None),
-        _ => reader.read_exact(&mut size[1..])?,
+    // Like read_exact below, keep the stream through an interrupted syscall.
+    // No byte has been consumed and no request needs to be sent again.
+    loop {
+        match reader.read(&mut size[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
     }
+    reader.read_exact(&mut size[1..])?;
     let size = u32::from_le_bytes(size) as usize;
     if size > MAX_FRAME_BYTES {
         return Err(io::Error::new(
@@ -3670,6 +3786,26 @@ pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Opt
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(io::Error::other)
+}
+
+#[test]
+fn interrupted_header_reads_keep_the_same_stream() {
+    struct Interrupted<'a>(&'a [u8], bool);
+    impl Read for Interrupted<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.1) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.0.read(bytes)
+        }
+    }
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, &17_u64).unwrap();
+    write_frame(&mut bytes, &23_u64).unwrap();
+    let mut stream = Interrupted(&bytes, true);
+    assert_eq!(read_frame::<u64>(&mut stream).unwrap(), Some(17));
+    assert_eq!(read_frame::<u64>(&mut stream).unwrap(), Some(23));
+    assert_eq!(read_frame::<u64>(&mut stream).unwrap(), None);
 }
 
 pub fn write_frame(writer: &mut impl Write, value: &impl Serialize) -> io::Result<()> {

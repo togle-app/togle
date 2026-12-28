@@ -2,12 +2,12 @@
 //! keyboard. When the agent stopped there, the device opens it first.
 use super::{PairedSelection, PairedSessions, terminal::Line};
 use crate::{
-    enter::Wish,
+    enter::{First, OPENING, Place, Says, UNSENT, Wish},
     notes::{self, Tone},
     tasks::{Shows, Visit},
-    terminal_layout::{Title, pane_header, pane_ui, place},
+    terminal_layout::{PaneId, Title, pane_header, pane_ui, place},
 };
-use eframe::egui::{Context, Ui};
+use eframe::egui::{Context, Id, Rect, Ui};
 use std::{path::Path, time::Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{
@@ -28,6 +28,8 @@ pub(super) struct Entry {
     reads: bool,
     /// Whether this computer can open it there. None until the device says.
     opens: Option<bool>,
+    /// Why early words went nowhere while no terminal was here to say it.
+    unsent: Option<&'static str>,
 }
 
 /// What stands where the terminal of an agent goes while it has none.
@@ -69,7 +71,7 @@ impl PairedSessions {
             }
         });
         self.entry = Entry {
-            keys: Wish::new(),
+            keys: Wish::new(ctx),
             continues,
             ..Entry::default()
         };
@@ -142,7 +144,7 @@ impl PairedSessions {
             self.take_keys(ui.ctx(), client, visit.opens);
             self.terminals.focus_master();
         }
-        self.draw();
+        self.draw(ui.ctx());
         self.switch_terminal_view(&mut Line::of(client));
         self.finish_departure(ui.ctx(), &mut Line::of(client), ghostty);
         self.settle(ui.ctx(), client);
@@ -183,7 +185,7 @@ impl PairedSessions {
 
     fn back_to_terminal(&mut self, ctx: &Context) {
         self.entry.reads = false;
-        self.entry.keys.want();
+        self.entry.keys.want(ctx);
         ctx.request_repaint();
     }
 
@@ -199,6 +201,14 @@ impl PairedSessions {
         let Some(row) = row.filter(|row| row.can_read) else {
             return false;
         };
+        if let Some(why) = self.entry.unsent {
+            // Someone goes on in the conversation.
+            if ui.input(|input| input.pointer.any_pressed()) {
+                self.entry.unsent = None;
+            }
+            let words = format!("{UNSENT} {why}");
+            let _ = notes::line::<()>(ui, Tone::Warn, &words, []);
+        }
         let back = [(Look::Text, "Back to terminal", ())];
         if row.terminal && notes::line(ui, Tone::Quiet, "", back).is_some() {
             self.back_to_terminal(ui.ctx());
@@ -245,7 +255,17 @@ impl PairedSessions {
         let shows = self.show_terminal;
         if shows {
             self.terminals.waits = self.waits();
+            if let Some(why) = self.entry.unsent.take() {
+                self.terminals.hears(Says::Lost(why));
+            }
             let keys = &mut self.entry.keys;
+            if keys.waits(ui.ctx()) {
+                let spot = self.terminals.place(ui.max_rect());
+                self.terminals.hears(keys.follow(ui.ctx(), &spot));
+                if keys.holds() {
+                    self.terminals.go_to_end();
+                }
+            }
             self.terminals.show(ui, provider_for(&name), keys);
             self.terminals.send_keys(&mut Line::of(client));
             if std::mem::take(&mut self.terminals.answers) {
@@ -286,6 +306,17 @@ impl PairedSessions {
             stand = Stand::Opening;
             ui.ctx().request_repaint();
         }
+        // What someone types is for the terminal that opens here.
+        let spot = opening(ui.max_rect(), &stand);
+        let says = self.entry.keys.follow(ui.ctx(), &spot);
+        if let Says::Lost(why) = says {
+            self.entry.unsent = Some(why);
+        }
+        let unsent = match says {
+            // Nobody can click the terminal yet.
+            Says::Drops(why) => Some(format!("{UNSENT} {why} Press Enter before you type again.")),
+            _ => self.entry.unsent.map(|why| format!("{UNSENT} {why}")),
+        };
         let agent = provider_for(agent).map_or(agent, |provider| provider.label());
         let device = self.device.as_deref().unwrap_or_default();
         let device = self.catalog.name(device).unwrap_or("the paired device");
@@ -295,7 +326,10 @@ impl PairedSessions {
                 format!("{agent} runs in the background on {device}.")
             }
             Stand::Stopped => format!("{agent} is not running on {device}."),
-            _ => format!("Opening {agent} on {device}…"),
+            _ => match says.waiting() {
+                Some(waits) => format!("Opening {agent} on {device}… {waits}"),
+                None => format!("Opening {agent} on {device}…"),
+            },
         };
         let busy = !matches!(stand, Stand::Stopped);
         let button = |label, style, action| BannerButton {
@@ -322,14 +356,20 @@ impl PairedSessions {
         pane_header(&mut pane, title, None, None);
         let vacant = Vacant {
             text: &text,
-            problem: self.chat.notice.as_deref().filter(|_| !busy),
+            problem: self
+                .chat
+                .notice
+                .as_deref()
+                .filter(|_| !busy)
+                .or(unsent.as_deref()),
             busy,
             buttons,
         };
         match vacant.show(&mut pane, DESKTOP) {
             Some(Go::Continue) => {
                 self.entry.continues = true;
-                self.entry.keys.want();
+                self.entry.unsent = None;
+                self.entry.keys.want(ui.ctx());
                 ui.ctx().request_repaint();
             }
             Some(Go::Read) => self.read_chat(),
@@ -339,18 +379,44 @@ impl PairedSessions {
     }
 }
 
+/// Where the first words go while nothing shows of their terminal.
+fn opening(page: Rect, stand: &Stand) -> Place {
+    Place {
+        terminal: early_words(PaneId::Primary),
+        page,
+        pane: None,
+        keyboard: None,
+        settled: false,
+        first: match stand {
+            Stand::Continue(_) | Stand::Opening => First::Opens,
+            Stand::Stopped | Stand::Chat => First::Never,
+        },
+        shows: false,
+        old: false,
+        row: None,
+        most: OPENING,
+    }
+}
+
+/// The name of this terminal for the words that wait.
+pub(super) fn early_words(pane: PaneId) -> Id {
+    Id::new(("early-words", pane))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::made_up_host::MadeUpHost;
+    use eframe::egui::{CentralPanel, Event, Key, Modifiers, RawInput, Shape, pos2};
     use std::time::Instant;
-    use togle_session::{PairedChat, SecretText};
+    use togle_session::{PairedChat, Reply, SecretText};
 
     fn chosen() -> PairedSessions {
         let mut paired = PairedSessions {
             selected: Some(("7".into(), "Fix the menu".into())),
             ..Default::default()
         };
-        paired.entry.keys.want();
+        paired.entry.keys.want(&Context::default());
         paired.entry.continues = true;
         paired
     }
@@ -390,6 +456,81 @@ mod tests {
         assert!(matches!(paired.stand(), Stand::Stopped));
         paired.entry.continues = true;
         assert!(matches!(paired.stand(), Stand::Continue(_)));
+    }
+
+    #[test]
+    fn letters_wait_only_for_a_terminal_that_opens() {
+        let mut paired = chosen();
+        let mut first = |offered: Option<bool>| {
+            if let Some(offered) = offered {
+                report(&mut paired, offered);
+            }
+            opening(Rect::EVERYTHING, &paired.stand()).first
+        };
+        assert_eq!(first(None), First::Opens, "not read yet");
+        assert_eq!(first(Some(true)), First::Opens);
+        assert_eq!(first(Some(false)), First::Never, "only its conversation");
+    }
+
+    #[test]
+    fn the_page_before_the_terminal_says_what_became_of_the_words() {
+        let host = MadeUpHost::start(|_, _| Some(Reply::Ok));
+        let mut client = Client::connect(&host.endpoint).unwrap();
+        let ctx = Context::default();
+        togle_native_terminal::theme::apply_desktop(&ctx);
+        let mut paired = chosen();
+        paired.entry.keys = Wish::new(&ctx);
+        let mut page = |paired: &mut PairedSessions, events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_max(pos2(0., 0.), pos2(1000., 500.))),
+                events,
+                ..RawInput::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    assert!(paired.stand_in(ui, &mut client, "codex"));
+                });
+            });
+            let words = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            words.collect::<Vec<_>>().join("\n")
+        };
+        page(&mut paired, Vec::new());
+        page(&mut paired, vec![Event::Text("secret".into())]);
+        let words = page(&mut paired, Vec::new());
+        assert!(words.contains("6 letters wait.") && !words.contains("secret"));
+        assert!(!words.contains(UNSENT));
+
+        // It did not open there. The page says that until someone goes on.
+        paired.entry.continues = false;
+        report(&mut paired, true);
+        for _ in 0..3 {
+            let words = page(&mut paired, Vec::new());
+            assert!(words.contains(UNSENT) && !words.contains("letters wait"));
+        }
+        assert!(paired.entry.unsent.is_some());
+
+        // Two lines came, and this page has no terminal to click.
+        let mut paired = chosen();
+        paired.entry.keys = Wish::new(&ctx);
+        page(&mut paired, Vec::new());
+        let enter = [true, false].map(|pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        page(&mut paired, vec![Event::Text("one".into())]);
+        page(&mut paired, enter.to_vec());
+        page(&mut paired, vec![Event::Text("two".into())]);
+        let way = "Press Enter before you type again.";
+        assert!(page(&mut paired, Vec::new()).contains(way));
+        page(&mut paired, enter.to_vec());
+        let words = page(&mut paired, vec![Event::Text("three".into())]);
+        assert!(words.contains("5 letters wait.") && !words.contains(way));
     }
 
     #[test]

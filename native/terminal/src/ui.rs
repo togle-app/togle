@@ -16,8 +16,8 @@ pub mod show;
 pub(crate) mod sight;
 pub use banner::{BannerButton, banner, foot_note, foot_problem, next_key, offers, remark};
 pub use dialog::{Answer, Answers, Dialog, dialog, titled_sheet};
-pub(crate) use menu::list as wide_menu;
 pub use menu::{MenuItem, menu, menu_divider, menu_heading, show_menu};
+pub(crate) use menu::{list as wide_menu, suggestions as suggestion_menu};
 pub use system_back::{arrow_back, press_back, take_back};
 #[cfg(all(test, feature = "terminal-accessibility"))]
 mod stage;

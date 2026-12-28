@@ -166,7 +166,9 @@ pub(super) fn within(home: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn check_rollout(path: &Path, thread: &str, folder: &Path) -> Result<u64> {
+/// `account` also takes the conversation that a check of an account started
+/// with `codex exec`. Every other one has to come from the Codex terminal.
+fn check_rollout(path: &Path, thread: &str, folder: &Path, account: bool) -> Result<u64> {
     ensure!(
         legacy_claude::valid_thread(thread),
         "Invalid Codex session ID"
@@ -176,9 +178,11 @@ fn check_rollout(path: &Path, thread: &str, folder: &Path) -> Result<u64> {
     ensure!(line.ends_with('\n'), "Missing Codex session header");
     let row: Value = serde_json::from_str(&line)?;
     let meta = &row["payload"];
+    let terminal = meta["source"] == "cli";
+    let check = account && meta["source"] == "exec" && meta["originator"] == "codex_exec";
     ensure!(
         row["type"] == "session_meta"
-            && meta["source"] == "cli"
+            && (terminal || check)
             && meta["id"] == thread
             && meta["forked_from_id"].is_null()
             && (meta["thread_source"].is_null() || meta["thread_source"] == "user")
@@ -200,6 +204,22 @@ fn check_rollout(path: &Path, thread: &str, folder: &Path) -> Result<u64> {
 
 // Only explicit continuation scans the profile for duplicate IDs.
 pub(super) fn unique_rollout(home: &Path, thread: &str, links: bool) -> Result<PathBuf> {
+    let rollout = rollout(home, thread, links)?;
+    rollout.context("The original Codex session is missing from this profile")
+}
+
+/// Whether the profile holds no rollout of this conversation at all. False
+/// when nobody can tell.
+pub(super) fn rollout_missing(home: &Path, thread: &str) -> bool {
+    match home.join("sessions").symlink_metadata() {
+        // A profile without sessions holds none.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => home.is_dir(),
+        _ => matches!(rollout(home, thread, false), Ok(None)),
+    }
+}
+
+/// The one rollout of this conversation, or none.
+fn rollout(home: &Path, thread: &str, links: bool) -> Result<Option<PathBuf>> {
     ensure!(
         legacy_claude::valid_thread(thread),
         "Invalid saved Codex thread ID"
@@ -239,7 +259,7 @@ pub(super) fn unique_rollout(home: &Path, thread: &str, links: bool) -> Result<P
             }
         }
     }
-    candidate.context("The original Codex session is missing from this profile")
+    Ok(candidate)
 }
 
 fn find_rollout(home: &Path, thread: &str, started: u64, folder: &Path) -> Result<(PathBuf, u64)> {
@@ -262,7 +282,7 @@ fn find_rollout(home: &Path, thread: &str, started: u64, folder: &Path) -> Resul
                 continue;
             }
             let relative = relative.join(name.as_ref());
-            let created = check_rollout(&within(home, &relative)?, thread, folder)?;
+            let created = check_rollout(&within(home, &relative)?, thread, folder, false)?;
             return Ok((relative, created));
         }
     }
@@ -351,7 +371,8 @@ impl ResumeRecord {
                         "The original Codex session header changed"
                     );
                 } else {
-                    check_rollout(&path, &self.thread, &self.folder)?;
+                    let account = self.account && session.account_agent;
+                    check_rollout(&path, &self.thread, &self.folder, account)?;
                 }
             }
             Provider::Claude => {
@@ -442,6 +463,37 @@ mod tests {
                 .contains("ambiguous")
         );
         assert!(within(&root, Path::new("../elsewhere")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_conversation_of_a_check_opens_only_for_its_account() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let elsewhere = root.join("other");
+        fs::create_dir(&elsewhere)?;
+        let id = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+        let path = root.join(format!("rollout-time-{id}.jsonl"));
+        let write = |source: &str, originator: &str| -> Result<()> {
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,
+                "source":source,"originator":originator,"thread_source":"user","cwd":root,
+                "timestamp":"2026-12-21T17:02:27Z"}});
+            writeln!(File::create(&path)?, "{meta}")?;
+            Ok(())
+        };
+        write("exec", "codex_exec")?;
+        assert!(check_rollout(&path, id, &root, true).is_ok());
+        assert!(check_rollout(&path, id, &root, false).is_err());
+        // Another folder or conversation stays refused for the account too.
+        assert!(check_rollout(&path, id, &elsewhere, true).is_err());
+        let another = "fedcba98-7654-3210-fedc-ba9876543210";
+        assert!(check_rollout(&path, another, &root, true).is_err());
+        for (source, originator) in [("exec", "other"), ("vscode", "codex_exec")] {
+            write(source, originator)?;
+            assert!(check_rollout(&path, id, &root, true).is_err(), "{source}");
+        }
+        write("cli", "codex_cli_rs")?;
+        assert!(check_rollout(&path, id, &root, true).is_ok());
         Ok(())
     }
 }

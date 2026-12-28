@@ -17,6 +17,9 @@ use togle_session::{Action, JobState, ScheduledJob};
 /// and when the tool leads to another account than before.
 const NO_ACCESS: &str = "Check the MCP sign-in for this profile";
 const CHANGED: &str = "The connected account changed";
+/// How it starts when Togle can't identify a server for the tool in a Codex
+/// profile.
+const NO_SERVER: &str = "Togle couldn’t identify an MCP server for ";
 
 /// The agent whose setup someone asked for. It stays while they are in that
 /// setup, so that its dialog goes on with the new check.
@@ -45,6 +48,10 @@ impl ServicePanel {
         }
         if notice.starts_with(CHANGED) {
             return Some(Issue::Identity);
+        }
+        // Nothing shows that the tool was set up, so nothing expired.
+        if notice.starts_with(NO_SERVER) {
+            return Some(Issue::Missing);
         }
         if !notice.starts_with(NO_ACCESS) {
             return None;
@@ -177,6 +184,12 @@ mod tests {
         let jobs = panel.jobs.as_mut().unwrap();
         jobs.jobs[0].latest = Some(run(JobState::Working, NO_ACCESS));
         assert_eq!(panel.access_of(job), None, "nobody knows during a check");
+
+        // A server that Togle can't identify is no sign-in that expired.
+        let jobs = panel.jobs.as_mut().unwrap();
+        let none = format!("{NO_SERVER}mail in this profile’s Codex settings.");
+        jobs.jobs[0].latest = Some(run(JobState::Failed, &none));
+        assert_eq!(panel.access_of(job), Some(Issue::Missing));
     }
 
     #[test]

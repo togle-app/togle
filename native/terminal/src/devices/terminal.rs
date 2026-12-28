@@ -732,7 +732,7 @@ impl Pane {
         // A receipt can arrive before its echo. The pixels we already have
         // predate that receipt and cannot say what the host did with the keys.
         if read && (view.screen.is_none() || skip) && self.history == 0 {
-            self.ahead.receipt(self.live.taken, Instant::now());
+            self.receipt(view.still && !skip);
         }
         if let Some(screen) = view.screen.filter(|_| !skip) {
             let screen = Arc::new(screen);
@@ -824,8 +824,13 @@ impl Pane {
         }
         if self.screen.frame.is_none() {
             let colors = togle_native_terminal::theme::palette(ui.visuals());
-            let words = egui::RichText::new("Opening the screen…").color(colors.muted);
+            let words = match self.screen.waiting() {
+                Some(waits) => format!("Opening the screen… {waits}"),
+                None => "Opening the screen…".to_owned(),
+            };
+            let words = egui::RichText::new(words).color(colors.muted);
             ui.centered_and_justified(|ui| ui.label(words));
+            self.screen.notes(ui, pane, None);
             return false;
         }
         // An earlier row is only a picture of what the program printed.
@@ -843,6 +848,7 @@ impl Pane {
             keys_taken: *keys_taken,
             files: Some(self.attaches()),
             away: true,
+            uploads: self.files.is_some() || matches!(self.upload, Some((_, Some(_)))),
         };
         let (mut row, changes) = self.ahead();
         let screen = &mut self.screen;
@@ -870,7 +876,20 @@ impl Pane {
             self.move_by(touched.scroll);
             ui.ctx().request_repaint();
         }
-        self.write(ui.ctx(), &(touched.words + &touched.turns));
+        if touched.takes_back {
+            // The files can arrive there, but nothing goes to the prompt.
+            self.files = None;
+            if let Some((_, words)) = &mut self.upload
+                && words.take().is_some()
+            {
+                self.screen.progress_over();
+            }
+        }
+        let words = touched.words + &touched.turns;
+        self.write(ui.ctx(), &words);
+        if !words.is_empty() {
+            self.draw_again(ui.ctx(), row.as_ref());
+        }
         if let Some(files) = touched.files {
             self.attach(files);
             if !touched.elsewhere {
@@ -882,6 +901,7 @@ impl Pane {
         let id = ui.id().with("terminal-latest");
         if self.position() > 0 && latest(ui, pane, id) {
             self.seek(0);
+            response.request_focus();
             ui.ctx().request_repaint();
         }
         response.has_focus()
@@ -1001,6 +1021,10 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        enter::{ASKS, UNSENT, Wish},
+        made_up_host::{codex_box, drawn},
+    };
     use togle_native_terminal::{Cell, Frame, Rgb};
 
     #[test]
@@ -1142,6 +1166,349 @@ mod tests {
         }
     }
 
+    /// A screen with one row, and the cursor behind its words.
+    fn says(words: &str) -> Frame {
+        let cell = |letter: char| Cell {
+            text: letter.to_string(),
+            foreground: Rgb(250, 250, 250),
+            background: Rgb(20, 20, 20),
+            selected: false,
+            style: Default::default(),
+        };
+        Frame {
+            rows: vec![words.chars().map(cell).collect()],
+            background: Rgb(20, 20, 20),
+            cursor: Some((words.len() as u16 - 1, 0)),
+        }
+    }
+
+    /// The page of an agent, with a shell beside it.
+    struct Page {
+        ctx: egui::Context,
+        group: Terminals,
+        wish: Wish,
+    }
+
+    impl Page {
+        fn new() -> Self {
+            let split = |handle| Pane {
+                handle: Some(handle),
+                ..Pane::default()
+            };
+            let mut group = Terminals {
+                panes: BTreeMap::from([(None, split(5)), (Some("shell".into()), split(6))]),
+                ..Terminals::default()
+            };
+            group.arrange(None);
+            let ctx = egui::Context::default();
+            togle_native_terminal::theme::apply_desktop(&ctx);
+            let mut page = Self {
+                ctx,
+                group,
+                wish: Wish::default(),
+            };
+            page.draws(Vec::new());
+            page
+        }
+
+        /// Someone opens the agent, and the page draws it in the next frame.
+        fn opens(&mut self) {
+            self.wish = Wish::new(&self.ctx);
+            self.draws(Vec::new());
+        }
+
+        fn draws(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 500.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            };
+            self.ctx.clone().run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let place = self.group.place(ui.max_rect());
+                    let says = self.wish.follow(ctx, &place);
+                    self.group.hears(says);
+                    if self.wish.holds() {
+                        self.group.go_to_end();
+                    }
+                    self.group.show(ui, None, &mut self.wish);
+                });
+            })
+        }
+
+        fn types(&mut self, words: &str) {
+            self.draws(vec![egui::Event::Text(words.into())]);
+        }
+
+        /// All words on the page.
+        fn says(&mut self) -> String {
+            let shapes = self.draws(Vec::new()).shapes;
+            let words = shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            words.collect::<Vec<_>>().join("\n")
+        }
+
+        /// The agent or the shell draws this, and the page a few times.
+        fn shows(&mut self, shell: bool, frame: Frame) {
+            self.pane(shell).screen.frame = Some(frame);
+            for _ in 0..3 {
+                self.draws(Vec::new());
+            }
+        }
+
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            self.draws(vec![event(true), event(false)]);
+        }
+
+        fn enters(&mut self) {
+            self.key(egui::Key::Enter, egui::Modifiers::NONE);
+        }
+
+        /// Someone presses the button with these words.
+        fn presses(&mut self, words: &str) {
+            let shapes = self.draws(Vec::new()).shapes;
+            let mut shapes = shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == words => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            let at = shapes.next().expect("the button");
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                self.draws(vec![egui::Event::PointerMoved(at), button]);
+            }
+        }
+
+        fn pane(&mut self, shell: bool) -> &mut Pane {
+            let key = shell.then(|| "shell".to_owned());
+            self.group.panes.get_mut(&key).unwrap()
+        }
+
+        /// The programs draw their first screens, and the page a few times.
+        fn ready(&mut self) {
+            for shell in [false, true] {
+                self.pane(shell).screen.frame = Some(says("$ "));
+            }
+            for _ in 0..3 {
+                self.draws(Vec::new());
+            }
+        }
+
+        /// What goes to the agent and to the shell.
+        fn input(&mut self) -> [String; 2] {
+            [false, true].map(|shell| self.pane(shell).input.clone())
+        }
+    }
+
+    #[test]
+    fn an_input_method_writes_in_a_paired_agent_without_a_cursor() {
+        let mut page = Page::new();
+        page.opens();
+        page.ready();
+        let mut frame = codex_box();
+        let (x, y) = frame.cursor.take().unwrap();
+        frame.rows[usize::from(y)][usize::from(x)].style.flags = togle_session::CellStyle::INVERSE;
+        page.shows(false, frame);
+        let composes = |page: &mut Page, word: &str| {
+            let event = egui::Event::Ime(egui::ImeEvent::Preedit(word.into()));
+            let output = page.draws(vec![event]);
+            let ime = output.platform_output.ime?;
+            let mut shapes = output.shapes.iter();
+            let word = shapes.find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == word => Some(shape.clip_rect.min),
+                _ => None,
+            });
+            Some((ime.rect.min, word?))
+        };
+        let (list, word) = composes(&mut page, "한").expect("the word at its place");
+        assert!(list.distance(word) < 1., "{list} {word}");
+        assert_eq!(page.input(), ["", ""]);
+        page.draws(vec![egui::Event::Ime(egui::ImeEvent::Commit("한".into()))]);
+        assert_eq!(page.input(), ["한", ""]);
+        page.pane(false).read_only = true;
+        page.draws(Vec::new());
+        assert_eq!(composes(&mut page, "글"), None);
+    }
+
+    #[test]
+    fn letters_typed_while_it_opens_reach_only_that_terminal() {
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.types(" -a");
+        assert_eq!(page.input(), ["", ""]);
+        page.ready();
+        assert_eq!(page.input(), ["ls -a", ""]);
+        page.types("l");
+        assert_eq!(page.input(), ["ls -al", ""]);
+
+        // Someone goes to the shell beside it before there is a screen.
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.group.layout.current = page.pane(true).view_id();
+        page.ready();
+        assert_eq!(page.input(), ["", ""]);
+
+        // The device says why the terminal doesn't open.
+        let mut page = Page::new();
+        page.opens();
+        page.types("ls");
+        page.pane(false).fault = Some("The folder is gone.".into());
+        page.draws(Vec::new());
+        page.pane(false).fault = None;
+        page.ready();
+        assert_eq!(page.input(), ["", ""]);
+    }
+
+    #[test]
+    fn letters_wait_for_the_new_screen_of_a_terminal_that_opens_again() {
+        let mut page = Page::new();
+        page.ready();
+        // Someone comes back to it. The last screen stands there meanwhile,
+        // further back than its end.
+        let pane = page.pane(false);
+        (pane.handle, pane.history, pane.scroll) = (None, 5, Some(5));
+        page.opens();
+        page.types("ls");
+        assert_eq!(page.group.place(egui::Rect::EVERYTHING).most, 10.);
+        assert_eq!(page.pane(false).position(), 0);
+        // The device opened it, and its new screen is still on the way.
+        let pane = page.pane(false);
+        (pane.handle, pane.earlier) = (Some(7), true);
+        page.types(" -a");
+        page.draws(Vec::new());
+        assert_eq!(page.input(), ["", ""]);
+        let pane = page.pane(false);
+        (pane.earlier, pane.history, pane.scroll) = (false, 0, None);
+        page.ready();
+        assert_eq!(page.input(), ["ls -a", ""]);
+        assert_eq!(page.group.place(egui::Rect::EVERYTHING).most, 30.);
+    }
+
+    #[test]
+    fn an_agent_gets_early_letters_only_in_its_box() {
+        let opens = || {
+            let mut page = Page::new();
+            page.pane(false).agent = Some(Provider::Codex);
+            page.opens();
+            page.types("2 menus");
+            page
+        };
+        let mut page = opens();
+        page.shows(false, codex_box());
+        assert_eq!(page.input(), ["2 menus", ""]);
+
+        // It asks something that nobody has seen.
+        let mut page = opens();
+        page.shows(false, drawn(&["Which model?", "  1. Large", "› 2. Small|"]));
+        assert!(page.says().contains(UNSENT) && page.says().contains(ASKS));
+        page.types(" 1");
+        page.enters();
+        assert_eq!(page.input(), ["", ""]);
+        page.types("1");
+        assert_eq!(page.input(), ["1", ""]);
+
+        // It has no prompt yet, and can still ask.
+        let mut page = opens();
+        page.shows(false, drawn(&["Loading the session|"]));
+        for _ in 0..90 {
+            page.draws(Vec::new());
+        }
+        assert_eq!(page.input(), ["", ""]);
+        assert!(page.says().contains("7 letters wait."));
+        page.shows(false, codex_box());
+        assert_eq!(page.input(), ["2 menus", ""]);
+        assert!(!page.says().contains("letters wait"));
+    }
+
+    #[test]
+    fn a_shell_that_asks_gets_no_early_letters() {
+        for asks in ["Password: ", "Overwrite the file (y/n)? "] {
+            let mut page = Page::new();
+            page.opens();
+            page.types("yes");
+            page.shows(false, says(asks));
+            assert_eq!(page.input(), ["", ""], "{asks}");
+            assert!(page.says().contains(UNSENT));
+            // The note is a way into the terminal.
+            page.presses(UNSENT);
+            page.types("no");
+            assert_eq!(page.input(), ["no", ""], "{asks}");
+        }
+    }
+
+    /// An editor or `less` can be in it by now.
+    #[test]
+    fn a_shell_that_shows_another_row_after_it_opened_again_gets_nothing() {
+        let mut page = Page::new();
+        page.ready();
+        page.pane(false).handle = None;
+        page.opens();
+        page.types("dd");
+        let pane = page.pane(false);
+        (pane.handle, pane.earlier) = (Some(7), true);
+        page.draws(Vec::new());
+        page.pane(false).earlier = false;
+        page.shows(false, says("menu.txt "));
+        assert_eq!(page.input(), ["", ""]);
+        assert!(page.says().contains(UNSENT));
+    }
+
+    #[test]
+    fn the_page_says_how_many_letters_wait() {
+        let mut page = Page::new();
+        page.opens();
+        page.types("secret");
+        let says = page.says();
+        assert!(says.contains("Opening the screen… 6 letters wait."));
+        assert!(!says.contains("secret"));
+        page.enters();
+        page.types("more");
+        assert!(page.says().contains(UNSENT), "only one line can wait");
+    }
+
+    #[test]
+    fn a_button_over_a_terminal_gives_the_keyboard_back() {
+        let mut page = Page::new();
+        page.ready();
+        let pane = page.pane(false);
+        (pane.history, pane.above) = (5, 5);
+        page.presses("Jump to latest");
+        page.types("ls");
+        assert_eq!(page.input(), ["ls", ""]);
+
+        for shell in [false, true] {
+            let mut page = Page::new();
+            page.pane(shell).fault = Some("The connection ended.".into());
+            page.presses("Reconnect Terminal");
+            page.types("ls");
+            assert_eq!(page.input(), ["", ""]);
+            page.ready();
+            let mut expected = ["", ""];
+            expected[usize::from(shell)] = "ls";
+            assert_eq!(page.input(), expected);
+        }
+    }
+
     fn open_pane() -> Pane {
         let mut pane = Pane {
             handle: Some(5),
@@ -1225,6 +1592,78 @@ mod tests {
         let line = "\x1b[200~Look at \"/there/my files/a.png\" \x1b[201~";
         assert_eq!(pane.input, line);
         assert!(pane.upload.is_none());
+    }
+
+    #[test]
+    fn a_question_after_a_picture_follows_it_to_the_other_computer() {
+        let mut page = Page::new();
+        page.opens();
+        page.ready();
+        let pane = page.pane(false);
+        (pane.takes_files, pane.screen.view.pastes) = (true, true);
+        let name = "show-2026-12-23T04-05-06-789Z.png";
+        let picture = if cfg!(windows) {
+            format!("C:\\pictures\\{name}")
+        } else {
+            format!("/pictures/{name}")
+        };
+        page.draws(vec![
+            egui::Event::Paste(picture),
+            egui::Event::Text("what".into()),
+        ]);
+        page.types(" is this?");
+        assert_eq!(page.input(), ["", ""]);
+        let mut far = Far::answers(vec![
+            Reply::DeviceReadTicket(9),
+            Reply::PairedTerminalFiles(vec!["/there/a.png".into()]),
+        ]);
+        let ctx = page.ctx.clone();
+        page.pane(false).upload(&ctx, &mut far);
+        page.draws(Vec::new());
+        let line = "\x1b[200~/there/a.png \x1b[201~what is this?";
+        assert_eq!(page.input(), [line, ""]);
+    }
+
+    #[test]
+    fn ctrl_c_takes_back_files_on_their_way() {
+        let page = || {
+            let mut page = Page::new();
+            page.opens();
+            page.ready();
+            let pane = page.pane(false);
+            (pane.takes_files, pane.screen.view.pastes) = (true, true);
+            page
+        };
+        let interrupts = |page: &mut Page| {
+            page.types("what is this?");
+            assert_eq!(page.input(), ["", ""]);
+            page.key(egui::Key::C, egui::Modifiers::CTRL);
+            page.types("ls");
+            page.draws(Vec::new());
+            assert_eq!(page.input(), ["\x03ls", ""]);
+        };
+        // They did not leave yet.
+        let mut before = page();
+        before.pane(false).attach(files());
+        interrupts(&mut before);
+        assert!(before.pane(false).files.is_none());
+
+        let mut during = page();
+        during.pane(false).attach(files());
+        let ctx = during.ctx.clone();
+        let mut far = Far::answers(vec![
+            Reply::DeviceReadTicket(9),
+            Reply::DeviceReadPending,
+            Reply::PairedTerminalFiles(vec!["/there/a.png".into()]),
+        ]);
+        during.pane(false).upload(&ctx, &mut far);
+        assert!(during.says().contains("Uploading files…"));
+        interrupts(&mut during);
+        assert!(!during.says().contains("Uploading files…"));
+        // They arrive, and nothing of it comes to the prompt.
+        during.pane(false).upload(&ctx, &mut far);
+        assert!(during.pane(false).upload.is_none());
+        assert_eq!(during.input(), ["\x03ls", ""]);
     }
 
     #[test]

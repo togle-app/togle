@@ -1,3 +1,4 @@
+import {SourceNotice,AccountTerminalButton} from './source-recovery.jsx'
 import React,{useEffect,useState} from 'react'
 import {accounts,time} from './model.js'
 import {accountRecipient,accountRecipients,iconFor} from './mcp.js'
@@ -81,6 +82,8 @@ export function CheckStatus({kind='inbox',account='all',service,computer,direct}
    {selected.latest?.failed&&<p className="warning" role="alert">The check failed. {selected.count==null?'No report was published.':'The earlier report is still available.'}</p>}
    {selected.summaryOnly&&<p>This phone has summary access. Private conversations stay on the host.</p>}
    {selected.reason?<p className="warning" role="status">{selected.reason}</p>:<CheckControls key={selected.key+':'+round} row={selected} refresh={refresh}/>}
+   {(selected.reason||selected.latest?.failed)&&<SourceNotice account={selected.account} kind={selected.service} stale={selected.latest?.failed}/>}
+   {!selected.reason&&!selected.latest?.failed&&<AccountTerminalButton account={selected.account} kind={selected.service}/>}
    {recipient&&<Btn icon="bot" kind="text" onClick={()=>showAccount(area,recipient)}>Open {accounts[recipient.account].name} {page} agent</Btn>}
    {!direct&&!requested&&!selected.reason&&geniAccess(s,device)==='online'&&<Btn icon="geniSpark" kind="text" onClick={()=>ask('Review '+accounts[selected.account].name+' '+selected.name+' checks on '+s.devices[selected.host].name,{stage:true})}>Manage with Geni</Btn>}
   </div>:!key&&rows.length?<div className="check-list">

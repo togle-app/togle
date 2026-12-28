@@ -10,7 +10,10 @@ use std::{
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
-use togle_session::Provider;
+use togle_session::{Provider, Service};
+
+pub(crate) mod apps;
+pub(crate) mod links;
 
 /// What an agent may do in a run that nobody watches.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +29,28 @@ const UNREADABLE: &str =
 /// More servers than a person connects. The command line stays short enough.
 const SERVERS: usize = 40;
 const SETTINGS: u64 = 32 * 1024 * 1024;
+/// What a Codex that only looks has turned off.
+const FEATURES: [&str; 19] = [
+    "unified_exec",
+    "code_mode",
+    "js_repl",
+    "hooks",
+    "plugins",
+    "apps",
+    "multi_agent",
+    "multi_agent_v2",
+    "browser_use",
+    "in_app_browser",
+    "computer_use",
+    "image_generation",
+    "view_image",
+    "memories",
+    "goals",
+    "tool_suggest",
+    "skill_mcp_dependency_install",
+    "request_permissions_tool",
+    "exec_permission_approvals",
+];
 
 /// The part of the command line that limits this agent. It stands between the
 /// command and the place for the prompt.
@@ -45,9 +70,75 @@ pub(super) fn arguments(
     }
 }
 
+/// The options that hold the Codex terminal of an account agent to looking.
+/// They go with `codex` and with `codex resume <id>` in the folder of
+/// [`folder`]. The model gets no shell, no app and no MCP server, and nothing
+/// can be approved, so the terminal can show and discuss what the checks said
+/// and can change nothing with it.
+pub(crate) fn view_arguments(home: &Path) -> Result<Vec<String>> {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    view(files.into_iter().flatten())
+}
+
+fn view(files: impl Iterator<Item = PathBuf>) -> Result<Vec<String>> {
+    let mut line = codex(files, &[])?;
+    // These belong to `codex exec`, and the terminal keeps its conversation.
+    line.retain(|part| {
+        !matches!(
+            part.as_str(),
+            "--ephemeral" | "--skip-git-repo-check" | "--ignore-rules"
+        )
+    });
+    // The offer to update would install software from this terminal.
+    let more = [
+        "--ask-for-approval",
+        "never",
+        "-c",
+        "check_for_update_on_startup=false",
+    ];
+    line.extend(more.map(str::to_owned));
+    Ok(line)
+}
+
+/// The settings of the `codex app-server` with which a check reads through an
+/// app. Apps stay as the person set them up. The shell, plugins, hooks and
+/// every MCP server of the settings are off.
+pub(crate) fn server_arguments(home: &Path) -> Result<Vec<String>> {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    server(files.into_iter().flatten(), false)
+}
+
+/// The limits of [`view_arguments`] as `codex app-server` takes them, to ask
+/// Codex which of them hold.
+pub(crate) fn view_settings(home: &Path) -> Result<Vec<String>> {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    server(files.into_iter().flatten(), true)
+}
+
+fn server(files: impl Iterator<Item = PathBuf>, no_apps: bool) -> Result<Vec<String>> {
+    let mut line: Vec<String> = ["--disable", "shell_tool"].map(str::to_owned).into();
+    let mut words = codex(files, &[])?.into_iter();
+    while let Some(word) = words.next() {
+        if word != "-c" {
+            continue;
+        }
+        let setting = words.next().context(UNREADABLE)?;
+        if no_apps || !setting.ends_with("features.apps=false") {
+            line.extend([word, setting]);
+        }
+    }
+    for setting in [
+        r#"sandbox_mode="read-only""#,
+        "features.shell_snapshot=false",
+    ] {
+        line.extend(["-c".to_owned(), setting.to_owned()]);
+    }
+    Ok(line)
+}
+
 /// Codex takes more settings from the project, and those can start programs.
 /// It needs nothing of the project to read a service.
-pub(super) fn folder(provider: Provider, project: &Path) -> Result<PathBuf> {
+pub(crate) fn folder(provider: Provider, project: &Path) -> Result<PathBuf> {
     if provider != Provider::Codex {
         return Ok(project.to_owned());
     }
@@ -144,28 +235,8 @@ fn codex(files: impl Iterator<Item = PathBuf>, tools: &[&str]) -> Result<Vec<Str
     let mut set = |setting: String| line.extend(["-c".to_owned(), setting]);
     set("notify=[]".into());
     set("agents.enabled=false".into());
-    // A version ignores a name that it doesn’t have.
-    let features = [
-        "unified_exec",
-        "code_mode",
-        "js_repl",
-        "hooks",
-        "plugins",
-        "apps",
-        "multi_agent",
-        "multi_agent_v2",
-        "browser_use",
-        "in_app_browser",
-        "computer_use",
-        "image_generation",
-        "view_image",
-        "memories",
-        "goals",
-        "tool_suggest",
-        "skill_mcp_dependency_install",
-        "request_permissions_tool",
-        "exec_permission_approvals",
-    ];
+    // Codex refuses a `-c` name that it doesn’t know, so each of these has to
+    // be one of its names.
     for part in &parts {
         set(format!(r#"{part}approval_policy="never""#));
         set(format!(r#"{part}web_search="disabled""#));
@@ -173,7 +244,7 @@ fn codex(files: impl Iterator<Item = PathBuf>, tools: &[&str]) -> Result<Vec<Str
         if !part.is_empty() {
             set(format!("{part}features.shell_tool=false"));
         }
-        for feature in features {
+        for feature in FEATURES {
             set(format!("{part}features.{feature}=false"));
         }
     }
@@ -198,25 +269,167 @@ fn codex(files: impl Iterator<Item = PathBuf>, tools: &[&str]) -> Result<Vec<Str
 /// Whether a Codex profile has an MCP server for this, by its name or its
 /// address. Unreadable settings count as none, because the check itself says
 /// what is wrong with them.
-#[cfg(feature = "geni-api")]
 pub(crate) fn has_server(home: &Path, word: &str) -> bool {
     let files = [Some(home.join("config.toml")), codex_of_computer()];
     files.into_iter().flatten().any(|file| {
         let settings = text(&file).ok().flatten();
         let settings = settings.and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
-        let servers = settings.as_ref().and_then(|all| all.get("mcp_servers"));
-        let servers = servers.and_then(toml_edit::Item::as_table_like);
-        let has = |text: &str| text.to_ascii_lowercase().contains(word);
-        servers.is_some_and(|servers| {
-            servers.iter().any(|(name, server)| {
-                let on = server.get("enabled").and_then(toml_edit::Item::as_bool) != Some(false);
-                let place = ["url", "command"].map(|key| server.get(key).and_then(|v| v.as_str()));
-                let words = server.get("args").and_then(toml_edit::Item::as_array);
-                let words = words.into_iter().flatten().filter_map(|word| word.as_str());
-                on && (has(name) || place.into_iter().flatten().chain(words).any(has))
+        settings.is_some_and(|settings| {
+            servers_on(&settings).any(|server| {
+                let place = [Some(server.name), server.url, server.program];
+                let mut said = place.into_iter().flatten().chain(server.args);
+                said.any(|text| text.to_ascii_lowercase().contains(word))
             })
         })
     })
+}
+
+/// Whether a check of this service goes through a server of its Codex profile.
+/// That is one that is on and that a verified check called before, or whose
+/// name, address or program names the service. Settings that Togle can't read
+/// count as one, because the usual check says what is wrong with them.
+pub(crate) fn through_server(home: &Path, service: Service, noted: &[String]) -> bool {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    through_server_in(files.into_iter().flatten(), service, noted)
+}
+
+fn through_server_in(
+    files: impl Iterator<Item = PathBuf>,
+    service: Service,
+    noted: &[String],
+) -> bool {
+    for file in files {
+        let text = match text(&file) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(_) => return true,
+        };
+        let Ok(settings) = text.parse::<toml_edit::DocumentMut>() else {
+            return true;
+        };
+        let held = servers_on(&settings)
+            .any(|server| noted.iter().any(|name| name == server.name) || server.holds(service));
+        if held {
+            return true;
+        }
+    }
+    false
+}
+
+/// What the settings say about one MCP server.
+struct Server<'a> {
+    name: &'a str,
+    url: Option<&'a str>,
+    program: Option<&'a str>,
+    args: Vec<&'a str>,
+}
+
+impl<'a> Server<'a> {
+    /// Whether its name, address or program says that it may hold what a check
+    /// of this service reads. Togle can't see the tools of a server without
+    /// starting it, so it goes by these words.
+    fn holds(&self, service: Service) -> bool {
+        let words: &[&str] = match service {
+            Service::Email => &["mail", "imap", "smtp", "jmap", "pop3", "thunderbird"],
+            Service::Calendar => &["calendar", "gcal", "caldav", "calendly"],
+            _ => return false,
+        };
+        // Each of these can hold both.
+        const SUITES: [&str; 9] = [
+            "outlook",
+            "workspace",
+            "gsuite",
+            "365",
+            "composio",
+            "zapier",
+            "icloud",
+            "nylas",
+            "zimbra",
+        ];
+        let places = [Some(self.name), self.url].into_iter().flatten();
+        places.chain(self.programs()).any(|text| {
+            let text = text.to_ascii_lowercase();
+            words.iter().chain(&SUITES).any(|word| text.contains(word))
+        })
+    }
+
+    /// The program that runs. A launcher runs what its words name, which can be
+    /// a package or an address. The folders and files that a program works on
+    /// say nothing about it.
+    fn programs(&self) -> impl Iterator<Item = &'a str> {
+        const LAUNCHERS: [&str; 15] = [
+            "bun", "bunx", "cmd", "deno", "docker", "node", "npm", "npx", "pipx", "pnpm", "podman",
+            "python", "python3", "uv", "uvx",
+        ];
+        let file = self
+            .program
+            .and_then(|path| path.rsplit(['/', '\\']).next());
+        let launcher = file.is_some_and(|file| {
+            let stem = file.split('.').next().unwrap_or(file).to_ascii_lowercase();
+            LAUNCHERS.contains(&stem.as_str())
+        });
+        let words = if launcher {
+            self.args.clone()
+        } else {
+            Vec::new()
+        };
+        let named = words.into_iter().filter(|word| {
+            let path = word.starts_with(['/', '.', '~']) || word.get(1..2) == Some(":");
+            !path && !word.starts_with('-') && !word.contains(['\\', '='])
+        });
+        file.into_iter().chain(named)
+    }
+}
+
+/// The MCP servers of these Codex settings that are on.
+fn servers_on(settings: &toml_edit::DocumentMut) -> impl Iterator<Item = Server<'_>> {
+    let servers = settings.get("mcp_servers");
+    let servers = servers.and_then(toml_edit::Item::as_table_like);
+    let servers = servers.into_iter().flat_map(|servers| servers.iter());
+    servers.filter_map(|(name, server)| {
+        let on = server.get("enabled").and_then(toml_edit::Item::as_bool) != Some(false);
+        let word = |key| server.get(key).and_then(|value| value.as_str());
+        let args = server.get("args").and_then(toml_edit::Item::as_array);
+        let args = args.into_iter().flatten().filter_map(|arg| arg.as_str());
+        on.then(|| Server {
+            name,
+            url: word("url"),
+            program: word("command"),
+            args: args.collect(),
+        })
+    })
+}
+
+/// How the words of [`unlisted`] begin. The window reads them by this.
+const NO_SERVER: &str = "Togle couldn’t identify an MCP server for ";
+
+/// What to say about a Codex check that reached no tool, when Togle can't
+/// identify an MCP server for the service in the settings of its profile.
+/// Nothing for another service, and when the check had a server to go through,
+/// see [`through_server`].
+pub(crate) fn unlisted(home: &Path, service: Service, noted: &[String]) -> Option<String> {
+    let files = [Some(home.join("config.toml")), codex_of_computer()];
+    unlisted_in(files.into_iter().flatten(), service, noted)
+}
+
+fn unlisted_in(
+    files: impl Iterator<Item = PathBuf>,
+    service: Service,
+    noted: &[String],
+) -> Option<String> {
+    // A server with another name can still have the tools, which is why the
+    // notice says no more than what Togle could identify.
+    let (what, app, kind) = match service {
+        Service::Email => ("mail", "Gmail", "mail"),
+        Service::Calendar => ("calendars", "Google Calendar", "calendar"),
+        _ => return None,
+    };
+    if through_server_in(files, service, noted) {
+        return None;
+    }
+    Some(format!(
+        "{NO_SERVER}{what} in this profile’s Codex settings. Connect {app} with /apps in a Codex terminal or add a {kind} server to the profile, then check again."
+    ))
 }
 
 fn plain(name: &str) -> bool {
@@ -303,7 +516,7 @@ fn rule_name(server: &str) -> String {
     server.chars().map(letter).collect()
 }
 
-fn same_folder(written: &str, folder: &Path) -> bool {
+pub(super) fn same_folder(written: &str, folder: &Path) -> bool {
     let plain = |path: &str| {
         let path = path.replace('\\', "/");
         let path = path.strip_prefix("//?/").unwrap_or(&path);

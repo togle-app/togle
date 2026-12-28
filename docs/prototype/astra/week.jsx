@@ -1,3 +1,4 @@
+import {SourceNotice} from './source-recovery.jsx'
 import React,{useState} from 'react'
 import {accounts,people,niceDate,offsetDate,range,scheduleDefaults,time,times} from './model'
 import {useDesk,Orb,I,Btn,Choice,Dot} from './ui'
@@ -7,7 +8,7 @@ function place(at,duration){
  return {top:((at-480)/6)+'%',height:(duration/6)+'%'}
 }
 export function Week({days,rows,changeDay,cal,trouble,find,setFind,openDay,children}){
- const {s,v,go,show,ask}=useDesk()
+ const {s,v,go,show}=useDesk()
  const [duration,setDuration]=useState(30)
  const [who,choose]=useState('none')
  const [picked,pick]=useState(null)
@@ -35,7 +36,7 @@ export function Week({days,rows,changeDay,cal,trouble,find,setFind,openDay,child
  <div className="row wrap week-strip"><h3>{niceDate(span[0]).split(', ')[1]} – {niceDate(span.at(-1)).split(', ')[1]}</h3>
  <Btn icon="left" label="Previous week" disabled={v.day<=-13} onClick={()=>changeDay(v.day-7)}/><Btn icon="right" label="Next week" disabled={v.day>20} onClick={()=>changeDay(v.day+7)}/><Btn kind="quiet" onClick={()=>changeDay(0)}>Today</Btn>
  <span className="grow"/>{cal.map(k=><small key={k} className="inline"><Dot color={accounts[k].color}/>{accounts[k].name}</small>)}<small>Berlin</small></div>
- {trouble.map(r=><button className="warning box-link" key={r.account} onClick={()=>ask('Check the calendar connection',{intent:'connect',feature:'cal',account:r.account,resume:'agenda'})}>{accounts[r.account].name} availability is missing · Check connection<I n="right"/></button>)}
+ {trouble.map(r=><SourceNotice compact stale={r.stale} key={r.account} account={r.account} kind="cal"/>)}
  <div className="week-body grow">
  <div className="scroller grow">
  <div className="week-grid">

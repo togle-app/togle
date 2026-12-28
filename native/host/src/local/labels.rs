@@ -99,6 +99,7 @@ mod tests {
             .unwrap(),
         };
         let mut saved = Saved {
+            deleted: false,
             profile: AgentProfile {
                 id: "codex-f-00000000000000000000".into(),
                 name: "Account 3".into(),

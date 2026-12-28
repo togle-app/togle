@@ -86,7 +86,7 @@ impl ReviewedCli {
     pub(crate) fn start(
         self,
         root: &Path,
-        shared: &Path,
+        shared: &crate::reach_setup::SharedFolder,
         flags: Vec<String>,
         check: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
     ) -> Result<(Process, Journal)> {

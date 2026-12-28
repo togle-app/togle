@@ -18,6 +18,7 @@ use crate::{
             scope::{self, Context, Recipient, Source, Sources},
         },
         geni::{Send, rows},
+        recover::{Failure, Recovery, Step},
         route::Issue,
     },
     ui::GeniMark,
@@ -105,6 +106,8 @@ pub struct World {
     /// The time zone here, while this computer keeps what its Inbox agents
     /// said before.
     pub past: Option<chrono_tz::Tz>,
+    /// The checks of this computer that failed, with their buttons.
+    pub recover: Vec<Recovery>,
 }
 
 /// What the window has to do for the panel.
@@ -145,9 +148,21 @@ pub enum Want {
     Meetings,
     /// Turns the panel to the live meeting.
     Live,
+    /// A button of a failed check.
+    Recover(Step, Service, Failure),
+}
+
+/// What showed when someone left the panel for a terminal.
+struct Held {
+    page: Option<Area>,
+    coordinating: Option<Area>,
+    direct: Option<Direct>,
+    /// Someone went to another page since.
+    left: bool,
 }
 
 /// The accounts' agents: the list, or the one that someone chose.
+#[derive(Clone)]
 struct Direct {
     area: Area,
     /// Names the agent as it was when it was chosen.
@@ -184,6 +199,8 @@ pub struct Areas {
     /// The conversation and its length, as last shown.
     shown: Option<(String, usize)>,
     confirm: bool,
+    /// What shows again on its page, after a terminal.
+    held: Option<Held>,
     pub wants: Vec<Want>,
     /// The box of the chosen agent takes the keyboard.
     focus: bool,
@@ -314,6 +331,18 @@ impl Areas {
         self.review = None;
         self.confirm = false;
         self.shown = None;
+        self.held = None;
+    }
+
+    /// Keeps what shows, so that the panel shows it again on this page after
+    /// someone was on another one.
+    pub fn hold(&mut self) {
+        self.held = Some(Held {
+            page: self.world.page,
+            coordinating: self.coordinating,
+            direct: self.direct.clone(),
+            left: false,
+        });
     }
 
     /// The page beside the panel. Going to another one leaves what was opened
@@ -326,7 +355,43 @@ impl Areas {
             self.review = None;
             self.confirm = false;
             self.world.page = page;
+            self.return_to(page);
         }
+    }
+
+    fn return_to(&mut self, page: Option<Area>) {
+        let Some(held) = &mut self.held else {
+            return;
+        };
+        if held.page != page {
+            held.left = true;
+        } else if held.left
+            && let Some(held) = self.held.take()
+        {
+            self.coordinating = held.coordinating;
+            self.direct = held.direct;
+        }
+    }
+
+    /// Asks the window for what someone pressed on a failed check.
+    fn recover(&mut self, step: Step, failure: Failure) {
+        let mut known = self.world.recover.iter();
+        let known = known.find(|one| one.failure.job == failure.job);
+        if let Some(service) = known.map(|one| one.service) {
+            self.wants.push(Want::Recover(step, service, failure));
+        }
+    }
+
+    /// The failed checks among the sources of this agent.
+    fn failed_of(&self, one: &Recipient) -> Vec<Recovery> {
+        let places = Place::all(one);
+        let own = places.iter().filter(|place| place.host.is_empty());
+        let own = own.filter_map(|place| {
+            self.world.recover.iter().find(|failed| {
+                place.service == failed.service && place.version == failed.failure.job.to_string()
+            })
+        });
+        own.cloned().collect()
     }
 
     /// Goes back one step. False when the panel has nowhere to go back to.
@@ -620,6 +685,7 @@ impl Areas {
                         self.press(&context, press.clone());
                     }
                 }
+                CoordinatorAction::Recover(step, failure) => self.recover(step, failure),
             }
         }
         if send && !draft.trim().is_empty() {
@@ -761,6 +827,7 @@ impl Areas {
     /// checks shows everything about them before someone changes any.
     fn card_press(&mut self, action: &PanelAction, sources: &[Place]) {
         match action {
+            PanelAction::Recover(step, failure) => self.recover(*step, *failure),
             PanelAction::Review(place) => {
                 let Some(source) = sources.get(*place) else {
                     return;
@@ -876,7 +943,7 @@ impl Areas {
                         facts: format!("{} · {}", one.reader.place(), one.standing().words()),
                         sources: self.cards(&sources, false),
                     }),
-                    Tab::Chat if !one.ready() => talk::away(one),
+                    Tab::Chat if !one.ready() => talk::away(one, self.failed_of(one)),
                     Tab::Chat => {
                         self.past.turn_to(&one.ticket);
                         let turns = self.chats.turns(one, now());
@@ -908,6 +975,7 @@ impl Areas {
                         }
                         direct::Content::Chat(direct::Chat {
                             warning,
+                            recover: self.failed_of(one),
                             past: self.past(one),
                             welcome,
                             turns: chat_turns,

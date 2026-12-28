@@ -7,7 +7,7 @@ use std::{cmp::Reverse, time::Duration};
 /// Nobody looked at it for this long.
 const LEFT: Duration = Duration::from_secs(5 * 60);
 /// A window that shows it asks for the screen many times in this time.
-const LOOKING: Duration = Duration::from_secs(10);
+pub(super) const LOOKING: Duration = Duration::from_secs(10);
 /// How many of them can stay at once. An agent that someone typed into, or
 /// that has work, never counts.
 const MOST: usize = 6;
@@ -46,8 +46,8 @@ impl Host {
             .sessions
             .values()
             .any(|state| state.process.session.parent == Some(id) && !state.process.ended());
-        let agent = self.cli.get(&id).map(crate::cli::Journal::live);
-        !beside && agent.as_ref().is_some_and(reclaimable)
+        let rests = |agent: &crate::cli::Journal| reclaimable(&agent.live()) && !agent.unread();
+        !beside && self.cli.get(&id).is_some_and(rests)
     }
 
     pub(super) fn end_unused(&mut self) {
@@ -64,6 +64,21 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_that_drew_something_unread_does_not_end() -> crate::server::Result<()> {
+        use crate::{cli::scripted, process::ahead};
+        let root = tempfile::tempdir()?;
+        let cli = scripted::Cli::new(scripted::Mode::Idle);
+        let (host, _program) = crate::server::interactive::host_with(root.path(), cli)?;
+        assert!(ahead::only(|| host.rests(7)));
+        // It can be a question.
+        host.sessions[&7].process.prints(b"more");
+        assert!(!ahead::only(|| host.rests(7)));
+        host.terminals.look_ahead(None);
+        assert!(ahead::only(|| host.rests(7)));
+        Ok(())
+    }
 
     #[test]
     fn a_quiet_prompt_needing_attention_does_not_count_as_unused() {

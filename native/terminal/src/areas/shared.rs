@@ -242,6 +242,8 @@ impl Shared {
                 city: String::new(),
                 shared_only: true,
                 past: None,
+                // A phone has no profile or folder of a computer's check.
+                recover: Vec::new(),
             },
             letters,
             events: keys,

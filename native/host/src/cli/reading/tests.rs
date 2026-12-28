@@ -1,4 +1,5 @@
-//! The exact limits on each command line. Nothing starts here.
+//! The exact limits on each command line. Nothing starts here, but for the one
+//! test that runs by hand.
 use super::*;
 use std::fs;
 
@@ -7,6 +8,110 @@ const TOOLS: [&str; 2] = ["search_threads", "get_thread"];
 fn after<'a>(line: &'a [String], start: &str) -> Vec<&'a str> {
     let line = line.iter().map(String::as_str);
     line.filter_map(|word| word.strip_prefix(start)).collect()
+}
+
+#[test]
+fn the_terminal_of_an_account_agent_gets_no_tool_that_acts() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let settings = r#"
+sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+[mcp_servers.gmail]
+url = "https://mail.example.org/mcp"
+[mcp_servers.other]
+command = "server"
+enabled_tools = ["send_message"]
+"#;
+    fs::write(&file, settings).unwrap();
+    let line = view([file].into_iter()).unwrap();
+    let start = ["--sandbox", "read-only", "--disable", "shell_tool", "-c"];
+    assert_eq!(line[..start.len()], start);
+    let end = [
+        "--ask-for-approval",
+        "never",
+        "-c",
+        "check_for_update_on_startup=false",
+    ];
+    assert_eq!(line[line.len() - end.len()..], end);
+    // Not even the tools that only read, which a check gets.
+    assert_eq!(
+        after(&line, "mcp_servers."),
+        ["gmail.enabled=false", "other.enabled=false"]
+    );
+    for feature in ["apps", "plugins", "hooks", "unified_exec", "multi_agent"] {
+        assert_eq!(after(&line, &format!("features.{feature}=")), ["false"]);
+    }
+    for word in ["--ephemeral", "--skip-git-repo-check", "--ignore-rules"] {
+        assert!(!line.iter().any(|part| part == word), "{word}");
+    }
+}
+
+#[test]
+fn a_read_through_an_app_starts_without_anything_else_that_acts() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let settings = r#"
+profile = "work"
+sandbox_mode = "danger-full-access"
+[features]
+apps = true
+plugins = true
+[mcp_servers.other]
+command = "server"
+"#;
+    fs::write(&file, settings).unwrap();
+    let view = server([file.clone()].into_iter(), true).unwrap();
+    // An account terminal has no apps, in any part of the settings.
+    assert_eq!(after(&view, "features.apps="), ["false"]);
+    assert_eq!(after(&view, "profiles.work.features.apps="), ["false"]);
+    let line = server([file].into_iter(), false).unwrap();
+    assert_eq!(line[..2], ["--disable", "shell_tool"]);
+    assert!(line[2..].chunks(2).all(|pair| pair[0] == "-c"));
+    // Whether apps are on stays as the person has it.
+    assert!(after(&line, "features.apps=").is_empty());
+    assert!(after(&line, "profiles.work.features.apps=").is_empty());
+    for feature in ["plugins", "hooks", "unified_exec", "shell_snapshot"] {
+        assert_eq!(after(&line, &format!("features.{feature}=")), ["false"]);
+    }
+    assert_eq!(
+        after(&line, "profiles.work.features.shell_tool="),
+        ["false"]
+    );
+    assert_eq!(after(&line, "mcp_servers."), ["other.enabled=false"]);
+    assert_eq!(after(&line, "sandbox_mode="), [r#""read-only""#]);
+    assert_eq!(after(&line, "approval_policy="), [r#""never""#]);
+}
+
+/// Run this after a Codex update, with `TOGLE_REAL_CODEX` naming its program:
+/// an account terminal has to open with it. The home holds only made-up
+/// settings, and nothing signs in or asks a model.
+#[test]
+#[ignore = "needs an installed Codex"]
+fn the_installed_codex_holds_an_account_terminal() {
+    let program = std::env::var_os("TOGLE_REAL_CODEX").expect("TOGLE_REAL_CODEX");
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let settings = r#"
+sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+web_search = "live"
+[features]
+apps = true
+plugins = true
+[mcp_servers.madeup]
+command = "made-up-server"
+[apps.madeup_app]
+enabled = true
+"#;
+    fs::write(home.path().join("config.toml"), settings).unwrap();
+    let view = apps::View {
+        program: program.into(),
+        settings: view_settings(home.path()).unwrap(),
+        home: home.path().to_owned(),
+        folder: folder.path().to_owned(),
+    };
+    assert_eq!(view.held(), Ok(()));
 }
 
 #[test]
@@ -246,4 +351,95 @@ fn a_profile_with_a_github_server_is_known_by_name_or_address() {
     ));
     assert!(!has("[mcp_servers.gmail]\ncommand = \"a\"\n"));
     assert!(!has(""));
+}
+
+/// Only the file of this test counts, whatever this computer has.
+fn unlisted_with(settings: &str, service: Service) -> Option<String> {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    fs::write(&file, settings).unwrap();
+    unlisted_in([file].into_iter(), service, &[])
+}
+
+#[test]
+fn a_check_keeps_a_server_that_may_hold_what_it_reads() {
+    let through = |settings: &str, service, noted: &[&str]| {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("config.toml");
+        fs::write(&file, settings).unwrap();
+        let noted: Vec<_> = noted.iter().map(|&name| name.to_owned()).collect();
+        through_server_in([file].into_iter(), service, &noted)
+    };
+    for server in [
+        "[mcp_servers.imap]\ncommand = \"a\"\n",
+        "[mcp_servers.post]\ncommand = \"npx\"\nargs = [\"-y\", \"some-smtp-mcp\"]\n",
+        "[mcp_servers.post]\ncommand = 'C:\\bin\\uvx.exe'\nargs = [\"--from\", \"jmap-mcp\"]\n",
+    ] {
+        assert!(through(server, Service::Email, &[]), "{server}");
+    }
+    for server in [
+        "[mcp_servers.caldav]\ncommand = \"a\"\n",
+        "[mcp_servers.dates]\nurl = \"https://caldav.example.org\"\n",
+    ] {
+        assert!(through(server, Service::Calendar, &[]), "{server}");
+    }
+    // What a program works on says nothing about it.
+    for server in [
+        "[mcp_servers.files]\ncommand = \"npx\"\nargs = [\"server-filesystem\", 'C:\\a\\workspace']\n",
+        "[mcp_servers.files]\ncommand = \"node\"\nargs = [\"/srv/mail/index.js\"]\n",
+        "[mcp_servers.files]\ncommand = \"files\"\nargs = [\"workspace\"]\n",
+    ] {
+        assert!(!through(server, Service::Email, &[]), "{server}");
+    }
+    // A note counts while its server is on.
+    let bridge = "[mcp_servers.bridge]\ncommand = \"a\"\n";
+    assert!(through(bridge, Service::Email, &["bridge"]));
+    assert!(!through(bridge, Service::Email, &["gone"]));
+    let off = format!("{bridge}enabled = false\n");
+    assert!(!through(&off, Service::Email, &["bridge"]));
+}
+
+#[test]
+fn a_codex_profile_without_a_known_mail_server_is_told_as_that() {
+    let other = "[mcp_servers.node_repl]\ncommand = 'C:\\Microsoft\\365\\mail\\node_repl.exe'\n";
+    let said = unlisted_with(other, Service::Email).unwrap();
+    let mail = "Togle couldn’t identify an MCP server for mail in this profile’s Codex settings.";
+    assert!(said.starts_with(mail), "{said}");
+    // Checks read Codex apps, so the words don't say that they are left off.
+    assert!(
+        said.ends_with("or add a mail server to the profile, then check again."),
+        "{said}"
+    );
+    // A server with a name like this may or may not read mail, so the words
+    // claim nothing about what it has.
+    let bridge = "[mcp_servers.bridge]\ncommand = \"a\"\n";
+    let said = unlisted_with(bridge, Service::Email).unwrap();
+    assert!(said.starts_with(mail), "{said}");
+    assert!(
+        !said.contains("list no") && !said.contains("nothing to"),
+        "{said}"
+    );
+    let said = unlisted_with(bridge, Service::Calendar).unwrap();
+    let calendars =
+        "Togle couldn’t identify an MCP server for calendars in this profile’s Codex settings.";
+    assert!(said.starts_with(calendars), "{said}");
+    let off = "[mcp_servers.gmail]\ncommand = \"a\"\nenabled = false\n";
+    assert!(unlisted_with(off, Service::Email).is_some(), "it is off");
+
+    // A server that may hold the mailbox leaves the words about the sign-in.
+    for server in [
+        "[mcp_servers.gmail]\ncommand = \"a\"\n",
+        "[mcp_servers.google]\nurl = \"https://workspace.example.org/mcp\"\n",
+        "[mcp_servers.office]\ncommand = \"npx\"\nargs = [\"ms-365-mcp-server\"]\n",
+        "[mcp_servers.tools]\ncommand = \"/opt/outlook-mcp\"\n",
+        "[mcp_servers.hub]\nurl = \"https://mcp.composio.example\"\n",
+    ] {
+        assert_eq!(unlisted_with(server, Service::Email), None, "{server}");
+    }
+    let calendar = "[mcp_servers.gcal]\ncommand = \"a\"\n";
+    assert_eq!(unlisted_with(calendar, Service::Calendar), None);
+    assert!(unlisted_with(calendar, Service::Email).is_some());
+    // Nothing is known about another service, or behind unreadable settings.
+    assert_eq!(unlisted_with("", Service::Slack), None);
+    assert_eq!(unlisted_with("[mcp_servers", Service::Email), None);
 }

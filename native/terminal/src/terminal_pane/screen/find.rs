@@ -307,6 +307,7 @@ mod tests {
                 keys_taken: false,
                 files: Some(true),
                 away: false,
+                uploads: false,
             };
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500., 300.))),

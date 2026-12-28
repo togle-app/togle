@@ -34,6 +34,7 @@ pub(super) struct AgentSettings {
     elsewhere: Option<Elsewhere>,
     form: Option<Form>,
     removing: Option<(ListedAgent, String)>,
+    deleting: Option<AgentProfile>,
     error: Option<String>,
     /// What this computer does for the last press.
     waits: Option<&'static str>,
@@ -78,6 +79,8 @@ enum Press {
     First(Provider, String),
     Hide(Provider, String),
     Offer(Provider, String),
+    Delete(AgentProfile),
+    ConfirmDelete(AgentProfile),
     Add,
     Kind(Kind),
     Account(TaskAccount),
@@ -104,6 +107,7 @@ enum Press {
 enum Change {
     Save(Provider, Option<String>, String),
     Choose(Provider, String, ProfileChoice),
+    Delete(AgentProfile),
     Install(Provider),
     SignIn(Provider, String, bool),
     CancelSignIn(String),
@@ -125,6 +129,7 @@ impl Change {
     fn here(self) -> Action {
         match self {
             Self::Save(provider, id, name) => Action::SaveProfile { provider, id, name },
+            Self::Delete(profile) => Action::DeleteProfile { profile },
             Self::Choose(provider, id, choice) => Action::ChooseProfile {
                 provider,
                 id,
@@ -156,7 +161,9 @@ impl Change {
             Self::Install(provider) => DeviceAgentRequest::Install { provider },
             Self::SignIn(Provider::Codex, profile, _) => DeviceAgentRequest::SignIn { profile },
             Self::CancelSignIn(profile) => DeviceAgentRequest::CancelSignIn { profile },
-            Self::SignIn(..) | Self::Command(..) | Self::List(..) => return None,
+            Self::Delete(..) | Self::SignIn(..) | Self::Command(..) | Self::List(..) => {
+                return None;
+            }
         })
     }
 }
@@ -185,6 +192,7 @@ struct Roster<'a> {
     renames: bool,
     /// It keeps a default profile and hides others.
     choices: bool,
+    deletes: bool,
     /// A command can change while its terminals run.
     safe_edits: bool,
     /// New profiles can be added now.
@@ -195,6 +203,10 @@ struct Roster<'a> {
 }
 
 impl<'a> Roster<'a> {
+    fn can_delete(&self, profile: &AgentProfile) -> bool {
+        self.here && self.deletes && self.choices && self.hidden.contains(profile)
+    }
+
     fn here(setup: &'a LocalSetup, directory: Option<&'a AgentDirectory>) -> Self {
         let programs = setup.agents.iter().map(|agent| Program {
             provider: agent.provider,
@@ -213,6 +225,7 @@ impl<'a> Roster<'a> {
             directory,
             renames: true,
             choices: false,
+            deletes: setup.can_delete_profiles,
             safe_edits: false,
             adds: true,
             place: "this computer",
@@ -238,6 +251,7 @@ impl<'a> Roster<'a> {
             directory: None,
             renames: setup.profile_choices,
             choices: setup.profile_choices,
+            deletes: false,
             safe_edits: false,
             adds: true,
             place,
@@ -629,11 +643,12 @@ fn question(agent: &ListedAgent, name: &str) -> Line<'static, Press> {
 }
 
 /// A profile with what new work does with it.
-fn profile_row(
+fn profile_lines(
     roster: &Roster<'_>,
     (profile, offered): (&AgentProfile, bool),
     default: bool,
-) -> Row<'static, Press> {
+    deleting: Option<&AgentProfile>,
+) -> Vec<Line<'static, Press>> {
     let provider = profile.provider;
     let caption = agent_caption(provider, Some(&profile.name));
     let state = match offered {
@@ -662,7 +677,28 @@ fn profile_row(
         let label = format!("{words} {caption}");
         row = row.button(Button::new(Look::Text, words, press).label(label));
     }
-    row
+    if offered || !roster.can_delete(profile) {
+        return vec![Line::Row(row)];
+    }
+    if deleting != Some(profile) {
+        let delete = Button::new(
+            Look::Text,
+            "Delete permanently",
+            Press::Delete(profile.clone()),
+        )
+        .label(format!("Delete permanently {caption}"));
+        return vec![Line::Row(row.button(delete))];
+    }
+    let review = Line::Review(vec![
+        Line::Strong(format!("Permanently delete {caption}?")),
+        Line::Text("You can’t restore this profile in Togle on this computer. Your agent’s account, files and saved conversations stay in place.".into()),
+        Line::Buttons(vec![
+            Button::new(Look::Outline, "Cancel", Press::Keep).label(format!("Keep {caption}")),
+            Button::new(Look::Danger, "Delete permanently", Press::ConfirmDelete(profile.clone()))
+                .label(format!("Confirm deletion of {caption}")),
+        ]),
+    ]);
+    vec![Line::Row(row), review]
 }
 
 /// Chooses which of these new work starts with.
@@ -687,7 +723,11 @@ fn default_pick<'a>(
 }
 
 /// The profiles of an account.
-fn account_block(roster: &Roster<'_>, account: TaskAccount) -> Block<'static, Press> {
+fn account_block(
+    roster: &Roster<'_>,
+    account: TaskAccount,
+    deleting: Option<&AgentProfile>,
+) -> Block<'static, Press> {
     let name = account.label();
     let first = roster.usual(account);
     let profiles = roster.own(Some(account));
@@ -699,16 +739,15 @@ fn account_block(roster: &Roster<'_>, account: TaskAccount) -> Block<'static, Pr
     let caption = |one: &AgentProfile| agent_caption(one.provider, Some(&one.name));
     let pick =
         (roster.choices && starts.len() > 1).then(|| default_pick(name, &starts, first, caption));
-    let rows = profiles.into_iter().map(|(profile, offered)| {
-        let row = profile_row(roster, (profile, offered), Some(profile) == first);
-        Line::Row(row)
+    let rows = profiles.into_iter().flat_map(|(profile, offered)| {
+        profile_lines(roster, (profile, offered), Some(profile) == first, deleting)
     });
     Block::new(name).pick(pick).lines(rows)
 }
 
 /// The profiles whose names carry no account. New work that names only an
 /// agent starts with its default.
-fn other_profiles(roster: &Roster<'_>) -> Block<'static, Press> {
+fn other_profiles(roster: &Roster<'_>, deleting: Option<&AgentProfile>) -> Block<'static, Press> {
     let profiles = roster.own(None);
     let mut block = Block::new(match roster.defaults {
         Some(_) => "Other profiles",
@@ -718,9 +757,13 @@ fn other_profiles(roster: &Roster<'_>) -> Block<'static, Press> {
         let provider = program.provider;
         let own = || profiles.iter().filter(|(one, _)| one.provider == provider);
         let first = roster.first(provider);
-        block = block.lines(own().map(|(profile, offered)| {
-            let row = profile_row(roster, (profile, *offered), Some(*profile) == first);
-            Line::Row(row)
+        block = block.lines(own().flat_map(|(profile, offered)| {
+            profile_lines(
+                roster,
+                (profile, *offered),
+                Some(*profile) == first,
+                deleting,
+            )
         }));
         let starts = own().filter(|(_, offered)| *offered);
         let starts: Vec<_> = starts.map(|(profile, _)| *profile).collect();
@@ -850,8 +893,11 @@ impl AgentSettings {
             return page;
         }
         let removing = self.removing.as_ref();
-        let accounts = TaskAccount::ALL.map(|account| account_block(roster, account));
-        let blocks = accounts.into_iter().chain([other_profiles(roster)]);
+        let deleting = self.deleting.as_ref();
+        let accounts = TaskAccount::ALL.map(|account| account_block(roster, account, deleting));
+        let blocks = accounts
+            .into_iter()
+            .chain([other_profiles(roster, deleting)]);
         page.extend(blocks.filter(|one| !one.is_empty()).map(Part::from));
         for program in &roster.programs {
             let copied = self.copied.is_some_and(|(own, _)| own == program.provider);
@@ -893,6 +939,7 @@ impl AgentSettings {
 
     fn take(&mut self, press: Press, roster: Option<&Roster<'_>>) -> Option<Wish> {
         self.error = None;
+        let deleting = self.deleting.take();
         let change = match press {
             Press::Computer(device) => {
                 self.form = None;
@@ -903,6 +950,19 @@ impl AgentSettings {
             Press::First(provider, id) => Change::Choose(provider, id, ProfileChoice::First),
             Press::Hide(provider, id) => Change::Choose(provider, id, ProfileChoice::Hide),
             Press::Offer(provider, id) => Change::Choose(provider, id, ProfileChoice::Offer),
+            Press::Delete(profile) => {
+                if roster?.can_delete(&profile) {
+                    self.removing = None;
+                    self.deleting = Some(profile);
+                }
+                return None;
+            }
+            Press::ConfirmDelete(profile) => {
+                if deleting.as_ref() != Some(&profile) || !roster?.can_delete(&profile) {
+                    return None;
+                }
+                Change::Delete(profile)
+            }
             Press::Add => {
                 let kinds = roster.map(Roster::kinds).unwrap_or_default();
                 self.form = kinds.into_iter().next().map(|(_, kind)| Form::new(kind));
@@ -1002,6 +1062,7 @@ impl Launcher {
         page.error = None;
         page.form = None;
         page.removing = None;
+        page.deleting = None;
         self.open_settings(ctx, SettingsSection::Agents);
     }
 

@@ -198,13 +198,13 @@ impl Window {
                     &Default::default(),
                 ),
                 codex,
-                show_chat: vacant && session.background_job.is_some(),
+                show_chat: vacant && session.scheduled_run(),
                 sign_in: session.sign_in,
                 terminal_history: session.terminal_history(),
                 controls: Default::default(),
                 ending: None,
                 opening: None,
-                foot: !(vacant && session.background_job.is_some()),
+                foot: !(vacant && session.scheduled_run()),
             }),
         })
     }
@@ -223,7 +223,7 @@ impl Window {
         self.focus_pane = Some(PaneId::Primary);
     }
 
-    fn show_panes(&mut self, ui: &mut egui::Ui) {
+    fn show_panes(&mut self, ui: &mut egui::Ui, question_height: f32) {
         let viewport = match self.workspace {
             Some(_) => terminal_layout::place(ui),
             None => ui.available_rect_before_wrap(),
@@ -322,6 +322,7 @@ impl Window {
                             .unwrap_or("Agent terminal")
                     }),
                     mark: mark.filter(|_| index == 0),
+                    question_height: if index == 0 { question_height } else { 0. },
                     alone,
                     index,
                     active,
@@ -405,7 +406,7 @@ impl Window {
         match command {
             PaneCommand::Split(axis) => {
                 workspace.split(id, axis);
-                self.settle_shells()
+                self.settle_shells(ctx)
             }
             PaneCommand::Maximize | PaneCommand::Restore => {
                 self.maximized = matches!(command, PaneCommand::Maximize).then_some(id);
@@ -427,14 +428,14 @@ impl Window {
                 };
                 let asked = live.order(ctx, Order::Stop);
                 workspace.message = asked.err().map(|error| error.to_string());
-                self.settle_shells()
+                self.settle_shells(ctx)
             }
         }
     }
 
     /// Takes the shells that opened or closed since the press on them. Returns
     /// whether the layout changed.
-    fn settle_shells(&mut self) -> bool {
+    fn settle_shells(&mut self, ctx: &egui::Context) -> bool {
         let Some(workspace) = &mut self.workspace else {
             return false;
         };
@@ -455,6 +456,7 @@ impl Window {
                 }
                 self.active_pane = id;
                 self.focus_pane = Some(id);
+                self.wants_keys.hold(ctx);
                 Ok(())
             });
             changed = shown.is_ok();
@@ -543,9 +545,10 @@ impl Window {
         let ctx = ui.ctx().clone();
         self.settle(&ctx);
         self.read(&ctx);
-        if self.settle_shells() {
+        if self.settle_shells(&ctx) {
             self.save_layout();
         }
+        self.follow_early(&ctx, ui.max_rect());
         self.keyboard = None;
         let foot = |window: &Self| window.workspace.as_ref().is_some_and(|all| all.foot);
         let before = foot(self);
@@ -610,6 +613,7 @@ impl Window {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
+        let mut question_height = 0.;
         if let Some(workspace) = &mut self.workspace {
             workspace.foot = false;
             #[cfg(windows)]
@@ -628,12 +632,12 @@ impl Window {
             if let Some(live) = self.primary.live.as_mut()
                 && workspace.settle_order(live)
             {
-                self.wants_keys.want();
+                self.wants_keys.want(ui.ctx());
             }
             let order = self.primary.live.as_ref().and_then(Live::ordered);
             workspace.control_notice(ui, self.primary.ended(), order);
             if workspace.agent_terminal(ui, self.primary.live.as_mut()) {
-                self.wants_keys.want();
+                self.wants_keys.want(ui.ctx());
             }
             #[cfg(windows)]
             if self.primary.live.is_none()
@@ -649,7 +653,7 @@ impl Window {
                 && let Some(chat) = &mut workspace.codex
             {
                 // A scheduled run has only what it said.
-                let scheduled = workspace.master.background_job.is_some();
+                let scheduled = workspace.master.scheduled_run();
                 let words = workspace.message.as_deref();
                 let back = [(view::Look::Text, "Back to terminal", ())];
                 let back = back.into_iter().filter(|_| !scheduled);
@@ -657,21 +661,24 @@ impl Window {
                     && notes::line(ui, Tone::Quiet, words.unwrap_or_default(), back).is_some()
                 {
                     workspace.show_chat = false;
-                    self.wants_keys.want();
+                    self.wants_keys.want(ui.ctx());
                 }
                 chat.show(ui, &mut workspace.browser, &workspace.master);
                 if chat.take_open_terminal() && !scheduled {
                     workspace.show_chat = false;
-                    self.wants_keys.want();
+                    self.wants_keys.want(ui.ctx());
                     ui.ctx().request_repaint();
                 }
                 return;
             }
             if let Some(chat) = &mut workspace.codex {
-                chat.show_approvals(ui, &mut workspace.browser, &workspace.master);
+                let before = terminal_layout::place(ui).top();
+                if chat.show_approvals(ui, &mut workspace.browser, &workspace.master) {
+                    question_height = (terminal_layout::place(ui).top() - before).max(0.);
+                }
             }
         }
-        self.show_panes(ui);
+        self.show_panes(ui, question_height);
     }
 }
 

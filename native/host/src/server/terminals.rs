@@ -8,12 +8,16 @@ mod shell;
 pub(super) use shell::Found;
 
 use super::{Host, Reply, Result, gate_closed, interactive, table};
-use crate::process::{Line, Process};
+use crate::{
+    process::{Line, LookFirst, Process, ahead},
+    renderer::patience,
+};
 use anyhow::{Context, ensure};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, RwLock},
+    time::Instant,
 };
 use togle_session::{Action, INPUT_BYTES, Provider};
 
@@ -77,6 +81,8 @@ struct Row {
     program: bool,
     /// Only the host itself types into a scheduled run.
     job: bool,
+    /// Only the person reads an account agent.
+    account: bool,
     hold: Arc<Mutex<Hold>>,
     seen: Option<crate::cli::Seen>,
 }
@@ -104,6 +110,11 @@ pub(crate) struct Entry {
 impl Entry {
     pub fn hold(&self) -> MutexGuard<'_, Hold> {
         self.hold.lock().unwrap()
+    }
+
+    /// For whoever counts its keys without the session table.
+    pub fn keys(&self) -> Arc<Mutex<Hold>> {
+        self.hold.clone()
     }
 }
 
@@ -138,6 +149,7 @@ impl Terminals {
             agent: process.agent(),
             program: session.program.is_some(),
             job: session.background_job.is_some(),
+            account: session.account_agent,
             hold: hold.clone(),
             seen: agent.map(crate::cli::Journal::seen),
         };
@@ -147,6 +159,13 @@ impl Terminals {
             rows: self.rows.clone(),
             hold,
         }
+    }
+
+    /// Whether this running terminal is an account agent's. Nothing when
+    /// none runs under this number.
+    pub fn of_an_account(&self, session: u64) -> Option<bool> {
+        let rows = self.rows.read().unwrap();
+        rows.rows.get(&session).map(|row| row.account)
     }
 
     /// A person has this terminal on the screen.
@@ -159,6 +178,34 @@ impl Terminals {
         if let Some(seen) = &row.seen {
             seen.viewed();
         }
+    }
+
+    /// Looks at the agents that drew something, for whoever shows next what
+    /// they do. All are asked at once, so their waits do not add up. `session`
+    /// is the only one that counts.
+    pub fn look_ahead(&self, session: Option<u64>) {
+        let until = Instant::now() + patience();
+        // One that draws again meanwhile gets another look.
+        for _ in 0..2 {
+            let rows = self.rows.read().unwrap();
+            let looks: Vec<_> = rows
+                .rows
+                .iter()
+                .filter(|(id, _)| session.is_none_or(|session| session == **id))
+                .filter_map(|(_, row)| row.seen.as_ref().and_then(|_| row.line.ask()))
+                .collect();
+            drop(rows);
+            for look in looks {
+                look.keep(until);
+            }
+        }
+    }
+
+    /// The same for `work`, which takes the session table then and waits for
+    /// no renderer.
+    pub fn ahead<T>(&self, session: Option<u64>, work: impl FnOnce() -> T) -> T {
+        self.look_ahead(session);
+        ahead::only(work)
     }
 
     /// While it is closed every request goes through the session table.
@@ -208,7 +255,12 @@ impl Terminals {
             | Action::Resize { session, .. } => *session,
             _ => return None,
         };
-        // The read guard prevents a shutdown or replacement during a write.
+        if let Action::Input {
+            sequence, bytes, ..
+        } = action
+        {
+            return self.keys(client, session, *sequence, bytes);
+        }
         // No code here may lock the host. Rendering releases the guard and
         // checks the actual PTY again before returning any pixels.
         let rows = self.rows.read().unwrap();
@@ -251,23 +303,6 @@ impl Terminals {
                     Reply::Ok
                 })
             }
-            Action::Input {
-                sequence, bytes, ..
-            } => {
-                let bytes = std::mem::take(bytes);
-                let enters = bytes.contains(&b'\r');
-                let mut hold = row.hold.lock().unwrap();
-                let sent = hold.send(client, *sequence, bytes, |bytes| {
-                    row.line.send(row.agent, bytes, None)
-                });
-                if enters
-                    && sent.is_ok()
-                    && let Some(seen) = &row.seen
-                {
-                    seen.person_acts();
-                }
-                sent
-            }
             Action::Resize { cols, rows, .. } => {
                 let hold = row.hold.lock().unwrap();
                 check_size(*cols, *rows)
@@ -278,11 +313,56 @@ impl Terminals {
             _ => return None,
         })
     }
+
+    /// Some keys of an agent depend on what its terminal shows. Its renderer
+    /// can need a moment for that. Nothing is held meanwhile, and the owner,
+    /// the number and the terminal are checked again after it.
+    fn keys(
+        &self,
+        client: u64,
+        session: u64,
+        sequence: u64,
+        bytes: &[u8],
+    ) -> Option<Result<Reply>> {
+        let mut look = None;
+        loop {
+            // The read guard prevents a shutdown or replacement during a write.
+            let rows = self.rows.read().unwrap();
+            if rows.closed || gate_closed(self.gate.as_deref()) {
+                return None;
+            }
+            let row = rows.rows.get(&session)?;
+            let send = |bytes| row.line.send(row.agent, bytes, None, look.as_ref());
+            let mut hold = row.hold.lock().unwrap();
+            let sent = hold.send(client, sequence, bytes.to_vec(), send);
+            drop(hold);
+            match (&sent, row.agent) {
+                (Err(error), Some(agent)) if error.is::<LookFirst>() => {
+                    let line = row.line.clone();
+                    drop(rows);
+                    look = Some(line.look(agent, look));
+                    continue;
+                }
+                (Ok(_), _) if bytes.contains(&b'\r') => {
+                    if let Some(seen) = &row.seen {
+                        seen.person_acts();
+                    }
+                }
+                _ => {}
+            }
+            return Some(sent);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        cli::scripted::screen,
+        renderer::{Renderer, with_patience},
+    };
+    use std::{sync::mpsc, thread, time::Duration};
     use togle_session::Screen;
 
     fn terminal(id: u64) -> Result<Process> {
@@ -376,6 +456,172 @@ mod tests {
         Ok(())
     }
 
+    /// An agent whose screen comes only when the test shows it.
+    struct Agent {
+        process: Process,
+        typed: mpsc::Receiver<Vec<u8>>,
+        asked: mpsc::Receiver<()>,
+        show: mpsc::Sender<togle_session::Frame>,
+    }
+
+    impl Agent {
+        fn new(id: u64) -> Result<Self> {
+            let (renderer, asked, show) = Renderer::held();
+            let mut process = terminal(id)?;
+            let typed = process.as_agent(Provider::Claude, renderer);
+            Ok(Self {
+                process,
+                typed,
+                asked,
+                show,
+            })
+        }
+
+        fn shows(&self, line: &str) {
+            self.show.send(screen(&format!("❯ {line}"))).unwrap();
+        }
+
+        fn typed(&self) -> Vec<u8> {
+            self.typed.try_iter().flatten().collect()
+        }
+    }
+
+    fn keys(session: u64, sequence: u64, bytes: &[u8]) -> Action {
+        Action::Input {
+            session,
+            sequence,
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_key_that_needs_the_screen_holds_up_nobody() -> Result<()> {
+        let terminals = Terminals::default();
+        let agent = Agent::new(7)?;
+        let shell = terminal(8)?;
+        let entry = terminals.enter(&agent.process, None);
+        let other = terminals.enter(&shell, None);
+        entry.hold().take(1)?;
+        other.hold().take(2)?;
+        thread::scope(|scope| -> Result<()> {
+            let first = scope.spawn(|| ask(&terminals, 1, keys(7, 0, b"\r")));
+            agent.asked.recv()?;
+            // Another terminal takes keys, starts and goes, and a window that
+            // leaves gives its keys back.
+            assert!(matches!(
+                ask(&terminals, 2, keys(8, 0, b"a"))?,
+                Reply::Queued
+            ));
+            drop(terminals.enter(&shell, None));
+            assert_eq!(entry.hold().owner, Some(1));
+            // The next key can't overtake the one that waits.
+            let early = ask(&terminals, 1, keys(7, 1, b"b")).unwrap_err();
+            assert!(early.to_string().contains("out-of-order"), "{early}");
+            assert!(!first.is_finished() && agent.typed().is_empty());
+            agent.shows("words");
+            assert!(matches!(first.join().unwrap()?, Reply::Queued));
+            assert!(matches!(
+                ask(&terminals, 1, keys(7, 1, b"b"))?,
+                Reply::Queued
+            ));
+            assert_eq!(agent.typed(), b"\rb");
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_key_is_judged_by_the_screen_that_it_goes_into() -> Result<()> {
+        let left = |shown: &[(&str, bool)]| -> Result<(Reply, Vec<u8>)> {
+            let terminals = Terminals::default();
+            let agent = Agent::new(7)?;
+            let entry = terminals.enter(&agent.process, None);
+            entry.hold().take(1)?;
+            let reply = thread::scope(|scope| -> Result<Reply> {
+                let key = scope.spawn(|| ask(&terminals, 1, keys(7, 0, b"\x04")));
+                for (line, more) in shown {
+                    agent.asked.recv_timeout(Duration::from_secs(20))?;
+                    if *more {
+                        agent.process.prints(b"more");
+                    }
+                    agent.shows(line);
+                }
+                key.join().unwrap()
+            })?;
+            assert_eq!(entry.hold().next_input, 1);
+            Ok((reply, agent.typed()))
+        };
+        let goes = |shown: &[(&str, bool)]| -> Result<()> {
+            let (reply, typed) = left(shown)?;
+            assert!(matches!(reply, Reply::Queued), "{shown:?}");
+            assert_eq!(typed, b"\x04", "{shown:?}");
+            Ok(())
+        };
+        let stays = |shown: &[(&str, bool)]| -> Result<()> {
+            let (reply, typed) = left(shown)?;
+            assert!(matches!(reply, Reply::InputNotice(_)), "{shown:?}");
+            assert!(typed.is_empty(), "{shown:?}");
+            Ok(())
+        };
+        goes(&[("words", false)])?;
+        stays(&[("", false)])?;
+        // The line changed after the first look.
+        stays(&[("words", true), ("", false)])?;
+        goes(&[("", true), ("words", false)])?;
+        // Nobody can say what is in the line when it goes in.
+        stays(&[("words", true), ("words", true), ("words", true)])
+    }
+
+    #[test]
+    fn a_key_goes_on_without_a_picture_after_a_while() -> Result<()> {
+        let terminals = Terminals::default();
+        let agent = Agent::new(7)?;
+        let entry = terminals.enter(&agent.process, None);
+        entry.hold().take(1)?;
+        let send = |sequence, bytes: &[u8]| {
+            let limit = Duration::from_millis(20);
+            with_patience(limit, || ask(&terminals, 1, keys(7, sequence, bytes)))
+        };
+        // Its line can be empty, so it stays with its agent.
+        assert!(matches!(send(0, b"\x04")?, Reply::InputNotice(_)));
+        assert!(matches!(send(1, b"\r")?, Reply::Queued));
+        assert_eq!(agent.typed(), b"\r");
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_that_waited_goes_only_where_it_was_typed() -> Result<()> {
+        let wait = |between: &dyn Fn(&Terminals, &Entry)| -> Result<_> {
+            let terminals = Terminals::default();
+            let agent = Agent::new(7)?;
+            let entry = terminals.enter(&agent.process, None);
+            entry.hold().take(1)?;
+            let reply = thread::scope(|scope| -> Result<_> {
+                let waits = scope.spawn(|| terminals.answer(1, &mut keys(7, 0, b"\r")));
+                agent.asked.recv()?;
+                between(&terminals, &entry);
+                agent.shows("words");
+                Ok(waits.join().unwrap())
+            })?;
+            assert!(agent.typed().is_empty());
+            assert_eq!(entry.hold().next_input, 0);
+            Ok(reply)
+        };
+        let refused = |reply: Option<Result<Reply>>| {
+            let error = reply.unwrap().unwrap_err().to_string();
+            assert!(error.contains("Acquire terminal input"), "{error}");
+        };
+        // The host decides now, because it ends or an update came.
+        assert!(wait(&|terminals, _| terminals.close(true))?.is_none());
+        refused(wait(&|_, entry| entry.hold().owner = None)?);
+        // A program that started again under this number has other keys.
+        let next = terminal(7)?;
+        let started = Mutex::new(None);
+        refused(wait(&|terminals, _| {
+            *started.lock().unwrap() = Some(terminals.enter(&next, None));
+        })?);
+        Ok(())
+    }
+
     #[test]
     fn update_gate_prevents_input_without_consuming_the_sequence() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -400,7 +646,7 @@ mod tests {
     #[test]
     fn an_open_terminal_works_while_the_session_table_is_taken() -> Result<()> {
         use crate::workspace::Workspace;
-        use std::{sync::mpsc, thread, time::Duration};
+        use std::time::Duration;
 
         let root = tempfile::tempdir()?;
         let mut state = Host::new(Workspace::open(root.path())?, root.path().to_owned())?;

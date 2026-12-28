@@ -277,6 +277,38 @@ fn a_hidden_question_blocks_dev_reload_only_for_its_live_pairing_and_session() {
 }
 
 #[test]
+fn an_empty_report_restores_the_connection_and_clears_old_sessions() {
+    let mut computer = host("mac", "pairing");
+    computer.server = false;
+    let mut entry = Entry::new(computer);
+    let at = Instant::now();
+    report(&mut entry, at, vec![row("old")]);
+    entry.requested = Some(at + POLL);
+    entry.receive(None, at + POLL);
+    assert_eq!(entry.reach(at + POLL), Reach::Offline);
+    assert_eq!(entry.rows().len(), 1);
+    let back = at + 2 * POLL;
+    entry.requested = Some(back);
+    entry.receive(
+        Some(Reply::PairedSessions {
+            sessions: Vec::new(),
+            history: None,
+            can_setup: false,
+            geni_sessions: false,
+            can_usage: Some(false),
+            services: None,
+            group_access: None,
+        }),
+        back,
+    );
+    assert_eq!(entry.reach(back), Reach::Online);
+    assert!(entry.rows().is_empty());
+    let current = entry.current(back).unwrap();
+    assert!(!current.can_setup && current.can_usage == Some(false));
+    assert_ne!(entry.reach(back + EXPIRY), Reach::Online);
+}
+
+#[test]
 fn late_or_failed_reports_cannot_authorize_a_session() {
     let mut entry = Entry::new(host("one", "original"));
     let start = Instant::now();
@@ -646,4 +678,25 @@ fn group_edits_drain_an_older_catalog_read_without_dropping_the_active_master() 
     assert_eq!(paired.catalog.entries["two"].requested, Some(at));
     paired.sync_selection(at + POLL * 2);
     assert_eq!(paired.selected.unwrap().0, "1");
+}
+
+/// Paired computers for the tests of the list of sessions.
+impl PairedSessions {
+    pub(crate) fn pair(&mut self, hosts: Vec<PairedHost>) {
+        self.replace_hosts(hosts);
+    }
+
+    /// The computer answers with these sessions now.
+    pub(crate) fn say(&mut self, device: &str, rows: Vec<SharedSession>) {
+        let entry = self.catalog.entries.get_mut(device);
+        report(entry.expect("it is paired"), Instant::now(), rows);
+    }
+
+    /// The computer does not answer any more.
+    pub(crate) fn lose(&mut self, device: &str) {
+        let entry = self.catalog.entries.get_mut(device);
+        let entry = entry.expect("it is paired");
+        entry.drop_report();
+        entry.failed = true;
+    }
 }

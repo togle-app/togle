@@ -54,7 +54,7 @@ impl Ahead {
             }
             (None, None) => {
                 self.proven == Some(self.run)
-                    && !self.doubt
+                    && !self.doubts()
                     && old.last
                     && new.last
                     && !old.secret()

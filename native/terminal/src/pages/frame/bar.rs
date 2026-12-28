@@ -61,6 +61,16 @@ pub fn bar_height(window: f32) -> f32 {
 
 /// `size` is the one of the whole window.
 pub fn bar<'a>(p: &'static Palette, bar: &Bar, size: Vec2) -> El<'a, FrameAction> {
+    bar_with_voice(p, bar, size, None)
+}
+
+/// In-window dictation gets its own space alongside the other tools.
+pub fn bar_with_voice<'a>(
+    p: &'static Palette,
+    bar: &Bar,
+    size: Vec2,
+    voice: Option<El<'a, FrameAction>>,
+) -> El<'a, FrameAction> {
     let width = size.x;
     flex()
         .align(AlignItems::CENTER)
@@ -69,15 +79,19 @@ pub fn bar<'a>(p: &'static Palette, bar: &Bar, size: Vec2) -> El<'a, FrameAction
         .fill(p.rail)
         .border_b(1., p.line)
         .kid(brand(p, &bar.name, width))
-        .kid_if(bar.tools || bar.microphone.is_some(), || {
-            row()
-                .id("tools")
-                .gap(8.)
-                .fixed()
-                .maybe(bar.microphone.map(|state| microphone(p, state, width)))
-                .maybe(bar.tools.then(|| search(p, width)))
-                .maybe(bar.tools.then(|| geni(p, bar, width)))
-        })
+        .kid_if(
+            bar.tools || bar.microphone.is_some() || voice.is_some(),
+            || {
+                row()
+                    .id("tools")
+                    .gap(8.)
+                    .fixed()
+                    .maybe(voice)
+                    .maybe(bar.microphone.map(|state| microphone(p, state, width)))
+                    .maybe(bar.tools.then(|| search(p, width)))
+                    .maybe(bar.tools.then(|| geni(p, bar, width)))
+            },
+        )
         .maybe(bar.controls.map(|state| controls(p, state, width, false)))
         .when(bar.controls.is_none(), |el| el.pad((0., 12., 0., 0.)))
 }

@@ -6,7 +6,7 @@ use crate::{reach_setup::Peer, server::SessionState};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 use togle_session::shell::{Help, Helped, Holder};
 
 const KEYS: &str = "Your last keys are still on their way. Try again.";
@@ -84,7 +84,7 @@ impl Terminals {
     pub(crate) fn question(
         &self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         note: &Value,
     ) -> Option<Result<Question>> {
@@ -96,7 +96,7 @@ impl Terminals {
     fn asked(
         &self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
     ) -> Result<Question> {

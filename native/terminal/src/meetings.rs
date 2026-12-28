@@ -1066,6 +1066,7 @@ impl Preparation {
                     Cause::Calendars => calendar.open_calendar_settings(),
                 }
             }
+            CalendarAction::Recover(step, failure) => calendar.recover(client, step, failure),
             // The panel of the window has its own button.
             CalendarAction::Geni
             | CalendarAction::Slot(_)

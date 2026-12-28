@@ -21,7 +21,7 @@ mod chat;
 mod computers;
 pub(crate) use computers::Computer as PairedComputer;
 mod directory;
-pub(crate) use directory::{Listed, Reach, Selection as PairedSelection};
+pub(crate) use directory::{Listed, Reach, Selection as PairedSelection, Told};
 mod dev_reload;
 mod drafts;
 mod entry;
@@ -397,7 +397,9 @@ impl PairedSessions {
                         }
                         self.select((row.key.clone(), row.title.clone()));
                         self.show_terminal = terminal;
-                        self.entry.keys = terminal.then(Wish::new).unwrap_or_default();
+                        if terminal {
+                            self.entry.keys = Wish::new(ctx);
+                        }
                         if !terminal {
                             self.read(client);
                         }
@@ -524,11 +526,16 @@ impl PairedSessions {
 
     /// The agent is on the screen in this frame. After a time out of sight it
     /// takes the keys again, unless someone types elsewhere.
-    fn draw(&mut self) {
+    fn draw(&mut self, ctx: &egui::Context) {
         self.drawn = true;
         if !self.shown {
-            self.entry.keys.want();
+            self.entry.keys.want(ctx);
         }
+    }
+
+    /// The terminal in front is not ready for what someone types.
+    pub(crate) fn expects_words(&self, ctx: &egui::Context) -> bool {
+        self.entry.keys.waits(ctx)
     }
 
     /// Another page shows now, see `Desk::wake`.
@@ -587,7 +594,7 @@ impl PairedSessions {
         if self.device.is_none() {
             return PairedPage::Local;
         }
-        self.draw();
+        self.draw(ctx);
         if self.selected.is_some() {
             tasks.refresh(ctx, client);
         }

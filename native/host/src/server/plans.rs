@@ -38,7 +38,7 @@ pub(super) struct Plans {
     /// Whether a shared folder has plans that left the list, until the next
     /// plan starts.
     #[cfg(feature = "reach-setup")]
-    shared: BTreeMap<std::path::PathBuf, bool>,
+    shared: BTreeMap<crate::reach_setup::SharedFolder, bool>,
 }
 
 impl Plans {

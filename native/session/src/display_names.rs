@@ -2,7 +2,7 @@
 //! Actions, saved preferences and drafts always carry their original keys.
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct DisplayNames {
     titles: BTreeMap<String, String>,
 }

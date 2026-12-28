@@ -12,6 +12,18 @@ node --test
 
 The build includes the Togle and Geni artwork, two embedded fonts, CSS, one bundled script and a readable copy of the case catalog. It writes only the Astra HTML under the ignored `dist-prototype` folder. It never replaces `Togle.html`.
 
+## Open an account agent
+
+In [Personal Email](../../../dist-prototype/togle-astra-design.html#try/tools-codex-email), choose **Open terminal** on the warning, empty view or assistant answer. Type `/mcp`, go **Back** and open the agent from another entry point. The same command history is still there. The agent stays out of project Sessions, including when the person is inspecting it. Open the healthy agent from its direct conversation or **Check status**.
+
+The owning computer keeps one agent for each area, account and assigned profile and folder. Tools assigned to the same Inbox agent share its history. Calendar, different accounts and separately assigned tools keep their own histories. Opening a view sends no command and runs no check. The host should attach to the live process or resume the verified conversation, serialize checks and wait when someone is typing or a prompt needs attention. Missing history and older hosts need an explanation instead of a silent fallback to a general session.
+
+The sample Codex profile has two Gmail links. The agent can inspect check results without receiving direct access to the whole Gmail app. Its own `/mcp` output does not establish whether Togle can read mail. **Check connection** inspects the configured read path. **Choose mailbox** offers both without preselecting either. Choose one in Inbox or the terminal, then **Retry** to verify and remember it for this source. Only alex.m@example.net has sample messages. Check the other link to see an empty inbox. New checks must use only the chosen link and allowed read tools. If that link disappears the agent must stop and ask for a new selection. The phone never receives the mailbox chooser or private terminal history.
+
+The standalone preview uses sample commands, messages and links. It never launches a CLI, authenticates or reads a real mailbox.
+
+Also try [expired sign-in](../../../dist-prototype/togle-astra-design.html#try/tools-email-terminal), [working mail alongside a failed connection](../../../dist-prototype/togle-astra-design.html#try/tools-partial-terminal) and [Calendar](../../../dist-prototype/togle-astra-design.html#try/tools-calendar-terminal). A phone with feed access can inspect shared connections. Setup stays on the owning desktop. Changing a connection invalidates the old recovery action.
+
 ## Review product behavior
 
 Open [Cases](../../../dist-prototype/togle-astra-design.html#cases) to look up a workflow, permission, failure or unresolved question. [Decisions](../../../dist-prototype/togle-astra-design.html#cases/rules) groups the rules with their rationale and sources. Each case describes the starting conditions, steps, expected behavior and recovery. Search by title, code, source, device, review note or keyword. Filter by area, case type or review status.

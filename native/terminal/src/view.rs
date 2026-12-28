@@ -13,6 +13,7 @@
 //! ```
 use crate::{theme::palette, ui::Symbol};
 use egui::{Align, Color32, Id, Painter, Rect, Sense, Ui};
+use std::rc::Rc;
 use taffy::prelude::{
     AlignItems, AlignSelf, Dimension, Display, FlexDirection, FlexWrap, JustifyContent,
     LengthPercentage, LengthPercentageAuto, Position, Style, TaffyAuto, TrackSizingFunction,
@@ -24,6 +25,7 @@ mod entry;
 mod overlay;
 mod page;
 mod parts;
+mod stay;
 mod text;
 mod tree;
 pub use boxes::{Shade, Skin, Wash, border_width, mix, snap};
@@ -31,11 +33,12 @@ pub use earlier::earlier;
 pub use entry::{Entry, entry, entry_spaced};
 pub(crate) use overlay::title_bar;
 pub use overlay::{
-    Dialog, Form, Sheet, dialog, dialog_as, keep_dialogs, note_stays, pass_begins, pass_is_whole,
-    passing, sheet, starts_in, toast, under_dialog, warning,
+    Dialog, Form, Sheet, after_dialog, dialog, dialog_as, keep_dialogs, note_stays, pass_begins,
+    pass_is_whole, passing, sheet, starts_in, toast, under_dialog, warning,
 };
 pub use page::{Lies, chosen, covered, go_back, goes_back, lies, take_chosen};
 pub use parts::*;
+pub use stay::Stay;
 pub use text::{Face, Note, Span, Type, Wrap, notes, span, typed_rows, width_of};
 pub use tree::{Laid, Seen, lay, show, show_flow};
 
@@ -96,6 +99,8 @@ struct Node<'a, A> {
 
 type Draw<'a> = Box<dyn FnOnce(&Painter, Rect, Color32) + 'a>;
 type Widget<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+type Drawn<'a> = Rc<dyn Fn(&Painter, Rect, Color32) + 'a>;
+type Sign<'a> = Rc<dyn Fn(&mut Ui) + 'a>;
 
 enum Body<'a, A> {
     Kids(Vec<El<'a, A>>),
@@ -104,10 +109,31 @@ enum Body<'a, A> {
     Icon(Symbol),
     /// Paints into its box. It also gets the color of the text around it.
     Draw(Draw<'a>),
+    /// The same for a page that stays, which paints it in every frame.
+    Drawn(Drawn<'a>),
     /// Egui widgets in a box whose size the page sets.
     Widget(Widget<'a>),
+    /// The same for a page that stays.
+    Sign(Sign<'a>),
     /// Egui widgets that say themselves how tall they are.
     Flow(Widget<'a>),
+}
+
+impl<A> Body<'_, A> {
+    /// What the box paints now. What can paint once more stays in the box.
+    fn take(&mut self) -> Self {
+        match self {
+            Self::Icon(symbol) => Self::Icon(*symbol),
+            Self::Drawn(paint) => Self::Drawn(paint.clone()),
+            Self::Sign(add) => Self::Sign(add.clone()),
+            _ => std::mem::replace(self, Self::Kids(Vec::new())),
+        }
+    }
+
+    /// It can be painted in more than one frame.
+    fn stays(&self) -> bool {
+        !matches!(self, Self::Draw(_) | Self::Widget(_) | Self::Flow(_))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -265,6 +291,16 @@ pub fn draw<'a, A>(
     el.w(width).h(height).fixed()
 }
 
+/// The same for a page that can stay, see [`Stay`].
+pub fn drawn<'a, A>(
+    width: f32,
+    height: f32,
+    paint: impl Fn(&Painter, Rect, Color32) + 'a,
+) -> El<'a, A> {
+    let el = boxed(Style::default(), Body::Drawn(Rc::new(paint)));
+    el.w(width).h(height).fixed()
+}
+
 /// A line icon in the color of the text around it.
 pub fn icon<'a, A>(symbol: Symbol, size: f32) -> El<'a, A> {
     boxed(Style::default(), Body::Icon(symbol))
@@ -275,6 +311,12 @@ pub fn icon<'a, A>(symbol: Symbol, size: f32) -> El<'a, A> {
 /// Egui widgets in a box. Give it its size, or let it grow.
 pub fn widget<'a, A>(add: impl FnOnce(&mut Ui) + 'a) -> El<'a, A> {
     let el = boxed(Style::default(), Body::Widget(Box::new(add)));
+    el.min_w(0.).min_h(0.)
+}
+
+/// The same for a page that can stay, see [`Stay`]. A mark that moves is one.
+pub fn sign<'a, A>(add: impl Fn(&mut Ui) + 'a) -> El<'a, A> {
+    let el = boxed(Style::default(), Body::Sign(Rc::new(add)));
     el.min_w(0.).min_h(0.)
 }
 
@@ -901,7 +943,9 @@ impl<'a, A> El<'a, A> {
             Body::Words(spans) => Body::Words(spans),
             Body::Icon(symbol) => Body::Icon(symbol),
             Body::Draw(paint) => Body::Draw(paint),
+            Body::Drawn(paint) => Body::Drawn(paint),
             Body::Widget(add) => Body::Widget(add),
+            Body::Sign(add) => Body::Sign(add),
             Body::Flow(add) => Body::Flow(add),
         };
         El(Box::new(Node {

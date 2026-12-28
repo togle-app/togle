@@ -96,8 +96,9 @@ fn same_agent(original: &Session, running: &Session) -> bool {
     let Some(profile) = &running.cli else {
         return false;
     };
-    original.agent_item()
-        && running.agent_item()
+    let agent = |row: &Session| row.agent_item() || row.account_agent;
+    agent(original)
+        && agent(running)
         && !running.ended
         && running.pid != 0
         && original.id == running.id
@@ -176,13 +177,17 @@ impl Window {
         // pending stop confirmation or any bytes from the old process.
         if root.cli.is_some()
             && !root.ended
-            && root.agent_item()
+            && (root.agent_item() || root.account_agent)
             && (workspace.master.pid != root.pid
                 || self.primary.ended()
                 || self.primary.live.is_none())
         {
             match workspace.attach_cli(root) {
                 Ok(pane) => {
+                    if self.primary.runs() {
+                        // Someone typed for the process before this one.
+                        self.wants_keys.replaced();
+                    }
                     self.primary = pane;
                     if self.focus_pane == Some(PaneId::Primary) {
                         self.focus_pane = None;

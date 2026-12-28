@@ -30,8 +30,11 @@ fn names(profiles: &[AgentProfile]) -> Vec<&str> {
 #[test]
 fn a_default_profile_and_a_hidden_one_outlive_the_host() {
     let dir = tempfile::tempdir().unwrap();
-    let endpoint = endpoint(dir.path());
-    let start = || {
+    let start = |instance: &str| {
+        // Each restart has a fresh socket and the same saved profiles.
+        let instance = dir.path().join(instance);
+        std::fs::create_dir(&instance).unwrap();
+        let endpoint = endpoint(&instance);
         let host = fixture_host()
             .arg(&endpoint)
             .arg("serve")
@@ -46,7 +49,7 @@ fn a_default_profile_and_a_hidden_one_outlive_the_host() {
         assert!(client.supports_profile_choices());
         (host, client)
     };
-    let (host, mut client) = start();
+    let (host, mut client) = start("first");
     let mut add = |name: &str| {
         let action = Action::SaveProfile {
             provider: Provider::Claude,
@@ -89,7 +92,7 @@ fn a_default_profile_and_a_hidden_one_outlive_the_host() {
     assert!(matches!(client.call(unknown).unwrap(), Reply::Error(_)));
 
     drop((client, host));
-    let (_host, mut client) = start();
+    let (host, mut client) = start("second");
     let kept = setup(&mut client, Action::LocalSetup);
     assert_eq!(names(&kept.profiles), ["Work"]);
     assert_eq!(names(&kept.hidden), ["Home"]);
@@ -97,4 +100,35 @@ fn a_default_profile_and_a_hidden_one_outlive_the_host() {
     let back = choose(&mut client, &home, ProfileChoice::Offer);
     assert_eq!(names(&back.profiles), ["Home", "Work"]);
     assert!(back.hidden.is_empty());
+    assert!(back.can_delete_profiles);
+    let delete = || Action::DeleteProfile {
+        profile: home.clone(),
+    };
+    assert!(matches!(client.call(delete()).unwrap(), Reply::Error(_)));
+    choose(&mut client, &home, ProfileChoice::Hide);
+    let after = setup(&mut client, delete());
+    assert_eq!(names(&after.profiles), ["Work"]);
+    assert!(after.hidden.is_empty());
+    assert_eq!(after.defaults, chosen);
+
+    drop((client, host));
+    let (_host, mut client) = start("third");
+    let kept = setup(&mut client, Action::LocalSetup);
+    assert!(kept.hidden.is_empty());
+    assert_eq!(names(&kept.profiles), ["Work"]);
+    let restore = Action::ChooseProfile {
+        provider: home.provider,
+        id: home.id.clone(),
+        choice: ProfileChoice::Offer,
+    };
+    assert!(matches!(client.call(restore).unwrap(), Reply::Error(_)));
+    let reuse = Action::SaveProfile {
+        provider: home.provider,
+        id: None,
+        name: home.name,
+    };
+    let Reply::Profile(new) = client.call(reuse).unwrap() else {
+        panic!("Expected to reuse the deleted name");
+    };
+    assert_ne!(new.id, home.id);
 }

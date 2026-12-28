@@ -154,7 +154,7 @@ impl Launcher {
     }
 
     pub(super) fn reload_when_clean(&mut self, ctx: &egui::Context) -> bool {
-        let Some(request) = &self.reload_request else {
+        let Some(request) = self.reload_request.clone() else {
             return false;
         };
         ctx.request_repaint_after(Duration::from_millis(350));
@@ -180,6 +180,7 @@ impl Launcher {
         }
         if !ctx.input(|input| input.viewport().close_requested()) {
             // The task brings its own agent again. Sessions keeps the one it had.
+            self.leave_account_agent();
             self.desk.come_home(&self.sessions);
             self.paired.come_home(&mut self.client);
             let view = View {

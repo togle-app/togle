@@ -41,64 +41,88 @@ fn attributes(text: &mut String, cell: &Cell) -> std::fmt::Result {
     Ok(())
 }
 
-pub fn ansi(frame: impl Borrow<Frame>) -> Result<String> {
-    let frame = frame.borrow();
-    let mut text = String::from("\x1b[0m\x1b[?25l\x1b[2J");
+/// The text of each row. It begins and ends without a style. So it looks the
+/// same after any other row, and a new one never colors the row below it.
+#[cfg(feature = "reach-setup")]
+pub(crate) fn rows(frame: &Frame) -> Result<Vec<String>> {
+    frame.rows.iter().map(|cells| row(cells)).collect()
+}
+
+fn row(cells: &[Cell]) -> Result<String> {
+    let mut text = String::new();
+    // The screen is erased before, so every default blank is painted. Keep
+    // styled padding, including underlines and non-default backgrounds.
+    let Some(last) = cells.iter().rposition(|cell| {
+        !matches!(cell.text.as_str(), "" | " ") || cell.style != CellStyle::default()
+    }) else {
+        return Ok(text);
+    };
     let mut previous = None;
-    for (row, cells) in frame.rows.iter().enumerate() {
-        // The erase above already painted every default blank. Keep styled
-        // padding, including underlines and non-default backgrounds.
-        let Some(last) = cells.iter().rposition(|cell| {
-            !matches!(cell.text.as_str(), "" | " ") || cell.style != CellStyle::default()
-        }) else {
+    let mut styled = false;
+    let mut skip = 0usize;
+    for cell in &cells[..=last] {
+        if skip > 0 && cell.text.is_empty() {
+            skip -= 1;
             continue;
-        };
-        write!(text, "\x1b[{};1H", row + 1)?;
-        let mut skip = 0usize;
-        for cell in &cells[..=last] {
-            if skip > 0 && cell.text.is_empty() {
-                skip -= 1;
-                continue;
-            }
-            let color = (cell.foreground, cell.background, cell.style);
-            if previous != Some(color) {
+        }
+        let color = (cell.foreground, cell.background, cell.style);
+        if previous != Some(color) {
+            let plain = cell.style == CellStyle::default();
+            if styled || !plain {
                 attributes(&mut text, cell)?;
-                previous = Some(color);
             }
-            // Most cells are a printable ASCII byte. Write directly into
-            // the output so a large viewport never allocates per glyph.
-            skip = 0;
-            if cell.style.has(CellStyle::HIDDEN) {
-                // Cover exactly this source column. The second half of a
-                // wide character has a cell of its own. Never encode the
-                // length of concealed text or swallow a styled neighbor.
-                text.push(' ');
-                continue;
-            }
-            match cell.text.as_bytes() {
-                [] => text.push(' '),
-                [byte @ b' '..=b'~'] => text.push(char::from(*byte)),
-                _ => {
-                    let start = text.len();
-                    text.extend(cell.text.chars().filter(|ch| !ch.is_control()));
-                    if start == text.len() {
-                        text.push(' ');
-                    } else {
-                        skip = text[start..].width().saturating_sub(1);
-                    }
+            styled = !plain;
+            previous = Some(color);
+        }
+        // Most cells are a printable ASCII byte. Write directly into
+        // the output so a large viewport never allocates per glyph.
+        skip = 0;
+        if cell.style.has(CellStyle::HIDDEN) {
+            // Cover exactly this source column. The second half of a
+            // wide character has a cell of its own. Never encode the
+            // length of concealed text or swallow a styled neighbor.
+            text.push(' ');
+            continue;
+        }
+        match cell.text.as_bytes() {
+            [] => text.push(' '),
+            [byte @ b' '..=b'~'] => text.push(char::from(*byte)),
+            _ => {
+                let start = text.len();
+                text.extend(cell.text.chars().filter(|ch| !ch.is_control()));
+                if start == text.len() {
+                    text.push(' ');
+                } else {
+                    skip = text[start..].width().saturating_sub(1);
                 }
             }
         }
     }
-    text.push_str("\x1b[0m");
-    if let Some((x, y)) = frame.cursor {
-        write!(
-            text,
-            "\x1b[{};{}H\x1b[?25h",
-            u32::from(y) + 1,
-            u32::from(x) + 1
-        )?;
+    if styled {
+        text.push_str("\x1b[0m");
     }
+    Ok(text)
+}
+
+/// Shows the cursor at its place. Without one it stays hidden.
+pub(crate) fn cursor(frame: &Frame) -> String {
+    frame.cursor.map_or_else(String::new, |(x, y)| {
+        let (row, column) = (u32::from(y) + 1, u32::from(x) + 1);
+        format!("\x1b[{row};{column}H\x1b[?25h")
+    })
+}
+
+pub fn ansi(frame: impl Borrow<Frame>) -> Result<String> {
+    let frame = frame.borrow();
+    let mut text = String::from("\x1b[0m\x1b[?25l\x1b[2J");
+    for (at, cells) in frame.rows.iter().enumerate() {
+        let row = row(cells)?;
+        if !row.is_empty() {
+            write!(text, "\x1b[{};1H{row}", at + 1)?;
+        }
+    }
+    text.push_str("\x1b[0m");
+    text.push_str(&cursor(frame));
     Ok(text)
 }
 
@@ -149,6 +173,49 @@ mod tests {
         frame.rows[4][5].text = "private".into();
         frame.plain();
         assert!(!ansi(frame)?.contains("private"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_row_never_colors_the_next_one_nor_depends_on_the_last() -> Result<()> {
+        let cell = |text: &str, flags| Cell {
+            text: text.into(),
+            style: CellStyle {
+                flags,
+                ..CellStyle::default()
+            },
+            foreground: Rgb::default(),
+            background: Rgb::default(),
+            selected: false,
+        };
+        let (plain, bold) = (0, CellStyle::BOLD);
+        let rows = vec![
+            vec![cell("a", plain), cell("b", bold), cell("c", bold)],
+            vec![cell("d", plain), cell("e", plain), cell(" ", plain)],
+            vec![cell("雪", bold), cell("", bold), cell("f", plain)],
+            vec![cell(" ", plain), cell("", plain), cell(" ", plain)],
+            vec![cell("g\n\x1b", bold), cell(" ", bold), cell("", plain)],
+        ];
+        let words = rows.iter().map(|cells| row(cells));
+        let words = words.collect::<Result<Vec<_>>>()?;
+        assert_eq!(
+            words,
+            [
+                "a\x1b[0;1mbc\x1b[0m",
+                "de",
+                "\x1b[0;1m雪\x1b[0mf",
+                "",
+                "\x1b[0;1mg \x1b[0m",
+            ]
+        );
+        let frame = Frame {
+            rows,
+            background: Rgb::default(),
+            cursor: None,
+        };
+        let text = ansi(&frame)?;
+        assert!(text.contains("\x1b[1;1Ha\x1b[0;1mbc\x1b[0m\x1b[2;1Hde\x1b[3;1H"));
+        assert!(!text.contains("\x1b[4;1H") && text.ends_with("g \x1b[0m\x1b[0m"));
         Ok(())
     }
 

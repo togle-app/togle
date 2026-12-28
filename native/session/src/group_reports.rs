@@ -61,7 +61,7 @@ impl Status {
 
 /// The controls a computer exposes to this particular peer. The reverse
 /// direction always comes from that peer's own authenticated response.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grants {
     pub inbox: bool,
     pub discussion: bool,

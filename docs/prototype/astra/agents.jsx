@@ -1,3 +1,4 @@
+import {SourceNotice} from './source-recovery.jsx'
 import React,{useState} from 'react'
 import {accounts} from './model'
 import {accountAgents,bind,candidates,iconFor,inspect,kindsFor,repair,roles,unbind} from './mcp'
@@ -60,6 +61,7 @@ export function FixAgent({route:r}){
  const {s,show}=useDesk()
  if(r.issue==='denied')return <p className="warning">Review phone access on {s.devices[r.host].name}.</p>
  if(r.issue==='offline')return <Btn kind="soft" icon="monitor" onClick={()=>show('settings',{tab:'devices',host:r.host})}>Check {s.devices[r.host].name}</Btn>
+ if(r.selected&&r.host==='pc'&&['missing','expired'].includes(r.issue))return <SourceNotice account={r.account} kind={r.kind}/>
  if(['missing','expired'].includes(r.issue))return <Btn kind="soft" icon="plug" onClick={()=>show('repairAgent',{account:r.account,kind:r.kind,id:r.id})}>{r.issue==='missing'?'Set up in ':'Reconnect in '}{r.name}</Btn>
  return <p className="warning">Check which account this agent can reach before continuing.</p>
 }

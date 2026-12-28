@@ -4,6 +4,7 @@ use super::{
     PeerBinding,
     terminal::{Response, request_id, response},
 };
+use crate::reach_setup::pace::{Pace, apart};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
@@ -19,10 +20,46 @@ const LOST: &str = "The other computer disconnected";
 // A relay takes 34 messages per second. Leave room for other traffic even
 // when the window receives hundreds of small keyboard or pointer events.
 const KEY_SLOT: Duration = Duration::from_millis(36);
-const BURST: Duration = KEY_SLOT.saturating_mul(3);
+/// The relay takes so many messages in a second. Keys leave this room for
+/// answers.
+pub const FOR_ANSWERS: usize = 3;
+/// Keys that go out evenly leave these places for the word that screens of
+/// other terminals came.
+const FOR_WORDS: usize = 2;
+
+/// What the connection can do now.
+#[derive(Clone, Copy)]
+pub struct Way {
+    room: usize,
+    /// How far apart keys go so that all of them find room.
+    apart: Duration,
+    /// Nothing waits in the connection that a terminal did not hear yet.
+    heard: bool,
+}
+
+impl Way {
+    /// `spare` is what the relay takes now, and `spare_in` says how long until
+    /// it takes so many messages more.
+    pub fn of(spare: usize, spare_in: impl FnMut(usize) -> Duration, heard: bool) -> Self {
+        Self {
+            room: spare.saturating_sub(FOR_ANSWERS),
+            apart: apart(FOR_ANSWERS + FOR_WORDS, spare_in),
+            heard,
+        }
+    }
+}
 
 #[derive(Clone, Default)]
-pub struct Follows(Arc<Mutex<BTreeMap<String, Follow>>>);
+pub struct Follows(Arc<Mutex<All>>);
+
+#[derive(Default)]
+struct All {
+    follows: BTreeMap<String, Follow>,
+    /// The time between the keys of all terminals. They share the relay. An
+    /// idle window can send a few writes at once. After that, group the suffix
+    /// in the live byte queue.
+    keys: Pace,
+}
 
 struct Follow {
     binding: PeerBinding,
@@ -31,15 +68,17 @@ struct Follow {
     news: Option<Response>,
     fault: Option<String>,
     asked: Instant,
-    /// End of the slots used by recent input. An idle window can immediately
-    /// send four writes. After that, group the suffix in the live byte queue.
-    keys_until: Option<Instant>,
+    /// When keys last went out.
+    typed: Option<Instant>,
+    /// The other device did not answer in time. Its answer can still wait in
+    /// the connection.
+    late: bool,
     /// The window is done with it. Its last keys may still wait.
     closing: bool,
 }
 
 impl Follows {
-    fn all(&self) -> MutexGuard<'_, BTreeMap<String, Follow>> {
+    fn all(&self) -> MutexGuard<'_, All> {
         self.0.lock().unwrap()
     }
 
@@ -52,14 +91,15 @@ impl Follows {
             news: None,
             fault: None,
             asked: now,
-            keys_until: None,
+            typed: None,
+            late: false,
             closing: false,
         };
-        self.all().insert(lease, follow);
+        self.all().follows.insert(lease, follow);
     }
 
     pub fn close(&self, lease: &str) {
-        if let Some(follow) = self.all().get_mut(lease) {
+        if let Some(follow) = self.all().follows.get_mut(lease) {
             follow.closing = true;
         }
     }
@@ -72,7 +112,8 @@ impl Follows {
         now: Instant,
     ) -> Result<(Option<Response>, bool)> {
         let mut all = self.all();
-        let follow = all.get_mut(lease).context(LOST)?;
+        let All { follows, keys } = &mut *all;
+        let follow = follows.get_mut(lease).context(LOST)?;
         follow.asked = now;
         if size.is_some() {
             follow.live.resize(size);
@@ -83,17 +124,18 @@ impl Follows {
         if let Some(fault) = &follow.fault {
             bail!("{fault}");
         }
-        Ok((None, follow.wait(now).is_zero()))
+        Ok((None, follow.wait(now, keys).is_zero()))
     }
 
     pub fn seen(&self, lease: &str) -> Option<u64> {
-        Some(self.all().get(lease)?.live.seen())
+        Some(self.all().follows.get(lease)?.live.seen())
     }
 
     /// Whether there was room for the words. If not, the window keeps them.
     pub fn type_keys(&self, lease: &str, words: &str) -> Result<bool> {
         let mut all = self.all();
-        let follow = all.get_mut(lease).filter(|follow| follow.fault.is_none());
+        let follow = all.follows.get_mut(lease);
+        let follow = follow.filter(|follow| follow.fault.is_none());
         let follow = follow.context(LOST)?;
         // A refusal may have arrived between polling and typing. Leave
         // the suffix with the window until it has heard that refusal.
@@ -111,17 +153,30 @@ impl Follows {
     pub fn due(
         &self,
         now: Instant,
-        room: usize,
+        way: Way,
         trusted: impl Fn(&PeerBinding) -> bool,
     ) -> Result<Vec<(String, String, Value)>> {
+        let room = way.room;
         let mut notes = Vec::new();
         let mut all = self.all();
-        for follow in all.values_mut().filter(|follow| follow.fault.is_none()) {
+        let All { follows, keys } = &mut *all;
+        let turns = follows.values_mut();
+        let mut turns: Vec<_> = turns.filter(|follow| follow.fault.is_none()).collect();
+        // Keys go before the word that a screen came. Of two terminals the one
+        // comes first whose last keys are older.
+        turns.sort_by_key(|follow| (!follow.live.unsent(), follow.typed));
+        for follow in turns {
             if !trusted(&follow.binding) {
                 follow.fault = Some("Pairing changed. Reopen Terminal.".into());
                 continue;
             }
             if let Err(error) = follow.live.check(now) {
+                // After a long sleep the answer is often here already. It is
+                // too late only once nothing waits in the connection.
+                let again = std::mem::replace(&mut follow.late, true);
+                if follow.live.goes_on() && !(again && way.heard) {
+                    continue;
+                }
                 follow.fault = Some(error.to_string());
                 // An earlier host keeps the terminal for this view until it
                 // hears that the view ended. Then it can open again at once.
@@ -131,8 +186,9 @@ impl Follows {
                 }
                 continue;
             }
+            follow.late = false;
             let forgotten = now.saturating_duration_since(follow.asked) >= FORGOTTEN;
-            if !forgotten && !follow.wait(now).is_zero() {
+            if !forgotten && !follow.wait(now, keys).is_zero() {
                 continue;
             }
             let writing = follow.live.unsent();
@@ -147,8 +203,8 @@ impl Follows {
             // Drain the whole available batch, including both ends of a
             // bracketed paste. Never charge a slot when the relay was full.
             if writing && notes.len() != previous {
-                let start = follow.keys_until.unwrap_or(now).max(now);
-                follow.keys_until = Some(start + KEY_SLOT);
+                follow.typed = Some(now);
+                keys.went(now, way.apart.max(KEY_SLOT), true);
             }
             // Let a forgotten viewer send its last pending acknowledgement
             // in the same order as a viewer that explicitly closes the tab.
@@ -159,7 +215,7 @@ impl Follows {
                 follow.fault = Some(LOST.into());
             }
         }
-        all.retain(|_, follow| {
+        follows.retain(|_, follow| {
             let asked = now.saturating_duration_since(follow.asked) < FORGOTTEN;
             follow.fault.is_none() || (!follow.closing && asked)
         });
@@ -169,13 +225,14 @@ impl Follows {
     /// How long nobody here has something to say.
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         let all = self.all();
-        let live = all.values().filter(|follow| follow.fault.is_none());
-        live.map(|follow| follow.wait(now)).min()
+        let live = all.follows.values();
+        let live = live.filter(|follow| follow.fault.is_none());
+        live.map(|follow| follow.wait(now, &all.keys)).min()
     }
 
     /// The secure channel to this device ended, or to all of them.
     pub fn lost(&self, device: Option<&str>) {
-        for follow in self.all().values_mut() {
+        for follow in self.all().follows.values_mut() {
             if device.is_none_or(|device| follow.binding.remote == device) {
                 follow.fault.get_or_insert_with(|| LOST.into());
             }
@@ -188,7 +245,8 @@ impl Follows {
         let own = |follow: &&mut Follow| follow.binding.remote == device;
         if note["kind"] == "terminal-output" {
             let lease = note["frame"]["lease"].as_str().or(note["lease"].as_str());
-            let follow = lease.and_then(|lease| all.get_mut(lease)).filter(own);
+            let follow = lease.and_then(|lease| all.follows.get_mut(lease));
+            let follow = follow.filter(own);
             if let Some(follow) = follow {
                 match note["error"].as_str() {
                     Some(error) => follow.fail(error),
@@ -202,7 +260,7 @@ impl Follows {
             return false;
         }
         let refused = note["code"] == "in-use";
-        let mut own = all.values_mut().filter(own);
+        let mut own = all.follows.values_mut().filter(own);
         let asked = own.find_map(|follow| {
             let ours = match refused {
                 true => follow.live.turned_away(id),
@@ -224,14 +282,14 @@ impl Follows {
 }
 
 impl Follow {
-    fn wait(&self, now: Instant) -> Duration {
-        if self.closing || !self.live.goes_on() {
+    fn wait(&self, now: Instant, keys: &Pace) -> Duration {
+        if self.closing || self.late || !self.live.goes_on() {
             return Duration::ZERO;
         }
         if self.live.unsent()
-            && let Some(end) = self.keys_until
+            && let Some(next) = keys.next()
         {
-            return end.saturating_duration_since(now).saturating_sub(BURST);
+            return next.saturating_duration_since(now);
         }
         self.live.wait(now)
     }
@@ -254,7 +312,11 @@ impl Follow {
     }
 
     fn install(&mut self, frame: &Value, now: Instant) {
-        let mut news = match response(frame) {
+        let Some(frame) = self.live.rebuilt(frame, now) else {
+            // A later screen came first.
+            return;
+        };
+        let mut news = match response(&frame) {
             Ok(news) => news,
             Err(error) => return self.fail(&error.to_string()),
         };
@@ -264,6 +326,9 @@ impl Follow {
             return;
         }
         self.live.came(screen, news.sequence, now);
+        // The number is a later one when a screen got lost on its way.
+        let same = screen.is_none() && news.revision == self.live.seen();
+        news.still = same && news.taken.is_some();
         news.taken = news.taken.map(|taken| self.live.read(taken));
         if let Some(screen) = &mut news.screen {
             // Include locally counted refusals before merging other pushes.
@@ -279,6 +344,8 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use togle_native_reach::{CHANGES, Rows, Screens, Sent, Shown};
 
     const LEASE: &str = "llllllllllllllllllllll";
     const DEVICE: &str = "dddddddddddddddddddddd";
@@ -315,8 +382,17 @@ mod tests {
         follows
     }
 
+    /// A connection in which nothing waits, with room for so many messages.
+    fn way(room: usize) -> Way {
+        Way {
+            room,
+            apart: Duration::ZERO,
+            heard: true,
+        }
+    }
+
     fn due(follows: &Follows, now: Instant) -> Vec<(String, String, Value)> {
-        follows.due(now, 9, |_| true).unwrap()
+        follows.due(now, way(9), |_| true).unwrap()
     }
 
     #[test]
@@ -339,6 +415,90 @@ mod tests {
         // Another device cannot say anything about it.
         assert!(follows.receive("other", &screen(9, "nine", json!({})), now));
         assert!(follows.take(LEASE, None, now).unwrap().0.is_none());
+    }
+
+    /// The next screen of a host that sends only what changed.
+    fn part(host: &mut Sent, number: u64, words: &str, more: Value) -> (Value, String) {
+        let rows = ["A long greeting for everyone", words, ""].map(str::to_owned);
+        let shown = Shown {
+            number,
+            scrolled: 0,
+            rows: Rows::new(80, rows.into(), "\x1b[2;1H\x1b[?25h".into()),
+            marks: togle_session::TerminalMarks::default(),
+        };
+        let (rows, text) = host.next(&shown);
+        let whole = shown.rows.text();
+        host.keep(shown);
+        let mut note = screen(number, &text, more);
+        note["frame"]["rows"] = rows;
+        note["frame"]["size"]["rows"] = json!(3);
+        (note, whole)
+    }
+
+    /// A terminal whose host does so, at its first screen.
+    fn building(host: &mut Sent, now: Instant) -> Follows {
+        let (first, _) = part(host, 1, "$ ", json!({"changes": CHANGES}));
+        let (_, screens) = Screens::opened(&first["frame"]).unwrap();
+        let live = LiveTerminal::new(LEASE.into(), 1, true, now);
+        let follows = Follows::default();
+        follows.add(binding(), live.with_screens(screens), now);
+        host.confirmed(1);
+        follows
+    }
+
+    #[test]
+    fn a_window_gets_whole_screens_from_a_host_that_sends_changes() {
+        let now = Instant::now();
+        let mut host = Sent::default();
+        let follows = building(&mut host, now);
+        // One gets lost, and one overtakes another.
+        part(&mut host, 2, "$ l", json!({}));
+        let (late, _) = part(&mut host, 3, "$ ls", json!({"taken": 2}));
+        let (last, whole) = part(&mut host, 4, "$ ls -a", json!({"taken": 5}));
+        assert_eq!(last["frame"]["rows"]["base"], 1);
+        for note in [&last, &late] {
+            assert!(follows.receive(DEVICE, note, now));
+        }
+        let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
+        let shown = news.screen.unwrap();
+        assert_eq!((shown.ansi, shown.taken), (whole, Some(5)));
+        assert_eq!((news.revision, follows.seen(LEASE)), (4, Some(4)));
+
+        // This one doesn't fit, so the window keeps the last one.
+        let more = json!({"taken": 6, "sequence": 1, "inputNotice": "Look"});
+        let (mut wrong, _) = part(&mut host, 5, "$ ls -al", more);
+        wrong["frame"]["rows"]["at"] = json!([2]);
+        assert!(follows.receive(DEVICE, &wrong, now));
+        let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
+        assert!(news.screen.is_none() && news.taken.is_none());
+        assert_eq!(news.input_notice.as_deref(), Some("Look"));
+        assert_eq!(follows.seen(LEASE), Some(4));
+        assert_eq!(follows.wait(now), Some(Duration::ZERO));
+        let asked = due(&follows, now);
+        assert_eq!(asked.len(), 1);
+        let request = &asked[0].2;
+        assert_eq!(
+            (&request["whole"], &request["from"]),
+            (&json!(true), &json!(4))
+        );
+        host.clear();
+        let (next, whole) = part(&mut host, 5, "$ ls -al", json!({"taken": 6}));
+        assert!(follows.receive(DEVICE, &next, now));
+        let news = follows.take(LEASE, None, now).unwrap().0.unwrap();
+        assert_eq!(news.screen.unwrap().ansi, whole);
+        assert_eq!(news.taken, Some(6));
+    }
+
+    #[test]
+    fn a_window_never_shows_a_change_that_it_did_not_agree_to() {
+        let now = Instant::now();
+        let mut host = Sent::default();
+        part(&mut host, 1, "$ ", json!({}));
+        host.confirmed(1);
+        let follows = follows(now);
+        let (change, _) = part(&mut host, 2, "$ l", json!({}));
+        assert!(follows.receive(DEVICE, &change, now));
+        assert!(follows.take(LEASE, None, now).is_err());
     }
 
     #[test]
@@ -372,12 +532,39 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_says_whether_the_newest_screen_here_still_stands() {
+        let now = Instant::now();
+        let follows = follows(now);
+        let news = || follows.take(LEASE, None, now).unwrap().0.unwrap();
+        let receipt = |number: u64, more: Value| {
+            let mut note = json!({"kind":"terminal-output", "frame":{
+                "lease":LEASE, "next":number, "end":number, "data":"", "live":true
+            }});
+            for (name, value) in more.as_object().unwrap() {
+                note["frame"][name] = value.clone();
+            }
+            assert!(follows.receive(DEVICE, &note, now));
+        };
+        assert!(follows.receive(DEVICE, &screen(2, "$ ", json!({"taken": 0})), now));
+        assert!(!news().still);
+        receipt(2, json!({"taken": 1}));
+        let same = news();
+        assert!(same.still && same.screen.is_none());
+        assert_eq!(same.taken, Some(1));
+        receipt(2, json!({"agentStatus": "working"}));
+        assert!(!news().still, "it counts nothing");
+        // The host has sent a later screen that never got here.
+        receipt(3, json!({"taken": 2}));
+        assert!(!news().still);
+    }
+
+    #[test]
     fn keys_go_out_with_the_next_turn_and_a_refusal_keeps_the_view() {
         let now = Instant::now();
         let follows = follows(now);
         follows.type_keys(LEASE, "ls").unwrap();
         assert_eq!(follows.wait(now), Some(Duration::ZERO));
-        assert!(follows.due(now, 0, |_| true).unwrap().is_empty());
+        assert!(follows.due(now, way(0), |_| true).unwrap().is_empty());
         let sent = due(&follows, now);
         assert_eq!(sent.len(), 1);
         let (device, id, request) = &sent[0];
@@ -438,7 +625,7 @@ mod tests {
             match end {
                 0 => follows.lost(Some(DEVICE)),
                 1 => follows.lost(None),
-                2 => assert!(follows.due(now, 9, |_| false).unwrap().is_empty()),
+                2 => assert!(follows.due(now, way(9), |_| false).unwrap().is_empty()),
                 _ => {
                     let note = json!({"kind": "terminal-output", "lease": LEASE,
                         "error": "This terminal closed", "code": "pane-closed"});
@@ -481,7 +668,7 @@ mod tests {
         }
         assert_eq!(follows.wait(now), Some(KEY_SLOT));
         let at = now + KEY_SLOT;
-        assert!(follows.due(at, 0, |_| true).unwrap().is_empty());
+        assert!(follows.due(at, way(0), |_| true).unwrap().is_empty());
         let batch = due(&follows, at);
         assert_eq!(batch.len(), 1);
         sent.push_str(batch[0].2["input"].as_str().unwrap());
@@ -523,6 +710,127 @@ mod tests {
         assert_eq!(due(&follows, rested)[0].2["input"], "x");
     }
 
+    /// Someone types all the time in the first terminals of a connection, and
+    /// programs print in the others. Returns when the keys of each one went
+    /// out.
+    fn typed_in(typed: usize, others: usize) -> Vec<Vec<u64>> {
+        const MESSAGES: usize = 34;
+        let start = Instant::now();
+        let at = |step: u64| start + Duration::from_millis(step);
+        let follows = Follows::default();
+        let leases = (0..typed + others).map(|index| format!("{index:0>22}"));
+        let leases: Vec<_> = leases.collect();
+        for lease in &leases {
+            let live = LiveTerminal::new(lease.clone(), 1, true, start);
+            follows.add(binding(), live, start);
+        }
+        let mut sent = VecDeque::new();
+        let mut went = vec![Vec::new(); typed];
+        for step in 0..5_000 {
+            while sent.front().is_some_and(|gone| gone + 1_000 <= step) {
+                sent.pop_front();
+            }
+            for (index, lease) in leases.iter().enumerate() {
+                if index < typed {
+                    if step % 16 == 0 {
+                        assert!(follows.type_keys(lease, "x").unwrap());
+                    }
+                } else if (step + 30 * index as u64).is_multiple_of(100) {
+                    let mut note = screen(2 + step / 100, "more", json!({}));
+                    note["frame"]["lease"] = json!(lease);
+                    assert!(follows.receive(DEVICE, &note, at(step)));
+                }
+            }
+            let spare_in = |messages: usize| {
+                let missing = messages.saturating_sub(MESSAGES - sent.len());
+                let last = missing.checked_sub(1).map(|last| at(sent[last] + 1_000));
+                last.map_or(Duration::ZERO, |last| last - at(step))
+            };
+            let way = Way::of(MESSAGES - sent.len(), spare_in, true);
+            for (_, _, request) in follows.due(at(step), way, |_| true).unwrap() {
+                if !request["input"].is_null() {
+                    let lease = leases.iter().position(|lease| request["lease"] == **lease);
+                    went[lease.unwrap()].push(step);
+                }
+                sent.push_back(step);
+            }
+            assert!(sent.len() <= MESSAGES - FOR_ANSWERS);
+        }
+        went
+    }
+
+    #[test]
+    fn keys_go_before_the_word_that_a_screen_came() {
+        let now = Instant::now();
+        let follows = follows(now);
+        let other = "0".repeat(22);
+        let live = LiveTerminal::new(other.clone(), 1, true, now);
+        follows.add(binding(), live, now);
+        for number in 2..6 {
+            let mut note = screen(number, "more", json!({}));
+            note["frame"]["lease"] = json!(other);
+            assert!(follows.receive(DEVICE, &note, now));
+        }
+        follows.type_keys(LEASE, "x").unwrap();
+        let first = follows.due(now, way(1), |_| true).unwrap();
+        assert_eq!((first.len(), &first[0].2["input"]), (1, &json!("x")));
+        let next = due(&follows, now);
+        assert_eq!((next.len(), &next[0].2["op"]), (1, &json!("keep")));
+    }
+
+    #[test]
+    fn keys_go_out_evenly_beside_other_terminals_of_the_connection() {
+        let longest = |went: &[u64]| {
+            assert!(went.last().unwrap() + 100 > 5_000);
+            let pairs = went.windows(2).map(|pair| pair[1] - pair[0]);
+            pairs.max().unwrap()
+        };
+        for others in [0, 1, 3] {
+            let went = typed_in(1, others).remove(0);
+            let longest = longest(&went);
+            assert!(longest <= 80, "{others}: {longest}");
+            assert!(went.len() >= 110, "{others}: {}", went.len());
+        }
+        // Two terminals share the room.
+        let went = typed_in(2, 0);
+        for went in &went {
+            assert!(longest(went) <= 90, "{went:?}");
+        }
+        assert!(went[0].len().abs_diff(went[1].len()) <= 1);
+    }
+
+    #[test]
+    fn a_window_keeps_a_terminal_until_all_that_came_was_heard() {
+        let start = Instant::now();
+        let follows = follows(start);
+        follows.type_keys(LEASE, "l").unwrap();
+        assert_eq!(due(&follows, start).len(), 1);
+        // This computer slept. The answer waits behind something else.
+        let slept = start + Duration::from_secs(11);
+        let behind = Way {
+            heard: false,
+            ..way(9)
+        };
+        for way in [way(9), behind] {
+            assert!(follows.due(slept, way, |_| true).unwrap().is_empty());
+            assert_eq!(follows.wait(slept), Some(Duration::ZERO));
+        }
+        let answer = screen(2, "$ l", json!({"sequence": 1, "taken": 1}));
+        assert!(follows.receive(DEVICE, &answer, slept));
+        due(&follows, slept);
+        let (news, _) = follows.take(LEASE, None, slept).unwrap();
+        assert_eq!(news.unwrap().screen.unwrap().ansi, "$ l");
+        // This time nothing came.
+        follows.type_keys(LEASE, "s").unwrap();
+        assert_eq!(due(&follows, slept).len(), 1);
+        let late = slept + Duration::from_secs(11);
+        assert!(due(&follows, late).is_empty());
+        assert!(follows.take(LEASE, None, late).is_ok());
+        assert!(due(&follows, late).is_empty());
+        let error = follows.take(LEASE, None, late).unwrap_err().to_string();
+        assert_eq!(error, "The other computer did not reply");
+    }
+
     #[test]
     fn the_last_keys_go_out_before_a_window_lets_go() {
         let now = Instant::now();
@@ -530,7 +838,7 @@ mod tests {
         assert!(follows.type_keys(LEASE, "exit").unwrap());
         follows.close(LEASE);
         // There is only room for one message now.
-        let first = follows.due(now, 1, |_| true).unwrap();
+        let first = follows.due(now, way(1), |_| true).unwrap();
         assert_eq!(first[0].2["input"], "exit");
         assert_eq!((first.len(), follows.wait(now)), (1, Some(Duration::ZERO)));
         let last = due(&follows, now);

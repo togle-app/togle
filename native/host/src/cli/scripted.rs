@@ -57,6 +57,15 @@ pub(crate) struct Cli {
 }
 
 impl Program {
+    pub fn end(&self) {
+        self.stage.end();
+    }
+
+    /// Its screen does not come until this value goes away.
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, Frame> {
+        self.stage.hold()
+    }
+
     /// Changes what the program does, and draws it again.
     pub fn act(&self, change: impl FnOnce(&mut Script)) {
         let mut script = self.script.lock().unwrap();
@@ -145,6 +154,11 @@ impl Cli {
         self.journal.stays();
     }
 
+    /// The terminal that it runs in.
+    pub fn terminal(&self) -> crate::process::Process {
+        crate::process::Process::of(&self.journal.port, self.journal.session.clone())
+    }
+
     /// Paired devices have the rights that `senders` finds.
     #[cfg(feature = "reach-setup")]
     pub fn for_devices(mode: Mode, senders: super::Senders) -> Self {
@@ -193,7 +207,7 @@ impl Cli {
                 row.asked_by()
                     .any(|(device, _)| script.apart.iter().any(|other| other == device))
             };
-            Ok(super::Refused {
+            Ok(super::queue::Refused {
                 ended: rows.iter().filter(lost).map(|row| row.id).collect(),
                 apart: rows.iter().filter(apart).map(|row| row.id).collect(),
             })
@@ -298,7 +312,7 @@ impl Script {
     fn frame(&self) -> Frame {
         let rule = "─".repeat(WIDTH - 2);
         let mut rows = vec![plain("❯ An earlier message"), plain("● An earlier answer")];
-        let cursor;
+        let mut cursor;
         if self.mode == Mode::Asking {
             rows.push(plain(" Do you want to proceed?"));
             rows.push(plain(" ❯ 1. Yes"));
@@ -317,6 +331,9 @@ impl Script {
             } else {
                 let mut mark = "❯ ";
                 for line in self.typed.lines() {
+                    // It stands behind the last word.
+                    let end = (2 + line.chars().count()).min(WIDTH - 1);
+                    cursor = (end as u16, rows.len() as u16);
                     rows.push(plain(&format!("{mark}{line}")));
                     mark = "  ";
                 }
@@ -354,7 +371,7 @@ pub(crate) fn terminal_agent(folder: &Path) -> Result<PathBuf> {
 }
 
 /// A screen with these words and nothing else.
-pub(super) fn screen(words: &str) -> Frame {
+pub(crate) fn screen(words: &str) -> Frame {
     Frame {
         rows: words.lines().map(plain).collect(),
         background: Default::default(),

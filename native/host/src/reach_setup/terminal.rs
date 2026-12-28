@@ -1,9 +1,11 @@
-use super::Signal;
-use super::reports::{Peer, in_scope, read_id, sees};
+use super::pace::{EVEN, Pace};
+use super::reports::{Caller, Peer, in_scope, read_id, sees};
+use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
-use crate::process::{InputFull, Tell};
+use crate::process::{InputFull, Look, LookFirst, Tell, picture::Coming};
+use crate::renderer::Snapshot;
 use crate::server::SessionState;
-use crate::terminal_ansi::ansi;
+use crate::terminal_ansi;
 use anyhow::{Context, Result, ensure};
 use base64::{
     Engine,
@@ -12,23 +14,32 @@ use base64::{
 use flate2::{Compression, write::DeflateEncoder};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
+#[cfg(test)]
+use std::path::Path;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io::Write as _,
-    path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
-use togle_native_reach::DeviceKind;
+use togle_native_reach::{CHANGES, DeviceKind, Rows, Sent};
 use togle_session::{
-    CursorShape, Frame, INPUT_BYTES, SeenRequest, SharedTerminalPane, TERMINAL_SIDE, TerminalMarks,
+    CursorShape, Frame, INPUT_BYTES, ScreenView, SeenRequest, SharedTerminalPane, TERMINAL_SIDE,
+    TerminalMarks,
 };
 
+mod asks;
 mod edit;
 mod live;
 mod shell;
+mod unsent;
 pub(crate) use edit::Edit as PaneEdit;
 pub(crate) use shell::Question as ShellQuestion;
+#[cfg(test)]
+pub(crate) use unsent::while_writing;
+use unsent::{Shot, Source};
+pub(crate) use unsent::{Unsent, Written};
 
 const LEASE: u64 = 24_000;
 const DISCONNECTED: &str = "The terminal was disconnected.";
@@ -85,7 +96,16 @@ pub struct Terminals {
     leases: BTreeMap<String, Lease>,
     /// Views that ended here. Their devices do not know it yet.
     ended: Vec<(View, String)>,
+    /// A terminal in which nobody types sends nothing before this.
+    rest: Instant,
+    /// The time between two echoes. All terminals in which someone types share
+    /// it, because they share the relay.
+    echo: Pace,
     tell: Tell,
+    /// What the request that goes on now waited for.
+    ready: Option<Coming>,
+    /// What a request needs first.
+    needs: Option<Coming>,
 }
 
 /// A device over one secure channel.
@@ -105,6 +125,8 @@ pub(crate) struct TerminalAccess<'a> {
 struct Lease {
     /// The device gets each new screen without asking.
     live: Option<live::Live>,
+    /// Its picture took too long for the others that were due with it.
+    coming: Option<Coming>,
     /// What it knows of all that belongs to the terminal.
     told: Value,
     /// The previous observation while the agent journal is busy.
@@ -126,7 +148,14 @@ struct Lease {
     /// until the host actually accepts this contiguous input.
     held: Option<(InputFull, Burst)>,
     compressed: bool,
+    /// The screens on which the next one can build. Only for a viewer that
+    /// puts its screens together. The text is written without the host, so
+    /// they have a lock of their own.
+    sent: Option<Arc<Mutex<Sent>>>,
     size: Option<(u16, u16)>,
+    /// Goes with the view. Whoever writes the text of a picture sees by this
+    /// that the view is over, also without the host.
+    here: Arc<()>,
 }
 
 struct Burst {
@@ -135,6 +164,9 @@ struct Burst {
     count: u64,
     retry: Instant,
     expires: Instant,
+    /// These keys depend on what the terminal shows. `look` came too late.
+    looks: bool,
+    look: Option<Look>,
 }
 
 impl Burst {
@@ -147,6 +179,8 @@ impl Burst {
             count: 1,
             retry: now + Self::RETRY,
             expires: now + Duration::from_millis(1500),
+            looks: false,
+            look: None,
         }
     }
 
@@ -174,7 +208,38 @@ impl Drop for Lease {
     }
 }
 
+#[cfg(test)]
 impl Lease {
+    fn followed(view: View, session: u64, now: Instant) -> Self {
+        Self {
+            live: Some(live::Live::new(1, now)),
+            coming: None,
+            told: Value::Null,
+            activity: None,
+            review: None,
+            yolo: None,
+            view,
+            revision: 0,
+            until: 0,
+            session,
+            primary: session,
+            sequence: 0,
+            attempt: None,
+            held: None,
+            compressed: true,
+            sent: None,
+            size: None,
+            here: Arc::default(),
+        }
+    }
+}
+
+impl Lease {
+    /// Whether someone types there. Its screens are the echo of those keys.
+    fn types(&self, now: Instant) -> bool {
+        self.held.is_some() || self.live.as_ref().is_some_and(|live| live.types(now))
+    }
+
     fn due(&self, now: Instant) -> Option<Instant> {
         let draw = self.live.as_ref()?.due(now);
         Some(
@@ -186,21 +251,26 @@ impl Lease {
 
     /// The peer, access, expiry, and project scope have just been checked
     /// again. Never retry a write that might have reached the PTY.
-    fn retry(&mut self, state: &SessionState, now: Instant) -> Result<Option<Value>> {
+    /// `look` is what `asks` asked for, if they need one.
+    fn retry(
+        &mut self,
+        state: &SessionState,
+        now: Instant,
+        look: Option<Look>,
+    ) -> Result<Option<Value>> {
         let Some((guard, burst)) = self.held.as_mut() else {
             return Ok(None);
         };
         // A window here that takes the keys now waits until these are in.
         let hold = state.entry.hold();
         let ready = burst.ready(now, hold.owner.is_none());
-        if matches!(ready, Ok(false)) {
+        // A look in hand does not wait for the next try. It would be lost.
+        if look.is_none() && (matches!(ready, Ok(false)) || ready.is_ok() && burst.looks) {
             return Ok(None);
         }
         if ready.is_ok() {
-            match state
-                .process
-                .send_checked(burst.words.as_bytes().to_vec(), Some(guard))
-            {
+            let words = burst.words.as_bytes().to_vec();
+            match state.process.send_by(words, Some(guard), look.as_ref()) {
                 Ok(notice) => {
                     self.sequence += burst.count;
                     let live = self.live.as_mut().expect("live input");
@@ -213,11 +283,16 @@ impl Lease {
                     burst.retry = (now + Burst::RETRY).min(burst.expires);
                     return Ok(None);
                 }
+                Err(error) if error.is::<LookFirst>() => {
+                    (burst.looks, burst.look) = (true, look);
+                    self.coming = None;
+                    return Ok(None);
+                }
                 Err(_) => {}
             }
         }
         let note = refused(&burst.request, &Refusal::InUse.into());
-        self.held = None;
+        (self.held, self.coming) = (None, None);
         ensure!(self.turn_away(None), Refusal::Earlier);
         Ok(Some(note))
     }
@@ -269,7 +344,11 @@ impl Terminals {
         Self {
             leases: BTreeMap::new(),
             ended: Vec::new(),
+            rest: Instant::now(),
+            echo: Pace::default(),
             tell: Arc::new(move || signal.changed()),
+            ready: None,
+            needs: None,
         }
     }
 
@@ -298,30 +377,111 @@ impl Terminals {
             .collect()
     }
 
-    /// When one of them hears something next.
-    pub(crate) fn due(&self, now: Instant) -> Option<Instant> {
-        if !self.ended.is_empty() {
-            return Some(now);
-        }
-        self.leases
-            .values()
-            .filter_map(|lease| lease.due(now))
-            .min()
+    /// When one of them hears something next about a terminal in which someone
+    /// types or that waited too long, and when about another one.
+    pub(crate) fn due(&self, now: Instant) -> (Option<Instant>, Option<Instant>) {
+        let next = |types: bool| {
+            let leases = self.leases.values();
+            let leases = leases.filter(|lease| lease.types(now) == types);
+            leases.filter_map(|lease| self.turn(lease, now)).min()
+        };
+        let ended = (!self.ended.is_empty()).then_some(now);
+        // One that waits too long needs no more room than an echo.
+        let keys = [next(true), self.overdue(now), ended];
+        let keys = keys.into_iter().flatten().min();
+        (keys, next(false).map(|at| at.max(self.rest)))
     }
 
-    /// What a device hears now about the terminals that it follows.
-    pub(crate) fn news(
+    /// When this one has its turn. An echo waits until the ones after it find
+    /// room as well. Keys that the program did not take yet never wait.
+    fn turn(&self, lease: &Lease, now: Instant) -> Option<Instant> {
+        let due = lease.due(now)?;
+        let echo = lease.types(now) && lease.held.is_none();
+        let next = self.echo.next().filter(|_| echo);
+        Some(next.map_or(due, |next| due.max(next)))
+    }
+
+    /// When a terminal in which nobody types goes out before the next echo.
+    fn overdue(&self, now: Instant) -> Option<Instant> {
+        let rest = self.leases.values().filter(|lease| !lease.types(now));
+        let next = rest.filter_map(|lease| Some(lease.live.as_ref()?.overdue(now)));
+        next.min().map(|at| at.max(self.rest + live::PATIENCE))
+    }
+
+    /// Notes which of the followed terminals drew something. A program says it
+    /// only once, and its screen can have to wait for room after that.
+    pub(crate) fn notice(&mut self, sessions: &BTreeMap<u64, SessionState>, now: Instant) {
+        for lease in self.leases.values_mut() {
+            let state = sessions.get(&lease.session);
+            if let Some(live) = &mut lease.live
+                && state.is_none_or(|state| state.process.changed())
+            {
+                live.changed(now);
+            }
+        }
+    }
+
+    /// Goes through the followed terminals of all devices that are due, as far
+    /// as there is room. One in which someone types comes first, unless another
+    /// one waits too long. Of two such ones the one that waits longer comes
+    /// first. `say` returns nothing if there is nothing new.
+    pub(crate) fn speak<T>(
         &mut self,
-        sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
-        peer: &Peer<'_>,
-        access: &TerminalAccess<'_>,
-        room: usize,
-    ) -> Vec<Value> {
+        now: Instant,
+        room: Room,
+        mut say: impl FnMut(&mut Self, &View, &str) -> Option<T>,
+    ) -> Vec<(View, T)> {
+        let overdue = self.overdue(now).is_some_and(|at| at <= now);
+        let turns = self.leases.iter().filter_map(|(id, lease)| {
+            let due = lease.due(now).filter(|due| *due <= now)?;
+            // A picture that takes long costs a terminal no place in the row.
+            let since = lease.live.as_ref()?.waits(now).min(due);
+            let types = lease.types(now);
+            let later = types == overdue;
+            Some((later, since, id.clone(), lease.view.clone(), types))
+        });
+        let mut turns: Vec<_> = turns.collect();
+        // The one that waits longest goes first when there is little room.
+        turns.sort_unstable();
+        let mut said = Vec::new();
+        for (_, _, id, view, types) in turns {
+            if said.len() >= room.keys {
+                break;
+            }
+            // An echo waits only for a picture that is overdue. Any other one
+            // follows at once.
+            let paced = !overdue && (room.rest == 0 || self.rest > now);
+            if !types && (paced || !said.is_empty()) {
+                continue;
+            }
+            // Of two echoes only the first one can have its turn now.
+            let turn = self.leases.get(&id);
+            let turn = turn.and_then(|lease| self.turn(lease, now));
+            if turn.is_none_or(|at| at > now) {
+                continue;
+            }
+            if let Some(note) = say(self, &view, &id) {
+                if types {
+                    let live = self.leases.get(&id);
+                    let live = live.and_then(|lease| lease.live.as_ref());
+                    let drew = live.is_some_and(|live| live.drew(now));
+                    self.echo.went(now, room.apart.max(EVEN), drew);
+                } else {
+                    self.rest = now + live::STREAMING;
+                }
+                said.push((view, note));
+            }
+        }
+        said
+    }
+
+    /// Ends the followed views of this device that may not go on. Returns what
+    /// it hears about all that ended.
+    pub(crate) fn over(&mut self, peer: &Peer<'_>, input: bool) -> Vec<Value> {
         let current =
             |lease: &Lease| lease.until > peer.now && lease.revision == peer.book.revision();
         let ended = self.leases.iter().filter(|(_, lease)| {
-            lease.live.is_some() && owns(lease, peer) && !(access.input && current(lease))
+            lease.live.is_some() && owns(lease, peer) && !(input && current(lease))
         });
         let ended: Vec<_> = ended.map(|(id, _)| id.clone()).collect();
         for id in ended {
@@ -331,75 +491,101 @@ impl Terminals {
         self.ended.retain(|(view, id)| {
             let told = is(view, peer);
             if told {
-                let error = if access.input {
-                    anyhow::anyhow!(DISCONNECTED)
-                } else {
-                    Refusal::NoAccess("Terminal access is unavailable.").into()
-                };
-                notes.push(turned_out(id, &error));
+                notes.push(turned_out(id, &gone(input)));
             }
             !told
         });
-        let mut own: Vec<_> = self
-            .leases
-            .iter()
-            .filter(|(_, lease)| owns(lease, peer))
-            .filter_map(|(id, lease)| Some((lease.due(Instant::now())?, id.clone())))
-            .collect();
-        // The one that waits longest goes first when there is little room.
-        own.sort_unstable();
-        for (_, id) in own {
-            if notes.len() >= room {
-                break;
-            }
-            match self.next(sessions, root, peer, access, &id) {
-                Ok(None) => {}
-                Ok(Some(note)) => notes.push(note),
-                Err(error) => {
-                    self.leases.remove(&id);
-                    notes.push(turned_out(&id, &error));
-                }
-            }
-        }
         notes
+    }
+
+    /// What a device hears now about one terminal that it follows. `coming` is
+    /// what `asks` asked for.
+    pub(crate) fn news(
+        &mut self,
+        sessions: &BTreeMap<u64, SessionState>,
+        root: &crate::reach_setup::SharedFolder,
+        peer: &Peer<'_>,
+        access: &TerminalAccess<'_>,
+        id: &str,
+        coming: Option<Coming>,
+    ) -> Option<Unsent> {
+        self.next(sessions, root, peer, access, id, coming)
+            .unwrap_or_else(|error| {
+                self.close(id);
+                Some(turned_out(id, &error).into())
+            })
+    }
+
+    /// Whether this device still has the view, with the same list of devices.
+    pub(crate) fn holds(&self, id: &str, from: &Caller<'_>) -> bool {
+        self.leases.get(id).is_some_and(|lease| {
+            lease.view.device == from.device
+                && lease.view.connection == from.connection
+                && lease.revision == from.book.revision()
+        })
+    }
+
+    /// Its device can't show this view, or needs it no more.
+    pub(crate) fn close(&mut self, id: &str) {
+        self.leases.remove(id);
     }
 
     /// The next word about one followed terminal, if it is time for one.
     fn next(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         id: &str,
-    ) -> Result<Option<Value>> {
+        coming: Option<Coming>,
+    ) -> Result<Option<Unsent>> {
         let now = Instant::now();
-        let tell = self.tell.clone();
         let lease = self.leases.get_mut(id).context(DISCONNECTED)?;
         let state = scoped(sessions, root, lease.primary, lease.session)?;
-        if let Some(refusal) = lease.retry(state, now)? {
-            return Ok(Some(refusal));
+        // Another program or another size can have come meanwhile. That one is
+        // asked in the next round.
+        let mut coming = coming.filter(|coming| coming.shows(&state.process));
+        if coming.as_mut().is_some_and(|coming| !coming.here(now)) {
+            lease.coming = coming.take();
         }
+        let look = coming.take_if(|coming| coming.for_keys());
+        let look = look.and_then(|coming| coming.look(state.process.agent()));
+        if let Some(refusal) = lease.retry(state, now, look)? {
+            return Ok(Some(refusal.into()));
+        }
+        let (compressed, before) = (lease.compressed, lease.sent.clone());
+        let here = Arc::downgrade(&lease.here);
+        let types = lease.types(now);
         let live = lease.live.as_mut().context(DISCONNECTED)?;
-        if state.process.changed() {
-            live.changed(now);
-        }
         let looks = live.looks(now);
         if looks && let Some(agent) = access.agents.get(&lease.session) {
             agent.viewed();
         }
-        let wants = live.wants(now);
-        if !wants && !looks {
+        if lease.coming.is_some() {
+            live.later(now);
+        }
+        let asked = coming.as_ref().map(|coming| coming.asked);
+        if asked.is_none() && !looks {
             return Ok(None);
         }
         let mut shown = None;
-        if wants {
-            state.process.watch(&tell);
-            match screen(state, id, live.after(), 0, lease.compressed) {
-                Ok(frame) => {
-                    let new = frame["reset"] == true;
+        if let Some(coming) = coming {
+            if live.after().is_none()
+                && let Some(before) = &before
+            {
+                // Something did not arrive, so nothing builds on it.
+                before.lock().unwrap().clear();
+            }
+            match coming.wait().and_then(|picture| screen(id, picture)) {
+                Ok((frame, picture)) => {
+                    let new = picture.is_some();
                     live.drawn(frame["next"].as_u64().filter(|_| new), now);
-                    shown = new.then_some(frame);
+                    // The program said this only once.
+                    if state.process.changed() {
+                        live.changed(now);
+                    }
+                    shown = new.then_some((frame, picture));
                 }
                 // A program that draws a lot keeps the screen busy.
                 Err(error) if error.is::<Unfit>() => return Err(error),
@@ -410,11 +596,27 @@ impl Terminals {
             }
         }
         let (sent, notice) = (live.sent(), live.notice.take());
-        let taken = wants.then(|| live.tell(now));
+        // The same picture again is no news, unless someone waits for a word
+        // about their keys. The others can use this turn.
+        let says =
+            notice.is_some() || asked.is_some() && (shown.is_some() || types || live.wants(now));
+        // The picture knows nothing of the keys that came after it.
+        let taken = asked.filter(|_| says).map(|asked| live.tell(asked));
         let mut frame = lease.word(id, sent);
-        if let Some(Value::Object(shown)) = shown {
-            frame.as_object_mut().expect("a frame").extend(shown);
-        }
+        let shot = shown.map(|shown| {
+            let source = Source {
+                lease: id.to_owned(),
+                here,
+                request: None,
+                ends: true,
+            };
+            Shot {
+                source,
+                compressed,
+                before,
+                shown: Box::new(|| Ok(shown)),
+            }
+        });
         if let Some(taken) = taken {
             frame["taken"] = json!(taken);
         }
@@ -422,7 +624,10 @@ impl Terminals {
             frame["inputNotice"] = json!(notice);
         }
         let same = !self.dress(sessions, peer, access, &mut frame, true)?;
-        Ok((wants || !same).then(|| json!({"kind":"terminal-output", "frame": frame})))
+        Ok((says || !same).then(|| {
+            let note = json!({"kind": "terminal-output", "frame": frame});
+            Unsent::new(vec![note], shot)
+        }))
     }
 
     /// Ends a view that its device still follows.
@@ -494,20 +699,18 @@ impl Terminals {
             beside["nativeYolo"] = json!({"state": state, "controlled": controlled});
         }
         let new = announced(&mut lease.told, &beside, live_message);
-        if let Value::Object(beside) = beside {
-            frame.as_object_mut().expect("a frame").extend(beside);
-        }
+        merge(frame, beside);
         Ok(new)
     }
 
     pub fn request(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         access: &TerminalAccess<'_>,
         note: Value,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<Unsent> {
         let id = note["id"]
             .as_str()
             .filter(|id| valid_id(id))
@@ -523,31 +726,29 @@ impl Terminals {
         if !access.input || !fresh(at, peer.now) {
             self.clear(&peer.pass.keys.device);
             let refusal = Refusal::NoAccess("Terminal access is unavailable.");
-            return Ok(vec![refused(id, &refusal.into())]);
+            return Ok(refused(id, &refusal.into()).into());
         }
         if let "close" | "receipt" = operation {
             if operation == "close"
                 && let Some(id) = request["lease"].as_str()
                 && self.leases.get(id).is_some_and(|lease| owns(lease, peer))
             {
-                self.leases.remove(id);
+                self.close(id);
             }
             if operation == "close" && peer.pass.role == DeviceKind::Computer {
-                return Ok(vec![
-                    json!({"kind": "terminal-response", "id": id, "closed": true}),
-                ]);
+                return Ok(json!({"kind": "terminal-response", "id": id, "closed": true}).into());
             }
-            return Ok(Vec::new());
+            return Ok(Unsent::default());
         }
         let result = if operation == "open" {
             self.open(sessions, root, peer, request)
         } else {
             self.update(sessions, root, peer, operation, &note, access)
         };
-        let mut frame = match result {
+        let (mut frame, shown) = match result {
             // A followed terminal says with its next screen that it got them.
-            Ok(None) => return Ok(Vec::new()),
-            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(Unsent::default()),
+            Ok(Some(answer)) => answer,
             Err(mut error) => {
                 let own = request["lease"].as_str().and_then(|id| {
                     let lease = self.leases.get_mut(id);
@@ -563,28 +764,46 @@ impl Terminals {
                     }
                     let refusal = error.downcast_ref::<Refusal>();
                     if matches!(refusal, Some(Refusal::Closed | Refusal::Earlier)) {
-                        self.leases.remove(lease);
+                        self.close(lease);
                     }
                 }
-                return Ok(vec![refused(id, &error)]);
+                return Ok(refused(id, &error).into());
             }
         };
         self.dress(sessions, peer, access, &mut frame, operation == "open")?;
-        let mut response = Vec::new();
-        if !matches!(operation, "open" | "history") && frame["reset"] == true {
-            response.push(json!({"kind": "terminal-output", "frame": frame}));
+        let lease = frame["lease"].as_str().unwrap_or_default();
+        let own = self.leases.get(lease);
+        let compressed = own.is_some_and(|own| own.compressed);
+        // A page of the history is no screen to build on.
+        let before = own.filter(|_| operation == "open");
+        let before = before.and_then(|own| own.sent.clone());
+        let source = Source {
+            lease: lease.to_owned(),
+            here: own.map_or_else(Weak::new, |own| Arc::downgrade(&own.here)),
+            request: Some(id.to_owned()),
+            ends: operation == "open",
+        };
+        let shot = shown.map(|shown| Shot {
+            source,
+            compressed,
+            before,
+            shown,
+        });
+        let mut notes = Vec::new();
+        if !matches!(operation, "open" | "history") && shot.is_some() {
+            notes.push(json!({"kind": "terminal-output", "frame": frame}));
         }
-        response.push(json!({"kind": "terminal-response", "id": id, "frame": frame}));
-        Ok(response)
+        notes.push(json!({"kind": "terminal-response", "id": id, "frame": frame}));
+        Ok(Unsent::new(notes, shot))
     }
 
     fn open(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         request: &Value,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<Answer>> {
         let primary = read_id(request, "task").context("Invalid primary session")?;
         let session = match request["shell"].as_str() {
             None => primary,
@@ -611,19 +830,29 @@ impl Terminals {
         let size = window(peer, state, request, None);
         let follows = request["live"] == true;
         let attempt = (follows && request["attempts"] == true).then_some(0);
-        if follows {
-            state.process.watch(&self.tell);
-        }
-        let mut frame = screen(state, &id, None, 0, compressed)?;
+        let builds = follows && compressed && request["changes"] == CHANGES;
+        let came = self.ready.take();
+        let Some(came) = came.filter(|came| came.shows(&state.process)) else {
+            if follows {
+                state.process.watch(&self.tell);
+            }
+            self.needs = Some(state.process.pictures().ask(None, 0));
+            anyhow::bail!(LookFirst);
+        };
+        let (mut frame, picture) = screen(&id, came.wait()?)?;
         let live = follows.then(|| {
             frame["live"] = json!(true);
             frame["attempts"] = json!(attempt.is_some());
+            if builds {
+                frame["changes"] = json!(CHANGES);
+            }
             live::Live::new(frame["next"].as_u64().unwrap_or_default(), Instant::now())
         });
         self.leases.insert(
             id,
             Lease {
                 live,
+                coming: None,
                 told: Value::Null,
                 activity: None,
                 review: None,
@@ -640,40 +869,60 @@ impl Terminals {
                 attempt,
                 held: None,
                 compressed,
+                sent: builds.then(Arc::default),
                 size,
+                here: Arc::default(),
             },
         );
-        Ok(Some(frame))
+        let shown: Later = Box::new(|| Ok((json!({}), picture)));
+        Ok(Some((frame, Some(shown))))
     }
 
     /// A view that is open already, for tests without a screen.
     #[cfg(test)]
     pub(crate) fn follow(&mut self, peer: &Peer<'_>, session: u64, attempts: bool) -> String {
-        let id = "a".repeat(22);
-        self.leases.insert(
-            id.clone(),
-            Lease {
-                live: Some(live::Live::new(1, Instant::now())),
-                told: Value::Null,
-                activity: None,
-                review: None,
-                yolo: None,
-                view: View {
-                    device: peer.pass.keys.device.clone(),
-                    connection: peer.connection.to_owned(),
-                },
-                revision: peer.book.revision(),
-                until: peer.now.saturating_add(LEASE),
-                session,
-                primary: session,
-                sequence: 0,
-                attempt: attempts.then_some(0),
-                held: None,
-                compressed: true,
-                size: None,
-            },
-        );
+        let id = format!("{session:a>22}");
+        let view = View {
+            device: peer.pass.keys.device.clone(),
+            connection: peer.connection.to_owned(),
+        };
+        let mut lease = Lease::followed(view, session, Instant::now());
+        lease.revision = peer.book.revision();
+        lease.until = peer.now.saturating_add(LEASE);
+        lease.attempt = attempts.then_some(0);
+        self.leases.insert(id.clone(), lease);
         id
+    }
+
+    /// Whether an echo took a quick place that is not free again.
+    #[cfg(test)]
+    pub(crate) fn echoed(&self) -> bool {
+        self.echo.took()
+    }
+
+    /// Keys that the program did not take yet wait so long. A busy computer
+    /// needs more time than a person has.
+    #[cfg(test)]
+    pub(crate) fn keep_keys(&mut self, id: &str, time: Duration) {
+        let held = self
+            .leases
+            .get_mut(id)
+            .and_then(|lease| lease.held.as_mut());
+        held.expect("keys that wait").1.expires = Instant::now() + time;
+    }
+
+    /// Whether a picture is on its way for keys that wait. Their own time to
+    /// try again then lies far ahead.
+    #[cfg(test)]
+    pub(crate) fn put_off_keys(&mut self, id: &str) -> bool {
+        let lease = self.leases.get_mut(id).expect("a lease");
+        let looks = lease
+            .coming
+            .as_ref()
+            .is_some_and(|coming| coming.for_keys());
+        let held = lease.held.as_mut().filter(|_| looks);
+        held.map(|(_, keys)| keys.retry = Instant::now() + Duration::from_secs(60))
+            .is_some()
     }
 
     fn expire(&mut self, peer: &Peer<'_>) {
@@ -690,12 +939,12 @@ impl Terminals {
     fn update(
         &mut self,
         sessions: &BTreeMap<u64, SessionState>,
-        root: &Path,
+        root: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         operation: &str,
         note: &Value,
         access: &TerminalAccess<'_>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<Answer>> {
         let request = &note["request"];
         let id = request["lease"]
             .as_str()
@@ -745,8 +994,15 @@ impl Terminals {
                 .context("Invalid terminal history position")?;
             lease.until = peer.now.saturating_add(LEASE);
             let printed = request["printed"].as_u64();
-            let read = |rows| screen(state, id, None, rows, lease.compressed);
-            return page(rows as u32, printed, read).map(Some);
+            let (id, pictures) = (id.to_owned(), state.process.pictures());
+            let frame = json!({"lease": id});
+            let shown: Later = Box::new(move || {
+                page(rows as u32, printed, |rows| {
+                    let shown = screen(&id, pictures.ask(None, rows).wait()?)?;
+                    Ok((shown.0["scrolled"].as_u64().unwrap_or_default(), shown))
+                })
+            });
+            return Ok(Some((frame, Some(shown))));
         }
         let after = request["from"]
             .as_u64()
@@ -772,7 +1028,10 @@ impl Terminals {
             if let Some((_, burst)) = &mut lease.held {
                 burst.extend(input, now)?;
             } else {
-                match state.process.send(input.as_bytes().to_vec()) {
+                let look = self.ready.take();
+                let look = look.and_then(|coming| coming.look(state.process.agent()));
+                let words = input.as_bytes().to_vec();
+                match state.process.send_by(words, None, look.as_ref()) {
                     Ok(sent) => {
                         // A lost response cannot repeat the keys.
                         notice = sent;
@@ -780,6 +1039,10 @@ impl Terminals {
                         if let Some(live) = &mut lease.live {
                             live.typed(input.len(), now);
                         }
+                    }
+                    Err(error) if error.is::<LookFirst>() => {
+                        self.needs = Some(state.process.pictures().ask_for_keys(look));
+                        return Err(error);
                     }
                     Err(error) => {
                         let full = error.downcast::<InputFull>()?;
@@ -799,15 +1062,25 @@ impl Terminals {
         lease.size = window(peer, state, request, lease.size);
         if let Some(live) = &mut lease.live {
             live.confirmed(after);
+            if let Some(sent) = &lease.sent {
+                sent.lock().unwrap().confirmed(after);
+                if request["whole"] == true {
+                    live.whole();
+                }
+            }
             live.notice = notice.or(live.notice.take());
             let sent = live.sent();
-            return Ok((operation != "sync").then(|| lease.word(id, sent)));
+            return Ok((operation != "sync").then(|| (lease.word(id, sent), None)));
         }
-        let mut frame = screen(state, id, Some(after), 0, lease.compressed)?;
+        // The host asks after the keys went in, and nobody else waits with it.
+        let coming = state.process.pictures().ask(Some(after), 0);
+        let id = id.to_owned();
+        let mut frame = json!({"lease": id});
         if let Some(note) = notice {
             frame["inputNotice"] = json!(note);
         }
-        Ok(Some(frame))
+        let shown: Later = Box::new(move || screen(&id, coming.wait()?));
+        Ok(Some((frame, Some(shown))))
     }
 }
 
@@ -848,6 +1121,15 @@ pub(super) fn panes(
         .collect()
 }
 
+/// Why a view is over. `input` says whether its device may use terminals.
+fn gone(input: bool) -> anyhow::Error {
+    if input {
+        anyhow::anyhow!(DISCONNECTED)
+    } else {
+        Refusal::NoAccess("Terminal access is unavailable.").into()
+    }
+}
+
 fn refused(id: &str, error: &anyhow::Error) -> Value {
     reasoned(json!({"kind": "terminal-response", "id": id}), error)
 }
@@ -879,7 +1161,7 @@ fn is(view: &View, peer: &Peer<'_>) -> bool {
 
 fn scoped<'a>(
     sessions: &'a BTreeMap<u64, SessionState>,
-    root: &Path,
+    root: &crate::reach_setup::SharedFolder,
     primary: u64,
     session: u64,
 ) -> Result<&'a SessionState> {
@@ -926,20 +1208,23 @@ fn window(
     }
 }
 
-fn screen(
-    state: &SessionState,
-    lease: &str,
-    after: Option<u64>,
-    rows_back: u32,
-    compressed: bool,
-) -> Result<Value> {
-    let screen = state
-        .process
-        .screen(after, rows_back)?
-        .context("This terminal has no screen")?;
+/// What a device reads about a screen, and the picture if there is a new one.
+/// The text of the picture is still missing.
+type Shown = (Value, Option<Snapshot>);
+
+/// The same for whoever writes the answer. That can wait for the renderer, so
+/// never call it while the host holds its table.
+type Later = Box<dyn FnOnce() -> Result<Shown>>;
+
+/// What the host knows at once, and what follows without it.
+type Answer = (Value, Option<Later>);
+
+fn screen(lease: &str, snapshot: Snapshot) -> Result<Shown> {
+    let screen = snapshot.screen();
     let revision = screen.revision;
-    let Some(frame) = screen.frame else {
-        return Ok(json!({"lease": lease, "data": "", "next": revision, "end": revision}));
+    let Some(frame) = snapshot.frame() else {
+        let same = json!({"lease": lease, "data": "", "next": revision, "end": revision});
+        return Ok((same, None));
     };
     let cols = frame.rows.first().map_or(0, Vec::len);
     let rows = frame.rows.len();
@@ -947,34 +1232,41 @@ fn screen(
         (2..=500).contains(&cols) && (2..=500).contains(&rows),
         Unfit("Invalid terminal size")
     );
-    let view = screen.view.unwrap_or_default();
-    let mut response = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
-        "historyRows": screen.history_rows, "scrolled": view.scrolled, "kept": screen.kept,
-        "wheel": view.wheel, "size": {"cols": cols, "rows": rows}});
-    picture(&mut response, frame, view.cursor, view.pastes, compressed)?;
-    links(&mut response, view.marks);
-    Ok(response)
+    let view = screen.view.as_ref();
+    let (scrolled, wheel) = view
+        .map(|view| (view.scrolled, view.wheel))
+        .unwrap_or_default();
+    let about = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
+        "historyRows": screen.history_rows, "scrolled": scrolled, "kept": screen.kept,
+        "wheel": wheel, "size": {"cols": cols, "rows": rows}});
+    Ok((about, Some(snapshot)))
+}
+
+fn merge(frame: &mut Value, more: Value) {
+    if let Value::Object(more) = more {
+        frame.as_object_mut().expect("a frame").extend(more);
+    }
 }
 
 /// Earlier rows. The program can print while the request is on its way, and
 /// every new line pushes them further back. `printed` says how many lines
-/// there were when the device counted the `rows`.
-fn page(
+/// there were when the device counted the `rows`. `read` returns how many
+/// there are now, and the page.
+fn page<T>(
     rows: u32,
     printed: Option<u64>,
-    mut read: impl FnMut(u32) -> Result<Value>,
-) -> Result<Value> {
+    mut read: impl FnMut(u32) -> Result<(u64, T)>,
+) -> Result<T> {
     let mut back = rows;
-    let mut page = read(back)?;
+    let (mut now, mut page) = read(back)?;
     for _ in 0..3 {
-        let now = page["scrolled"].as_u64().unwrap_or_default();
         let more = printed.map_or(0, |printed| now.saturating_sub(printed));
         let exact = u64::from(rows).saturating_add(more).min(50_000) as u32;
         if rows == 0 || exact == back {
             break;
         }
         back = exact;
-        page = read(back)?;
+        (now, page) = read(back)?;
     }
     Ok(page)
 }
@@ -991,59 +1283,121 @@ impl std::fmt::Display for Unfit {
 
 impl std::error::Error for Unfit {}
 
-/// A screen full of colors loses them before it is refused.
-fn picture(
-    response: &mut Value,
-    mut frame: Frame,
+/// The rows of a screen and all that follows them.
+fn drawn(frame: &Frame, cursor: CursorShape, pastes: bool) -> Result<Rows> {
+    let mut end = terminal_ansi::cursor(frame);
+    // Standard DECSCUSR travels in the same snapshot on old and new
+    // devices. Each viewer schedules blinking on its own display clock.
+    if frame.cursor.is_some() {
+        end.push_str(match cursor {
+            CursorShape::Block => "\x1b[1 q",
+            CursorShape::Bar => "\x1b[5 q",
+            CursorShape::Underline => "\x1b[3 q",
+        });
+    }
+    if pastes {
+        // The viewer sends a paste the way the program takes it.
+        end.push_str("\x1b[?2004h");
+    }
+    let cols = frame.rows.first().map_or(0, Vec::len);
+    Ok(Rows::new(cols as u16, terminal_ansi::rows(frame)?, end))
+}
+
+/// A screen full of colors loses them before it is refused. This takes longer
+/// than a key may wait, so never call it while the host holds its table.
+/// `goes` puts the rows into a message and tells whether they fit.
+fn fitted(
+    frame: &Frame,
     cursor: CursorShape,
     pastes: bool,
-    compressed: bool,
+    mut goes: impl FnMut(Rows) -> Result<bool>,
 ) -> Result<()> {
+    let mut frame = Cow::Borrowed(frame);
     for plain in [false, true] {
         if plain {
-            frame.plain();
+            frame.to_mut().plain();
         }
-        let mut viewport = ansi(&frame)?;
-        // Standard DECSCUSR travels in the same snapshot on old and new
-        // devices. Each viewer schedules blinking on its own display clock.
-        if frame.cursor.is_some() {
-            viewport.push_str(match cursor {
-                CursorShape::Block => "\x1b[1 q",
-                CursorShape::Bar => "\x1b[5 q",
-                CursorShape::Underline => "\x1b[3 q",
-            });
-        }
-        if pastes {
-            // The viewer sends a paste the way the program takes it.
-            viewport.push_str("\x1b[?2004h");
-        }
-        if viewport.len() <= if compressed { SMALL } else { PLAIN } {
-            response["data"] = Value::String(viewport);
-            return Ok(());
-        }
-        ensure!(
-            compressed,
-            Unfit("Update this phone to display the terminal")
-        );
-        if viewport.len() > SCREEN {
-            continue;
-        }
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(viewport.as_bytes())?;
-        let data = STANDARD.encode(encoder.finish()?);
-        if data.len() <= MESSAGE {
-            response["data"] = Value::String(data);
-            response["compressed"] = json!(true);
+        if goes(drawn(&frame, cursor, pastes)?)? {
             return Ok(());
         }
     }
     anyhow::bail!(Unfit("This terminal screen is too large"))
 }
 
-fn links(response: &mut Value, marks: TerminalMarks) {
-    if !marks.wrapped.is_empty() {
-        response["wrapped"] = json!(marks.wrapped);
+/// A screen for a viewer that shows each one by itself.
+fn picture(
+    response: &mut Value,
+    frame: &Frame,
+    cursor: CursorShape,
+    pastes: bool,
+    compressed: bool,
+) -> Result<()> {
+    fitted(frame, cursor, pastes, |rows| {
+        packed(response, rows.text(), compressed)
+    })
+}
+
+/// The same for a viewer that puts its screens together. It gets only the
+/// rows that changed since the last one that it confirmed. What went out
+/// without colors is compared without them too.
+fn change(
+    response: &mut Value,
+    sent: &mut Sent,
+    number: u64,
+    frame: &Frame,
+    view: ScreenView,
+) -> Result<()> {
+    let marks = shortened(view.marks);
+    fitted(frame, view.cursor, view.pastes, |rows| {
+        let new = togle_native_reach::Shown {
+            number,
+            scrolled: view.scrolled,
+            rows,
+            marks: marks.clone(),
+        };
+        let (about, text) = sent.next(&new);
+        let fits = new.rows.text().len() <= SCREEN && packed(response, text, true)?;
+        if fits {
+            if about["marks"] != true {
+                merge(response, json!(marks));
+            }
+            response["rows"] = about;
+            sent.keep(new);
+        }
+        Ok(fits)
+    })
+}
+
+/// Puts this text into the message, if it fits.
+fn packed(response: &mut Value, text: String, compressed: bool) -> Result<bool> {
+    if text.len() <= if compressed { SMALL } else { PLAIN } {
+        response["data"] = Value::String(text);
+        return Ok(true);
     }
+    ensure!(
+        compressed,
+        Unfit("Update this phone to display the terminal")
+    );
+    if text.len() > SCREEN {
+        return Ok(false);
+    }
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(text.as_bytes())?;
+    let data = STANDARD.encode(encoder.finish()?);
+    let fits = data.len() <= MESSAGE;
+    if fits {
+        response["data"] = Value::String(data);
+        response["compressed"] = json!(true);
+    }
+    Ok(fits)
+}
+
+fn links(response: &mut Value, marks: TerminalMarks) {
+    merge(response, json!(shortened(marks)));
+}
+
+/// Only as many links as fit beside the screen.
+fn shortened(mut marks: TerminalMarks) -> TerminalMarks {
     let mut room = LINKS;
     let fits = marks.links.into_iter().take_while(|link| {
         let size = link.url.len() + 48;
@@ -1051,10 +1405,8 @@ fn links(response: &mut Value, marks: TerminalMarks) {
         room = room.saturating_sub(size);
         fits
     });
-    let links: Vec<_> = fits.collect();
-    if !links.is_empty() {
-        response["links"] = json!(links);
-    }
+    marks.links = fits.collect();
+    marks
 }
 
 /// Replies to requests such as history and tab edits travel independently
@@ -1090,8 +1442,10 @@ fn pane_session(sessions: &BTreeMap<u64, SessionState>, key: &str) -> Option<u64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reach_setup::broker::wakes;
     use flate2::read::DeflateDecoder;
-    use std::io::Read as _;
+    use std::{collections::VecDeque, io::Read as _};
+    use togle_native_reach::Screens;
     use togle_session::{Cell, CellStyle, ColorSource, Rgb, TerminalLink};
 
     #[test]
@@ -1114,6 +1468,400 @@ mod tests {
         assert_eq!(burst.request, "first");
     }
 
+    /// The terminals of several devices on one relay. Someone types in the
+    /// first one, and each device confirms its screens at once.
+    struct Shared {
+        terminals: Terminals,
+        /// The terminals with something that their devices do not have.
+        drew: BTreeSet<String>,
+        sent: VecDeque<Instant>,
+        /// A program drew, or someone typed.
+        changed: bool,
+        wakes: Option<Instant>,
+        /// How often the broker looked for something to say.
+        rounds: usize,
+        /// The host asks for each picture, and it is there after this. None
+        /// if the host has it without asking.
+        takes: Option<Duration>,
+        asked: BTreeMap<String, Instant>,
+    }
+
+    impl Shared {
+        /// What the relay takes from this computer in a second.
+        const MESSAGES: usize = 34;
+        const SECOND: Duration = Duration::from_secs(1);
+
+        fn new(devices: u64, start: Instant) -> Self {
+            let mut terminals = Terminals::new(&Signal::default());
+            terminals.rest = start;
+            for session in 0..devices {
+                let view = View {
+                    device: session.to_string(),
+                    connection: "test".into(),
+                };
+                let lease = Lease::followed(view, session, start);
+                terminals.leases.insert(session.to_string(), lease);
+            }
+            Self {
+                terminals,
+                drew: BTreeSet::new(),
+                sent: VecDeque::new(),
+                changed: true,
+                wakes: None,
+                rounds: 0,
+                takes: Some(Duration::ZERO),
+                asked: BTreeMap::new(),
+            }
+        }
+
+        fn live(&mut self, id: &str) -> &mut live::Live {
+            let lease = self.terminals.leases.get_mut(id).unwrap();
+            lease.live.as_mut().unwrap()
+        }
+
+        fn types(&mut self, session: u64, now: Instant) {
+            self.live(&session.to_string()).typed(1, now);
+            self.changed = true;
+        }
+
+        fn draws(&mut self, session: u64, now: Instant) {
+            let id = session.to_string();
+            self.live(&id).changed(now);
+            // A program says it once, until someone looks at its screen.
+            self.changed |= self.drew.insert(id);
+        }
+
+        /// How long until the relay takes so many messages more.
+        fn spare_in(sent: &VecDeque<Instant>, now: Instant, messages: usize) -> Duration {
+            let missing = messages.saturating_sub(Self::MESSAGES - sent.len());
+            let at = missing.checked_sub(1).map(|at| sent[at]);
+            at.map_or(Duration::ZERO, |at| at + Self::SECOND - now)
+        }
+
+        /// The broker goes round once. Returns who hears something, and
+        /// whether it is a new screen.
+        fn tell(&mut self, now: Instant) -> Vec<(String, bool)> {
+            let sent = &mut self.sent;
+            while sent.front().is_some_and(|at| now >= *at + Self::SECOND) {
+                sent.pop_front();
+            }
+            for lease in self.terminals.leases.values_mut() {
+                let live = lease.live.as_mut().unwrap();
+                live.confirmed(live.sent());
+            }
+            let changed = std::mem::take(&mut self.changed);
+            if !changed && self.wakes.is_none_or(|at| at > now) {
+                return Vec::new();
+            }
+            self.rounds += 1;
+            let room = Room::ahead(Self::MESSAGES - sent.len(), |messages| {
+                Self::spare_in(sent, now, messages)
+            });
+            if room.keys == 0 {
+                self.wakes = wakes((Some(now), None), now, |messages| {
+                    Self::spare_in(sent, now, messages)
+                });
+                return Vec::new();
+            }
+            let (takes, asked) = (self.takes, &mut self.asked);
+            let on_its_way = |asked: &BTreeMap<String, Instant>, id: &str| {
+                asked.get(id).is_some_and(|at| now < *at + takes.unwrap())
+            };
+            if takes.is_some() {
+                self.terminals.asking(now, room, |terminals, _, id| {
+                    let live = terminals.leases.get_mut(id)?.live.as_mut()?;
+                    if !asked.contains_key(id) && live.wants(now) {
+                        asked.insert(id.to_owned(), now);
+                    }
+                    if on_its_way(asked, id) {
+                        live.later(now);
+                        return None;
+                    }
+                    asked.contains_key(id).then_some(())
+                });
+            }
+            let drew = &mut self.drew;
+            let said = self.terminals.speak(now, room, |terminals, _, id| {
+                let live = terminals.leases.get_mut(id)?.live.as_mut()?;
+                live.looks(now);
+                let wants = match takes {
+                    Some(_) => !on_its_way(asked, id) && asked.remove(id).is_some(),
+                    None => live.wants(now),
+                };
+                if !wants {
+                    return None;
+                }
+                let drew = drew.remove(id);
+                live.drawn(drew.then_some(live.sent() + 1), now);
+                live.tell(now);
+                Some(drew)
+            });
+            sent.extend(said.iter().map(|_| now));
+            let due = self.terminals.due(now);
+            self.wakes = wakes(due, now, |messages| Self::spare_in(sent, now, messages));
+            let said = said.into_iter();
+            said.map(|(view, drew)| (view.device, drew)).collect()
+        }
+    }
+
+    #[test]
+    fn a_letter_shows_at_once_beside_terminals_that_print_all_the_time() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // Someone types on one device while the others only watch.
+        for watched in [1, 2, 6] {
+            let mut shared = Shared::new(watched + 1, start);
+            let (mut echo, mut echoes, mut slowest) = (None, 0, Duration::ZERO);
+            let mut others = BTreeMap::<String, usize>::new();
+            for step in 0..6_000 {
+                let now = start + ms(step);
+                for session in 1..=watched {
+                    shared.draws(session, now);
+                }
+                // A letter each 120 ms. The program shows it after 6 ms.
+                match step.checked_sub(2_500).map(|step| step % 120) {
+                    Some(0) => shared.types(0, now),
+                    Some(6) => {
+                        shared.draws(0, now);
+                        echo.get_or_insert(now);
+                    }
+                    _ => {}
+                }
+                for (device, drew) in shared.tell(now) {
+                    if device != "0" {
+                        if step < 2_500 {
+                            *others.entry(device).or_default() += 1;
+                        }
+                    } else if drew {
+                        slowest = slowest.max(now - echo.take().unwrap());
+                        echoes += 1;
+                    }
+                }
+            }
+            assert_eq!(echoes, 30, "{watched}");
+            assert!(slowest < ms(20), "{watched}: {slowest:?}");
+            // While nobody types, the others share the pace of one stream.
+            let all: usize = others.values().sum();
+            assert!((50..=56).contains(&all), "{watched}: {others:?}");
+            let least = others.values().min().unwrap();
+            assert!(others.len() as u64 == watched && least * others.len() + 6 >= all);
+        }
+    }
+
+    #[test]
+    fn terminals_go_on_beside_someone_who_types_into_a_program_that_never_rests() {
+        const STEPS: u64 = 6_000;
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // A wheel, a key that stays down, letters, and slow letters.
+        for every in [16, 33, 120, 300] {
+            for watched in [1, 2, 6] {
+                let mut shared = Shared::new(watched + 1, start);
+                let mut echoes = 0;
+                // When any of the others got something, and when each one did.
+                let mut any = vec![0];
+                let mut each = vec![vec![0]; watched as usize + 1];
+                for step in 0..STEPS {
+                    let now = start + ms(step);
+                    if step % every == 0 {
+                        shared.types(0, now);
+                    }
+                    for session in 0..=watched {
+                        shared.draws(session, now);
+                    }
+                    for (device, drew) in shared.tell(now) {
+                        if device == "0" {
+                            echoes += usize::from(drew);
+                        } else {
+                            any.push(step);
+                            each[device.parse::<usize>().unwrap()].push(step);
+                        }
+                    }
+                }
+                let longest = |mut told: Vec<u64>| {
+                    told.push(STEPS);
+                    told.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap()
+                };
+                let longest_of_all = longest(any);
+                assert!(longest_of_all < 450, "{every} {watched}: {longest_of_all}");
+                // They take turns.
+                for told in each.into_iter().skip(1) {
+                    let own = longest(told);
+                    assert!(own < 450 * watched, "{every} {watched}: {own}");
+                }
+                // The echo keeps the most of its 26 messages in a second.
+                assert!(echoes >= 120, "{every} {watched}: {echoes}");
+            }
+        }
+    }
+
+    /// What a relay has to carry while someone types.
+    struct Held {
+        /// The terminals in which someone types, and how often.
+        typed: u64,
+        every: u64,
+        /// The terminals of the others. All programs draw all the time.
+        watched: u64,
+        /// The first key comes then.
+        first: u64,
+        /// The time between two answers that go out as well.
+        answers: Option<u64>,
+    }
+
+    impl Held {
+        const STEPS: u64 = 6_000;
+
+        /// When each of the typed terminals showed something, and the longest
+        /// time in which one of them did not.
+        fn echoes(&self) -> (Vec<Vec<u64>>, u64) {
+            self.echoes_after(Some(0))
+        }
+
+        /// The same with pictures that come so long after the question.
+        fn echoes_after(&self, takes: Option<u64>) -> (Vec<Vec<u64>>, u64) {
+            let start = Instant::now();
+            let mut shared = Shared::new(self.typed + self.watched, start);
+            shared.takes = takes.map(Duration::from_millis);
+            let mut echoes = vec![Vec::new(); self.typed as usize];
+            let mut all = Vec::new();
+            for step in 0..Self::STEPS {
+                let now = start + Duration::from_millis(step);
+                let typed = if step < self.first { 0 } else { self.typed };
+                if step.wrapping_sub(self.first).is_multiple_of(self.every) {
+                    (0..typed).for_each(|session| shared.types(session, now));
+                }
+                let watched = self.typed..self.typed + self.watched;
+                for session in (0..typed).chain(watched) {
+                    shared.draws(session, now);
+                }
+                if self.answers.is_some_and(|every| step.is_multiple_of(every)) {
+                    shared.sent.push_back(now);
+                }
+                for (device, drew) in shared.tell(now) {
+                    all.push(step);
+                    let echoes = echoes.get_mut(device.parse::<usize>().unwrap());
+                    if let Some(echoes) = echoes.filter(|_| drew) {
+                        echoes.push(step);
+                    }
+                }
+            }
+            // The relay takes 34 in a second, and 8 of them are for others.
+            assert!(all.windows(27).all(|some| some[26] - some[0] >= 1_000));
+            // The broker does not look again and again while one waits.
+            let seconds = Self::STEPS as usize / 1_000;
+            assert!(shared.rounds < 150 * seconds, "{}", shared.rounds);
+            let longest = echoes.iter().flat_map(|echoes| {
+                let next = echoes[1..].iter().chain([&Self::STEPS]);
+                echoes.iter().zip(next).map(|(one, next)| next - one)
+            });
+            let longest = longest.max().unwrap();
+            (echoes, longest)
+        }
+    }
+
+    #[test]
+    fn asking_for_a_picture_uses_up_no_turn() {
+        for every in [16, 33, 120] {
+            for (typed, watched) in [(1, 0), (1, 1), (2, 2)] {
+                let held = Held {
+                    typed,
+                    every,
+                    watched,
+                    first: 0,
+                    answers: None,
+                };
+                let (asked, told) = (held.echoes_after(Some(0)), held.echoes_after(None));
+                assert_eq!(asked, told, "{every} {typed} {watched}");
+            }
+        }
+    }
+
+    #[test]
+    fn echoes_of_programs_that_draw_all_the_time_come_evenly() {
+        // A wheel, a key that stays down, and letters.
+        for every in [16, 33, 120] {
+            for (typed, watched) in [(1, 0), (1, 1), (1, 6), (2, 0), (2, 2)] {
+                // At once, and after the others had the relay for a while.
+                for first in [0, 3_000] {
+                    let held = Held {
+                        typed,
+                        every,
+                        watched,
+                        first,
+                        answers: None,
+                    };
+                    comes_evenly(&held, 0);
+                    // A picture can come only in the next round.
+                    comes_evenly(&held, 5);
+                }
+            }
+        }
+    }
+
+    fn comes_evenly(held: &Held, takes: u64) {
+        let &Held {
+            typed,
+            every,
+            watched,
+            first,
+            ..
+        } = held;
+        let name = format!("{every} {typed} {watched} {first} {takes}");
+        let (echoes, longest) = held.echoes_after(Some(takes));
+        // One terminal never waits for 60 ms, and two of them share the room.
+        assert!(longest < 60 * typed, "{name}: {longest}");
+        let counts = echoes.iter().map(Vec::len);
+        let (most, least) = (counts.clone().max(), counts.min());
+        assert!(most.unwrap() - least.unwrap() <= 1, "{name}");
+        // Every second has its share.
+        for from in (first..Held::STEPS - 1_000).step_by(100) {
+            let second = from..from + 1_000;
+            let echoes = echoes.iter().flatten();
+            let count = echoes.filter(|at| second.contains(*at)).count();
+            assert!(count >= 19, "{name}: {count} from {from}");
+        }
+        if typed == 1 && takes == 0 {
+            // The first ones after a pause follow the display.
+            let first = &echoes[0][..4];
+            let quick = first.windows(2).all(|pair| pair[1] - pair[0] == 16);
+            assert!(quick, "{name}: {first:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_in_between_holds_up_no_echo_for_long() {
+        for every in [700, 1_000] {
+            for watched in [0, 1] {
+                let held = Held {
+                    typed: 1,
+                    every: 33,
+                    watched,
+                    first: 0,
+                    answers: Some(every),
+                };
+                let longest = held.echoes().1;
+                assert!(longest < 110, "{every} {watched}: {longest}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_waits_too_long_needs_no_more_room_than_an_echo() {
+        let start = Instant::now();
+        let at = |count| Some(start + Duration::from_millis(count));
+        let mut shared = Shared::new(1, start);
+        shared.draws(0, at(60).unwrap());
+        // The second time counts while there is room for all of them.
+        let due = |shared: &Shared| shared.terminals.due(at(410).unwrap());
+        assert_eq!(due(&shared), (at(415), at(65)));
+        // A program that is busy then does not have to wait all over again.
+        shared.live("0").later(at(410).unwrap());
+        assert_eq!(due(&shared), (at(425), at(425)));
+        // Another one went out before it.
+        shared.terminals.rest = at(445).unwrap();
+        assert_eq!(due(&shared), (at(795), at(445)));
+    }
+
     #[test]
     fn earlier_rows_stay_the_same_ones_while_the_program_prints() {
         // The line at the top of the page that someone gets.
@@ -1122,11 +1870,10 @@ mod tests {
             let page = page(rows, printed, |back| {
                 lines += growth.pop().unwrap_or_default();
                 reads += 1;
-                Ok(json!({"scrolled": lines, "back": back}))
+                Ok((lines, (lines, back)))
             });
-            let page = page.unwrap();
-            let back = page["back"].as_u64().unwrap();
-            (page["scrolled"].as_u64().unwrap() - back, reads)
+            let (scrolled, back) = page.unwrap();
+            (scrolled - u64::from(back), reads)
         };
         assert_eq!(top(30, Some(1000), vec![]), (970, 1));
         assert_eq!(top(30, Some(1000), vec![16]), (970, 2));
@@ -1168,7 +1915,7 @@ mod tests {
         let frame = source.frame()?;
         for shape in [CursorShape::Bar, CursorShape::Underline, CursorShape::Block] {
             let mut sent = json!({});
-            picture(&mut sent, frame.clone(), shape, false, false)?;
+            picture(&mut sent, &frame, shape, false, false)?;
             let mut reader = engine.terminal(60, 12)?;
             reader.write(sent["data"].as_str().unwrap().as_bytes());
             let shown = reader.frame()?;
@@ -1184,8 +1931,165 @@ mod tests {
         Ok(())
     }
 
+    /// The message of this screen to a device that puts its screens together.
+    fn sends(sent: &mut Sent, number: u64, frame: &Frame, view: &ScreenView) -> Result<Value> {
+        let (cols, rows) = (frame.rows[0].len(), frame.rows.len());
+        let mut message = json!({"next": number, "scrolled": view.scrolled,
+            "size": {"cols": cols, "rows": rows}});
+        change(&mut message, sent, number, frame, view.clone())?;
+        Ok(message)
+    }
+
+    /// The text of a screen for a device that shows each one by itself.
+    fn alone(frame: &Frame, view: &ScreenView) -> Result<String> {
+        let mut sent = json!({});
+        picture(&mut sent, frame, view.cursor, view.pastes, true)?;
+        let data = sent["data"].as_str().context("No text")?;
+        if sent["compressed"] != true {
+            return Ok(data.to_owned());
+        }
+        let mut text = String::new();
+        DeflateDecoder::new(STANDARD.decode(data)?.as_slice()).read_to_string(&mut text)?;
+        Ok(text)
+    }
+
     #[test]
-    fn a_large_screen_reaches_another_device_even_without_its_colors() {
+    fn a_screen_from_its_changed_rows_looks_like_the_one_on_its_host() -> Result<()> {
+        let Some(path) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let load = || unsafe { togle_native_ghostty::Terminal::load(Path::new(&path), 30, 6) };
+        let (mut host, mut device) = (load()?, load()?);
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        let red = format!("\x1b[41;1m{}\x1b[0m\r\n", "x".repeat(30));
+        let first = "雪雪 x\u{301} snow\r\n\x1b[32mgreen\x1b[0m and plain\r\nthe last row";
+        let mut changes = 0;
+        const RED_IS_GREEN: &str = "\x1b]4;1;rgb:00/ff/00\x1b\\";
+        for (number, drawn) in [
+            format!("{red}{first}"),
+            // Another wide letter in color, and the row ends without one.
+            "\x1b[2;1H\x1b[44m雪\x1b[0m!".into(),
+            // A row that is full of color.
+            "\x1b[3;1H\x1b[1;7mnew words to the end of row 3!\x1b[0m".into(),
+            // Another color for the same number changes no row.
+            RED_IS_GREEN.into(),
+            "\x1b[4;9Hx\u{301}".into(),
+            "\x1b[1;1H\x1b[2K".into(),
+            // Three lines scroll out, and one comes in.
+            "\x1b[6;1H\r\n\r\n\r\nprinted".into(),
+            // A program takes the whole screen and gives it back.
+            "\x1b[?1049h\x1b[2J\x1b[1;1H\x1b[45mother\x1b[0m".into(),
+            "\x1b[?1049l".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            host.write(drawn.as_bytes());
+            let (frame, view) = host.screen()?;
+            let number = number as u64 + 1;
+            let message = sends(&mut sent, number, &frame, &view)?;
+            changes += usize::from(!message["rows"]["base"].is_null());
+            if drawn == RED_IS_GREEN {
+                assert!(message["rows"]["base"] == number - 1);
+                assert!(message["rows"]["at"].is_null(), "{message}");
+            }
+            let whole = screens.take(&message)?.context("A late screen")?;
+            sent.confirmed(number);
+            assert_eq!(whole["data"], alone(&frame, &view)?);
+            device.write(whole["data"].as_str().unwrap().as_bytes());
+            let shown = device.frame()?;
+            assert_eq!(shown.cursor, frame.cursor, "{number}");
+            for (own, other) in frame.rows.iter().flatten().zip(shown.rows.iter().flatten()) {
+                assert_eq!(own.style, other.style, "{number}");
+                assert_eq!(own.text.trim(), other.text.trim(), "{number}");
+            }
+        }
+        assert!(changes >= 5, "{changes}");
+        Ok(())
+    }
+
+    fn noise(at: usize) -> u32 {
+        ((at as u32 + 1).wrapping_mul(2_654_435_761) >> 16) % 26
+    }
+
+    #[test]
+    fn a_letter_in_a_large_window_costs_one_row() -> Result<()> {
+        let cell = |x: usize, y: usize| Cell {
+            style: CellStyle {
+                foreground: ColorSource::Palette((x / 7 % 9) as u8),
+                ..CellStyle::default()
+            },
+            // Letters that hardly repeat, as in real text.
+            text: char::from(b'a' + noise(x + 313 * y) as u8).into(),
+            foreground: Rgb::default(),
+            background: Rgb::default(),
+            selected: false,
+        };
+        let rows = (0..86).map(|y| (0..313).map(|x| cell(x, y)).collect());
+        let mut frame = Frame {
+            rows: rows.collect(),
+            background: Rgb::default(),
+            cursor: Some((4, 85)),
+        };
+        let view = ScreenView {
+            pastes: true,
+            marks: TerminalMarks {
+                links: Vec::new(),
+                wrapped: vec![3],
+            },
+            ..ScreenView::default()
+        };
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        let whole = sends(&mut sent, 7, &frame, &view)?;
+        assert_eq!(whole["wrapped"], json!([3]));
+        let shown = screens.take(&whole)?.context("A late screen")?;
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        sent.confirmed(7);
+        frame.rows[85][4].text = "!".into();
+        frame.cursor = Some((5, 85));
+        let letter = sends(&mut sent, 8, &frame, &view)?;
+        assert_eq!(letter["rows"]["at"], json!([85]));
+        assert!(letter["wrapped"].is_null());
+        let (letter_bytes, bytes) = (letter.to_string().len(), whole.to_string().len());
+        assert!(letter_bytes * 8 < bytes, "{letter_bytes} of {bytes}");
+        let shown = screens.take(&letter)?.context("A late screen")?;
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        assert_eq!(shown["wrapped"], json!([3]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_screen_without_its_colors_is_one_to_build_on() -> Result<()> {
+        let mut frame = colorful();
+        let view = ScreenView::default();
+        let (mut sent, mut screens) = (Sent::default(), Screens::default());
+        for number in 1..4 {
+            let message = sends(&mut sent, number, &frame, &view)?;
+            assert_eq!(message["rows"]["base"].is_null(), number == 1);
+            let shown = screens.take(&message)?.context("A late screen")?;
+            let text = shown["data"].as_str().context("No text")?;
+            assert!(!text.contains(";2;"));
+            assert_eq!(text, alone(&frame, &view)?);
+            sent.confirmed(number);
+            frame.rows[9][number as usize].text = "!".into();
+        }
+        // The colors come back with a screen that has room for them.
+        for cell in frame.rows.iter_mut().skip(1).flatten() {
+            cell.style = CellStyle::default();
+        }
+        let message = sends(&mut sent, 4, &frame, &view)?;
+        let shown = screens.take(&message)?.context("A late screen")?;
+        assert!(
+            shown["data"]
+                .as_str()
+                .is_some_and(|text| text.contains(";2;"))
+        );
+        assert_eq!(shown["data"], alone(&frame, &view)?);
+        Ok(())
+    }
+
+    /// More colors than fit one message.
+    fn colorful() -> Frame {
         let cell = |x: u32, y: u32| Cell {
             style: CellStyle {
                 foreground: ColorSource::Direct,
@@ -1198,13 +2102,18 @@ mod tests {
             selected: false,
         };
         let rows = (0..110).map(|y| (0..426).map(|x| cell(x, y)).collect());
-        let frame = Frame {
+        Frame {
             rows: rows.collect(),
             background: Rgb(0, 0, 0),
             cursor: Some((3, 4)),
-        };
+        }
+    }
+
+    #[test]
+    fn a_large_screen_reaches_another_device_even_without_its_colors() {
+        let frame = colorful();
         let mut sent = json!({});
-        picture(&mut sent, frame.clone(), CursorShape::Bar, true, true).unwrap();
+        picture(&mut sent, &frame, CursorShape::Bar, true, true).unwrap();
         let bytes = STANDARD.decode(sent["data"].as_str().unwrap()).unwrap();
         let mut text = String::new();
         DeflateDecoder::new(bytes.as_slice())
@@ -1213,7 +2122,7 @@ mod tests {
         assert!(text.ends_with("\x1b[?2004h") && !text.contains(";2;"));
         assert_eq!(text.matches("abcdefghijklmnopqrstuvwxyz").count(), 110 * 16);
         assert!(text.contains("\x1b[5 q"));
-        assert!(picture(&mut json!({}), frame, CursorShape::Bar, true, false).is_err());
+        assert!(picture(&mut json!({}), &frame, CursorShape::Bar, true, false).is_err());
     }
 
     #[test]
@@ -1243,7 +2152,13 @@ mod tests {
         assert_eq!(code(Refusal::Closed.into()), "pane-closed");
         assert_eq!(code(Refusal::InUse.into()), "in-use");
         assert_eq!(code(Refusal::Earlier.into()), "update");
-        let gone = scoped(&BTreeMap::new(), Path::new("folder"), 7, 7).err();
+        let gone = scoped(
+            &BTreeMap::new(),
+            &crate::reach_setup::SharedFolder::test(Path::new("folder")),
+            7,
+            7,
+        )
+        .err();
         let gone = refused("id", &gone.unwrap());
         assert_eq!(gone["code"], "no-access");
         assert_eq!(gone["error"], "This session has no open terminal");

@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    fs::Metadata,
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
@@ -19,6 +20,7 @@ use togle_session::{AgentProfile, Chat, ImportedConversation, Outside, Provider,
 
 mod claude;
 mod codex;
+mod files;
 mod hermes;
 mod open;
 #[cfg(windows)]
@@ -46,7 +48,8 @@ pub(crate) const BASE: u64 = 1 << 51;
 
 /// How often the folders are looked at while someone has the list open.
 const EVERY: Duration = Duration::from_secs(4);
-/// New accounts and programs show up more rarely.
+/// New accounts and programs show up more rarely. Each file is asked again
+/// then too, even when its folder shows no change.
 const ACCOUNTS_EVERY: Duration = Duration::from_secs(60);
 /// The newest conversations of one account.
 const MOST: usize = 400;
@@ -116,7 +119,24 @@ struct Stamp {
     changed: SystemTime,
 }
 
+impl Stamp {
+    fn of(data: &Metadata) -> Option<Self> {
+        data.is_file().then_some(())?;
+        Some(Self {
+            size: data.len(),
+            changed: data.modified().ok()?,
+        })
+    }
+}
+
 type Heads = HashMap<PathBuf, (Stamp, Option<Head>)>;
+
+/// What a look passes on to the next one.
+#[derive(Default)]
+struct Memory {
+    heads: Heads,
+    files: files::Files,
+}
 
 /// A conversation file, and when its agent last wrote to it.
 struct Record {
@@ -128,10 +148,10 @@ struct Record {
 #[derive(Default)]
 struct Finder {
     rows: Arc<Vec<Row>>,
-    heads: Heads,
+    memory: Memory,
     looked: Option<Instant>,
     accounts: Option<Instant>,
-    work: Option<Receiver<(Vec<Row>, Heads)>>,
+    work: Option<Receiver<(Vec<Row>, Memory)>>,
 }
 
 static FINDERS: LazyLock<Mutex<BTreeMap<PathBuf, Finder>>> = LazyLock::new(Mutex::default);
@@ -170,40 +190,43 @@ fn title(text: &str) -> String {
 }
 
 impl Finder {
-    /// Take in a finished look, and start the next one when it is time.
-    fn poll(&mut self, root: &Path) {
+    /// Take in a finished look, and start the next one when it is time. The
+    /// first one and then one each minute look at the whole.
+    fn poll(
+        &mut self,
+        root: &Path,
+        now: Instant,
+        look: impl FnOnce(&Path, &mut Memory, bool) -> Vec<Row> + Send + 'static,
+    ) {
+        let within =
+            |last: Option<Instant>, time| last.is_some_and(|last| now.duration_since(last) < time);
         if let Some(work) = &self.work {
             match work.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {}
-                Ok((rows, heads)) => {
+                Ok((rows, memory)) => {
                     self.rows = Arc::new(rows);
-                    self.heads = heads;
+                    self.memory = memory;
                 }
             }
             self.work = None;
-            self.looked = Some(Instant::now());
+            self.looked = Some(now);
         }
-        if self.looked.is_some_and(|last| last.elapsed() < EVERY) {
+        if within(self.looked, EVERY) {
             return;
         }
-        let mut heads = std::mem::take(&mut self.heads);
-        let fresh = self
-            .accounts
-            .is_none_or(|last| last.elapsed() >= ACCOUNTS_EVERY);
-        if fresh {
-            self.accounts = Some(Instant::now());
+        let mut memory = std::mem::take(&mut self.memory);
+        let whole = !within(self.accounts, ACCOUNTS_EVERY);
+        if whole {
+            self.accounts = Some(now);
         }
         let (tell, work) = sync_channel(1);
         let root = root.to_owned();
         let started = std::thread::Builder::new()
             .name("togle-sessions".into())
             .spawn(move || {
-                if fresh && std::env::var_os("TOGLE_NATIVE_PENDING_DESKTOP").is_none() {
-                    let _ = accounts::refresh(&root);
-                }
-                let rows = look(&root, &mut heads);
-                let _ = tell.send((rows, heads));
+                let rows = look(&root, &mut memory, whole);
+                let _ = tell.send((rows, memory));
             });
         if started.is_ok() {
             self.work = Some(work);
@@ -211,8 +234,11 @@ impl Finder {
     }
 }
 
-/// Look through every account that Togle knows.
-fn look(root: &Path, heads: &mut Heads) -> Vec<Row> {
+/// Look through every account that Togle knows. A look at the `whole` asks
+/// about each file again.
+fn look(root: &Path, memory: &mut Memory, whole: bool) -> Vec<Row> {
+    let Memory { heads, files } = memory;
+    files.begin(whole);
     let mut rows: Vec<Row> = Vec::new();
     let mut kept = Heads::new();
     for provider in [Provider::Claude, Provider::Codex, Provider::Hermes] {
@@ -221,15 +247,31 @@ fn look(root: &Path, heads: &mut Heads) -> Vec<Row> {
                 continue;
             };
             rows.extend(match provider {
-                Provider::Claude => claude::rows(&account.home, &profile, heads, &mut kept),
-                Provider::Codex => {
-                    codex::rows(&account.home, &profile, account.found(), heads, &mut kept)
-                }
+                Provider::Claude => claude::rows(&account.home, &profile, heads, &mut kept, files),
+                Provider::Codex => codex::rows(
+                    &account.home,
+                    &profile,
+                    account.found(),
+                    heads,
+                    &mut kept,
+                    files,
+                ),
                 Provider::Hermes => hermes::rows(&account.home, &profile),
             });
         }
     }
     *heads = kept;
+    files.end();
+    // Togle's checks and account agents work there. Their conversations can
+    // hold mail, so nothing lists them or offers to go on with them.
+    if let Ok(home) = crate::codex::dev_home() {
+        let reading = home.join("reading");
+        rows.retain(|row| {
+            let folder = row.folder.to_string_lossy();
+            row.profile.provider != Provider::Codex
+                || !super::reading::same_folder(&folder, &reading)
+        });
+    }
     // Two accounts can share a folder of conversations. The newest copy wins.
     rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
     let mut seen = BTreeSet::new();
@@ -259,12 +301,16 @@ fn heads(
         .collect()
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    /// How many files this thread opened only to ask for their size.
+    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn stamp(path: &Path) -> Option<Stamp> {
-    let data = path.metadata().ok().filter(|data| data.is_file())?;
-    Some(Stamp {
-        size: data.len(),
-        changed: data.modified().ok()?,
-    })
+    #[cfg(all(test, windows))]
+    ASKED.set(ASKED.get() + 1);
+    Stamp::of(&path.metadata().ok()?)
 }
 
 impl Row {
@@ -294,6 +340,7 @@ impl Row {
             new_turn: None,
             agent_status: None,
             background_job: None,
+            account_agent: false,
             can_resume: self.continues,
             legacy_chat: false,
             imported: None,
@@ -368,7 +415,12 @@ impl Row {
 fn rows(root: &Path) -> Arc<Vec<Row>> {
     let mut finders = FINDERS.lock().unwrap();
     let finder = finders.entry(root.to_owned()).or_default();
-    finder.poll(root);
+    finder.poll(root, Instant::now(), |root, memory, whole| {
+        if whole && std::env::var_os("TOGLE_NATIVE_PENDING_DESKTOP").is_none() {
+            let _ = accounts::refresh(root);
+        }
+        look(root, memory, whole)
+    });
     Arc::clone(&finder.rows)
 }
 
@@ -415,11 +467,14 @@ pub(crate) fn complete(
     root: &Path,
     own: Vec<(Session, Option<Thread>)>,
     starting: &[Starting],
+    hidden: &[Thread],
 ) -> Vec<Session> {
     if !accounts::enabled() {
         return own.into_iter().map(|(session, _)| session).collect();
     }
-    joined(&rows(root), own, starting)
+    let rows = rows(root);
+    let rows = rows.iter().filter(|row| !hidden.contains(&row.thread()));
+    joined(&rows.cloned().collect::<Vec<_>>(), own, starting)
 }
 
 fn joined(

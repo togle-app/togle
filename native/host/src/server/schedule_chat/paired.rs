@@ -2,7 +2,6 @@
 use super::{Actor, Host, Offer, Request, Scope};
 use crate::reach_setup::Peer;
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
 use togle_session::{
     Schedule,
     schedules::{Create, chat::Reply},
@@ -18,7 +17,7 @@ pub(super) struct Permission {
 impl Host {
     pub(in crate::server) fn device_schedule_chat(
         &mut self,
-        folder: &Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &Peer<'_>,
         grant: Option<String>,
         account: String,
@@ -45,7 +44,7 @@ impl Host {
         let scope = Scope {
             actor: Actor::Phone(peer.pass.keys.device.clone()),
             account: Some(account),
-            folder: folder.to_owned(),
+            folder: folder.to_path_buf(),
             phone: Some(Permission {
                 channel: peer.connection.to_owned(),
                 assistant,

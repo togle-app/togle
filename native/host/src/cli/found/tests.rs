@@ -61,7 +61,7 @@ impl Home {
     }
 
     fn look(&self) -> Vec<Row> {
-        look(&self.root, &mut Heads::new())
+        look(&self.root, &mut Memory::default(), true)
     }
 }
 
@@ -198,6 +198,203 @@ fn codex_lists_what_a_person_started_and_skips_its_helpers() {
     let found = home.look();
     assert_eq!(titles(&found), ["A blue fence"]);
     assert!(found[0].continues && found[0].created > 0);
+}
+
+#[test]
+fn what_togle_checks_work_in_is_never_listed() {
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Codex);
+    let data = crate::codex::dev_home().unwrap();
+    let write_in = |thread: &str, words: &str, cwd: PathBuf| {
+        let name = format!("rollout-2026-12-20T10-00-00-{thread}.jsonl");
+        let meta = json!({"type": "session_meta", "payload": {"id": thread, "source": "cli",
+            "cwd": cwd, "timestamp": "2026-12-20T10:00:00Z"}});
+        let asked = json!({"type": "event_msg",
+            "payload": {"type": "user_message", "message": words}});
+        write(
+            &folder.join("sessions/2026/12/20").join(name),
+            &[meta, asked],
+        );
+    };
+    write_in(ONE, "Read the mail", data.join("reading"));
+    write_in(TWO, "Paint the fence", data.join("readings"));
+    assert_eq!(titles(&home.look()), ["Paint the fence"]);
+}
+
+#[test]
+fn a_look_each_minute_asks_about_the_whole() {
+    let (tell, looks) = std::sync::mpsc::channel();
+    let (mut finder, start) = (Finder::default(), Instant::now());
+    let mut seen = Vec::new();
+    for second in 0..=125 {
+        let now = start + Duration::from_secs(second);
+        loop {
+            let tell = tell.clone();
+            finder.poll(Path::new("unused"), now, move |_, _, whole| {
+                tell.send(whole).unwrap();
+                Vec::new()
+            });
+            if finder.work.is_none() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        seen.extend(looks.try_iter().map(|whole| (second, whole)));
+    }
+    let expected = (0..=124)
+        .step_by(4)
+        .map(|second| (second, second % 60 == 0));
+    assert_eq!(seen, expected.collect::<Vec<_>>());
+}
+
+/// A backup or a virus scanner can keep the index to itself for a moment.
+#[cfg(windows)]
+#[test]
+fn names_come_with_the_look_after_one_that_could_not_read_them() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Codex);
+    let file = folder
+        .join("sessions/2026/12/20")
+        .join(format!("rollout-2026-12-20T10-00-00-{ONE}.jsonl"));
+    write(
+        &file,
+        &[
+            json!({"type": "session_meta", "payload": {"id": ONE, "source": "cli",
+                "cwd": home.project, "timestamp": "2026-12-20T10:00:00Z"}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message",
+                "message": "Paint the fence"}}),
+        ],
+    );
+    let index = folder.join("session_index.jsonl");
+    write(&index, &[json!({"id": ONE, "thread_name": "A blue fence"})]);
+    // It is old enough to be remembered.
+    fs::File::options()
+        .write(true)
+        .open(&index)?
+        .set_modified(SystemTime::now() - Duration::from_secs(60))?;
+    let mut memory = Memory::default();
+    let mut title = || look(&home.root, &mut memory, false)[0].title.clone();
+    let held = fs::File::options().read(true).share_mode(0).open(&index)?;
+    assert_eq!(title(), "Paint the fence");
+    drop(held);
+    assert_eq!(title(), "A blue fence");
+    Ok(())
+}
+
+/// The same steps with a look that remembers the ones before it and with one
+/// that knows nothing. Both show the same, in the same order.
+#[test]
+fn a_look_that_remembers_finds_what_a_first_one_finds() -> Result<()> {
+    const FOUR: &str = "41234567-89ab-cdef-0123-456789abcdef";
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Codex);
+    let file = |day: &str, thread: &str| {
+        folder
+            .join("sessions")
+            .join(day)
+            .join(format!("rollout-2026-12-20T10-00-00-{thread}.jsonl"))
+    };
+    let begins = |thread: &str, words: &str| {
+        [
+            json!({"type": "session_meta", "payload": {"id": thread, "source": "cli",
+                "cwd": home.project, "timestamp": "2026-12-20T10:00:00Z"}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": words}}),
+        ]
+    };
+    let event = |kind: &str| {
+        let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+        json!({"type": "event_msg", "timestamp": now.to_rfc3339(), "payload": {"type": kind}})
+    };
+    let age = |path: &Path, days: u64| -> Result<()> {
+        let changed = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        let file = fs::File::options().write(true).open(path)?;
+        Ok(file.set_modified(changed)?)
+    };
+    let show = |rows: Vec<Row>| -> Vec<_> {
+        let session = |row: &Row| serde_json::to_value(row.session()).unwrap();
+        rows.iter()
+            .map(|row| (session(row), row.created, row.open.clone()))
+            .collect()
+    };
+    let mut memory = Memory::default();
+    // On Windows also how many files it asked, one of them the index.
+    let mut check = |whole: bool, asks: Option<usize>| {
+        #[cfg(windows)]
+        let before = ASKED.get();
+        let remembers = look(&home.root, &mut memory, whole);
+        #[cfg(windows)]
+        if let Some(asks) = asks {
+            assert_eq!(ASKED.get() - before, asks);
+        }
+        #[cfg(not(windows))]
+        let _ = asks;
+        let count = remembers.len();
+        assert_eq!(show(remembers), show(home.look()));
+        count
+    };
+    let (one, two) = (file("2026/12/20", ONE), file("2026/11/02", TWO));
+    let three = home.claude_file(THREE);
+    write(&one, &begins(ONE, "Paint the fence"));
+    write(&two, &begins(TWO, "Build a shed"));
+    write(&three, &[home.asked(THREE, "Plant tulips")]);
+    for (path, days) in [(&one, 3), (&two, 4), (&three, 5)] {
+        age(path, days)?;
+    }
+    assert_eq!(check(false, Some(4)), 3);
+    assert_eq!(check(false, Some(1)), 3);
+    // An old one goes on and comes to the front.
+    add(&two, &[event("task_started")]);
+    check(false, Some(2));
+    check(false, Some(2));
+    // A new file in an old folder, with an old time.
+    let four = file("2026/11/02", FOUR);
+    write(&four, &begins(FOUR, "Mow the lawn"));
+    age(&four, 6)?;
+    assert_eq!(check(false, Some(3)), 4);
+    age(&two, 4)?;
+    check(false, Some(2));
+    check(false, Some(1));
+    // Names come and change.
+    let index = folder.join("session_index.jsonl");
+    let named = |name: &str| json!({"id": ONE, "thread_name": name});
+    write(&index, &[named("Fence")]);
+    check(false, Some(1));
+    write(&index, &[named("Paint")]);
+    check(false, Some(1));
+    age(&index, 1)?;
+    check(false, Some(1));
+    add(&index, &[named("A blue fence")]);
+    check(false, Some(1));
+    #[cfg(windows)]
+    {
+        use std::{io::Write, os::windows::fs::OpenOptionsExt};
+        // Codex holds the lock and keeps the file open. The folder can show
+        // the old size until it closes the file.
+        let locks = folder.join("thread-writer-locks");
+        fs::create_dir(&locks)?;
+        let lock = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(locks.join(format!("{ONE}.lock")))?;
+        let mut writer = fs::File::options().append(true).open(&one)?;
+        for kind in ["task_started", "exec_approval_request", "task_complete"] {
+            writeln!(writer, "{}", event(kind))?;
+            check(false, Some(2));
+        }
+        drop((writer, lock));
+        check(false, None);
+        // The same without a lock. The look at the whole finds it.
+        age(&one, 3)?;
+        check(false, None);
+        let mut writer = fs::File::options().append(true).open(&one)?;
+        writeln!(writer, "{}", event("task_started"))?;
+        check(true, Some(5));
+    }
+    fs::remove_file(&four)?;
+    assert_eq!(check(false, None), 3);
+    Ok(())
 }
 
 fn hermes(home: &Path, rows: &[(&str, &str, &str, f64)], project: &Path) {
@@ -946,11 +1143,11 @@ fn this_computer_in_numbers() -> Result<()> {
         let counts: Result<Vec<_>> = Provider::ALL.into_iter().map(count).collect();
         Ok(format!(", {:?} of {:?}", counts?, Provider::ALL))
     })?;
-    let mut known = Heads::new();
+    let mut memory = Memory::default();
     let mut rows = Vec::new();
     for name in ["first look", "next look"] {
         timed(name, &mut || {
-            rows = look(root, &mut known);
+            rows = look(root, &mut memory, false);
             Ok(format!(", {} conversations", rows.len()))
         })?;
     }

@@ -569,11 +569,9 @@ impl Host {
         let action = match act {
             Act::Answer { request, text, .. } => {
                 let (request, question) = request.split_once(':').ok_or_else(|| told(CHANGED))?;
-                Action::CodexAnswer {
-                    session,
-                    request: number(request)?,
-                    answers: vec![(question.to_owned(), text.clone())],
-                }
+                let answers = [(question.to_owned(), text.clone())];
+                self.admit(false)?;
+                return self.journal(session)?.answer(number(request)?, &answers);
             }
             Act::Decide { request, allow, .. } => Action::CodexDecide {
                 session,
@@ -825,4 +823,25 @@ pub(super) fn action(
         note,
         need,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn an_answer_of_a_review_reaches_the_agent_once() -> Result<()> {
+    use crate::cli::scripted::{Cli, Mode};
+    let root = tempfile::tempdir()?;
+    let cli = Cli::new(Mode::Working);
+    let (mut host, _program) = crate::server::interactive::host_with(root.path(), cli)?;
+    let ask = serde_json::json!({"questions": [
+        {"question": "Which one?", "options": [{"label": "First"}]}]});
+    let request = host.cli[&7].asks_for("AskUserQuestion", ask);
+    let answer = Act::Answer {
+        request: format!("{request}:0"),
+        text: "First".into(),
+        seal: None,
+    };
+    host.carry_out(7, &answer, "", None, Vec::new())?;
+    assert!(host.cli[&7].chat().pending.is_empty());
+    assert!(host.carry_out(7, &answer, "", None, Vec::new()).is_err());
+    Ok(())
 }

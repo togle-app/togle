@@ -104,6 +104,19 @@ impl TaskPanel {
         }
     }
 
+    /// Every session that has an open task, with its computer. This is all
+    /// that [`Self::has_open_task`] looks at.
+    pub(crate) fn open_sessions(&self) -> impl Iterator<Item = (Option<&str>, u64)> {
+        let here = self.tasks.iter().filter(|task| !task.done);
+        let here = here.flat_map(|task| &task.sessions);
+        let there = self.shared.iter().filter_map(|task| {
+            let (session, _) = task.agent.as_ref()?;
+            let open = task.activity.status != TaskStatus::Resolved;
+            open.then_some((Some(task.host.as_str()), *session))
+        });
+        here.map(|session| (None, *session)).chain(there)
+    }
+
     /// Whether someone archived this session here.
     pub(crate) fn is_archived(&self, session: u64) -> bool {
         self.archived.contains(&session)

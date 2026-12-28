@@ -93,7 +93,7 @@ impl Host {
     #[cfg(feature = "reach-setup")]
     pub(super) fn continue_from_device(
         &mut self,
-        folder: &std::path::Path,
+        folder: &crate::reach_setup::SharedFolder,
         peer: &crate::reach_setup::Peer<'_>,
         note: &serde_json::Value,
         terminal: bool,
