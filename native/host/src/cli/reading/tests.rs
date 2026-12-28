@@ -331,7 +331,11 @@ fn a_codex_profile_without_a_known_mail_server_is_told_as_that() {
     let said = unlisted_with(other, Service::Email).unwrap();
     let mail = "Togle couldn’t identify an MCP server for mail in this profile’s Codex settings.";
     assert!(said.starts_with(mail), "{said}");
-    assert!(said.contains("a Gmail app can work in a Codex terminal and still be missing here"));
+    // Checks read Codex apps, so the words don't say that they are left off.
+    assert!(
+        said.ends_with("Review the profile’s MCP servers."),
+        "{said}"
+    );
     // A server with a name like this may or may not read mail, so the words
     // claim nothing about what it has.
     let bridge = "[mcp_servers.bridge]\ncommand = \"a\"\n";
@@ -345,7 +349,6 @@ fn a_codex_profile_without_a_known_mail_server_is_told_as_that() {
     let calendars =
         "Togle couldn’t identify an MCP server for calendars in this profile’s Codex settings.";
     assert!(said.starts_with(calendars), "{said}");
-    assert!(said.contains("a Google Calendar app can work"));
     let off = "[mcp_servers.gmail]\ncommand = \"a\"\nenabled = false\n";
     assert!(unlisted_with(off, Service::Email).is_some(), "it is off");
 
