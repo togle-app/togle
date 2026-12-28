@@ -1191,16 +1191,34 @@ pub enum Provider {
     Codex,
     Claude,
     Hermes,
+    Grok,
+    #[serde(rename = "agy", alias = "antigravity")]
+    Antigravity,
 }
 
 impl Provider {
-    pub const ALL: [Self; 3] = [Self::Codex, Self::Claude, Self::Hermes];
+    pub const ALL: [Self; 5] = [
+        Self::Codex,
+        Self::Claude,
+        Self::Hermes,
+        Self::Grok,
+        Self::Antigravity,
+    ];
+
+    /// Agents with a separate non-interactive worker for unattended tasks.
+    pub const WORKERS: [Self; 3] = [Self::Codex, Self::Claude, Self::Hermes];
+
+    pub fn interactive_only(self) -> bool {
+        matches!(self, Self::Grok | Self::Antigravity)
+    }
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Hermes => "hermes",
+            Self::Grok => "grok",
+            Self::Antigravity => "agy",
         }
     }
 
@@ -1209,14 +1227,18 @@ impl Provider {
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
             Self::Hermes => "Hermes",
+            Self::Grok => "Grok",
+            Self::Antigravity => "Antigravity CLI",
         }
     }
 
-    pub fn home_variable(self) -> &'static str {
+    pub fn home_variable(self) -> Option<&'static str> {
         match self {
-            Self::Codex => "CODEX_HOME",
-            Self::Claude => "CLAUDE_CONFIG_DIR",
-            Self::Hermes => "HERMES_HOME",
+            Self::Codex => Some("CODEX_HOME"),
+            Self::Claude => Some("CLAUDE_CONFIG_DIR"),
+            Self::Hermes => Some("HERMES_HOME"),
+            Self::Grok => Some("GROK_HOME"),
+            Self::Antigravity => None,
         }
     }
 }
@@ -1291,22 +1313,33 @@ impl LocalSetup {
     /// What new work starts with.
     pub fn defaults(&self) -> launch::Defaults<'_> {
         launch::Defaults {
-            offered: self.background_profiles(),
+            offered: self.interactive_profiles(),
             chosen: self.defaults.as_deref().unwrap_or_default(),
         }
     }
 
-    /// The profiles that new work can start with.
+    /// The installed profiles available in New session and quick tasks.
+    pub fn interactive_profiles(&self) -> Vec<&AgentProfile> {
+        self.profiles
+            .iter()
+            .filter(|profile| self.runs(profile))
+            .collect()
+    }
+
+    /// Profiles with an unattended worker for schedules and service checks.
     pub fn background_profiles(&self) -> Vec<&AgentProfile> {
-        let offered = self.profiles.iter();
-        offered.filter(|profile| self.runs(profile)).collect()
+        self.profiles
+            .iter()
+            .filter(|p| !p.provider.interactive_only() && self.runs(p))
+            .collect()
     }
 
     /// The same with the hidden ones at the end, for work that has a profile
     /// already.
     pub fn known_profiles(&self) -> Vec<&AgentProfile> {
         let all = self.profiles.iter().chain(&self.hidden);
-        all.filter(|profile| self.runs(profile)).collect()
+        all.filter(|p| !p.provider.interactive_only() && self.runs(p))
+            .collect()
     }
 
     fn runs(&self, profile: &AgentProfile) -> bool {

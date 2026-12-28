@@ -251,7 +251,7 @@ mod tests {
         for name in crate::local::ambient_credentials() {
             command.env_remove(name);
         }
-        command.env(provider.home_variable(), directory.path());
+        command.env(provider.home_variable().unwrap(), directory.path());
         let output = command.arg("--version").output().unwrap();
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains(&release.version));

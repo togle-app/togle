@@ -238,7 +238,7 @@ impl Journal {
             &resume.folder
         } else {
             match state.launch.as_ref().context("Unknown agent sign-in")? {
-                Launch::Codex(launch) => launch.goal_folder()?,
+                Launch::Codex(launch) | Launch::Antigravity(launch) => launch.goal_folder()?,
                 Launch::Hermes(launch) => launch.goal_folder()?,
             }
         };

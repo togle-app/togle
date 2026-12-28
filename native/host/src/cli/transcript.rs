@@ -13,6 +13,11 @@ use std::{
 };
 
 mod activity;
+mod agy;
+mod grok;
+pub(super) use agy::file as agy_file;
+pub(super) use grok::file as grok_file;
+pub(super) use owner::agy_thread;
 pub(super) mod claude;
 mod count;
 mod hermes;
@@ -62,6 +67,8 @@ struct Cursor {
     end: Option<review::End>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hermes_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    grok_reply: String,
 }
 
 impl Progress {
@@ -192,6 +199,38 @@ pub(super) fn now() -> u64 {
         .unwrap_or_default()
 }
 
+/// Only open provider databases and their ordinary sidecars in place.
+/// Never create a store, migrate it, or open a linked WAL from elsewhere.
+fn database(path: &std::path::Path) -> Result<rusqlite::Connection> {
+    use rusqlite::{Connection, OpenFlags};
+    let parent = path
+        .parent()
+        .context("Missing database folder")?
+        .canonicalize()?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("Invalid database name")?;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let file = parent.join(format!("{name}{suffix}"));
+        match file.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_file() && file.canonicalize()?.parent() == Some(&parent),
+                "Unexpected agent history location"
+            ),
+            Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let db = Connection::open_with_flags(
+        parent.join(name),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.busy_timeout(Duration::from_millis(30))?;
+    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+    Ok(db)
+}
+
 struct Read {
     source: ResumeRecord,
     cursor: Cursor,
@@ -218,7 +257,8 @@ impl Read {
         };
         match read.source.binding.provider {
             Provider::Hermes => hermes::read(&mut read)?,
-            Provider::Claude | Provider::Codex => {
+            Provider::Antigravity => agy::read(&mut read)?,
+            Provider::Grok | Provider::Claude | Provider::Codex => {
                 jsonl::read(&mut read)?;
                 // The conversation goes on without these figures.
                 let _ = count::earlier(&read.source, &mut read.cursor);
@@ -240,7 +280,7 @@ impl Launch {
         read: impl FnOnce(ResumeRecord) -> Option<Read>,
     ) -> Option<Read> {
         match self {
-            Self::Codex(launch) => launch.active(locks, read),
+            Self::Codex(launch) | Self::Antigravity(launch) => launch.active(locks, read),
             Self::Hermes(launch) => launch.active().and_then(read),
         }
     }
@@ -249,6 +289,7 @@ impl Launch {
         let tail = port.successful_exit_tail()?;
         match self {
             Self::Codex(launch) => launch.resolve(&tail, port.activity().1),
+            Self::Antigravity(_) => None,
             Self::Hermes(launch) => launch.resolve(&tail),
         }
     }
@@ -344,7 +385,7 @@ impl State {
             if self.launch.is_none() || !self.follow.search.due(sign, Instant::now()) {
                 return;
             }
-            if let Some(Launch::Codex(launch)) = &mut self.launch {
+            if let Some(Launch::Codex(launch) | Launch::Antigravity(launch)) = &mut self.launch {
                 launch.runs_in(port, pid);
             }
         } else if let Some((last, previous)) = self.follow.last {

@@ -27,7 +27,11 @@ fn eligible(role: DeviceKind, manager: bool, provider: Provider) -> bool {
     controller
         && matches!(
             provider,
-            Provider::Claude | Provider::Codex | Provider::Hermes
+            Provider::Claude
+                | Provider::Codex
+                | Provider::Hermes
+                | Provider::Grok
+                | Provider::Antigravity
         )
 }
 
@@ -264,7 +268,7 @@ mod tests {
     use super::*;
     #[test]
     fn phones_and_managers_can_continue_each_verified_cli() {
-        for provider in [Provider::Codex, Provider::Claude, Provider::Hermes] {
+        for provider in Provider::ALL {
             assert!(eligible(DeviceKind::Phone, false, provider));
             assert!(eligible(DeviceKind::Computer, true, provider));
             assert!(!eligible(DeviceKind::Computer, false, provider));

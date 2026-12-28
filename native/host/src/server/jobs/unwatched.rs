@@ -39,7 +39,7 @@ fn a_letter_gets_no_more_than_the_reading_tools() -> Result<()> {
     fs::write(root.join("isolated-test"), b"")?;
     let agent = pretend(dir.path(), "pretend-agent");
     let mut child = Command::new(env::current_exe()?);
-    for provider in Provider::ALL {
+    for provider in Provider::WORKERS {
         let place = dir.path().join(provider.key());
         fs::create_dir(&place)?;
         let own = place.join(agent.file_name().context("No name")?);
@@ -75,6 +75,7 @@ impl Rig {
         let home = local::home(provider, &profile.id)?;
         fs::write(home.join("auth.json"), b"{}")?;
         match provider {
+            Provider::Grok | Provider::Antigravity => unreachable!(),
             Provider::Codex => fs::write(
                 home.join("config.toml"),
                 "sandbox_mode = \"danger-full-access\"\n[mcp_servers.gmail]\ncommand = \"a\"\n[mcp_servers.files]\ncommand = \"b\"\n",
@@ -142,7 +143,7 @@ fn exercise(root: &Path) -> Result<()> {
 
 fn letters(rig: &mut Rig) -> Result<()> {
     let now = crate::workspace::now();
-    for provider in Provider::ALL {
+    for provider in Provider::WORKERS {
         let profile = rig.profile(provider, provider.key())?;
         let folder = rig.folder.clone();
         let job =

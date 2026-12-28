@@ -126,7 +126,10 @@ fn a_remote_group_can_launch_only_a_new_profile_and_requires_an_explicit_choice_
         let mut choice = None;
         load(&mut remote, &mut choice, Some(access), session);
         assert!(matches!(choice, Some(Choice::Profile(..))));
-        assert_eq!((remote.profiles().len(), remote.recipients().len()), (3, 0));
+        assert_eq!(
+            (remote.profiles().len(), remote.recipients().len()),
+            (Provider::ALL.len(), 0)
+        );
         let invalid = Choice::Profile(Provider::Hermes, "changed".into());
         for item in [invalid, Choice::Remote("1".into())] {
             assert!(remote.submit(&mut |_| unreachable!(), &item).is_err());

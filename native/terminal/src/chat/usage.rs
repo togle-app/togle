@@ -16,8 +16,8 @@ pub(super) struct Figures {
 
 impl Figures {
     pub fn follow(&mut self, session: &Session, view: Option<&Chat>) {
-        let hermes = provider(session) == Provider::Hermes;
-        self.expected = !hermes && session.background_job.is_none();
+        let reports = !matches!(provider(session), Provider::Hermes | Provider::Antigravity);
+        self.expected = reports && session.background_job.is_none();
         if let Some(view) = view {
             self.usage.clone_from(&view.usage);
         }

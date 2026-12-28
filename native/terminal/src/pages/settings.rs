@@ -109,7 +109,7 @@ impl Section {
                 "assistant name cli profile normal chat workspace suggestions skills shortcuts worker access memory preferences computer model"
             }
             Self::Profiles => {
-                "claude code codex hermes antigravity custom command sign in account default launch install update remove"
+                "claude code codex hermes grok agy antigravity custom command sign in account default launch install update remove"
             }
             Self::Terminal => {
                 "font text size shell powershell zsh task subject grouping agent start tabs palette colors previous sessions work together works with tools mcp messages"

@@ -85,7 +85,10 @@ impl Reading {
                         account: match provider {
                             Provider::Codex => accounts::codex(&home),
                             // Claude Code says it with its limits.
-                            Provider::Claude | Provider::Hermes => None,
+                            Provider::Claude
+                            | Provider::Hermes
+                            | Provider::Grok
+                            | Provider::Antigravity => None,
                         },
                     },
                 ));

@@ -238,7 +238,7 @@ pub(super) fn now(home: &Path, provider: Provider, thread: &str) -> Option<Open>
             commands: false,
             job: None,
         }),
-        Provider::Hermes => None,
+        Provider::Hermes | Provider::Grok | Provider::Antigravity => None,
     }
 }
 

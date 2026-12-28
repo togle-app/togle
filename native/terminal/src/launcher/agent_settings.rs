@@ -314,7 +314,10 @@ impl<'a> Roster<'a> {
 
     /// What someone can add here, with the words for it.
     fn kinds(&self) -> Vec<(String, Kind)> {
-        let installed = self.programs.iter().filter(|program| program.installed);
+        let installed = self
+            .programs
+            .iter()
+            .filter(|program| program.installed && program.provider.home_variable().is_some());
         let mut kinds: Vec<_> = installed
             .map(|program| {
                 let provider = program.provider;
@@ -558,6 +561,13 @@ fn sign_in_row(provider: Provider, id: &str, roster: &Roster<'_>) -> Option<Line
         (_, false) => return None,
         (Provider::Claude, true) => row
             .note("Claude signs in through a terminal of its own.")
+            .end(button("Sign in", false))
+            .into(),
+        (Provider::Grok | Provider::Antigravity, true) => row
+            .note(format!(
+                "{} opens its own sign-in terminal.",
+                provider.label()
+            ))
             .end(button("Sign in", false))
             .into(),
         (Provider::Hermes, true) => row

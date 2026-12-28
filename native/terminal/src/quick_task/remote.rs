@@ -487,7 +487,10 @@ mod tests {
                 create_tasks: allow,
                 ..setup()
             });
-            assert_eq!((remote.recipients().len(), remote.profiles().len()), (1, 3));
+            assert_eq!(
+                (remote.recipients().len(), remote.profiles().len()),
+                (1, Provider::ALL.len())
+            );
             let mut choice = Some(Choice::Profile(Provider::Hermes, "one".into()));
             let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
             let path = file.to_path_buf();

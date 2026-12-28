@@ -14,6 +14,7 @@ fn place(frame: &Frame, lines: &[String], provider: Provider) -> Option<Range<us
             codex(frame, lines, (usize::from(col), usize::from(row)))
         }
         Provider::Hermes => hermes::place(lines),
+        Provider::Grok | Provider::Antigravity => None,
     }
 }
 
@@ -21,6 +22,9 @@ fn place(frame: &Frame, lines: &[String], provider: Provider) -> Option<Range<us
 /// from other text, for example while a question takes its place.
 pub(in crate::cli) fn draft(frame: &Frame, provider: Provider) -> Option<String> {
     let lines = rows(frame);
+    if provider.interactive_only() {
+        return super::interactive::draft(frame, &lines, provider);
+    }
     let place = place(frame, &lines, provider)?;
     // Claude Code can hide the cursor and draw one of its own.
     match frame.cursor {
@@ -85,6 +89,9 @@ pub(in crate::cli) fn holds(
                             && expected.ends_with(draft)
                 }
                 Provider::Hermes => hermes::shortened(draft, message),
+                Provider::Grok | Provider::Antigravity => {
+                    super::interactive::shortened(draft, message, provider)
+                }
             })
 }
 
@@ -142,7 +149,7 @@ pub(in crate::cli) fn works(frame: &Frame, provider: Provider) -> bool {
                         && line.to_lowercase().contains("esc to interrupt)")
                 })
         }
-        Provider::Hermes => false,
+        Provider::Hermes | Provider::Grok | Provider::Antigravity => false,
     }
 }
 

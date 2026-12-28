@@ -40,7 +40,11 @@ impl Program {
 }
 
 fn folder(home: &Path) -> Option<PathBuf> {
-    let locks = home.join("thread-writer-locks");
+    lock_folder(home, "thread-writer-locks")
+}
+
+fn lock_folder(home: &Path, name: &str) -> Option<PathBuf> {
+    let locks = home.join(name);
     (locks.symlink_metadata().ok()?.is_dir()
         && locks.canonicalize().ok()?.parent()? == home.canonicalize().ok()?)
     .then_some(locks)
@@ -57,7 +61,25 @@ pub(in crate::cli) fn thread<T>(
     locks: &mut Vec<String>,
     accept: impl FnOnce(String) -> Option<T>,
 ) -> Option<T> {
-    let folder = folder(home)?;
+    owned_thread(folder(home)?, program, locks, accept)
+}
+
+/// AGY holds a presence lock in its own account for the active conversation.
+pub(in crate::cli) fn agy_thread<T>(
+    home: &Path,
+    program: Program,
+    locks: &mut Vec<String>,
+    accept: impl FnOnce(String) -> Option<T>,
+) -> Option<T> {
+    owned_thread(lock_folder(home, "presence")?, program, locks, accept)
+}
+
+fn owned_thread<T>(
+    folder: PathBuf,
+    program: Program,
+    locks: &mut Vec<String>,
+    accept: impl FnOnce(String) -> Option<T>,
+) -> Option<T> {
     if !program.runs() {
         return None;
     }

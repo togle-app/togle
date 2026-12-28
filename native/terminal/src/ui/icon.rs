@@ -2,7 +2,6 @@
 //! An egui context owns each decoded texture, including after surface recreation.
 use egui::{Color32, Context, Id, Rect, TextureHandle, Ui, pos2};
 use image::imageops::{FilterType, resize};
-use togle_session::Provider;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub enum Icon {
@@ -30,16 +29,6 @@ pub enum Icon {
     Slash,
     Refresh,
     Sparkle,
-}
-
-impl From<Provider> for Icon {
-    fn from(provider: Provider) -> Self {
-        match provider {
-            Provider::Claude => Self::Claude,
-            Provider::Codex => Self::Codex,
-            Provider::Hermes => Self::Hermes,
-        }
-    }
 }
 
 macro_rules! icon {

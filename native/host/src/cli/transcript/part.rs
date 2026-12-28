@@ -27,7 +27,9 @@ impl Read {
         let mut messages = Vec::new();
         loop {
             let start = self.cursor.offset;
-            if self.source.binding.provider == Provider::Hermes {
+            if self.source.binding.provider == Provider::Antigravity {
+                super::agy::read(self)?;
+            } else if self.source.binding.provider == Provider::Hermes {
                 hermes::read(self)?;
             } else {
                 jsonl::read(self)?;
@@ -51,7 +53,10 @@ fn read(source: &ResumeRecord, from: u64, until: Option<u64>) -> Result<(Vec<Mes
         more: false,
         until,
     };
-    if source.binding.provider == Provider::Hermes {
+    if matches!(
+        source.binding.provider,
+        Provider::Hermes | Provider::Antigravity
+    ) {
         input.cursor.offset = from.saturating_sub(1);
     } else if from > 0 {
         let mut file = File::open(source.file()?)?;
@@ -81,8 +86,15 @@ struct Part {
 impl Part {
     /// The newest records that begin before `until`, enough for a page.
     fn before(source: &ResumeRecord, until: Option<u64>) -> Result<Self> {
-        let mut part = if source.binding.provider == Provider::Hermes {
-            let from = hermes::back(source, until, ROWS)?;
+        let mut part = if matches!(
+            source.binding.provider,
+            Provider::Hermes | Provider::Antigravity
+        ) {
+            let from = if source.binding.provider == Provider::Antigravity {
+                super::agy::back(source, until, ROWS)?
+            } else {
+                hermes::back(source, until, ROWS)?
+            };
             let (messages, cursor) = read(source, from, until)?;
             Self {
                 messages,

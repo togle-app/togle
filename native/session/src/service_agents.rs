@@ -21,7 +21,7 @@ pub fn account(title: &str, service: Option<Service>) -> String {
         parts.remove(0);
     }
     let provider = |name: &str| {
-        Provider::ALL
+        Provider::WORKERS
             .iter()
             .any(|provider| provider.label() == name)
     };

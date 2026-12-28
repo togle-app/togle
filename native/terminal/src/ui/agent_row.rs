@@ -14,6 +14,10 @@ pub fn provider_for(program: &str) -> Option<Provider> {
         "claude" | "claude-code" | "claude code" => Some(Provider::Claude),
         "codex" => Some(Provider::Codex),
         "hermes" => Some(Provider::Hermes),
+        "grok" | "grok-build" | "grok build" => Some(Provider::Grok),
+        "agy" | "antigravity" | "antigravity-cli" | "antigravity cli" => {
+            Some(Provider::Antigravity)
+        }
         _ => None,
     }
 }

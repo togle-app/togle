@@ -75,7 +75,7 @@ impl Counter {
                 return;
             }
             Provider::Claude if !text.contains("input_tokens") => return,
-            Provider::Hermes => return,
+            Provider::Hermes | Provider::Grok | Provider::Antigravity => return,
             _ => {}
         }
         let Ok(row) = serde_json::from_str::<serde_json::Value>(text) else {

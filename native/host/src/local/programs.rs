@@ -46,11 +46,13 @@ fn external(provider: Provider) -> Option<PathBuf> {
             return Some(configured);
         }
     }
-    installed(provider, &usual_folders()).or_else(|| {
-        accounts::enabled()
-            .then(|| installed(provider, &terminal_folders()))
-            .flatten()
-    })
+    installed(provider, &usual_folders())
+        .or_else(|| installed(provider, &super::directory::folders_of(provider.key())))
+        .or_else(|| {
+            accounts::enabled()
+                .then(|| installed(provider, &terminal_folders()))
+                .flatten()
+        })
 }
 
 fn installed(provider: Provider, folders: &[PathBuf]) -> Option<PathBuf> {
@@ -254,7 +256,7 @@ fn npm_executable(provider: Provider, root: &Path) -> Option<PathBuf> {
             }
             scope.join(package)
         }
-        Provider::Hermes => return None,
+        Provider::Hermes | Provider::Grok | Provider::Antigravity => return None,
     };
     is_executable(&path).then_some(path)
 }

@@ -1,4 +1,4 @@
-//! Accounts the person already uses with Claude Code, Codex and Hermes. A
+//! Accounts the person already uses with local agents. A
 //! note in Togle's own data points to the folder that the agent uses, so the
 //! same sign-in, settings and conversations appear here. Togle reads such a
 //! folder. Only the agent itself writes to it.
@@ -24,6 +24,16 @@ pub(crate) fn enabled() -> bool {
         Some(value) => value == "1",
         None => !cfg!(debug_assertions),
     }
+}
+
+/// Packaged Dev can be opened without the development shell. In that
+/// case offer the installed interactive CLIs without scanning other accounts
+/// or importing conversations started outside Togle.
+pub(crate) fn interactive_enabled() -> bool {
+    enabled()
+        || (!cfg!(test)
+            && option_env!("TOGLE_NATIVE_PACKAGED_DEV_SERVICES").is_some()
+            && std::env::var_os("TOGLE_NATIVE_FIND_AGENTS").is_none())
 }
 
 /// A rename and a new search must not choose the same name.
@@ -92,7 +102,7 @@ impl Person {
                 .into(),
             named: Provider::ALL
                 .into_iter()
-                .filter_map(|provider| Some((provider, folder(provider.home_variable())?)))
+                .filter_map(|provider| Some((provider, folder(provider.home_variable()?)?)))
                 .collect(),
         })
     }
@@ -102,6 +112,8 @@ impl Person {
             Provider::Claude => self.home.join(".claude"),
             Provider::Codex => self.home.join(".codex"),
             Provider::Hermes => self.hermes.clone(),
+            Provider::Grok => self.home.join(".grok"),
+            Provider::Antigravity => self.home.join(".gemini/antigravity-cli"),
         }
     }
 
@@ -175,6 +187,8 @@ fn holds(provider: Provider, folder: &Path) -> bool {
         Provider::Claude => &[".credentials.json", ".claude.json", "projects"],
         Provider::Codex => &["auth.json", "config.toml", "sessions"],
         Provider::Hermes => &["auth.json", "config.yaml", "state.db"],
+        Provider::Grok => &["auth.json", "config.toml", "sessions"],
+        Provider::Antigravity => &["settings.json", "conversations"],
     };
     folder.is_dir() && names.iter().any(|name| folder.join(name).exists())
 }
@@ -252,13 +266,26 @@ pub(crate) fn same(first: &Path, second: &Path) -> bool {
 
 /// Notes the accounts that appeared since the last look.
 pub(crate) fn refresh(root: &Path) -> Result<()> {
-    if !enabled() {
+    if !interactive_enabled() {
         return Ok(());
     }
     let Some(person) = Person::here() else {
         return Ok(());
     };
-    let places = person.places(|provider| super::executable(provider).is_some());
+    let installed = |provider| super::executable(provider).is_some();
+    let places = if enabled() {
+        person.places(installed)
+    } else {
+        Provider::ALL
+            .into_iter()
+            .filter(|p| p.interactive_only() && installed(*p))
+            .map(|provider| Place {
+                provider,
+                folder: person.ordinary(provider),
+                kind: Kind::Ordinary,
+            })
+            .collect()
+    };
     register(root, &places)
 }
 

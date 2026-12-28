@@ -349,7 +349,7 @@ Togle supplies its [session tools](../docs/geni.md#let-two-sessions-work-togethe
 
 With `TOGLE_NATIVE_FIND_AGENTS=1` the host finds the agent programs and accounts of this computer, and Sessions lists their saved and running conversations. Togle reads each conversation from the record its agent keeps. It never copies or changes that record. **Continue here** resumes a saved conversation in Togle's own terminal. A conversation that is open in another window stays read only until it is closed there.
 
-`npm run dev:live`, `native/dev.ps1`, `native/dev.sh` and the watched VPS worker turn on `TOGLE_NATIVE_FIND_AGENTS` and `TOGLE_NATIVE_SHARE_ALL`. Set either one to `0` in `dist-dev/tools.env` before you start the Dev stack to keep it closed. A host that you start yourself from a debug build leaves both off, so tests never read real sessions. Release builds turn on both. A headless release host shares all projects only when you set `TOGLE_NATIVE_SHARE_ALL=1`.
+`npm run dev:live`, `native/dev.ps1`, `native/dev.sh` and the watched VPS worker turn on `TOGLE_NATIVE_FIND_AGENTS` and `TOGLE_NATIVE_SHARE_ALL`. Set either one to `0` in `dist-dev/tools.env` before you start the Dev stack to keep it closed. A host that you start yourself from a debug build leaves both off, so tests never read real sessions. A packaged Dev app with bundled service settings also offers installed Grok and Antigravity CLI accounts for interactive sessions unless you explicitly set `TOGLE_NATIVE_FIND_AGENTS=0`. It does not import their external conversations. Release builds turn on both. A headless release host shares all projects only when you set `TOGLE_NATIVE_SHARE_ALL=1`.
 
 ## Device enrollment
 

@@ -1536,7 +1536,7 @@ impl Host {
             }
             Action::SignInProfile { provider, id } => {
                 let args: &[&str] = match provider {
-                    Provider::Codex => &["login"],
+                    Provider::Codex | Provider::Grok | Provider::Antigravity => &["login"],
                     Provider::Claude => &["auth", "login"],
                     Provider::Hermes => &["setup"],
                 };

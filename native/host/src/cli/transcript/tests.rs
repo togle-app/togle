@@ -7,10 +7,10 @@ use std::{
 };
 use togle_session::{ChatMessage, ImageAttachment};
 
-const ID: &str = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
-const OTHER: &str = "01234567-89ab-cdef-0123-456789abcdef";
+pub(super) const ID: &str = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+pub(super) const OTHER: &str = "01234567-89ab-cdef-0123-456789abcdef";
 
-fn input(home: &Path, provider: Provider, thread: &str) -> Result<Read> {
+pub(super) fn input(home: &Path, provider: Provider, thread: &str) -> Result<Read> {
     let source = ResumeRecord::new(
         thread.into(),
         home.canonicalize()?,
@@ -1374,5 +1374,79 @@ fn codex_commentary_never_looks_like_a_final_answer() -> Result<()> {
     assert_eq!(chat.merge(read.messages), turn::Update::Clear);
     assert_eq!(chat.messages.len(), 1);
     assert_eq!(chat.messages[0].text, "Result");
+    Ok(())
+}
+
+#[test]
+fn grok_rejoins_chunks_across_a_restart_and_checks_the_project_and_session() -> Result<()> {
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let mut read = input(&home, Provider::Grok, ID)?;
+    let folder = home.join("sessions/bucket").join(ID);
+    fs::create_dir_all(&folder)?;
+    let summary = folder.join("summary.json");
+    fs::write(
+        &summary,
+        json!({"info":{"id":ID,"cwd":home},"current_model_id":"grok-build"}).to_string(),
+    )?;
+    fs::write(
+        folder.join("signals.json"),
+        r#"{"contextTokensUsed":70,"contextWindowTokens":200}"#,
+    )?;
+    let mut log = fs::File::create(folder.join("updates.jsonl"))?;
+    assert!(grok::file(&home, &folder, ID).is_err());
+    let path = grok::file(&home, &home, ID)?;
+    grok::usage(&path, &mut read.cursor);
+    let mut reader = fs::File::open(&path)?;
+    let row = |kind: &str, text: &str| {
+        json!({
+            "method":"session/update","params":{"sessionId":ID,"update":{
+                "sessionUpdate":kind,"content":{"type":"text","text":text}
+            }}
+        })
+    };
+    for (kind, text) in [
+        ("user_message_chunk", "question"),
+        ("agent_thought_chunk", "private"),
+        ("tool_call", "command"),
+        ("tool_call_update", "output"),
+        ("agent_message_chunk", "hello "),
+    ] {
+        writeln!(log, "{}", row(kind, text))?;
+    }
+    write!(log, "{}", row("agent_message_chunk", "world"))?;
+    jsonl::append(&mut read, &mut reader)?;
+    assert_eq!(read.messages.len(), 2);
+    assert!(read.messages[0].user);
+    assert_eq!(read.messages[0].text, "question");
+    assert_eq!(read.messages[1].phase, turn::Phase::Progress);
+    read.messages.clear();
+    read.cursor = serde_json::from_slice(&serde_json::to_vec(&read.cursor)?)?;
+    writeln!(log)?;
+    writeln!(
+        log,
+        "{}",
+        json!({"method":"_x.ai/session/update","params":{"sessionId":ID,
+        "update":{"sessionUpdate":"turn_completed","usage":{"totalTokens":33},"prompt_id":"turn-1"}}})
+    )?;
+    jsonl::append(&mut read, &mut reader)?;
+    jsonl::append(&mut read, &mut reader)?;
+    assert_eq!(read.messages.len(), 1);
+    assert_eq!(read.messages[0].text, "hello world");
+    assert_eq!(read.messages[0].phase, turn::Phase::Final);
+    let usage = read.cursor.usage.snapshot();
+    assert_eq!(usage.session_tokens, Some(33));
+    assert_eq!(usage.context.unwrap().used, 70);
+    assert_eq!(usage.model.unwrap().model, "grok-build");
+    let mut wrong = row("agent_message_chunk", "another session");
+    wrong["params"]["sessionId"] = json!(OTHER);
+    writeln!(log, "{wrong}")?;
+    assert!(jsonl::append(&mut read, &mut reader).is_err());
+    fs::write(
+        &summary,
+        json!({"info":{"id":OTHER,"cwd":home}}).to_string(),
+    )?;
+    assert!(grok::file(&home, &home, ID).is_err());
     Ok(())
 }

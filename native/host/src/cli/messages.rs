@@ -566,13 +566,13 @@ impl Journal {
                 "Codex did not confirm the image. Check Terminal before retrying.",
             )?;
         }
-        if let Some(text) = input.hermes_editor {
+        if let Some((provider, text)) = input.confirm {
             write(revision, format!("\x1b[200~{text}\x1b[201~").into_bytes())?;
             revision = self.await_editor(
                 revision,
                 deadline,
-                |frame| prompt::hermes_echo(frame, &text),
-                "Hermes did not show the expected message. Check Terminal before retrying.",
+                |frame| prompt::echoed(frame, provider, &text),
+                "The agent did not show the expected message. Check Terminal before retrying.",
             )?;
         }
         write(revision, input.submit)?;

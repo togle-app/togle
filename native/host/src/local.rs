@@ -213,6 +213,10 @@ pub fn setup() -> Result<LocalSetup> {
     let mut profiles = Vec::new();
     for provider in Provider::ALL {
         let (executable, managed) = programs::agent(provider);
+        let listed = read_profiles(provider)?;
+        if provider.interactive_only() && executable.is_none() && listed.is_empty() {
+            continue;
+        }
         agents.push(InstalledAgent {
             provider,
             executable,
@@ -222,7 +226,7 @@ pub fn setup() -> Result<LocalSetup> {
             install_progress: None,
             install_error: None,
         });
-        profiles.extend(read_profiles(provider)?);
+        profiles.extend(listed);
     }
     let mut setup = LocalSetup {
         agents,
@@ -306,6 +310,10 @@ pub(crate) fn profile_account(key: &str) -> TaskAccount {
 }
 
 pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentProfile> {
+    ensure!(
+        id.is_some() || provider.home_variable().is_some(),
+        "Antigravity CLI uses the account signed in on this computer"
+    );
     let name = name.trim();
     ensure!(
         !name.is_empty() && name.chars().count() <= 60 && !name.chars().any(char::is_control),
@@ -574,6 +582,8 @@ fn is_credential(name: &OsStr) -> bool {
         "CLAUDE_CODE_AUTH",
         "CLAUDE_CONFIG_DIR",
         "HERMES_",
+        "GROK_",
+        "XAI_",
         "OPENROUTER_",
         "NOUS_",
     ]
@@ -594,6 +604,8 @@ mod tests {
             "openrouter_api_key",
             "HERMES_MODEL_API_KEY",
             "HERMES_YOLO_MODE",
+            "GROK_HOME",
+            "XAI_TOKEN",
             "FIREWORKS_API_KEY",
             "NOUS_PORTAL_TOKEN",
         ] {

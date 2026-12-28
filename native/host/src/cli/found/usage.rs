@@ -127,7 +127,8 @@ impl Figures {
                 "\"turn_context\"",
                 "\"thread_settings_applied\"",
             ],
-            Provider::Hermes => &[],
+            Provider::Grok => &["\"turn_completed\""],
+            Provider::Hermes | Provider::Antigravity => &[],
         };
         std::str::from_utf8(line).is_ok_and(|line| words.iter().any(|word| line.contains(word)))
     }
@@ -137,7 +138,37 @@ impl Figures {
         match provider {
             Provider::Claude => self.claude(row),
             Provider::Codex => self.codex(row, thread),
-            Provider::Hermes => {}
+            Provider::Grok => {
+                let update = &row["params"]["update"];
+                if row["params"]["sessionId"] == thread
+                    && update["sessionUpdate"] == "turn_completed"
+                    && let Some(id) = update["prompt_id"]
+                        .as_str()
+                        .filter(|id| !id.is_empty() && id.len() <= 128)
+                    && let Some(tokens) = update["usage"]["totalTokens"].as_u64()
+                {
+                    self.messages.add(id, tokens);
+                }
+            }
+            Provider::Hermes | Provider::Antigravity => {}
+        }
+    }
+
+    pub(in crate::cli) fn grok(&mut self, summary: &Value, signals: &Value) {
+        if let Some(model) = model_name(&summary["current_model_id"])
+            .or_else(|| model_name(&signals["primaryModelId"]))
+        {
+            self.model = Some(AgentModel {
+                model,
+                effort: effort(&summary["reasoning_effort"]),
+                fast: false,
+            });
+        }
+        if let Some(used) = signals["contextTokensUsed"].as_u64() {
+            self.context = Some(Context {
+                used: Some(used),
+                capacity: signals["contextWindowTokens"].as_u64().unwrap_or(0),
+            });
         }
     }
 

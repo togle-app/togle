@@ -108,16 +108,16 @@ impl Known {
 
 /// Whether a program with this name is an agent that Togle knows.
 pub(crate) fn is_agent(name: &str) -> bool {
-    let providers = [Provider::Codex, Provider::Claude, Provider::Hermes];
+    let providers = Provider::ALL;
     providers.iter().any(|provider| provider.key() == name)
         || KNOWN.iter().any(|known| known.program() == name)
 }
 
 /// The folder of a known program outside the search path.
-fn folders_of(program: &str) -> Vec<PathBuf> {
+pub(super) fn folders_of(program: &str) -> Vec<PathBuf> {
     #[cfg(windows)]
     if program == "agy"
-        && super::accounts::enabled()
+        && super::accounts::interactive_enabled()
         && let Some(data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
         && data.is_absolute()
     {
@@ -127,7 +127,10 @@ fn folders_of(program: &str) -> Vec<PathBuf> {
         .iter()
         .find(|known| known.program() == program && !known.folder.is_empty());
     known
-        .filter(|_| super::accounts::enabled())
+        .filter(|_| {
+            super::accounts::enabled()
+                || (matches!(program, "grok" | "agy") && super::accounts::interactive_enabled())
+        })
         .and_then(|known| Some(programs::person()?.join(known.folder)))
         .into_iter()
         .collect()
@@ -153,6 +156,33 @@ struct Saved {
     hidden: Vec<String>,
     #[serde(default)]
     providers: Vec<Provider>,
+}
+
+/// The original terminal-only entries. Keep a person's explicit commands
+/// intact, including commands based on either of these names.
+pub(crate) fn integrated(agent: &TerminalAgent) -> Option<Provider> {
+    if agent.added {
+        return None;
+    }
+    match agent.id.as_str() {
+        "term-grok" => Some(Provider::Grok),
+        "term-antigravity-cli" => Some(Provider::Antigravity),
+        _ => None,
+    }
+}
+
+impl Saved {
+    fn removed(&self) -> Vec<Provider> {
+        let mut removed = self.providers.clone();
+        for provider in [Provider::Grok, Provider::Antigravity] {
+            if self.hidden.contains(&agent_program_id(provider.label()))
+                && !removed.contains(&provider)
+            {
+                removed.push(provider);
+            }
+        }
+        removed
+    }
 }
 
 /// What Togle keeps about them, in its own data folder.
@@ -213,7 +243,7 @@ impl Directory {
 
     /// The providers that the person took off the lists.
     pub fn removed(&self) -> Vec<Provider> {
-        self.read().map(|saved| saved.providers).unwrap_or_default()
+        self.read().map(|saved| saved.removed()).unwrap_or_default()
     }
 
     pub fn save(&self, id: Option<&str>, name: &str, command: &str) -> Result<()> {
@@ -286,6 +316,10 @@ impl Directory {
         match agent {
             ListedAgent::Provider(provider) => {
                 saved.providers.retain(|removed| *removed != provider);
+                if provider.interactive_only() {
+                    let old = agent_program_id(provider.label());
+                    saved.hidden.retain(|id| *id != old);
+                }
                 if !listed {
                     saved.providers.push(provider);
                 }
@@ -320,7 +354,7 @@ impl Directory {
 
 fn listed(saved: &Saved, found: &[usize], here: impl Fn(&str) -> bool) -> AgentDirectory {
     let mut directory = AgentDirectory {
-        removed: saved.providers.clone(),
+        removed: saved.removed(),
         ..Default::default()
     };
     for known in found.iter().map(|&index| &KNOWN[index]) {
@@ -388,6 +422,36 @@ mod tests {
         let directory = listed(&saved, &here, |_| true);
         assert_eq!(directory.programs.len(), 1);
         assert!(directory.program("term-mine").unwrap().added);
+    }
+
+    #[test]
+    fn moving_to_chat_preserves_hidden_entries_and_explicit_commands() {
+        for provider in [Provider::Grok, Provider::Antigravity] {
+            let tmp = tempfile::tempdir().unwrap();
+            let directory = Directory::new(tmp.path());
+            let id = agent_program_id(provider.label());
+            directory
+                .change(ListedAgent::Program(id.clone()), false)
+                .unwrap();
+            assert_eq!(directory.removed(), [provider]);
+            directory
+                .change(ListedAgent::Provider(provider), true)
+                .unwrap();
+            assert!(directory.removed().is_empty());
+            let found = KNOWN
+                .iter()
+                .position(|k| k.program() == provider.key())
+                .unwrap();
+            let entries = || listed(&directory.read().unwrap(), &[found], |_| true);
+            assert_eq!(integrated(entries().program(&id).unwrap()), Some(provider));
+            directory
+                .save(Some(&id), provider.label(), "my-custom-command {task}")
+                .unwrap();
+            let custom = entries();
+            let entry = custom.program(&id).unwrap();
+            assert_eq!(integrated(entry), None);
+            assert_eq!(entry.command, "my-custom-command {task}");
+        }
     }
 
     #[test]

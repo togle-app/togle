@@ -2,37 +2,11 @@
 //! This is a read-only snapshot with no provider invocation or database migration.
 use super::{Message, Provider, Read, ResumeRecord, jsonl, turn::Phase};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
 
 pub(in crate::cli) fn database(home: &Path) -> Result<Connection> {
-    let home = home.canonicalize()?;
-    for name in [
-        "state.db",
-        "state.db-wal",
-        "state.db-shm",
-        "state.db-journal",
-    ] {
-        let path = home.join(name);
-        match path.symlink_metadata() {
-            Ok(meta) => ensure!(
-                meta.is_file() && path.canonicalize()?.parent() == Some(&home),
-                "Unexpected Hermes history location"
-            ),
-            Err(e) if name != "state.db" && e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    let db = Connection::open_with_flags(
-        home.join("state.db"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    db.busy_timeout(Duration::from_millis(30))?;
-    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
-    Ok(db)
+    super::database(&home.join("state.db"))
 }
 
 fn resolve(db: &Connection, folder: &Path, selector: Selector<'_>) -> Result<String> {

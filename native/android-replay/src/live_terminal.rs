@@ -579,7 +579,11 @@ impl LiveTerminal {
         let ground = egui::Rect::from_min_size(ui.cursor().min, size);
         // Its colors go to both sides of the page.
         let ground = ground.expand2(egui::vec2(SIDE, 0.));
-        ui.painter().rect_filled(ground, 0, palette.background);
+        let color = togle_native_terminal::canvas::pane_background(
+            self.screen.received(),
+            palette.background,
+        );
+        ui.painter().rect_filled(ground, 0, color);
         ui.add_space(TOP);
         let height = height - TOP;
         if let Some(marking) = &mut self.marking {

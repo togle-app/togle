@@ -41,7 +41,8 @@ fn setup_files(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &[".credentials.json", "settings.json"],
         Provider::Hermes => &["auth.json", "config.yaml", ".env"],
-        Provider::Codex => &["auth.json", "config.toml"],
+        Provider::Codex | Provider::Grok => &["auth.json", "config.toml"],
+        Provider::Antigravity => &[],
     }
 }
 

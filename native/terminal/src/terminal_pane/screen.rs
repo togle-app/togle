@@ -456,7 +456,10 @@ impl Screen {
         }
         let letters = TerminalLook::of(ui.ctx());
         // The rows seldom end where the pane does.
-        let ground = letters.palette(ui.visuals()).background;
+        let ground = canvas::pane_background(
+            self.frame.as_ref(),
+            letters.palette(ui.visuals()).background,
+        );
         ui.painter().rect_filled(pane, 0, ground);
         let framed = look.fit || look.files.is_some();
         let foot = if framed { foot(pane) } else { 0. };

@@ -92,7 +92,7 @@ impl Computer {
         assert!(same(Path::new(&told[0]), &path(&made["folder"])));
         // The ordinary Claude Code and Codex find their folder themselves.
         let provider: Provider = serde_json::from_value(made["provider"].clone()).unwrap();
-        let variable = provider.home_variable();
+        let variable = provider.home_variable().unwrap();
         if made["account"] == "Default" && provider != Provider::Hermes {
             assert_eq!(told[1], format!("{variable} is not set"));
         } else {
@@ -363,7 +363,8 @@ fn a_host_reads_and_continues_what_the_persons_own_agents_keep() -> anyhow::Resu
         assert_eq!((agent.id, &agent.folder), (found.id, &found.folder));
         let thread = made["thread"].as_str().unwrap();
         let args = match provider {
-            Provider::Claude => format!("--resume {thread}"),
+            Provider::Claude | Provider::Grok => format!("--resume {thread}"),
+            Provider::Antigravity => format!("--conversation {thread}"),
             Provider::Codex => format!("--no-daemon resume {thread}"),
             Provider::Hermes => format!("--tui --resume {thread} --no-restore-cwd"),
         };

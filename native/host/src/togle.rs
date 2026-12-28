@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use togle_session::{Action, AgentGroups, AgentStart, Provider, Reply, Session, WindowRequest};
 
 const USAGE: &str = "\
-togle run [claude|codex|hermes] [--folder <folder>] [--title <name>] [<what to do>]
+togle run [claude|codex|hermes|grok|agy] [--folder <folder>] [--title <name>] [<what to do>]
     Starts a task in the running Togle, for you to answer there. The agent is Claude Code when none is
     named. The folder is the current one when left out. Each agent asks before commands and changes as
     its own settings say. Piped text is the task when none is typed. With no task at all, Togle's task

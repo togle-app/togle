@@ -101,7 +101,7 @@ impl Tools {
                 (arguments, Some(file))
             }
             Provider::Codex => (codex(&place.program, &words), None),
-            Provider::Hermes => return Ok(None),
+            Provider::Hermes | Provider::Grok | Provider::Antigravity => return Ok(None),
         };
         Ok(Some(Handed {
             tools: Self {
@@ -180,7 +180,7 @@ fn codex(program: &str, words: &[&str]) -> Vec<String> {
 pub(super) fn join(provider: Provider, args: &mut Vec<String>, options: &[String]) {
     let at = match provider {
         Provider::Codex => 1.min(args.len()),
-        Provider::Claude | Provider::Hermes => args.len(),
+        Provider::Claude | Provider::Hermes | Provider::Grok | Provider::Antigravity => args.len(),
     };
     args.splice(at..at, options.iter().cloned());
 }

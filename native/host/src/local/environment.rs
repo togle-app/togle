@@ -43,7 +43,15 @@ fn changes(
         } else {
             Some(environment_home(provider, home)?.into())
         };
-        changes.push((provider.home_variable().into(), home));
+        if let Some(variable) = provider.home_variable() {
+            changes.push((variable.into(), home));
+        } else {
+            anyhow::ensure!(ordinary, "Antigravity CLI uses its own account folder");
+        }
+        if provider == Provider::Antigravity {
+            changes.push(("AGY_CLI_OSC7501".into(), Some("on".into())));
+            changes.push(("AGY_CLI_OSC7501_MESSAGES".into(), Some("brief".into())));
+        }
     }
     if let Some(path) = path {
         changes.push(("PATH".into(), Some(path)));

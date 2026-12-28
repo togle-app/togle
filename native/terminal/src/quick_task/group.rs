@@ -149,7 +149,7 @@ impl QuickTask {
         }
         self.project = picker.current().and_then(|target| target.folder.clone());
         self.choice = setup
-            .background_profiles()
+            .interactive_profiles()
             .into_iter()
             .map(Choice::profile)
             .find(|choice| Some(choice) == previous.as_ref());

@@ -10,6 +10,8 @@ use std::{
 };
 use togle_session::{TerminalNeed, TurnControl};
 
+// tests/terminal-agent.rs implements these three editor protocols.
+const FIXTURE_AGENTS: [Provider; 3] = [Provider::Codex, Provider::Claude, Provider::Hermes];
 const CHILD: &str = "TOGLE_TEST_TURNS_CHILD";
 /// A busy computer can stand still for some seconds.
 const PATIENCE: Duration = Duration::from_secs(40);
@@ -39,7 +41,7 @@ fn a_real_terminal_takes_words_stops_once_and_keeps_what_waits() -> Result<()> {
         .env("TOGLE_NATIVE_DEV_DATA", &root)
         .env("TOGLE_NATIVE_FIND_AGENTS", "0")
         .env_remove("TOGLE_NATIVE_UPDATE_GATE");
-    for provider in Provider::ALL {
+    for provider in FIXTURE_AGENTS {
         let name = provider.key().to_ascii_uppercase();
         child.env(format!("TOGLE_NATIVE_{name}"), &program);
     }
@@ -54,7 +56,7 @@ fn a_real_terminal_takes_words_stops_once_and_keeps_what_waits() -> Result<()> {
 fn every_agent(root: &Path) -> Result<()> {
     ensure!(env::var_os("TOGLE_NATIVE_DEV_DATA").as_deref() == Some(root.as_os_str()));
     ensure!(root.join("isolated-test").is_file());
-    let agents = Provider::ALL.into_iter().zip(1..);
+    let agents = FIXTURE_AGENTS.into_iter().zip(1..);
     let agents = agents.map(|(provider, id)| Real::start(root, provider, id));
     let agents = agents.collect::<Result<Vec<_>>>()?;
     thread::scope(|scope| {

@@ -23,7 +23,7 @@ pub(super) fn read(frame: &Frame, provider: Provider) -> Option<Shown> {
     match provider {
         Provider::Codex => codex(&lines),
         Provider::Hermes => hermes(&lines),
-        Provider::Claude => None,
+        Provider::Claude | Provider::Grok | Provider::Antigravity => None,
     }
 }
 

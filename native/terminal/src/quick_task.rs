@@ -238,7 +238,7 @@ impl QuickTask {
         self.draft.text = prompt;
         (self.title, self.task, self.call, self.asks) = (title, task, call, asks);
         self.project = folder;
-        let profiles = setup.background_profiles();
+        let profiles = setup.interactive_profiles();
         let wanted = |profile: &&&AgentProfile| Some(profile.provider) == provider;
         let mut last = profiles.iter().filter(wanted);
         let last = last.find(|profile| self.remembers(&Choice::profile(profile)));
@@ -420,7 +420,7 @@ impl QuickTask {
         let profiles = match &self.remote {
             Some(remote) if remote.error.is_some() => return,
             Some(remote) => remote.profiles(),
-            None => setup.background_profiles(),
+            None => setup.interactive_profiles(),
         };
         // For a task of one account only its agents are offered to start.
         let account = self.works_for;
@@ -485,7 +485,7 @@ impl QuickTask {
         }
         match choice {
             Choice::Profile(..) => {
-                let profiles = around.setup.background_profiles();
+                let profiles = around.setup.interactive_profiles();
                 profiles.into_iter().any(|p| Choice::profile(p) == *choice)
             }
             _ => around

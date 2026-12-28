@@ -896,7 +896,8 @@ impl Host {
         Ok(View {
             session,
             tools: journal.is_some_and(|journal| journal.has_tools()),
-            no_tools: cli.is_none_or(|cli| cli.provider == Provider::Hermes),
+            no_tools: cli
+                .is_none_or(|cli| !matches!(cli.provider, Provider::Claude | Provider::Codex)),
             leads: self.leading.book.lead(session)?.is_some(),
             read_only: self.workers_read_only(),
             partners,

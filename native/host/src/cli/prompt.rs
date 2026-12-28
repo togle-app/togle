@@ -2,6 +2,7 @@
 //! Setup, choices, commands and partially typed lines stay in Terminal.
 mod editor;
 mod hermes;
+mod interactive;
 use super::Provider;
 use anyhow::{Context, Result, ensure};
 use editor::works;
@@ -33,6 +34,9 @@ pub(crate) fn idle(frame: &Frame, provider: Provider) -> bool {
 
 pub(super) fn inspect(frame: &Frame, provider: Provider, editing: bool) -> Prompt {
     let lines = rows(frame);
+    if provider.interactive_only() {
+        return interactive::inspect(frame, &lines, provider, editing);
+    }
     let prompt = classify(
         &lines,
         frame
@@ -85,6 +89,8 @@ pub(crate) fn rows(frame: &Frame) -> Vec<String> {
 fn markers(provider: Provider) -> &'static [char] {
     match provider {
         Provider::Codex => &['›'][..],
+        Provider::Grok => &['❯'][..],
+        Provider::Antigravity => &['>'][..],
         Provider::Claude => &['❯', '>'][..],
         Provider::Hermes => &['❯', '›', 'λ', '>'][..],
     }
@@ -95,6 +101,9 @@ fn markers(provider: Provider) -> &'static [char] {
 /// authorize Enter on a new trust, approval or sign-in screen.
 pub(super) fn exit_command(frame: &Frame, provider: Provider) -> bool {
     let lines = rows(frame);
+    if provider.interactive_only() && draft(frame, provider).as_deref() != Some("/exit") {
+        return false;
+    }
     let (row, col) = match frame.cursor {
         Some((col, row)) => (Some(usize::from(row)), Some(usize::from(col))),
         None if provider == Provider::Claude => (editor::claude_line(&lines), None),
@@ -134,6 +143,23 @@ fn foot(lines: &[String]) -> String {
         .join("\n")
 }
 
+fn sign_in(foot: &str) -> bool {
+    [
+        "choose a login",
+        "sign in with",
+        "enter the code",
+        "log in to",
+        "sign in to",
+        "select login method",
+        "continue with google",
+        "approve in your browser",
+        "finish signing in",
+        "copy sign-in url",
+    ]
+    .iter()
+    .any(|phrase| foot.contains(phrase))
+}
+
 /// Names what a waiting program asks for. The words only point a person to
 /// its terminal. Nothing answers from here.
 pub(super) fn need(frame: &Frame) -> TerminalNeed {
@@ -145,11 +171,12 @@ pub(super) fn need(frame: &Frame) -> TerminalNeed {
         "select an option",
     ]) {
         TerminalNeed::Answer
-    } else if shows(&["choose a login", "sign in with", "enter the code"]) {
+    } else if sign_in(&foot) {
         TerminalNeed::SignIn
     } else if shows(&[
         "do you want to",
         "do you trust",
+        "i trust this folder",
         "yes, proceed",
         "allow once",
         "allow this",
@@ -189,6 +216,7 @@ fn classify(
     }
     if [
         "do you trust",
+        "i trust this folder",
         "yes, proceed",
         "do you want to",
         "allow once",
@@ -271,13 +299,17 @@ pub(crate) fn placeholder(rest: &str) -> bool {
     .any(|suggestion| rest.starts_with(suggestion))
 }
 
-pub(super) fn hermes_echo(frame: &Frame, text: &str) -> bool {
-    hermes::echoed(frame, text)
+pub(super) fn echoed(frame: &Frame, provider: Provider, text: &str) -> bool {
+    if provider == Provider::Hermes {
+        return hermes::echoed(frame, text);
+    }
+    provider.interactive_only()
+        && draft(frame, provider).is_some_and(|words| holds(&words, text, provider, false))
 }
 
 pub(super) struct Paste {
     pub images: Vec<Vec<u8>>,
-    pub hermes_editor: Option<String>,
+    pub confirm: Option<(Provider, String)>,
     pub submit: Vec<u8>,
 }
 
@@ -348,28 +380,28 @@ pub(super) fn paste(text: &str, provider: Provider, paths: &[std::path::PathBuf]
             input.push_str(&format!("Use this attached image: \"{path}\". "));
         }
     }
-    let mut hermes_editor = None;
+    let mut confirm = None;
     if provider == Provider::Codex {
         if !text.trim().is_empty() {
             input.push_str(&format!("\x1b[200~{text}\x1b[201~"));
         }
-    } else if provider == Provider::Hermes {
+    } else if provider == Provider::Hermes || provider.interactive_only() {
         input.push_str(text);
-        hermes_editor = Some(std::mem::take(&mut input));
+        confirm = Some((provider, std::mem::take(&mut input)));
     } else {
         input = format!("\x1b[200~{input}{}\x1b[201~", literal_end(text));
     }
     ensure!(
         input.len()
             + images.iter().map(Vec::len).sum::<usize>()
-            + hermes_editor.as_ref().map_or(0, |s| s.len() + 12)
+            + confirm.as_ref().map_or(0, |(_, s)| s.len() + 12)
             < 16_384,
         "The attachment paths and message are too long"
     );
     input.push('\r');
     Ok(Paste {
         images,
-        hermes_editor,
+        confirm,
         submit: input.into_bytes(),
     })
 }

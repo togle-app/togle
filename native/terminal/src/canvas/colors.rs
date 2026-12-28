@@ -6,6 +6,36 @@ use egui::Color32;
 use std::collections::HashMap;
 use togle_session::{CellStyle, ColorSource};
 
+/// Extend a full-screen program's own solid ground through the gutters.
+/// A colored prompt, selection, or status bar alone leaves the theme intact.
+pub fn pane_background(frame: Option<&crate::Frame>, fallback: Color32) -> Color32 {
+    let Some(crate::Frame { rows, .. }) = frame else {
+        return fallback;
+    };
+    let [first, middle @ .., last] = &rows[..] else {
+        return fallback;
+    };
+    if first.len() < 3 {
+        return fallback;
+    }
+    let rgb = first[0].background;
+    let same = |cell: &Cell| {
+        cell.style.background == ColorSource::Direct
+            && !cell.style.has(CellStyle::INVERSE)
+            && cell.background == rgb
+    };
+    if first.len() == last.len()
+        && first.iter().chain(last).all(same)
+        && middle
+            .iter()
+            .all(|row| row.len() == first.len() && same(&row[0]) && same(&row[row.len() - 1]))
+    {
+        Color32::from_rgb(rgb.0, rgb.1, rgb.2)
+    } else {
+        fallback
+    }
+}
+
 /// How far faint words go toward what is behind them.
 const FAINT: f32 = 0.37;
 /// WCAG's least contrast for words.
@@ -234,6 +264,25 @@ mod tests {
 
     fn ratio(a: Color32, b: Color32) -> f64 {
         contrast(luminance(a), luminance(b))
+    }
+
+    #[test]
+    fn a_full_screen_color_reaches_the_edges_without_changing_a_plain_terminal() {
+        let mut cell = sample();
+        cell.background = Rgb(20, 20, 20);
+        cell.style.background = ColorSource::Direct;
+        let mut frame = crate::Frame {
+            rows: vec![vec![cell; 10]; 5],
+            background: Rgb(0, 0, 0),
+            cursor: None,
+        };
+        let theme = Color32::LIGHT_YELLOW;
+        assert_eq!(pane_background(None, theme), theme);
+        assert_eq!(pane_background(Some(&frame), theme), Color32::from_gray(20));
+        frame.rows[1][0].style.background = ColorSource::Default;
+        assert_eq!(pane_background(Some(&frame), theme), theme);
+        frame.rows[1].clear();
+        assert_eq!(pane_background(Some(&frame), theme), theme);
     }
 
     #[test]

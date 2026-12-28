@@ -84,7 +84,13 @@ impl From<Icon> for AgentMark {
 
 impl From<Provider> for AgentMark {
     fn from(provider: Provider) -> Self {
-        Icon::from(provider).into()
+        match provider {
+            Provider::Claude => Icon::Claude.into(),
+            Provider::Codex => Icon::Codex.into(),
+            Provider::Hermes => Icon::Hermes.into(),
+            Provider::Grok => Self::of("grok-build", "Grok"),
+            Provider::Antigravity => Self::of("antigravity-acp", "Antigravity CLI"),
+        }
     }
 }
 
@@ -95,7 +101,7 @@ fn find(id: &str) -> Option<Shape> {
         .into_iter()
         .find(|provider| provider.key() == id);
     if let Some(provider) = known {
-        return Some(Shape::Icon(provider.into()));
+        return Some(AgentMark::from(provider).0);
     }
     let place = DRAWINGS.iter().position(|(drawing, _)| *drawing == id);
     place.map(Shape::Drawing)

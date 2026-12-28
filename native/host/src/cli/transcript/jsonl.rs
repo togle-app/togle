@@ -27,6 +27,9 @@ pub(super) fn anchor(file: &mut File, offset: u64) -> Result<String> {
 
 pub(super) fn read(input: &mut Read) -> Result<()> {
     let path = input.source.file()?;
+    if input.source.binding.provider == Provider::Grok {
+        super::grok::usage(&path, &mut input.cursor);
+    }
     let mut file = File::open(path)?;
     append(input, &mut file)
 }
@@ -127,7 +130,8 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
         let next = match source.binding.provider {
             Provider::Codex => codex(&row, source, position, cursor)?,
             Provider::Claude => claude::record(&row, source)?,
-            Provider::Hermes => unreachable!(),
+            Provider::Grok => super::grok::record(&row, source, position, cursor)?,
+            Provider::Hermes | Provider::Antigravity => unreachable!(),
         };
         let provider = source.binding.provider;
         cursor.usage.record(provider, &source.thread, &row);
@@ -184,6 +188,11 @@ pub(super) fn append(input: &mut Read, file: &mut File) -> Result<()> {
         }
     }
     drop(rows);
+    if source.binding.provider == Provider::Grok
+        && let Some(message) = Message::new(false, cursor.grok_reply.clone(), 0)
+    {
+        input.messages.push(message.phase(Phase::Progress));
+    }
     input.more = cursor.offset < size.min(end)
         && (cursor.skip
             || cursor.offset + (RECORD as u64) < size

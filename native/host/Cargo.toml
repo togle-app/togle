@@ -29,6 +29,7 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 interprocess = "=2.4.11"
 libloading = { version = "0.8", optional = true }
 portable-pty = "=0.9.0"
+prost = "0.14"
 regex = "1"
 rsa = { version = "=0.9.10", features = ["sha2"] }
 rusqlite = { version = "=0.38.0", default-features = false, features = ["bundled"] }
@@ -43,6 +44,7 @@ togle-session = { path = "../session" }
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 ureq = { version = "=3.6.0", default-features = false, features = ["native-tls", "json"], optional = true }
 unicode-width = "0.2"
+url = "2.5"
 zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]

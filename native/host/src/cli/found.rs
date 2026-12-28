@@ -257,6 +257,7 @@ fn look(root: &Path, memory: &mut Memory, whole: bool) -> Vec<Row> {
                     files,
                 ),
                 Provider::Hermes => hermes::rows(&account.home, &profile),
+                Provider::Grok | Provider::Antigravity => continue,
             });
         }
     }
@@ -364,6 +365,7 @@ impl Row {
             ),
             Provider::Codex => codex::again(self, open),
             Provider::Hermes => (Some(open.clone()), self.updated),
+            Provider::Grok | Provider::Antigravity => (None, self.updated),
         }
     }
 

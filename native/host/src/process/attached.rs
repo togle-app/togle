@@ -32,10 +32,20 @@ const CODEX: &[&str] = &[
     "side",
     "btw",
 ];
+const INTERACTIVE: &[&str] = &[
+    "new",
+    "reset",
+    "clear",
+    "sessions",
+    "conversation",
+    "switch",
+    "continue",
+    "branch",
+];
 const HERMES: &[&str] = &["sessions", "new", "reset"];
 
 fn possible_name(word: &[u8]) -> bool {
-    [FINISH, CHANGE, CLAUDE, CODEX, HERMES]
+    [FINISH, CHANGE, CLAUDE, CODEX, HERMES, INTERACTIVE]
         .into_iter()
         .flatten()
         .any(|name| name.as_bytes().starts_with(word))
@@ -51,6 +61,7 @@ fn blocked(provider: Provider, text: &str) -> Option<String> {
         Provider::Claude => CLAUDE,
         Provider::Codex => CODEX,
         Provider::Hermes => HERMES,
+        Provider::Grok | Provider::Antigravity => INTERACTIVE,
     };
     if FINISH.contains(&name.as_str()) {
         Some(format!(

@@ -286,7 +286,7 @@ impl QuickTask {
     fn agent_pick(&mut self, ui: &mut Ui, reach: &mut Reach, around: &Around<'_>) -> Option<Ask> {
         let profiles: Vec<_> = match &self.remote {
             Some(remote) => remote.profiles(),
-            None => around.setup.background_profiles(),
+            None => around.setup.interactive_profiles(),
         }
         .into_iter()
         .map(|profile| {

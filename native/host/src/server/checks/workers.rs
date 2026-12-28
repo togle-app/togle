@@ -93,7 +93,7 @@ impl Host {
         }
         let mut choices = Vec::new();
         let chosen = local::offers::chosen();
-        for provider in Provider::ALL {
+        for provider in Provider::WORKERS {
             let Some(program) = local::executable(provider) else {
                 continue;
             };

@@ -1,6 +1,6 @@
 # Coding agents on this computer
 
-Togle starts the agent programs that you installed and shows their own terminals. Claude Code, Codex and Hermes also have a Chat view of the same conversation. [Togle across your devices](reach.md) explains the sessions of other computers and the phone.
+Togle starts the agent programs that you installed and shows their own terminals. Claude Code, Codex, Hermes, Grok and Antigravity CLI also have a Chat view of the same conversation. [Togle across your devices](reach.md) explains the sessions of other computers and the phone.
 
 ## Start and open an agent
 
@@ -73,7 +73,11 @@ A conversation runs in one program at a time. The host keeps commands such as `/
 
 ## Other agents
 
-Togle also starts these programs when they are installed: Gemini CLI, goose, OpenCode, GitHub Copilot, Qwen Code, Cursor, Aider, Grok and Antigravity CLI. They run in a terminal without Chat, approvals or usage. You answer them there.
+For Grok and Antigravity CLI, start a session in Togle to get Chat. After the agent saves its conversation, **Continue** can reopen it in the original folder with the original profile. Sessions you started elsewhere stay in the agent's own history.
+
+Install `grok` or `agy` on the computer where you want to run it. Antigravity CLI uses the account on that computer. Grok supports separate profiles and shows usage when its session records include it. Both agents handle sign-in, folder trust and approvals in **Terminal**. Togle keeps YOLO off for both and leaves them out of scheduled jobs and unattended checks.
+
+Togle also starts these programs when they are installed: Gemini CLI, goose, OpenCode, GitHub Copilot, Qwen Code, Cursor and Aider. They run in a terminal without Chat, approvals or usage. You answer them there.
 
 To add another one, open **Settings → Agent profiles → Add agent profile**. Choose **Custom CLI** as the account, then enter a name and the launch command. Put `{task}` where the words of the task belong, as in `aider --message {task}`. Togle passes them as one argument. Without `{task}`, the words wait above the terminal until you choose **Type them in**. You can add up to 60 programs. The list is in `agent-programs.json` in the Native Dev data folder.
 
@@ -116,4 +120,4 @@ echo "Review the onboarding copy" | togle run  # piped text is the task
 togle tasks                                    # lists the tasks, waiting ones first
 ```
 
-The first word can be `claude`, `codex` or `hermes`. Write `--` before a task that starts with one of these words. `--title` gives the task a name. The command needs a running host. It works on a server without a window, where every task needs its words in the command. It exits with 0 when it worked, 1 when Togle could not do it, and 2 when it did not understand the command.
+The first word can be `claude`, `codex`, `hermes`, `grok` or `agy`. Write `--` before a task that starts with one of these words. `--title` gives the task a name. The command needs a running host. It works on a server without a window, where every task needs its words in the command. It exits with 0 when it worked, 1 when Togle could not do it, and 2 when it did not understand the command.

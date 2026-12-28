@@ -10,12 +10,14 @@ pub enum Hold {
     Tools,
     /// To its MCP connections with all of their tools.
     Connections,
+    Unavailable,
 }
 
 pub fn hold(provider: Provider) -> Hold {
     match provider {
         Provider::Codex | Provider::Claude => Hold::Tools,
         Provider::Hermes => Hold::Connections,
+        Provider::Grok | Provider::Antigravity => Hold::Unavailable,
     }
 }
 
@@ -116,6 +118,7 @@ pub fn access(held: bool) -> &'static str {
 /// What a setup says about the limits of this agent.
 pub fn promise(provider: Provider) -> &'static str {
     match hold(provider) {
+        Hold::Unavailable => "Use this agent in an interactive session.",
         Hold::Tools => {
             "In a check, the agent only gets the tools listed here. Any other tool is refused, also a new one. It can’t run commands, change files or open web pages."
         }
@@ -153,7 +156,7 @@ mod tests {
 
     #[test]
     fn a_setup_says_when_an_agent_can_do_more_than_read() {
-        for provider in Provider::ALL {
+        for provider in Provider::WORKERS {
             let held = hold(provider) == Hold::Tools;
             assert_eq!(promise(provider).contains("sends or deletes"), !held);
         }

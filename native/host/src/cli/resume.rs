@@ -24,7 +24,7 @@ pub(super) struct Launch {
 
 impl Launch {
     pub fn record(account: &crate::local::Account, folder: &Path) -> Result<Self> {
-        crate::local::profile(Provider::Codex, &account.id)?;
+        crate::local::profile(account.provider, &account.id)?;
         let started = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis()
@@ -54,7 +54,11 @@ impl Launch {
 
     #[cfg(feature = "geni-api")]
     pub(super) fn goal_folder(&self) -> Result<&PathBuf> {
-        self.binding.codex_at_exit()?;
+        if self.binding.provider == Provider::Codex {
+            self.binding.codex_at_exit()?;
+        } else {
+            self.binding.check()?;
+        }
         Ok(&self.folder)
     }
 
@@ -63,7 +67,16 @@ impl Launch {
         locks: &mut Vec<String>,
         read: impl FnOnce(ResumeRecord) -> Option<T>,
     ) -> Option<T> {
-        let home = crate::local::home(Provider::Codex, &self.binding.id).ok()?;
+        let home = crate::local::home(self.binding.provider, &self.binding.id).ok()?;
+        if self.binding.provider == Provider::Antigravity {
+            return super::transcript::agy_thread(&home, self.process?, locks, |thread| {
+                read(ResumeRecord::new(
+                    thread,
+                    self.folder.clone(),
+                    self.binding.clone(),
+                ))
+            });
+        }
         super::transcript::codex_thread(&home, self.process?, locks, |thread| {
             read(self.bind(thread, super::transcript::now())?)
         })
@@ -127,8 +140,19 @@ fn exit_thread(tail: &[u8]) -> Option<String> {
 // sees it. Probe the existing writer file only during explicit Continue.
 // Never create, remove, overwrite, or wait on a provider lock.
 pub(super) fn ensure_writer_free(home: &Path, thread: &str) -> Result<()> {
-    ensure!(legacy_claude::valid_thread(thread), "Invalid Codex thread");
-    let dir = home.join("thread-writer-locks");
+    ensure_lock_free(home, thread, "thread-writer-locks", "Codex")
+}
+
+pub(super) fn ensure_agy_free(home: &Path, thread: &str) -> Result<()> {
+    ensure_lock_free(home, thread, "presence", "Antigravity")
+}
+
+fn ensure_lock_free(home: &Path, thread: &str, directory: &str, provider: &str) -> Result<()> {
+    ensure!(
+        legacy_claude::valid_thread(thread),
+        "Invalid {provider} thread"
+    );
+    let dir = home.join(directory);
     let path = dir.join(format!("{thread}.lock"));
     if !path.try_exists()? {
         return Ok(());
@@ -137,14 +161,16 @@ pub(super) fn ensure_writer_free(home: &Path, thread: &str) -> Result<()> {
         dir.symlink_metadata()?.is_dir()
             && path.symlink_metadata()?.is_file()
             && dir.canonicalize()?.parent() == Some(&home.canonicalize()?),
-        "The Codex session lock changed"
+        "The {provider} session lock changed"
     );
-    let message = "This Codex conversation is already open or its writer could not be verified.";
+    let message = format!(
+        "This {provider} conversation is already open or its writer could not be verified."
+    );
     let lock = File::options()
         .read(true)
         .write(true)
         .open(path)
-        .context(message)?;
+        .with_context(|| message.clone())?;
     lock.try_lock().map_err(|_| anyhow::anyhow!(message))?;
     Ok(())
 }
@@ -296,6 +322,12 @@ impl ResumeRecord {
         }
         let home = crate::local::home(self.binding.provider, &self.binding.id)?;
         let relative = match self.binding.provider {
+            Provider::Grok => {
+                return super::transcript::grok_file(&home, &self.folder, &self.thread);
+            }
+            Provider::Antigravity => {
+                return super::transcript::agy_file(&home, &self.folder, &self.thread);
+            }
             Provider::Claude => PathBuf::from("projects")
                 .join(legacy_claude::project_bucket(&self.folder)?)
                 .join(format!("{}.jsonl", self.thread)),
@@ -326,6 +358,9 @@ impl ResumeRecord {
             .as_ref()
             .context("This agent keeps no file of its conversations")?;
         let (folder, depth, end) = match self.binding.provider {
+            Provider::Grok | Provider::Antigravity => {
+                anyhow::bail!("Only sessions started here can be resumed")
+            }
             Provider::Claude => ("projects", 3, format!("{}.jsonl", self.thread)),
             Provider::Codex => ("sessions", 5, format!("-{}.jsonl", self.thread)),
             Provider::Hermes => anyhow::bail!("Hermes manages its own session store"),
@@ -401,6 +436,9 @@ impl ResumeRecord {
                     line.clear();
                 }
                 anyhow::bail!("Claude has not saved a message in this project")
+            }
+            Provider::Grok | Provider::Antigravity => {
+                self.file()?;
             }
             Provider::Hermes => {}
         }

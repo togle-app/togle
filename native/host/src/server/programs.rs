@@ -45,7 +45,16 @@ pub(super) fn belongs_to(session: &Session, providers: &[Provider]) -> bool {
 }
 
 pub(super) fn list() -> Result<Reply> {
-    Ok(Reply::AgentDirectory(directory()?.list()?))
+    let mut agents = directory()?.list()?;
+    // The same installation now comes from LocalSetup. A host with account
+    // discovery disabled can still offer the plain terminal programs.
+    if crate::local::accounts::interactive_enabled() {
+        let terminal =
+            |agent: &togle_session::TerminalAgent| directory::integrated(agent).is_none();
+        agents.programs.retain(terminal);
+        agents.others.retain(terminal);
+    }
+    Ok(Reply::AgentDirectory(agents))
 }
 
 /// The accounts and programs of this computer, without those that the person
@@ -91,6 +100,35 @@ impl Host {
     ) -> Result<Reply> {
         anyhow::ensure!(task.len() <= 32_000, "The task is too long for a terminal.");
         let agent = directory.agent(id)?;
+        // A window opened before the update can still send a program ID.
+        if crate::local::accounts::interactive_enabled()
+            && let Some(provider) = directory::integrated(&agent)
+        {
+            let profile = self
+                .local_setup()?
+                .profiles
+                .into_iter()
+                .find(|p| p.provider == provider)
+                .ok_or_else(|| anyhow::anyhow!("Choose a {} profile first.", provider.label()))?;
+            if task.trim().is_empty() {
+                return self.launch_profile(provider, profile.id, folder);
+            }
+            let start = togle_session::AgentStart {
+                provider,
+                profile: Some(profile.id),
+                folder,
+                text: task.to_owned(),
+                title: None,
+                pictures: Vec::new(),
+                task: None,
+                asks: false,
+                account: None,
+            };
+            let Reply::AgentStarted(started) = self.start_agent_task(start, None)? else {
+                anyhow::bail!("Could not start this agent.");
+            };
+            return Ok(Reply::Started(started.session));
+        }
         let start = directory::start(&agent.name, &agent.command, task)?;
         self.forget_ended();
         self.next_session += 1;
@@ -186,6 +224,28 @@ mod tests {
         let other = row(other);
         assert_eq!(provider(&other), None);
         assert!(other.agent_item() && other.opens_terminal() && !other.has_chat());
+    }
+
+    #[test]
+    fn grok_and_agy_can_launch_interactively_without_becoming_workers() {
+        let mut setup: LocalSetup = serde_json::from_value(json!({
+            "agents": [{"provider":"grok","executable":"grok"},{"provider":"agy","executable":"agy"}],
+            "profiles": [{"provider":"grok","id":"one","name":"Mine"},{"provider":"agy","id":"two","name":"Personal"}]
+        })).unwrap();
+        let kinds = |setup: &LocalSetup| {
+            setup
+                .defaults()
+                .ordered()
+                .into_iter()
+                .map(|p| p.provider)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&setup), [Provider::Grok, Provider::Antigravity]);
+        assert!(setup.background_profiles().is_empty());
+        assert!(setup.known_profiles().is_empty());
+        leave_out(&mut setup, &[Provider::Grok]);
+        assert_eq!(kinds(&setup), [Provider::Antigravity]);
+        assert!(setup.known_profiles().is_empty());
     }
 
     #[test]

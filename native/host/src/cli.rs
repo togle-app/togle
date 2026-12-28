@@ -452,6 +452,7 @@ impl Drop for Outgoing {
 #[derive(Clone)]
 enum Launch {
     Codex(resume::Launch),
+    Antigravity(resume::Launch),
     Hermes(hermes::Launch),
 }
 
@@ -696,6 +697,8 @@ fn asking(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &["--permission-mode", "default"],
         Provider::Codex => &["--sandbox", "read-only", "--ask-for-approval", "on-request"],
+        Provider::Grok => &["--permission-mode", "default"],
+        Provider::Antigravity => &["--mode", "plan"],
         Provider::Hermes => &[],
     }
 }
@@ -750,7 +753,11 @@ impl Journal {
                 let launch = resume::Launch::record(&account, &folder).ok();
                 (vec!["--no-daemon".into()], launch.map(Launch::Codex), None)
             }
-            Provider::Claude => {
+            Provider::Antigravity => {
+                let launch = resume::Launch::record(&account, &folder)?;
+                (Vec::new(), Some(Launch::Antigravity(launch)), None)
+            }
+            Provider::Claude | Provider::Grok => {
                 let thread = thread_id()?;
                 (
                     vec!["--session-id".into(), thread.clone()],
@@ -1276,6 +1283,9 @@ impl Ready {
     fn start(self, root: &Path) -> Result<(Process, Journal)> {
         let provider = self.profile.provider;
         let job = found::free(&self.account.home, provider, &self.thread)?;
+        if provider == Provider::Antigravity {
+            resume::ensure_agy_free(&self.account.home, &self.thread)?;
+        }
         if provider == Provider::Codex {
             let home = &self.account.home;
             resume::ensure_writer_free(home, &self.thread)?;
@@ -1378,7 +1388,8 @@ impl Ready {
         }
         let record = self.record.resume.as_ref().filter(|_| self.copy.is_none());
         let words: &[&str] = match self.profile.provider {
-            Provider::Claude => &["--resume", &self.thread],
+            Provider::Claude | Provider::Grok => &["--resume", &self.thread],
+            Provider::Antigravity => &["--conversation", &self.thread],
             Provider::Hermes => &["--tui", "--resume", &self.thread, "--no-restore-cwd"],
             Provider::Codex if record.is_some_and(|record| record.original_header.is_some()) => &[
                 "--no-daemon",

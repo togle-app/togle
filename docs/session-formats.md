@@ -2,7 +2,7 @@
 
 The [Chat standard](chat-standard.md) says what a person sees in Chat. This page lists the records that the Rust host reads to show it.
 
-Claude Code, Codex and Hermes keep their own records on the computer where they run. The host only reads them. A paired computer or phone gets the result from that host and never opens an agent's files.
+Claude Code, Codex, Hermes, Grok and Antigravity CLI keep their own records on the computer where they run. The host only reads them. A paired computer or phone gets the result from that host and never opens an agent's files.
 
 ## Where the records are
 
@@ -13,6 +13,10 @@ The paths start in the home folder of the agent account.
 | Claude Code | `projects/<project>/<id>.jsonl` | In the conversation file | `sessions/<process>.json`, one note per program |
 | Codex | `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl` | `session_index.jsonl` | `thread-writer-locks/<id>.lock`, held by the program |
 | Hermes | Tables `sessions` and `messages` in `state.db` | Column `title` | A session without an end that changed in the last minute |
+| Grok | `sessions/<project>/<id>/updates.jsonl` | `summary.json` in the session folder | Togle passes the session ID at launch |
+| Antigravity CLI | `conversations/<id>.db` | `conversation_summaries.db` | The program holds `presence/<id>.lock` |
+
+Grok and Antigravity CLI only show conversations started in Togle. Grok's summary must match the project and session ID. Antigravity's top-level workspace, active conversation and trajectory ID must agree.
 
 macOS has no list of locks, so Togle can't see there whether Codex has a conversation open. It checks the conversation file when someone presses **Continue**.
 
@@ -29,6 +33,8 @@ The host reads whole lines only and remembers how far it got. Before it shows an
 | Claude Code | `user` records and `queued_command` attachments | An `assistant` record with a tool call, or with the stop reason `tool_use` or `pause_turn` | An `assistant` record with the stop reason `end_turn` or `stop_sequence` |
 | Codex | `user_message`, or a completed `UserMessage` item in a paginated history | The phase `commentary` or `progress` | The phase `final_answer`. Earlier versions write no phase. |
 | Hermes | `user` rows | An `assistant` row with tool calls, or with the finish reason `tool_calls`, `function_call` or `progress` | Any other `assistant` row |
+| Grok | `user_message_chunk` | Public `agent_message_chunk` text | The accumulated reply at `turn_completed` |
+| Antigravity CLI | Completed user step (14) | A generating step stays pending | Completed public reply step (15) |
 
 - Claude Code can write its words before the tool call or the stop reason. Until one of them arrives, Togle shows the words as the live line.
 - Codex commentary that holds questions counts as an answer. Events such as `task_complete` and `turn_aborted` also end the live line.
@@ -46,6 +52,8 @@ A long conversation opens at its newest part. Togle reads an earlier part when s
 | Claude Code | The `status` in its note, which is `busy`, `waiting`, `shell` or `idle` |
 | Codex | Events that start or end a turn in the conversation file, such as `task_started` and `task_complete`. Approvals and questions come from the screen. |
 | Hermes | The screen |
+| Grok | Session updates, the input box and the cancel indicator |
+| Antigravity CLI | Step status, the input box and the cancel indicator |
 
 The screen also decides when a record is missing. A sign that work ended has to stay on the screen for a second before the state changes.
 

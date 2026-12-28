@@ -1140,8 +1140,8 @@ fn this_computer_in_numbers() -> Result<()> {
     timed("accounts", &mut || {
         accounts::refresh(root)?;
         let count = |provider| local::profiles_in(root, provider).map(|rows| rows.len());
-        let counts: Result<Vec<_>> = Provider::ALL.into_iter().map(count).collect();
-        Ok(format!(", {:?} of {:?}", counts?, Provider::ALL))
+        let counts: Result<Vec<_>> = Provider::WORKERS.into_iter().map(count).collect();
+        Ok(format!(", {:?} of {:?}", counts?, Provider::WORKERS))
     })?;
     let mut memory = Memory::default();
     let mut rows = Vec::new();
@@ -1151,7 +1151,7 @@ fn this_computer_in_numbers() -> Result<()> {
             Ok(format!(", {} conversations", rows.len()))
         })?;
     }
-    for provider in Provider::ALL {
+    for provider in Provider::WORKERS {
         let of = || rows.iter().filter(|row| row.profile.provider == provider);
         let open = of().filter_map(|row| row.open.as_ref().map(|open| open.how));
         println!(

@@ -207,12 +207,15 @@ fn provider_clis_open_in_real_terminals_and_keep_profiles_separate() -> anyhow::
     let exe = test_agent(dir.path());
     let start = || -> io::Result<Running> {
         let mut host = fixture_host();
-        for provider in Provider::ALL {
+        for provider in Provider::WORKERS {
             host.env(
                 format!("TOGLE_NATIVE_{}", provider.key().to_ascii_uppercase()),
                 &exe,
             );
-            host.env(provider.home_variable(), dir.path().join("unrelated"));
+            host.env(
+                provider.home_variable().unwrap(),
+                dir.path().join("unrelated"),
+            );
         }
         Ok(Running(
             host.arg(&endpoint)
@@ -228,7 +231,7 @@ fn provider_clis_open_in_real_terminals_and_keep_profiles_separate() -> anyhow::
     let mut host = start()?;
     let mut client = until(|| Client::connect(&endpoint).ok());
     let mut saved = Vec::new();
-    for provider in Provider::ALL {
+    for provider in Provider::WORKERS {
         let Reply::Profile(profile) = client.call(Action::SaveProfile {
             provider,
             id: None,
@@ -278,7 +281,7 @@ fn provider_clis_open_in_real_terminals_and_keep_profiles_separate() -> anyhow::
             Path::new(rows.next().unwrap()).canonicalize()?,
             folder.canonicalize()?
         );
-        assert_eq!(rows.next(), Some(provider.home_variable()));
+        assert_eq!(rows.next(), Some(provider.home_variable().unwrap()));
         let args = rows.next().unwrap();
         assert!(!args.contains("acp") && !args.contains("app-server") && !args.contains("remote"));
         if provider == Provider::Claude {

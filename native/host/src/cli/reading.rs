@@ -67,6 +67,9 @@ pub(super) fn arguments(
         }
         Provider::Claude => claude(home, folder, tools),
         Provider::Hermes => hermes(&home.join("config.yaml"), tools),
+        Provider::Grok | Provider::Antigravity => {
+            anyhow::bail!("Choose an agent that supports background checks")
+        }
     }
 }
 

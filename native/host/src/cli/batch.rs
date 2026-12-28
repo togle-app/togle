@@ -247,6 +247,9 @@ impl Batch {
             None => Stdio::null(),
         });
         match provider {
+            Provider::Grok | Provider::Antigravity => {
+                anyhow::bail!("Use this agent in an interactive session")
+            }
             Provider::Claude => {
                 command
                     .args(["--print", "--output-format", "text"])

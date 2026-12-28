@@ -511,8 +511,8 @@ impl Journal {
             .context("No agent is attached")?
             .provider;
         let key: &[u8] = match provider {
-            Provider::Claude | Provider::Codex => b"\x1b",
-            Provider::Hermes => b"\x03",
+            Provider::Claude | Provider::Codex | Provider::Antigravity => b"\x1b",
+            Provider::Hermes | Provider::Grok => b"\x03",
         };
         // A working CLI redraws all the time. Look and press until the press
         // follows the very screen that was read.

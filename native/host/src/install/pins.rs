@@ -32,7 +32,7 @@ pub(super) fn catalog(provider: Provider) -> Option<&'static Catalog> {
     match provider {
         Provider::Codex => CODEX.as_ref(),
         Provider::Claude => CLAUDE.as_ref(),
-        Provider::Hermes => None,
+        Provider::Hermes | Provider::Grok | Provider::Antigravity => None,
     }
 }
 
