@@ -250,6 +250,7 @@ impl Sheet {
                     geni: !source.away && !review.source.refused,
                     // Its profile and folder stay on the computer.
                     failed: None,
+                    terminal: None,
                 }))
             }
             None if chosen.is_some() => {
