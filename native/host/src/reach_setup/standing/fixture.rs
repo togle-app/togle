@@ -46,6 +46,11 @@ impl Group {
         Self::with(root, DeviceKind::Computer, other)
     }
 
+    #[cfg(feature = "geni-api")]
+    pub fn of_server(root: &Path) -> Result<Self> {
+        Self::with(root, DeviceKind::Server, "VPS")
+    }
+
     /// A phone in the group that another Togle service has on this computer.
     pub fn of_another_service(root: &Path) -> Result<Self> {
         let origin = "http://127.0.0.1:9";

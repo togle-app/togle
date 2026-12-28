@@ -29,11 +29,30 @@ impl PeerBinding {
     }
 
     pub fn matches(&self, roster: &Roster, local: &str, account: &str, at: u64) -> bool {
+        self.matches_route(roster, local, account, at, false)
+    }
+
+    /// Server-to-desktop traffic is limited to typed agent mail. All other
+    /// requests continue to require a desktop as the initiating device.
+    pub(super) fn matches_route(
+        &self,
+        roster: &Roster,
+        local: &str,
+        account: &str,
+        at: u64,
+        mail: bool,
+    ) -> bool {
         self.account == account
             && self.owner == roster.owner().device
             && self.local == local
             && roster.trusted(local, at).is_some_and(|pass| {
-                pass.role == DeviceKind::Computer && pass.membership() == self.local_membership
+                pass.membership() == self.local_membership
+                    && (pass.role == DeviceKind::Computer
+                        || (mail
+                            && pass.role == DeviceKind::Server
+                            && roster
+                                .trusted(&self.remote, at)
+                                .is_some_and(|p| p.role == DeviceKind::Computer)))
             })
             && roster.trusted(&self.remote, at).is_some_and(|pass| {
                 matches!(pass.role, DeviceKind::Computer | DeviceKind::Server)

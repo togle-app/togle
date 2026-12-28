@@ -44,7 +44,8 @@ const FOLLOWED: usize = 32;
 const BYTES: usize = 48 * 1024;
 const SILENT: &str = "That computer did not answer. Try again later.";
 const REFUSED: &str = "The other computer did not accept this request. Check that both computers use the current Togle.";
-const NO_INPUT: &str = "That computer allows no terminal input from this one, so it takes no messages. The person can allow it under Devices there.";
+const NO_INPUT: &str =
+    "That computer does not allow terminal control. Ordinary agent messages still work.";
 
 /// Both computers show this one, so it names neither of them "this".
 const NO_WAY_IN: &str = "The receiving computer allows no terminal input from the sending one. The person can turn on “Allow terminal input” there under Settings → Devices & access.";
@@ -190,7 +191,7 @@ impl Host {
         if let Some(wire) = &self.leading.partners.far.wire {
             return wire.computers();
         }
-        let found = self.reach_setup.goal_computers(None).unwrap_or_default();
+        let found = self.reach_setup.agent_computers().unwrap_or_default();
         let computer = |line: GoalComputer| Computer {
             id: line.id().to_owned(),
             joined: line.joined(),

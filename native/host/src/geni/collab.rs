@@ -494,17 +494,21 @@ impl Book {
         Ok(&self.all()?.letters)
     }
 
-    /// Always include outgoing reviews. Otherwise a busy conversation can
-    /// push the very message a notice opens beyond the recent history.
+    /// Keep unresolved messages visible even after a burst of newer traffic.
+    /// A legacy review belongs to the sender until the person releases it.
     pub fn visible(&mut self, session: u64, recent: usize) -> Result<Vec<Letter>> {
         let letters = self.letters()?.iter().rev();
         Ok(letters
-            .filter(|kept| kept.sent_by(session) || kept.sent_to(session))
+            .filter(|kept| {
+                kept.sent_by(session)
+                    || (kept.sent_to(session)
+                        && !matches!(kept.letter.receipt, Receipt::Held { .. }))
+            })
             .enumerate()
             .filter(|(index, kept)| {
                 *index < recent
-                    || (kept.sent_by(session)
-                        && matches!(kept.letter.receipt, Receipt::Held { .. }))
+                    || kept.letter.receipt.open()
+                    || kept.letter.receipt == Receipt::Unknown
             })
             .map(|(_, kept)| kept.letter.clone())
             .collect())

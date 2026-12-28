@@ -530,6 +530,14 @@ pub(super) fn validate_reply(text: &str) -> Result<()> {
 }
 
 impl Read {
+    pub(super) fn agent_mail(&self) -> bool {
+        #[cfg(feature = "geni-api")]
+        if let Query::Goal { request, .. } = &self.query {
+            return request.agent_mail();
+        }
+        false
+    }
+
     pub fn expired(&self) -> bool {
         #[cfg(feature = "geni-api")]
         if matches!(self.query, Query::Goal { .. }) {

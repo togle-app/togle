@@ -24,6 +24,17 @@ pub(crate) struct Request {
     pub query: Query,
 }
 
+impl Request {
+    /// A headless host can originate ordinary mail. It cannot act as a
+    /// desktop viewer, request history or give a progress grant.
+    pub(crate) fn agent_mail(&self) -> bool {
+        use togle_session::collab::Far;
+        self.phone.is_none()
+            && matches!(&self.query, Query::Partners { ask }
+            if matches!(**ask, Far::Sessions { .. } | Far::Deliver { .. } | Far::Follow { .. }))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Viewer {

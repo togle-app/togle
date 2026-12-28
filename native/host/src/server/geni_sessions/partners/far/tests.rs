@@ -59,6 +59,7 @@ fn workspace_mail_and_private_progress_on_two_computers() -> Result<()> {
         crate::cli::tools::offer(root, Path::new("togle-paired-mail-test"))?;
         let mut pair = Pair::new(root)?;
         let (one, two) = the_other_computer_has_the_last_word(&mut pair);
+        server_mail_never_opens_the_desktop(root, &mut pair, one)?;
         a_lost_frame_never_doubles_a_message(&mut pair, one, two);
         an_answer_comes_back_once(&mut pair, one, two);
         another_computer_learns_and_changes_nothing(&mut pair, one, two);
@@ -74,6 +75,118 @@ fn workspace_mail_and_private_progress_on_two_computers() -> Result<()> {
         fs::write(root.join("completed"), b"")?;
         Ok(())
     })
+}
+
+/// A registered server can initiate mail, even without a shared folder.
+/// Only ordinary desktop agents appear. No PTY, history or phone routing.
+fn server_mail_never_opens_the_desktop(root: &Path, pair: &mut Pair, one: u64) -> Result<()> {
+    let data = root.join("agent-mail");
+    fs::create_dir(&data)?;
+    let mut desk = pair
+        .here
+        .beside(Host::new(Workspace::open(&data)?, data.clone())?);
+    let account = Group::of_server(&data)?;
+    account.pair()?;
+    let to = Pair::agent(&mut desk);
+    let letter = Letter {
+        id: new_id()?,
+        from: pair.here.host.own_party(one)?,
+        to: desk.host.own_party(to)?,
+        text: "Run the release checks".into(),
+        at: now_millis(),
+        answers: None,
+        step: 1,
+        since: now_millis(),
+        only_receipt: false,
+        receipt: Receipt::Sending,
+    };
+    account.connected(|visitor| -> Result<()> {
+        let mut ask = |op: Ask, phone: Option<peer::Viewer>| {
+            let request = peer::Request {
+                binding: "e".repeat(64),
+                phone,
+                query: peer::Query::Partners { ask: Box::new(op) },
+            };
+            desk.host.partner_request_from_device(
+                None,
+                visitor,
+                peer::Fresh {
+                    id: "000000000000000000000012",
+                    at: visitor.now,
+                    request,
+                },
+            )
+        };
+        let list = Ask::Sessions { session: one };
+        let peer::Report::Partners { says } = ask(list.clone(), None)? else {
+            panic!("No list")
+        };
+        let FarSays::Sessions { sessions } = *says else {
+            panic!("No directory")
+        };
+        assert!(
+            sessions.iter().any(|row| row.party.key.session == to
+                && !row.can_read_progress
+                && row.mailbox_only)
+        );
+        assert!(
+            ask(
+                list,
+                Some(peer::Viewer {
+                    device: "phone".into(),
+                    membership: 1
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            ask(
+                Ask::Progress {
+                    session: one,
+                    of: to,
+                    cursor: None
+                },
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            ask(
+                Ask::Allow {
+                    from: letter.from.clone(),
+                    to,
+                    right: Some(Right::Read)
+                },
+                None
+            )
+            .is_err()
+        );
+        let peer::Report::Partners { says } = ask(
+            Ask::Deliver {
+                letter: Box::new(letter.clone()),
+            },
+            None,
+        )?
+        else {
+            panic!("No receipt")
+        };
+        assert_eq!(
+            *says,
+            FarSays::Receipt {
+                receipt: Receipt::Waiting
+            }
+        );
+        Ok(())
+    })??;
+    assert_eq!(queued(&desk, to), 0);
+    assert!(!everything(&mut desk, to).contains(&letter.text));
+    assert!(
+        mail(&mut desk, to)
+            .1
+            .iter()
+            .any(|got| got.message == letter.id && got.new)
+    );
+    Ok(())
 }
 
 /// What happens to the next requests.

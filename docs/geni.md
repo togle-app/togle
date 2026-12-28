@@ -108,7 +108,9 @@ The reminder contains no task, sender name or message text. The agent reads the 
 
 ### Across computers
 
-Both hosts must be paired, awake and connected for delivery. If a paired computer lacks terminal access or the project folder has not been shared, the receiving agent gets no terminal reminder. Its next `check_messages` call still collects the message. Receiving a message grants no access to the terminal or files. An agent can act with its usual tools, including its existing automatic approval settings. Only you can make decisions that require your approval.
+Both hosts must be paired, awake and connected for delivery. An agent on a paired VPS can start a conversation with a desktop agent or reply to one. If a paired computer lacks terminal access or the project folder has not been shared, the receiving agent gets no terminal reminder. Its next `check_messages` call still collects the message.
+
+Receiving a message grants no access to the terminal, files or private chat. Each agent uses its own tools and existing automatic approval settings. Only you can make decisions that require your approval.
 
 Use **New session** to start a supported agent with Togle’s [tools](agents-on-this-computer.md#tools-for-agents). No separate installation is needed. A CLI started by hand in a shell, or an agent without the message tools, cannot take an assignment this way. Togle leaves its prompt alone. **Settings → Tasks & terminal → Sessions → Agent messaging** controls new Claude Code and Codex sessions. Running sessions keep their tools until they restart.
 

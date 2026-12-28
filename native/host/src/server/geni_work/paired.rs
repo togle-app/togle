@@ -206,7 +206,9 @@ impl Host {
         use togle_session::collab::Far;
         let Fresh { id, at, request } = fresh;
         ensure!(
-            peer.pass.role == togle_native_reach::DeviceKind::Computer
+            (peer.pass.role == togle_native_reach::DeviceKind::Computer
+                || (peer.pass.role == togle_native_reach::DeviceKind::Server
+                    && request.agent_mail()))
                 && request.phone.is_none()
                 && peer::token(&request.binding),
             CHANGED

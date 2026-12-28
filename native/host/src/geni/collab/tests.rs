@@ -82,9 +82,40 @@ fn an_older_review_survives_a_full_page_only_for_its_sender() {
     assert_eq!(page.len(), 3);
     assert_eq!(page.last().unwrap().id, id);
     assert_eq!(desk.book.visible(9, 2).unwrap().len(), 2);
+    assert_eq!(desk.book.visible(9, 40).unwrap().len(), 2);
     assert!(desk.book.visible(8, 2).unwrap().is_empty());
     desk.book.settle(&id, Receipt::Withdrawn).unwrap();
     assert_eq!(desk.book.visible(7, 2).unwrap().len(), 2);
+}
+
+#[test]
+fn a_busy_history_keeps_unresolved_messages_for_their_own_sessions() {
+    let mut desk = Desk::new();
+    for (id, receipt) in [
+        (1, Receipt::Waiting),
+        (2, Receipt::Sending),
+        (3, Receipt::Unknown),
+        (4, Receipt::Received),
+        (5, Receipt::Withdrawn),
+        (6, Receipt::Received),
+    ] {
+        let (from, to) = if id % 2 == 0 { (9, 7) } else { (7, 9) };
+        let mut row = letter(id, from, to, &format!("Request {id}"), id);
+        row.receipt = receipt;
+        desk.book.add(row, &format!("own-{id}")).unwrap();
+    }
+    // A session on another computer can have the same number as one here.
+    let mut abroad = letter(7, 7, 10, "For another session", 7);
+    abroad.from = party(Some("laptop"), 7);
+    desk.book.add_to_inbox(abroad, "").unwrap();
+    let mut desk = desk.restarted();
+    for session in [7, 9] {
+        let rows = desk.book.visible(session, 1).unwrap();
+        let texts: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts, ["Request 6", "Request 3", "Request 2", "Request 1"]);
+    }
+    assert_eq!(desk.book.visible(10, 0).unwrap().len(), 1);
+    assert!(desk.book.visible(11, 40).unwrap().is_empty());
 }
 
 #[test]

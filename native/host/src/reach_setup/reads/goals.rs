@@ -25,12 +25,27 @@ impl Setup {
             std::env::var_os("TOGLE_NATIVE_HEADLESS").is_none(),
             "Choose a desktop."
         );
+        self.peers_for(phone, false)
+    }
+
+    /// A registered VPS can find approved desktops to send them mail.
+    /// Neither normal goal reads nor phone routing use this path.
+    pub(crate) fn agent_computers(&self) -> Result<Vec<Computer>> {
+        self.peers_for(None, true)
+    }
+
+    fn peers_for(&self, phone: Option<&str>, mail: bool) -> Result<Vec<Computer>> {
         let (identity, group, at) = self.membership()?;
         let local = identity.public_keys().device;
+        let headless = std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some();
         let member = group
             .roster
             .trusted(&local, at)
-            .filter(|p| p.role == DeviceKind::Computer)
+            .filter(|p| match p.role {
+                DeviceKind::Computer => !headless,
+                DeviceKind::Server => mail && headless,
+                _ => false,
+            })
             .context("The desktop is no longer paired.")?;
         let viewer = if let Some(id) = phone {
             let pass = group
@@ -47,7 +62,8 @@ impl Setup {
             .devices(at)
             .filter(|p| {
                 p.keys.device != local
-                    && matches!(p.role, DeviceKind::Computer | DeviceKind::Server)
+                    && (p.role == DeviceKind::Computer
+                        || (!headless && p.role == DeviceKind::Server))
             })
             .map(|p| Computer {
                 name: p.name.clone(),
