@@ -81,6 +81,8 @@ struct Row {
     program: bool,
     /// Only the host itself types into a scheduled run.
     job: bool,
+    /// Only the person reads an account agent.
+    account: bool,
     hold: Arc<Mutex<Hold>>,
     seen: Option<crate::cli::Seen>,
 }
@@ -147,6 +149,7 @@ impl Terminals {
             agent: process.agent(),
             program: session.program.is_some(),
             job: session.background_job.is_some(),
+            account: session.account_agent,
             hold: hold.clone(),
             seen: agent.map(crate::cli::Journal::seen),
         };
@@ -156,6 +159,13 @@ impl Terminals {
             rows: self.rows.clone(),
             hold,
         }
+    }
+
+    /// Whether this running terminal is an account agent's. Nothing when
+    /// none runs under this number.
+    pub fn of_an_account(&self, session: u64) -> Option<bool> {
+        let rows = self.rows.read().unwrap();
+        rows.rows.get(&session).map(|row| row.account)
     }
 
     /// A person has this terminal on the screen.

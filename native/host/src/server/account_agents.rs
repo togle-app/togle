@@ -343,6 +343,17 @@ impl Host {
         })
     }
 
+    /// Whether this session is the account agent of a check, or was one for an
+    /// account that the check read before.
+    pub(super) fn is_account_agent(&self, id: u64) -> bool {
+        let running = self.cli.get(&id).map(|agent| agent.session.account_agent);
+        let saved = || self.saved.iter().find(|row| row.id == id);
+        running.or_else(|| saved().map(|row| row.account_agent)) == Some(true)
+            || self.workspace.account_agents().any(|(_, agent)| {
+                agent.session == id || agent.former.iter().any(|one| one.session == id)
+            })
+    }
+
     fn live_terminal(&self, id: u64) -> bool {
         self.sessions
             .get(&id)
