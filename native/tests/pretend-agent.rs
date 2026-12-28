@@ -65,6 +65,10 @@ fn main() {
     let place = env::current_exe().unwrap();
     let place = place.parent().unwrap();
     let words: Vec<_> = env::args().skip(1).collect();
+    // Like a Codex without an app server, so a check goes its usual way.
+    if words.first().is_some_and(|word| word == "app-server") {
+        exit(2);
+    }
     fs::write(place.join("words.txt"), words.join("\n")).unwrap();
     fs::write(place.join("folder.txt"), env::current_dir().unwrap().to_string_lossy().as_bytes())
         .unwrap();
