@@ -242,19 +242,21 @@ fn servers_on(settings: &toml_edit::DocumentMut) -> impl Iterator<Item = Server<
 }
 
 /// How the words of [`unlisted`] begin. The window reads them by this.
-const NO_SERVER: &str = "This profile’s Codex settings list no MCP server for ";
+const NO_SERVER: &str = "Togle couldn’t identify an MCP server for ";
 
-/// What to say about a Codex check that reached no tool, when the settings of
-/// its profile list no MCP server for the service. Nothing for another service,
-/// for settings that Togle can't read, and when a server may be for it.
+/// What to say about a Codex check that reached no tool, when Togle can't
+/// identify an MCP server for the service in the settings of its profile.
+/// Nothing for another service, for settings that Togle can't read, and when a
+/// server's name, address, program or arguments point to the service.
 pub(crate) fn unlisted(home: &Path, service: Service) -> Option<String> {
     let files = [Some(home.join("config.toml")), codex_of_computer()];
     unlisted_in(files.into_iter().flatten(), service)
 }
 
 fn unlisted_in(files: impl Iterator<Item = PathBuf>, service: Service) -> Option<String> {
-    // A server of one of these can hold a mailbox or a calendar. Togle can't
-    // see the tools of a server without starting it, so it goes by these.
+    // Togle can't see the tools of a server without starting it, so it goes by
+    // these words. A server with another name can still have them, which is why
+    // the notice says no more than what Togle could identify.
     let (what, app, words): (_, _, &[&str]) = match service {
         Service::Email => ("mail", "Gmail", &["mail"]),
         Service::Calendar => ("calendars", "Google Calendar", &["calendar", "gcal"]),
@@ -290,7 +292,7 @@ fn unlisted_in(files: impl Iterator<Item = PathBuf>, service: Service) -> Option
         }
     }
     Some(format!(
-        "{NO_SERVER}{what}. A check leaves Codex apps off, so a {app} app can work in a Codex terminal and still be missing here. Review the profile’s MCP servers."
+        "{NO_SERVER}{what} in this profile’s Codex settings. A check leaves Codex apps off, so a {app} app can work in a Codex terminal and still be missing here. Review the profile’s MCP servers."
     ))
 }
 

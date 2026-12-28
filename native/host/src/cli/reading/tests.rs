@@ -247,3 +247,53 @@ fn a_profile_with_a_github_server_is_known_by_name_or_address() {
     assert!(!has("[mcp_servers.gmail]\ncommand = \"a\"\n"));
     assert!(!has(""));
 }
+
+/// Only the file of this test counts, whatever this computer has.
+fn unlisted_with(settings: &str, service: Service) -> Option<String> {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    fs::write(&file, settings).unwrap();
+    unlisted_in([file].into_iter(), service)
+}
+
+#[test]
+fn a_codex_profile_without_a_known_mail_server_is_told_as_that() {
+    let other = "[mcp_servers.node_repl]\ncommand = 'C:\\Microsoft\\365\\mail\\node_repl.exe'\n";
+    let said = unlisted_with(other, Service::Email).unwrap();
+    let mail = "Togle couldn’t identify an MCP server for mail in this profile’s Codex settings.";
+    assert!(said.starts_with(mail), "{said}");
+    assert!(said.contains("a Gmail app can work in a Codex terminal and still be missing here"));
+    // A server with a name like this may or may not read mail, so the words
+    // claim nothing about what it has.
+    let bridge = "[mcp_servers.bridge]\ncommand = \"a\"\n";
+    let said = unlisted_with(bridge, Service::Email).unwrap();
+    assert!(said.starts_with(mail), "{said}");
+    assert!(
+        !said.contains("list no") && !said.contains("nothing to"),
+        "{said}"
+    );
+    let said = unlisted_with(bridge, Service::Calendar).unwrap();
+    let calendars =
+        "Togle couldn’t identify an MCP server for calendars in this profile’s Codex settings.";
+    assert!(said.starts_with(calendars), "{said}");
+    assert!(said.contains("a Google Calendar app can work"));
+    let off = "[mcp_servers.gmail]\ncommand = \"a\"\nenabled = false\n";
+    assert!(unlisted_with(off, Service::Email).is_some(), "it is off");
+
+    // A server that may hold the mailbox leaves the words about the sign-in.
+    for server in [
+        "[mcp_servers.gmail]\ncommand = \"a\"\n",
+        "[mcp_servers.google]\nurl = \"https://workspace.example.org/mcp\"\n",
+        "[mcp_servers.office]\ncommand = \"npx\"\nargs = [\"ms-365-mcp-server\"]\n",
+        "[mcp_servers.tools]\ncommand = \"/opt/outlook-mcp\"\n",
+        "[mcp_servers.hub]\nurl = \"https://mcp.composio.example\"\n",
+    ] {
+        assert_eq!(unlisted_with(server, Service::Email), None, "{server}");
+    }
+    let calendar = "[mcp_servers.gcal]\ncommand = \"a\"\n";
+    assert_eq!(unlisted_with(calendar, Service::Calendar), None);
+    assert!(unlisted_with(calendar, Service::Email).is_some());
+    // Nothing is known about another service, or behind unreadable settings.
+    assert_eq!(unlisted_with("", Service::Slack), None);
+    assert_eq!(unlisted_with("[mcp_servers", Service::Email), None);
+}

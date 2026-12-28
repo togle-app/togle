@@ -80,6 +80,11 @@ fn main() {
     // The answer to a check. Anything else gets one plain line.
     let id = question.split("\"id\":\"").nth(1).and_then(|rest| rest.split('"').next());
     let answer = match id {
+        // This one says that it reaches no tool.
+        Some(id) if place.join("without.txt").exists() => {
+            let error = r#"{"code":-32001,"message":"Unavailable"}"#;
+            format!(r#"{{"jsonrpc":"2.0","id":"{id}","error":{error}}}"#)
+        }
         Some(id) => {
             let items = fs::read_to_string(place.join("items.txt")).unwrap_or("[]".into());
             let account = if question.contains("tenantId") { r#""tenantId":"made-up","# } else { "" };

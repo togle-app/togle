@@ -133,6 +133,7 @@ fn exercise(root: &Path) -> Result<()> {
         folder: folder.canonicalize()?,
     };
     letters(&mut rig)?;
+    without_a_tool(&mut rig)?;
     own_task(&mut rig)?;
     through_github(&mut rig)?;
     fs::write(root.join("completed"), b"")?;
@@ -183,6 +184,59 @@ fn letters(rig: &mut Rig) -> Result<()> {
     // Codex takes nothing from the project, not even its settings.
     let place = fs::read_to_string(rig.left(Provider::Codex, "folder.txt"))?;
     assert!(Path::new(&place).ends_with("reading"), "{place}");
+    Ok(())
+}
+
+/// An agent that reaches no tool. A Codex profile in which Togle can't identify
+/// a server for the service has that said about it, and the rights of the check
+/// stay the same.
+fn without_a_tool(rig: &mut Rig) -> Result<()> {
+    let now = crate::workspace::now();
+    let none = "Togle couldn’t identify an MCP server for";
+    for (name, server, service, said) in [
+        (
+            "Only-repl",
+            "node_repl",
+            Service::Email,
+            format!("{none} mail in"),
+        ),
+        (
+            "Generic",
+            "bridge",
+            Service::Email,
+            format!("{none} mail in"),
+        ),
+        (
+            "No-dates",
+            "bridge",
+            Service::Calendar,
+            format!("{none} calendars in"),
+        ),
+        (
+            "Has-mail",
+            "gmail",
+            Service::Email,
+            "Check the MCP sign-in".into(),
+        ),
+    ] {
+        let profile = rig.profile(Provider::Codex, name)?;
+        let home = local::home(Provider::Codex, &profile.id)?;
+        let settings = format!("[mcp_servers.{server}]\ncommand = \"a\"\n");
+        fs::write(home.join("config.toml"), settings)?;
+        let folder = rig.folder.clone();
+        let workspace = &mut rig.host.workspace;
+        let job = workspace.connect_service(profile, service, folder, false, now)?;
+        let without = rig.left(Provider::Codex, "without.txt");
+        fs::write(&without, b"")?;
+        let run = rig.run(job.id);
+        fs::remove_file(without)?;
+        let run = run?;
+        assert_eq!(run.state, JobState::Failed, "{name}");
+        let notice = run.notice.unwrap_or_default();
+        assert!(notice.starts_with(&said), "{name}: {notice}");
+        let words = fs::read_to_string(rig.left(Provider::Codex, "words.txt"))?;
+        assert!(words.contains("features.apps=false"), "{words}");
+    }
     Ok(())
 }
 
