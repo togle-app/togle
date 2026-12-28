@@ -163,6 +163,9 @@ impl Batch {
     /// Nothing after a run that couldn't open the one it was given.
     #[allow(dead_code)] // The account agent of a check calls this.
     pub fn conversation(&self) -> Option<String> {
+        // A run that isn’t kept names its conversation too, and nothing can go
+        // on with that one.
+        self.keep.as_ref()?;
         self.thread.lock().ok()?.clone()
     }
 
