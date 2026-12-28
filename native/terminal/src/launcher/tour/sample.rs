@@ -41,6 +41,8 @@ pub struct Work {
     pub scan: std::time::Duration,
     /// An agent opened the window. The host refuses what the real one would.
     pub looks_only: bool,
+    /// The host that runs is the one from before an update.
+    pub older_host: bool,
     /// What someone typed into the terminal of another computer.
     pub typed: String,
     /// It did not send its screen since then.
@@ -86,6 +88,7 @@ impl Work {
             watch: Default::default(),
             scan: Default::default(),
             looks_only: false,
+            older_host: false,
             typed: String::new(),
             echoes: false,
             yolo_available: false,
@@ -237,6 +240,7 @@ impl Work {
                 ] {
                     info[feature] = json!(true);
                 }
+                info["account_agents"] = json!(!self.older_host);
                 reply("host_info", info)
             }
             "seen_damage" => {

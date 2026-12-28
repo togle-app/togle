@@ -211,7 +211,10 @@ fn what_togle_checks_work_in_is_never_listed() {
             "cwd": cwd, "timestamp": "2026-12-20T10:00:00Z"}});
         let asked = json!({"type": "event_msg",
             "payload": {"type": "user_message", "message": words}});
-        write(&folder.join("sessions/2026/12/20").join(name), &[meta, asked]);
+        write(
+            &folder.join("sessions/2026/12/20").join(name),
+            &[meta, asked],
+        );
     };
     write_in(ONE, "Read the mail", data.join("reading"));
     write_in(TWO, "Paint the fence", data.join("readings"));

@@ -15,6 +15,8 @@ pub struct State {
     devices: Option<Value>,
     /// The checks behind the connected tools. None leaves the shared ones.
     pub checks: Option<Vec<Value>>,
+    /// The checks of which Togle keeps a conversation.
+    pub account_terminals: Vec<u64>,
     /// The earlier runs of each check.
     history: Map<String, Value>,
 }
@@ -126,6 +128,7 @@ fn checks(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
             json!({
                 "jobs": jobs, "history": work.settings.history,
                 "agent_removal": true, "schedule_removal": true, "limits": true,
+                "account_terminals": work.settings.account_terminals,
                 "today": "2026-09-15", "timezone": "Europe/Berlin",
             }),
         ),

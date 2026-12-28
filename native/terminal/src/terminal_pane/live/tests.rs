@@ -138,6 +138,39 @@ fn a_running_pane_recovers_if_both_screen_connections_drop() {
     assert_eq!(host.asked().iter().filter(|row| *row == "List").count(), 1);
 }
 
+/// An account agent is on no list of sessions. Its own list finds it again.
+#[test]
+fn an_account_agent_reconnects_without_a_list_of_sessions() {
+    let account = || {
+        let mut row = agent();
+        row.account_agent = true;
+        row
+    };
+    let count = AtomicUsize::new(0);
+    let host = Held::start(move |action| match action {
+        Action::Screen { .. } if count.fetch_add(1, Ordering::Relaxed) == 0 => None,
+        Action::AccountAgents => {
+            let row = togle_session::account_agents::Row {
+                job: 21,
+                session: account(),
+                check_waits: false,
+            };
+            Some(Reply::AccountAgents(vec![row]))
+        }
+        Action::Screen { .. } => Some(picture()),
+        _ => panic!("reconnecting must only read"),
+    });
+    let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+        return;
+    };
+    host.hold(false);
+    let mut pane = Pane::attach(Path::new(&library), host.endpoint(), &account()).unwrap();
+    next_picture(&mut pane, &egui::Context::default());
+    let asked = ["Screen", "AccountAgents", "Screen"].map(str::to_owned);
+    assert!(host.asked().starts_with(&asked), "{:?}", host.asked());
+    assert!(pane.message.is_none());
+}
+
 #[test]
 fn a_reused_session_number_never_attaches_to_another_process() {
     let host = Held::start(move |action| match action {

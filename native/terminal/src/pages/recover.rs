@@ -23,7 +23,7 @@ pub fn reach(provider: Provider, github: bool) -> &'static str {
     }
     match provider {
         Provider::Codex => {
-            "A check can only use the read tools of the MCP servers in this profile’s Codex settings. Codex apps, plugins and project settings are off. An ordinary session can use those, so a connection that works there may still be unavailable to a check."
+            "A check uses the read tools of the MCP servers in this profile’s Codex settings. For mail or a calendar without such a server, Togle reads the profile’s Gmail or Google Calendar app itself. Plugins and project settings are off. An ordinary session can use more, so a connection that works there may still be unavailable to a check."
         }
         Provider::Claude => {
             "A check can only use the read tools of the MCP servers that this profile’s settings list for this folder, and of known claude.ai connectors. Servers from plugins or from the folder’s .mcp.json are off. An ordinary session can use those, so a connection that works there may still be unavailable to a check."

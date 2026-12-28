@@ -2051,6 +2051,10 @@ pub struct ScheduledJobs {
     /// window on this computer.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub source_links: std::collections::BTreeMap<u64, source_links::SourceLink>,
+    /// The checks whose account agent has a conversation to open. Only for the
+    /// window on this computer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub account_terminals: std::collections::BTreeSet<u64>,
 }
 
 impl ScheduledJobs {

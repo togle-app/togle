@@ -214,13 +214,15 @@ impl Line {
             self.ask(host, stream);
             *looks_only = self.caller != Some(Caller::Person);
         }
-        // The names of a person's accounts are for the person.
+        // The names of a person's accounts are for the person, and only their
+        // own window opens the terminal of one.
         if let Reply::ScheduledJobs(jobs) = reply
-            && !jobs.source_links.is_empty()
+            && !(jobs.source_links.is_empty() && jobs.account_terminals.is_empty())
         {
             self.ask(host, stream);
             if self.caller != Some(Caller::Person) {
                 jobs.source_links.clear();
+                jobs.account_terminals.clear();
             }
         }
     }

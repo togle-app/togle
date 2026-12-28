@@ -197,6 +197,16 @@ pub struct Details {
     pub geni: bool,
     /// How a failed check of this computer ran.
     pub failed: Option<Box<FailedCheck>>,
+    /// The way to the account agent of a check that did not fail.
+    pub terminal: Option<Entry>,
+}
+
+/// Where Togle keeps the conversation of a check, "Open terminal" shows it.
+/// Elsewhere a sentence says why there is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Open(Failure),
+    Without(&'static str),
 }
 
 /// What is safe to show about a failed check: no words of the CLI and nothing
@@ -317,7 +327,7 @@ pub enum StatusAction {
     Geni,
     Tools,
     Close,
-    /// Opens a new terminal for the failed check.
+    /// Opens the terminal of the account agent for this check.
     Terminal(Failure),
 }
 
@@ -490,6 +500,14 @@ fn detail<'a>(p: &'static Palette, details: &'a Details, narrow: bool) -> Part<'
     all = all.maybe(details.failed.as_ref().map(|one| ran(p, one)));
     // These are as wide as the box around them, with their words in the middle.
     let link = |symbol, words: &str, action| btn_with(p, Look::Text, symbol, words).on(action);
+    all = all.maybe(details.terminal.map(|entry| match entry {
+        Entry::Open(check) => link(
+            Symbol::Terminal,
+            "Open terminal",
+            StatusAction::Terminal(check),
+        ),
+        Entry::Without(words) => para(words).px(12.).line(1.5).ink(p.muted),
+    }));
     all.maybe(
         details
             .agent

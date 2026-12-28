@@ -194,7 +194,8 @@ fn answer(
 ) -> serde_json::Value {
     let name = action["action"].as_str().unwrap_or_default().to_owned();
     // A slow start answers when its tour lets it.
-    while name == "launch_profile" && work.lock().unwrap().changes.holds_start {
+    let starts = matches!(name.as_str(), "launch_profile" | "open_account_agent");
+    while starts && work.lock().unwrap().changes.holds_start {
         thread::sleep(Duration::from_millis(20));
     }
     let _table = (!BESIDE.contains(&name.as_str())).then(|| table.lock().unwrap());

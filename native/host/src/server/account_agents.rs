@@ -23,7 +23,8 @@ pub(super) const CHECKING: &str =
 pub(super) const BUSY: &str =
     "This account’s terminal is working or has unsent text. Run the check when it rests.";
 pub(super) const GONE: &str = "Togle can’t open the saved conversation of this account agent again. Details still shows what each check said.";
-pub(super) const NO_CONVERSATION: &str = "There is no conversation to open for this check. Details shows what it said and how it ended.";
+pub(super) const NO_CONVERSATION: &str =
+    "There is no conversation to open for this check. Details shows what it said and how it ended.";
 pub(super) const STILL_WORKING: &str =
     "An account agent of this profile is still working. Try again when it rests.";
 
@@ -112,15 +113,8 @@ impl Host {
             .with_context(|| format!("Install {} first", provider.label()))?;
         self.forget_ended();
         let session = self.cli_ids.reserve()?;
-        let (process, journal) = Journal::open_account(
-            &root,
-            session,
-            profile,
-            program,
-            folder,
-            job.id,
-            view,
-        )?;
+        let (process, journal) =
+            Journal::open_account(&root, session, profile, program, folder, job.id, view)?;
         self.keep_journal(session, journal);
         self.insert(process)?;
         let agent = AccountAgent {
@@ -198,7 +192,9 @@ impl Host {
         thread: &str,
     ) -> Result<()> {
         let known = self.account_agent_of(key, &identity)?;
-        let own = known.as_ref().filter(|known| !known.identity.differs(&identity));
+        let own = known
+            .as_ref()
+            .filter(|known| !known.identity.differs(&identity));
         let root = self.cli_ids.root()?.to_owned();
         self.forget_ended();
         let mut unwritten = None;
@@ -220,14 +216,8 @@ impl Host {
             Some(session) => session,
             None => self.cli_ids.reserve()?,
         };
-        let row = Journal::keep_account_thread(
-            &root,
-            session,
-            profile.clone(),
-            &folder,
-            job.id,
-            thread,
-        )?;
+        let row =
+            Journal::keep_account_thread(&root, session, profile.clone(), &folder, job.id, thread)?;
         self.saved.retain(|saved| saved.id != session);
         self.saved.push(row);
         let other = own.is_none();
@@ -259,11 +249,7 @@ impl Host {
     /// The agent of this check as it stands for this account. An account that
     /// the check read before gets its own history back, and one that is only
     /// now known keeps what the agent has.
-    fn account_agent_of(
-        &mut self,
-        key: &str,
-        identity: &Identity,
-    ) -> Result<Option<AccountAgent>> {
+    fn account_agent_of(&mut self, key: &str, identity: &Identity) -> Result<Option<AccountAgent>> {
         let Some(mut agent) = self.workspace.account_agent(key).cloned() else {
             return Ok(None);
         };
@@ -288,12 +274,7 @@ impl Host {
         Ok(Some(agent))
     }
 
-    fn resume_account_terminal(
-        &mut self,
-        root: &Path,
-        id: u64,
-        view: Vec<String>,
-    ) -> Result<()> {
+    fn resume_account_terminal(&mut self, root: &Path, id: u64, view: Vec<String>) -> Result<()> {
         if let Some(journal) = self.cli.get(&id) {
             // Record how it ended before reading it back.
             journal.live();
@@ -314,9 +295,27 @@ impl Host {
 
     fn account_opened(&self, key: &str) -> Result<Reply> {
         let agent = self.workspace.account_agent(key).context(NOT_A_CHECK)?;
-        let row = self.account_row(agent).context("This terminal has ended.")?;
+        let row = self
+            .account_row(agent)
+            .context("This terminal has ended.")?;
         let row = Box::new(row);
         Ok(Reply::AccountAgent(Opened::Open { row }))
+    }
+
+    /// The checks whose agent has a conversation to open, for the account that
+    /// each one reads now or read before.
+    pub(super) fn account_terminals(&self) -> BTreeSet<u64> {
+        let agents = self.workspace.account_agents();
+        let agents = agents.filter_map(|(key, agent)| {
+            let job = self.workspace.check_job(agent.job)?;
+            if !agent.kept || self::key(&job) != *key {
+                return None;
+            }
+            let now = self.identity(&job);
+            let former = || agent.former.iter().any(|one| one.identity.matches(&now));
+            (!agent.identity.differs(&now) || former()).then_some(job.id)
+        });
+        agents.collect()
     }
 
     /// The agent of each check that still exists.

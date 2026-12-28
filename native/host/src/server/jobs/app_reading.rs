@@ -153,6 +153,7 @@ impl Host {
             .collect();
         // A file that can't be read shows no choice, and the check says why.
         listed.source_links = Links::new(&self.data).states(&jobs).unwrap_or_default();
+        listed.account_terminals = self.account_terminals();
         listed
     }
 

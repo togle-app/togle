@@ -58,7 +58,10 @@ fn isolated(name: &str, exercise: impl FnOnce(&Path) -> Result<()>) -> Result<()
         .env_remove("TOGLE_NATIVE_UPDATE_GATE")
         .env_remove("TOGLE_NATIVE_SHARED_FOLDER")
         .status()?;
-    ensure!(child.success() && root.join("completed").exists(), "{name} failed");
+    ensure!(
+        child.success() && root.join("completed").exists(),
+        "{name} failed"
+    );
     Ok(())
 }
 
@@ -124,7 +127,11 @@ impl Made {
     }
 
     fn job(&self, id: u64) -> Result<ScheduledJob> {
-        let jobs = self.host.workspace.scheduled_jobs(crate::workspace::now()).jobs;
+        let jobs = self
+            .host
+            .workspace
+            .scheduled_jobs(crate::workspace::now())
+            .jobs;
         jobs.into_iter()
             .find(|job| job.id == id)
             .context("The job is gone")
@@ -291,7 +298,10 @@ impl Made {
 }
 
 fn error(result: Result<impl Sized>) -> String {
-    result.err().map(|error| error.to_string()).unwrap_or_default()
+    result
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -313,7 +323,10 @@ fn checks_and_the_terminal_share_one_agent_and_conversation() -> Result<()> {
             assert_eq!((shown.id, shown.ended), (session.id, false));
             let line = made.launched(&shown)?;
             let thread = made.host.account_threads()[0].thread.clone();
-            assert!(line.starts_with(&format!("--no-daemon resume {thread} ")), "{line}");
+            assert!(
+                line.starts_with(&format!("--no-daemon resume {thread} ")),
+                "{line}"
+            );
             assert!(line.contains("--sandbox read-only"), "{line}");
             assert!(line.contains("--ask-for-approval never"), "{line}");
             // A second press shows the same process.
@@ -413,10 +426,10 @@ fn a_check_that_holds_tools_opens_nothing() -> Result<()> {
         let folder = root.join("Claude");
         fs::create_dir_all(&folder)?;
         let now = crate::workspace::now();
-        let other = made
-            .host
-            .workspace
-            .connect_service(claude, Service::Email, folder, false, now)?;
+        let other =
+            made.host
+                .workspace
+                .connect_service(claude, Service::Email, folder, false, now)?;
         made.nothing_to_open(other.id)?;
 
         // A conversation from before stays while a check keeps none.
@@ -433,60 +446,63 @@ fn a_check_that_holds_tools_opens_nothing() -> Result<()> {
 
 #[test]
 fn each_check_and_each_account_keeps_its_own_history() -> Result<()> {
-    isolated("each_check_and_each_account_keeps_its_own_history", |root| {
-        let mut made = Made::new(root)?;
-        // Both checks have the same title.
-        let one = made.connect(Service::Email, "One")?;
-        let two = made.connect(Service::Email, "Two")?;
-        assert_eq!(made.job(one)?.schedule.title, made.job(two)?.schedule.title);
-        made.picks(one, "ada")?;
-        made.picks(two, "bo")?;
-        let first_thread = made.kept(one, false)?;
-        let second_thread = made.kept(two, false)?;
-        let first = made.open(one)?;
-        let second = made.open(two)?;
-        assert_ne!(first.id, second.id);
-        assert!(made.launched(&first)?.contains(&first_thread));
-        assert!(made.launched(&second)?.contains(&second_thread));
-        // Another press and another run of the same account keep the agent.
-        assert_eq!(made.open(one)?.pid, first.pid);
+    isolated(
+        "each_check_and_each_account_keeps_its_own_history",
+        |root| {
+            let mut made = Made::new(root)?;
+            // Both checks have the same title.
+            let one = made.connect(Service::Email, "One")?;
+            let two = made.connect(Service::Email, "Two")?;
+            assert_eq!(made.job(one)?.schedule.title, made.job(two)?.schedule.title);
+            made.picks(one, "ada")?;
+            made.picks(two, "bo")?;
+            let first_thread = made.kept(one, false)?;
+            let second_thread = made.kept(two, false)?;
+            let first = made.open(one)?;
+            let second = made.open(two)?;
+            assert_ne!(first.id, second.id);
+            assert!(made.launched(&first)?.contains(&first_thread));
+            assert!(made.launched(&second)?.contains(&second_thread));
+            // Another press and another run of the same account keep the agent.
+            assert_eq!(made.open(one)?.pid, first.pid);
 
-        // The same title again, for another account, is another agent.
-        made.rests(second.id)?;
-        made.host.stop_terminal(second.id)?;
-        let version = made.job(two)?.version;
-        made.host
-            .request(WINDOW, Action::RemoveScheduledJob { id: two, version })?;
-        let again = made.connect(Service::Email, "Two")?;
-        made.picks(again, "cy")?;
-        made.nothing_to_open(again)?;
-        made.kept(again, false)?;
-        assert_ne!(made.open(again)?.id, second.id);
-        assert_eq!(
-            made.host.account_threads().len(),
-            3,
-            "the removed check's conversation stays hidden"
-        );
+            // The same title again, for another account, is another agent.
+            made.rests(second.id)?;
+            made.host.stop_terminal(second.id)?;
+            let version = made.job(two)?.version;
+            made.host
+                .request(WINDOW, Action::RemoveScheduledJob { id: two, version })?;
+            let again = made.connect(Service::Email, "Two")?;
+            made.picks(again, "cy")?;
+            made.nothing_to_open(again)?;
+            made.kept(again, false)?;
+            assert_ne!(made.open(again)?.id, second.id);
+            assert_eq!(
+                made.host.account_threads().len(),
+                3,
+                "the removed check's conversation stays hidden"
+            );
 
-        // Another mailbox on the same check has a history of its own, and the
-        // earlier one stays with its owner.
-        made.rests(first.id)?;
-        made.host.stop_terminal(first.id)?;
-        made.picks(one, "di")?;
-        made.nothing_to_open(one)?;
-        let new_thread = made.kept(one, false)?;
-        let fresh = made.open(one)?;
-        assert_ne!(fresh.id, first.id);
-        assert!(made.launched(&fresh)?.contains(&new_thread));
-        assert!(!made.listed(first.id) && !made.listed(fresh.id));
-        made.rests(fresh.id)?;
-        made.picks(one, "ada")?;
-        let back = made.open(one)?;
-        assert_eq!(back.id, first.id);
-        assert!(made.launched(&back)?.contains(&first_thread));
-        assert!(!made.host.live_terminal(fresh.id));
-        Ok(())
-    })
+            // Another mailbox on the same check has a history of its own, and the
+            // earlier one stays with its owner.
+            made.rests(first.id)?;
+            made.host.stop_terminal(first.id)?;
+            made.picks(one, "di")?;
+            made.nothing_to_open(one)?;
+            let new_thread = made.kept(one, false)?;
+            let fresh = made.open(one)?;
+            assert_ne!(fresh.id, first.id);
+            assert!(made.launched(&fresh)?.contains(&new_thread));
+            assert!(!made.listed(first.id) && !made.listed(fresh.id));
+            made.rests(fresh.id)?;
+            made.picks(one, "ada")?;
+            let back = made.open(one)?;
+            assert_eq!(back.id, first.id);
+            assert!(made.launched(&back)?.contains(&first_thread));
+            assert!(!made.host.live_terminal(fresh.id));
+            Ok(())
+        },
+    )
 }
 
 #[test]
@@ -526,7 +542,10 @@ fn a_lost_conversation_starts_again_only_when_asked() -> Result<()> {
         };
         assert_eq!(made.open(job)?.pid, row.session.pid);
         let line = made.launched(&row.session)?;
-        assert!(line.starts_with("--no-daemon --sandbox read-only "), "{line}");
+        assert!(
+            line.starts_with("--no-daemon --sandbox read-only "),
+            "{line}"
+        );
 
         // Nothing was said in it, so it starts again without a question.
         made.rests(row.session.id)?;
@@ -550,16 +569,17 @@ fn removing_the_profile_waits_for_its_agent_and_forgets_it() -> Result<()> {
             made.check(job)?;
             let shown = made.open(job)?;
             made.rests(shown.id)?;
-            let delete = Action::DeleteProfile {
-                profile: made.profile.clone(),
+            let profile = made.profile.clone();
+            let delete = || Action::DeleteProfile {
+                profile: profile.clone(),
             };
             // Its check still uses the profile, so nothing ends.
-            assert!(made.host.request(WINDOW, delete.clone()).is_err());
+            assert!(made.host.request(WINDOW, delete()).is_err());
             assert!(made.host.live_terminal(shown.id));
             let version = made.job(job)?.version;
             made.host
                 .request(WINDOW, Action::RemoveScheduledJob { id: job, version })?;
-            made.host.request(WINDOW, delete)?;
+            made.host.request(WINDOW, delete())?;
             assert!(!made.host.live_terminal(shown.id));
             assert_eq!(made.host.workspace.account_agents().count(), 0);
             assert_eq!(error(made.open(job)), NOT_A_CHECK);

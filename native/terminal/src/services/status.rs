@@ -446,8 +446,13 @@ impl ServicePanel {
             Key::Job(id) => self.failed_check(id, stands.github.is_some(), workers),
             Key::Paired(..) => None,
         };
+        let terminal = match row.key {
+            Key::Job(id) => self.account_entry(id),
+            Key::Paired(..) => None,
+        };
         Details {
             failed,
+            terminal,
             source: stands.source(),
             facts: stands.facts(),
             warning: stands.warning(),

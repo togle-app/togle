@@ -199,6 +199,7 @@ mod tests {
             github: Default::default(),
             limits: true,
             source_links: Default::default(),
+            account_terminals: Default::default(),
         }
     }
 
