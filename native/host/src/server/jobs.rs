@@ -42,6 +42,8 @@ pub(super) struct JobDispatch {
     app: Option<app_reading::AppRead>,
     /// The app wasn't read, and whether another try may work.
     refused: Option<bool>,
+    /// The person has to choose which account the check reads.
+    choosing: bool,
 }
 
 /// Store a fingerprint of the reviewed input and host setup. No credential
@@ -296,6 +298,7 @@ impl Host {
                     unlisted,
                     meeting,
                     looks,
+                    choosing: false,
                     trouble: None,
                     app,
                     refused: None,
@@ -443,6 +446,8 @@ impl Host {
                 } else if let Some(trouble) = job.trouble {
                     self.workspace
                         .fail_github_check(job.job, job.run.clone(), trouble)
+                } else if job.choosing {
+                    self.workspace.await_choice(job.job, job.run.clone())
                 } else if let Some(passes) = job.refused {
                     self.workspace
                         .fail_service_check(job.job, job.run.clone(), passes)

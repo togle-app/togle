@@ -18,12 +18,8 @@ fn check(id: u64, service: &str, account: &str, failed: bool, now: i64) -> Value
     };
     let profile = format!("codex-{}", account.to_lowercase());
     let state = if failed { "failed" } else { "finished" };
-    let calendars = || {
-        let words = NO_SERVER.replace("for mail in", "for calendars in");
-        words
-    };
     let notice = failed.then(|| match service {
-        "calendar" => calendars(),
+        "calendar" => NO_SERVER.replace("for mail in", "for calendars in"),
         _ => NO_SERVER.to_owned(),
     });
     json!({

@@ -170,6 +170,24 @@ impl Workspace {
         Ok(job)
     }
 
+    /// Ends a run that waits for the person to choose an account. A new
+    /// connection keeps its plan to repeat after the first report.
+    pub(crate) fn await_choice(&mut self, job: u64, run: JobRun) -> Result<()> {
+        let mut records = self.records.clone();
+        let schedule = records
+            .jobs
+            .iter_mut()
+            .find(|record| record.id == job)
+            .context("This service connection is no longer available")?;
+        let current = schedule
+            .latest
+            .as_mut()
+            .filter(|current| current.id == run.id && current.state.active())
+            .context("The service check is no longer active")?;
+        *current = run;
+        self.replace(records)
+    }
+
     /// The digest of the account that the reports of this check come from.
     pub(crate) fn service_account(&self, id: u64) -> Option<&str> {
         self.records.bindings.get(&id).map(String::as_str)

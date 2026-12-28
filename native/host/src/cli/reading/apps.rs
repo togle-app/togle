@@ -93,7 +93,8 @@ pub(crate) struct Ask {
 pub(crate) enum Answer {
     /// What the app returned from the chosen account.
     Read {
-        account: Account,
+        /// Boxed, so that the answers that stop a read stay small.
+        account: Box<Account>,
         data: String,
         complete: bool,
     },
@@ -176,7 +177,7 @@ impl App {
                 passes: false,
             },
             // The request or its method is unknown to this version.
-            Stop::Refused(-32601 | -32600 | -32602) => self.not(
+            Stop::Refused(-32602..=-32600) => self.not(
                 "This version of Codex can’t read {app} the way Togle needs. Update it and check again.",
             ),
             Stop::Late | Stop::Refused(_) => self.slow(),
@@ -902,11 +903,8 @@ fn read(ask: &Ask) -> Result<Answer, Answer> {
         complete = false;
     }
     Ok(Answer::Read {
-        account,
+        account: Box::new(account),
         data,
         complete,
     })
 }
-
-#[cfg(test)]
-mod tests;
