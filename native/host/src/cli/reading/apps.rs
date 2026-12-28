@@ -96,7 +96,8 @@ pub(crate) enum Answer {
         /// Boxed, so that the answers that stop a read stay small.
         account: Box<Account>,
         data: String,
-        complete: bool,
+        /// How many entries the list holds, when Togle saw all of it.
+        whole: Option<usize>,
     },
     /// The person has to say which account the check reads.
     Choose {
@@ -577,7 +578,7 @@ fn returned(app: &App, mut result: Value) -> Result<Value, Answer> {
         Value::Null => {
             let parts = result["content"].as_array().ok_or_else(|| app.slow())?;
             let texts = parts.iter().filter_map(|part| part["text"].as_str());
-            let values = texts
+            let mut values = texts
                 .map(serde_json::from_str::<Value>)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| prose())?;
@@ -585,7 +586,11 @@ fn returned(app: &App, mut result: Value) -> Result<Value, Answer> {
             if values.is_empty() && !parts.is_empty() {
                 return Err(prose());
             }
-            Value::Array(values)
+            // One text is the answer itself, with its list and its next page.
+            match values.len() {
+                1 => values.swap_remove(0),
+                _ => Value::Array(values),
+            }
         }
         fields => fields,
     };
@@ -594,6 +599,30 @@ fn returned(app: &App, mut result: Value) -> Result<Value, Answer> {
         Value::String(_) => Err(prose()),
         answer => Ok(answer),
     }
+}
+
+/// How many entries the whole list holds. None when the answer doesn't name
+/// its list, or doesn't say that no page follows it.
+fn whole(service: Service, found: &Value) -> Option<usize> {
+    let lists: &[&str] = match service {
+        Service::Calendar => &["events", "items"],
+        _ => &["emails", "messages", "threads", "items"],
+    };
+    let list = lists.iter().find_map(|name| found[*name].as_array())?;
+    let next = [
+        "next_page_token",
+        "nextPageToken",
+        "next_cursor",
+        "nextCursor",
+    ];
+    let mut next = next.iter().filter_map(|name| found.get(*name)).peekable();
+    next.peek()?;
+    let last = next.all(|next| next.is_null() || next.as_str() == Some(""));
+    let more = ["has_more", "hasMore", "truncated"];
+    let more = more.iter().any(|name| found[*name] == true);
+    // A report leaves out what was cancelled.
+    let listed = list.iter().filter(|entry| entry["status"] != "cancelled");
+    (last && !more).then(|| listed.count())
 }
 
 /// Some apps put JSON into a text field. It is trimmed like the rest.
@@ -702,14 +731,26 @@ fn read(ask: &Ask) -> Result<Answer, Answer> {
             app.not("Togle couldn’t turn off this profile’s other tools, so it didn’t read {app}.")
         );
     }
+    // Where there is no app to read through, a server of the profile may still
+    // hold what the check reads, under a name that Togle can't tell.
+    let absent = |rest: String| {
+        if ask.bound.is_none() && super::has_server(&ask.home, "") {
+            Answer::Not {
+                notice: None,
+                passes: false,
+            }
+        } else {
+            app.absent(&rest)
+        }
+    };
     let none = || {
-        app.absent(&format!(
+        absent(format!(
             "and its Codex has no {0} app. Connect {0} with /apps in a Codex terminal, then check again.",
             app.name
         ))
     };
     if config["features"]["apps"] == false {
-        return Err(app.absent(&format!(
+        return Err(absent(format!(
             "and apps are turned off there, so Togle can’t read {} either.",
             app.name
         )));
@@ -883,14 +924,25 @@ fn read(ask: &Ask) -> Result<Answer, Answer> {
     // asked. The person may have turned that tool off.
     if named
         && !account.address.is_empty()
-        && let Ok(found) = who(&mut codex, &account.link)
-        && !found.is_empty()
-        && !found.contains(&account.address.to_lowercase())
+        && let Ok(tool) = catalog.tool(app.identity)
+        && permitted(apps, &tool, app, &account.link).is_ok()
     {
-        return Err(Answer::Choose {
-            accounts: listed,
-            changed: true,
-        });
+        // Without the link, Codex answers for an account of its own choice.
+        let several = listed.len() > 1 || catalog.links().len() > 1;
+        if several && tool.schema["properties"].get("link_id").is_none() {
+            return Err(app.not(
+                "The {app} app has more than one account, and its tool for the signed-in account can’t be told which one. Togle didn’t read it.",
+            ));
+        }
+        if let Ok(found) = who(&mut codex, &account.link)
+            && !found.is_empty()
+            && !found.contains(&account.address.to_lowercase())
+        {
+            return Err(Answer::Choose {
+                accounts: listed,
+                changed: true,
+            });
+        }
     }
 
     let (mut known, mut needed): (Vec<(&str, Value)>, Vec<&str>) =
@@ -925,18 +977,16 @@ fn read(ask: &Ask) -> Result<Answer, Answer> {
     }
     let arguments = fill(&search.schema, &known, &needed).ok_or_else(|| app.arguments())?;
     let mut found = call(&mut codex, &search, arguments)?;
-    let mut complete = !["next_page_token", "nextPageToken", "next_cursor"]
-        .into_iter()
-        .any(|name| found[name].as_str().is_some_and(|next| !next.is_empty()));
+    let mut whole = whole(ask.service, &found);
     trim(&mut found);
     let mut data = found.to_string();
     if data.len() > DATA {
         data.truncate(data.floor_char_boundary(DATA));
-        complete = false;
+        whole = None;
     }
     Ok(Answer::Read {
         account: Box::new(account),
         data,
-        complete,
+        whole,
     })
 }
