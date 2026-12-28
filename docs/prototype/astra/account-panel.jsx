@@ -1,4 +1,4 @@
-import {SourceNotice} from './source-recovery.jsx'
+import {SourceNotice,AccountTerminalButton} from './source-recovery.jsx'
 import React,{useEffect,useRef,useState} from 'react'
 import {accounts,people,time,niceDate,range,uid} from './model.js'
 import {accountRecipient,accountRecipients,iconFor,kindOf,postAccountQuestion,roles,threadRef,validThread} from './mcp.js'
@@ -160,6 +160,7 @@ export function AccountPanel({hidden,fromLibrary}){
  return <aside className="geni direct-agent" aria-label={label}>
   <header className="row">{(!returnClosed||recipient)&&<Btn autoFocus icon="back" label={backLabel} onClick={backFromAccount}/>}
    <h2 className="grow ellipsis" title={label}>{label}</h2>
+   {r?.ready&&!r.inputs.some(i=>i.issue)&&<AccountTerminalButton quiet account={r.account} kind={r.inputs[0].kind}/>}
    <Btn icon="smallX" label="Close Ask Geni" onClick={()=>setGeni(false)}/>
   </header>
   {!recipient?<Recipients page={page} manage={manage}/>:!r?<div className="library-body grow" role="alert">

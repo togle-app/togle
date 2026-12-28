@@ -68,6 +68,7 @@ export function inspect(s,account,kind,id=s.bindings[account]?.[kind]?.id){
  if(id&&!serviceAllowed(s,s.viewer||'desk',selected?saved.host:a?.host,permissionFor(kind)))issue='denied'
  else if(!a||!tool)issue=id?'missing':'unassigned'
  else if(!s.live[a.host])issue='offline'
+ else if(tool.link&&(tool.links||[]).filter(l=>l.id===tool.link&&l.source===tool.source).length!==1)issue='identity'
  else if(tool.issue)issue=tool.issue
  else if(tool.source!==sources[account]?.[kind]||selected&&(saved.profile!==a.profile||saved.host!==a.host||saved.project!==a.project||saved.source!==tool.source))issue='identity'
  else if(!s.profiles.some(p=>p.id===a.profile&&p.host===a.host&&p.account===account&&p.tool===a.name&&!p.hidden))issue='identity'
@@ -229,7 +230,15 @@ export function agentView(s,device='desk'){
   ]))
   const shared=Object.values(view.bindings)
   view.agents=s.agents.filter(a=>shared.some(routes=>Object.values(routes).some(r=>r.id===a.id)))
-   .map(a=>({...a,tools:Object.fromEntries(Object.entries(a.tools||{}).filter(([kind])=>shared.some(routes=>routes[kind]?.id===a.id)))}))
+   .map(a=>({...a,tools:Object.fromEntries(Object.entries(a.tools||{}).filter(([kind])=>shared.some(routes=>routes[kind]?.id===a.id))
+    .map(([kind,tool])=>{
+     // Mailbox selection is private to the owning desktop. Share only
+     // the access result. A revoked link may never expose the feed.
+     if(!tool)return [kind,tool]
+     const {links,link,...sharedTool}=tool
+     if(link&&(links||[]).filter(l=>l.id===link&&l.source===tool.source).length!==1)sharedTool.issue='identity'
+     return [kind,sharedTool]
+    }))}))
  }
  const access={}
  for(const account of Object.keys(s.bindings)){
@@ -243,6 +252,7 @@ export function agentView(s,device='desk'){
  Object.assign(view,{access,inbox,mail:inbox.filter(m=>kindOf(m)==='mail'),events})
  if(device==='desk')return view
  delete view.pendingSourceSetup
+ delete view.accountTerminals
  // Membership and input access are independent. Exclude the owner's
  // earlier discussions, private replies and the agent's delivery context.
  view.rooms=(s.rooms||[]).filter(r=>roomVisible(s,device,r)).map(({prior,seen,pending,...r})=>{

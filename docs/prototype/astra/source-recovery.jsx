@@ -1,11 +1,11 @@
-import React,{useState} from 'react'
+import React,{useState,useEffect,useRef} from 'react'
 import {accounts} from './model'
 import {inspect,roles,iconFor} from './mcp'
 import {useDesk,Btn,I,Modal,ToolMark} from './ui'
-import {recoveryTarget,currentRecovery,retrySource,changedConnection,previewSetup,setupPending} from './source-recovery.js'
+import {accountTerminal,recoveryTarget,sameTerminal,terminalEvents,inspectTerminal,linkedMailbox,mailboxChoices,chooseMailbox,retrySource,changedConnection,previewSetup,setupPending} from './source-recovery.js'
 
 const title=(account,kind)=>accounts[account].name+' · '+roles[kind]
-const hint=r=>r.appOnly?'The background check can’t reach Gmail.':r.issue==='expired'?'Check the sign-in for this profile.':
+const hint=r=>r.appOnly?'Choose which Gmail account to read.':r.issue==='expired'?'Check the sign-in for this profile.':
  r.issue==='missing'?'Check whether this profile has access to the tool.':'The last check failed. Previous results are still available.'
 function useRetry(target){
  const {change,device,notify}=useDesk()
@@ -19,42 +19,79 @@ function useRetry(target){
  return {retry,error,clearError:()=>setError('')}
 }
 
+function MailboxPicker({target:t,onChoose,heading=true}){
+ const {s,device,change}=useDesk()
+ const [problem,setProblem]=useState('')
+ const choices=mailboxChoices(s,device,t)
+ const selected=linkedMailbox(s,device,t)
+ function pick(id){
+  const result=change(d=>chooseMailbox(d,device,t,id))
+  if(result.error)return setProblem(result.error)
+  setProblem('')
+  onChoose?.()
+ }
+ return <div className="mailbox-picker" role="group" aria-label="Choose Gmail mailbox">
+  {heading&&<strong>Which Gmail account should {accounts[t.account].name} use?</strong>}
+  {choices.map(l=><button key={l.id} onClick={()=>pick(l.id)} aria-pressed={l.address===selected}>
+   <I n="mail" s={17}/><span className="grow">{l.address}</span><I n={l.address===selected?'check':'right'} s={15}/>
+  </button>)}
+  <small>Only the selected mailbox will be read. You can review your choice before the first check.</small>
+  {problem&&<div role="alert">{problem}</div>}
+ </div>
+}
+
+export function AccountTerminalButton({account,kind,quiet=false}){
+ const {s,device,show,dialog}=useDesk()
+ const t=accountTerminal(s,device,account,kind)
+ if(!t||t.host!=='pc')return null
+ return <Btn kind={quiet?'quiet':'text'} icon="terminal" label="Open terminal" onClick={()=>show('sourceTerminal',{target:t,previous:dialog})}>{!quiet&&'Open terminal'}</Btn>
+}
+
 // The warning, empty state, agent and status dialog use the same target.
 // No default profile or account is substituted, even in All accounts.
 export function SourceNotice({account,kind,compact=false,center=false,stale=false,answer=false}){
- const {s,device,show}=useDesk()
+ const {s,device,show,dialog}=useDesk()
  const r=inspect(s,account,kind)
  const t=recoveryTarget(s,device,account,kind)
- const {retry,error}=useRetry(t)
+ const {retry,error,clearError}=useRetry(t)
+ const [choosing,choose]=useState(false)
  const [details,setDetails]=useState(false)
  if(!r.id||r.issue==='denied'||r.ready&&!stale&&!t)return null
  const pc=t?.host==='pc'
  const name=title(account,kind)
  const host=s.devices[s.bindings[account]?.[kind]?.host]?.name
+ const selected=pc&&linkedMailbox(s,device,t)
+ const pick=pc&&t.appOnly&&!selected
+ const chooseLink=()=>{choose(false);clearError()}
  const message=r.issue==='offline'?(host||'Computer')+' is offline.':
   device==='phone'?'Check this connection on the owning computer.':
-  !t?'Review the account and profile in Connected tools.':center?'Open the profile that ran the last check.':answer&&t.issue!=='check'?'I couldn’t read this source. Check '+t.tool+' MCP or retry.':hint(t)
+  !t?'Review the account and profile in Connected tools.':selected?'Retry to check '+selected+'.':hint(t)
  function review(){
   if(r.issue==='offline')return show('settings',{tab:'devices',host:s.bindings[account][kind].host})
   if(device==='phone'||!t)return show('settings',{tab:'accounts'})
   show('agentRoute',{account,kind})
  }
  return <section className={'source-alert'+(center?' is-center':compact?' is-row':'')} aria-label={name+' connection'}>
-  <div className="source-notice-heading"><I n={center?iconFor(kind):'alert'} s={center?22:15}/><strong>{name}{answer&&r.issue?' · Unavailable':''}</strong></div>
-  {center&&<h2>{r.issue==='offline'?'Computer offline':roles[kind]+' unavailable'}</h2>}
-  <div className="source-reason">{message}</div>
-  {center&&t&&<div className="source-owner"><ToolMark name={t.cli} s={20}/><div><b>{t.cli} · {host}</b><small>{t.tool} · {t.profile}</small></div></div>}
+  <div className="source-notice-heading"><I n={center||t?.appOnly?iconFor(kind):'alert'} s={center?22:15}/><strong>{name}{answer&&r.issue&&!t?.appOnly?' · Unavailable':''}</strong></div>
+  {center&&<h2>{pick?'Choose your Gmail account':selected?'Confirm your mailbox':r.issue==='offline'?'Computer offline':roles[kind]+' unavailable'}</h2>}
+  {center&&pick?<MailboxPicker target={t} heading={false} onChoose={chooseLink}/>:
+   !(compact&&pick)&&<div className="source-reason">{message}</div>}
+  {center&&t&&!pick&&<div className="source-owner"><ToolMark name={t.cli} s={20}/><div><b>{t.cli} · {host}</b><small>{t.tool} · {t.profile}</small></div></div>}
   <div className="source-actions">
-   {pc?<><Btn kind={center?'primary':'text'} icon="terminal" onClick={()=>show('sourceTerminal',{target:t})}>Open terminal</Btn>
-    <Btn kind={center?'outline':'text'} icon="retry" onClick={retry}>Retry</Btn>
-    <Btn kind="text" aria-expanded={details} onClick={()=>setDetails(!details)}>Details</Btn></>:
+   {pc?<>{pick&&!center&&<Btn kind="text" onClick={()=>choose(!choosing)} aria-expanded={choosing}>Choose mailbox</Btn>}
+    <Btn kind={center&&!pick?'primary':'text'} icon="terminal" onClick={()=>show('sourceTerminal',{target:t,previous:dialog})}>Open terminal</Btn>
+    {!pick&&<Btn kind={center?'outline':'text'} icon="retry" onClick={retry}>Retry</Btn>}
+    {!(compact&&pick)&&<Btn kind="text" aria-expanded={details} onClick={()=>setDetails(!details)}>Details</Btn>}
+    {center&&selected&&<Btn kind="text" onClick={()=>choose(!choosing)}>Change mailbox</Btn>}</>:
     <Btn kind="text" icon={r.issue==='offline'?'monitor':'plug'} onClick={review}>{r.issue==='offline'?'View device':device==='phone'?'Shared connections':t?'Review on '+host:'Manage connections'}</Btn>}
   </div>
+  {choosing&&pc&&t.appOnly&&<MailboxPicker target={t} onChoose={chooseLink}/>}
   {details&&pc&&<div className="source-facts">
    <b>{t.cli} · {host}</b>
    <span>{t.profile} · {t.project}</span>
-   <span>The check ran in the background without a terminal. Open terminal starts this profile in the same folder.</span>
-   {t.cli==='Codex'&&<span>Background checks use read tools from configured MCP servers. Codex apps and plugins are off.</span>}
+   <span>Checks and terminal history stay with the {accounts[t.account].name} {kind==='cal'?'Calendar':'Inbox'} agent.</span>
+   {t.appOnly&&<span>Only the mailbox you select can be checked.</span>}
+   {!center&&selected&&<Btn kind="text" onClick={()=>choose(!choosing)}>Change mailbox</Btn>}
   </div>}
   {error&&<div className="source-retry-error" role="alert">{error}</div>}
   {center&&pc&&<Btn kind="text" onClick={()=>show('agentRoute',{account,kind})}>Manage connection</Btn>}
@@ -70,57 +107,71 @@ export function UnavailableSources({routes}){
  </div>
 }
 
-// This is an offline interaction design. Only display built-in sample
-// responses. Never echo or retain arbitrary input, launch a shell or ask
-// for credentials. A successful setup still needs a separate source read.
-export function SourceTerminal({target:t}){
- const {s,device,close,change}=useDesk()
- const [checked,probe]=useState(false)
- const setup=setupPending(s,device,t)
+// The modal is a view over the existing agent. Its events and check state
+// live with the account, independently of the entry point and modal lifetime.
+export function SourceTerminal({target,previous}){
+ const {s,device,close,change,show}=useDesk()
+ const t=sameTerminal(s,device,target)&&accountTerminal(s,device,target.account,target.kind)
  const [other,help]=useState(false)
+ const [choosing,choose]=useState(false)
  const {retry,error,clearError}=useRetry(t)
- if(!currentRecovery(s,device,t)||t.host!=='pc')return <Modal title="Connection unavailable" close={close}>
-  <p role="alert">{changedConnection}</p></Modal>
+ const scroll=useRef(null)
+ const events=terminalEvents(s,device,t)
+ const back=()=>previous?show(previous.name,previous):close()
+ useEffect(()=>{
+  if(scroll.current)scroll.current.scrollTop=scroll.current.scrollHeight
+ },[events.length,t?.issue])
+ if(!t)return <Modal title="Connection unavailable" close={back}><p role="alert">{changedConnection}</p></Modal>
  const source=title(t.account,t.kind)
+ const area=t.page==='meetings'?'Calendar':'Inbox'
+ const owner=accounts[t.account].name+' '+area+' agent'
+ const setup=setupPending(s,device,t)
+ const address=linkedMailbox(s,device,t)
  const auth=t.issue==='expired'
- const ready=setup||t.issue==='check'
- const status=t.appOnly&&!setup?'No server configured':ready?'Connected · Read access available':auth?'Sign-in required':'Tool unavailable'
- const commandHint=t.cli==='Codex'?'/mcp':'status'
- const run=()=>{probe(true);help(false)}
+ const pick=t.appOnly&&!address
+ const throughTogle=t.appOnly||!!t.link
+ const commandHint=t.cli==='Codex'&&!throughTogle?'/mcp':'status'
+ const turns=s.accountChats[t.chatKey]?.turns||[]
+ const run=command=>{
+  const understood=change(d=>inspectTerminal(d,device,t,command))
+  help(!understood)
+ }
  function submit(e){
   e.preventDefault()
   const field=e.currentTarget.elements.command
   const command=field.value.trim().toLowerCase()
   field.value=''
-  if(['status','mcp','/mcp'].includes(command))run()
-  else if(command==='clear'){probe(false);help(false)}
-  else help(true)
+  run(command)
  }
- return <Modal title={source+' terminal'} wide className="source-terminal" close={close} footer={<>
-  <Btn onClick={close}>Back</Btn>
-  <Btn kind="primary" icon="retry" onClick={()=>{if(retry())close()}}>Retry</Btn>
+ return <Modal title={source+' terminal'} wide className="source-terminal" close={back} footer={<>
+  <Btn onClick={back}>Back</Btn>
+  {t.issue&&!pick&&<Btn kind="primary" icon="retry" onClick={()=>{if(retry())back()}}>Retry</Btn>}
  </>}>
- <div className="source-owner"><ToolMark name={t.cli} s={22}/><div><b>{t.cli} · {s.devices[t.host].name}</b><small>{t.profile} · {t.project}</small></div></div>
- <p className="source-context">The background check ran without a terminal. This opens the same CLI profile.</p>
- {t.cli==='Codex'&&<details className="source-check-details"><summary>What can the background check use?</summary><p>It can read from MCP servers listed in the Codex profile or computer settings. Apps, plugins and project settings are off for background checks.</p></details>}
+ <div className="source-owner"><ToolMark name={t.cli} s={24}/><div><b>{owner}</b>
+  <small>{t.cli} · {s.devices[t.host].name} · {t.profile} · {t.project}</small></div></div>
  <div className="source-console">
-  <div className="console-top"><I n="terminal" s={15}/><b>{t.tool} MCP</b><span>Terminal preview</span></div>
-  <div className="console-scroll scroller" role="log" aria-live="polite">
-   <div>{t.cli} · {t.profile}</div>
-   <div className="console-soft">{t.cli==='Codex'?'Type /mcp to see available tools.':'Type status to inspect the connection.'}</div>
-   {checked&&<><div className="console-command">❯ {commandHint}</div>
-    {t.appOnly&&!setup&&<div className="console-ok">Gmail app · Available in this terminal</div>}
-    <div className={ready?'console-ok':'console-issue'}>{t.tool} MCP · {status}</div>
-    <div>{ready?'Retry to verify the source.':t.appOnly?'Configure a read-only mail MCP for this profile, then retry.':auth?'Sign in to the original account, then retry.':'Enable the tool for this profile, then retry.'}</div></>}
-   {other&&<div className="console-soft">Try {commandHint} or clear in this preview.</div>}
+  <div className="console-top"><I n="terminal" s={15}/><b>{t.cli}</b><span>Read only · Terminal preview</span></div>
+  <div className="console-scroll scroller" role="log" ref={scroll} aria-live="polite">
+   {turns.slice(-3).map(turn=><div key={turn.id} className="console-command">❯ {turn.text}</div>)}
+   <div className="console-soft">{source} · {t.issue?'Last check failed':'Connected'}</div>
+   {t.issue&&!setup&&<div className="console-issue">{hint(t)}</div>}
+   {events.map((line,i)=><div key={i}>
+    {line.command&&<div className="console-command">❯ {line.command}</div>}
+    <div className={line.status.startsWith('No direct')?'console-soft':/Sign-in|unavailable|failed|Choose/.test(line.status)?'console-issue':'console-ok'}>{line.tool?line.tool+' · ':roles[line.kind]+' · '}{line.status}</div>
+   </div>)}
+   {address&&<div className="console-ok">Gmail · {address}</div>}
+   {setup&&!t.appOnly&&<div className="console-ok">Read access available · Retry to verify</div>}
+   <div className="console-soft">{other?'Try '+commandHint+' or clear in this preview.':throughTogle?'Togle checks Gmail with read-only access.':t.cli==='Codex'?'Type /mcp to see available tools.':'Type status to inspect the connection.'}</div>
   </div>
   <form onSubmit={submit} autoComplete="off"><b>❯</b><input data-start="" aria-label="Terminal preview command" name="command" autoComplete="off" spellCheck={false} placeholder={commandHint} maxLength={36}/><Btn kind="text" icon="enter" label="Run preview command" type="submit"/></form>
  </div>
  <div className="source-actions">
-  <Btn icon="plug" kind="soft" onClick={run}>Check MCP</Btn>
-  {checked&&!ready&&<Btn kind="outline" onClick={()=>{help(false);clearError();change(d=>previewSetup(d,device,t))}}>{auth?'Simulate sign-in':t.appOnly?'Simulate MCP setup':'Simulate enabling tool'}</Btn>}
+  <Btn icon="plug" kind="soft" onClick={()=>run(commandHint)}>{throughTogle?'Check connection':'Check MCP'}</Btn>
+  {t.appOnly&&address&&<Btn kind="text" onClick={()=>choose(!choosing)}>Change mailbox</Btn>}
+  {!t.appOnly&&!setup&&(auth||t.issue==='missing')&&<Btn kind="outline" onClick={()=>{help(false);clearError();change(d=>previewSetup(d,device,t))}}>{auth?'Simulate sign-in':'Simulate enabling tool'}</Btn>}
  </div>
+ {(pick||choosing)&&t.appOnly&&<MailboxPicker target={t} onChoose={()=>{choose(false);clearError()}}/>}
  {error&&<div role="alert" className="source-retry-error">{error}</div>}
- <small className="source-privacy">Sample data only. Never enter credentials here. Retry checks {roles[t.kind]} for {accounts[t.account].name} only.</small>
+ <small className="source-privacy">Back hides this agent. Its history stays here. Sample data only.</small>
  </Modal>
 }

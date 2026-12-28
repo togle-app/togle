@@ -33,6 +33,11 @@ export const fixtures={
   s.bindings.work={cal:s.bindings.work.cal}
   email.issue='missing'
   email.appOnly=true
+  // Two connected Gmail links. No choice inferred from list order.
+  email.links=[
+   {id:'secondary',address:'alex.team@example.net',source:email.source,items:[]},
+   {id:'primary',address:'alex.m@example.net',source:email.source}
+  ]
  },
  emailAccess:s=>{
   s.bindings.work={cal:s.bindings.work.cal}

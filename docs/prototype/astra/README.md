@@ -12,11 +12,15 @@ node --test
 
 The build includes the Togle and Geni artwork, two embedded fonts, CSS, one bundled script and a readable copy of the case catalog. It writes only the Astra HTML under the ignored `dist-prototype` folder. It never replaces `Togle.html`.
 
-## Recover an unavailable account
+## Open an account agent
 
-In [Personal Email](../../../dist-prototype/togle-astra-design.html#try/tools-codex-email), ask Geni to check your Personal inbox. Choose **Open terminal** on the warning, the empty view or the answer. Each action targets the same computer, profile and project. The original background check had no interactive terminal. Opening a fresh one leaves the question and drafts in place and sends no commands.
+In [Personal Email](../../../dist-prototype/togle-astra-design.html#try/tools-codex-email), choose **Open terminal** on the warning, empty view or assistant answer. Type `/mcp`, go **Back** and open the agent from another entry point. The same command history is still there. The agent stays out of project Sessions, including when the person is inspecting it. Open the healthy agent from its direct conversation or **Check status**.
 
-Choose **Check MCP** to compare the simulated interactive app and background tools. A connected Codex app can be usable in a terminal while the background profile lacks a mail MCP server. **Retry** checks only that source. In the preview, simulate setup and try again to see the working inbox. The preview command field accepts sample commands only. Nothing is sent to a CLI.
+The owning computer keeps one agent for each area, account and assigned profile and folder. Tools assigned to the same Inbox agent share its history. Calendar, different accounts and separately assigned tools keep their own histories. Opening a view sends no command and runs no check. The host should attach to the live process or resume the verified conversation, serialize checks and wait when someone is typing or a prompt needs attention. Missing history and older hosts need an explanation instead of a silent fallback to a general session.
+
+The sample Codex profile has two Gmail links. The agent can inspect check results without receiving direct access to the whole Gmail app. Its own `/mcp` output does not establish whether Togle can read mail. **Check connection** inspects the configured read path. **Choose mailbox** offers both without preselecting either. Choose one in Inbox or the terminal, then **Retry** to verify and remember it for this source. Only alex.m@example.net has sample messages. Check the other link to see an empty inbox. New checks must use only the chosen link and allowed read tools. If that link disappears the agent must stop and ask for a new selection. The phone never receives the mailbox chooser or private terminal history.
+
+The standalone preview uses sample commands, messages and links. It never launches a CLI, authenticates or reads a real mailbox.
 
 Also try [expired sign-in](../../../dist-prototype/togle-astra-design.html#try/tools-email-terminal), [working mail alongside a failed connection](../../../dist-prototype/togle-astra-design.html#try/tools-partial-terminal) and [Calendar](../../../dist-prototype/togle-astra-design.html#try/tools-calendar-terminal). A phone with feed access can inspect shared connections. Setup stays on the owning desktop. Changing a connection invalidates the old recovery action.
 
