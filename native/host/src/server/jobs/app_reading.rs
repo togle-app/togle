@@ -252,3 +252,6 @@ impl JobDispatch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
