@@ -642,7 +642,12 @@ impl Host {
         let far_letters = book.letters()?.iter().any(|kept| {
             kept.letter.to.key.host.is_some() && kept.letter.receipt != Receipt::Withdrawn
         });
-        if wanted.is_empty() && !far_letters && book.told()?.is_empty() {
+        let awaiting_reply = book.old_routes()?.iter().any(|route| {
+            route.received
+                && route.to.key.host.is_some()
+                && now_millis().saturating_sub(route.at) < ANSWERS_COME
+        });
+        if wanted.is_empty() && !far_letters && !awaiting_reply && book.told()?.is_empty() {
             return Ok(());
         }
         self.end_old()?;
@@ -832,7 +837,7 @@ impl Host {
         // What waits there, and what may still be answered.
         let now = now_millis();
         let mut newest = 0;
-        let (mut pending, mut recent): (Vec<_>, Vec<_>) = letters
+        let (pending, recent): (Vec<_>, Vec<_>) = letters
             .iter()
             .rev()
             .map(|kept| &kept.letter)
@@ -844,6 +849,24 @@ impl Host {
                         && now.saturating_sub(letter.at) < ANSWERS_COME)
             })
             .partition(|letter| letter.receipt == Receipt::Waiting);
+        // One-way connections rely on the original sender polling for replies.
+        // A busy conversation must not end that poll for an unrelated request.
+        let mut pending: Vec<_> = pending.into_iter().map(|row| (&row.id, row.at)).collect();
+        let mut recent: Vec<_> = recent.into_iter().map(|row| (&row.id, row.at)).collect();
+        recent.extend(
+            self.leading
+                .partners
+                .book
+                .old_routes()?
+                .iter()
+                .filter(|route| {
+                    route.received
+                        && there(&route.to.key)
+                        && route.membership == Some(computer.joined)
+                        && now.saturating_sub(route.at) < ANSWERS_COME
+                })
+                .map(|route| (&route.id, route.at)),
+        );
         for rows in [&mut pending, &mut recent] {
             if !rows.is_empty() {
                 let start = queue.follow_offset % rows.len();
@@ -854,9 +877,9 @@ impl Host {
             .into_iter()
             .chain(recent)
             .take(FOLLOWED)
-            .map(|letter| {
-                newest = newest.max(letter.at);
-                letter.id.clone()
+            .map(|(id, at)| {
+                newest = newest.max(at);
+                id.clone()
             })
             .collect();
         let known = &self.leading.partners.far.receipts;
@@ -975,17 +998,19 @@ impl Host {
                 Receipt::Unknown
             });
         }
-        let first = letter.answers.clone().unwrap_or_default();
-        let first = book.letter(&first)?.cloned();
-        let answers = first.filter(|first| {
-            first.letter.from.key == letter.to.key
-                && first.letter.to.key == letter.from.key
-                && !first.letter.only_receipt
+        let id = letter.answers.as_deref().unwrap_or_default();
+        let first = if let Some(kept) = book.letter(id)? {
+            let eligible = !kept.letter.only_receipt
                 && matches!(
-                    first.letter.receipt,
+                    kept.letter.receipt,
                     Receipt::Sending | Receipt::Waiting | Receipt::Received | Receipt::Unknown
-                )
-        });
+                );
+            eligible.then(|| super::ReplyRoute::from(kept))
+        } else {
+            book.old_route(id)?.cloned()
+        };
+        let answers = first
+            .filter(|first| first.from.key == letter.to.key && first.to.key == letter.from.key);
         let unknown = || Receipt::Refused {
             text: super::UNKNOWN_MESSAGE.into(),
         };
@@ -995,14 +1020,14 @@ impl Host {
         if !self.still_allowed(&letter)? || !self.member_now(&letter.from.key)? {
             return Ok(unknown());
         }
-        if !self.still_allowed(&first.letter)? {
+        if !self.endpoints_allowed(&first.from.key, &first.to.key, first.membership)? {
             return Ok(unknown());
         }
-        self.confirm_arrival(&first.letter.id)?;
+        self.confirm_arrival(&first.id)?;
         // The original conversation supplies the parties. A peer cannot
         // rename either end of an answer.
-        letter.from = first.letter.to;
-        letter.to = first.letter.from;
+        letter.from = first.to;
+        letter.to = first.from;
         // A reply can also arrive when an earlier sender polls the other
         // computer. Reconstruct local terminal access for that path.
         let can_type = match terminal {
@@ -1281,6 +1306,19 @@ impl Host {
                 && self.still_allowed(letter)?
             {
                 receipts.push((id.clone(), letter.receipt.clone()));
+            } else if let Some(route) = self.leading.partners.book.old_route(id)?.cloned()
+                && route.from.key.host.as_deref() == device
+                && route.membership == Some(visitor.joined)
+                && self.endpoints_allowed(&route.from.key, &route.to.key, route.membership)?
+            {
+                receipts.push((
+                    id.clone(),
+                    if route.received {
+                        Receipt::Received
+                    } else {
+                        Receipt::Unknown
+                    },
+                ));
             }
         }
         for kept in &letters {

@@ -3,7 +3,7 @@
 use super::{Host, Known, now_millis, team, token};
 use crate::{
     cli::partner::{Place, WAKE, state_words},
-    geni::collab::{Book, Earlier, Kept, Wake},
+    geni::collab::{Book, Earlier, Kept, ReplyRoute, Wake},
 };
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -389,12 +389,21 @@ impl Host {
     /// checked on both hosts. An old progress grant or an arbitrarily long
     /// reply chain has no bearing on whether a message can still arrive.
     fn still_allowed(&mut self, letter: &Letter) -> Result<bool> {
+        let was = self
+            .leading
+            .partners
+            .book
+            .letter(&letter.id)?
+            .and_then(|kept| kept.membership);
+        self.endpoints_allowed(&letter.from.key, &letter.to.key, was)
+    }
+
+    fn endpoints_allowed(&mut self, from: &Key, to: &Key, was: Option<u64>) -> Result<bool> {
         let groups = self.groups.read()?.clone();
-        for key in [&letter.from.key, &letter.to.key] {
+        for key in [from, to] {
             if let Some(device) = &key.host {
                 let book = &mut self.leading.partners.book;
                 let joined = book.joined(device)?;
-                let was = book.letter(&letter.id)?.and_then(|kept| kept.membership);
                 if joined.is_none() || was.is_some() && was != joined {
                     return Ok(false);
                 }
@@ -499,24 +508,34 @@ impl Host {
             Earlier::Other => bail!(USED),
             Earlier::New => {}
         }
-        let kept = book.letter(message)?.cloned();
-        let first = kept
-            .filter(|kept| {
+        let (first, unknown) = if let Some(kept) = book.letter(message)? {
+            ensure!(
                 kept.sent_to(me)
-                    && matches!(kept.letter.receipt, Receipt::Received | Receipt::Unknown)
-            })
-            .context(UNKNOWN_MESSAGE)?
-            .letter;
-        ensure!(!first.only_receipt, NO_ANSWER);
+                    && matches!(kept.letter.receipt, Receipt::Received | Receipt::Unknown),
+                UNKNOWN_MESSAGE
+            );
+            ensure!(!kept.letter.only_receipt, NO_ANSWER);
+            (
+                ReplyRoute::from(kept),
+                kept.letter.receipt == Receipt::Unknown,
+            )
+        } else {
+            let route = book
+                .old_route(message)?
+                .filter(|route| route.to.key == Key::here(me))
+                .context(UNKNOWN_MESSAGE)?;
+            (route.clone(), false)
+        };
         check(&text).map_err(anyhow::Error::msg)?;
         ensure!(
-            self.still_allowed(&first)? && self.member_now(&first.from.key)?,
+            self.endpoints_allowed(&first.from.key, &first.to.key, first.membership)?
+                && self.member_now(&first.from.key)?,
             UNKNOWN_MESSAGE
         );
         // A legacy agent can have the message ID in its authenticated
         // terminal even though the write receipt was lost. Its answer is
         // evidence of delivery. Never replay the original prompt.
-        if first.receipt == Receipt::Unknown {
+        if unknown {
             self.confirm_arrival(message)?;
         }
         let letter = Letter {
@@ -839,11 +858,21 @@ impl Host {
                 Receipt::Received | Receipt::Unknown if kept.change > after => false,
                 _ => continue,
             };
-            let answers = kept.letter.answers.as_ref().and_then(|answered| {
-                let mut own = mine.iter().filter(|other| other.sent_by(me));
-                let first = own.find(|other| other.letter.id == *answered)?;
-                Some(first.own.clone())
-            });
+            let answers = if let Some(answered) = &kept.letter.answers {
+                let book = &mut self.leading.partners.book;
+                if let Some(first) = book.letter(answered)? {
+                    (first.sent_by(me) && first.letter.to.key == kept.letter.from.key)
+                        .then(|| first.own.clone())
+                } else {
+                    book.old_route(answered)?
+                        .filter(|route| {
+                            route.from.key == Key::here(me) && route.to.key == kept.letter.from.key
+                        })
+                        .map(|route| route.own.clone())
+                }
+            } else {
+                None
+            };
             received.push(Got {
                 message: id.clone(),
                 from: kept.letter.from.place(),

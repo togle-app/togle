@@ -23,6 +23,10 @@ const THEIRS: usize = GRANTS / 2;
 const COMPUTER: usize = 64;
 /// Older messages go, once nothing about them can change.
 const LETTERS: usize = 300;
+/// Keep enough of older requests to authenticate a delayed answer, without
+/// retaining the words. Traffic to one agent must not crowd out every other pair.
+const REPLY_ROUTES: usize = 512;
+const PER_DIRECTION: usize = 32;
 /// Ids of messages that are gone. None of them can go out a second time.
 const USED: usize = 4_000;
 
@@ -112,6 +116,33 @@ impl Kept {
     }
 }
 
+/// Neither a message nor a grant. A reply must match both original endpoints
+/// and the paired computer's enrollment, even after the request leaves history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReplyRoute {
+    pub id: String,
+    pub from: Party,
+    pub to: Party,
+    pub own: String,
+    pub membership: Option<u64>,
+    pub at: u64,
+    pub received: bool,
+}
+
+impl From<&Kept> for ReplyRoute {
+    fn from(kept: &Kept) -> Self {
+        Self {
+            id: kept.letter.id.clone(),
+            from: kept.letter.from.clone(),
+            to: kept.letter.to.clone(),
+            own: kept.own.clone(),
+            membership: kept.membership,
+            at: kept.letter.at,
+            received: kept.letter.receipt == Receipt::Received,
+        }
+    }
+}
+
 /// What one session sent to one other session since a person did something in
 /// one of the two, whichever tool it used.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +164,8 @@ struct Letters {
     counts: Vec<Count>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     used: VecDeque<String>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    routes: VecDeque<ReplyRoute>,
 }
 
 /// What an earlier message with the same id says about a new one.
@@ -181,6 +214,35 @@ fn used(session: u64, own: &str) -> String {
 }
 
 impl Letters {
+    fn remember_reply(&mut self, old: &Kept) {
+        let letter = &old.letter;
+        if letter.only_receipt
+            || !matches!(letter.receipt, Receipt::Received | Receipt::Unknown)
+            || (letter.from.key.host.is_some() || letter.to.key.host.is_some())
+                && old.membership.is_none()
+        {
+            return;
+        }
+        let same =
+            |row: &&ReplyRoute| row.from.key == letter.from.key && row.to.key == letter.to.key;
+        let crowded = self.routes.iter().filter(same).count() >= PER_DIRECTION;
+        if crowded || self.routes.len() >= REPLY_ROUTES {
+            // Keep the correlation id until a pending answer can be collected.
+            let pending: BTreeSet<_> = self
+                .letters
+                .iter()
+                .filter(|row| row.left || row.letter.receipt.open())
+                .filter_map(|row| row.letter.answers.as_deref())
+                .collect();
+            let trim = self.routes.iter().position(|route| {
+                (!crowded || same(&route)) && !pending.contains(route.id.as_str())
+            });
+            let Some(at) = trim else { return };
+            self.routes.remove(at);
+        }
+        self.routes.push_back(old.into());
+    }
+
     /// The count of one direction, as the last of them all.
     fn direction(&mut self, from: &Key, to: &Key) -> &mut Count {
         let known = self
@@ -266,7 +328,10 @@ impl Book {
     fn all(&mut self) -> Result<&Letters> {
         if self.letters.is_none() {
             let check = |kept: &Letters| {
-                ensure!(kept.format == 1, "Invalid messages");
+                ensure!(
+                    kept.format == 1 && kept.routes.len() <= REPLY_ROUTES,
+                    "Invalid messages"
+                );
                 Ok(())
             };
             let kept = Record::new(&self.root, Kind::Letters, "").read(check)?;
@@ -355,13 +420,16 @@ impl Book {
     pub fn forget(&mut self, gone: &BTreeSet<u64>) -> Result<()> {
         let is_gone = |key: &Key| key.host.is_none() && gone.contains(&key.session);
         let hit = |grant: &Grant| is_gone(&grant.from.key) || is_gone(&grant.to.key);
-        if !self.rights()?.grants.iter().any(hit) {
+        let retired = |route: &ReplyRoute| is_gone(&route.from.key) || is_gone(&route.to.key);
+        if self.rights()?.grants.iter().any(hit) {
+            let mut rights = self.rights()?.clone();
+            rights.grants.retain(|grant| !hit(grant));
+            self.keep_rights(rights)?;
+        } else if gone.is_empty() || !self.all()?.routes.iter().any(retired) {
             return Ok(());
         }
-        let mut rights = self.rights()?.clone();
-        rights.grants.retain(|grant| !hit(grant));
-        self.keep_rights(rights)?;
         self.recount(|all| {
+            all.routes.retain(|route| !retired(route));
             all.counts
                 .retain(|row| !is_gone(&row.from) && !is_gone(&row.to));
         })
@@ -412,6 +480,8 @@ impl Book {
             self.keep_rights(rights)?;
         }
         self.recount(|all| {
+            all.routes
+                .retain(|row| !there(&row.from.key) && !there(&row.to.key));
             all.counts
                 .retain(|row| !there(&row.from) && !there(&row.to));
         })
@@ -428,11 +498,11 @@ impl Book {
         Record::new(&self.root, Kind::Letters, "").path()
     }
 
-    /// Changes only what was counted.
+    /// Changes only the counters and reply metadata.
     fn recount(&mut self, change: impl FnOnce(&mut Letters)) -> Result<()> {
         let mut all = self.all()?.clone();
         change(&mut all);
-        if all.counts != self.all()?.counts {
+        if all.counts != self.all()?.counts || all.routes != self.all()?.routes {
             self.keep_letters(all)?;
         }
         Ok(())
@@ -519,10 +589,20 @@ impl Book {
         Ok(letters.find(|kept| kept.letter.id == id))
     }
 
+    /// Never include these in a history, directory, or tool response.
+    pub fn old_route(&mut self, id: &str) -> Result<Option<&ReplyRoute>> {
+        Ok(self.all()?.routes.iter().find(|route| route.id == id))
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub fn old_routes(&mut self) -> Result<&VecDeque<ReplyRoute>> {
+        Ok(&self.all()?.routes)
+    }
+
     /// A paired host can retry a frame after we trimmed the full message.
     /// Wire ids start with "m-" and cannot equal the local hex digests.
     pub fn received_before(&mut self, id: &str) -> Result<bool> {
-        Ok(self.all()?.used.iter().any(|known| known == id))
+        Ok(self.all()?.used.iter().any(|known| known == id) || self.old_route(id)?.is_some())
     }
 
     /// The number of the last change of any message.
@@ -551,7 +631,14 @@ impl Book {
                 Earlier::Same(Box::new(kept.clone()))
             }
             Some(_) => Earlier::Other,
-            None if all.used.contains(&used(session, own)) => Earlier::Other,
+            None if all.used.contains(&used(session, own))
+                || all
+                    .routes
+                    .iter()
+                    .any(|route| route.from.key == Key::here(session) && route.own == own) =>
+            {
+                Earlier::Other
+            }
             None => Earlier::New,
         })
     }
@@ -617,6 +704,7 @@ impl Book {
             let old = trim.and_then(|at| all.letters.remove(at)).context(
                 "Too many messages are still pending. Wait for an answer or review them in Togle.",
             )?;
+            all.remember_reply(&old);
             if old.letter.from.key.host.is_none() {
                 let id = used(old.letter.from.key.session, &old.own);
                 all.used.push_back(id);
