@@ -642,10 +642,9 @@ impl Host {
         let far_letters = book.letters()?.iter().any(|kept| {
             kept.letter.to.key.host.is_some() && kept.letter.receipt != Receipt::Withdrawn
         });
+        let now = now_millis();
         let awaiting_reply = book.old_routes()?.iter().any(|route| {
-            route.received
-                && route.to.key.host.is_some()
-                && now_millis().saturating_sub(route.at) < ANSWERS_COME
+            route.to.key.host.is_some() && now.saturating_sub(route.at) < ANSWERS_COME
         });
         if wanted.is_empty() && !far_letters && !awaiting_reply && book.told()?.is_empty() {
             return Ok(());
@@ -840,11 +839,14 @@ impl Host {
         let (pending, recent): (Vec<_>, Vec<_>) = letters
             .iter()
             .rev()
+            .filter(|kept| {
+                there(&kept.letter.to.key)
+                    && kept.membership.is_none_or(|was| was == computer.joined)
+            })
             .map(|kept| &kept.letter)
-            .filter(|letter| there(&letter.to.key))
             .filter(|letter| {
                 letter.receipt == Receipt::Waiting
-                    || (letter.receipt == Receipt::Received
+                    || (matches!(letter.receipt, Receipt::Received | Receipt::Unknown)
                         && !letter.only_receipt
                         && now.saturating_sub(letter.at) < ANSWERS_COME)
             })
@@ -860,8 +862,7 @@ impl Host {
                 .old_routes()?
                 .iter()
                 .filter(|route| {
-                    route.received
-                        && there(&route.to.key)
+                    there(&route.to.key)
                         && route.membership == Some(computer.joined)
                         && now.saturating_sub(route.at) < ANSWERS_COME
                 })
@@ -961,7 +962,11 @@ impl Host {
                         Some((_, receipt)) => receipt.clone(),
                         None => Receipt::Unknown,
                     };
-                    partners.book.settle(id, receipt)?;
+                    if receipt == Receipt::Received {
+                        partners.book.confirm_arrival(id)?;
+                    } else {
+                        partners.book.settle(id, receipt)?;
+                    }
                 }
                 for letter in came {
                     if letter
@@ -1023,7 +1028,7 @@ impl Host {
         if !self.endpoints_allowed(&first.from.key, &first.to.key, first.membership)? {
             return Ok(unknown());
         }
-        self.confirm_arrival(&first.id)?;
+        self.leading.partners.book.confirm_arrival(&first.id)?;
         // The original conversation supplies the parties. A peer cannot
         // rename either end of an answer.
         letter.from = first.to;

@@ -745,6 +745,23 @@ impl Book {
         })
     }
 
+    /// Evidence from the original recipient can settle an uncertain delivery
+    /// even after the message body has been discarded. Never enqueue it again.
+    pub fn confirm_arrival(&mut self, id: &str) -> Result<()> {
+        if let Some(kept) = self.letter(id)? {
+            if kept.letter.receipt == Receipt::Unknown || kept.letter.receipt.open() {
+                self.edit(id, |kept| kept.letter.receipt = Receipt::Received)?;
+            }
+        } else if self.old_route(id)?.is_some_and(|route| !route.received) {
+            self.recount(|all| {
+                if let Some(route) = all.routes.iter_mut().find(|route| route.id == id) {
+                    route.received = true;
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     /// Backpressure follows the destination's terminal capacity, shared by all
     /// senders. A receipt is collected by a tool and uses no terminal slot.
     pub fn full(&mut self, to: &Key) -> Result<bool> {

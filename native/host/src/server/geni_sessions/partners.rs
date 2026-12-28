@@ -508,23 +508,19 @@ impl Host {
             Earlier::Other => bail!(USED),
             Earlier::New => {}
         }
-        let (first, unknown) = if let Some(kept) = book.letter(message)? {
+        let first = if let Some(kept) = book.letter(message)? {
             ensure!(
                 kept.sent_to(me)
                     && matches!(kept.letter.receipt, Receipt::Received | Receipt::Unknown),
                 UNKNOWN_MESSAGE
             );
             ensure!(!kept.letter.only_receipt, NO_ANSWER);
-            (
-                ReplyRoute::from(kept),
-                kept.letter.receipt == Receipt::Unknown,
-            )
+            ReplyRoute::from(kept)
         } else {
-            let route = book
-                .old_route(message)?
+            book.old_route(message)?
                 .filter(|route| route.to.key == Key::here(me))
-                .context(UNKNOWN_MESSAGE)?;
-            (route.clone(), false)
+                .context(UNKNOWN_MESSAGE)?
+                .clone()
         };
         check(&text).map_err(anyhow::Error::msg)?;
         ensure!(
@@ -535,8 +531,8 @@ impl Host {
         // A legacy agent can have the message ID in its authenticated
         // terminal even though the write receipt was lost. Its answer is
         // evidence of delivery. Never replay the original prompt.
-        if unknown {
-            self.confirm_arrival(message)?;
+        if !first.received {
+            self.leading.partners.book.confirm_arrival(message)?;
         }
         let letter = Letter {
             id: new_id()?,
@@ -551,15 +547,6 @@ impl Host {
             receipt: Receipt::Sending,
         };
         self.post(letter, own)
-    }
-
-    fn confirm_arrival(&mut self, id: &str) -> Result<()> {
-        self.leading.partners.book.edit(id, |kept| {
-            if kept.letter.receipt == Receipt::Unknown || kept.letter.receipt.open() {
-                kept.letter.receipt = Receipt::Received;
-            }
-        })?;
-        Ok(())
     }
 
     /// One wake can cover several messages. Its text is fixed. The prompt
