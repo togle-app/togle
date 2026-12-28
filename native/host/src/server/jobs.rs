@@ -268,9 +268,11 @@ impl Host {
                 true => self.account_run(id, profile.provider),
                 false => None,
             };
-            // Only a run that goes on with a conversation has to ask first.
-            let resumes = own.as_ref().is_some_and(|(thread, _)| thread.is_some());
-            let view = resumes
+            // A run with tools keeps no conversation. Before any other keeps
+            // one or goes on with one, Codex says whether the limits of the
+            // account terminal hold.
+            let keeps = repository.is_some() || through_app.is_some();
+            let view = (own.is_some() && keeps)
                 .then(|| self.view_of(&home, &schedule.folder).ok())
                 .flatten();
             let operation = crate::cli::Batch::new(
@@ -283,26 +285,22 @@ impl Host {
             )?;
             run.session = operation.archived().then_some(operation.session().id);
             let operation = batch.insert(operation);
-            if let Some((thread, run)) = own
-                && (!resumes || view.is_some())
-            {
-                operation.keep_conversation(thread)?;
-                account = Some(run);
-                rules = view.map(account_agents::ask_beside);
+            match (own, view) {
+                (Some((thread, run)), Some(view)) => {
+                    operation.keep_conversation(thread)?;
+                    account = Some(run);
+                    rules = Some(account_agents::ask_beside(view));
+                }
+                // Its account agent learns that this run kept none.
+                (Some((_, run)), None) if !keeps => account = Some(run),
+                _ => {}
             }
             match (repository, through_app) {
                 (Some(repository), _) => looks = Some((github::fetch(repository)?, prompt)),
                 (None, Some(ask)) => {
                     app = Some(app_reading::AppRead::start(ask, review, (prompt, rights))?);
                 }
-                (None, None) => {
-                    // This one starts at once, so it goes on with nothing.
-                    if rules.take().is_some() {
-                        operation.keep_nothing();
-                        account = None;
-                    }
-                    operation.send(prompt, rights)?;
-                }
+                (None, None) => operation.send(prompt, rights)?,
             }
             Ok(())
         })();

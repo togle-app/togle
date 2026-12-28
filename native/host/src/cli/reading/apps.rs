@@ -709,9 +709,10 @@ fn trim(value: &mut Value) {
 /// Whether the limits that Togle passed hold in the settings that count.
 fn limited(config: &Value) -> bool {
     let off = |name: &str| config["features"][name] == false;
-    let mut servers = config["mcp_servers"].as_object().into_iter().flatten();
+    // Codex reports the list also when it is empty.
+    let servers = config["mcp_servers"].as_object();
     ["hooks", "plugins", "shell_tool"].into_iter().all(off)
-        && servers.all(|(_, server)| server["enabled"] == false)
+        && servers.is_some_and(|servers| servers.values().all(|server| server["enabled"] == false))
 }
 
 const MANAGED: &str = "Your organization manages this profile’s Codex, so Togle can’t hold the account terminal to reading and doesn’t open it. Details shows what each check said.";
@@ -761,7 +762,7 @@ impl View {
             && config["sandbox_mode"] == "read-only"
             && config["approval_policy"] == "never"
             && config["web_search"] == "disabled"
-            && config["notify"].as_array().is_none_or(Vec::is_empty);
+            && config["notify"].as_array().is_some_and(Vec::is_empty);
         held.then_some(()).ok_or(LOOSE)
     }
 }

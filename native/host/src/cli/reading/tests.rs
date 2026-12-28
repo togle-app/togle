@@ -1,4 +1,5 @@
-//! The exact limits on each command line. Nothing starts here.
+//! The exact limits on each command line. Nothing starts here, but for the one
+//! test that runs by hand.
 use super::*;
 use std::fs;
 
@@ -80,6 +81,37 @@ command = "server"
     assert_eq!(after(&line, "mcp_servers."), ["other.enabled=false"]);
     assert_eq!(after(&line, "sandbox_mode="), [r#""read-only""#]);
     assert_eq!(after(&line, "approval_policy="), [r#""never""#]);
+}
+
+/// Run this after a Codex update, with `TOGLE_REAL_CODEX` naming its program:
+/// an account terminal has to open with it. The home holds only made-up
+/// settings, and nothing signs in or asks a model.
+#[test]
+#[ignore = "needs an installed Codex"]
+fn the_installed_codex_holds_an_account_terminal() {
+    let program = std::env::var_os("TOGLE_REAL_CODEX").expect("TOGLE_REAL_CODEX");
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let settings = r#"
+sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+web_search = "live"
+[features]
+apps = true
+plugins = true
+[mcp_servers.madeup]
+command = "made-up-server"
+[apps.madeup_app]
+enabled = true
+"#;
+    fs::write(home.path().join("config.toml"), settings).unwrap();
+    let view = apps::View {
+        program: program.into(),
+        settings: view_settings(home.path()).unwrap(),
+        home: home.path().to_owned(),
+        folder: folder.path().to_owned(),
+    };
+    assert_eq!(view.held(), Ok(()));
 }
 
 #[test]

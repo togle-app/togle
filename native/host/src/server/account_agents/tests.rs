@@ -444,7 +444,10 @@ fn a_check_and_the_person_take_turns() -> Result<()> {
             "nobody to look",
         )?;
         assert!(made.host.checks_that_wait(due).contains(&job));
-        assert!(!made.host.live_terminal(shown.id));
+        wait(
+            || !made.host.live_terminal(shown.id),
+            "the end of the terminal",
+        )?;
         assert!(made.host.checks_that_wait(due).is_empty());
         Ok(())
     })
@@ -525,6 +528,10 @@ fn an_account_terminal_stays_closed_while_a_limit_does_not_hold() -> Result<()> 
                 ("web_search", serde_json::json!("live")),
                 ("mcp_servers.mail.enabled", serde_json::json!(true)),
                 ("notify", serde_json::json!(["send"])),
+                ("notify", serde_json::json!("send")),
+                ("notify", serde_json::Value::Null),
+                ("mcp_servers", serde_json::json!("mail")),
+                ("mcp_servers", serde_json::Value::Null),
             ] {
                 let mut said = held_config();
                 let mut part = &mut said["config"];
@@ -552,6 +559,12 @@ fn an_account_terminal_stays_closed_while_a_limit_does_not_hold() -> Result<()> 
             made.check(job)?;
             ensure!(said(&made) == 1, "It went on with the conversation");
             closed(&mut made, organization)?;
+            // A check that has kept nothing yet keeps nothing either, so no
+            // button offers what would be refused.
+            let other = made.connect(Service::Github, "Other")?;
+            made.check(other)?;
+            ensure!(!made.host.account_terminals().contains(&other));
+            ensure!(said(&made) == 1, "It kept a conversation");
             // Without the rules the next one does, and the terminal opens.
             fs::remove_file(&rules)?;
             made.check(job)?;
@@ -705,7 +718,10 @@ fn removing_the_profile_waits_for_its_agent_and_forgets_it() -> Result<()> {
             };
             made.host.request(WINDOW, hide)?;
             made.host.request(WINDOW, delete())?;
-            assert!(!made.host.live_terminal(shown.id));
+            wait(
+                || !made.host.live_terminal(shown.id),
+                "the end of the terminal",
+            )?;
             assert_eq!(made.host.workspace.account_agents().count(), 0);
             assert_eq!(error(made.open(job)), NOT_A_CHECK);
             Ok(())
