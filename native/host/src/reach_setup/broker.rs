@@ -46,6 +46,9 @@ pub struct Broker(Arc<AtomicBool>);
 /// The host, as its paired devices use it.
 pub(crate) trait Service: Send + 'static {
     fn respond(&self, folder: &SharedFolder, from: &Caller<'_>, request: Value) -> Result<Answers>;
+    /// No project selected. Only the typed agent mailbox can answer here.
+    #[cfg(feature = "geni-api")]
+    fn mailbox(&self, from: &Caller<'_>, request: Value) -> Result<Answers>;
     /// What devices hear without asking.
     fn news(&self, book: &Roster, room: Room) -> Result<News>;
     /// The secure channel of this view ended.
@@ -540,6 +543,25 @@ impl Work {
                             continue;
                         };
                         let Some(folder) = SharedFolder::for_peer(&link.joined.roster, pass) else {
+                            #[cfg(feature = "geni-api")]
+                            if request["kind"] == "native-goal-sources"
+                                && request["request"]["query"]["op"] == "partners"
+                            {
+                                let caller = Caller {
+                                    book: &link.joined.roster,
+                                    device: &id,
+                                    connection: peer.connection_id(),
+                                };
+                                if let Ok(answers) = service.mailbox(&caller, request) {
+                                    link.late.push(Late {
+                                        device: id,
+                                        connection: peer.connection_id().to_owned(),
+                                        answers,
+                                    });
+                                    link.answer_late()?;
+                                }
+                                continue;
+                            }
                             if let Some(empty) = unshared_report(&request, now()?) {
                                 link.late.push(Late {
                                     device: id,

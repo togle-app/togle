@@ -306,6 +306,26 @@ fn an_uncertain_message_says_what_someone_can_do_about_it() {
 }
 
 #[test]
+fn agent_reminders_have_no_manual_retry_or_edit_into_my_draft() {
+    let master = session();
+    let view = working(Vec::new());
+    let mut row = queued(9, "Reminder", Delivery::Unconfirmed);
+    row.paired_reply = Some(togle_session::PairedReply {
+        device: togle_session::collab::SENDER.into(),
+        membership: 0,
+        request: "a".into(),
+    });
+    let (text, buttons) = uncertain(thread(&master, &view), &row).unwrap();
+    assert!(text.contains("Agent messages"));
+    assert!(!text.contains("Enter"));
+    assert_eq!(buttons, [("Dismiss", Next::Forget)]);
+    row.state = Delivery::Queued;
+    row.withheld = true;
+    let (_, buttons) = uncertain(thread(&master, &view), &row).unwrap();
+    assert_eq!(buttons, [("Dismiss", Next::Forget)]);
+}
+
+#[test]
 fn words_of_a_device_without_access_stand_in_the_conversation() {
     let master = session();
     let mut view = working(Vec::new());

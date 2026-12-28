@@ -110,6 +110,48 @@ impl Service for Paired {
         })
     }
 
+    #[cfg(feature = "geni-api")]
+    fn mailbox(&self, from: &Caller<'_>, request: Value) -> Result<Answers> {
+        use crate::geni::goals::peer::{Fresh, Report};
+        let Some(host) = self.0.upgrade() else {
+            return Ok(Answers::default());
+        };
+        ensure!(
+            request["kind"] == "native-goal-sources",
+            "Unsupported device request"
+        );
+        togle_native_reach::check_device_protocol(&request)?;
+        let saves = save::Scope::open();
+        let mut host = host.lock().unwrap();
+        ensure!(
+            !host.shutting_down && !gate_closed(host.update_gate.as_deref()),
+            "Host is restarting"
+        );
+        host.recover_workspace()?;
+        let now = now()?;
+        let Some(pass) = from.book.trusted(from.device, now) else {
+            anyhow::bail!("This device’s access has ended");
+        };
+        let peer = Peer {
+            book: from.book,
+            pass,
+            now,
+            connection: from.connection,
+        };
+        let fresh = Fresh::read(&request, now)?;
+        let id = fresh.id;
+        let response = host
+            .partner_request_from_device(None, &peer, fresh)
+            .unwrap_or(Report::Denied);
+        drop(host);
+        Ok(Answers {
+            notes: vec![
+                serde_json::json!({"kind":"native-goal-sources-report","n":id,"response":response}),
+            ],
+            saves: saves.later(),
+        })
+    }
+
     fn news(&self, book: &Roster, room: Room) -> Result<News> {
         let Some(host) = self.0.upgrade() else {
             return Ok(News::default());

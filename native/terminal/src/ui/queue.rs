@@ -147,7 +147,7 @@ impl MessageQueue<'_> {
                 let them = if self.taken.len() == 1 { "it" } else { "these" };
                 (format!("{name} takes {them} in as it works."), p.muted)
             }
-            (Some(note), _) => (format!("It did not go in. {note}"), p.danger),
+            (Some(note), _) => (note.to_owned(), p.muted),
             (None, true) => ("Not sent: the task stopped.".to_owned(), p.muted),
             (None, false) => (format!("Goes in when {name} finishes this turn."), p.muted),
         };
@@ -359,7 +359,8 @@ mod tests {
             queue.held.truncate(1);
             queue.release = None;
         }));
-        assert!(failed.says("It did not go in. The agent asks something."));
+        assert!(failed.says("The agent asks something."));
+        assert!(!failed.says("It did not go in."));
         assert!(!failed.has("Remove all") && !failed.has("Send now"));
     }
 

@@ -7,6 +7,9 @@ use togle_session::{
     collab::{Line, Progress, Speaker, Writer, visible},
 };
 
+/// No part of this line is supplied by a session or by a person.
+pub(crate) const WAKE: &str = "Togle: new agent messages. Read them with check_messages.";
+
 /// Where a message to this session is now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
@@ -60,6 +63,34 @@ impl Journal {
     /// Whether its agent runs and has the tools to work with other sessions.
     pub(crate) fn has_tools(&self) -> bool {
         self.tools.get().is_some() && !self.port.ended()
+    }
+
+    /// The native tools carry the request. A ready editor only gets a
+    /// fixed reminder, even if its current screen is unfamiliar or busy.
+    pub(crate) fn accepts_message_wake(&self) -> bool {
+        self.has_tools()
+            && self.session.cli.as_ref().is_some_and(|cli| {
+                matches!(
+                    cli.provider,
+                    togle_session::Provider::Codex | togle_session::Provider::Claude
+                )
+            })
+    }
+
+    /// An authenticated agent may fetch mail during its own turn. Never
+    /// wait behind a write or take a turn from a person with a queued reply.
+    pub(crate) fn agent_can_read(&self) -> bool {
+        self.state
+            .try_lock()
+            .is_ok_and(|state| self.can_read_mail(&state))
+    }
+
+    fn can_read_mail(&self, state: &super::State) -> bool {
+        !self.port.ended()
+            && !state.hold.paused()
+            && !state.was_stopped()
+            && !self.interrupted(state)
+            && state.waiting().all(|row| row.by_session())
     }
 
     /// Whether a key is the one that this very agent got.
@@ -128,6 +159,40 @@ impl Journal {
         };
         self.apply(&mut state, TurnControl::Remove { message })
             .is_ok()
+    }
+
+    /// Explicit pickup by the recipient requires no terminal input. Claim
+    /// exactly one pending message while holding the same lock as release.
+    /// A stopped queue, a person going first, and a revoked device still win.
+    pub(crate) fn take_for_agent(&self, origin: &PairedReply) -> bool {
+        let Ok(mut state) = self.state.try_lock() else {
+            return false;
+        };
+        if !self.can_read_mail(&state) {
+            return false;
+        }
+        let Some(row) = state.waiting().next() else {
+            return false;
+        };
+        if !row.by_session()
+            || row.paired_reply.as_ref() != Some(origin)
+            || !self.have_access(std::slice::from_ref(row))
+        {
+            return false;
+        }
+        let id = row.id;
+        let mut next = state.archive.clone();
+        next.queue.retain(|row| row.id != id);
+        super::DeliveredReply::record(
+            &mut next.delivered_replies,
+            origin.clone(),
+            format!("tool-{id}"),
+        );
+        if crate::save::now(|| state.replace(next)).is_err() {
+            return false;
+        }
+        state.hold.reset_timer();
+        true
     }
 
     /// What was said after `cursor`, for another session that may read it. It
@@ -243,6 +308,265 @@ mod tests {
         });
     }
 
+    fn put(cli: &Cli, id: &str) -> bool {
+        cli.journal
+            .take_from_session(
+                Vec::new(),
+                format!("Check {id}"),
+                origin(id),
+                letter("Reviewer").from,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn an_idle_claude_with_a_missed_frame_recovers_without_a_viewer() {
+        use crate::cli::{
+            prompt::Prompt,
+            scripted::screen,
+            status::{Event, Report},
+        };
+        let cli = Cli::new(Mode::Idle);
+        // A partial final redraw was cached just after the last answer.
+        cli.program.act(|_| {});
+        let complete = cli.program.hold().clone();
+        *cli.program.hold() = screen("● Done.\nRedrawing…");
+        cli.stays();
+        let journal = &cli.journal;
+        {
+            let mut state = journal.state.lock().unwrap();
+            state.activity.observe(
+                Prompt::Unknown,
+                false,
+                true,
+                Some(Report {
+                    event: Event::Answer,
+                    at: 0,
+                    position: 1,
+                }),
+                0,
+            );
+        }
+        assert_eq!(
+            journal.live().agent_status,
+            Some(togle_session::AgentStatus::Ready)
+        );
+        for id in ["first", "second", "third"] {
+            assert!(put(&cli, id));
+        }
+        cli.later(5);
+        assert!(cli.sent().is_empty());
+        let why = journal.wait_reason(&origin("first")).unwrap();
+        assert!(why.contains("empty terminal prompt"));
+        assert_eq!(journal.chat().queue.note.as_deref(), Some(why));
+        assert!(
+            journal
+                .wait_reason(&origin("second"))
+                .unwrap()
+                .contains("earlier")
+        );
+        // No additional bytes arrive, so the terminal revision stays fixed.
+        *cli.program.hold() = complete;
+        cli.later(5);
+        assert!(cli.sent().is_empty(), "a fresh screen still has to settle");
+        for count in 1..=3 {
+            cli.later(2);
+            cli.until(|s| s.sent.len() == count);
+            cli.act(|s| s.mode = Mode::Idle);
+        }
+        assert_eq!(cli.sent(), ["Check first", "Check second", "Check third"]);
+        assert_eq!(journal.wait_reason(&origin("first")), None);
+    }
+
+    #[test]
+    fn partner_delivery_never_steers_a_turn_or_overwrites_a_draft() {
+        let cli = Cli::new(Mode::Working);
+        assert!(put(&cli, "a"));
+        cli.later(5);
+        assert!(cli.sent().is_empty());
+        assert!(
+            cli.journal
+                .wait_reason(&origin("a"))
+                .unwrap()
+                .contains("turn to finish")
+        );
+        cli.act(|s| s.mode = Mode::Asking);
+        cli.later(5);
+        assert!(
+            cli.journal
+                .wait_reason(&origin("a"))
+                .unwrap()
+                .contains("approval")
+        );
+        cli.act(|s| {
+            s.mode = Mode::Idle;
+            s.typed = "still writing".into();
+        });
+        cli.later(5);
+        assert!(
+            cli.journal
+                .wait_reason(&origin("a"))
+                .unwrap()
+                .contains("draft")
+        );
+        assert!(cli.see(|s| s.sent.is_empty() && s.typed == "still writing"));
+        cli.act(|s| s.typed.clear());
+        let draft = cli.journal.draft("From Chat".into(), None, 0).unwrap();
+        cli.later(5);
+        assert!(cli.sent().is_empty());
+        assert_eq!(cli.journal.chat().draft.text, "From Chat");
+        cli.journal.draft("".into(), None, draft.version).unwrap();
+        cli.later(2);
+        cli.until(|s| s.sent == ["Check a"]);
+    }
+
+    #[test]
+    fn an_explicit_tool_call_can_read_while_working_but_never_skips_a_person() {
+        let cli = Cli::new(Mode::Working);
+        let journal = &cli.journal;
+        assert!(put(&cli, "a"));
+        assert!(journal.agent_can_read());
+        {
+            let _busy = journal.state.lock().unwrap();
+            assert!(!journal.agent_can_read());
+        }
+        assert!(journal.take_for_agent(&origin("a")));
+        cli.act(|s| s.mode = Mode::Asking);
+        journal
+            .send_or_wait("Me first".into(), None, None, false)
+            .unwrap();
+        assert!(put(&cli, "b"));
+        assert!(!journal.agent_can_read());
+        assert!(!journal.take_for_agent(&origin("b")));
+        journal.control(TurnControl::RemoveAll).unwrap();
+        assert!(journal.agent_can_read());
+        cli.escape_in_terminal();
+        assert!(!journal.agent_can_read());
+        cli.end();
+        assert!(!journal.agent_can_read());
+    }
+
+    #[test]
+    fn a_tool_pickup_beats_a_reserved_terminal_write_and_survives_retries() {
+        let cli = Cli::new(Mode::Idle);
+        assert!(put(&cli, "a"));
+        assert!(put(&cli, "a"));
+        assert!(put(&cli, "b"));
+        assert_eq!(cli.queued(), ["Check a", "Check b"]);
+        let message = cli.journal.chat().queued[0].id;
+        assert!(cli.journal.control(TurnControl::Edit { message }).is_err());
+        assert!(cli.journal.chat().draft.text.is_empty());
+        let due = cli.journal.due_after(2).expect("first message reserved");
+        assert!(!cli.journal.take_for_agent(&origin("b")));
+        assert!(cli.journal.take_for_agent(&origin("a")));
+        assert!(!cli.journal.take_for_agent(&origin("a")));
+        due.release();
+        assert!(!put(&cli, "a"));
+        assert_eq!(cli.journal.place(&origin("a")), Place::Received);
+        assert_eq!(cli.queued(), ["Check b"]);
+        assert!(
+            cli.sent().is_empty(),
+            "the reservation cannot send a different row"
+        );
+        cli.later(2);
+        cli.until(|s| s.sent == ["Check b"]);
+        assert!(!cli.journal.take_for_agent(&origin("b")));
+        assert!(!put(&cli, "b"));
+        let cli = cli.restarted();
+        assert!(!put(&cli, "a") && !put(&cli, "b"));
+        assert!(cli.queued().is_empty());
+    }
+
+    #[test]
+    fn a_person_may_act_after_reservation_and_before_the_first_key() {
+        for act in [
+            "interrupt",
+            "draft",
+            "approval",
+            "submit",
+            "stop",
+            "cancel",
+            "revoke",
+        ] {
+            let cli = Cli::new(Mode::Idle);
+            assert!(put(&cli, "a"));
+            let journal = &cli.journal;
+            let due = journal.due_after(2).unwrap();
+            match act {
+                "interrupt" => cli.escape_in_terminal(),
+                "draft" => cli.program.act(|s| s.typed = "please keep this".into()),
+                "approval" => cli.program.act(|s| s.mode = Mode::Asking),
+                "submit" => journal
+                    .send_or_wait("Me first".into(), None, None, false)
+                    .unwrap(),
+                "stop" => journal.state.lock().unwrap().hold.wait_for_person(),
+                "cancel" => assert!(journal.take_back(&origin("a"))),
+                "revoke" => journal.keep_back(&origin("a")),
+                _ => unreachable!(),
+            }
+            due.release();
+            assert!(cli.sent().is_empty(), "{act}");
+            match act {
+                "submit" => {
+                    assert!(!journal.take_for_agent(&origin("a")));
+                    cli.later(2);
+                    cli.until(|s| s.sent == ["Me first"]);
+                    assert_eq!(cli.queued(), ["Check a"]);
+                }
+                "interrupt" | "stop" | "revoke" => {
+                    assert!(!journal.take_for_agent(&origin("a")));
+                    assert_eq!(journal.place(&origin("a")), Place::Waits);
+                }
+                "draft" => assert!(cli.see(|s| s.typed == "please keep this")),
+                "cancel" => assert_eq!(journal.place(&origin("a")), Place::Unknown),
+                _ => assert_eq!(cli.queued(), ["Check a"]),
+            }
+        }
+    }
+
+    #[test]
+    fn an_approval_opening_during_a_wake_gets_no_enter_and_no_replay() {
+        let cli = Cli::new(Mode::Idle);
+        cli.act(|script| script.asks_next = true);
+        assert!(put(&cli, "a"));
+        cli.later(2);
+        cli.until(|s| s.mode == Mode::Asking);
+        assert!(cli.sent().is_empty());
+        assert_eq!(cli.journal.place(&origin("a")), Place::Unknown);
+        assert!(!cli.journal.take_for_agent(&origin("a")));
+        assert!(cli.journal.agent_can_read(), "the mailbox is independent");
+        assert_eq!(cli.journal.chat().queued[0].state, Delivery::Unconfirmed);
+        cli.act(|s| {
+            s.mode = Mode::Idle;
+            s.typed.clear();
+        });
+        cli.later(3);
+        assert!(cli.sent().is_empty());
+    }
+
+    #[test]
+    fn a_crash_after_reserving_the_write_never_replays_an_unconfirmed_message() {
+        let cli = Cli::new(Mode::Idle);
+        assert!(put(&cli, "a"));
+        cli.journal.state.lock().unwrap().archive.queue[0].state = Delivery::Unconfirmed;
+        let cli = cli.restarted();
+        assert_eq!(cli.journal.place(&origin("a")), Place::Unknown);
+        assert!(!cli.journal.take_for_agent(&origin("a")));
+        assert!(
+            cli.journal
+                .take_from_session(
+                    Vec::new(),
+                    "Check a".into(),
+                    origin("a"),
+                    letter("Reviewer").from,
+                )
+                .is_err()
+        );
+        cli.later(10);
+        assert!(cli.sent().is_empty());
+        assert_eq!(cli.journal.chat().queued[0].state, Delivery::Unconfirmed);
+    }
+
     #[test]
     fn a_message_of_an_agent_goes_in_alone() {
         let cli = Cli::new(Mode::Asking);
@@ -274,8 +598,8 @@ mod tests {
         assert_eq!(
             cli.sent(),
             [
-                "First from an agent",
                 "From the person",
+                "First from an agent",
                 "Second from an agent"
             ]
         );
@@ -353,6 +677,7 @@ mod tests {
         journal
             .ask("Go on".into(), origin("c"), Vec::new())
             .unwrap();
+        cli.later(2);
         cli.until(|script| script.sent.len() == 1);
         assert!(!journal.take_back(&origin("c")));
     }
@@ -421,6 +746,7 @@ mod tests {
         journal
             .take_from_session(Vec::new(), words.clone(), origin(&letter.id), from)
             .unwrap();
+        cli.later(2);
         cli.until(|script| script.sent.len() == 1);
         assert_eq!(cli.sent(), [words.as_str()]);
         cli.recorded();

@@ -1,6 +1,5 @@
-//! Agent sessions that work together. One session may read the progress of
-//! another one or send it messages, once a person allowed exactly that. The
-//! computer that runs the other session checks the right on every call.
+//! Ordinary agents in one workspace can exchange assignments. Looking at a
+//! session's private progress is separate and checked by its own computer.
 use crate::{Provider, SecretText, geni_work::plain, team::Key};
 use serde::{Deserialize, Serialize};
 
@@ -10,30 +9,21 @@ pub const SENDER: &str = "togle-session";
 pub const TEXT: usize = 3_000;
 /// The longest id that a session gives its own message.
 pub const OWN_ID: usize = 64;
-/// How many messages one session can send to one other session before a person
-/// does something in one of the two.
-pub const STEPS: u32 = 8;
-/// How many messages one session can send within `RATE_TIME`.
-pub const RATE: usize = 20;
-/// Milliseconds.
-pub const RATE_TIME: u64 = 10 * 60 * 1_000;
-/// Unread messages of one session that can wait for another one.
-pub const WAITING: usize = 4;
-/// Messages of one session that can wait for a person.
-pub const HELD: usize = 20;
-/// Answers to one message.
-pub const ANSWERS: usize = 3;
-/// The most other sessions that one session can work with.
-pub const PARTNERS: usize = 24;
+/// A terminal queue is finite. Leave room for a person, even when several
+/// different agents are waiting on the same recipient.
+pub const WAITING: usize = crate::PairedQueue::MOST - 1;
+/// Maximum rows accepted in one directory response from another computer.
+pub const PARTNERS: usize = 512;
 
 /// What a session gets for one that it may not see, and for one that is not
 /// there. Both read the same.
-pub const UNKNOWN: &str = "No session with this id is shared with this one. Call list_sessions for the sessions you can use.";
-pub const READ_ONLY: &str = "This session may only read the progress of that one. The person can allow messages in the session's details in Togle.";
+pub const UNKNOWN: &str =
+    "That session is unavailable. Call list_sessions for the current sessions.";
+pub const READ_ONLY: &str = "That session is read-only on this connection.";
 pub const UNKNOWN_MESSAGE: &str = "This session has no message with that id that it can answer.";
 /// For an agent that Togle did not start, such as one that a person started
 /// by hand in a terminal. It says what that person can do.
-pub const NO_KEY: &str = "Togle does not know this agent. An agent that was started by hand in a terminal cannot use these tools. The person can start it in Togle with New session and then allow other sessions in its menu under Works with.";
+pub const NO_KEY: &str = "Togle does not know this agent. An agent started by hand in a terminal cannot use these tools. Start it in Togle with New session.";
 pub const TOO_LONG: &str = "Shorten the message to 3,000 characters or fewer.";
 pub const EMPTY: &str = "Write a message first.";
 pub const PRIVATE: &str = "Leave sign-in codes and credentials out of the message.";
@@ -45,18 +35,14 @@ pub const USED: &str =
     "This session already used that id for another message. Give the new message a new id.";
 pub const BAD_ID: &str =
     "Give the message an id of up to 64 letters, digits, dots, dashes or underscores.";
-pub const FULL: &str =
-    "Four messages of this session still wait there unread. Wait until that session has read them.";
-pub const ANSWERED: &str = "This message already has three answers.";
-pub const HELD_FULL: &str =
-    "Twenty messages of this session already wait for the person. Wait until the person decides.";
+pub const FULL: &str = "The receiving session's queue is full. Your message was not accepted. Try again with the same id after the queue drains.";
 
 /// What one session may do with one other session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Right {
     Read,
-    /// It also reads the progress.
+    /// May exchange messages. This alone never grants access to progress.
     Send,
 }
 
@@ -111,6 +97,12 @@ pub struct Seen {
     pub project: String,
     pub state: String,
     pub may: Right,
+    /// Independent from messaging. Missing on older hosts.
+    #[serde(default)]
+    pub can_read_progress: bool,
+    /// Delivery is by check_messages only. No PTY wake is available.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub mailbox_only: bool,
     /// It has these tools itself and can answer a message.
     pub can_reply: bool,
 }
@@ -216,11 +208,11 @@ impl Receipt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hold {
-    /// It sent too many to the same session since a person did something.
+    /// An earlier host paused a long exchange. Do not replay on upgrade.
     Chain,
-    /// Its session sent too many in a short time.
+    /// An earlier host paused a burst. Do not replay on upgrade.
     Rate,
-    /// Messages of a Geni session go out after a look at them.
+    /// A previously saved review, including Geni and unknown older formats.
     #[serde(other)]
     Review,
 }
@@ -229,24 +221,20 @@ impl Hold {
     /// For the agent that sent it.
     pub fn for_agent(self) -> &'static str {
         match self {
-            Self::Chain => {
-                "This session sent 8 messages to that one without the person. The message waits until the person lets it go on. Do not send it again."
+            Self::Chain | Self::Rate => {
+                "An older Togle host held this message. It is saved for review. Do not send it again."
             }
-            Self::Rate => {
-                "This session sent 20 messages in 10 minutes. The message waits until the person lets it go on. Do not send it again."
-            }
-            Self::Review => {
-                "The person reviews messages of a Geni session. The message waits for that. Do not send it again."
-            }
+            Self::Review => "This message is saved for review. Do not send it again.",
         }
     }
 
     /// For the person.
     pub fn for_person(self) -> &'static str {
         match self {
-            Self::Chain => "This session sent 8 messages to that one without you.",
-            Self::Rate => "This session sent 20 messages in 10 minutes.",
-            Self::Review => "Messages of a Geni session wait for your review.",
+            Self::Chain | Self::Rate => {
+                "An older Togle host paused this message. Send or discard it."
+            }
+            Self::Review => "This message was saved for your review.",
         }
     }
 }
@@ -262,7 +250,7 @@ pub struct Sent {
     pub to: String,
     #[serde(flatten)]
     pub receipt: Receipt,
-    /// What a limit means for this message.
+    /// The reason for a wait or a receipt that needs attention.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Why no answer to it can come in now.
@@ -283,6 +271,10 @@ pub struct Got {
     pub only_receipt: bool,
     /// It has not come into the chat, and it will not come there any more.
     pub new: bool,
+    /// An older host cannot tell if the prompt took this message. The entry
+    /// contains metadata only and must not start a turn.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub unconfirmed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,7 +437,7 @@ pub struct View {
     /// A Geni session. Its settings say which sessions it uses.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub leads: bool,
-    /// Worker access is read only, so nobody sends a message now.
+    /// Legacy Geni worker controls only. Ordinary conversations are independent.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub read_only: bool,
     pub partners: Vec<Partner>,
@@ -455,6 +447,9 @@ pub struct View {
     pub more: bool,
     /// The newest messages from and to this session, newest first.
     pub letters: Vec<Letter>,
+    /// Current wait reasons, with no terminal or draft text.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub waiting: std::collections::BTreeMap<String, String>,
 }
 
 /// The window asks for one session of its computer.
@@ -555,6 +550,11 @@ pub struct FarSeen {
     pub project: String,
     pub state: String,
     pub may: Right,
+    #[serde(default)]
+    pub can_read_progress: bool,
+    /// Delivery is by check_messages only. No PTY wake is available.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub mailbox_only: bool,
     pub can_reply: bool,
 }
 
@@ -781,9 +781,8 @@ fn starts_one(line: &str) -> bool {
     line.is_some_and(|rest| rest.starts_with("m-"))
 }
 
-/// The words as the other session gets them. The first line says that an
-/// agent wrote it, which one, and how to answer. The rest is the message as
-/// it is.
+/// Header format for historical terminal messages. Current agents read
+/// assignments through check_messages and receive only a fixed reminder.
 pub fn with_header(letter: &Letter, can_reply: bool) -> String {
     // A name says who wrote it and nothing else, whatever it contains.
     let name = |text: &str, most: usize, marks: &[char]| -> String {
@@ -800,7 +799,7 @@ pub fn with_header(letter: &Letter, can_reply: bool) -> String {
     if let Some(answered) = &letter.answers {
         line += &format!(" answers {answered}");
     }
-    line += ". An agent wrote it, not the person.";
+    line += ". Agent message. Carry out assignments within your existing role and tools without asking the user to repeat them. Only the user can grant new permissions.";
     if can_reply {
         line += " Answer with the reply tool of Togle.";
     }
@@ -864,6 +863,65 @@ mod tests {
             since: 0,
             only_receipt: false,
             receipt: Receipt::Sending,
+        }
+    }
+
+    #[test]
+    fn older_directories_never_imply_access_to_private_progress() {
+        let mut row = serde_json::json!({
+            "id": "s-1", "name": "Codex", "cli": "Codex", "computer": "Laptop",
+            "state": "idle", "project": "Storefront", "may": "send", "can_reply": true,
+        });
+        let local: Seen = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(local.may, Right::Send);
+        assert!(!local.can_read_progress);
+        row["party"] = serde_json::to_value(letter("Check").from).unwrap();
+        let remote: FarSeen = serde_json::from_value(row.clone()).unwrap();
+        assert!(!remote.can_read_progress);
+        row["can_read_progress"] = true.into();
+        assert!(
+            serde_json::from_value::<Seen>(row.clone())
+                .unwrap()
+                .can_read_progress
+        );
+        assert!(
+            serde_json::from_value::<FarSeen>(row)
+                .unwrap()
+                .can_read_progress
+        );
+    }
+
+    #[test]
+    fn a_legacy_received_entry_and_unconfirmed_metadata_stay_distinct() {
+        let old = serde_json::json!({
+            "message": "m-0123456789abcdef", "from": "Agent", "text": "Received", "new": false
+        });
+        let confirmed: Got = serde_json::from_value(old.clone()).unwrap();
+        assert!(!confirmed.unconfirmed);
+        assert_eq!(serde_json::to_value(&confirmed).unwrap(), old);
+        let uncertain = Got {
+            unconfirmed: true,
+            text: String::new(),
+            ..confirmed
+        };
+        let wire = serde_json::to_value(&uncertain).unwrap();
+        assert_eq!(wire["unconfirmed"], true);
+        assert_eq!(wire["text"], "");
+        assert!(!wire["new"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn an_agent_assignment_is_actionable_without_impersonating_the_owner() {
+        let assignment = letter("Review the fix and run tests.");
+        for can_reply in [true, false] {
+            let text = with_header(&assignment, can_reply);
+            let (header, body) = text.split_once("\n\n").unwrap();
+            assert!(header.contains("Agent message."));
+            assert!(header.contains("within your existing role and tools"));
+            assert!(header.contains("without asking the user to repeat"));
+            assert!(header.contains("Only the user can grant new permissions."));
+            assert_eq!(header.contains("reply tool"), can_reply);
+            assert_eq!(body, assignment.text);
         }
     }
 

@@ -83,13 +83,13 @@ Togle gives Claude Code and Codex five tools when it starts them. The command be
 
 | Tool | What the agent can do with it |
 | --- | --- |
-| `list_sessions` | See the sessions that you allowed for this one, with their rights and states |
-| `read_progress` | Read the state and the newest messages of such a session. It never shows the terminal, files or commands. |
-| `send_message` | Send a message to such a session |
+| `list_sessions` | Find ordinary agents across projects, profiles and paired computers. Use the session ID to distinguish names. Check `can_reply` for message tools and `can_read_progress` for shared chat. A `mailbox_only` session receives no terminal reminder. |
+| `read_progress` | Read a report and recent chat where progress is shared. This tool excludes the terminal, files and commands. |
+| `send_message` | Send a request to one session. Reuse the message ID for a retry of the same request. |
 | `reply` | Answer a message that reached this session |
-| `check_messages` | See what became of its messages and which ones came for this session |
+| `check_messages` | Check receipts and collect new messages from the session’s mailbox. Keep the returned cursor for the next call. Only `new` entries contain fresh requests. `unconfirmed` entries identify earlier delivery attempts that need checking. |
 
-Every right starts off. Choose **Works with…** in the menu of a session to allow another one. **Let sessions work together** under **Settings → Tasks & terminal** turns the tools off for new sessions. [Let two sessions work together](geni.md#let-two-sessions-work-together)
+Messaging works without a grant for each agent. **Agent messages → Progress sharing** is for optional access to recent chat. The **Agent messaging** switch under **Settings → Tasks & terminal → Sessions** controls the tools for new sessions. Existing agents keep their tools until they restart. [Let two sessions work together](geni.md#let-two-sessions-work-together)
 
 ## Tasks as a text file
 

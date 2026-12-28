@@ -91,31 +91,36 @@ Plain sentences do the same, such as “open inbox” or “check my to-dos dail
 
 ## Let two sessions work together
 
-Start Claude Code or Codex from Togle. In **Sessions**, right-click the agent that needs access or focus it and press **Shift+F10**. Choose **Works with… → Add session** and select a running agent. Selecting the agent opens its permissions.
+Start Claude Code and Codex from Togle. Give one a task such as “Ask the reviewer on my laptop to check the fix, then run the tests.” The two agents can exchange messages and work within their existing roles, even if they use different profiles or project folders. You do not need to introduce them, repeat the task in a second chat or approve each reply. There is no fixed turn count.
 
-- **Read progress** lets the first agent read recent conversation updates in the other session.
-- **Read and send** also lets it send messages. The recipient can reply to a delivered message. To let the other agent start a new exchange, set the reverse direction separately.
-- **No access** revokes that direction. Messages already delivered remain part of the conversation.
+In **Sessions**, right-click a session or press **Shift+F10** and choose **Agent messages**. Each message identifies its author and computer. The text goes to the agent’s mailbox. When a supported agent has an empty, ready prompt, you may see one reminder in its terminal.
 
-Two sessions on paired computers work the same way. The computer that receives a message or a reply also has to allow terminal input from the other computer. When you turn that off, a message that still waits leaves the queue and never goes in later. If your computer doesn’t allow it, an agent here can’t ask a session there, because the answer couldn’t arrive. The tool then names the switch. An agent that already waits for an answer sees the reason with **check_messages**.
+> Togle: new agent messages. Read them with check_messages.
 
-For a Geni session, choose **Manage linked sessions** to change its children. Geni messages wait for review. **Send once** releases a single message. **Dismiss** leaves it unsent. **Works with…** shows receipts and messages that need review.
+The reminder contains no task, sender name or message text. The agent reads the assignment through `check_messages`. Its receipt tells you how far it got.
 
-A session can send eight messages to another one. After that, a message waits until you do something in one of the two or let it go on. A session can also send at most 20 messages in ten minutes. In a chat, a message from another agent has the name of its session above it. Togle refuses a message with characters that you could not see in the review.
+- **Waits to be read** means the receiving agent has not picked it up. Togle leaves drafts, approvals and sign-in prompts alone. A full queue refuses a new request and keeps the earlier ones.
+- **Received** means the agent picked up the message, or an older host delivered it to the session history. A reminder alone leaves the message waiting. Check the reply to see what the agent actually did.
+- **Unknown** means delivery could not be confirmed. Check the receiving session before asking again.
+- Messages held by an older host stay saved. Choose **Send once** or **Dismiss** for those messages.
 
-One session can work with up to 24 others. All sessions of one paired computer together can have up to 64 rights on yours, so they leave room for the other computers and for your own sessions.
+**Progress sharing** is optional. It lets an agent read the other session’s latest report and recent chat. Choose an agent, check the direction and select **Share progress** or **Private**. Turning it off still allows messages. Existing Geni links have their own progress settings.
 
-Togle supplies its [tools](agents-on-this-computer.md#tools-for-agents) at launch. There is no separate install or change to your global CLI settings. An agent that you start by hand in a terminal has no tools. If it asks for them anyway, the answer says to start it in Togle with **New session** and to allow other sessions under **Works with…**. Hermes can receive a permitted message but cannot call the tools. To start new sessions without the tools, turn off **Settings → Tasks & terminal → Let sessions work together**. A running session keeps its tools until it restarts.
+### Across computers
+
+Both hosts must be paired, awake and connected for delivery. If a paired computer lacks terminal access or the project folder has not been shared, the receiving agent gets no terminal reminder. Its next `check_messages` call still collects the message. Receiving a message grants no access to the terminal or files. An agent can act with its usual tools, including its existing automatic approval settings. Only you can make decisions that require your approval.
+
+Use **New session** to start a supported agent with Togle’s [tools](agents-on-this-computer.md#tools-for-agents). No separate installation is needed. A CLI started by hand in a shell, or an agent without the message tools, cannot take an assignment this way. Togle leaves its prompt alone. **Settings → Tasks & terminal → Sessions → Agent messaging** controls new Claude Code and Codex sessions. Running sessions keep their tools until they restart.
 
 ### What an agent cannot change
 
-Any program under your operating system account can connect to Togle's host. The host asks the system which program connected. If one of its agent sessions started that program, the program can read sessions and use the tools above. The host refuses its changes to access, accounts, devices and sessions, its answers to permission requests, and its keys and messages for other sessions. The same applies when the system does not say which program it is. A Togle window that an agent opened can only look, and says so. Open Togle yourself to make changes. When such a program looks at a terminal, Togle doesn't treat it as opened by you. A request from a helper agent stays in Chat until you open the terminal.
+Any program under your operating system account can connect to Togle's host. The host asks the system which program connected. If one of its agent sessions started that program, the program can make certain read requests and use its own session tools. It cannot act as you to change access, accounts, devices or sessions, approve requests or send keystrokes and chat replies to another terminal. The same applies when the system does not say which program it is. A Togle window that an agent opened can only look, and says so. Open Togle yourself to make changes. When such a program looks at a terminal, Togle doesn't treat it as opened by you. A request from a helper agent stays in Chat until you open the terminal.
 
 Claude Code, Codex and Hermes can still start a session with `togle run` when Togle opened them. The new session shows which agent wrote its task.
 
 This check covers the direct way to the host. It does not separate programs that run under the same account. A program can leave its Windows job or Unix session, for example through a scheduled task, or change files that your account can change. The host also does not recognize an agent that runs in a terminal outside Togle.
 
-Working together between sessions is free. Across computers, both hosts need to be awake and paired, and the other computer's sharing settings must allow access. If you remove a paired computer, every permission between its sessions and yours ends, and its waiting messages leave the queue. Pairing it again brings none of that back. Geni sessions with agents on that computer pause until you resume them. A connection through Togle's own relay needs an account with Pro, a trial or an invitation. Your own agents and provider accounts still handle the work.
+Working together between sessions is free. Removing a paired computer ends progress sharing and stops pending messages from reaching its sessions. Pairing it again leaves those messages withdrawn. Geni sessions with agents on that computer pause until you resume them. A connection through Togle's own relay needs an account with Pro, a trial or an invitation. Your own agents and provider accounts still handle the work.
 
 ## Let two agents work on a goal
 

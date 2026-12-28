@@ -155,6 +155,8 @@ impl<'a> Thread<'a> {
             let dismiss = dismiss.into_iter();
             let pressed_here = if let Some(receipt) = row.legacy_receipt {
                 remark(ui, "receipt", before(receipt), dismiss.collect())
+            } else if let Some(note) = agent_notice(row) {
+                remark(ui, "agent-reminder", note, dismiss.collect())
             } else if let Some(why) = kept_back(row) {
                 let edit = connected.then(|| button("Edit", Some(Request::Edit(row.id))));
                 remark(
@@ -191,6 +193,18 @@ impl<'a> Thread<'a> {
             message: row.id,
         }
     }
+}
+
+/// A reminder is separate from the actual message. It must never be
+/// edited as a person's request or retried by pressing Enter.
+pub(super) fn agent_notice(row: &QueuedMessage) -> Option<&'static str> {
+    if !row.by_session() {
+        return None;
+    }
+    kept_back(row).or_else(|| {
+        (row.state == Delivery::Unconfirmed)
+            .then_some("Reminder unconfirmed. Check Agent messages for the delivery status.")
+    })
 }
 
 /// Why a message of another device stays here.

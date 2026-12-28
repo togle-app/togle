@@ -1,5 +1,5 @@
 use super::*;
-use togle_session::Provider;
+use togle_session::{Provider, collab::Hold};
 
 fn party(host: Option<&str>, session: u64) -> Party {
     Party {
@@ -50,12 +50,6 @@ impl Desk {
     fn sends(&mut self, id: u64, from: u64, to: u64, at: u64) {
         let letter = letter(id, from, to, "Go on", at);
         self.book.add(letter, &format!("own-{id}")).unwrap();
-    }
-
-    /// Why the next message of a session waits for a person.
-    fn limit(&mut self, from: u64, step: u32, at: u64) -> Option<Hold> {
-        let next = letter(u64::MAX, from, 2, "Next", at);
-        self.book.limit(&Letter { step, ..next }).unwrap()
     }
 
     fn right(&mut self, from: u64, to: u64) -> Option<Right> {
@@ -146,19 +140,17 @@ fn a_deleted_session_leaves_no_right_behind() {
 }
 
 #[test]
-fn one_session_has_a_limited_number_of_others() {
+fn one_session_can_share_progress_with_more_than_twenty_four_others() {
     let mut desk = Desk::new();
-    for to in 0..PARTNERS as u64 {
+    for to in 1..=36 {
         desk.book
             .allow(party(None, 100), party(None, to), Right::Read)
             .unwrap();
     }
-    let more = |desk: &mut Desk, to| {
-        desk.book
-            .allow(party(None, 100), party(None, to), Right::Send)
-    };
-    assert!(more(&mut desk, 99).is_err());
-    assert!(more(&mut desk, 3).is_ok(), "A change needs no room.");
+    let mut desk = desk.restarted();
+    assert_eq!(desk.book.grants().unwrap().len(), 36);
+    assert_eq!(desk.right(100, 36), Some(Right::Read));
+    assert_eq!(desk.right(36, 100), None);
 }
 
 #[test]
@@ -263,6 +255,9 @@ fn trimming_history_preserves_pending_replies_and_remembers_paired_ids() {
             own: format!("own-{id}"),
             change: id,
             left: false,
+            mailbox_only: false,
+            wake: Wake::Legacy,
+            membership: None,
             no_answer: None,
         });
         kept.change = id;
@@ -308,187 +303,198 @@ fn a_receipt_settles_once() {
     );
 }
 
-/// One more message, as the host keeps it. The number says how many went before.
-fn exchange(desk: &mut Desk, id: u64, from: u64, to: u64) -> Option<Hold> {
-    let mut next = letter(id, from, to, "And this", id * RATE_TIME);
-    (next.step, next.since) = desk.book.next_step(&next.from.key, &next.to.key).unwrap();
-    let hold = desk.book.limit(&next).unwrap();
-    next.receipt = hold.map_or(Receipt::Received, |why| Receipt::Held { why });
-    desk.book.add(next, &format!("own-{id}")).unwrap();
-    hold
-}
-
 #[test]
-fn a_long_exchange_waits_for_a_person_and_goes_on_from_the_start() {
+fn a_fast_exchange_continues_across_a_restart_and_keeps_wire_sequence_numbers() {
     let mut desk = Desk::new();
-    let steps = u64::from(STEPS);
-    for id in 0..steps {
-        assert_eq!(exchange(&mut desk, 2 * id, 1, 2), None);
-        assert_eq!(exchange(&mut desk, 2 * id + 1, 2, 1), None);
-    }
-    // It goes on after a restart, and the held ones do not count.
-    let mut desk = desk.restarted();
-    for id in [100, 101] {
-        assert_eq!(exchange(&mut desk, id, 1, 2), Some(Hold::Chain));
-    }
-    assert_eq!(exchange(&mut desk, 102, 2, 1), Some(Hold::Chain));
-    assert_eq!(exchange(&mut desk, 103, 1, 3), None, "Another pair.");
-    // A person lets one go, and both may go on.
-    let kept = desk.book.let_go(&format!("m-{:016x}", 100), 5).unwrap();
-    let kept = kept.unwrap().letter;
-    assert_eq!((kept.step, kept.receipt), (1, Receipt::Sending));
-    assert_eq!(desk.book.let_go(&kept.id, 6).unwrap(), None, "Only once.");
-    for id in 1..steps {
-        assert_eq!(exchange(&mut desk, 200 + id, 1, 2), None);
-    }
-    assert_eq!(exchange(&mut desk, 220, 1, 2), Some(Hold::Chain));
-    assert_eq!(exchange(&mut desk, 221, 2, 1), None);
-}
-
-#[test]
-fn only_a_person_begins_an_exchange_again() {
-    let mut desk = Desk::new();
-    let next = |desk: &mut Desk, from: u64| {
-        let next = desk.book.next_step(&Key::here(from), &Key::here(2));
-        next.unwrap().0
-    };
-    let tire = |desk: &mut Desk, from: u64| {
-        for id in 0..2 * u64::from(STEPS) {
-            exchange(desk, from * 1_000 + id, from, 2);
-        }
-        assert!(next(desk, from) > STEPS);
-    };
-    tire(&mut desk, 1);
-    tire(&mut desk, 3);
-    // A person wrote to another session, then to one of the two.
-    desk.book.person(9, 1).unwrap();
-    desk.book.person(1, 2).unwrap();
-    assert_eq!(next(&mut desk, 1), 1);
-    assert!(next(&mut desk, 3) > STEPS);
-    desk.book.person(2, 3).unwrap();
-    assert_eq!(next(&mut desk, 3), 1);
-    // A choice about the two is a new start too.
-    tire(&mut desk, 4);
-    let (one, two) = (Key::here(2), Key::here(4));
-    desk.book.begin_again(&one, &two, 5).unwrap();
-    assert_eq!(next(&mut desk, 4), 1);
-}
-
-/// One of two computers, with session 1 here or session 2 there.
-struct Side {
-    desk: Desk,
-    own: u64,
-    other: Party,
-}
-
-impl Side {
-    fn new(own: u64, other: Party) -> Self {
-        let desk = Desk::new();
-        Self { desk, own, other }
-    }
-
-    /// Its session answers whatever comes. `None` when a person has to look.
-    fn sends(&mut self, id: u64) -> Option<Letter> {
-        let mut next = letter(id, self.own, 0, "And you?", id * RATE_TIME);
-        next.to = self.other.clone();
-        let book = &mut self.desk.book;
-        (next.step, next.since) = book.next_step(&next.from.key, &next.to.key).unwrap();
-        if let Some(why) = book.limit(&next).unwrap() {
-            assert_eq!(why, Hold::Chain);
-            return None;
-        }
+    for id in 0..88 {
+        let (from, to) = if id % 2 == 0 { (1, 2) } else { (2, 1) };
+        let mut next = letter(id, from, to, "Check this", 1_000 + id);
+        (next.step, next.since) = desk.book.next_step(&next.from.key, &next.to.key).unwrap();
+        assert_eq!(u64::from(next.step), id / 2 + 1);
+        assert!(!desk.book.full(&next.to.key).unwrap());
         next.receipt = Receipt::Received;
-        book.add(next.clone(), &format!("own-{id}")).unwrap();
-        Some(next)
+        desk.book.add(next, &format!("own-{id}")).unwrap();
+        if id == 20 {
+            desk = desk.restarted();
+        }
     }
-
-    fn takes(&mut self, mut letter: Letter) {
-        letter.from = self.other.clone();
-        letter.to = party(None, self.own);
-        self.desk.book.add(letter, "").unwrap();
+    assert_eq!(desk.book.held(1).unwrap(), 0);
+    assert_eq!(desk.book.held(2).unwrap(), 0);
+    assert!(desk.book.open().unwrap().is_empty());
+    desk.book.person(1, 5_000).unwrap();
+    for (from, to) in [(1, 2), (2, 1)] {
+        let step = desk.book.next_step(&Key::here(from), &Key::here(to));
+        assert_eq!(step.unwrap(), (1, 5_000));
     }
-}
-
-/// How many messages two sessions write until a person has to look.
-fn talk(sides: &mut [Side; 2], ids: &mut std::ops::RangeFrom<u64>) -> u32 {
-    for sent in 0..100 {
-        let [from, to] = sides;
-        let Some(letter) = from.sends(ids.next().unwrap()) else {
-            return sent;
-        };
-        to.takes(letter);
-        sides.swap(0, 1);
-    }
-    panic!("They went on.");
-}
-
-/// Each computer counts for its own session. A person at one of them begins
-/// the exchange again on both, and the two sessions alone never do.
-#[test]
-fn two_computers_stop_an_exchange_and_a_person_at_one_of_them_goes_on() {
-    let mut sides = [
-        Side::new(1, party(Some("laptop"), 2)),
-        Side::new(2, party(Some("desktop"), 1)),
-    ];
-    let mut ids = 1..;
-    assert_eq!(talk(&mut sides, &mut ids), 2 * STEPS);
-    assert_eq!(talk(&mut sides, &mut ids), 0);
-    // The one whose turn it is hears from its person.
-    let own = sides[0].own;
-    sides[0].desk.book.person(own, 70).unwrap();
-    assert_eq!(talk(&mut sides, &mut ids), 2 * STEPS);
-    // The other one does. Its next message says so.
-    let own = sides[1].own;
-    sides[1].desk.book.person(own, 80).unwrap();
-    assert_eq!(talk(&mut sides, &mut ids), 0);
-    sides.swap(0, 1);
-    assert_eq!(talk(&mut sides, &mut ids), 2 * STEPS);
-    // An old message that comes late begins nothing.
-    let mut late = letter(9_000, 0, 0, "Late", 1);
-    (late.step, late.since, late.receipt) = (1, 70, Receipt::Received);
-    sides[0].takes(late.clone());
-    sides[1].takes(late);
-    assert_eq!(talk(&mut sides, &mut ids), 0);
 }
 
 #[test]
-fn a_fast_sender_waits_for_a_person_or_for_the_time_to_pass() {
+fn an_old_hold_is_visible_and_only_released_once_after_an_upgrade() {
     let mut desk = Desk::new();
-    let start = 100 * RATE_TIME;
-    for id in 0..RATE as u64 {
-        desk.sends(id, 1, 2, start + id);
+    for (id, why) in [(1, Hold::Chain), (2, Hold::Rate), (3, Hold::Review)] {
+        let mut held = letter(id, 1, 2, "Read this first", 100 + id);
+        held.receipt = Receipt::Held { why };
+        desk.book.add(held, &format!("saved-{id}")).unwrap();
     }
-    let now = start + 1_000;
-    assert_eq!(desk.limit(1, 1, now), Some(Hold::Rate));
-    assert_eq!(
-        desk.limit(3, 1, now),
-        None,
-        "Every session has its own count."
-    );
-    let later = start + RATE_TIME + 1_000;
-    assert_eq!(desk.limit(1, 1, later), None);
-    let mut held = letter(90, 1, 2, "One more", now);
-    held.receipt = Receipt::Held { why: Hold::Rate };
-    let id = held.id.clone();
-    desk.book.add(held, "own-90").unwrap();
-    desk.book.let_go(&id, now).unwrap().unwrap();
     let mut desk = desk.restarted();
-    assert_eq!(desk.limit(1, 1, now + 1), None);
+    assert_eq!(desk.book.held(1).unwrap(), 3);
+    assert_eq!(desk.book.visible(1, 0).unwrap().len(), 3);
+    desk.sends(4, 1, 2, 200);
+    assert_eq!(desk.receipt(4), Receipt::Sending);
+    assert_eq!(desk.book.held(1).unwrap(), 3);
+    for id in 1..=3 {
+        let name = format!("m-{id:016x}");
+        let kept = desk.book.let_go(&name, 500).unwrap().unwrap();
+        assert_eq!(kept.letter.receipt, Receipt::Sending);
+        assert_eq!(kept.letter.text, "Read this first");
+        assert_eq!(desk.book.let_go(&name, 501).unwrap(), None);
+        desk = desk.restarted();
+        assert_eq!(desk.book.let_go(&name, 502).unwrap(), None);
+    }
 }
 
 #[test]
-fn unread_messages_to_one_session_are_limited() {
+fn several_senders_share_the_destination_queue_and_keep_a_slot_for_a_person() {
     let mut desk = Desk::new();
-    let (from, to) = (Key::here(1), Key::here(2));
+    let to = Key::here(2);
+    assert_eq!(WAITING + 1, togle_session::PairedQueue::MOST);
+    let mut receipt = letter(90, 1, 2, "Acknowledged", 0);
+    receipt.only_receipt = true;
+    desk.book.add(receipt, "ack").unwrap();
     for id in 0..WAITING as u64 {
-        assert!(!desk.book.full(&from, &to).unwrap());
-        desk.sends(id, 1, 2, id);
+        assert!(!desk.book.full(&to).unwrap());
+        desk.sends(id, if id % 2 == 0 { 1 } else { 3 }, 2, id);
     }
-    assert!(desk.book.full(&from, &to).unwrap());
-    assert!(!desk.book.full(&from, &Key::here(3)).unwrap());
+    let mut desk = desk.restarted();
+    assert!(desk.book.full(&to).unwrap());
+    assert!(!desk.book.full(&Key::here(3)).unwrap());
+    assert!(!desk.book.full(&party(Some("another"), 2).key).unwrap());
     let first = format!("m-{:016x}", 0);
+    desk.book.settle(&first, Receipt::Waiting).unwrap();
+    assert!(desk.book.full(&to).unwrap());
     desk.book.settle(&first, Receipt::Received).unwrap();
-    assert!(!desk.book.full(&from, &to).unwrap());
+    assert!(!desk.book.full(&to).unwrap());
+    desk.sends(100, 4, 2, 100);
+    assert!(desk.book.full(&to).unwrap());
+    assert_eq!(desk.receipt(1), Receipt::Sending);
+}
+
+#[test]
+fn a_continuous_reply_chain_can_outgrow_the_retained_history() {
+    let mut desk = Desk::new();
+    let mut kept = desk.book.all().unwrap().clone();
+    let mut parent = None;
+    for id in 0..LETTERS as u64 {
+        let (from, to) = if id % 2 == 0 { (1, 2) } else { (2, 1) };
+        let mut row = letter(id, from, to, "Review", id);
+        row.receipt = Receipt::Received;
+        row.answers = parent.take();
+        parent = Some(row.id.clone());
+        kept.letters.push_back(Kept {
+            letter: row,
+            own: format!("own-{id}"),
+            change: id,
+            left: false,
+            mailbox_only: false,
+            wake: Wake::Legacy,
+            membership: None,
+            no_answer: None,
+        });
+        kept.change = id;
+    }
+    desk.book.letters = Some(kept);
+    let mut next = letter(999, 1, 2, "Continue", 999);
+    next.answers = parent.clone();
+    desk.book.add(next, "next").unwrap();
+    let mut desk = desk.restarted();
+    assert_eq!(desk.receipt(999), Receipt::Sending);
+    assert!(
+        desk.book
+            .letter(parent.as_deref().unwrap())
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(desk.book.letters().unwrap().len(), LETTERS);
+    assert_eq!(
+        desk.book.earlier(1, "own-0", None, None, "Review").unwrap(),
+        Earlier::Other
+    );
+}
+
+#[test]
+fn a_wake_is_saved_with_the_original_membership_and_never_changes_on_repairing() {
+    let mut desk = Desk::new();
+    desk.book.join("laptop", 9).unwrap();
+    let states = [
+        Wake::Queued,
+        Wake::Prompted,
+        Wake::Unconfirmed,
+        Wake::Follows,
+    ];
+    for (index, wake) in states.into_iter().enumerate() {
+        let mut row = letter(index as u64, 1, 2, "Please review this", 11);
+        row.receipt = Receipt::Waiting;
+        if index % 2 == 0 {
+            row.from = party(Some("laptop"), 1);
+        } else {
+            row.to = party(Some("laptop"), 2);
+        }
+        desk.book.add_for_tool(row, "", wake).unwrap();
+    }
+    desk.book.leave("laptop").unwrap();
+    desk.book.join("laptop", 23).unwrap();
+    let mut fresh = letter(90, 1, 2, "New request", 24);
+    fresh.to = party(Some("laptop"), 2);
+    desk.book.add(fresh, "fresh").unwrap();
+    desk.sends(91, 1, 2, 25);
+    let mut desk = desk.restarted();
+    let kept = desk.book.letters().unwrap();
+    assert_eq!(kept.len(), states.len() + 2);
+    for (index, wake) in states.into_iter().enumerate() {
+        assert_eq!(kept[index].wake, wake);
+        assert_eq!(kept[index].membership, Some(9));
+        assert_eq!(kept[index].letter.receipt, Receipt::Waiting);
+    }
+    assert_eq!(kept[4].membership, Some(23));
+    assert_eq!(kept[5].membership, None);
+    let mut old = serde_json::to_value(&kept[4]).unwrap();
+    old.as_object_mut().unwrap().remove("wake");
+    old.as_object_mut().unwrap().remove("membership");
+    let old = serde_json::from_value::<Kept>(old).unwrap();
+    assert_eq!(old.wake, Wake::Legacy);
+    assert_eq!(old.membership, None);
+}
+
+#[test]
+fn a_tool_only_message_keeps_its_route_across_restart_and_uses_no_terminal_slot() {
+    let mut desk = Desk::new();
+    for id in 1..=WAITING as u64 {
+        let mut incoming = letter(id, 8, 2, "Read this in the mailbox", id);
+        incoming.from = party(Some("laptop"), 8);
+        incoming.receipt = Receipt::Waiting;
+        desk.book.add_to_inbox(incoming, "").unwrap();
+    }
+    desk.sends(100, 1, 2, 100);
+    let mut desk = desk.restarted();
+    assert!(!desk.book.full(&Key::here(2)).unwrap());
+    let open = desk.book.open().unwrap();
+    assert_eq!(open.len(), WAITING + 1);
+    assert!(open[..WAITING].iter().all(|row| row.mailbox_only));
+    let old = serde_json::to_value(&open[WAITING]).unwrap();
+    assert!(old.get("mailbox_only").is_none());
+    assert!(!serde_json::from_value::<Kept>(old).unwrap().mailbox_only);
+    let id = &open[0].letter.id;
+    assert!(desk.book.settle(id, Receipt::Received).unwrap());
+    let mut desk = desk.restarted();
+    assert!(desk.book.letter(id).unwrap().unwrap().mailbox_only);
+    assert!(
+        !desk
+            .book
+            .open()
+            .unwrap()
+            .iter()
+            .any(|row| &row.letter.id == id)
+    );
 }
 
 #[test]

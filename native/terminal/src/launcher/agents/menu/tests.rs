@@ -204,7 +204,7 @@ fn a_session_can_be_named_moved_and_put_away() {
     let mut screen = Screen::new(fixture);
     let row = "Work 1, Agent, Claude Code, Work, Idle";
     screen.menu(row);
-    let partner = screen.choose("Works with…");
+    let partner = screen.choose("Agent messages");
     assert!(matches!(partner, Act::Go(Destination::Partners(1))));
     screen.menu(row);
     let named = screen.choose("Rename session");

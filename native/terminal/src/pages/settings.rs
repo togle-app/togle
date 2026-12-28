@@ -112,7 +112,7 @@ impl Section {
                 "claude code codex hermes antigravity custom command sign in account default launch install update remove"
             }
             Self::Terminal => {
-                "font text size shell powershell zsh task subject grouping agent start tabs palette colors previous sessions work together works with tools mcp messages"
+                "font text size shell powershell zsh task subject grouping agent start tabs palette colors previous sessions work together tools mcp messages messaging progress sharing"
             }
             Self::Usage => "tokens agent limits account budget",
             Self::Voice => {

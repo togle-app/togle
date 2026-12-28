@@ -52,7 +52,19 @@ pub(super) fn inspect(frame: &Frame, provider: Provider, editing: bool) -> Promp
     // A question of the program takes the place of its input box.
     let misread = matches!(prompt, Prompt::Waiting | Prompt::Working);
     match typed {
-        Some(words) if !words.is_empty() && prompt != Prompt::Ready => Prompt::Typed,
+        // The cursor can be on the blank first row of a wrapped draft.
+        // The rest of the editor takes precedence over that one row.
+        Some(words) if !words.is_empty() => Prompt::Typed,
+        // Claude can park its hardware cursor at column zero while drawing
+        // the real caret itself. Require the complete, empty input box.
+        Some(_)
+            if prompt == Prompt::Unknown
+                && provider == Provider::Claude
+                && !editing
+                && frame.cursor.is_some_and(|(col, _)| col == 0) =>
+        {
+            Prompt::Ready
+        }
         Some(_) if misread || frame.cursor.is_none() => Prompt::Ready,
         _ => prompt,
     }
@@ -62,6 +74,29 @@ pub(super) fn inspect(frame: &Frame, provider: Provider, editing: bool) -> Promp
 /// It stays there while the agent works.
 pub(super) fn open(frame: &Frame, provider: Provider) -> bool {
     draft(frame, provider).is_some_and(|text| text.is_empty())
+}
+
+/// A plain CLI can show just the empty marker without any suggestion or
+/// box. Never infer readiness from text like a password field or an option.
+pub(super) fn plain(frame: &Frame, provider: Provider) -> bool {
+    let Some((_, row)) = frame.cursor else {
+        return false;
+    };
+    let lines = rows(frame);
+    let row = usize::from(row);
+    let Some(line) = lines.get(row) else {
+        return false;
+    };
+    let line = line.trim();
+    line.chars().count() == 1
+        && line.starts_with(markers(provider))
+        && lines[row + 1..].iter().all(|line| line.trim().is_empty())
+}
+
+/// Only the entire visible reminder authorizes Enter. A paste label or
+/// other draft is insufficient. Whitespace includes terminal line wraps.
+pub(super) fn echoes_reminder(frame: &Frame, provider: Provider, text: &str) -> bool {
+    draft(frame, provider).is_some_and(|words| !words.is_empty() && words == editor::compact(text))
 }
 
 pub(crate) fn rows(frame: &Frame) -> Vec<String> {
@@ -198,6 +233,10 @@ fn classify(
         "choose a login",
         "sign in with",
         "enter the code",
+        "password:",
+        "enter your password",
+        "passphrase:",
+        "verification code:",
         "allow this",
         "approve this",
     ]

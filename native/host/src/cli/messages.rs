@@ -332,7 +332,43 @@ impl Journal {
             quote.is_none() || !text.trim().is_empty(),
             "Enter a reply to the quote"
         );
-        let status = state.status(&self.port).1;
+        let by_session = origin
+            .as_ref()
+            .is_some_and(|origin| origin.device == togle_session::collab::SENDER);
+        if by_session && let Some(origin) = &origin {
+            // A sender retry races tool pickup and the terminal queue. The
+            // origin, not the text, identifies this exact message.
+            if let Some(row) = state
+                .archive
+                .queue
+                .iter()
+                .find(|row| row.paired_reply.as_ref() == Some(origin))
+            {
+                if row.state == Delivery::Unconfirmed {
+                    return Err(Typed(
+                        "Check the terminal before sending this message again.".into(),
+                    )
+                    .into());
+                }
+                ensure!(!row.withheld, "This message was withdrawn.");
+                return Ok(Some(row.id));
+            }
+            if state
+                .archive
+                .delivered_replies
+                .iter()
+                .any(|row| row.origin == *origin)
+            {
+                return Ok(None);
+            }
+        }
+        // The partner call only puts the words into the mailbox. The queue
+        // worker reads the editor later, outside the host's session table.
+        let status = if by_session {
+            state.status
+        } else {
+            state.status(&self.port).1
+        };
         ensure!(
             !self.port.ended() && (when != When::Now || status == prompt::Prompt::Ready),
             "Open Terminal and check the current CLI prompt first"
@@ -365,29 +401,42 @@ impl Journal {
         self.compose(&next, &text, &images)?;
         next.next = next.next.checked_add(1).context("Message limit reached")?;
         let id = next.next;
-        let by_session = origin
-            .as_ref()
-            .is_some_and(|origin| origin.device == togle_session::collab::SENDER);
-        let stopped = by_session && (state.hold.paused() || state.was_stopped());
+        let stopped = by_session
+            && (state.hold.paused()
+                || state.was_stopped()
+                || state.waiting().next().is_some() && self.interrupted(state));
         let goes = match when {
-            _ if stopped => false,
+            _ if by_session => false,
             When::Now | When::Question(_) => true,
             // A message never overtakes the ones that already wait.
             When::Possible => state.waiting().next().is_none() && state.takes(&text, &images),
             When::Later => false,
         };
-        next.queue.push(QueuedMessage {
-            id,
-            text,
-            state: Delivery::Queued,
-            legacy_receipt: None,
-            paired_reply: origin,
-            sender,
-            devices,
-            withheld: false,
-            apart: false,
-            images,
-        });
+        // A person's own message takes the next turn before agents. Keep
+        // each source in arrival order and never merge the two kinds.
+        let at = if by_session {
+            next.queue.len()
+        } else {
+            next.queue
+                .iter()
+                .position(|row| row.waits() && row.by_session())
+                .unwrap_or(next.queue.len())
+        };
+        next.queue.insert(
+            at,
+            QueuedMessage {
+                id,
+                text,
+                state: Delivery::Queued,
+                legacy_receipt: None,
+                paired_reply: origin,
+                sender,
+                devices,
+                withheld: false,
+                apart: false,
+                images,
+            },
+        );
         if goes {
             let question = match when {
                 When::Question(request) => Some(request),
@@ -410,7 +459,11 @@ impl Journal {
             }
         }
         ensure!(state.waiting().count() < queue::MOST, PairedQueue::FULL);
-        state.replace(next)?;
+        if by_session {
+            crate::save::now(|| state.replace(next))?;
+        } else {
+            state.replace(next)?;
+        }
         if stopped {
             state.hold.wait_for_person();
         } else {
@@ -483,9 +536,28 @@ impl Journal {
             return Err(Changed.into());
         }
         let (observed, status) = state.status(&self.port);
+        let partner = sending.iter().any(QueuedMessage::by_session);
+        #[cfg(feature = "geni-api")]
+        if partner && text == super::partner::WAKE {
+            ensure!(
+                self.accepts_message_wake(),
+                "This session needs messaging tools to read its messages."
+            );
+        }
+        if partner
+            && (self.interrupted(state)
+                || state.hold.paused()
+                || state.observed != Some(observed)
+                || status != prompt::Prompt::Ready
+                || state.partner_block().is_some()
+                || !self.have_access(&sending))
+        {
+            return Err(Changed.into());
+        }
         // An asynchronous card changes what the person sees, while Codex
         // continues to take ordinary steering messages in its editor.
-        let joins = join
+        let joins = !partner
+            && join
             && (status == prompt::Prompt::Working
                 || status == prompt::Prompt::Waiting
                     && state.status == prompt::Prompt::Working
@@ -494,6 +566,8 @@ impl Journal {
         let read = crate::process::ahead::waits() || state.observed == Some(observed);
         let typed = if joins {
             self.join(state, &text, question)
+        } else if partner && state.open && input.hermes_editor.is_none() {
+            self.paste_wake(state, &sending, observed, input)
         } else if question.is_none() && status == prompt::Prompt::Ready && read {
             self.paste(observed, input)
         } else {
@@ -540,6 +614,62 @@ impl Journal {
         // its receipt fails. A retry could execute the same instruction twice.
         let _ = state.replace(next);
         Ok(())
+    }
+
+    /// The native editor can turn into an approval while a paste is on
+    /// its way. Only press Enter when it echoes the same reminder. After
+    /// the first byte, any failure leaves this entry unconfirmed.
+    fn paste_wake(
+        &self,
+        state: &State,
+        sending: &[QueuedMessage],
+        observed: u64,
+        mut input: prompt::Paste,
+    ) -> Result<u64> {
+        use std::time::{Duration, Instant};
+        let [one] = sending else {
+            return Err(Changed.into());
+        };
+        let provider = self
+            .session
+            .cli
+            .as_ref()
+            .context("No agent is attached")?
+            .provider;
+        if !input.images.is_empty()
+            || input.submit.pop() != Some(b'\r')
+            || !self.port.paste_if_current(observed, input.submit)?
+        {
+            return Err(Changed.into());
+        }
+        let deadline = Instant::now() + Duration::from_millis(1250);
+        while !self.port.ended() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(12));
+            let current = self.port.activity().0;
+            if current == observed {
+                continue;
+            }
+            let Some((frame, editing)) = self.port.frame(current) else {
+                continue;
+            };
+            let prompt = prompt::inspect(&frame, provider, editing);
+            if editing
+                || self.interrupted(state)
+                || state.requests.asks()
+                || matches!(prompt, prompt::Prompt::Waiting | prompt::Prompt::Working)
+                || requests::shown(&frame, provider).is_some()
+            {
+                break;
+            }
+            if prompt == prompt::Prompt::Typed
+                && prompt::echoes_reminder(&frame, provider, &one.text)
+                && self.have_access(sending)
+                && self.port.paste_if_current(current, vec![b'\r'])?
+            {
+                return Ok(current);
+            }
+        }
+        anyhow::bail!("Couldn’t confirm the agent reminder. Check Terminal before continuing.")
     }
 
     fn paste(&self, mut revision: u64, input: prompt::Paste) -> Result<u64> {

@@ -100,7 +100,8 @@ fn suggestion(cells: &[Cell]) -> bool {
     let Some(first) = letters.next() else {
         return true;
     };
-    faint(first) || first.style.has(CellStyle::INVERSE) && letters.next().is_some_and(faint)
+    (faint(first) || first.style.has(CellStyle::INVERSE) && letters.next().is_some_and(faint))
+        && letters.all(faint)
 }
 
 fn divider(line: &str, least: usize) -> bool {
@@ -302,6 +303,77 @@ mod tests {
 
     const RULE: &str = "────────────────────────────────────────";
     const AUTO: &str = "  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    #[test]
+    fn a_blank_first_row_does_not_hide_a_wrapped_draft() {
+        for (marker, provider) in [('❯', Provider::Claude), ('›', Provider::Codex)] {
+            let first = format!("{marker} ");
+            let mut text = frame(&[RULE, &first, "  unfinished", RULE, AUTO], marker);
+            text.cursor = Some((2, 1));
+            assert_eq!(inspect(&text, provider, false), Prompt::Typed);
+            assert!(!open(&text, provider));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "geni-api")]
+    fn a_wrapped_wake_is_checked_against_the_entire_editor() {
+        use crate::cli::{partner::WAKE, prompt::echoes_reminder};
+        for (marker, provider) in [('❯', Provider::Claude), ('›', Provider::Codex)] {
+            let first = format!("{marker} Togle: new agent messages.");
+            let second = "  Read them with check_messages.";
+            let mut text = frame(&[RULE, &first, second, RULE, AUTO], marker);
+            text.cursor = Some((second.len() as u16, 2));
+            assert_eq!(inspect(&text, provider, false), Prompt::Typed);
+            assert!(echoes_reminder(&text, provider, WAKE));
+            for changed in [
+                "  Read them",
+                "  Read them with check_messages. And mine.",
+                "  Send it",
+            ] {
+                let mut text = frame(&[RULE, &first, changed, RULE, AUTO], marker);
+                text.cursor = Some((changed.len() as u16, 2));
+                assert!(!echoes_reminder(&text, provider, WAKE));
+            }
+            for short in ["[Pasted text #1]", "[Pasted Content 1]"] {
+                let row = format!("{marker} {short}");
+                let text = frame(&[RULE, &row, RULE, AUTO], marker);
+                assert!(!echoes_reminder(&text, provider, WAKE));
+            }
+        }
+    }
+
+    #[test]
+    fn a_parked_claude_cursor_requires_a_recognized_empty_box() {
+        let mut text = frame(&[RULE, "❯ ", RULE, AUTO], '❯');
+        text.cursor = Some((0, 1));
+        assert_eq!(inspect(&text, Provider::Claude, false), Prompt::Ready);
+        assert_ne!(inspect(&text, Provider::Claude, true), Prompt::Ready);
+        for words in [
+            "❯ ",
+            "Password:\n❯ ",
+            "Enter your password\n❯ ",
+            "Enter to confirm\n❯ ",
+            "Enter your passphrase:\n❯ ",
+        ] {
+            let mut text = screen(words);
+            let row = text.rows.len() as u16 - 1;
+            text.cursor = Some((if row == 0 { 0 } else { 2 }, row));
+            assert_ne!(
+                inspect(&text, Provider::Claude, false),
+                Prompt::Ready,
+                "{words}"
+            );
+        }
+    }
+
+    #[test]
+    fn partially_dimmed_text_is_not_a_suggestion() {
+        let mut text = frame(&[RULE, "❯ Try more", RULE, AUTO], '❯');
+        text.rows[1][2].style.flags = CellStyle::FAINT;
+        assert!(!open(&text, Provider::Claude));
+        assert_eq!(inspect(&text, Provider::Claude, false), Prompt::Typed);
+    }
 
     /// These rows, with the cursor after what is typed in the box.
     fn frame(rows: &[&str], marker: char) -> Frame {

@@ -343,7 +343,7 @@ A computer or a headless Linux host can run Geni for a paired phone. Build the L
 
 ## Real agent sessions
 
-Togle supplies its [session tools](../docs/geni.md#let-two-sessions-work-together) when it launches Claude Code or Codex. To share progress, open the session menu and choose **Works with…**. Set permissions separately for each direction. A Geni coordinator gets its permissions from its linked sessions. No separate MCP installation is needed for agent-to-agent messages.
+Togle supplies its [session tools](../docs/geni.md#let-two-sessions-work-together) when it launches Claude Code or Codex. Agents can exchange messages across projects and paired computers without any per-session setup or separate MCP installation. Open **Agent messages** in the session menu for receipts and optional **Progress sharing**. A message grants no access to a private conversation or terminal.
 
 With `TOGLE_NATIVE_FIND_AGENTS=1` the host finds the agent programs and accounts of this computer, and Sessions lists their saved and running conversations. Togle reads each conversation from the record its agent keeps. It never copies or changes that record. **Continue here** resumes a saved conversation in Togle's own terminal. A conversation that is open in another window stays read only until it is closed there.
 

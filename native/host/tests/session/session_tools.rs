@@ -15,8 +15,8 @@ use std::{
 };
 use togle_native_host::Client;
 use togle_session::{
-    Action, Provider, Reply, Session,
-    collab::{Hold, Letter, NO_KEY, READ_ONLY, Receipt, Request, Response, Right, STEPS, UNKNOWN},
+    Action, GroupChange, Provider, Reply, Session,
+    collab::{Letter, NO_KEY, Receipt, Request, Response, Right, UNKNOWN},
     team::Key,
 };
 
@@ -37,6 +37,13 @@ struct Agent {
 }
 
 impl Agent {
+    fn reminders(&self) -> usize {
+        self.log()
+            .lines()
+            .filter(|line| *line == "Togle: new agent messages. Read them with check_messages.")
+            .count()
+    }
+
     fn log(&self) -> String {
         let file = format!("fixture-{}.txt", self.session.pid);
         // The test reads while the fixture writes. A key or JSON reply
@@ -204,8 +211,8 @@ impl Desk {
         read(&answer)
     }
 
-    /// A person's chat message starts a fresh chain. Terminal commands in
-    /// this fixture only simulate what the current agent does.
+    /// A person's chat message. Terminal commands in this fixture only
+    /// simulate what the current agent does.
     fn instruct(&mut self, agent: &Agent, instruction: &str) {
         self.rests(agent);
         let reply = self.call(Action::CodexSend {
@@ -230,6 +237,33 @@ impl Desk {
             matches!(reply, Reply::SessionPartners(Response::Done)),
             "{reply:?}"
         );
+    }
+
+    /// A directory is ordered independently of which other agent we test.
+    fn peer(&mut self, from: &Agent, provider: Provider) -> Value {
+        let seen = self.tool(from, "list_sessions", json!({})).unwrap();
+        seen["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["cli"] == provider.label())
+            .unwrap_or_else(|| panic!("Expected {} in {seen}", provider.label()))
+            .clone()
+    }
+
+    fn archive(&mut self, agent: &Agent, archived: bool) {
+        let Reply::AgentGroups(groups) = self.call(Action::AgentGroups { known: None }) else {
+            panic!("Expected the session groups");
+        };
+        let change = GroupChange::Archive {
+            session: agent.session.id,
+            archived,
+        };
+        let reply = self.call(Action::ChangeAgentGroups {
+            version: groups.version,
+            change,
+        });
+        assert!(matches!(reply, Reply::AgentGroups(_)), "{reply:?}");
     }
 
     /// A program of the agent sends this to the host without the tools.
@@ -290,23 +324,6 @@ impl Desk {
         });
         fs::remove_file(&file).unwrap();
         answer
-    }
-
-    /// The message that waits for a person after a long exchange.
-    fn stops(&mut self, before: Option<&str>, agent: &Agent) -> Letter {
-        let since = Instant::now();
-        loop {
-            let held = self.held().into_iter();
-            if let Some(letter) = held.into_iter().find(|row| Some(&*row.id) != before) {
-                return letter;
-            }
-            assert!(
-                since.elapsed() < Duration::from_secs(90),
-                "They went on: {:?}",
-                self.letters(agent)
-            );
-            thread::sleep(Duration::from_millis(100));
-        }
     }
 
     fn letters(&mut self, agent: &Agent) -> Vec<Letter> {
@@ -375,56 +392,63 @@ fn files_with(folder: &Path, words: &str, found: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn claude_code_and_codex_work_together_as_far_as_a_person_allows() {
+fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
         eprintln!("Set TOGLE_GHOSTTY_VT to run the session tools");
         return;
     }
     let mut desk = Desk::new();
     let codex = desk.agent(Provider::Codex);
+    desk.folder = desk.dir.path().join("Review");
+    fs::create_dir(&desk.folder).unwrap();
     let claude = desk.agent(Provider::Claude);
     // Hermes takes no tools for one start. The made-up agent checks that it
     // gets no key either.
     let hermes = desk.agent(Provider::Hermes);
     assert!(!hermes.log().contains("mcp"));
 
-    // Nothing works before a person allows it.
-    let none = desk.tool(&codex, "list_sessions", json!({})).unwrap();
-    assert_eq!(none["sessions"], json!([]));
-    assert!(none["note"].as_str().unwrap().contains("Works with"));
+    // Different projects need no pairing. A session's own chat stays private.
+    let row = desk.peer(&codex, Provider::Claude);
+    assert_eq!(row["may"], "send");
+    assert_eq!(row["can_read_progress"], false);
+    assert_eq!(row["can_reply"], true);
+    let target = json!({"session": row["id"]});
+    assert_eq!(
+        desk.tool(&codex, "read_progress", target).unwrap_err(),
+        UNKNOWN
+    );
+    let hermes_row = desk.peer(&codex, Provider::Hermes);
+    assert_eq!(hermes_row["can_reply"], false);
+    let unsupported =
+        json!({"session": hermes_row["id"], "text": "Never type this", "id": "unsupported"});
+    assert!(desk.tool(&codex, "send_message", unsupported).is_err());
+    assert_eq!(hermes.reminders(), 0);
+    assert!(!hermes.log().contains("Never type this"));
 
     a_program_of_an_agent_decides_nothing(&mut desk, &codex, &claude);
     no_request_passes_the_check(&mut desk, &codex, &claude);
     a_look_of_an_agent_does_not_count(&mut desk, &codex, &claude);
 
-    // Claude Code writes to Codex, which answers.
-    desk.allow(&claude, &codex, Some(Right::Read));
-    let seen = desk.tool(&claude, "list_sessions", json!({})).unwrap();
-    assert_eq!(seen["sessions"].as_array().unwrap().len(), 1);
-    let row = &seen["sessions"][0];
-    assert_eq!(
-        (&row["cli"], &row["may"]),
-        (&json!("Codex"), &json!("read"))
-    );
+    // Claude Code writes to Codex without a progress grant. Codex answers.
+    let row = desk.peer(&claude, Provider::Codex);
+    assert_eq!(row["may"], "send");
+    assert_eq!(row["can_read_progress"], false);
     let codex_name = row["id"].clone();
     let words = |text: &str, id: &str| json!({"session": codex_name, "text": text, "id": id});
-    let refused = desk.tool(
-        &claude,
-        "send_message",
-        words("Is the export ready?", "one"),
-    );
-    assert_eq!(refused.unwrap_err(), READ_ONLY);
-    let progress = json!({"session": codex_name});
-    let progress = desk.tool(&claude, "read_progress", progress).unwrap();
-    assert!(progress["state"].is_string());
-    desk.allow(&claude, &codex, Some(Right::Send));
     let asked = desk.tool(
         &claude,
         "send_message",
         words("Is the export ready?", "one"),
     );
     let asked = asked.unwrap()["message"].as_str().unwrap().to_owned();
-    until(|| codex.log().contains("Is the export ready?").then_some(()));
+    until(|| (codex.reminders() == 1).then_some(()));
+    assert!(!codex.log().contains("Is the export ready?"));
+    assert!(!codex.log().contains(&asked));
+    assert!(
+        desk.letters(&claude)
+            .iter()
+            .any(|letter| { letter.id == asked && letter.receipt == Receipt::Waiting })
+    );
     // The answer to the call got lost, so the agent calls again.
     let again = desk.tool(
         &claude,
@@ -432,33 +456,57 @@ fn claude_code_and_codex_work_together_as_far_as_a_person_allows() {
         words("Is the export ready?", "one"),
     );
     assert_eq!(again.unwrap()["message"], asked.as_str());
+    let first = desk.tool(&codex, "check_messages", json!({})).unwrap();
+    let got = &first["received"][0];
+    assert_eq!(got["message"], asked.as_str());
+    assert_eq!(got["new"], true);
+    assert_eq!(got["text"], "Is the export ready?");
+    assert_eq!(codex.reminders(), 1);
+    let more = desk
+        .tool(&codex, "check_messages", json!({"cursor": first["cursor"]}))
+        .unwrap();
+    assert_eq!(more["received"], json!([]));
     let answer = json!({"message": asked, "text": "Yes, on the main branch.", "id": "r1"});
     desk.tool(&codex, "reply", answer).unwrap();
-    until(|| {
-        claude
-            .log()
-            .contains("Yes, on the main branch.")
-            .then_some(())
-    });
+    until(|| (claude.reminders() == 1).then_some(()));
+    assert!(!claude.log().contains("Yes, on the main branch."));
     let mail = desk.tool(&claude, "check_messages", json!({})).unwrap();
     assert_eq!(mail["sent"][0]["receipt"], "received");
     assert_eq!(mail["received"][0]["answers"], "one");
+    assert_eq!(mail["received"][0]["text"], "Yes, on the main branch.");
+    assert_eq!(mail["received"][0]["new"], true);
     let from = mail["received"][0]["from"].as_str().unwrap();
     assert!(from.contains("Codex on "), "{from}");
-    assert_eq!(codex.log().matches("Is the export ready?").count(), 1);
+    let progress = json!({"session": codex_name});
+    assert_eq!(
+        desk.tool(&claude, "read_progress", progress.clone())
+            .unwrap_err(),
+        UNKNOWN
+    );
+    desk.allow(&claude, &codex, Some(Right::Read));
+    let row = desk.peer(&claude, Provider::Codex);
+    assert_eq!(row["can_read_progress"], true);
+    assert_eq!(row["may"], "send");
+    let result = desk.tool(&claude, "read_progress", progress).unwrap();
+    assert!(result["state"].is_string());
 
-    // The other direction needs a right of its own.
-    let seen = desk.tool(&codex, "list_sessions", json!({})).unwrap();
-    assert_eq!(seen["sessions"], json!([]));
-    desk.allow(&codex, &claude, Some(Right::Send));
-    let seen = desk.tool(&codex, "list_sessions", json!({})).unwrap();
-    let claude_name = seen["sessions"][0]["id"].clone();
+    // A progress grant is directional. Messaging already works both ways.
+    let row = desk.peer(&codex, Provider::Claude);
+    assert_eq!(row["can_read_progress"], false);
+    let claude_name = row["id"].clone();
     let hello = json!({"session": claude_name, "text": "I start the release.", "id": "two"});
-    desk.tool(&codex, "send_message", hello).unwrap();
-    until(|| claude.log().contains("I start the release.").then_some(()));
+    let sent = desk.tool(&codex, "send_message", hello).unwrap();
+    until(|| (claude.reminders() == 2).then_some(()));
+    assert!(!claude.log().contains("I start the release."));
+    let next = desk
+        .tool(&claude, "check_messages", json!({"cursor": mail["cursor"]}))
+        .unwrap();
+    assert_eq!(next["received"][0]["message"], sent["message"]);
+    assert_eq!(next["received"][0]["text"], "I start the release.");
+    assert_eq!(next["received"][0]["new"], true);
 
-    a_right_that_ends_takes_the_message_along(&mut desk, &claude, &codex);
-    two_agents_that_answer_each_other_stop(&mut desk, &codex, &claude);
+    archiving_cancels_a_message_but_ending_progress_does_not(&mut desk, &claude, &codex);
+    agents_can_continue_beyond_the_old_turn_limit(&mut desk, &codex, &claude);
     new_agents_start_without_the_tools(&mut desk, &codex, &claude);
     the_tools_leave_nothing_behind(&mut desk);
     keys_open_nothing_else(&mut desk, &codex, &claude);
@@ -562,8 +610,10 @@ fn a_program_of_an_agent_decides_nothing(desk: &mut Desk, codex: &Agent, claude:
         let answer = desk.asks_host(codex, choice);
         assert!(answer.contains(LOOKS_ONLY), "{what}: {answer}");
     }
-    let none = desk.tool(codex, "list_sessions", json!({})).unwrap();
-    assert_eq!(none["sessions"], json!([]));
+    assert_eq!(
+        desk.peer(codex, Provider::Claude)["can_read_progress"],
+        false
+    );
     desk.instruct(claude, "Is anything new here?");
     assert!(!claude.log().contains("by a program"));
     // What the `togle` command and a look need still works there.
@@ -580,8 +630,10 @@ fn a_program_of_an_agent_decides_nothing(desk: &mut Desk, codex: &Agent, claude:
     // A person works in a terminal without an agent, and may do all of it.
     let answer = desk.asks_from_a_terminal(allow(), None);
     assert!(!answer.contains(LOOKS_ONLY), "{answer}");
-    let seen = desk.tool(codex, "list_sessions", json!({})).unwrap();
-    assert_eq!(seen["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        desk.peer(codex, Provider::Claude)["can_read_progress"],
+        true
+    );
     desk.allow(codex, claude, None);
     // An agent that the person starts there by hand may not.
     let by_hand = desk
@@ -591,8 +643,10 @@ fn a_program_of_an_agent_decides_nothing(desk: &mut Desk, codex: &Agent, claude:
     fs::copy(&desk.agent, &by_hand).unwrap();
     let answer = desk.asks_from_a_terminal(allow(), Some(&by_hand));
     assert!(answer.contains(LOOKS_ONLY), "{answer}");
-    let none = desk.tool(codex, "list_sessions", json!({})).unwrap();
-    assert_eq!(none["sessions"], json!([]));
+    assert_eq!(
+        desk.peer(codex, Provider::Claude)["can_read_progress"],
+        false
+    );
 }
 
 /// Every kind of request goes through the pipe from inside the agent's job.
@@ -699,7 +753,7 @@ fn a_look_of_an_agent_does_not_count(desk: &mut Desk, codex: &Agent, claude: &Ag
 
 /// The switch is for new agents. One that runs keeps its tools.
 fn new_agents_start_without_the_tools(desk: &mut Desk, codex: &Agent, claude: &Agent) {
-    desk.allow(codex, claude, Some(Right::Send));
+    desk.allow(codex, claude, None);
     let turn = |desk: &mut Desk, on| {
         let request = Request::Tools { on: Some(on) };
         let reply = desk.call(Action::SessionPartners { request });
@@ -709,8 +763,7 @@ fn new_agents_start_without_the_tools(desk: &mut Desk, codex: &Agent, claude: &A
         assert_eq!(now, on);
     };
     turn(desk, false);
-    let seen = desk.tool(codex, "list_sessions", json!({})).unwrap();
-    assert_eq!(seen["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(desk.peer(codex, Provider::Claude)["may"], "send");
     let before = desk.options();
     // A new agent starts as it would without Togle's tools. The made-up one
     // checks that it has no key when it gets no option.
@@ -730,9 +783,12 @@ fn new_agents_start_without_the_tools(desk: &mut Desk, codex: &Agent, claude: &A
     turn(desk, true);
 }
 
-fn a_right_that_ends_takes_the_message_along(desk: &mut Desk, claude: &Agent, codex: &Agent) {
-    let seen = desk.tool(claude, "list_sessions", json!({})).unwrap();
-    let name = seen["sessions"][0]["id"].clone();
+fn archiving_cancels_a_message_but_ending_progress_does_not(
+    desk: &mut Desk,
+    claude: &Agent,
+    codex: &Agent,
+) {
+    let name = desk.peer(claude, Provider::Codex)["id"].clone();
     desk.rests(codex);
     desk.types(codex, "trust");
     until(|| {
@@ -745,60 +801,89 @@ fn a_right_that_ends_takes_the_message_along(desk: &mut Desk, claude: &Agent, co
     assert_eq!(sent["receipt"], "waiting");
     desk.allow(claude, codex, None);
     let mail = desk.tool(claude, "check_messages", json!({})).unwrap();
+    assert_eq!(
+        mail["sent"].as_array().unwrap().last().unwrap()["receipt"],
+        "waiting"
+    );
+    desk.archive(codex, true);
+    let mail = desk.tool(claude, "check_messages", json!({})).unwrap();
     let sent = mail["sent"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(sent["receipt"], "withdrawn");
     let mut late = words;
     late["id"] = "later".into();
     let refused = desk.tool(claude, "send_message", late);
     assert_eq!(refused.unwrap_err(), UNKNOWN);
+    desk.archive(codex, false);
     desk.types(codex, "yes");
     // Its queue keeps the order, so what still waited would come first.
     desk.instruct(codex, "Go on with the release");
+    let mail = desk.tool(codex, "check_messages", json!({})).unwrap();
+    assert!(
+        mail["received"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|got| got["message"] != sent["message"])
+    );
     assert!(!codex.log().contains("Delete the branch"));
 }
 
-/// Each made-up agent answers every message by itself, without an end.
-fn two_agents_that_answer_each_other_stop(desk: &mut Desk, codex: &Agent, claude: &Agent) {
+/// Both agents use the same tools as a real CLI, including one tool pickup
+/// per turn. A string typed into the prompt cannot count as a receipt.
+fn agents_can_continue_beyond_the_old_turn_limit(desk: &mut Desk, codex: &Agent, claude: &Agent) {
     desk.instruct(codex, "Ask the other agent for feedback");
-    let seen = desk.tool(codex, "list_sessions", json!({})).unwrap();
-    let name = seen["sessions"][0]["id"].clone();
-    for agent in [codex, claude] {
-        fs::write(agent.home.join("fixture-answers"), "What do you think?").unwrap();
+    let name = desk.peer(codex, Provider::Claude)["id"].clone();
+    let mut previous = None;
+    let mut cursors = [json!(0), json!(0)];
+    for step in 0..=20 {
+        let (sender, reader) = if step % 2 == 0 {
+            (codex, claude)
+        } else {
+            (claude, codex)
+        };
+        let text = format!("Review request {step}. Please check the result.");
+        let id = format!("loop-{step}");
+        let sent = if let Some(parent) = &previous {
+            desk.tool(
+                sender,
+                "reply",
+                json!({"message":parent,"text":text,"id":id}),
+            )
+            .unwrap()
+        } else {
+            desk.tool(
+                sender,
+                "send_message",
+                json!({"session":name,"text":text,"id":id}),
+            )
+            .unwrap()
+        };
+        assert_eq!(sent["receipt"], "waiting", "step {step}: {sent}");
+        assert!(desk.held().is_empty(), "An ordinary exchange was held");
+        let cursor = &mut cursors[step % 2];
+        let mail = desk
+            .tool(reader, "check_messages", json!({"cursor": *cursor}))
+            .unwrap();
+        let mut fresh = mail["received"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|got| got["new"] == true);
+        let got = fresh
+            .next()
+            .unwrap_or_else(|| panic!("Missing turn {step}: {mail}"));
+        assert_eq!(got["message"], sent["message"]);
+        assert_eq!(got["text"], text);
+        assert_ne!(got["unconfirmed"], true);
+        assert!(fresh.next().is_none());
+        *cursor = mail["cursor"].clone();
+        previous = Some(sent["message"].clone());
     }
-    let words = json!({"session": name, "text": "Let us talk", "id": "loop"});
-    desk.tool(codex, "send_message", words).unwrap();
-    let held = desk.stops(None, codex);
-    assert_eq!(
-        (held.step, &held.receipt),
-        (STEPS + 1, &Receipt::Held { why: Hold::Chain })
+    assert!(
+        desk.letters(codex)
+            .iter()
+            .all(|letter| !letter.receipt.open())
     );
-    let letters = desk.letters(codex);
-    let first = letters.iter().find(|letter| letter.text == "Let us talk");
-    let since = first.unwrap().at;
-    let sent = |from: &Agent| {
-        let mut all = letters.iter().filter(|letter| letter.at >= since);
-        all.by_ref()
-            .filter(|letter| letter.from.key == from.key())
-            .count() as u32
-    };
-    assert_eq!((sent(codex), sent(claude)), (STEPS + 1, STEPS));
-    // A person lets it go on. It stops again after as many.
-    let request = Request::Decide {
-        message: held.id.clone(),
-        send: true,
-    };
-    let reply = desk.call(Action::SessionPartners { request });
-    assert!(matches!(reply, Reply::SessionPartners(Response::Done)));
-    let next = desk.stops(Some(&held.id), codex);
-    assert_eq!(next.receipt, Receipt::Held { why: Hold::Chain });
-    for agent in [codex, claude] {
-        fs::remove_file(agent.home.join("fixture-answers")).unwrap();
-    }
-    let request = Request::Decide {
-        message: next.id,
-        send: false,
-    };
-    desk.call(Action::SessionPartners { request });
     assert!(desk.held().is_empty());
 }
 
@@ -806,7 +891,7 @@ fn keys_open_nothing_else(desk: &mut Desk, codex: &Agent, claude: &Agent) {
     // An agent that a person started by hand hears what the person can do.
     let by_hand = desk.stranger(None).unwrap_err();
     assert!(
-        ["by hand", "New session", "Works with"]
+        ["by hand", "New session"]
             .iter()
             .all(|words| by_hand.contains(words)),
         "{by_hand}"
@@ -815,7 +900,13 @@ fn keys_open_nothing_else(desk: &mut Desk, codex: &Agent, claude: &Agent) {
     assert_eq!(desk.stranger(Some(&"0".repeat(64))).unwrap_err(), NO_KEY);
     let key = desk.key_of(codex);
     let seen = desk.stranger(Some(&key)).unwrap();
-    assert_eq!(seen["sessions"].as_array().unwrap().len(), 1);
+    assert!(
+        seen["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["cli"] == "Claude Code")
+    );
     let mut found = Vec::new();
     files_with(&desk.root(), &key, &mut found);
     assert!(found.is_empty(), "The key is in {found:?}");
@@ -824,9 +915,7 @@ fn keys_open_nothing_else(desk: &mut Desk, codex: &Agent, claude: &Agent) {
     // A message waits while the host ends. The new host knows the message
     // and no key of before.
     desk.instruct(codex, "Send a reminder before signing off");
-    desk.allow(codex, claude, Some(Right::Send));
-    let seen = desk.tool(codex, "list_sessions", json!({})).unwrap();
-    let name = seen["sessions"][0]["id"].clone();
+    let name = desk.peer(codex, Provider::Claude)["id"].clone();
     desk.rests(claude);
     desk.types(claude, "trust");
     until(|| {

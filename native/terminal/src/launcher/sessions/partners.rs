@@ -1,4 +1,4 @@
-//! Session sharing. Refresh in the background, and submit each change once.
+//! Message history and optional progress sharing. Submit each change once.
 //! An unanswered write is never repeated. Read the host's state again.
 use super::super::{Launcher, computers::Place, refresh::Pending};
 use eframe::egui::Context;
@@ -16,8 +16,9 @@ use togle_session::{
     collab::{Letter, Request, Response, View},
 };
 
-const UNAVAILABLE: &str = "Couldn’t check access. Togle will try again.";
-const UNCONFIRMED: &str = "Couldn’t confirm the change. Check the latest permissions or receipt.";
+const UNAVAILABLE: &str = "Couldn’t load agent messages. Togle will try again.";
+const UNCONFIRMED: &str =
+    "Couldn’t confirm the change. Check progress sharing or the message status.";
 
 #[derive(Default)]
 pub(in crate::launcher) struct Partners {
@@ -68,7 +69,7 @@ fn change(ctx: &Context, client: &Client, request: Request) -> Receiver<Result<(
             let reply = Client::connect(&path).and_then(|mut client| {
                 client.call(Action::HostInfo)?;
                 if !client.supports_session_tools() {
-                    return Ok(Reply::Error("Update Togle to share sessions.".into()));
+                    return Ok(Reply::Error("Update Togle to view agent messages.".into()));
                 }
                 client.call(action(request))
             });

@@ -1,6 +1,5 @@
-//! Whether agents that start on this computer get the tools to work with other
-//! sessions. The host keeps the choice, and what a session may do with
-//! another one stays in "Works with".
+//! Whether new agents on this computer get the messaging tools. Sharing
+//! progress is a separate choice for each session.
 use crate::launcher::refresh::{self, Errand, Watch};
 use std::time::Duration;
 use togle_native_host::Client;
@@ -93,9 +92,9 @@ impl Together {
         let known = self.on?;
         let on = self.sent.last().map_or(known, |(on, _)| *on);
         let words = format!(
-            "New Codex and Claude sessions on {here} get tools to read and write to other sessions. They reach only what you allow in Works with. A running session keeps its tools until it restarts."
+            "New Codex and Claude Code sessions on {here} can message agents on this or a paired computer. Sharing recent chat is optional. Running sessions keep their tools until they restart."
         );
-        let row = Row::new("Let sessions work together").note(words);
+        let row = Row::new("Agent messaging").note(words);
         let problem = self.problem.clone().map(Line::Problem);
         let block = Block::new("Sessions")
             .line(row.switch(on, Some(set(!on))))

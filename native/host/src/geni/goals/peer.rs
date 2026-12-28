@@ -238,7 +238,7 @@ pub(crate) enum Report {
     },
 }
 
-pub(super) fn token(value: &str) -> bool {
+pub(crate) fn token(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

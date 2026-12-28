@@ -224,6 +224,10 @@ impl AgentList {
         if !row.agent_item() {
             return act;
         }
+        let archived = self.groups.archived.contains(&session);
+        if about.session_tools && row.cli.is_some() && !archived && item(ui, "Agent messages") {
+            act = Some(Act::Go(Destination::Partners(session)));
+        }
         let words = if about.leads.contains(&place) {
             "Manage Geni session"
         } else {
@@ -231,10 +235,6 @@ impl AgentList {
         };
         if row.cli.is_some() && item(ui, words) {
             act = Some(Act::Go(Destination::Geni(place.clone())));
-        }
-        let archived = self.groups.archived.contains(&session);
-        if about.session_tools && row.cli.is_some() && !archived && item(ui, "Works with…") {
-            act = Some(Act::Go(Destination::Partners(session)));
         }
         if !archived {
             ui.menu_button("Move to group", |ui| {

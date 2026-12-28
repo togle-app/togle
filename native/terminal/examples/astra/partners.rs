@@ -1,4 +1,4 @@
-//! Session access and pending messages, with sample agents on two computers.
+//! Message history and progress sharing, with agents on two computers.
 use super::{Studio, desk, sized};
 use togle_native_terminal::pages::partners::{Panel, Selection, show};
 use togle_session::{
@@ -27,7 +27,7 @@ pub fn draw(studio: &Studio) {
         party: checks.clone(),
         project: "api-server".into(),
         account: None,
-        may: Some(Right::Send),
+        may: Some(Right::Read),
         lets: None,
         by_lead: false,
         pending: false,
@@ -41,6 +41,7 @@ pub fn draw(studio: &Studio) {
         partners: vec![row],
         others: Vec::new(),
         more: false,
+        waiting: Default::default(),
         letters: vec![Letter {
             id: "m-0123456789abcdef".into(),
             from: here.clone(),
@@ -56,10 +57,10 @@ pub fn draw(studio: &Studio) {
         }],
     };
     for (shot, edit, lead) in [
-        (desk("desk-works-with"), false, false),
-        (desk("desk-works-access"), true, false),
-        (sized("narrow-works-access", [390., 844.]), true, false),
-        (desk("desk-works-review"), false, true),
+        (desk("desk-agent-messages"), false, false),
+        (desk("desk-progress-sharing"), true, false),
+        (sized("narrow-progress-sharing", [390., 844.]), true, false),
+        (desk("desk-held-message"), false, true),
     ] {
         view.leads = lead;
         view.partners[0].by_lead = lead;

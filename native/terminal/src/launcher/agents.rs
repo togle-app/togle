@@ -154,7 +154,7 @@ pub(super) enum Destination {
     Unlink(Place),
     /// Makes the session a Geni session, or opens the settings of one.
     Geni(Place),
-    /// The sessions this agent can work with.
+    /// The messages exchanged with other agents.
     Partners(u64),
     OpenTask(TaskTarget),
     /// The settings of the computers.

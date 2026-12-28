@@ -4,10 +4,10 @@
 use super::{
     super::{
         super::tests::{Desk, rehearse_with},
-        NOT_SENT, name,
+        NOT_SENT, WAKE, name,
         tests::{
-            everything, gone, log, mail, no, queues_go_on, receipt, reply, seen, send, tool,
-            unsaved, wrote,
+            check_when_prompted, everything, gone, log, mail, no, queues_go_on, receipt, reply,
+            seen, send, tool, unsaved,
         },
         wire::Wire,
     },
@@ -30,8 +30,7 @@ use togle_session::{
     team::Settings,
 };
 
-const TEST: &str =
-    "server::geni_sessions::partners::far::tests::two_computers_work_only_as_both_allow";
+const TEST: &str = "server::geni_sessions::partners::far::tests::workspace_mail_and_private_progress_on_two_computers";
 
 /// Each computer has a group with the other one in it, and an id for it.
 static STUDIO: OnceLock<String> = OnceLock::new();
@@ -55,15 +54,16 @@ fn surroundings(child: &mut Command, root: &Path) {
 }
 
 #[test]
-fn two_computers_work_only_as_both_allow() -> Result<()> {
+fn workspace_mail_and_private_progress_on_two_computers() -> Result<()> {
     rehearse_with(TEST, surroundings, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-paired-mail-test"))?;
         let mut pair = Pair::new(root)?;
         let (one, two) = the_other_computer_has_the_last_word(&mut pair);
         a_lost_frame_never_doubles_a_message(&mut pair, one, two);
         an_answer_comes_back_once(&mut pair, one, two);
         another_computer_learns_and_changes_nothing(&mut pair, one, two);
-        an_answer_needs_the_right_to_write_too(&mut pair, one, two);
-        a_right_ends_on_either_side(&mut pair, one, two);
+        agent_mail_works_without_terminal_input(&mut pair, one, two);
+        progress_visibility_ends_on_either_side(&mut pair, one, two);
         a_computer_that_may_not_write_takes_its_words_along(&mut pair, one, two);
         nothing_goes_in_after_the_last_check(&mut pair, one, two);
         nothing_of_a_removed_computer_remains(&mut pair, one, two);
@@ -139,7 +139,9 @@ impl Pair {
                 device: studio().into(),
                 joined: 0,
                 name: "Studio PC".into(),
-                folder: crate::reach_setup::SharedFolder::test(std::path::Path::new(&here.folder)),
+                folder: Some(crate::reach_setup::SharedFolder::test(
+                    std::path::Path::new(&here.folder),
+                )),
                 terminal: true,
             },
             here,
@@ -320,8 +322,43 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     };
     assert_eq!(deny(pair, unknown), UNKNOWN);
     assert_eq!(no(pair.send(one, two, "Hello", "a")), UNKNOWN);
+    let original = pair.visitor.folder.take();
+    pair.visitor.terminal = false;
+    assert_eq!(pair.list(one), (1, Vec::new()));
+    let list = seen(&mut pair.here, one);
+    assert!(list[0].can_reply && list[0].mailbox_only && !list[0].can_read_progress);
+    let request = gone(pair.send(one, two, "Review these tests", "workspace"));
+    pair.until("workspace mailbox", |pair| {
+        pair.hurry();
+        receipt(&mut pair.here, one, &request.message) == Receipt::Waiting
+    });
+    assert_eq!(queued(&pair.there, two), 0);
+    assert!(!log(&pair.there, two).contains("Review these tests"));
+    let received = mail(&mut pair.there, two).1;
+    assert!(
+        received
+            .iter()
+            .any(|got| got.new && got.message == request.message)
+    );
+    assert!(mail(&mut pair.there, two).1.iter().all(|got| !got.new));
+    pair.until("tool receipt", |pair| {
+        pair.hurry();
+        receipt(&mut pair.here, one, &request.message) == Receipt::Received
+    });
+    assert_eq!(deny(pair, progress), UNKNOWN);
+    assert!(
+        pair.there
+            .host
+            .leading
+            .partners
+            .book
+            .grants()
+            .unwrap()
+            .is_empty()
+    );
+    pair.visitor.folder = original;
 
-    // Without terminal input it takes no messages, and says so once.
+    // A legacy terminal grant still cannot be added without terminal access.
     pair.visitor.terminal = false;
     pair.allow(one, two, Some(Right::Send));
     pair.turn();
@@ -337,7 +374,9 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     // The same for a folder that is not shared.
     pair.visitor.terminal = true;
     let shared = pair.visitor.folder.clone();
-    pair.visitor.folder = crate::reach_setup::SharedFolder::test(&shared.join("elsewhere"));
+    pair.visitor.folder = Some(crate::reach_setup::SharedFolder::test(
+        &shared.as_ref().unwrap().join("elsewhere"),
+    ));
     let ask = Ask::Allow {
         from: Party {
             key: Key::here(one),
@@ -372,7 +411,13 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     assert!(matches!(pair.tool(one, read), Answer::Progress(_)));
     // It holds for this one session of the other computer.
     let three = Pair::agent(&mut pair.here);
-    assert_eq!(no(pair.send(three, two, "Hello", "a")), UNKNOWN);
+    pair.list(three);
+    let others = seen(&mut pair.here, three);
+    assert!(
+        others
+            .iter()
+            .any(|row| row.id == name(&key(laptop(), two)) && !row.can_read_progress)
+    );
     assert_eq!(
         deny(
             pair,
@@ -384,6 +429,7 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
         ),
         UNKNOWN
     );
+    pair.here.host.cli.remove(&three);
     (one, two)
 }
 
@@ -411,7 +457,7 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
         pair.here.host.leading.partners.far.queues[laptop()]
             .open
             .is_none()
-            && log(&pair.there, two).contains("Lost on the way")
+            && check_when_prompted(&mut pair.there, two, &first.message)
     });
     assert_eq!(
         receipt(&mut pair.here, one, &first.message),
@@ -428,8 +474,15 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
         receipt(&mut pair.here, one, &first.message) == Receipt::Received
     });
     let text = everything(&mut pair.there, two);
-    assert_eq!(text.matches("Lost on the way").count(), 1, "{text}");
-    assert!(text.contains("on Studio PC"), "{text}");
+    assert!(!text.contains("Lost on the way"), "{text}");
+    assert_eq!(text.matches(WAKE).count(), 1, "{text}");
+    let got = mail(&mut pair.there, two).1;
+    assert_eq!(
+        got.iter()
+            .filter(|g| g.text == "Lost on the way" && g.from.contains("Studio PC"))
+            .count(),
+        1
+    );
     // The same id after a lost answer to the tool.
     let again = gone(pair.send(one, two, "Lost on the way", "lost-1"));
     assert_eq!(again.message, first.message);
@@ -439,6 +492,7 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     let asked = gone(pair.send(one, two, "Which tests failed?", "ask-1"));
     pair.until("the question", |pair| {
         pair.hurry();
+        check_when_prompted(&mut pair.there, two, &asked.message);
         receipt(&mut pair.here, one, &asked.message) == Receipt::Received
     });
     pair.there.rests(two);
@@ -451,20 +505,22 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     let answer = gone(answer);
     assert_eq!(answer.receipt, Receipt::Sending);
     // A person can narrow sharing between the question and its answer.
-    // A follow-up request must use the currently shared folder and rights.
+    // A letter and its receipt remain available without private progress or terminal access.
     let read = || Ask::Follow {
         messages: vec![asked.message.clone()],
         answers: Vec::new(),
     };
     let shared = pair.visitor.folder.clone();
-    pair.visitor.folder = crate::reach_setup::SharedFolder::test(&shared.join("elsewhere"));
+    pair.visitor.folder = Some(crate::reach_setup::SharedFolder::test(
+        &shared.as_ref().unwrap().join("elsewhere"),
+    ));
     let restricted = pair.there.host.serve_partner(&pair.visitor, read());
     assert!(matches!(restricted, FarSays::Followed { receipts, answers }
-        if receipts.is_empty() && answers.is_empty()));
+        if receipts.len() == 1 && answers.len() == 1));
     pair.visitor.folder = shared;
     pair.visitor.terminal = false;
     let restricted = pair.there.host.serve_partner(&pair.visitor, read());
-    assert!(matches!(restricted, FarSays::Followed { answers, .. } if answers.is_empty()));
+    assert!(matches!(restricted, FarSays::Followed { answers, .. } if answers.len() == 1));
     pair.visitor.terminal = true;
     pair.line = Line::LosesAnswers;
     pair.hurry();
@@ -473,14 +529,14 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     pair.line = Line::Works;
     pair.until("the answer", |pair| {
         pair.hurry();
-        log(&pair.here, one).contains("Two of them.")
+        check_when_prompted(&mut pair.here, one, &answer.message)
     });
     pair.until("its receipt", |pair| {
         pair.hurry();
         receipt(&mut pair.there, two, &answer.message) == Receipt::Received
     });
     let text = everything(&mut pair.here, one);
-    assert_eq!(text.matches("Two of them.").count(), 1, "{text}");
+    assert!(!text.contains("Two of them."), "{text}");
     let (_, received) = mail(&mut pair.here, one);
     let got = received.last().unwrap();
     assert_eq!(got.answers.as_deref(), Some("ask-1"));
@@ -497,7 +553,7 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     let mut forged = kept.unwrap().unwrap().letter.clone();
     forged.id = "m-00000000000000aa".into();
     forged.answers = Some("m-00000000000000bb".into());
-    let receipt = pair.here.host.take_answer(laptop(), forged).unwrap();
+    let receipt = pair.here.host.take_answer(laptop(), forged, None).unwrap();
     let text = UNKNOWN_MESSAGE.into();
     assert_eq!(receipt, Receipt::Refused { text });
 }
@@ -517,10 +573,7 @@ fn another_computer_learns_and_changes_nothing(pair: &mut Pair, one: u64, two: u
         terminal: true,
     };
     let mut asks = |ask| pair.there.host.serve_partner(&stranger, ask);
-    assert_eq!(
-        asks(Ask::Sessions { session: one }),
-        FarSays::Sessions { sessions: vec![] }
-    );
+    assert_eq!(asks(Ask::Sessions { session: one }), refused(UNKNOWN));
     let unknown = refused(UNKNOWN);
     let read = Ask::Progress {
         session: one,
@@ -544,96 +597,67 @@ fn another_computer_learns_and_changes_nothing(pair: &mut Pair, one: u64, two: u
         messages: vec![asked.id.clone()],
         answers: vec![(answer.letter.id.clone(), Receipt::Withdrawn)],
     };
-    let nothing = FarSays::Followed {
-        receipts: vec![],
-        answers: vec![],
-    };
-    assert_eq!(asks(follow), nothing);
+    assert_eq!(asks(follow), unknown);
     let end = Ask::Allow {
         from: asked.from.clone(),
         to: two,
         right: None,
     };
-    assert_eq!(asks(end), FarSays::Done);
+    assert_eq!(asks(end), unknown);
     let book = &mut pair.there.host.leading.partners.book;
     let right = book.right(&key(studio(), one), &Key::here(two)).unwrap();
     assert_eq!(right, Some(Right::Send), "It ended nothing.");
     assert_eq!(book.letters().unwrap(), &letters);
 }
 
-/// An answer types into an agent here, so this computer has to allow that. A
-/// session learns it before its question goes out, or while it waits.
-fn an_answer_needs_the_right_to_write_too(pair: &mut Pair, one: u64, two: u64) {
+/// A paired device can reply through the mailbox without being able to
+/// type a single character on the original computer.
+fn agent_mail_works_without_terminal_input(pair: &mut Pair, one: u64, two: u64) {
     let may_write = |pair: &mut Pair, enabled: bool| {
         let device = laptop().to_owned();
-        let action = Action::SetDeviceTerminal { device, enabled };
-        acts(&mut pair.here, action);
+        acts(
+            &mut pair.here,
+            Action::SetDeviceTerminal { device, enabled },
+        );
     };
     let question = "Which tests are slow?";
-    let letters = |pair: &mut Pair| {
-        let book = &mut pair.here.host.leading.partners.book;
-        book.letters().unwrap().len()
-    };
-    let before = letters(pair);
     may_write(pair, false);
-    let why = no(pair.send(one, two, question, "ask-2"));
-    assert!(why.contains("Laptop") && why.contains("“Allow terminal input”"));
-    assert!(why.ends_with("access."), "All of it arrives: {why}");
-    may_write(pair, true);
     let saved = pair.at_here.breaks().unwrap();
     assert_eq!(no(pair.send(one, two, question, "ask-2")), CANNOT_TELL);
     pair.at_here.mends(&saved).unwrap();
-    assert_eq!(letters(pair), before, "Nothing waits to go out.");
-
     let asked = gone(pair.send(one, two, question, "ask-2"));
     assert_eq!(asked.no_answer, None);
     pair.until("the question", |pair| {
         pair.hurry();
+        check_when_prompted(&mut pair.there, two, &asked.message);
         receipt(&mut pair.here, one, &asked.message) == Receipt::Received
     });
-    // The right ends while the session waits. It hears that once.
-    let news = |pair: &mut Pair, cursor: Option<u64>| {
-        let call = Call::CheckMessages { cursor };
-        let Answer::Messages { sent, cursor, .. } = tool(&mut pair.here, one, call) else {
-            panic!("Expected messages");
-        };
-        let sent = sent.into_iter().find(|sent| sent.message == asked.message);
-        (sent, cursor)
-    };
-    let (_, seen) = news(pair, None);
-    assert_eq!(news(pair, Some(seen)).0, None);
-    may_write(pair, false);
-    let (told, seen) = news(pair, Some(seen));
-    let told = told.expect("The reason");
-    assert_eq!(
-        (told.receipt, told.no_answer),
-        (Receipt::Received, Some(why))
-    );
-    assert_eq!(news(pair, Some(seen)).0, None);
-    // While nobody can read the group, it stays as it is.
-    let saved = pair.at_here.breaks().unwrap();
-    assert_eq!(news(pair, Some(seen)).0, None);
-    pair.at_here.mends(&saved).unwrap();
-
-    pair.there.rests(two);
     let words = "The export tests.";
     let answer = gone(reply(&mut pair.there, two, &asked.message, words, "r-2"));
-    pair.until("the refusal", |pair| {
+    pair.until("its tool-only answer", |pair| {
         pair.hurry();
-        receipt(&mut pair.there, two, &answer.message) != Receipt::Sending
+        pair.here
+            .host
+            .leading
+            .partners
+            .book
+            .letter(&answer.message)
+            .unwrap()
+            .is_some_and(|kept| kept.mailbox_only && kept.letter.receipt == Receipt::Waiting)
     });
-    let text = NO_WAY_IN.into();
-    assert_eq!(
-        receipt(&mut pair.there, two, &answer.message),
-        Receipt::Refused { text }
-    );
+    assert_eq!(queued(&pair.here, one), 0);
+    assert!(!log(&pair.here, one).contains(words));
+    let (_, received) = mail(&mut pair.here, one);
+    assert!(received.iter().any(|m| m.new && m.text == words));
+    pair.until("the receipt", |pair| {
+        pair.hurry();
+        receipt(&mut pair.there, two, &answer.message) == Receipt::Received
+    });
     may_write(pair, true);
-    let (told, _) = news(pair, Some(seen));
-    assert_eq!(told.expect("The end of it").no_answer, None);
     assert!(!everything(&mut pair.here, one).contains(words));
 }
 
-fn a_right_ends_on_either_side(pair: &mut Pair, one: u64, two: u64) {
+fn progress_visibility_ends_on_either_side(pair: &mut Pair, one: u64, two: u64) {
     let from = key(studio(), one);
     // Here, while a message waits there.
     pair.there.types(two, "trust");
@@ -655,15 +679,24 @@ fn a_right_ends_on_either_side(pair: &mut Pair, one: u64, two: u64) {
     pair.carry();
     pair.allow(one, two, None);
     assert_eq!(no(pair.tool(one, Call::Wait { ticket })), UNKNOWN);
-    assert_eq!(no(pair.send(one, two, "Hello", "end-2")), UNKNOWN);
+    assert_eq!(
+        receipt(&mut pair.here, one, &waits.message),
+        Receipt::Waiting
+    );
     pair.until("the end there", |pair| {
         pair.hurry();
         let book = &mut pair.there.host.leading.partners.book;
         book.right(&from, &Key::here(two)).unwrap().is_none()
     });
+    let (_, received) = mail(&mut pair.there, two);
+    assert!(
+        received
+            .iter()
+            .any(|got| got.message == waits.message && got.new)
+    );
     pair.until("its receipt", |pair| {
         pair.hurry();
-        receipt(&mut pair.here, one, &waits.message) == Receipt::Withdrawn
+        receipt(&mut pair.here, one, &waits.message) == Receipt::Received
     });
     pair.there.types(two, "yes");
     assert!(!everything(&mut pair.there, two).contains("Delete the branch"));
@@ -681,16 +714,15 @@ fn a_right_ends_on_either_side(pair: &mut Pair, one: u64, two: u64) {
         right: None,
     });
     assert_eq!(ended, Response::Done);
-    let refused = gone(pair.send(one, two, "After the end", "end-3"));
-    pair.until("the refusal", |pair| {
+    let sent = gone(pair.send(one, two, "After the end", "end-3"));
+    pair.until("a message without progress", |pair| {
         pair.hurry();
-        matches!(
-            receipt(&mut pair.here, one, &refused.message),
-            Receipt::Refused { .. }
-        )
+        check_when_prompted(&mut pair.there, two, &sent.message);
+        receipt(&mut pair.here, one, &sent.message) == Receipt::Received
     });
-    assert!(!everything(&mut pair.there, two).contains("After the end"));
-    assert_eq!(pair.list(one).0, 0);
+    assert!(!log(&pair.there, two).contains("After the end"));
+    assert_eq!(pair.list(one).0, 1);
+    assert!(!seen(&mut pair.here, one)[0].can_read_progress);
     let grants = pair.here.host.leading.partners.book.grants().unwrap();
     assert!(grants.is_empty(), "The window shows that it ended.");
     for _ in 0..5 {
@@ -826,9 +858,9 @@ fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     let waits = waits_there(pair, one, two, "Read the old export", "last-2");
     pair.there.types(two, "yes");
     due(&pair.there, two).release();
-    wrote(&pair.there, two, "Read the old export");
     pair.until("its receipt", |pair| {
         pair.hurry();
+        check_when_prompted(&mut pair.there, two, &waits);
         receipt(&mut pair.here, one, &waits) == Receipt::Received
     });
 
@@ -1060,6 +1092,7 @@ fn made_up_sessions_leave_room_for_the_others(pair: &mut Pair, two: u64) {
         matches!(&says, FarSays::Refused { text } if text.contains("up to 64")),
         "{says:?}"
     );
+    // A forged enrollment has no rights, including workspace messaging.
     let other = Visitor {
         device: "tablet".into(),
         joined: 1,
@@ -1068,7 +1101,7 @@ fn made_up_sessions_leave_room_for_the_others(pair: &mut Pair, two: u64) {
         terminal: true,
     };
     let allowed = host.serve_partner(&other, asks(1, two, Some(Right::Send)));
-    assert_eq!(allowed, FarSays::Done);
+    assert_eq!(allowed, refused(UNKNOWN));
     let own = Pair::agent(&mut pair.there);
     let host = &mut pair.there.host;
     host.allow_partner(&Key::here(own), &Key::here(two), read)

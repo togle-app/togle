@@ -39,11 +39,18 @@ impl Refused {
 
 const RESTS: &str = "Nothing is running in this session.";
 const UNCHECKED: &str = "Togle can’t check now whether the device that wrote this still has access. The message goes in after that check.";
+const PAUSED: &str = "Delivery is paused. Resume it in this session when ready.";
+const DRAFT: &str = "Waiting for the draft to be sent or cleared.";
+const EDITOR: &str = "Waiting for a confirmed empty terminal prompt.";
+const OTHER_TURN: &str = "Waiting for the current turn to finish.";
+const QUESTION: &str = "Waiting for a question or approval to be resolved.";
 
 #[derive(Default)]
 pub(super) struct Hold {
     /// Since when the CLI could take what waits.
     since: Option<Instant>,
+    /// Limit fresh renderer reads when a quiet terminal has stopped drawing.
+    last_probe: Option<Instant>,
     /// When the key that ends a turn was last pressed.
     stopped: Option<Instant>,
     /// How often it was pressed from Chat.
@@ -62,6 +69,11 @@ pub(super) struct Hold {
 }
 
 impl Hold {
+    #[cfg(feature = "geni-api")]
+    pub(super) fn reset_timer(&mut self) {
+        self.since = None;
+    }
+
     /// What a restarted host finds in the queue waits for a person.
     pub(super) fn kept(archive: &Archive) -> Self {
         Self {
@@ -111,7 +123,7 @@ impl Hold {
 
     #[cfg(test)]
     pub(super) fn age(&mut self, by: Duration) {
-        for at in [&mut self.since, &mut self.stopped] {
+        for at in [&mut self.since, &mut self.stopped, &mut self.last_probe] {
             *at = at.and_then(|at| at.checked_sub(by));
         }
     }
@@ -144,6 +156,47 @@ impl State {
         self.status == Prompt::Ready || self.status == Prompt::Working && self.open
     }
 
+    /// An agent may read mail with its tools during a turn. The host only
+    /// types on its behalf at an empty prompt, never as a steering message.
+    /// The status badge alone is not evidence of an empty editor.
+    pub(super) fn partner_block(&self) -> Option<&'static str> {
+        let draft = &self.archive.draft;
+        if self.requests.asks() || self.screen == Prompt::Waiting || self.status == Prompt::Waiting
+        {
+            Some(QUESTION)
+        } else if !draft.text.is_empty()
+            || draft.quote.is_some()
+            || !draft.images.is_empty()
+            || self.screen == Prompt::Typed
+        {
+            Some(DRAFT)
+        } else if self.status == Prompt::Working
+            || self.screen == Prompt::Working
+            || self.last_sent.is_some() && self.last_sent == self.observed
+        {
+            Some(OTHER_TURN)
+        } else if self.screen != Prompt::Ready
+            || self.status != Prompt::Ready
+            || self.unread.is_some()
+            || !(self.open || self.plain)
+        {
+            Some(EDITOR)
+        } else {
+            None
+        }
+    }
+
+    fn queue_note(&self) -> Option<String> {
+        self.hold.note.clone().or_else(|| {
+            self.waiting().next().filter(|row| row.by_session())?;
+            if self.hold.paused {
+                Some(PAUSED.into())
+            } else {
+                self.partner_block().map(str::to_owned)
+            }
+        })
+    }
+
     /// Whether the CLI would take this message now.
     pub(super) fn takes(&self, text: &str, images: &[ImageAttachment]) -> bool {
         self.listens()
@@ -163,7 +216,7 @@ impl State {
             holds: open && !self.listens(),
             stopping: chat.can_interrupt && self.hold.stopping && self.hold.pressed(STOPS),
             paused: self.hold.paused,
-            note: self.hold.note.clone(),
+            note: self.queue_note(),
             taken: taken
                 .map(|row| Taken {
                     text: display::taken(&row.text),
@@ -174,7 +227,8 @@ impl State {
         };
     }
 
-    /// The messages that go in together, oldest first.
+    /// The messages that go in together. People go first, then one agent
+    /// at a time. Preserve order within each group.
     fn batch(&self) -> Vec<&QueuedMessage> {
         if let Some(first) = self.hold.first
             && let Some(row) = self.waiting().find(|row| row.id == first)
@@ -214,6 +268,7 @@ impl State {
             && (self.status == Prompt::Ready || !self.hold.urgent)
             && match self.batch()[..] {
                 [] => false,
+                [only] if only.by_session() => self.partner_block().is_none(),
                 [only] => self.takes(&only.text, &only.images),
                 ref rows => {
                     self.status == Prompt::Ready || rows.iter().all(|row| row.images.is_empty())
@@ -233,8 +288,97 @@ impl Journal {
         {
             tools.clear();
         }
-        let due = self.due(&mut *self.state.try_lock().ok()?);
-        due.then(|| self.outgoing().ok()).flatten()
+        let queued = {
+            let mut state = self.state.try_lock().ok()?;
+            if !self.due(&mut state) && !self.probe_partner(&mut state) {
+                return None;
+            }
+            state.batch().first()?.id
+        };
+        let mut outgoing = self.outgoing().ok()?;
+        outgoing.queued = Some(queued);
+        Some(outgoing)
+    }
+
+    /// The last picture before an idle terminal went quiet can be a partial
+    /// draw. Refresh it on the release worker, even with no attached viewer.
+    /// A successful read still has to pass the full settling interval.
+    fn probe_partner(&self, state: &mut State) -> bool {
+        if self.port.ended()
+            || state.hold.paused
+            || !state
+                .waiting()
+                .next()
+                .is_some_and(QueuedMessage::by_session)
+            || state.partner_block() != Some(EDITOR)
+            || state.hold.last_probe.is_some_and(|at| at.elapsed() < APART)
+        {
+            return false;
+        }
+        state.hold.last_probe = Some(Instant::now());
+        true
+    }
+
+    /// Reservations leave the session table before they type. Check the
+    /// same message is due on the current screen, including any intervening
+    /// Stop, draft, cancellation, pickup through the tool, or new user input.
+    pub(super) fn release_due(&self, state: &mut State, queued: Option<u64>) {
+        if queued.is_none() || queued != state.batch().first().map(|row| row.id) {
+            state.hold.since = None;
+            return;
+        }
+        if state
+            .waiting()
+            .next()
+            .is_some_and(QueuedMessage::by_session)
+        {
+            // A snapshot read for display can be stale even if no more
+            // terminal bytes followed it. Inspect this revision ourselves.
+            state.observed = None;
+        }
+        if self.due(state) {
+            // A failure stays with the queue, where the person sees it.
+            let _ = self.release(state);
+        }
+    }
+
+    pub(super) fn interrupted(&self, state: &State) -> bool {
+        self.port.interrupts() != state.hold.interrupts
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn wait_reason(&self, origin: &PairedReply) -> Option<&'static str> {
+        let Ok(state) = self.state.try_lock() else {
+            return Some("The session is handling another message.");
+        };
+        let row = state
+            .archive
+            .queue
+            .iter()
+            .find(|row| row.paired_reply.as_ref() == Some(origin))?;
+        if row.apart {
+            return Some("Waiting for the sending device group.");
+        }
+        if !row.waits() {
+            return None;
+        }
+        if self.port.ended() {
+            return Some("The session is stopped.");
+        }
+        if state.hold.paused || self.interrupted(&state) {
+            return Some(PAUSED);
+        }
+        if state.hold.note.is_some() {
+            return Some("Waiting for a delivery check.");
+        }
+        if state.batch().first().is_none_or(|first| first.id != row.id) {
+            return Some("Waiting behind an earlier message.");
+        }
+        Some(
+            state
+                .partner_block()
+                .unwrap_or("Waiting for the prompt to settle."),
+        )
     }
 
     fn due(&self, state: &mut State) -> bool {
@@ -250,8 +394,9 @@ impl Journal {
         }
         // Someone who stops the agent in the terminal also stops the queue.
         // It would start the agent again.
-        if self.port.interrupts() != state.hold.interrupts {
+        if self.interrupted(state) {
             state.hold.paused = true;
+            state.hold.since = None;
             return false;
         }
         state.status(&self.port);
@@ -405,9 +550,11 @@ impl Journal {
         if state.waiting().next().is_none() {
             return Ok(());
         }
-        let rows: Vec<_> = state.batch().iter().map(|row| row.id).collect();
+        let batch = state.batch();
+        let partner = batch.first().is_some_and(|row| row.by_session());
+        let rows: Vec<_> = batch.iter().map(|row| row.id).collect();
         let from = state.archive.clone();
-        let join = !state.hold.urgent;
+        let join = !partner && !state.hold.urgent;
         let result = self.deliver(state, &from, &rows, join, None);
         match &result {
             Ok(()) => {
@@ -419,6 +566,16 @@ impl Journal {
                 }
             }
             Err(error) => {
+                // An ambiguous partner write remains Unconfirmed on disk.
+                // It cannot be automatically replayed or collected a second
+                // time with check_messages.
+                state.hold.since = None;
+                if partner && error.is::<messages::Typed>() {
+                    // A failed reminder must not prevent the recipient
+                    // from explicitly collecting mail through its tool.
+                    state.hold.urgent = false;
+                    return result;
+                }
                 state.replace(from)?;
                 // The screen changed first and nothing was typed. Look again.
                 if !error.is::<Changed>() {
@@ -464,6 +621,7 @@ impl Journal {
                         state.takes_batch() && !self.port.ended(),
                         "The agent can’t take it yet. It goes in when the agent finishes."
                     );
+                    state.hold.resume(self.port.interrupts());
                     self.release(state)?;
                 }
             }
@@ -551,7 +709,7 @@ impl Journal {
         (!messages.is_empty() && !self.port.ended()).then(|| PairedQueue {
             revision: state.revision(),
             can_send: state.takes_batch(),
-            note: state.hold.note.clone(),
+            note: state.queue_note(),
             messages,
         })
     }
@@ -609,6 +767,10 @@ fn edited(archive: &Archive, message: u64) -> Result<Archive> {
         .position(|row| row.id == message && row.state == Delivery::Queued)
         .context("That message is no longer waiting.")?;
     let row = next.queue.remove(index);
+    ensure!(
+        !row.by_session(),
+        "Agent messages can’t be moved into your draft."
+    );
     let (quote, text) = match togle_session::quote::split_quote(&row.text) {
         Some((quote, text)) => (
             togle_session::Quote::from_visible_text(quote),
