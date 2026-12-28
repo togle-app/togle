@@ -1,6 +1,6 @@
 //! What the page says before an agent reads the accounts.
 use super::*;
-use crate::pages::recover::{self, BACKGROUND, Recovery};
+use crate::pages::recover::{self, Recovery};
 use egui::{Mesh, Painter, Pos2, Shape, Stroke, Vec2, pos2, vec2};
 
 /// `<Connect>`: no agent can read an account now.
@@ -47,13 +47,20 @@ pub(super) fn connect<'a>(p: &'static Palette, page: &'a Connect, room: Room) ->
 fn failed<'a>(p: &'static Palette, page: &'a Connect) -> Part<'a> {
     let mut what = page.what.chars();
     let first = what.next().into_iter().flat_map(char::to_uppercase);
-    let title = format!("{} unavailable", first.chain(what).collect::<String>());
+    let (symbol, title, words) = match recover::waiting(&page.recover) {
+        Some(one) => (Symbol::Mail, one.title.to_owned(), one.page),
+        None => (
+            Symbol::Alert,
+            format!("{} unavailable", first.chain(what).collect::<String>()),
+            recover::behind(&page.recover),
+        ),
+    };
     let cards = page.recover.iter().map(|one| {
         recover::card(p, one, InboxAction::Recover)
             .css(|css| css.align_self = Some(AlignSelf::STRETCH))
             .text_align(Align::Min)
     });
-    empty(p, icon(Symbol::Alert, 29.), &title, BACKGROUND)
+    empty(p, icon(symbol, 29.), &title, words)
         .kids(cards)
         .kid(btn(p, Look::Text, "Manage connections").on(InboxAction::Connections))
 }

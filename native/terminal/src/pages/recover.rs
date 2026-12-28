@@ -14,6 +14,8 @@ pub const BACKGROUND: &str = "This check ran in the background. Where Togle keep
 pub const ACCESS: &str = "Changing permissions in that terminal, or resuming its conversation outside Togle, can give it more access.";
 /// What a check says while it runs again.
 pub const CHECKING: &str = "Checking…";
+/// The same as [`BACKGROUND`] where Togle keeps no conversation to show.
+const RAN: &str = "This check ran in the background.";
 
 /// What the CLI of a check could use. A terminal in the same profile can use
 /// more, so a connection that works there can be out of reach of a check.
@@ -68,7 +70,9 @@ pub struct Recovery {
     pub problem: String,
     /// Why the last press did nothing.
     pub note: Option<String>,
-    /// A terminal can open for it now.
+    /// Togle keeps a conversation of this account, so a terminal can show it.
+    pub terminal: bool,
+    /// The terminal can open now.
     pub open: bool,
     pub retry: Retry,
     /// The check waits until the person says which account it reads.
@@ -101,6 +105,76 @@ impl Recovery {
     /// "Personal · Email"
     pub fn name(&self) -> String {
         format!("{} · {}", self.account, self.service.label())
+    }
+
+    /// What the person has to do while the check waits for their choice.
+    pub fn pick(&self) -> Option<&'static str> {
+        self.choose.as_ref()?;
+        Some(match self.service {
+            Service::Email => "Choose a mailbox",
+            Service::Calendar => "Choose a calendar",
+            _ => "Choose an account",
+        })
+    }
+}
+
+/// The words over a page or a list that has nothing but these checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Heading {
+    pub title: &'static str,
+    /// Under the title on the page.
+    pub page: &'static str,
+    /// Under the title in the list beside it.
+    pub list: &'static str,
+}
+
+/// What stands in the place of "unavailable" where nothing failed: each check
+/// waits until the person picks its account, or runs now.
+pub fn waiting(recover: &[Recovery]) -> Option<Heading> {
+    if recover.is_empty() {
+        return None;
+    }
+    let mut idle = recover.iter().filter(|one| one.retry != Retry::Checking);
+    let Some(first) = idle.next() else {
+        let words = "New messages show here after the check.";
+        return Some(Heading {
+            title: "Checking your accounts",
+            page: words,
+            list: words,
+        });
+    };
+    let title = idle.try_fold(first.pick()?, |title, one| {
+        let next = one.pick()?;
+        Some(if next == title {
+            title
+        } else {
+            "Choose an account"
+        })
+    })?;
+    Some(Heading {
+        title,
+        page: "Togle reads only the one that you pick.",
+        list: "Pick one to run the check.",
+    })
+}
+
+/// What to do about checks that failed, from the buttons that they show.
+pub fn ways(recover: &[Recovery]) -> &'static str {
+    let terminal = recover.iter().any(|one| one.terminal);
+    let again = |one: &Recovery| one.choose.is_none() && one.retry != Retry::Never;
+    match (terminal, recover.iter().any(again)) {
+        (true, true) => "Open a terminal or retry the check.",
+        (false, true) => "Retry the check.",
+        (true, false) => "Open a terminal to look at the check.",
+        (false, false) => "Details shows what happened.",
+    }
+}
+
+/// Why there is no terminal to go back to, and where there is one.
+pub fn behind(recover: &[Recovery]) -> &'static str {
+    match recover.iter().any(|one| one.terminal) {
+        true => BACKGROUND,
+        false => RAN,
     }
 }
 
@@ -144,11 +218,13 @@ pub fn buttons<'a, A: Clone + 'a>(
                 .on(on(Step::Retry, failure)),
         ),
     };
-    let open = small(Look::Soft, "Open terminal", "for")
-        .disabled(!one.open)
-        .on(on(Step::Terminal, failure));
+    let open = one.terminal.then(|| {
+        small(Look::Soft, "Open terminal", "for")
+            .disabled(!one.open)
+            .on(on(Step::Terminal, failure))
+    });
     let details = small(Look::Text, "Details", "of").on(on(Step::Details, failure));
-    let buttons = row().wrap().gap(7.).kid(open).maybe(retry).kid(details);
+    let buttons = row().wrap().gap(7.).maybe(open).maybe(retry).kid(details);
     let note = one.note.clone();
     let note = note.map(|words| para(words).px(12.).line(1.45).ink(p.muted));
     col()

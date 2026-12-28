@@ -10,7 +10,7 @@ use crate::{
             scope::Recipient,
         },
         geni::{Send, rows},
-        recover::Recovery,
+        recover::{self, Recovery},
         today::day::clock_here,
     },
     view,
@@ -51,8 +51,12 @@ pub(super) fn away(one: &Recipient, recover: Vec<Recovery>) -> direct::Content<'
         false => format!("Reconnect {} to continue here.", one.reader.host_name),
         true => "Review this connection to continue.".to_owned(),
     };
+    let (state, help) = match recover::waiting(&recover) {
+        Some(waits) => (waits.title.to_owned(), waits.page.to_owned()),
+        None => (one.standing().words().to_owned(), help),
+    };
     direct::Content::Unavailable {
-        state: one.standing().words().to_owned(),
+        state,
         words: format!("{help} Your question stays with this agent."),
         recover,
     }

@@ -15,7 +15,7 @@ use togle_native_terminal::{
             Nothing, Row, Source, Start, StartAccount, StartAction, Summary, kind, start, until,
             when,
         },
-        recover::Recovery,
+        recover::{self, Recovery},
     },
     theme::{Palette, palette},
     ui::Symbol,
@@ -409,8 +409,10 @@ impl ServicePanel {
         let failed = recoveries.into_iter();
         let failed = failed.filter(|one| listed(&one.account, one.service));
         let failed = failed.map(|one| {
-            let why = one.problem.split(". ").next().unwrap_or_default();
-            let words = line(one.account.clone(), &[one.service], why);
+            // The name of the check stands in the line already.
+            let why = one.pick();
+            let why = why.or_else(|| one.problem.split(". ").next());
+            let words = line(one.account.clone(), &[one.service], why.unwrap_or_default());
             (ask(&one.account), words, Some(one))
         });
         failed.chain(others).collect()
@@ -462,15 +464,21 @@ impl ServicePanel {
             .collect();
         let one = desk.account.is_some() && desk.source.is_some();
         let label = desk.source.map(Service::label);
-        let words = if recover.is_empty() {
-            format!("Choose an account for {}.", label.unwrap_or("your tools"))
-        } else {
-            "Open a terminal or retry the check.".into()
+        let (title, words) = match recover::waiting(&recover) {
+            Some(one) => (one.title, one.list.to_owned()),
+            None if recover.is_empty() => {
+                let what = label.unwrap_or("your tools");
+                (
+                    "Inbox unavailable",
+                    format!("Choose an account for {what}."),
+                )
+            }
+            None => ("Inbox unavailable", recover::ways(&recover).to_owned()),
         };
         Some(Connect {
             what: label.unwrap_or("inbox").to_owned(),
             why: one.then_some(why),
-            list: ("Inbox unavailable".into(), words),
+            list: (title.into(), words),
             recover,
         })
     }

@@ -4,7 +4,7 @@ use super::{Area, symbol};
 use crate::{
     pages::{
         geni::{Send, at_work, quoted, written},
-        recover::{self, BACKGROUND, Failure, Recovery, Step},
+        recover::{self, Failure, Recovery, Step},
     },
     theme::Palette,
     ui::{AgentMark, Symbol},
@@ -539,10 +539,13 @@ fn failed<'a>(p: &'static Palette, recover: Vec<Recovery>) -> Option<Piece<'a>> 
     if recover.is_empty() {
         return None;
     }
+    let why = para(recover::behind(&recover))
+        .px(12.)
+        .line(1.45)
+        .ink(p.muted);
     let cards = recover
         .iter()
         .map(|one| recover::card(p, one, PanelAction::Recover));
-    let why = para(BACKGROUND).px(12.).line(1.45).ink(p.muted);
     Some(
         col()
             .align(AlignItems::STRETCH)

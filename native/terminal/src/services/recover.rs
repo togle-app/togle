@@ -194,6 +194,8 @@ impl ServicePanel {
         };
         let refused = self.refusal.as_ref().filter(|(id, _)| *id == job.id);
         let cannot = self.no_terminal();
+        let kept = self.jobs.as_ref();
+        let kept = kept.is_some_and(|jobs| jobs.account_terminals.contains(&job.id));
         let note = refused.map(|(_, words)| words.as_str()).or(cannot);
         let choose = asks.filter(|_| !checking).map(|asks| Choose {
             keeps: keeps(job, service),
@@ -215,7 +217,8 @@ impl ServicePanel {
             service,
             problem,
             note: note.map(str::to_owned),
-            open: !self.offline && !moved && !checking && cannot.is_none(),
+            terminal: kept && cannot.is_none(),
+            open: !self.offline && !moved && !checking,
             retry,
             choose,
         })
