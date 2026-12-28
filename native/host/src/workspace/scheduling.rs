@@ -67,6 +67,7 @@ impl Workspace {
             earlier: self.earlier_counts(),
             github: self.records.github.clone(),
             limits: true,
+            source_links: Default::default(),
         }
     }
 

@@ -395,6 +395,7 @@ impl Host {
                 meeting_reviews: cfg!(feature = "reach-setup"),
                 meeting_requests: cfg!(feature = "geni-api"),
                 meeting_results: cfg!(feature = "geni-api"),
+                source_links: false,
                 voice: cfg!(feature = "voice"),
                 take_over: true,
                 profile_choices: true,
@@ -1371,6 +1372,9 @@ impl Host {
             Action::RemoveScheduledJob { id, version } => {
                 self.workspace.remove_job(id, version)?;
                 Ok(Reply::Ok)
+            }
+            Action::ChooseSourceLink { .. } => {
+                anyhow::bail!(togle_session::source_links::CHANGED)
             }
             Action::EndChecks { id, version } => {
                 self.workspace.end_checks(id, version)?;

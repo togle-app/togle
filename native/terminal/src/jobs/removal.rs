@@ -198,6 +198,7 @@ mod tests {
             earlier: Default::default(),
             github: Default::default(),
             limits: true,
+            source_links: Default::default(),
         }
     }
 

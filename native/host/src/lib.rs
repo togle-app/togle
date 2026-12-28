@@ -289,6 +289,7 @@ pub struct Client {
     meeting_reviews: bool,
     meeting_requests: bool,
     meeting_results: bool,
+    source_links: bool,
     voice: bool,
     take_over: bool,
     profile_choices: bool,
@@ -354,6 +355,7 @@ impl Client {
             meeting_reviews: false,
             meeting_requests: false,
             meeting_results: false,
+            source_links: false,
             voice: false,
             take_over: false,
             profile_choices: false,
@@ -751,6 +753,11 @@ impl Client {
         self.compatible && self.meeting_results
     }
 
+    /// A check can read one linked account that the person picks.
+    pub fn supports_source_links(&self) -> bool {
+        self.compatible && self.source_links
+    }
+
     pub fn supports_geni_cancel(&self) -> bool {
         self.compatible && self.geni_cancel
     }
@@ -829,6 +836,7 @@ impl Client {
                 meeting_reviews,
                 meeting_requests,
                 meeting_results,
+                source_links,
                 voice,
                 take_over,
                 profile_choices,
@@ -885,6 +893,7 @@ impl Client {
                 self.meeting_reviews = *meeting_reviews;
                 self.meeting_requests = *meeting_requests;
                 self.meeting_results = *meeting_results;
+                self.source_links = *source_links;
                 self.voice = *voice;
                 self.take_over = *take_over;
                 self.profile_choices = *profile_choices;

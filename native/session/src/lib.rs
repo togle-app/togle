@@ -39,6 +39,7 @@ pub mod schedules;
 pub mod server_setup;
 pub mod service_agents;
 pub mod skills;
+pub mod source_links;
 mod task_account;
 pub use task_account::TaskAccount;
 pub mod task_launch;
@@ -179,6 +180,15 @@ pub enum Action {
     ServiceAgent {
         folder: PathBuf,
         request: service_agents::Request,
+    },
+    /// Says which linked account the check of this job reads, from a list that
+    /// `ScheduledJobs::source_links` offered. `Reply::SourceLink` has the
+    /// job's new state.
+    ChooseSourceLink {
+        job: u64,
+        version: u64,
+        offer: String,
+        key: String,
     },
     StartPairedService {
         device: String,
@@ -2005,6 +2015,10 @@ pub struct ScheduledJobs {
     /// older one does not say it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limits: bool,
+    /// Which linked account each check reads, or has to be told. Only for the
+    /// window on this computer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub source_links: std::collections::BTreeMap<u64, source_links::SourceLink>,
 }
 
 impl ScheduledJobs {
@@ -2654,6 +2668,7 @@ pub enum Reply {
         scope: String,
     },
     ServiceAgent(service_agents::Response),
+    SourceLink(Option<source_links::SourceLink>),
     PairedService {
         device: String,
         scope: String,
@@ -2750,6 +2765,10 @@ pub enum Reply {
         paired_schedules: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         service_agents: bool,
+        /// A check can read one linked account of a connected app, and the
+        /// person picks which one.
+        #[serde(default, skip_serializing_if = "is_false")]
+        source_links: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_usage: bool,
         /// Agents say themselves whether they work, wait or rest. An older
