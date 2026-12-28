@@ -364,7 +364,9 @@ fn a_host_reads_and_continues_what_the_persons_own_agents_keep() -> anyhow::Resu
         let thread = made["thread"].as_str().unwrap();
         let args = match provider {
             Provider::Claude => format!("--resume {thread}"),
-            Provider::Codex => format!("--no-daemon resume {thread}"),
+            Provider::Codex => format!(
+                "--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume {thread}"
+            ),
             Provider::Hermes => format!("--tui --resume {thread} --no-restore-cwd"),
         };
         computer.goes_on(&mut client, made, &agent, &args);
