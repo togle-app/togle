@@ -175,6 +175,9 @@ impl Batch {
     /// The conversation of a run that keeps one, as soon as Codex has named it.
     /// Nothing after a run that couldn't open the one it was given.
     pub fn conversation(&self) -> Option<String> {
+        // A run that isn’t kept names its conversation too, and nothing can go
+        // on with that one.
+        self.keep.as_ref()?;
         self.thread.lock().ok()?.clone()
     }
 

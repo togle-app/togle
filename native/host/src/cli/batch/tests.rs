@@ -31,6 +31,9 @@ fn the_events_of_a_run_give_its_conversation_and_last_answer() {
 {{"type":"item.completed","item":{{"id":"item_0","type":"agent_message","text":"first"}}}}
 {{"type":"item.completed","item":{{"id":"item_1","type":"mcp_tool_call","result":"{long}"}}}}
 {{"type":"item.completed","item":{{"id":"item_2","type":"agent_message","text":"last"}}}}
+{{"type":"item.started","item":{{"id":"item_3","type":"mcp_tool_call","server":"post","status":"in_progress"}}}}
+{{"type":"item.started","item":{{"id":"item_4","type":"mcp_tool_call","server":"down","status":"in_progress"}}}}
+{{"type":"item.completed","item":{{"id":"item_4","type":"mcp_tool_call","server":"down","status":"failed"}}}}
 {{"type":"turn.completed"}}
 "#
     );
@@ -38,6 +41,9 @@ fn the_events_of_a_run_give_its_conversation_and_last_answer() {
     let calls = Mutex::default();
     assert_eq!(events(output.as_bytes(), &thread, &calls).unwrap(), "last");
     assert_eq!(thread.lock().unwrap().as_deref(), Some(THREAD));
+    // A call counts unless it failed, also when its result is too long to read.
+    let called: Vec<_> = calls.lock().unwrap().values().cloned().collect();
+    assert_eq!(called, ["post"]);
     // A run that couldn't open its conversation names none.
     let thread = Mutex::new(None);
     let answer = events(&b"Error: no rollout found\n"[..], &thread, &calls);

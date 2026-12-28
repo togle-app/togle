@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_session::{
-    Action, JobRun, ScheduledJob, ServiceRows,
+    Action, InboxUpdateRef, JobRun, ScheduledJob, ServiceRows,
     source_links::{LinkChoice, SourceLink},
 };
 
@@ -523,15 +523,48 @@ fn other_servers(rig: &mut Rig) -> Result<()> {
     let called: Vec<_> = rig.calls().into_iter().map(|(tool, _)| tool).collect();
     assert_eq!(called, ["gmail.get_profile", "gmail.search_emails"]);
 
-    // Where there is no such app, a server with another name may hold the mail.
-    rig.says("app_installed", json!({"apps": []}));
+    // The run said that it read through a server whose name tells nothing. The
+    // check stays with that one, while it is on.
+    let mail = "[mcp_servers.mail]\ncommand = \"a\"\n";
+    let bridge = "[mcp_servers.bridge]\ncommand = \"b\"\n";
+    let profile = rig.profile("Noted", &format!("{mail}{bridge}"))?;
+    let home = local::home(Provider::Codex, &profile.id)?;
+    let noted = rig.connect(profile, Service::Email)?;
+    let calls = rig.place.join("answers").join("calls.jsonl");
+    let call = json!({"type": "item.completed", "item": {"id": "item_0",
+        "type": "mcp_tool_call", "server": "bridge", "status": "completed"}});
+    fs::write(&calls, format!("{call}\n"))?;
     reports(rig, json!({"tenantId": "bridged", "items": []}));
-    let profile = rig.profile("Bridge", "[mcp_servers.bridge]\ncommand = \"a\"\n")?;
-    let bridge = rig.connect(profile, Service::Email)?;
-    let run = rig.run(bridge)?;
+    let run = rig.run(noted)?;
+    assert_eq!(run.state, JobState::Finished, "{run:?}");
+    fs::remove_file(calls)?;
+    fs::write(home.join("config.toml"), bridge)?;
+    let run = rig.run(noted)?;
+    assert_eq!(run.state, JobState::Finished, "{run:?}");
+    assert!(rig.asked().is_empty(), "The noted server is used");
+    fs::write(
+        home.join("config.toml"),
+        format!("{bridge}enabled = false\n"),
+    )?;
+    rig.refuses(noted, "Choose which mailbox")?;
+
+    // Where there is no such app, a check that a server verified before any
+    // note goes on there, whatever the server is called.
+    let profile = rig.profile("Before", mail)?;
+    let home = local::home(Provider::Codex, &profile.id)?;
+    let before = rig.connect(profile, Service::Email)?;
+    let run = rig.run(before)?;
+    assert_eq!(run.state, JobState::Finished, "{run:?}");
+    fs::write(home.join("config.toml"), browser)?;
+    rig.says("app_installed", json!({"apps": []}));
+    let run = rig.run(before)?;
     assert_eq!(run.state, JobState::Finished, "{run:?}");
     assert!(rig.calls().is_empty());
     assert!(rig.noted("question.txt").contains("matching MCP service"));
+    // A check that nothing verified is told what to do.
+    let profile = rig.profile("Unrelated", browser)?;
+    let unrelated = rig.connect(profile, Service::Email)?;
+    rig.refuses(unrelated, "or add a mail server to the profile")?;
     // With no server and no app there is nothing to read through.
     let profile = rig.profile("Bare", "")?;
     let bare = rig.connect(profile, Service::Email)?;
@@ -818,10 +851,8 @@ fn verified_before(rig: &mut Rig) -> Result<()> {
         let profile = rig.profile(name, server)?;
         let home = local::home(Provider::Codex, &profile.id)?;
         let job = rig.connect(profile, Service::Email)?;
-        reports(
-            rig,
-            json!({"tenantId": earlier, "items": [{"title": "Old", "next": "Read"}]}),
-        );
+        let old = json!({"title": "Old", "next": "Read", "threadId": "t1"});
+        reports(rig, json!({"tenantId": earlier, "items": [old]}));
         let run = rig.run(job)?;
         assert_eq!(run.state, JobState::Finished, "{run:?}");
         assert!(rig.asked().is_empty(), "The server of the profile is used");
@@ -834,8 +865,22 @@ fn verified_before(rig: &mut Rig) -> Result<()> {
             // Another account than the verified one is never taken silently.
             rig.refuses(job, "Choose which mailbox")?;
             assert_eq!(rig.host.workspace.service_account(job), Some(&*verified));
+            let report = rig.host.workspace.service_report(job).remove(0);
+            let done = InboxUpdateRef {
+                job,
+                checked_at: report.updated_at,
+                published_run: report.published_run,
+                index: 0,
+                version: 0,
+            };
+            rig.host.workspace.set_inbox_handled(done, true)?;
             rig.choose(job, "home@example.org")?;
-            assert!(rig.host.workspace.service_report(job).is_empty());
+            // Only the way to the account changes, so what is saved stays.
+            let report = rig.host.workspace.service_report(job).remove(0);
+            let ServiceRows::Inbox { items } = &report.rows else {
+                bail!("No mail");
+            };
+            assert!(items[0].handled);
         }
         let run = rig.run(job)?;
         assert_eq!(run.state, JobState::Finished, "{run:?}");
@@ -847,6 +892,14 @@ fn verified_before(rig: &mut Rig) -> Result<()> {
                 name: "home@example.org".into()
             })
         );
+        if asks {
+            // Another account takes nothing over from the one before.
+            gmail(rig, &[link("next", "next@example.org")]);
+            signed_in_as(rig, "next@example.org");
+            rig.refuses(job, "The connections of this profile changed.")?;
+            rig.choose(job, "next@example.org")?;
+            assert!(rig.host.workspace.service_report(job).is_empty());
+        }
     }
     Ok(())
 }
@@ -967,7 +1020,8 @@ fn tools_keep_no_history(rig: &mut Rig) -> Result<()> {
             std::thread::sleep(Duration::from_millis(20));
         }
         let words = rig.noted("exec-words.txt");
-        assert_eq!(words.contains("--json"), kept, "{words}");
+        // Both print their events. Only the run without tools is kept.
+        assert!(words.contains("--json"), "{words}");
         assert_eq!(words.contains("--ephemeral"), !kept, "{words}");
         assert_eq!(batch.conversation().is_some(), kept);
     }
