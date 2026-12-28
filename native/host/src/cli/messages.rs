@@ -566,7 +566,7 @@ impl Journal {
         let read = crate::process::ahead::waits() || state.observed == Some(observed);
         let typed = if joins {
             self.join(state, &text, question)
-        } else if partner && state.open && input.hermes_editor.is_none() {
+        } else if partner && state.open && input.confirm.is_none() {
             self.paste_wake(state, &sending, observed, input)
         } else if question.is_none() && status == prompt::Prompt::Ready && read {
             self.paste(observed, input)
