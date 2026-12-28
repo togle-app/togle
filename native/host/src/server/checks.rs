@@ -64,18 +64,15 @@ impl Runtime {
 
 impl Host {
     fn meeting_active(&self) -> bool {
-        #[cfg(test)]
-        if self.checks.meeting {
-            return true;
-        }
         #[cfg(feature = "voice")]
-        {
-            self.voice.recording_meeting().is_some()
-        }
+        let recording = self.voice.recording_meeting().is_some();
         #[cfg(not(feature = "voice"))]
-        {
-            false
-        }
+        let recording = false;
+        #[cfg(test)]
+        let pretended = self.checks.meeting;
+        #[cfg(not(test))]
+        let pretended = false;
+        recording || pretended
     }
 
     fn require_grant(&mut self, folder: &Path, phone: Option<&Phone>) -> Result<()> {
