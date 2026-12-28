@@ -2,11 +2,11 @@
 //! title bar, its three buttons, and its size by the edges.
 use eframe::egui::{
     Area, Context, CursorIcon, Event, Id, Order, PointerButton, Pos2, RawInput, Rect,
-    ResizeDirection, Sense, Ui, ViewportCommand, ViewportId, vec2,
+    ResizeDirection, ViewportCommand, ViewportId, vec2,
 };
 use togle_native_terminal::{
     pages::frame::{Controls, FrameAction, bar_height, controls_above},
-    view::{self, Seen},
+    view,
 };
 
 /// So near to an edge a press changes the size of the window.
@@ -75,31 +75,6 @@ fn edge_at(window: Rect, pointer: Pos2) -> Option<(ResizeDirection, CursorIcon)>
     })
 }
 
-/// What is free of the title bar moves the window. A double click there makes
-/// it fill the screen, or takes it back to its size.
-pub(super) fn handle(ui: &Ui, bar: Rect, seen: &Seen<FrameAction>, state: Option<Controls>) {
-    let full = state.is_some_and(|state| state.full);
-    let end = seen
-        .place("controls")
-        .map_or(bar.right(), |place| place.left());
-    let tools = seen.place("tools");
-    let (left, right) = tools.map_or((end, end), |tools| (tools.left(), tools.right()));
-    for (part, from, to) in [("left", bar.left(), left), ("right", right, end)] {
-        if to <= from {
-            continue;
-        }
-        let place = Rect::from_x_y_ranges(from..=to, bar.y_range());
-        let sense = Sense::click_and_drag().difference(Sense::focusable_noninteractive());
-        let free = ui.interact(place, ui.id().with(("window-drag", part)), sense);
-        if free.double_clicked_by(PointerButton::Primary) {
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::Maximized(!full));
-        } else if free.drag_started_by(PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-    }
-}
-
 /// A dialog lies over the title bar too. The window still moves and closes
 /// while one is open.
 pub(super) fn above_dialog(ctx: &Context, state: Option<Controls>) -> Vec<FrameAction> {
@@ -120,7 +95,7 @@ pub(super) fn above_dialog(ctx: &Context, state: Option<Controls>) -> Vec<FrameA
         let buttons = controls_above(view::colors(ui), state, window.size());
         let seen = view::show(ui, bar, buttons);
         ui.advance_cursor_after_rect(bar);
-        handle(ui, bar, &seen, Some(state));
+        super::drag(ui, bar, &seen, state.full);
         seen.actions
     });
     shown.inner

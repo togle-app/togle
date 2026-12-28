@@ -9,6 +9,42 @@ use objc2_app_kit::{NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableSta
 use objc2_foundation::{NSObject, NSString, ns_string};
 use std::cell::Cell;
 
+/// Keep AppKit's real window buttons and resize border, with the workspace
+/// painting behind them instead of a second row with the bundle name.
+pub fn workspace_viewport(viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    viewport
+        .with_fullsize_content_view(true)
+        .with_title_shown(false)
+        .with_titlebar_shown(false)
+        .with_titlebar_buttons_shown(true)
+}
+
+/// The compact toolbar centers the native buttons in a 40-point row.
+/// AppKit owns their placement through resizing and full-screen transitions.
+pub fn align_window_buttons(context: &eframe::CreationContext<'_>) {
+    use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    use objc2_app_kit::{NSToolbar, NSView, NSWindowToolbarStyle};
+
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let Ok(handle) = context.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: The borrowed AppKit handle supplies an NSView for the
+    // lifetime of the handle, and we're on the main thread.
+    let view = unsafe { raw.ns_view.cast::<NSView>().as_ref() };
+    if let Some(window) = view.window()
+        && objc2::available!(macos = 11.0)
+    {
+        window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+        window.setToolbar(Some(&NSToolbar::new(main)));
+    }
+}
+
 const OPEN: u8 = 1;
 const REVIEW: u8 = 2;
 const QUICK: u8 = 4;

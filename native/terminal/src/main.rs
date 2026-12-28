@@ -816,9 +816,12 @@ fn main() -> Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_app_id(app_id)
         .with_icon(app_icon::icon());
-    let viewport = if mode == "workspace" {
+    let workspace = mode == "workspace";
+    let viewport = if workspace {
         #[cfg(windows)]
         let viewport = viewport.with_decorations(false).with_has_shadow(true);
+        #[cfg(target_os = "macos")]
+        let viewport = desktop_macos::workspace_viewport(viewport);
         viewport
             .with_inner_size([960.0, 820.0])
             .with_min_inner_size([400.0, 420.0])
@@ -837,6 +840,10 @@ fn main() -> Result<()> {
         options,
         Box::new(move |context| {
             togle_native_terminal::theme::apply_desktop(&context.egui_ctx);
+            #[cfg(target_os = "macos")]
+            if workspace {
+                desktop_macos::align_window_buttons(context);
+            }
             #[cfg(windows)]
             file_dialog::stands_over(&context.egui_ctx, tray::WorkspaceWindow::of(context));
             Ok(app)

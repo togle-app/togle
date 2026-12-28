@@ -60,7 +60,7 @@ wgpu = { version = "27.0.1", default-features = false, features = ["vulkan", "gl
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2", optional = true }
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSResponder", "objc2-core-foundation"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSToolbar", "NSView", "NSWindow", "NSResponder", "objc2-core-foundation"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSString"], optional = true }
 wgpu = { version = "27.0.1", default-features = false, features = ["metal"], optional = true }
 
