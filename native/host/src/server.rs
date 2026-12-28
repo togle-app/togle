@@ -1393,7 +1393,10 @@ impl Host {
                 self.workspace.remove_job(id, version)?;
                 Ok(Reply::Ok)
             }
-            Action::OpenAccountAgent { job, again } => self.open_account_agent(job, again),
+            Action::OpenAccountAgent { job, again } => {
+                let held = self.account_view(job)?.map(account_agents::Held::ask);
+                self.open_account_agent(job, again, held)
+            }
             Action::AccountAgents => Ok(Reply::AccountAgents(self.account_agent_rows())),
             Action::ChooseSourceLink {
                 job,
@@ -3156,7 +3159,9 @@ impl Host {
 
     fn attention(&mut self) -> Vec<Attention> {
         let mut alerts = Vec::new();
-        for cli in self.cli.values() {
+        // An account agent asks for nothing, and its words stay its own.
+        let agents = self.cli.values().filter(|cli| !cli.session.account_agent);
+        for cli in agents {
             if let Some((request, question)) = cli.attention() {
                 let id = AttentionId {
                     session: cli.session.id,
@@ -3765,6 +3770,7 @@ fn answer(
         #[cfg(feature = "geni-api")]
         Action::PreviousGeniHistory { request } => previous_geni::read(host, request),
         Action::ResumeCodex { session } => continuation::resume(host, session),
+        Action::OpenAccountAgent { job, again } => account_agents::open(host, job, again),
         Action::TakeOver { session } => conversations::take_over(host, session),
         #[cfg(windows)]
         Action::LocalConsole { session } => crate::codex::dev_home().and_then(|root| {
@@ -3816,7 +3822,7 @@ fn run_client(
     #[cfg(feature = "reach-setup")]
     let links = host.lock().unwrap().reach_setup.links.clone();
     let mut line = asked_by::Line::default();
-    while let Some((request, _doing)) = line.next(host, stream) {
+    while let Some((request, _doing)) = line.next(host, terminals, stream) {
         let shutdown = matches!(request.action(), Action::Shutdown);
         let mut reply = answer(
             host,

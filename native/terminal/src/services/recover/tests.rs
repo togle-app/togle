@@ -4,6 +4,7 @@ use crate::{
     services::{found::tests::panel, tests::known},
 };
 use std::sync::Mutex;
+use togle_native_terminal::pages::recover as words;
 use togle_session::JobRun;
 
 const TERMINAL: &str = "terminal of fixture in fixture";
@@ -252,8 +253,10 @@ fn a_good_check_leads_to_its_agent_where_a_conversation_is_kept() {
 fn an_older_host_is_asked_for_no_terminal() {
     let (mut panel, failure) = failed();
     panel.older_host = true;
+    let jobs = panel.jobs.as_mut().unwrap();
+    jobs.account_terminals.insert(EMAIL);
     let one = panel.recovery_of(EMAIL).unwrap();
-    assert_eq!((one.open, one.note.as_deref()), (false, Some(OLDER)));
+    assert_eq!((one.terminal, one.note.as_deref()), (false, Some(OLDER)));
     assert_eq!(goes(panel.verdict(failure)), OLDER);
     schedule(&mut panel).latest = Some(run(10, JobState::Finished, ""));
     assert_eq!(panel.account_entry(EMAIL), Some(Entry::Without(OLDER)));
@@ -306,10 +309,27 @@ fn the_person_picks_the_mailbox_and_the_check_runs() {
     let (mut client, _window) = host.client();
     panel.recover(&mut client, Step::Choose(*picked), one.failure);
     host.hold(false);
+    let asked = ["ChooseSourceLink", "ScheduledJobs", "RunScheduledJob"];
     Held::until(|| {
         panel.applied(&client);
-        (!panel.changes.sends(None)).then_some(())
+        (host.asked().len() == asked.len()).then_some(())
     });
-    let asked = ["ChooseSourceLink", "ScheduledJobs", "RunScheduledJob"];
     assert_eq!(host.asked(), asked);
+}
+
+#[test]
+fn a_failed_check_offers_only_a_terminal_that_exists() {
+    let (mut panel, _) = failed();
+    let one = panel.recovery_of(EMAIL).unwrap();
+    assert!(!one.terminal);
+    let one = [one];
+    assert_eq!(words::ways(&one), "Retry the check.");
+    assert_eq!(words::behind(&one), "This check ran in the background.");
+    assert_eq!(words::waiting(&one), None);
+    let jobs = panel.jobs.as_mut().unwrap();
+    jobs.account_terminals.insert(EMAIL);
+    let one = [panel.recovery_of(EMAIL).unwrap()];
+    assert!(one[0].terminal && one[0].open);
+    assert_eq!(words::ways(&one), "Open a terminal or retry the check.");
+    assert_eq!(words::behind(&one), words::BACKGROUND);
 }

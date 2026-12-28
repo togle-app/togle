@@ -77,12 +77,10 @@ impl Host {
         let links = Links::new(&self.data);
         let owner = owner(&profile.schedule_key(), service);
         let verified = self.workspace.service_account(job);
-        if !links.knows(job, &owner)? {
-            // A check that works through a server of the profile keeps it.
-            let works = verified.is_some() && reading::has_server(home, "");
-            if works || reading::unlisted(home, service).is_none() {
-                return Ok(None);
-            }
+        // A check keeps going through a server of the profile only when that
+        // server may hold what it reads.
+        if !links.knows(job, &owner)? && reading::unlisted(home, service).is_none() {
+            return Ok(None);
         }
         let (from, to) = check.window()?;
         let ask = apps::Ask {
@@ -105,7 +103,10 @@ impl Host {
     /// Starts the agents of the checks whose app has answered.
     pub(super) fn tell_from_apps(&mut self) {
         let mut answers = Vec::new();
-        for dispatch in self.jobs.values() {
+        for dispatch in self.jobs.values_mut() {
+            if !dispatch.ruled() {
+                continue;
+            }
             let Some(read) = &dispatch.app else {
                 continue;
             };
@@ -208,13 +209,16 @@ impl JobDispatch {
                 apps::Answer::Read {
                     account,
                     data,
-                    complete,
+                    whole,
                 } => {
                     let tenant = account.tenant.clone();
                     links.bind(self.job, &read.owner, *account)?;
                     let check = self.check.take().context("The check is gone")?;
-                    let check = check.of_app(app.name, tenant, data, complete);
+                    let check = check.of_app(app.name, tenant, data, whole);
                     let check = self.check.insert(check);
+                    if let Some(note) = check.note() {
+                        self.run.notice = Some(note.into());
+                    }
                     self.unlisted = Some(format!(
                         "The agent couldn’t make a report from what {} returned. Check again.",
                         app.name

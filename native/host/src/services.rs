@@ -31,7 +31,8 @@ struct FromApp {
     /// The account that the person chose. Togle writes it into the report.
     account: String,
     data: String,
-    complete: bool,
+    /// How many entries the list holds, when Togle saw all of it.
+    whole: Option<usize>,
 }
 
 /// Under which the account of a connection is kept, as a digest.
@@ -158,15 +159,23 @@ impl Check {
         name: &'static str,
         account: String,
         data: String,
-        complete: bool,
+        whole: Option<usize>,
     ) -> Self {
         self.app = Some(FromApp {
             name,
             account,
             data,
-            complete,
+            whole,
         });
         self
+    }
+
+    /// What the run says when its report can't show that a part is missing. A
+    /// calendar report has its own mark for that.
+    pub(crate) fn note(&self) -> Option<&'static str> {
+        let app = self.app.as_ref()?;
+        (self.service == Service::Email && app.whole.is_none())
+            .then_some("Togle may not have read all the mail of the last 14 days.")
     }
 
     /// The time that a calendar check covers.
@@ -289,8 +298,13 @@ impl Check {
                     && let Some(report) = value.as_object_mut()
                 {
                     if self.service == Service::Calendar {
+                        // Whole only when Togle saw all of the list and the
+                        // report leaves none of it out.
+                        let listed = report.get("events").and_then(Value::as_array);
+                        let listed = listed.map_or(0, Vec::len);
+                        let complete = app.whole.is_some_and(|all| listed >= all);
                         report.insert("calendarId".into(), json!(app.account));
-                        report.insert("complete".into(), json!(app.complete));
+                        report.insert("complete".into(), json!(complete));
                     } else {
                         report.insert("tenantId".into(), json!(app.account));
                         let items = report.get_mut("items").and_then(Value::as_array_mut);
@@ -492,7 +506,9 @@ impl Check {
     fn calendar(&self, value: Value) -> Result<Checked> {
         let reply: CalendarReply = serde_json::from_value(value)?;
         ensure!(
-            reply.events.len() <= CALENDAR_LIMIT && (reply.complete || !reply.events.is_empty()),
+            // A part that an app gave can be empty. It replaces nothing.
+            reply.events.len() <= CALENDAR_LIMIT
+                && (reply.complete || !reply.events.is_empty() || self.app.is_some()),
             "Invalid calendar page"
         );
         let binding = digest(

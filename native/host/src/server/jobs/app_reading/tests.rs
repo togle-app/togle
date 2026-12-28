@@ -20,8 +20,7 @@ use togle_session::{
 };
 
 const CHILD: &str = "TOGLE_TEST_APP_CHILD";
-const TEST: &str =
-    "server::jobs::app_reading::tests::a_check_reads_only_the_chosen_account_through_its_app";
+const TESTS: &str = "server::jobs::app_reading::tests";
 const GMAIL: &str = "connector_2128aebfecb84f64a069897515042a44";
 const CALENDAR: &str = "connector_947e0d954944416db111db556030eea6";
 const PROFILE: &str = r#"sandbox_mode = "danger-full-access"
@@ -35,11 +34,61 @@ command = "server"
 
 #[test]
 fn a_check_reads_only_the_chosen_account_through_its_app() -> Result<()> {
+    apart(
+        "a_check_reads_only_the_chosen_account_through_its_app",
+        |rig| {
+            mail(rig)?;
+            verified_before(rig)?;
+            calendar(rig)?;
+            tools_keep_no_history(rig)
+        },
+    )
+}
+
+/// A list is whole only when the app says that nothing follows and the report
+/// leaves none of it out.
+#[test]
+fn a_list_that_may_be_cut_is_not_called_whole() -> Result<()> {
+    apart("a_list_that_may_be_cut_is_not_called_whole", |rig| {
+        cut_calendar(rig)?;
+        cut_mail(rig)
+    })
+}
+
+#[test]
+fn no_call_goes_out_that_cant_name_the_chosen_account() -> Result<()> {
+    apart(
+        "no_call_goes_out_that_cant_name_the_chosen_account",
+        unnamed_call,
+    )
+}
+
+#[test]
+fn only_a_server_for_the_service_keeps_a_check_off_the_app() -> Result<()> {
+    apart(
+        "only_a_server_for_the_service_keeps_a_check_off_the_app",
+        other_servers,
+    )
+}
+
+/// Runs a test in a process of its own, beside a made-up Codex.
+fn apart(name: &str, exercise: fn(&mut Rig) -> Result<()>) -> Result<()> {
     if let Some(root) = env::var_os(CHILD) {
         let root = PathBuf::from(root);
         ensure!(env::var_os("TOGLE_NATIVE_DEV_DATA").as_deref() == Some(root.as_os_str()));
         ensure!(root.join("isolated-test").is_file());
-        return exercise(&root);
+        let folder = root.join("Project");
+        fs::create_dir(&folder)?;
+        let codex = PathBuf::from(env::var_os("TOGLE_NATIVE_CODEX").context("No Codex")?);
+        let mut rig = Rig {
+            host: Host::new(Workspace::open(&root)?, root.clone())?,
+            place: codex.parent().context("No folder")?.to_owned(),
+            folder: folder.canonicalize()?,
+        };
+        app_server(&rig);
+        exercise(&mut rig)?;
+        fs::write(root.join("completed"), b"")?;
+        return Ok(());
     }
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("data");
@@ -47,7 +96,7 @@ fn a_check_reads_only_the_chosen_account_through_its_app() -> Result<()> {
     fs::write(root.join("isolated-test"), b"")?;
     let codex = pretend(dir.path(), "pretend-codex-app");
     let status = Command::new(env::current_exe()?)
-        .args(["--exact", TEST, "--nocapture"])
+        .args(["--exact", &format!("{TESTS}::{name}"), "--nocapture"])
         .env(CHILD, &root)
         .env("TOGLE_NATIVE_DEV_DATA", &root)
         .env("TOGLE_NATIVE_CODEX", codex)
@@ -299,22 +348,194 @@ fn letters(rig: &Rig) {
     );
 }
 
-fn exercise(root: &std::path::Path) -> Result<()> {
-    let folder = root.join("Project");
-    fs::create_dir(&folder)?;
-    let codex = PathBuf::from(env::var_os("TOGLE_NATIVE_CODEX").context("No Codex")?);
-    let mut rig = Rig {
-        host: Host::new(Workspace::open(root)?, root.to_owned())?,
-        place: codex.parent().context("No folder")?.to_owned(),
-        folder: folder.canonicalize()?,
+/// Seconds from now, as apps and reports write a time.
+fn at(seconds: i64) -> String {
+    let time = chrono::DateTime::from_timestamp(workspace::now() + seconds, 0).unwrap();
+    time.to_rfc3339()
+}
+
+/// Events an hour apart, from the first to this one.
+fn events(count: i64) -> Vec<Value> {
+    (1..=count)
+        .map(|n| {
+            json!({"id": format!("e{n}"), "title": format!("Meeting {n}"),
+                "start": at(3_600 * n), "end": at(3_600 * n + 1_800)})
+        })
+        .collect()
+}
+
+/// A calendar check of the one connection, which the person confirmed.
+fn confirmed_calendar(rig: &mut Rig) -> Result<u64> {
+    let takes = ["time_min", "time_max", "calendar_id", "max_results"];
+    let one = [link("cal", "work@example.org")];
+    let search = tool(
+        "google_calendar.search_events",
+        CALENDAR,
+        true,
+        &takes,
+        &one,
+    );
+    let list = tool(
+        "google_calendar.list_calendars",
+        CALENDAR,
+        true,
+        &["max_results"],
+        &[],
+    );
+    catalog(rig, CALENDAR, vec![search, list]);
+    let calendars = json!([{"id": "work@example.org", "primary": true}]);
+    rig.says(
+        "call_google_calendar.list_calendars",
+        json!({"content": [], "structuredContent": {"calendars": calendars}}),
+    );
+    reports(rig, json!({"events": []}));
+    let profile = rig.profile("Dates", "")?;
+    let job = rig.connect(profile, Service::Calendar)?;
+    rig.run(job)?;
+    rig.choose(job, "work@example.org")?;
+    Ok(job)
+}
+
+/// Whether the calendar report of a check calls itself whole, after the app
+/// answered this and the agent listed these.
+fn whole(rig: &mut Rig, job: u64, answer: Value, listed: Vec<Value>) -> Result<bool> {
+    rig.says("call_google_calendar.search_events", answer);
+    reports(rig, json!({ "events": listed }));
+    let run = rig.run(job)?;
+    assert_eq!(run.state, JobState::Finished, "{run:?}");
+    let report = rig.host.workspace.service_report(job);
+    let ServiceRows::Calendar { complete, .. } = report[0].rows else {
+        anyhow::bail!("No calendar");
     };
-    app_server(&rig);
-    mail(&mut rig)?;
-    verified_before(&mut rig)?;
-    calendar(&mut rig)?;
-    tools_keep_no_history(&mut rig)?;
-    fs::write(root.join("completed"), b"")?;
+    Ok(complete)
+}
+
+fn cut_calendar(rig: &mut Rig) -> Result<()> {
+    let job = confirmed_calendar(rig)?;
+    let fields = |found: Value| json!({"content": [], "structuredContent": found});
+    let text = |found: Value| json!({"content": [{"type": "text", "text": found.to_string()}]});
+    let all = |count| json!({"events": events(count), "next_page_token": null});
+    assert!(whole(rig, job, fields(all(2)), events(2))?);
+    assert!(whole(rig, job, text(all(2)), events(2))?);
+    // A report holds 32 events, and the app gave 40.
+    assert!(!whole(rig, job, fields(all(40)), events(32))?);
+    // The agent left one out.
+    assert!(!whole(rig, job, fields(all(2)), events(1))?);
+    // Another page follows, also where the answer came as a text.
+    let more = json!({"events": events(2), "next_page_token": "page-2"});
+    assert!(!whole(rig, job, fields(more.clone()), events(2))?);
+    assert!(!whole(rig, job, text(more), events(2))?);
+    // Nothing says that no page follows.
+    let silent = json!({"events": events(2)});
+    assert!(!whole(rig, job, fields(silent), events(2))?);
+    assert!(!whole(rig, job, fields(json!({"events": []})), events(0))?);
+    // A list under a name that Togle doesn't know can't be counted.
+    let odd = json!({"entries": events(2), "next_page_token": null});
+    assert!(!whole(rig, job, fields(odd), events(2))?);
+    // A cancelled event is left out and doesn't count.
+    let mut two = events(2);
+    two[1]["status"] = json!("cancelled");
+    let cancelled = json!({"events": two, "next_page_token": ""});
+    assert!(whole(rig, job, fields(cancelled), events(1))?);
     Ok(())
+}
+
+/// A mail report has no mark for a part, so the run says it in words.
+fn cut_mail(rig: &mut Rig) -> Result<()> {
+    gmail(rig, &[link("home", "home@example.org")]);
+    signed_in_as(rig, "home@example.org");
+    letters(rig);
+    let profile = rig.profile("Mail", "")?;
+    let job = rig.connect(profile, Service::Email)?;
+    rig.refuses(job, "Choose which mailbox")?;
+    rig.choose(job, "home@example.org")?;
+    let letter = json!({"id": "m1", "subject": "Invoice", "snippet": "Please send it."});
+    for (next, part) in [
+        (Some(json!(null)), false),
+        (Some(json!("page-2")), true),
+        (None, true),
+    ] {
+        let mut found = json!({"emails": [letter]});
+        if let Some(next) = next {
+            found["next_page_token"] = next;
+        }
+        rig.says(
+            "call_gmail.search_emails",
+            json!({"content": [], "structuredContent": found}),
+        );
+        let run = rig.run(job)?;
+        assert_eq!(run.state, JobState::Finished, "{run:?}");
+        let notice = run.notice.unwrap_or_default();
+        assert_eq!(notice.contains("may not have read all"), part, "{notice}");
+    }
+    Ok(())
+}
+
+fn unnamed_call(rig: &mut Rig) -> Result<()> {
+    let search = ["query", "max_results", "link_id"];
+    let without = |rig: &Rig, links: &[Value]| {
+        let tools = vec![
+            tool("gmail.search_emails", GMAIL, true, &search, links),
+            tool("gmail.get_profile", GMAIL, true, &[], links),
+        ];
+        catalog(rig, GMAIL, tools);
+    };
+    let both = [
+        link("work", "work@example.org"),
+        link("home", "home@example.org"),
+    ];
+    without(rig, &both);
+    // What the account says that Codex takes when none is named.
+    signed_in_as(rig, "home@example.org");
+    letters(rig);
+    let profile = rig.profile("Work", "")?;
+    let job = rig.connect(profile, Service::Email)?;
+    rig.refuses(job, "Choose which mailbox")?;
+    rig.choose(job, "home@example.org")?;
+    rig.refuses(job, "can’t be told which one")?;
+    // With one mailbox the call can't reach another.
+    without(rig, &both[1..]);
+    let run = rig.run(job)?;
+    assert_eq!(run.state, JobState::Finished, "{run:?}");
+    assert_eq!(rig.calls()[0], ("gmail.get_profile".to_owned(), json!({})));
+    Ok(())
+}
+
+fn other_servers(rig: &mut Rig) -> Result<()> {
+    // Verified through a mail server, which is gone now. A browser server stays.
+    let profile = rig.profile("Moved", "[mcp_servers.mail]\ncommand = \"server\"\n")?;
+    let home = local::home(Provider::Codex, &profile.id)?;
+    let job = rig.connect(profile, Service::Email)?;
+    reports(
+        rig,
+        json!({"tenantId": "prof-home", "items": [{"title": "Old", "next": "Read"}]}),
+    );
+    let run = rig.run(job)?;
+    assert_eq!(run.state, JobState::Finished, "{run:?}");
+    assert!(rig.asked().is_empty(), "The mail server is used");
+    let browser = "[mcp_servers.browser]\ncommand = \"b\"\n";
+    fs::write(home.join("config.toml"), browser)?;
+    gmail(rig, &[link("home", "home@example.org")]);
+    signed_in_as(rig, "home@example.org");
+    letters(rig);
+    let run = rig.run(job)?;
+    assert_eq!(run.state, JobState::Finished, "{run:?}");
+    let called: Vec<_> = rig.calls().into_iter().map(|(tool, _)| tool).collect();
+    assert_eq!(called, ["gmail.get_profile", "gmail.search_emails"]);
+
+    // Where there is no such app, a server with another name may hold the mail.
+    rig.says("app_installed", json!({"apps": []}));
+    reports(rig, json!({"tenantId": "bridged", "items": []}));
+    let profile = rig.profile("Bridge", "[mcp_servers.bridge]\ncommand = \"a\"\n")?;
+    let bridge = rig.connect(profile, Service::Email)?;
+    let run = rig.run(bridge)?;
+    assert_eq!(run.state, JobState::Finished, "{run:?}");
+    assert!(rig.calls().is_empty());
+    assert!(rig.noted("question.txt").contains("matching MCP service"));
+    // With no server and no app there is nothing to read through.
+    let profile = rig.profile("Bare", "")?;
+    let bare = rig.connect(profile, Service::Email)?;
+    rig.refuses(bare, "has no Gmail app")
 }
 
 fn mail(rig: &mut Rig) -> Result<()> {

@@ -7,13 +7,13 @@
 //! A direct call skips what Codex itself checks before an agent uses an app, so
 //! every one of those checks happens here. What can't be checked isn't called.
 
-use super::{NO_SERVER, links::Account};
+use super::{FEATURES, NO_SERVER, links::Account};
 use crate::{local, services};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     time::{Duration, Instant},
@@ -96,7 +96,8 @@ pub(crate) enum Answer {
         /// Boxed, so that the answers that stop a read stay small.
         account: Box<Account>,
         data: String,
-        complete: bool,
+        /// How many entries the list holds, when Togle saw all of it.
+        whole: Option<usize>,
     },
     /// The person has to say which account the check reads.
     Choose {
@@ -203,16 +204,23 @@ struct Codex {
 }
 
 impl Codex {
-    fn start(ask: &Ask) -> Option<Self> {
-        let mut command = Command::new(&ask.program);
+    /// Every answer has to come within `wait` of the start.
+    fn start(
+        program: &Path,
+        settings: &[String],
+        folder: &Path,
+        home: &Path,
+        wait: Duration,
+    ) -> Option<Self> {
+        let mut command = Command::new(program);
         command
             .arg("app-server")
-            .args(&ask.settings)
-            .current_dir(&ask.folder)
+            .args(settings)
+            .current_dir(folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        for (name, value) in local::environment(Some((Provider::Codex, &ask.home))).ok()? {
+        for (name, value) in local::environment(Some((Provider::Codex, home))).ok()? {
             match value {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
@@ -255,7 +263,7 @@ impl Codex {
                 input,
                 lines,
                 next: 0,
-                until: Instant::now() + WHOLE,
+                until: Instant::now() + wait,
                 #[cfg(windows)]
                 _job: job,
             }),
@@ -265,6 +273,21 @@ impl Codex {
                 None
             }
         }
+    }
+
+    /// Says who asks. Nothing else is answered before.
+    fn hello(&mut self) -> Result<(), Stop> {
+        let version = env!("CARGO_PKG_VERSION");
+        let client = json!({"name": "togle", "title": "Togle", "version": version});
+        let params = json!({"clientInfo": client, "capabilities": {"experimentalApi": true}});
+        self.call("initialize", params)?;
+        self.send(&json!({"method": "initialized"}))
+    }
+
+    /// Whether an organization sets rules for this Codex.
+    fn managed(&mut self) -> Result<bool, Stop> {
+        let rules = self.call("configRequirements/read", Value::Null)?;
+        Ok(rules.get("requirements") != Some(&Value::Null))
     }
 
     fn send(&mut self, message: &Value) -> Result<(), Stop> {
@@ -577,7 +600,7 @@ fn returned(app: &App, mut result: Value) -> Result<Value, Answer> {
         Value::Null => {
             let parts = result["content"].as_array().ok_or_else(|| app.slow())?;
             let texts = parts.iter().filter_map(|part| part["text"].as_str());
-            let values = texts
+            let mut values = texts
                 .map(serde_json::from_str::<Value>)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| prose())?;
@@ -585,7 +608,11 @@ fn returned(app: &App, mut result: Value) -> Result<Value, Answer> {
             if values.is_empty() && !parts.is_empty() {
                 return Err(prose());
             }
-            Value::Array(values)
+            // One text is the answer itself, with its list and its next page.
+            match values.len() {
+                1 => values.swap_remove(0),
+                _ => Value::Array(values),
+            }
         }
         fields => fields,
     };
@@ -594,6 +621,30 @@ fn returned(app: &App, mut result: Value) -> Result<Value, Answer> {
         Value::String(_) => Err(prose()),
         answer => Ok(answer),
     }
+}
+
+/// How many entries the whole list holds. None when the answer doesn't name
+/// its list, or doesn't say that no page follows it.
+fn whole(service: Service, found: &Value) -> Option<usize> {
+    let lists: &[&str] = match service {
+        Service::Calendar => &["events", "items"],
+        _ => &["emails", "messages", "threads", "items"],
+    };
+    let list = lists.iter().find_map(|name| found[*name].as_array())?;
+    let next = [
+        "next_page_token",
+        "nextPageToken",
+        "next_cursor",
+        "nextCursor",
+    ];
+    let mut next = next.iter().filter_map(|name| found.get(*name)).peekable();
+    next.peek()?;
+    let last = next.all(|next| next.is_null() || next.as_str() == Some(""));
+    let more = ["has_more", "hasMore", "truncated"];
+    let more = more.iter().any(|name| found[*name] == true);
+    // A report leaves out what was cancelled.
+    let listed = list.iter().filter(|entry| entry["status"] != "cancelled");
+    (last && !more).then(|| listed.count())
 }
 
 /// Some apps put JSON into a text field. It is trimmed like the rest.
@@ -663,28 +714,70 @@ fn limited(config: &Value) -> bool {
         && servers.all(|(_, server)| server["enabled"] == false)
 }
 
+const MANAGED: &str = "Your organization manages this profile’s Codex, so Togle can’t hold the account terminal to reading and doesn’t open it. Details shows what each check said.";
+const UNASKED: &str = "Togle couldn’t check this Codex’s rules, so it didn’t open the account terminal. Try again shortly.";
+const LOOSE: &str = "Togle couldn’t turn off this Codex’s other tools, so it didn’t open the account terminal. Details shows what each check said.";
+
+/// What an account's terminal has to know of its Codex before it opens.
+pub(crate) struct View {
+    pub program: PathBuf,
+    pub home: PathBuf,
+    pub folder: PathBuf,
+    /// The terminal's limits, as `codex app-server` takes them.
+    pub settings: Vec<String>,
+}
+
+impl View {
+    /// Whether every limit of the terminal holds. What an organization sets can
+    /// outrank the command line, so nothing managed opens, and Codex has to
+    /// report each limit itself. The words say why it stays closed.
+    pub fn held(&self) -> Result<(), &'static str> {
+        let (program, folder) = (&self.program, &self.folder);
+        let wait = Duration::from_secs(20);
+        let codex = Codex::start(program, &self.settings, folder, &self.home, wait);
+        let mut codex = codex.ok_or(UNASKED)?;
+        codex.hello().map_err(|_| UNASKED)?;
+        if codex.managed().map_err(|_| UNASKED)? {
+            return Err(MANAGED);
+        }
+        let cwd = folder.to_string_lossy();
+        let mut said = codex
+            .call("config/read", json!({"includeLayers": true, "cwd": cwd}))
+            .map_err(|_| UNASKED)?;
+        let layers = said["layers"].take();
+        let managed = |layer: &Value| {
+            let kind = layer["name"]["type"].as_str().unwrap_or_default();
+            let kind = kind.to_ascii_lowercase();
+            let set = layer["config"].as_object();
+            (kind.contains("managed") || kind == "mdm") && set.is_some_and(|set| !set.is_empty())
+        };
+        if layers.as_array().ok_or(UNASKED)?.iter().any(managed) {
+            return Err(MANAGED);
+        }
+        let config = &said["config"];
+        let off = |name: &&str| config["features"][*name] == false;
+        let held = limited(config)
+            && FEATURES.iter().all(off)
+            && config["sandbox_mode"] == "read-only"
+            && config["approval_policy"] == "never"
+            && config["web_search"] == "disabled"
+            && config["notify"].as_array().is_none_or(Vec::is_empty);
+        held.then_some(()).ok_or(LOOSE)
+    }
+}
+
 fn read(ask: &Ask) -> Result<Answer, Answer> {
     let app = ask.app;
     let gone = || app.failed(Stop::Gone);
     let failed = |stop| app.failed(stop);
-    let mut codex = Codex::start(ask).ok_or_else(gone)?;
-    let client = json!({"name": "togle", "title": "Togle", "version": env!("CARGO_PKG_VERSION")});
-    codex
-        .call(
-            "initialize",
-            json!({"clientInfo": client, "capabilities": {"experimentalApi": true}}),
-        )
-        .map_err(|_| gone())?;
-    codex
-        .send(&json!({"method": "initialized"}))
-        .map_err(failed)?;
+    let (program, home) = (&ask.program, &ask.home);
+    let codex = Codex::start(program, &ask.settings, &ask.folder, home, WHOLE);
+    let mut codex = codex.ok_or_else(gone)?;
+    codex.hello().map_err(|_| gone())?;
 
     // An organization can have rules for single tools. They can't be read back,
     // so nothing managed is read.
-    let rules = codex
-        .call("configRequirements/read", Value::Null)
-        .map_err(failed)?;
-    if rules.get("requirements") != Some(&Value::Null) {
+    if codex.managed().map_err(failed)? {
         return Err(app.not(
             "Your organization manages this profile’s Codex, and Togle can’t check its rules for apps. Togle doesn’t read {app} through it.",
         ));
@@ -702,14 +795,26 @@ fn read(ask: &Ask) -> Result<Answer, Answer> {
             app.not("Togle couldn’t turn off this profile’s other tools, so it didn’t read {app}.")
         );
     }
+    // Where there is no app to read through, a server of the profile may still
+    // hold what the check reads, under a name that Togle can't tell.
+    let absent = |rest: String| {
+        if ask.bound.is_none() && super::has_server(&ask.home, "") {
+            Answer::Not {
+                notice: None,
+                passes: false,
+            }
+        } else {
+            app.absent(&rest)
+        }
+    };
     let none = || {
-        app.absent(&format!(
+        absent(format!(
             "and its Codex has no {0} app. Connect {0} with /apps in a Codex terminal, then check again.",
             app.name
         ))
     };
     if config["features"]["apps"] == false {
-        return Err(app.absent(&format!(
+        return Err(absent(format!(
             "and apps are turned off there, so Togle can’t read {} either.",
             app.name
         )));
@@ -883,14 +988,25 @@ fn read(ask: &Ask) -> Result<Answer, Answer> {
     // asked. The person may have turned that tool off.
     if named
         && !account.address.is_empty()
-        && let Ok(found) = who(&mut codex, &account.link)
-        && !found.is_empty()
-        && !found.contains(&account.address.to_lowercase())
+        && let Ok(tool) = catalog.tool(app.identity)
+        && permitted(apps, &tool, app, &account.link).is_ok()
     {
-        return Err(Answer::Choose {
-            accounts: listed,
-            changed: true,
-        });
+        // Without the link, Codex answers for an account of its own choice.
+        let several = listed.len() > 1 || catalog.links().len() > 1;
+        if several && tool.schema["properties"].get("link_id").is_none() {
+            return Err(app.not(
+                "The {app} app has more than one account, and its tool for the signed-in account can’t be told which one. Togle didn’t read it.",
+            ));
+        }
+        if let Ok(found) = who(&mut codex, &account.link)
+            && !found.is_empty()
+            && !found.contains(&account.address.to_lowercase())
+        {
+            return Err(Answer::Choose {
+                accounts: listed,
+                changed: true,
+            });
+        }
     }
 
     let (mut known, mut needed): (Vec<(&str, Value)>, Vec<&str>) =
@@ -925,18 +1041,16 @@ fn read(ask: &Ask) -> Result<Answer, Answer> {
     }
     let arguments = fill(&search.schema, &known, &needed).ok_or_else(|| app.arguments())?;
     let mut found = call(&mut codex, &search, arguments)?;
-    let mut complete = !["next_page_token", "nextPageToken", "next_cursor"]
-        .into_iter()
-        .any(|name| found[name].as_str().is_some_and(|next| !next.is_empty()));
+    let mut whole = whole(ask.service, &found);
     trim(&mut found);
     let mut data = found.to_string();
     if data.len() > DATA {
         data.truncate(data.floor_char_boundary(DATA));
-        complete = false;
+        whole = None;
     }
     Ok(Answer::Read {
         account: Box::new(account),
         data,
-        complete,
+        whole,
     })
 }

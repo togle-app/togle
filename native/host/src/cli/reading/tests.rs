@@ -60,7 +60,11 @@ plugins = true
 command = "server"
 "#;
     fs::write(&file, settings).unwrap();
-    let line = server([file].into_iter()).unwrap();
+    let view = server([file.clone()].into_iter(), true).unwrap();
+    // An account terminal has no apps, in any part of the settings.
+    assert_eq!(after(&view, "features.apps="), ["false"]);
+    assert_eq!(after(&view, "profiles.work.features.apps="), ["false"]);
+    let line = server([file].into_iter(), false).unwrap();
     assert_eq!(line[..2], ["--disable", "shell_tool"]);
     assert!(line[2..].chunks(2).all(|pair| pair[0] == "-c"));
     // Whether apps are on stays as the person has it.

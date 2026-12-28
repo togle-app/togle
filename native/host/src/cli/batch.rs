@@ -146,6 +146,13 @@ impl Batch {
         Ok(())
     }
 
+    /// Gives up the conversation that this run was to keep, before it starts.
+    pub fn keep_nothing(&mut self) {
+        if self.reader.is_none() {
+            self.keep = None;
+        }
+    }
+
     /// Whether Codex keeps the conversation of this run: `None` until the run
     /// starts.
     pub fn kept(&self) -> Option<bool> {

@@ -59,6 +59,9 @@ fn main() -> io::Result<()> {
     assert!(env::var_os("ANTHROPIC_API_KEY").is_none());
     assert!(env::var_os("OPENAI_API_KEY").is_none());
     assert!(env::var_os("HERMES_YOLO_MODE").is_none());
+    if *name == "CODEX_HOME" && args.first().is_some_and(|arg| arg == "app-server") {
+        return app_server(home);
+    }
     if *name == "CLAUDE_CONFIG_DIR" && args == ["auth", "status", "--json"] {
         assert_eq!(home.canonicalize()?, env::current_dir()?.canonicalize()?);
         print!("{}", fs::read_to_string(notes.join("fixture-status.json"))?);
@@ -180,11 +183,19 @@ fn main() -> io::Result<()> {
         hermes,
         raw,
     };
+    // An account terminal shows the box of the real program, so that the host
+    // sees a prompt with nothing typed.
+    let held = *name == "CODEX_HOME" && args.iter().any(|arg| arg == "never");
     loop {
         if hermes {
             println!("\r ─ ready │ test model");
         }
-        print!("\r{marker} ");
+        if held {
+            let rule = "─".repeat(48);
+            print!("\r\n{rule}\r\n{marker} \x1b7\r\n{rule}\r\n  fixture\x1b8");
+        } else {
+            print!("\r{marker} ");
+        }
         io::stdout().flush()?;
         let Some(line) = agent.line(marker)? else {
             return Ok(());
@@ -756,6 +767,30 @@ fn quoted(words: &str) -> String {
 }
 
 /// A scheduled job starts the program without a terminal.
+/// The little of `codex app-server` that an account terminal asks about. It
+/// answers from files in the home: the rules of an organization, and the
+/// settings that count.
+fn app_server(home: &Path) -> io::Result<()> {
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let Some((_, rest)) = line.split_once("\"id\":") else {
+            continue;
+        };
+        let id = rest.split([',', '}']).next().unwrap_or_default();
+        let result = if line.contains("\"configRequirements/read\"") {
+            fs::read_to_string(home.join("fixture-requirements.json"))
+                .unwrap_or_else(|_| "{\"requirements\":null}".into())
+        } else if line.contains("\"config/read\"") {
+            fs::read_to_string(home.join("fixture-config.json"))?
+        } else {
+            "{}".into()
+        };
+        println!("{{\"id\":{id},\"result\":{}}}", result.trim());
+        io::stdout().flush()?;
+    }
+    Ok(())
+}
+
 fn batch(
     account: &Account,
     args: &[String],
