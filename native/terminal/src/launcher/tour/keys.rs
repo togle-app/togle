@@ -180,7 +180,7 @@ fn tour_minimizes_and_closes_the_window_over_the_shortcuts() {
     tour.until("the page is closed", |tour| !tour.named(USUAL));
     types(&mut tour);
 
-    // An agent works, so the cross asks first. No leaves everything as it was.
+    // Close the window over the shortcuts while an agent works.
     tour.host.work.lock().unwrap().answered = true;
     tour.until("an agent works", |tour| {
         let mut sessions = tour.window.sessions.iter();
@@ -189,6 +189,22 @@ fn tour_minimizes_and_closes_the_window_over_the_shortcuts() {
     tour.press(BUTTON);
     tour.see("Desktop shortcuts");
     tour.crossed = true;
+    if !cfg!(windows) {
+        // eframe closes the native window unless the app cancels the
+        // request. Only the Windows tray presents its own quit dialog.
+        let output = tour.frame(Vec::new());
+        let root = &output.viewport_output[&eframe::egui::ViewportId::ROOT];
+        assert!(tour.ctx.input(|input| input.viewport().close_requested()));
+        assert!(
+            !root
+                .commands
+                .contains(&eframe::egui::ViewportCommand::CancelClose)
+        );
+        for action in tour.host.names() {
+            assert!(!HARM.contains(&action.as_str()), "{action}");
+        }
+        return;
+    }
     tour.see("Quit Togle Dev?");
     tour.press("Keep working");
     assert!(!tour.closed && tour.named(USUAL), "{:#?}", tour.texts());
