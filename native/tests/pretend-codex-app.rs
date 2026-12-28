@@ -75,6 +75,9 @@ fn answer(place: &Path, words: &[String]) {
     if words.iter().any(|word| word == "--json") {
         let text = report.replace('\\', "\\\\").replace('"', "\\\"");
         println!(r#"{{"type":"thread.started","thread_id":"01900000-0000-7000-8000-0000000000ab"}}"#);
+        // The tool calls of the run.
+        let calls = fs::read_to_string(place.join("answers").join("calls.jsonl"));
+        print!("{}", calls.unwrap_or_default());
         println!(r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"{text}"}}}}"#);
     } else {
         print!("{report}");

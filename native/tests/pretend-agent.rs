@@ -96,5 +96,12 @@ fn main() {
         }
         None => "Done.".into(),
     };
+    // A Codex run that prints its events carries the answer in one of them.
+    let answer = if words.iter().any(|word| word == "--json") {
+        let text = answer.replace('\\', "\\\\").replace('"', "\\\"");
+        format!(r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"{text}"}}}}"#)
+    } else {
+        answer
+    };
     std::io::stdout().write_all(answer.as_bytes()).unwrap();
 }

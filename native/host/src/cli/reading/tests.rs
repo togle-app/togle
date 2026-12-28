@@ -362,6 +362,44 @@ fn unlisted_with(settings: &str, service: Service) -> Option<String> {
 }
 
 #[test]
+fn a_check_keeps_a_server_that_may_hold_what_it_reads() {
+    let through = |settings: &str, service, noted: &[&str]| {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("config.toml");
+        fs::write(&file, settings).unwrap();
+        let noted: Vec<_> = noted.iter().map(|&name| name.to_owned()).collect();
+        through_server_in([file].into_iter(), service, &noted)
+    };
+    for server in [
+        "[mcp_servers.imap]\ncommand = \"a\"\n",
+        "[mcp_servers.post]\ncommand = \"npx\"\nargs = [\"-y\", \"some-smtp-mcp\"]\n",
+        "[mcp_servers.post]\ncommand = 'C:\\bin\\uvx.exe'\nargs = [\"--from\", \"jmap-mcp\"]\n",
+    ] {
+        assert!(through(server, Service::Email, &[]), "{server}");
+    }
+    for server in [
+        "[mcp_servers.caldav]\ncommand = \"a\"\n",
+        "[mcp_servers.dates]\nurl = \"https://caldav.example.org\"\n",
+    ] {
+        assert!(through(server, Service::Calendar, &[]), "{server}");
+    }
+    // What a program works on says nothing about it.
+    for server in [
+        "[mcp_servers.files]\ncommand = \"npx\"\nargs = [\"server-filesystem\", 'C:\\a\\workspace']\n",
+        "[mcp_servers.files]\ncommand = \"node\"\nargs = [\"/srv/mail/index.js\"]\n",
+        "[mcp_servers.files]\ncommand = \"files\"\nargs = [\"workspace\"]\n",
+    ] {
+        assert!(!through(server, Service::Email, &[]), "{server}");
+    }
+    // A note counts while its server is on.
+    let bridge = "[mcp_servers.bridge]\ncommand = \"a\"\n";
+    assert!(through(bridge, Service::Email, &["bridge"]));
+    assert!(!through(bridge, Service::Email, &["gone"]));
+    let off = format!("{bridge}enabled = false\n");
+    assert!(!through(&off, Service::Email, &["bridge"]));
+}
+
+#[test]
 fn a_codex_profile_without_a_known_mail_server_is_told_as_that() {
     let other = "[mcp_servers.node_repl]\ncommand = 'C:\\Microsoft\\365\\mail\\node_repl.exe'\n";
     let said = unlisted_with(other, Service::Email).unwrap();
@@ -369,7 +407,7 @@ fn a_codex_profile_without_a_known_mail_server_is_told_as_that() {
     assert!(said.starts_with(mail), "{said}");
     // Checks read Codex apps, so the words don't say that they are left off.
     assert!(
-        said.ends_with("Review the profile’s MCP servers."),
+        said.ends_with("or add a mail server to the profile, then check again."),
         "{said}"
     );
     // A server with a name like this may or may not read mail, so the words
