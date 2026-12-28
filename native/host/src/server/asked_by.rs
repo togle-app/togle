@@ -618,9 +618,11 @@ mod tests {
         let terminals = host.terminals.clone();
         let host = Mutex::new(host);
 
+        #[cfg(windows)]
         let pipe = format!("togle-asked-by-{}", std::process::id());
+        // Let the listener create its private directory regardless of the test runner's umask.
         #[cfg(unix)]
-        let pipe = root.path().join(pipe);
+        let pipe = root.path().join("socket/host");
         let listener = crate::server::listen(pipe.as_ref()).unwrap();
         let _client = Stream::connect(crate::endpoint(pipe.as_ref()).unwrap()).unwrap();
         let stream = loop {

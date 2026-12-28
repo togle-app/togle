@@ -504,7 +504,7 @@ impl<K: Clone> Drawing<K> {
     }
 
     /// `label.field`: a title over the box that someone types into.
-    fn field<'a>(&mut self, field: Field<'a, K>) -> El<'a, Act<K>>
+    fn field<'a>(&mut self, mut field: Field<'a, K>) -> El<'a, Act<K>>
     where
         K: 'a,
     {
@@ -513,6 +513,11 @@ impl<K: Clone> Drawing<K> {
         let title = text(field.title.clone()).font(13., 580).line(1.56).mb(7.);
         let lines = field.lines;
         let size = if narrow && !lines { 13. } else { 14. };
+        let message = field
+            .suggestions
+            .as_mut()
+            .filter(|_| field.enabled && !field.secret)
+            .and_then(|list| list.inline_message());
         let input = self.typed(field, size, |el| {
             let edge = if focused { p.accent } else { p.border };
             let height = if lines { 66. } else { size * 1.48 + 22. };
@@ -521,7 +526,10 @@ impl<K: Clone> Drawing<K> {
                 .border(1., edge)
                 .radius(9.)
         });
-        col().align(AlignItems::STRETCH).kids([title, input])
+        col()
+            .align(AlignItems::STRETCH)
+            .kids([title, input])
+            .maybe(message.map(|words| small(p, words).mt(6.)))
     }
 
     /// The box of a text field, which `shape` gives its size, with what
@@ -537,16 +545,19 @@ impl<K: Clone> Drawing<K> {
     {
         let p = self.p;
         let suggestions = field.suggestions.filter(|_| field.enabled && !field.secret);
-        let arrow = suggestions.as_ref().map(|list| {
-            press(p)
-                .w(32.)
-                .ink(p.muted)
-                .kid(icon(Symbol::Chevron, 16.))
-                .label(&list.label)
-                .like_select()
-                .sense(Sense::click())
-                .id(field.id.with("arrow"))
-        });
+        let arrow = suggestions
+            .as_ref()
+            .filter(|list| list.has_menu())
+            .map(|list| {
+                press(p)
+                    .w(32.)
+                    .ink(p.muted)
+                    .kid(icon(Symbol::Chevron, 16.))
+                    .label(&list.label)
+                    .like_select()
+                    .sense(Sense::click())
+                    .id(field.id.with("arrow"))
+            });
         self.fields.push(Typed {
             id: field.id,
             suggestions,

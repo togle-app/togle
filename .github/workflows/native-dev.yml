@@ -35,6 +35,9 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    env:
+      # Full test symbols overflow ELF debug offsets and exhaust the Windows runner.
+      CARGO_PROFILE_TEST_DEBUG: '0'
     defaults:
       run:
         working-directory: native

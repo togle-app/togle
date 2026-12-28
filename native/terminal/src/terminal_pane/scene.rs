@@ -194,7 +194,7 @@ impl Scene {
             format!("togle-scene-{}-{scene}", std::process::id()).into()
         };
         #[cfg(unix)]
-        let endpoint = root.path().join("host.sock");
+        let endpoint = root.path().join("ipc/host.sock");
         let mut host = Command::new(this_program());
         host.args(["--exact", HOST, "--ignored", "--nocapture"])
             .current_dir(root.path())
