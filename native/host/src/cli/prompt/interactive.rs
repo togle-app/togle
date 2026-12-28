@@ -25,7 +25,7 @@ pub(super) fn inspect(
         };
     }
     let tail = foot(lines);
-    if super::sign_in(&tail)
+    if super::sign_in(&tail, lines)
         || [
             "enter to select",
             "enter to confirm",
@@ -299,7 +299,7 @@ mod tests {
             ),
             (
                 Grok,
-                "Approve in your browser to finish signing in.\nClick to copy sign-in URL\nShow full URL\nWaiting for approval… Ctrl+Q Quit",
+                "Approve in your browser to finish signing in.\nClick to copy sign-in URL\nShow full URL\nWaiting for approval…\n\n\n\n\n\n\n\nCtrl+Q Quit",
             ),
         ] {
             let frame = screen(text);

@@ -143,7 +143,19 @@ fn foot(lines: &[String]) -> String {
         .join("\n")
 }
 
-fn sign_in(foot: &str) -> bool {
+fn sign_in(foot: &str, lines: &[String]) -> bool {
+    // Grok pins its Quit shortcut to the bottom of a full-screen login.
+    // The instructions can be many blank rows above that shortcut.
+    if foot.contains("quit")
+        && lines
+            .iter()
+            .rev()
+            .filter(|line| !line.trim().is_empty())
+            .take(8)
+            .any(|line| line.to_ascii_lowercase().contains("copy sign-in url"))
+    {
+        return true;
+    }
     [
         "choose a login",
         "sign in with",
@@ -163,7 +175,8 @@ fn sign_in(foot: &str) -> bool {
 /// Names what a waiting program asks for. The words only point a person to
 /// its terminal. Nothing answers from here.
 pub(super) fn need(frame: &Frame) -> TerminalNeed {
-    let foot = foot(&rows(frame));
+    let lines = rows(frame);
+    let foot = foot(&lines);
     let shows = |tokens: &[&str]| tokens.iter().any(|token| foot.contains(token));
     if shows(&[
         "enter to submit answer",
@@ -171,7 +184,7 @@ pub(super) fn need(frame: &Frame) -> TerminalNeed {
         "select an option",
     ]) {
         TerminalNeed::Answer
-    } else if sign_in(&foot) {
+    } else if sign_in(&foot, &lines) {
         TerminalNeed::SignIn
     } else if shows(&[
         "do you want to",
