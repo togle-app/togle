@@ -99,11 +99,11 @@ fn main() -> io::Result<()> {
     let marker = match *name {
         "CODEX_HOME" => {
             // An account terminal states its limits.
+            assert!(args.first().is_some_and(|arg| arg == "--no-daemon"));
             assert!(
-                args == ["--no-daemon"]
-                    || args
-                        .get(1)
-                        .is_some_and(|arg| arg == "resume" || arg == "--sandbox")
+                args.len() == 1
+                    || args.iter().any(|arg| arg == "resume")
+                    || args.iter().any(|arg| arg == "--sandbox")
             );
             "›"
         }

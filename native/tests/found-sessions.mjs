@@ -65,7 +65,8 @@ export async function continued({client, home, key, id, until}) {
   // Claude Code and Codex find their ordinary folder without help.
   if (name === 'Default' && provider !== 'hermes') assert.equal(account, variable + ' is not set')
   else assert(account.startsWith(variable + '=') && account.endsWith(path.basename(made(home, key).home)), account)
-  assert.equal(args, {claude: `--resume ${thread}`, codex: `--no-daemon resume ${thread}`,
+  assert.equal(args, {claude: `--resume ${thread}`,
+    codex: `--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume ${thread}`,
     hermes: `--tui --resume ${thread} --no-restore-cwd`}[provider])
   return {pid: master.pid, said: async () => (await trace(master.pid)).slice(3)}
 }

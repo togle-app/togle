@@ -700,6 +700,22 @@ fn asking(provider: Provider) -> &'static [&'static str] {
     }
 }
 
+/// Limits for an interactive agent that works in the project folder. Checks
+/// and watched runs use [`asking`] instead. Codex defaults to a managed
+/// sandbox where `.git` stays read-only and the network is off, which blocks
+/// `git pull` and other normal dev work.
+fn interactive(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Codex => &[
+            "--sandbox",
+            "danger-full-access",
+            "--ask-for-approval",
+            "on-request",
+        ],
+        Provider::Claude | Provider::Hermes => &[],
+    }
+}
+
 /// Where the record of a new session goes.
 fn new_archive(root: &Path, id: u64) -> Result<PathBuf> {
     let path = root.join(DIRECTORY).join(format!("{id}.json"));
@@ -763,9 +779,6 @@ impl Journal {
                 (launch.arguments(), Some(Launch::Hermes(launch)), None)
             }
         };
-        if asks {
-            args.extend(asking(provider).iter().map(|arg| (*arg).to_owned()));
-        }
         let resume = thread
             .map(|thread| -> Result<ResumeRecord> {
                 Ok(ResumeRecord::new(
@@ -778,6 +791,11 @@ impl Journal {
         let handed = tools::Tools::open(root, provider);
         if let Some(handed) = &handed {
             tools::join(provider, &mut args, &handed.arguments);
+        }
+        if asks {
+            args.extend(asking(provider).iter().map(|arg| (*arg).to_owned()));
+        } else {
+            args.extend(interactive(provider).iter().map(|arg| (*arg).to_owned()));
         }
         args.extend(hearing.arguments());
         let agent = (provider, account.home.as_path());
@@ -1389,7 +1407,15 @@ impl Ready {
                 "on-request",
                 &self.thread,
             ],
-            Provider::Codex => &["--no-daemon", "resume", &self.thread],
+            Provider::Codex => &[
+                "--no-daemon",
+                "--sandbox",
+                "danger-full-access",
+                "--ask-for-approval",
+                "on-request",
+                "resume",
+                &self.thread,
+            ],
         };
         let flags = record.map_or(&[][..], |record| &record.flags);
         words

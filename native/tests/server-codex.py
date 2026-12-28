@@ -77,7 +77,7 @@ assert folder == root / "shared"
 assert sys.stdin.isatty() and sys.stdout.isatty()
 assert not os.environ.get("OPENAI_API_KEY")
 marker = home / "fixture-thread"
-if sys.argv[1:] == ["--no-daemon"]:
+if len(sys.argv) >= 2 and sys.argv[1] == "--no-daemon" and "resume" not in sys.argv:
     thread = str(uuid.uuid4())
     with marker.open("x") as record:
         record.write(thread)
@@ -99,7 +99,11 @@ if sys.argv[1:] == ["--no-daemon"]:
     print("Fresh CLI on the test server")
 else:
     thread = marker.read_text()
-    assert sys.argv[1:] == ["--no-daemon", "resume", thread]
+    assert sys.argv[:2] == ["--no-daemon", "--sandbox"]
+    assert "danger-full-access" in sys.argv
+    assert "--ask-for-approval" in sys.argv
+    assert "on-request" in sys.argv
+    assert sys.argv[-2:] == ["resume", thread]
     print("Original thread resumed on this server")
 while True:
     try:
