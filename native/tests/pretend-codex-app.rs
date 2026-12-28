@@ -12,8 +12,15 @@ fn main() {
     let place = program.parent().unwrap();
     let words: Vec<_> = env::args().skip(1).collect();
     if words.first().is_some_and(|word| word == "app-server") {
-        note(place, "app-words.txt", &words.join("\t"));
-        serve(place);
+        // A start that turns the apps off only asks for the rules of the
+        // account terminal. It runs beside a check and is noted apart.
+        let rules = words.iter().any(|word| word == "features.apps=false");
+        let (started, asked) = match rules {
+            true => ("rules-words.txt", "rules.jsonl"),
+            false => ("app-words.txt", "asked.jsonl"),
+        };
+        note(place, started, &words.join("\t"));
+        serve(place, asked);
     } else {
         note(place, "exec-words.txt", &words.join("\t"));
         answer(place, &words);
@@ -25,7 +32,9 @@ fn note(place: &Path, file: &str, line: &str) {
         .create(true)
         .append(true)
         .open(place.join(file));
-    writeln!(file.unwrap(), "{line}").unwrap();
+    // In one write, so two app servers never share a line.
+    let line = format!("{line}\n");
+    file.unwrap().write_all(line.as_bytes()).unwrap();
 }
 
 /// The text after `"name":` in one line of JSON.
@@ -37,10 +46,10 @@ fn value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
-fn serve(place: &Path) {
+fn serve(place: &Path, asked: &str) {
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
-        note(place, "asked.jsonl", &line);
+        note(place, asked, &line);
         let (Some(method), Some(id)) = (value(&line, "method"), value(&line, "id")) else {
             continue;
         };

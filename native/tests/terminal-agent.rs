@@ -852,8 +852,13 @@ fn batch(
     Ok(())
 }
 
-/// As `codex exec --json`: the conversation is saved, and events name it.
+/// As `codex exec --json`: events name the conversation, which is saved unless
+/// the run is ephemeral.
 fn keep(home: &Path, args: &[String], prompt: &str, reply: &str) -> io::Result<()> {
+    if args.iter().any(|arg| arg == "--ephemeral") {
+        let thread = format!("{:08x}-0000-4000-8000-000000000000", std::process::id());
+        return told(&thread, reply);
+    }
     let resumed = args.iter().position(|arg| arg == "resume");
     let (thread, file) = match resumed {
         Some(at) => {
@@ -882,11 +887,13 @@ fn keep(home: &Path, args: &[String], prompt: &str, reply: &str) -> io::Result<(
         file,
         r#"{{"type":"event_msg","payload":{{"type":"user_message","message":{asked}}}}}"#
     )?;
+    told(&thread, reply)
+}
+
+fn told(thread: &str, reply: &str) -> io::Result<()> {
     let said = quoted(reply);
     println!(r#"{{"type":"thread.started","thread_id":"{thread}"}}"#);
-    println!(
-        r#"{{"type":"item.completed","item":{{"type":"agent_message","text":{said}}}}}"#
-    );
+    println!(r#"{{"type":"item.completed","item":{{"type":"agent_message","text":{said}}}}}"#);
     Ok(())
 }
 
