@@ -330,6 +330,7 @@ impl Row {
             new_turn: None,
             agent_status: None,
             background_job: None,
+            account_agent: false,
             can_resume: self.continues,
             legacy_chat: false,
             imported: None,
@@ -456,11 +457,14 @@ pub(crate) fn complete(
     root: &Path,
     own: Vec<(Session, Option<Thread>)>,
     starting: &[Starting],
+    hidden: &[Thread],
 ) -> Vec<Session> {
     if !accounts::enabled() {
         return own.into_iter().map(|(session, _)| session).collect();
     }
-    joined(&rows(root), own, starting)
+    let rows = rows(root);
+    let rows = rows.iter().filter(|row| !hidden.contains(&row.thread()));
+    joined(&rows.cloned().collect::<Vec<_>>(), own, starting)
 }
 
 fn joined(

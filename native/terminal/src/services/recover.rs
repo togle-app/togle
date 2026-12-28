@@ -1,11 +1,12 @@
-//! The checks of this computer that failed, with what someone can do about
-//! each one: open a new terminal in its profile and folder, or run it again.
-//! A check runs only when someone presses "Retry". The host applies its
-//! permission and account guards to that run as to any other.
+//! The checks of this computer that failed or wait for an account, with what
+//! someone can do about each one: open the terminal of its account agent, run
+//! it again or say which account it reads. A check runs only when someone
+//! asks. The host applies its permission and account guards to that run as to
+//! any other.
 //!
-//! A press carries the failure that someone saw. A terminal opens only after
-//! the host listed its schedules again and that failure is still the latest
-//! word about the same account, profile and folder.
+//! A press carries the failure that someone saw. The terminal opens only after
+//! the host listed its schedules again and the check still reads the same
+//! account with the same profile and folder.
 
 use super::{
     ServiceDestination, ServicePanel,
@@ -13,14 +14,18 @@ use super::{
     changes::Order,
 };
 use crate::launcher::refresh::Course;
+use chrono::{DateTime, Utc};
 use std::io;
 use togle_native_host::Client;
 use togle_native_terminal::pages::{
     accounts::account,
-    recover::{CHECKING, Failure, Recovery, Retry, Step},
+    recover::{CHECKING, Choose, Failure, Recovery, Retry, Step},
     route::Issue,
 };
-use togle_session::{Action, JobRun, JobState, Reply, ScheduledJob, Service};
+use togle_session::{
+    Action, AgentProfile, JobState, Provider, Reply, ScheduledJob, Service,
+    source_links::{self, LinkChoice, SourceLink},
+};
 
 /// The press was for another check: its schedule is gone, or reads another
 /// account or another thing now.
@@ -28,11 +33,21 @@ pub(super) const OTHER: &str = "This button belongs to another check, so no term
 pub(super) const REPLACED: &str =
     "This account uses another CLI profile or folder now, so no terminal was opened.";
 pub(super) const ACCOUNT: &str = "This CLI profile leads to another account now, so no terminal was opened. Review Connected tools.";
-pub(super) const STALE: &str =
-    "A newer check replaced this failure, so no terminal was opened. Look at the latest result.";
 pub(super) const SILENT: &str = "Togle did not answer, so no terminal was opened. Try again.";
 pub(crate) const GONE: &str =
     "The CLI profile of this check is gone from this computer, so no terminal was opened.";
+pub(super) const OLDER: &str =
+    "The Togle host that runs now is older and has no account agent terminal.";
+pub(super) const HERMES: &str =
+    "Hermes has no account agent terminal. Details shows what each check said.";
+
+/// The accounts that the person has to pick one of.
+struct Asks<'a> {
+    offer: &'a str,
+    choices: &'a [LinkChoice],
+    /// The one that the check read is gone.
+    changed: bool,
+}
 
 /// A retry that someone pressed, until its run is over.
 pub(super) struct Retried {
@@ -70,6 +85,31 @@ fn setup_of(job: &ScheduledJob) -> u64 {
     number(&(&job.schedule.profile, &job.schedule.folder))
 }
 
+/// "Personal · Email"
+fn name_of(job: &ScheduledJob, service: Service) -> String {
+    let account = account(&job.schedule.title, Some(service));
+    format!("{account} · {}", service.label())
+}
+
+fn number_of(offer: &str, choice: &LinkChoice) -> u64 {
+    number(&(offer, &choice.key))
+}
+
+fn choose_words(job: &ScheduledJob, service: Service, changed: bool) -> String {
+    let what = match service {
+        Service::Email => "mailbox",
+        Service::Calendar => "calendar account",
+        _ => "account",
+    };
+    let name = name_of(job, service);
+    match changed {
+        false => format!("Choose the {what} that {name} reads. Togle checks only that one."),
+        true => format!(
+            "The {what} that {name} read no longer matches. Choose it again. Togle checks only that one."
+        ),
+    }
+}
+
 impl ServicePanel {
     fn job(&self, id: u64) -> Option<&ScheduledJob> {
         let jobs = self.jobs.iter().flat_map(|jobs| &jobs.jobs);
@@ -87,24 +127,53 @@ impl ServicePanel {
         self.recovery(self.job(id)?)
     }
 
+    fn asks(&self, job: u64) -> Option<Asks<'_>> {
+        let (offer, choices, changed) = match self.jobs.as_ref()?.source_links.get(&job)? {
+            SourceLink::Choose { offer, choices } => (offer, choices, false),
+            SourceLink::Changed { offer, choices } => (offer, choices, true),
+            SourceLink::Bound { .. } => return None,
+        };
+        Some(Asks {
+            offer,
+            choices,
+            changed,
+        })
+    }
+
+    /// Why no account agent terminal can open for this check.
+    fn no_terminal(&self, job: &ScheduledJob) -> Option<&'static str> {
+        if self.older_host {
+            return Some(OLDER);
+        }
+        let provider = AgentProfile::scheduled_provider(&job.schedule.profile);
+        (provider == Provider::Hermes).then_some(HERMES)
+    }
+
     fn recovery(&self, job: &ScheduledJob) -> Option<Recovery> {
         let service = service_of(job)?;
-        let run: &JobRun = job.latest.as_ref()?;
+        let run = job.latest.as_ref();
+        let ran = run.map_or(0, |run| run.id);
+        let moved = self.access(job) == Some(Issue::Identity);
+        let asks = self.asks(job.id).filter(|_| !moved);
         let retried = self.retried.get(&job.id);
         // Until the list shows the new run, the old one still stands there.
         let checking = retried.is_some_and(|retried| {
             self.changes.sends(Some(retried.change))
-                || retried.refused.is_none() && (run.id == retried.run || run.state.active())
+                || retried.refused.is_none()
+                    && (ran == retried.run || run.is_some_and(|run| run.state.active()))
         });
-        if run.state != JobState::Failed && !checking {
+        let failed = run.is_some_and(|run| run.state == JobState::Failed);
+        if !failed && !checking && asks.is_none() {
             return None;
         }
         let problem = match retried.and_then(|retried| retried.refused.clone()) {
             _ if checking => CHECKING.to_owned(),
             Some(words) => words,
-            None => trouble(job)?,
+            None => match &asks {
+                Some(asks) => choose_words(job, service, asks.changed),
+                None => trouble(job)?,
+            },
         };
-        let moved = self.access(job) == Some(Issue::Identity);
         let retry = if checking {
             Retry::Checking
         } else if moved {
@@ -115,24 +184,35 @@ impl ServicePanel {
             Retry::Ready
         };
         let note = self.refusal.filter(|(id, _)| *id == job.id);
+        let cannot = self.no_terminal(job);
+        let note = note.map(|(_, words)| words).or(cannot);
+        let choose = asks.filter(|_| !checking).map(|asks| Choose {
+            choices: asks
+                .choices
+                .iter()
+                .map(|one| (number_of(asks.offer, one), one.name.clone()))
+                .collect(),
+            ready: retry == Retry::Ready,
+        });
         Some(Recovery {
             failure: Failure {
                 job: job.id,
-                run: run.id,
+                run: ran,
                 source: source_of(job, service),
                 setup: setup_of(job),
             },
             account: account(&job.schedule.title, Some(service)),
             service,
             problem,
-            note: note.map(|(_, words)| words.to_owned()),
-            open: !self.offline && !moved && !checking,
+            note: note.map(str::to_owned),
+            open: !self.offline && !moved && !checking && cannot.is_none(),
             retry,
+            choose,
         })
     }
 
-    /// Where a terminal for this failure goes: the very profile and folder of
-    /// its check. It starts a new session and types nothing.
+    /// The profile and folder of the account agent for this failure. The
+    /// press can be older than the latest run.
     pub(super) fn verdict(&self, failure: Failure) -> Result<ServiceDestination, &'static str> {
         let job = self.job(failure.job).ok_or(OTHER)?;
         let service = service_of(job).ok_or(OTHER)?;
@@ -145,9 +225,8 @@ impl ServicePanel {
         if self.access(job) == Some(Issue::Identity) {
             return Err(ACCOUNT);
         }
-        let latest = job.latest.as_ref();
-        if !latest.is_some_and(|run| run.id == failure.run && run.state == JobState::Failed) {
-            return Err(STALE);
+        if let Some(words) = self.no_terminal(job) {
+            return Err(words);
         }
         Ok(ServiceDestination::Setup {
             profile: job.schedule.profile.clone(),
@@ -231,19 +310,105 @@ impl ServicePanel {
             if let Some(end) = self.changes.end(Some(one.change)) {
                 one.refused = end.error;
             }
-            let Some(run) = self.job(*id).and_then(|job| job.latest.as_ref()) else {
+            let Some(job) = self.job(*id) else {
                 return false;
             };
             if self.changes.sends(Some(one.change)) {
                 return true;
             }
+            let run = job.latest.as_ref();
+            let same = run.map_or(0, |run| run.id) == one.run;
             match one.refused {
                 // Another run replaces the words about this one.
-                Some(_) => run.id == one.run,
-                None => run.id == one.run || run.state.active(),
+                Some(_) => same,
+                None => same || run.is_some_and(|run| run.state.active()),
             }
         });
         self.retried = retried;
+    }
+
+    /// Tells the host which account this check reads, and runs the check.
+    fn choose_account(&mut self, client: &mut Client, failure: Failure, picked: u64) {
+        let shown = self.recovery_of(failure.job);
+        if !shown.and_then(|one| one.choose).is_some_and(|one| one.ready) {
+            return;
+        }
+        let Some(job) = self.job(failure.job) else {
+            return;
+        };
+        let (id, version) = (job.id, job.version);
+        let run = job.latest.as_ref().map_or(0, |run| run.id);
+        let choice = self.asks(id).and_then(|asks| {
+            let mut choices = asks.choices.iter();
+            let one = choices.find(|one| number_of(asks.offer, one) == picked)?;
+            Some((asks.offer.to_owned(), one.key.clone()))
+        });
+        let Some((offer, key)) = choice else {
+            self.refusal = Some((id, source_links::CHANGED));
+            return;
+        };
+        self.refusal = None;
+        let choose = Action::ChooseSourceLink {
+            job: id,
+            version,
+            offer,
+            key,
+        };
+        if let Some(change) = self.apply(client, Order::choose(id, choose)) {
+            let retried = Retried {
+                change,
+                run,
+                refused: None,
+            };
+            self.retried.insert(id, retried);
+        }
+    }
+
+    /// "Personal · Email", for the agent of this check.
+    pub(crate) fn check_name(&self, job: u64) -> Option<String> {
+        let job = self.job(job)?;
+        Some(name_of(job, service_of(job)?))
+    }
+
+    /// What Togle itself last saw of the account of this check.
+    pub(crate) fn last_check(&self, job: u64) -> Option<String> {
+        let job = self.job(job)?;
+        let run = job.latest.as_ref()?;
+        if run.state.active() {
+            return Some("Togle is checking this account now.".to_owned());
+        }
+        let zone = self.zone();
+        let at = DateTime::from_timestamp(run.at, 0)?.with_timezone(&zone);
+        let today = Utc::now().with_timezone(&zone).date_naive();
+        let day = match (today - at.date_naive()).num_days() {
+            0 => String::new(),
+            1 => "yesterday ".to_owned(),
+            _ => format!("on {} ", at.format("%b %-d")),
+        };
+        let when = format!("{day}at {}", at.format("%-I:%M %p"));
+        Some(match run.state {
+            JobState::Finished => {
+                format!("Togle last checked this account {when}, and the check worked.")
+            }
+            JobState::Failed => {
+                let why = trouble(job).unwrap_or_default();
+                format!("Togle’s last check of this account, {when}, failed. {why}")
+            }
+            _ => format!("Togle’s last check of this account, {when}, did not finish."),
+        })
+    }
+
+    /// Shows what Details says about this check, over any page.
+    pub(crate) fn open_check(&mut self, job: u64) {
+        let Some(one) = self.job(job) else {
+            return;
+        };
+        let Some(service) = service_of(one) else {
+            return;
+        };
+        let account = account(&one.schedule.title, Some(service));
+        self.open_source(service, account, Some(job), None);
+        self.status_alone();
     }
 
     /// What a press on a failed check does.
@@ -251,6 +416,7 @@ impl ServicePanel {
         match step {
             Step::Terminal => self.open_terminal(client, failure),
             Step::Retry => self.retry_check(client, failure),
+            Step::Choose(picked) => self.choose_account(client, failure, picked),
             Step::Details => {
                 if let Some(one) = self.recovery_of(failure.job) {
                     self.open_source(one.service, one.account, Some(failure.job), None);

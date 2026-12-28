@@ -1287,6 +1287,7 @@ impl Process {
                 agent_status: None,
                 working: false,
                 background_job: None,
+                account_agent: false,
                 can_resume: false,
                 legacy_chat: false,
                 cli: None,
@@ -1486,6 +1487,11 @@ impl Line {
     #[cfg(feature = "reach-setup")]
     pub(crate) fn exit(&self) -> Option<togle_session::ProgramExit> {
         self.transcript.lock().unwrap().exit()
+    }
+
+    /// Whether a window or a device asked for its screen in this time.
+    pub(crate) fn looked_within(&self, time: Duration) -> bool {
+        self.seen.lock().unwrap().elapsed() < time
     }
 
     /// A person has it in a window or on a device.

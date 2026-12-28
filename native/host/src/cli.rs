@@ -14,6 +14,8 @@ use togle_session::{
     PairedReply, Provider, QueuedMessage, Session, Usage,
 };
 
+mod account;
+pub(crate) use account::{NO_HERMES, account_folder, view};
 mod batch;
 pub(crate) use batch::Batch;
 #[cfg(feature = "reach-setup")]
@@ -210,6 +212,27 @@ struct Archive {
 
 impl Archive {
     /// A record without messages, for reading a conversation of this source.
+    /// The record of a session that just started.
+    fn fresh(session: Session, resume: Option<ResumeRecord>) -> Result<Self> {
+        Ok(Self {
+            session,
+            draft: Draft::default(),
+            messages: Vec::new(),
+            progress: Default::default(),
+            queue: Vec::new(),
+            delivered_replies: Vec::new(),
+            context_usage: None,
+            next: 0,
+            next_review: 0,
+            resume,
+            imported_images: BTreeMap::new(),
+            native_images: BTreeMap::new(),
+            legacy_loaded: false,
+            copied_messages: 0,
+            binding: Some(thread_id()?),
+        })
+    }
+
     fn blank(source: &ResumeRecord) -> Self {
         Self {
             session: Session {
@@ -234,6 +257,7 @@ impl Archive {
                 imported: None,
                 outside: None,
                 program: None,
+                account_agent: false,
             },
             binding: None,
             draft: Draft::default(),
@@ -671,6 +695,16 @@ fn asking(provider: Provider) -> &'static [&'static str] {
     }
 }
 
+/// Where the record of a new session goes.
+fn new_archive(root: &Path, id: u64) -> Result<PathBuf> {
+    let path = root.join(DIRECTORY).join(format!("{id}.json"));
+    ensure!(
+        !crate::save::exists(&path)?,
+        "The session ID already exists"
+    );
+    Ok(path)
+}
+
 fn thread_id() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Could not create a session ID"))?;
@@ -747,28 +781,8 @@ impl Journal {
         process.session.label = Some(profile.label());
         process.session.cli = Some(profile);
         process.session.updated_at = process.updated_millis();
-        let record = Archive {
-            session: process.session.clone(),
-            draft: Draft::default(),
-            messages: Vec::new(),
-            progress: Default::default(),
-            queue: Vec::new(),
-            delivered_replies: Vec::new(),
-            context_usage: None,
-            next: 0,
-            next_review: 0,
-            resume,
-            imported_images: BTreeMap::new(),
-            native_images: BTreeMap::new(),
-            legacy_loaded: false,
-            copied_messages: 0,
-            binding: Some(thread_id()?),
-        };
-        let path = root.join(DIRECTORY).join(format!("{id}.json"));
-        ensure!(
-            !crate::save::exists(&path)?,
-            "The session ID already exists"
-        );
+        let record = Archive::fresh(process.session.clone(), resume)?;
+        let path = new_archive(root, id)?;
         let (process, journal) = Self::attach(process, path, record, hearing)?;
         journal.keep_tools(handed.map(|handed| handed.tools));
         journal.state.lock().unwrap().launch = launch;
@@ -819,6 +833,7 @@ impl Journal {
         check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
     ) -> Result<(Process, Self)> {
         let mut ready = Ready::check(root, id, archive(root, id)?, check_home)?;
+        ready.ordinary()?;
         // Without new ones the session keeps those it had.
         if let Some(record) = ready.record.resume.as_mut().filter(|_| !flags.is_empty()) {
             record.flags = flags;
@@ -835,6 +850,7 @@ impl Journal {
         check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
     ) -> Result<Option<found::Takeover>> {
         let ready = Ready::check(root, id, archive(root, id)?, check_home)?;
+        ready.ordinary()?;
         ensure!(
             ready.record.session.folder.is_dir(),
             "The folder of this conversation is gone, so it can’t continue here."
@@ -1185,6 +1201,8 @@ struct Ready {
     account: crate::local::Account,
     thread: String,
     program: PathBuf,
+    /// The command line that holds an account agent to looking.
+    view: Option<Vec<String>>,
 }
 
 impl Ready {
@@ -1195,7 +1213,8 @@ impl Ready {
         check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
     ) -> Result<Self> {
         ensure!(
-            record.session.id == id && record.session.agent_item(),
+            record.session.id == id
+                && (record.session.agent_item() || record.session.account_agent),
             "Choose an interactive agent"
         );
         ensure!(!is_hermes_archive(&record.session), HERMES_ARCHIVE_NOTICE);
@@ -1235,7 +1254,18 @@ impl Ready {
             account,
             thread,
             program,
+            view: None,
         })
+    }
+
+    /// The terminal of an account agent opens only through its account, which
+    /// holds it to looking.
+    fn ordinary(&self) -> Result<()> {
+        ensure!(
+            !self.record.session.account_agent,
+            "Open this conversation from its account."
+        );
+        Ok(())
     }
 
     fn start(self, root: &Path) -> Result<(Process, Journal)> {
@@ -1254,6 +1284,12 @@ impl Ready {
             );
         }
         let attaching = job.is_some();
+        let held = self.view.is_some();
+        // A screen that already runs has the rights it started with.
+        ensure!(
+            !(attaching && held),
+            "This conversation is open in another program."
+        );
         let mut args = self.arguments(job);
         let Self {
             id,
@@ -1263,6 +1299,7 @@ impl Ready {
             account,
             thread,
             program,
+            view: _,
         } = self;
         let (folder, path) = if let Some(copy) = copy {
             let folder = copy.provider_folder()?;
@@ -1295,13 +1332,13 @@ impl Ready {
         };
         let agent = (provider, account.home.as_path());
         // A screen of an agent that already runs takes no new options.
-        let handed = (!attaching)
+        let handed = (!attaching && !held)
             .then(|| tools::Tools::open(root, provider))
             .flatten();
         if let Some(handed) = &handed {
             tools::join(provider, &mut args, &handed.arguments);
         }
-        let hearing = if attaching {
+        let hearing = if attaching || held {
             requests::Hearing::terminal_only(record.next_review)
         } else {
             requests::Hearing::open(root, provider, &folder, record.next_review)
@@ -1317,6 +1354,7 @@ impl Ready {
             .or_else(|| Some(profile.label()));
         process.session.cli = Some(profile);
         process.session.background_job = record.session.background_job;
+        process.session.account_agent = record.session.account_agent;
         process.session.updated_at = process.updated_millis();
         record.session = process.session.clone();
         record.progress.forget_queue();
@@ -1329,6 +1367,9 @@ impl Ready {
     fn arguments(&self, job: Option<String>) -> Vec<String> {
         if let Some(job) = job {
             return vec!["attach".into(), job];
+        }
+        if let Some(view) = &self.view {
+            return account::resume_line(self.profile.provider, view, &self.thread);
         }
         let record = self.record.resume.as_ref().filter(|_| self.copy.is_none());
         let words: &[&str] = match self.profile.provider {

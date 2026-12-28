@@ -154,6 +154,7 @@ impl Change {
             next_follow_up,
             meeting_follow_ups,
             calendar_access,
+            account_agents,
         } = new;
         let mut change = Self::default();
         change.whole("next_task", &old.next_task, next_task)?;
@@ -188,6 +189,7 @@ impl Change {
             meeting_follow_ups,
         )?;
         change.map("calendar_access", &old.calendar_access, calendar_access)?;
+        change.map("account_agents", &old.account_agents, account_agents)?;
         inbox.changes(&old.inbox, &mut change)?;
         Ok(change)
     }

@@ -7,7 +7,7 @@ use std::{cmp::Reverse, time::Duration};
 /// Nobody looked at it for this long.
 const LEFT: Duration = Duration::from_secs(5 * 60);
 /// A window that shows it asks for the screen many times in this time.
-const LOOKING: Duration = Duration::from_secs(10);
+pub(super) const LOOKING: Duration = Duration::from_secs(10);
 /// How many of them can stay at once. An agent that someone typed into, or
 /// that has work, never counts.
 const MOST: usize = 6;

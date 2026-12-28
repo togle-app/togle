@@ -1,14 +1,15 @@
 //! A check on this computer that did not reach its account, and what someone
-//! can do about it from the page that says so. A check runs in the background,
-//! so no terminal is left from it. "Open terminal" starts a new one with the
-//! same profile and folder, and "Retry" runs the check once more.
+//! can do about it from the page that says so. A check runs in the background.
+//! "Open terminal" shows the account agent of that check, "Retry" runs the
+//! check once more, and a connected app with several accounts asks here which
+//! one the check reads.
 
 use crate::{theme::Palette, view::*};
 use taffy::prelude::AlignItems;
 use togle_session::{Provider, Service};
 
 /// Why there is no terminal to go back to, and what "Open terminal" does.
-pub const BACKGROUND: &str = "This check ran in the background without a terminal. Open terminal starts a new one with the same profile and folder, and Togle types nothing in it.";
+pub const BACKGROUND: &str = "This check ran in the background. Open terminal shows the agent of this account, in the same profile and folder. Mail and calendar tools are off in that terminal.";
 /// What a check says while it runs again.
 pub const CHECKING: &str = "Checking…";
 
@@ -20,10 +21,10 @@ pub fn reach(provider: Provider, github: bool) -> &'static str {
     }
     match provider {
         Provider::Codex => {
-            "A check can only use the read tools of the MCP servers in this profile’s Codex settings. Codex apps, plugins and project settings are off. A terminal can use those, so a connection that works there may still be unavailable to a check."
+            "A check can only use the read tools of the MCP servers in this profile’s Codex settings. Codex apps, plugins and project settings are off. An ordinary session can use those, so a connection that works there may still be unavailable to a check."
         }
         Provider::Claude => {
-            "A check can only use the read tools of the MCP servers that this profile’s settings list for this folder, and of known claude.ai connectors. Servers from plugins or from the folder’s .mcp.json are off. A terminal can use those, so a connection that works there may still be unavailable to a check."
+            "A check can only use the read tools of the MCP servers that this profile’s settings list for this folder, and of known claude.ai connectors. Servers from plugins or from the folder’s .mcp.json are off. An ordinary session can use those, so a connection that works there may still be unavailable to a check."
         }
         Provider::Hermes => "A check can only use the MCP servers in this profile’s settings.",
     }
@@ -68,6 +69,17 @@ pub struct Recovery {
     /// A terminal can open for it now.
     pub open: bool,
     pub retry: Retry,
+    /// The check waits until the person says which account it reads.
+    pub choose: Option<Choose>,
+}
+
+/// The accounts of a connected app. None of them is picked for the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choose {
+    /// A number for each one, and its address.
+    pub choices: Vec<(u64, String)>,
+    /// A press counts now.
+    pub ready: bool,
 }
 
 /// What someone presses on a failed check.
@@ -75,6 +87,8 @@ pub struct Recovery {
 pub enum Step {
     Terminal,
     Retry,
+    /// The check reads the account with this number.
+    Choose(u64),
     /// Shows how the check ran.
     Details,
 }
@@ -99,7 +113,19 @@ pub fn buttons<'a, A: Clone + 'a>(
             .label(format!("{words} {what} {}", one.name()))
     };
     let failure = one.failure;
+    let choices = one.choose.as_ref().map(|choose| {
+        let choices = choose.choices.iter().map(|(number, name)| {
+            btn(p, Look::Soft, format!("Use {name}"))
+                .px(12.)
+                .pad((7., 9.))
+                .label(format!("Use {name} for {}", one.name()))
+                .disabled(!choose.ready)
+                .on(on(Step::Choose(*number), failure))
+        });
+        row().wrap().gap(7.).kids(choices)
+    });
     let retry = match one.retry {
+        _ if choices.is_some() => None,
         Retry::Never => None,
         Retry::Checking => Some(
             small(Look::Soft, CHECKING, "for")
@@ -123,6 +149,7 @@ pub fn buttons<'a, A: Clone + 'a>(
         .align(AlignItems::STRETCH)
         .gap(6.)
         .maybe(note)
+        .maybe(choices)
         .kid(buttons)
 }
 

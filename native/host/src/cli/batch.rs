@@ -76,6 +76,7 @@ impl Batch {
                 agent_status: None,
                 working: true,
                 background_job: Some(job),
+                account_agent: false,
                 can_resume: false,
                 legacy_chat: false,
                 cli: Some(profile),

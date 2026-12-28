@@ -151,7 +151,7 @@ impl Window {
             return;
         };
         // A scheduled run has no terminal, only what it said.
-        if workspace.master.background_job.is_some() {
+        if workspace.master.scheduled_run() {
             return;
         }
         workspace.show_chat = false;

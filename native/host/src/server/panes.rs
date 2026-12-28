@@ -25,7 +25,7 @@ impl Host {
         if let Some(pid) = agent_pid {
             let row = &state.process.session;
             anyhow::ensure!(
-                row.pid == pid && row.agent_item() && row.cli.is_some(),
+                row.pid == pid && (row.agent_item() || row.account_agent) && row.cli.is_some(),
                 "The agent terminal changed. Choose Hand back again."
             );
         }

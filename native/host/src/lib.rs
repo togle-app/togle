@@ -290,6 +290,7 @@ pub struct Client {
     meeting_requests: bool,
     meeting_results: bool,
     source_links: bool,
+    account_agents: bool,
     voice: bool,
     take_over: bool,
     profile_choices: bool,
@@ -356,6 +357,7 @@ impl Client {
             meeting_requests: false,
             meeting_results: false,
             source_links: false,
+            account_agents: false,
             voice: false,
             take_over: false,
             profile_choices: false,
@@ -753,6 +755,11 @@ impl Client {
         self.compatible && self.meeting_results
     }
 
+    /// Each account has one agent whose terminal can be opened.
+    pub fn supports_account_agents(&self) -> bool {
+        self.compatible && self.account_agents
+    }
+
     /// A check can read one linked account that the person picks.
     pub fn supports_source_links(&self) -> bool {
         self.compatible && self.source_links
@@ -837,6 +844,7 @@ impl Client {
                 meeting_requests,
                 meeting_results,
                 source_links,
+                account_agents,
                 voice,
                 take_over,
                 profile_choices,
@@ -894,6 +902,7 @@ impl Client {
                 self.meeting_requests = *meeting_requests;
                 self.meeting_results = *meeting_results;
                 self.source_links = *source_links;
+                self.account_agents = *account_agents;
                 self.voice = *voice;
                 self.take_over = *take_over;
                 self.profile_choices = *profile_choices;

@@ -9,6 +9,7 @@ use togle_session::{
     github::GithubSource,
 };
 
+pub(crate) mod account_agents;
 mod agent_tasks;
 mod broken;
 mod checklist;
@@ -109,6 +110,9 @@ struct Records {
     /// Names the file on the disk when later changes stand beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     changes: Option<String>,
+    /// The terminal and conversations of each account agent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    account_agents: BTreeMap<String, account_agents::AccountAgent>,
     /// Schedules whose earlier runs go too once this is saved.
     #[serde(skip)]
     forgotten: Vec<u64>,
@@ -149,6 +153,7 @@ impl Records {
             next_follow_up: first,
             meeting_follow_ups: BTreeMap::new(),
             calendar_access: BTreeMap::new(),
+            account_agents: BTreeMap::new(),
             changes: None,
             forgotten: Vec::new(),
         }

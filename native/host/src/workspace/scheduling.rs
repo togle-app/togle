@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, TimeZone, Weekday};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::PoisonError;
 use std::time::{SystemTime, UNIX_EPOCH};
 use togle_session::{
@@ -431,7 +431,8 @@ impl Workspace {
         Some(job.version)
     }
 
-    pub fn due(&self, at: i64) -> Option<ScheduledJob> {
+    /// The check that is due first. The ones in `waits` let the others run.
+    pub fn due(&self, at: i64, waits: &BTreeSet<u64>) -> Option<ScheduledJob> {
         self.records
             .jobs
             .iter()
@@ -439,6 +440,7 @@ impl Workspace {
                 job.enabled
                     && job.next_at.is_some_and(|when| when <= at)
                     && !job.latest.as_ref().is_some_and(|run| run.state.active())
+                    && !waits.contains(&job.id)
             })
             .min_by_key(|job| job.next_at)
             .map(|job| self.display_job(job))
@@ -800,9 +802,9 @@ mod tests {
         assert_eq!(report.past_jobs[&first.id], schedule.title);
         assert_eq!(report.history[&first.id][0].id, run.id);
         assert_eq!(report.history[&first.id][0].session, Some(32));
-        assert_eq!(workspace.due(other.next_at.unwrap()).unwrap().id, other.id);
+        assert_eq!(workspace.due(other.next_at.unwrap(), &Default::default()).unwrap().id, other.id);
         workspace.remove_job(other.id, other.version)?;
-        assert!(workspace.due(other.next_at.unwrap()).is_none());
+        assert!(workspace.due(other.next_at.unwrap(), &Default::default()).is_none());
         assert!(
             !workspace
                 .scheduled_jobs(at)
@@ -931,9 +933,9 @@ mod tests {
         let job = workspace.save_job(None, None, schedule, stamp("2026-09-15T09:15:00Z"))?;
         let due = stamp("2026-09-15T09:16:00Z");
         assert_eq!(job.next_at, Some(due));
-        assert!(workspace.due(due - 1).is_none());
+        assert!(workspace.due(due - 1, &Default::default()).is_none());
         workspace.claim(job.id, job.version, due, true, None)?;
-        assert!(workspace.due(due).is_none());
+        assert!(workspace.due(due, &Default::default()).is_none());
         let next = workspace.scheduled_jobs(due).jobs[0].next_at;
         assert_eq!(next, Some(stamp("2026-09-22T09:16:00Z")));
         Ok(())
@@ -974,7 +976,7 @@ mod tests {
         let interrupted = job.latest.unwrap();
         assert_eq!(interrupted.id, run.id);
         assert_eq!(interrupted.state, JobState::Interrupted);
-        assert!(reopened.due(due).is_none());
+        assert!(reopened.due(due, &Default::default()).is_none());
         assert!(
             reopened
                 .claim(job.id, job.version, due, true, None)
@@ -982,7 +984,7 @@ mod tests {
         );
         let monday = stamp("2026-03-30T07:00:00Z");
         assert_eq!(job.next_at, Some(monday));
-        assert_eq!(reopened.due(monday).unwrap().id, job.id);
+        assert_eq!(reopened.due(monday, &Default::default()).unwrap().id, job.id);
     }
 
     #[test]

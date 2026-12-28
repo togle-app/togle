@@ -196,6 +196,9 @@ impl Host {
         skip: Option<String>,
     ) -> Result<JobRun> {
         self.verify_phone_job(id, version, at, !automatic && skip.is_none())?;
+        if !automatic && skip.is_none() {
+            self.free_account_terminal(id)?;
+        }
         if !automatic && !self.workspace.only_reads(id) {
             self.lets_agents_work()?;
         }
@@ -354,6 +357,7 @@ impl Host {
             return;
         }
         self.tell_from_github();
+        self.note_account_threads();
         #[cfg(feature = "reach-setup")]
         self.remote_signins.retain(|_, login| {
             login.active();
@@ -455,7 +459,8 @@ impl Host {
         if !self.control.known() {
             return;
         }
-        if let Some(job) = self.workspace.due(at) {
+        let waits = self.checks_that_wait(at);
+        if let Some(job) = self.workspace.due(at, &waits) {
             // Check delegation before requesting even an allowance refresh.
             // Dispatch validates it again after any asynchronous read.
             if !self.phone_job_current(job.id, job.version) {

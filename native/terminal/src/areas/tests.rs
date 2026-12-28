@@ -489,6 +489,7 @@ fn clearing_names_what_goes_and_the_kept_questions_stay_apart() {
 /// A failed check of this computer for an account, as the window tells of it.
 fn failed(account: &str, service: Service, job: u64) -> Recovery {
     Recovery {
+        choose: None,
         failure: Failure {
             job,
             run: 1,

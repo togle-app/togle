@@ -206,7 +206,8 @@ impl Host {
     pub(super) fn list_sessions(&self) -> Vec<Session> {
         let mut all = self.known_sessions();
         let removed = programs::removed();
-        all.retain(|session| !programs::belongs_to(session, &removed));
+        // An account agent shows only through its account.
+        all.retain(|session| !session.account_agent && !programs::belongs_to(session, &removed));
         all
     }
 
@@ -232,7 +233,7 @@ impl Host {
                 (session, thread)
             })
             .collect();
-        found::complete(&root, own, &starting)
+        found::complete(&root, own, &starting, &self.account_threads())
     }
 
     pub(super) fn own_sessions(&self) -> Vec<Session> {
