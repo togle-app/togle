@@ -216,9 +216,11 @@ impl Window {
             }
         }
         if self.primary.runs() && self.wants_keys.come(ctx) {
-            let active = self.active_pane;
-            let runs = self.pane(active).is_some_and(Pane::runs);
-            self.active_pane = if runs { active } else { PaneId::Primary };
+            // A shell can still be reconnecting. Its keys belong to that
+            // shell even while the agent beside it is ready.
+            if self.pane(self.active_pane).is_none_or(Pane::ended) {
+                self.active_pane = PaneId::Primary;
+            }
             self.focus_pane = Some(self.active_pane);
         }
     }
