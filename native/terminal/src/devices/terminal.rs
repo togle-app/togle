@@ -890,7 +890,9 @@ impl Pane {
         if response.clicked() {
             response.request_focus();
         }
-        if touched.rests {
+        // A keystroke can arrive while this pane is still settling. The
+        // program sees no later size-only update, so measure it now too.
+        if touched.rests || !touched.words.is_empty() {
             let grid = egui::UiBuilder::new().max_rect(touched.room);
             self.size = Some(canvas::fit(&ui.new_child(grid), true));
         }
