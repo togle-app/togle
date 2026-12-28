@@ -565,14 +565,50 @@ fn returned(app: &App, mut result: Value) -> Result<Value, Answer> {
             )
         });
     }
-    if !result["structuredContent"].is_null() {
-        return Ok(result["structuredContent"].take());
+    // Only an answer with named fields can be trimmed to what a report needs.
+    // It comes as such, or as JSON in a text.
+    let prose = || {
+        app.not(
+            "The {app} app answered in a form that Togle can’t trim, so Togle didn’t pass it to the agent.",
+        )
+    };
+    let fields = result.get_mut("structuredContent").map(Value::take);
+    let mut answer = match fields.unwrap_or_default() {
+        Value::Null => {
+            let parts = result["content"].as_array().ok_or_else(|| app.slow())?;
+            let texts = parts.iter().filter_map(|part| part["text"].as_str());
+            let values = texts
+                .map(serde_json::from_str::<Value>)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| prose())?;
+            // Parts without any text can't stand for an empty answer.
+            if values.is_empty() && !parts.is_empty() {
+                return Err(prose());
+            }
+            Value::Array(values)
+        }
+        fields => fields,
+    };
+    unpack(&mut answer);
+    match answer {
+        Value::String(_) => Err(prose()),
+        answer => Ok(answer),
     }
-    let parts = result["content"].as_array().ok_or_else(|| app.slow())?;
-    let texts = parts.iter().filter_map(|part| part["text"].as_str());
-    Ok(texts
-        .map(|text| serde_json::from_str(text).unwrap_or_else(|_| json!(text)))
-        .collect())
+}
+
+/// Some apps put JSON into a text field. It is trimmed like the rest.
+fn unpack(value: &mut Value) {
+    match value {
+        Value::Object(object) => object.values_mut().for_each(unpack),
+        Value::Array(values) => values.iter_mut().for_each(unpack),
+        Value::String(text) if text.trim_start().starts_with(['{', '[']) => {
+            if let Ok(mut inner) = serde_json::from_str(text) {
+                unpack(&mut inner);
+                *value = inner;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Takes out of an answer what no report needs, because the model gets the rest
@@ -611,14 +647,10 @@ fn trim(value: &mut Value) {
                         | "hangoutLink"
                 ) && !(snippet && name == "body")
             });
-            for value in object.values_mut() {
-                match value {
-                    Value::String(text) => text.truncate(text.floor_char_boundary(SNIPPET)),
-                    value => trim(value),
-                }
-            }
+            object.values_mut().for_each(trim);
         }
         Value::Array(values) => values.iter_mut().for_each(trim),
+        Value::String(text) => text.truncate(text.floor_char_boundary(SNIPPET)),
         _ => {}
     }
 }

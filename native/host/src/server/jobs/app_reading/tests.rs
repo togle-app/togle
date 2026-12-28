@@ -285,7 +285,8 @@ fn letters(rig: &Rig) {
     let letter = json!({"id": "m1", "thread_id": "t1", "from": "Ada <ada@example.org>",
         "to": "me@example.org", "subject": "Invoice", "snippet": "Please send the invoice.",
         "body": "THE WHOLE BODY", "link_id": "link-home"});
-    let long = json!({"id": "m2", "subject": "Long", "body": "y".repeat(5_000)});
+    let long = json!({"id": "m2", "subject": "Long", "body": "y".repeat(5_000),
+        "parts": ["z".repeat(5_000)]});
     rig.says(
         "call_gmail.search_emails",
         json!({"content": [], "structuredContent": {"emails": [letter, long]}}),
@@ -445,6 +446,9 @@ fn mail(rig: &mut Rig) -> Result<()> {
         assert!(!question.contains(hidden), "{hidden} in {question}");
     }
     assert!(!question.contains(&"y".repeat(700)));
+    assert!(!question.contains(&"z".repeat(700)));
+
+    answers_as_text(rig, job)?;
 
     // The mailbox says that it is another one.
     signed_in_as(rig, "stranger@example.org");
@@ -548,6 +552,41 @@ fn refusals(rig: &mut Rig, job: u64, both: &[Value]) -> Result<()> {
     assert!(rig.calls().is_empty());
     assert!(rig.noted("question.txt").contains("matching MCP service"));
     app_server(rig);
+    Ok(())
+}
+
+/// JSON that comes as a text is read and trimmed like named fields. Words that
+/// are no JSON reach neither the agent nor a history.
+fn answers_as_text(rig: &mut Rig, job: u64) -> Result<()> {
+    let letter = json!({"emails": [{"id": "m3", "subject": "As text", "to": "me@example.org",
+        "snippet": "Sent as a text.", "body": "THE WHOLE BODY", "link_id": "link-home"}]});
+    let text = |said: String| json!({"content": [{"type": "text", "text": said}]});
+    let wrapped = json!({"content": [], "structuredContent": {"result": letter.to_string()}});
+    for answer in [text(letter.to_string()), wrapped] {
+        rig.says("call_gmail.search_emails", answer);
+        let run = rig.run(job)?;
+        assert_eq!(run.state, JobState::Finished, "{run:?}");
+        let question = rig.noted("question.txt");
+        assert!(question.contains("Sent as a text."), "{question}");
+        for hidden in ["THE WHOLE BODY", "me@example.org", "link-", "\\\""] {
+            assert!(!question.contains(hidden), "{hidden} in {question}");
+        }
+    }
+    let prose = "From Ada: THE WHOLE BODY";
+    let in_fields = json!({"content": [], "structuredContent": prose});
+    let no_text = json!({"content": [{"type": "resource_link", "uri": "mail://m3"}]});
+    for answer in [text(prose.into()), in_fields, no_text] {
+        rig.says("call_gmail.search_emails", answer);
+        let run = rig.run(job)?;
+        assert_eq!(run.state, JobState::Failed, "{run:?}");
+        let notice = run.notice.unwrap_or_default();
+        assert!(notice.contains("Togle can’t trim"), "{notice}");
+        assert!(!notice.contains("THE WHOLE BODY"), "{notice}");
+        // No agent started, so there is no conversation that could keep it.
+        assert!(rig.noted("exec-words.txt").is_empty());
+        assert!(rig.noted("question.txt").is_empty());
+    }
+    letters(rig);
     Ok(())
 }
 
