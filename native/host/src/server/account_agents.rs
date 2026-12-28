@@ -1,6 +1,8 @@
-//! The account agent of a check: one terminal for each check, in its profile
-//! and folder. It stays out of the list of sessions, and its checks and the
-//! person take turns in it.
+//! The account agent of a check: one for each check, in its profile and
+//! folder. Where Togle keeps the conversation of the checks, the agent has a
+//! terminal that goes on with it. It stays out of the list of sessions, and its
+//! checks and the person take turns in it. A check whose agent holds mail or
+//! calendar tools keeps none, so there is nothing to open.
 
 use super::{Host, unused::LOOKING};
 use crate::{
@@ -21,6 +23,7 @@ pub(super) const CHECKING: &str =
 pub(super) const BUSY: &str =
     "This account’s terminal is working or has unsent text. Run the check when it rests.";
 pub(super) const GONE: &str = "Togle can’t open the saved conversation of this account agent again. Details still shows what each check said.";
+pub(super) const NO_CONVERSATION: &str = "There is no conversation to open for this check. Details shows what it said and how it ended.";
 pub(super) const STILL_WORKING: &str =
     "An account agent of this profile is still working. Try again when it rests.";
 
@@ -69,48 +72,40 @@ impl Host {
         self.workspace.source_identity(job.id, link.as_deref())
     }
 
-    /// "Open terminal": shows the terminal that the account has, or starts it
-    /// once. `again` gives up a conversation that can't open any more.
+    /// "Open terminal": shows the terminal that the account has, or goes on
+    /// with its conversation. `again` gives up one that can't open any more.
+    /// Where Togle keeps no conversation, nothing starts.
     pub(super) fn open_account_agent(&mut self, job: u64, again: bool) -> Result<Reply> {
         let job = self.workspace.check_job(job).context(NOT_A_CHECK)?;
         let key = key(&job);
-        let profile = local::scheduled_profile(&job.schedule.profile)?;
-        ensure!(profile.provider != Provider::Hermes, cli::NO_HERMES);
         // What a change of account leaves behind stays hidden.
         self.note_account_threads();
         let identity = self.identity(&job);
         let known = self.account_agent_of(&key, &identity)?;
-        if let Some(known) = &known
-            && !known.identity.differs(&identity)
-            && self.live_terminal(known.session)
-        {
+        let known = known.filter(|known| known.kept && !known.identity.differs(&identity));
+        let Some(known) = known else {
+            let words = NO_CONVERSATION.into();
+            return Ok(Reply::AccountAgent(Opened::NoConversation { words }));
+        };
+        if self.live_terminal(known.session) {
             return self.account_opened(&key);
         }
         ensure!(!self.checking(job.id), CHECKING);
+        let profile = local::scheduled_profile(&job.schedule.profile)?;
         let home = local::home(profile.provider, &profile.id)?;
         self.ensure_sign_in_idle(&home)?;
-        let folder = cli::account_folder(profile.provider, &job.schedule.folder)?;
-        let view = cli::view(profile.provider, &home, &folder)?;
+        let folder = cli::account_folder(&job.schedule.folder)?;
+        let view = cli::view(&home)?;
         let root = self.cli_ids.root()?.to_owned();
-        // Another account than the last one gets a history of its own.
-        let other = known
-            .as_ref()
-            .is_some_and(|known| known.identity.differs(&identity));
-        if let Some(known) = known.as_ref().filter(|_| !other) {
-            if !known.closed && Journal::account_resumable(&root, known.session) {
-                self.resume_account_terminal(&root, known.session, view)?;
-                return self.account_opened(&key);
-            }
-            if !again {
-                let words = GONE.into();
-                return Ok(Reply::AccountAgent(Opened::Gone { words }));
-            }
+        if !known.closed && Journal::account_resumable(&root, known.session) {
+            self.resume_account_terminal(&root, known.session, view)?;
+            return self.account_opened(&key);
         }
-        if let Some(known) = known.as_ref().filter(|_| other)
-            && self.live_terminal(known.session)
-        {
-            ensure!(self.rests_for_good(known.session, true), BUSY);
-            self.stop_terminal(known.session)?;
+        // One that nothing was ever said in has nothing to lose.
+        let empty = !known.closed && Journal::account_unwritten(&root, known.session);
+        if !again && !empty {
+            let words = GONE.into();
+            return Ok(Reply::AccountAgent(Opened::Gone { words }));
         }
         let provider = profile.provider;
         let program = local::executable(provider)
@@ -120,7 +115,7 @@ impl Host {
         let (process, journal) = Journal::open_account(
             &root,
             session,
-            profile.clone(),
+            profile,
             program,
             folder,
             job.id,
@@ -128,25 +123,10 @@ impl Host {
         )?;
         self.keep_journal(session, journal);
         self.insert(process)?;
-        let (mut former, threads) = known.as_ref().map_or_else(Default::default, |known| {
-            (known.former.clone(), known.threads.clone())
-        });
-        if let Some(known) = known.filter(|_| other) {
-            former.push(Former {
-                identity: known.identity,
-                session: known.session,
-            });
-        }
         let agent = AccountAgent {
             session,
-            job: job.id,
-            identity,
-            former,
             closed: false,
-            kept: false,
-            provider,
-            profile: profile.id,
-            threads,
+            ..known
         };
         self.workspace.keep_account_agent(&key, agent)?;
         self.account_opened(&key)
@@ -235,7 +215,7 @@ impl Host {
                 .filter(|&session| free && Journal::account_unwritten(&root, session));
         }
         let profile = local::scheduled_profile(&job.schedule.profile)?;
-        let folder = cli::account_folder(profile.provider, &job.schedule.folder)?;
+        let folder = cli::account_folder(&job.schedule.folder)?;
         let session = match unwritten {
             Some(session) => session,
             None => self.cli_ids.reserve()?,
@@ -361,7 +341,6 @@ impl Host {
             job: agent.job,
             session,
             check_waits,
-            kept: agent.kept,
         })
     }
 

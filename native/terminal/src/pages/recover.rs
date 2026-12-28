@@ -9,7 +9,7 @@ use taffy::prelude::AlignItems;
 use togle_session::{Provider, Service};
 
 /// Why there is no terminal to go back to, and what "Open terminal" does.
-pub const BACKGROUND: &str = "This check ran in the background. Open terminal shows the agent of this account, with the same CLI profile. Togle starts that terminal with mail and calendar tools off.";
+pub const BACKGROUND: &str = "This check ran in the background. Where Togle keeps its conversation, Open terminal shows it with the same CLI profile and with mail and calendar tools off.";
 /// What Togle can't hold to, which someone should know.
 pub const ACCESS: &str = "Changing permissions in that terminal, or resuming its conversation outside Togle, can give it more access.";
 /// What a check says while it runs again.

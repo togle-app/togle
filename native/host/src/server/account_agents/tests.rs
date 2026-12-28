@@ -1,7 +1,13 @@
-//! The account agent of a check, with a stand-in for Codex that keeps the
-//! conversations of checks as Codex does. Everything here is made up.
+//! The account agent of a check, with stand-ins for Codex and GitHub CLI. The
+//! first keeps the conversations of checks as Codex does. Everything here is
+//! made up.
 use super::*;
-use crate::{local, workspace::Workspace};
+use crate::{
+    cli::reading::links::{Account, Links},
+    github::tests::pretend,
+    local,
+    workspace::Workspace,
+};
 use anyhow::bail;
 use std::{
     env, fs,
@@ -10,14 +16,14 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use togle_session::{Action, AgentProfile, JobRun, JobState, ScheduledJob, Service};
+use togle_session::{Action, AgentProfile, JobRun, JobState, ScheduledJob, Service, Session};
 
 const CHILD: &str = "TOGLE_TEST_ACCOUNT_CHILD";
 /// The person at the window, and someone who types.
 const WINDOW: u64 = 1;
 
 /// Runs the test of this name again in a process of its own, with made-up data
-/// and the stand-in for Codex.
+/// and the stand-ins.
 fn isolated(name: &str, exercise: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     if let Some(root) = env::var_os(CHILD) {
         let root = PathBuf::from(root);
@@ -36,14 +42,19 @@ fn isolated(name: &str, exercise: impl FnOnce(&Path) -> Result<()>) -> Result<()
     fs::create_dir(&root)?;
     fs::write(root.join("isolated-test"), b"")?;
     let program = crate::cli::scripted::terminal_agent(dir.path())?;
+    let github = pretend(dir.path(), "pretend-gh");
+    // Nothing in the repository needs anyone.
+    fs::write(dir.path().join("mood.txt"), "quiet")?;
     let test = format!("server::account_agents::tests::{name}");
     let child = Command::new(env::current_exe()?)
         .args(["--exact", &test, "--nocapture"])
         .env(CHILD, &root)
         .env("TOGLE_NATIVE_DEV_DATA", &root)
         .env("TOGLE_NATIVE_CODEX", &program)
+        .env("TOGLE_NATIVE_GH", github)
         .env("TOGLE_NATIVE_FIND_AGENTS", "0")
         .env("TOGLE_NATIVE_SHARE_ALL", "0")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("TOGLE_NATIVE_UPDATE_GATE")
         .env_remove("TOGLE_NATIVE_SHARED_FOLDER")
         .status()?;
@@ -76,34 +87,39 @@ impl Made {
         let profile = local::save(Provider::Codex, None, "Work")?;
         let home = local::home(Provider::Codex, &profile.id)?;
         fs::write(home.join("auth.json"), b"{}")?;
-        let mut made = Self {
+        // A server for mail, so no check asks a Codex app.
+        fs::write(
+            home.join("config.toml"),
+            "[mcp_servers.mail]\ncommand = \"a\"\n",
+        )?;
+        fs::write(
+            home.join("fixture-report.txt"),
+            r#"{"jsonrpc":"2.0","id":"@id@","result":{"items":[]}}"#,
+        )?;
+        Ok(Self {
             host,
             root: root.to_owned(),
             profile,
             home,
-        };
-        made.answers("mail-one")?;
-        Ok(made)
+        })
     }
 
-    /// What the next check finds, for the mailbox with this ID.
-    fn answers(&mut self, mailbox: &str) -> Result<()> {
-        let report = format!(
-            r#"{{"jsonrpc":"2.0","id":"@id@","result":{{"tenantId":"{mailbox}","items":[]}}}}"#
-        );
-        fs::write(self.home.join("fixture-report.txt"), report)?;
-        Ok(())
-    }
-
-    fn connect(&mut self, project: &str) -> Result<u64> {
+    /// A check of this service in a project of its own. One of GitHub reads
+    /// through its CLI, so its agent holds no tools.
+    fn connect(&mut self, service: Service, project: &str) -> Result<u64> {
         let folder = self.root.join(project);
         fs::create_dir_all(&folder)?;
-        let profile = self.profile.clone();
+        let repository = (service == Service::Github).then(|| "acme/app".to_owned());
         let now = crate::workspace::now();
-        let job = self
-            .host
-            .workspace
-            .connect_service(profile, Service::Email, folder, true, now)?;
+        let job = self.host.workspace.connect_for(
+            self.profile.clone(),
+            service,
+            folder,
+            true,
+            now,
+            None,
+            repository,
+        )?;
         Ok(job.id)
     }
 
@@ -126,17 +142,56 @@ impl Made {
         }
     }
 
-    fn check(&mut self, job: u64) -> Result<JobRun> {
-        let run = self.start(job)?;
+    fn over(&mut self, job: u64, run: u64) -> Result<()> {
         wait(
             || {
                 self.host.tick_jobs();
                 let latest = self.job(job).ok().and_then(|job| job.latest);
-                latest.is_some_and(|latest| latest.id == run.id && !latest.state.active())
+                latest.is_some_and(|latest| latest.id == run && !latest.state.active())
             },
             "the check",
+        )
+    }
+
+    /// Runs the check to its end, which has to be a good one.
+    fn check(&mut self, job: u64) -> Result<()> {
+        let run = self.start(job)?;
+        self.over(job, run.id)?;
+        let run = self.job(job)?.latest.context("No run")?;
+        ensure!(run.state == JobState::Finished, "{:?}", run.notice);
+        Ok(())
+    }
+
+    /// A check as one through a Codex app ends: Codex kept its conversation
+    /// in the folder where Togle's checks work.
+    fn kept(&mut self, job: u64, other: bool) -> Result<String> {
+        let (_, run) = self
+            .host
+            .account_run(job, Provider::Codex)
+            .context("No check")?;
+        let mut bytes = [0; 6];
+        getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("No number"))?;
+        let end: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let thread = format!("01a2998d-f4e2-7190-b4eb-{end}");
+        let folder = cli::account_folder(&self.job(job)?.schedule.folder)?.canonicalize()?;
+        let sessions = self.home.join("sessions/2026/12/21");
+        fs::create_dir_all(&sessions)?;
+        let meta = serde_json::json!({"type":"session_meta","payload":{"id":thread,
+            "timestamp":"2026-12-21T10:00:00Z","source":"exec","originator":"codex_exec",
+            "thread_source":"user","cwd":folder}});
+        fs::write(
+            sessions.join(format!("rollout-2026-12-21T10-00-00-{thread}.jsonl")),
+            format!("{meta}\n"),
         )?;
-        self.job(job)?.latest.context("No run")
+        self.host.check_is_over(Over {
+            job,
+            run,
+            thread: Some(thread.clone()),
+            failed: false,
+            other,
+            kept: Some(true),
+        });
+        Ok(thread)
     }
 
     fn ask(&mut self, job: u64, again: bool) -> Result<Opened> {
@@ -145,15 +200,27 @@ impl Made {
             .request(WINDOW, Action::OpenAccountAgent { job, again })?
         {
             Reply::AccountAgent(opened) => Ok(opened),
-            _ => bail!("No terminal"),
+            _ => bail!("No answer"),
         }
     }
 
     fn open(&mut self, job: u64) -> Result<Session> {
         match self.ask(job, false)? {
             Opened::Open { row } => Ok(row.session),
-            Opened::Gone { words } => bail!("{words}"),
+            Opened::Gone { words } | Opened::NoConversation { words } => bail!("{words}"),
         }
+    }
+
+    fn nothing_to_open(&mut self, job: u64) -> Result<()> {
+        let launches = self.launches();
+        for _ in 0..3 {
+            let Opened::NoConversation { words } = self.ask(job, false)? else {
+                bail!("A terminal opened");
+            };
+            ensure!(words == NO_CONVERSATION);
+        }
+        ensure!(self.launches() == launches, "Something started");
+        Ok(())
     }
 
     /// How this launch was started, once the program wrote it down.
@@ -175,6 +242,7 @@ impl Made {
         )
     }
 
+    /// Every program that was started: each writes down how.
     fn launches(&self) -> usize {
         let files = fs::read_dir(&self.home).into_iter().flatten().flatten();
         files
@@ -207,6 +275,19 @@ impl Made {
             .iter()
             .any(|row| row.id == session || row.account_agent)
     }
+
+    /// The person picked this mailbox for the check.
+    fn picks(&self, job: u64, link: &str) -> Result<()> {
+        let account = Account {
+            link: link.into(),
+            address: format!("{link}@example.org"),
+            name: format!("{link}@example.org"),
+            tenant: format!("app-{link}"),
+            ..Account::default()
+        };
+        let owner = format!("{}|email", self.profile.schedule_key());
+        Links::new(&self.root).bind(job, &owner, account)
+    }
 }
 
 fn error(result: Result<impl Sized>) -> String {
@@ -219,9 +300,8 @@ fn checks_and_the_terminal_share_one_agent_and_conversation() -> Result<()> {
         "checks_and_the_terminal_share_one_agent_and_conversation",
         |root| {
             let mut made = Made::new(root)?;
-            let job = made.connect("Project")?;
-            let run = made.check(job)?;
-            assert_eq!(run.state, JobState::Finished, "{:?}", run.notice);
+            let job = made.connect(Service::Github, "Project")?;
+            made.check(job)?;
             let rows = made.host.account_agent_rows();
             assert_eq!(rows.len(), 1);
             let session = rows[0].session.clone();
@@ -245,14 +325,14 @@ fn checks_and_the_terminal_share_one_agent_and_conversation() -> Result<()> {
             // Retry ends a terminal that rests, and the check goes on in its
             // conversation.
             made.rests(shown.id)?;
-            let run = made.check(job)?;
-            assert_eq!(run.state, JobState::Finished, "{:?}", run.notice);
+            made.check(job)?;
             assert!(!made.host.live_terminal(shown.id));
             let conversations = made.conversations();
             assert_eq!(conversations.len(), 1);
             assert_eq!(conversations[0].matches("user_message").count(), 2);
+            let resume = Action::ResumeCli { session: shown.id };
             assert_eq!(
-                error(made.host.request(WINDOW, Action::ResumeCli { session: shown.id })),
+                error(made.host.request(WINDOW, resume)),
                 "Open this conversation from its account."
             );
             let again = made.open(job)?;
@@ -268,19 +348,12 @@ fn checks_and_the_terminal_share_one_agent_and_conversation() -> Result<()> {
 fn a_check_and_the_person_take_turns() -> Result<()> {
     isolated("a_check_and_the_person_take_turns", |root| {
         let mut made = Made::new(root)?;
-        let job = made.connect("Project")?;
+        let job = made.connect(Service::Github, "Project")?;
         made.check(job)?;
         // Nothing opens while a check runs.
         let run = made.start(job)?;
         assert_eq!(error(made.open(job)), CHECKING);
-        wait(
-            || {
-                made.host.tick_jobs();
-                let latest = made.job(job).ok().and_then(|job| job.latest);
-                latest.is_some_and(|latest| latest.id == run.id && !latest.state.active())
-            },
-            "the check",
-        )?;
+        made.over(job, run.id)?;
 
         let shown = made.open(job)?;
         made.rests(shown.id)?;
@@ -291,14 +364,13 @@ fn a_check_and_the_person_take_turns() -> Result<()> {
             Reply::Acquired { next_input } => next_input,
             _ => bail!("No input"),
         };
-        made.host.request(
-            WINDOW,
-            Action::Input {
-                session: shown.id,
-                sequence: next,
-                bytes: b"half a thought".to_vec(),
-            },
-        )?;
+        let typed = |sequence, bytes: Vec<u8>| Action::Input {
+            session: shown.id,
+            sequence,
+            bytes,
+        };
+        made.host
+            .request(WINDOW, typed(next, b"half a thought".to_vec()))?;
         wait(
             || !made.host.rests_for_good(shown.id, true),
             "the typed words",
@@ -307,24 +379,54 @@ fn a_check_and_the_person_take_turns() -> Result<()> {
         let due = made.job(job)?.next_at.context("No next check")? + 1;
         assert!(made.host.checks_that_wait(due).contains(&job));
         assert!(made.host.live_terminal(shown.id));
-        let rows = made.host.account_agent_rows();
-        assert!(!rows[0].check_waits, "the next one is not due yet");
 
         // Nobody looks and the prompt is empty again, so the check gets it.
-        made.host.request(
-            WINDOW,
-            Action::Input {
-                session: shown.id,
-                sequence: next + 1,
-                bytes: b"\x7f".repeat(14),
-            },
-        )?;
+        made.host
+            .request(WINDOW, typed(next + 1, b"\x7f".repeat(14)))?;
         made.host
             .request(WINDOW, Action::Release { session: shown.id })?;
         made.rests(shown.id)?;
+        wait(
+            || made.host.rests_for_good(shown.id, false),
+            "nobody to look",
+        )?;
         assert!(made.host.checks_that_wait(due).contains(&job));
         assert!(!made.host.live_terminal(shown.id));
         assert!(made.host.checks_that_wait(due).is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn a_check_that_holds_tools_opens_nothing() -> Result<()> {
+    isolated("a_check_that_holds_tools_opens_nothing", |root| {
+        let mut made = Made::new(root)?;
+        let job = made.connect(Service::Email, "Project")?;
+        made.nothing_to_open(job)?;
+        made.check(job)?;
+        made.nothing_to_open(job)?;
+        assert!(made.conversations().is_empty());
+        assert!(made.host.account_agent_rows().is_empty());
+
+        // An agent of Claude Code keeps no conversation of a check either.
+        let claude = local::save(Provider::Claude, None, "Home")?;
+        let folder = root.join("Claude");
+        fs::create_dir_all(&folder)?;
+        let now = crate::workspace::now();
+        let other = made
+            .host
+            .workspace
+            .connect_service(claude, Service::Email, folder, false, now)?;
+        made.nothing_to_open(other.id)?;
+
+        // A conversation from before stays while a check keeps none.
+        let thread = made.kept(job, false)?;
+        let shown = made.open(job)?;
+        assert!(made.launched(&shown)?.contains(&thread));
+        made.rests(shown.id)?;
+        made.check(job)?;
+        made.nothing_to_open(job)?;
+        assert_eq!(made.host.account_threads().len(), 1);
         Ok(())
     })
 }
@@ -334,46 +436,55 @@ fn each_check_and_each_account_keeps_its_own_history() -> Result<()> {
     isolated("each_check_and_each_account_keeps_its_own_history", |root| {
         let mut made = Made::new(root)?;
         // Both checks have the same title.
-        let one = made.connect("One")?;
-        let two = made.connect("Two")?;
+        let one = made.connect(Service::Email, "One")?;
+        let two = made.connect(Service::Email, "Two")?;
         assert_eq!(made.job(one)?.schedule.title, made.job(two)?.schedule.title);
-        made.check(one)?;
-        made.answers("mail-two")?;
-        made.check(two)?;
-        assert_eq!(made.conversations().len(), 2);
+        made.picks(one, "ada")?;
+        made.picks(two, "bo")?;
+        let first_thread = made.kept(one, false)?;
+        let second_thread = made.kept(two, false)?;
         let first = made.open(one)?;
         let second = made.open(two)?;
         assert_ne!(first.id, second.id);
+        assert!(made.launched(&first)?.contains(&first_thread));
+        assert!(made.launched(&second)?.contains(&second_thread));
+        // Another press and another run of the same account keep the agent.
+        assert_eq!(made.open(one)?.pid, first.pid);
 
         // The same title again, for another account, is another agent.
         made.rests(second.id)?;
         made.host.stop_terminal(second.id)?;
         let version = made.job(two)?.version;
-        made.host.request(
-            WINDOW,
-            Action::RemoveScheduledJob { id: two, version },
-        )?;
-        let again = made.connect("Two")?;
-        made.answers("mail-three")?;
-        made.check(again)?;
-        let third = made.open(again)?;
-        assert!(![first.id, second.id].contains(&third.id));
-        let resumed = made.launched(&third)?;
-        let old = made.host.account_threads();
-        assert_eq!(old.len(), 3, "the removed check's conversation stays hidden");
-        assert!(old.iter().filter(|one| resumed.contains(&one.thread)).count() == 1);
-
-        // Another verified account on the same check starts a history of its
-        // own, and the earlier one stays with its owner.
         made.host
-            .workspace
-            .verified_for_test(one, "another-account")?;
+            .request(WINDOW, Action::RemoveScheduledJob { id: two, version })?;
+        let again = made.connect(Service::Email, "Two")?;
+        made.picks(again, "cy")?;
+        made.nothing_to_open(again)?;
+        made.kept(again, false)?;
+        assert_ne!(made.open(again)?.id, second.id);
+        assert_eq!(
+            made.host.account_threads().len(),
+            3,
+            "the removed check's conversation stays hidden"
+        );
+
+        // Another mailbox on the same check has a history of its own, and the
+        // earlier one stays with its owner.
         made.rests(first.id)?;
+        made.host.stop_terminal(first.id)?;
+        made.picks(one, "di")?;
+        made.nothing_to_open(one)?;
+        let new_thread = made.kept(one, false)?;
         let fresh = made.open(one)?;
         assert_ne!(fresh.id, first.id);
-        assert!(!made.host.live_terminal(first.id));
-        assert!(!made.launched(&fresh)?.contains(" resume "));
-        assert!(!made.listed(first.id));
+        assert!(made.launched(&fresh)?.contains(&new_thread));
+        assert!(!made.listed(first.id) && !made.listed(fresh.id));
+        made.rests(fresh.id)?;
+        made.picks(one, "ada")?;
+        let back = made.open(one)?;
+        assert_eq!(back.id, first.id);
+        assert!(made.launched(&back)?.contains(&first_thread));
+        assert!(!made.host.live_terminal(fresh.id));
         Ok(())
     })
 }
@@ -384,11 +495,9 @@ fn a_check_that_finds_another_account_closes_the_conversation() -> Result<()> {
         "a_check_that_finds_another_account_closes_the_conversation",
         |root| {
             let mut made = Made::new(root)?;
-            let job = made.connect("Project")?;
-            made.check(job)?;
-            made.answers("mail-two")?;
-            let run = made.check(job)?;
-            assert_eq!(run.state, JobState::Failed);
+            let job = made.connect(Service::Email, "Project")?;
+            made.kept(job, false)?;
+            made.kept(job, true)?;
             let launches = made.launches();
             let Opened::Gone { words } = made.ask(job, false)? else {
                 bail!("It opened the mixed conversation");
@@ -404,7 +513,7 @@ fn a_check_that_finds_another_account_closes_the_conversation() -> Result<()> {
 fn a_lost_conversation_starts_again_only_when_asked() -> Result<()> {
     isolated("a_lost_conversation_starts_again_only_when_asked", |root| {
         let mut made = Made::new(root)?;
-        let job = made.connect("Project")?;
+        let job = made.connect(Service::Github, "Project")?;
         made.check(job)?;
         fs::remove_dir_all(made.home.join("sessions"))?;
         let launches = made.launches();
@@ -416,6 +525,17 @@ fn a_lost_conversation_starts_again_only_when_asked() -> Result<()> {
             bail!("It did not start again");
         };
         assert_eq!(made.open(job)?.pid, row.session.pid);
+        let line = made.launched(&row.session)?;
+        assert!(line.starts_with("--no-daemon --sandbox read-only "), "{line}");
+
+        // Nothing was said in it, so it starts again without a question.
+        made.rests(row.session.id)?;
+        made.host.stop_terminal(row.session.id)?;
+        wait(
+            || !made.host.live_terminal(row.session.id),
+            "the end of the terminal",
+        )?;
+        assert_ne!(made.open(job)?.pid, row.session.pid);
         Ok(())
     })
 }
@@ -426,7 +546,7 @@ fn removing_the_profile_waits_for_its_agent_and_forgets_it() -> Result<()> {
         "removing_the_profile_waits_for_its_agent_and_forgets_it",
         |root| {
             let mut made = Made::new(root)?;
-            let job = made.connect("Project")?;
+            let job = made.connect(Service::Github, "Project")?;
             made.check(job)?;
             let shown = made.open(job)?;
             made.rests(shown.id)?;
@@ -437,10 +557,8 @@ fn removing_the_profile_waits_for_its_agent_and_forgets_it() -> Result<()> {
             assert!(made.host.request(WINDOW, delete.clone()).is_err());
             assert!(made.host.live_terminal(shown.id));
             let version = made.job(job)?.version;
-            made.host.request(
-                WINDOW,
-                Action::RemoveScheduledJob { id: job, version },
-            )?;
+            made.host
+                .request(WINDOW, Action::RemoveScheduledJob { id: job, version })?;
             made.host.request(WINDOW, delete)?;
             assert!(!made.host.live_terminal(shown.id));
             assert_eq!(made.host.workspace.account_agents().count(), 0);

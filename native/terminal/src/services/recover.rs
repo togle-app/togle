@@ -38,8 +38,6 @@ pub(crate) const GONE: &str =
     "The CLI profile of this check is gone from this computer, so no terminal was opened.";
 pub(super) const OLDER: &str =
     "The Togle host that runs now is older and has no account agent terminal.";
-pub(super) const HERMES: &str =
-    "Hermes has no account agent terminal. Details shows what each check said.";
 
 /// The accounts that the person has to pick one of.
 struct Asks<'a> {
@@ -155,13 +153,9 @@ impl ServicePanel {
         })
     }
 
-    /// Why no account agent terminal can open for this check.
-    fn no_terminal(&self, job: &ScheduledJob) -> Option<&'static str> {
-        if self.older_host {
-            return Some(OLDER);
-        }
-        let provider = AgentProfile::scheduled_provider(&job.schedule.profile);
-        (provider == Provider::Hermes).then_some(HERMES)
+    /// Why no account agent terminal can open at all.
+    fn no_terminal(&self) -> Option<&'static str> {
+        self.older_host.then_some(OLDER)
     }
 
     fn recovery(&self, job: &ScheduledJob) -> Option<Recovery> {
@@ -199,7 +193,7 @@ impl ServicePanel {
             Retry::Ready
         };
         let refused = self.refusal.as_ref().filter(|(id, _)| *id == job.id);
-        let cannot = self.no_terminal(job);
+        let cannot = self.no_terminal();
         let note = refused.map(|(_, words)| words.as_str()).or(cannot);
         let choose = asks.filter(|_| !checking).map(|asks| Choose {
             keeps: keeps(job, service),
@@ -241,7 +235,7 @@ impl ServicePanel {
         if self.access(job) == Some(Issue::Identity) {
             return Err(ACCOUNT);
         }
-        if let Some(words) = self.no_terminal(job) {
+        if let Some(words) = self.no_terminal() {
             return Err(words);
         }
         Ok(ServiceDestination::Setup {

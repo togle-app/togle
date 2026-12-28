@@ -201,6 +201,24 @@ fn codex_lists_what_a_person_started_and_skips_its_helpers() {
 }
 
 #[test]
+fn what_togle_checks_work_in_is_never_listed() {
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Codex);
+    let data = crate::codex::dev_home().unwrap();
+    let write_in = |thread: &str, words: &str, cwd: PathBuf| {
+        let name = format!("rollout-2026-12-20T10-00-00-{thread}.jsonl");
+        let meta = json!({"type": "session_meta", "payload": {"id": thread, "source": "cli",
+            "cwd": cwd, "timestamp": "2026-12-20T10:00:00Z"}});
+        let asked = json!({"type": "event_msg",
+            "payload": {"type": "user_message", "message": words}});
+        write(&folder.join("sessions/2026/12/20").join(name), &[meta, asked]);
+    };
+    write_in(ONE, "Read the mail", data.join("reading"));
+    write_in(TWO, "Paint the fence", data.join("readings"));
+    assert_eq!(titles(&home.look()), ["Paint the fence"]);
+}
+
+#[test]
 fn a_look_each_minute_asks_about_the_whole() {
     let (tell, looks) = std::sync::mpsc::channel();
     let (mut finder, start) = (Finder::default(), Instant::now());

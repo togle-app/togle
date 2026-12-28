@@ -13,7 +13,8 @@ use togle_session::{Provider, ScheduledJob};
 /// fingerprints, never an address.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Identity {
-    /// The linked account that the person picked.
+    /// The linked account of an app, or the repository, that the person
+    /// picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
     /// The account that the last verified check read.
@@ -126,22 +127,13 @@ impl Workspace {
 impl Workspace {
     /// `link` stands for the account of an app that the person picked.
     pub(crate) fn source_identity(&self, job: u64, link: Option<&str>) -> Identity {
-        let link = link.map(fingerprint);
-        // A GitHub check reads one repository.
-        let repository = || self.records.github.get(&job).map(|source| &source.repository);
-        let account = self.records.bindings.get(&job).or_else(repository);
+        // A GitHub check reads the repository that the person picked.
+        let github = self.records.github.get(&job);
+        let link = link.or(github.map(|source| source.repository.as_str()));
         Identity {
-            link,
-            account: account.map(|binding| fingerprint(binding)),
+            link: link.map(fingerprint),
+            account: self.records.bindings.get(&job).map(|one| fingerprint(one)),
         }
-    }
-
-    /// As a check does that verified this account.
-    #[cfg(test)]
-    pub(crate) fn verified_for_test(&mut self, job: u64, account: &str) -> Result<()> {
-        let mut records = self.records.clone();
-        records.bindings.insert(job, account.to_owned());
-        self.replace(records)
     }
 
     /// The check of an account with this number.
