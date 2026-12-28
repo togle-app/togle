@@ -47,6 +47,7 @@ fn says(beside: &mut Beside, status: AgentStatus) {
         helps: false,
         history: 0,
         yolo: None,
+        usage: None,
         offer: Some(offer(&["a", "b"])),
         agent_status: Some(status),
     }));

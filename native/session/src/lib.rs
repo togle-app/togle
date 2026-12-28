@@ -3450,6 +3450,9 @@ pub struct PairedTerminalView {
     /// The agent leading this group, including when viewing a sibling shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_status: Option<AgentStatus>,
+    /// Token, context and account limit figures when shared by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
     pub panes: Option<Vec<SharedTerminalPane>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_token: Option<String>,

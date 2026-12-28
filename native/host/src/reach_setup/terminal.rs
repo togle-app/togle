@@ -119,6 +119,7 @@ pub(crate) struct View {
 pub(crate) struct TerminalAccess<'a> {
     pub input: bool,
     pub yolo: bool,
+    pub agent_usage: bool,
     pub agents: &'a BTreeMap<u64, Journal>,
 }
 
@@ -694,6 +695,17 @@ impl Terminals {
             };
             lease.activity = Some(status);
             beside["agentStatus"] = json!(status);
+            if access.agent_usage
+                && lease.session == lease.primary
+                && let Some(journal) = access.agents.get(&lease.primary)
+                && let Some(usage) = journal.cached_usage()
+                && (usage.session_tokens.is_some()
+                    || usage.context.is_some()
+                    || usage.primary.is_some()
+                    || usage.secondary.is_some())
+            {
+                beside["usage"] = json!(usage);
+            }
         }
         if peer.pass.role == DeviceKind::Computer {
             // Files for this terminal can come here. Their paths go back.
@@ -833,8 +845,13 @@ impl Terminals {
             lease.view.device != peer.pass.keys.device || lease.view.connection == peer.connection
         });
         ensure!(self.leases.len() < 16, "Too many remote terminals are open");
+        // Allow different paired devices/connections (e.g. phone and desktop)
+        // to attach to the same terminal simultaneously. Only prevent a single
+        // connection from opening duplicate leases on the same pane.
         ensure!(
-            !self.leases.values().any(|lease| lease.session == session),
+            !self.leases.values().any(|lease| lease.session == session
+                && lease.view.device == peer.pass.keys.device
+                && lease.view.connection == peer.connection),
             "Another paired view is using this terminal"
         );
         let mut random = [0; 16];

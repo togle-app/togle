@@ -183,7 +183,89 @@ impl Counter {
             *self = Self::default();
         }
         self.checked = now;
-        if !self.incomplete && self.size == size && self.modified == modified {
+        if provider != Provider::Antigravity
+            && !self.incomplete
+            && self.size == size
+            && self.modified == modified
+        {
+            return Ok(());
+        }
+        if provider == Provider::Grok {
+            self.created = created;
+            self.size = size;
+            self.modified = None;
+            self.incomplete = true;
+            self.charges.clear();
+            if size > MAX_RECORD as u64 || size > *budget {
+                self.partial = true;
+                return Ok(());
+            }
+            *budget -= size;
+            let mut text = String::new();
+            file.take(MAX_RECORD as u64).read_to_string(&mut text)?;
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                let sid = value["sessionId"].as_str().unwrap_or(id);
+                if let Some(turns) = value["turns"].as_array() {
+                    for turn in turns {
+                        if let (Some(at), Some(tokens)) = (
+                            timestamp(&turn["endedAt"]),
+                            turn["totalTokens"].as_u64(),
+                        ) {
+                            let n = turn["turnNumber"].as_u64().unwrap_or(0);
+                            include(
+                                &mut self.charges,
+                                format!("grok:{sid}:{n}"),
+                                Charge { at, tokens },
+                            );
+                        }
+                    }
+                }
+            }
+            self.incomplete = false;
+            self.modified = modified;
+            return Ok(());
+        }
+        if provider == Provider::Antigravity {
+            let wal = path.with_extension("db-wal");
+            let wal_active = fs::metadata(&wal).is_ok_and(|meta| meta.len() > 0);
+            if !wal_active
+                && !self.incomplete
+                && self.size == size
+                && self.modified == modified
+            {
+                return Ok(());
+            }
+            self.created = created;
+            self.size = size;
+            self.modified = None;
+            self.incomplete = true;
+            self.charges.clear();
+            let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let db = rusqlite::Connection::open_with_flags(path, flags)
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            let _ = db.busy_timeout(std::time::Duration::from_millis(50));
+            let mut query = db
+                .prepare(
+                    "SELECT idx, metadata FROM steps
+                     WHERE step_type=15 AND status=3 AND metadata IS NOT NULL
+                     AND length(metadata)<=65536",
+                )
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            let rows = query
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            for row in rows.flatten() {
+                if let Some((Some(at), tokens, _)) = crate::cli::agy_step_usage(&row.1) {
+                    include(
+                        &mut self.charges,
+                        format!("agy:{id}:{}", row.0),
+                        Charge { at, tokens },
+                    );
+                }
+            }
+            self.incomplete = false;
+            self.modified = modified;
             return Ok(());
         }
         self.created = created;
@@ -353,11 +435,33 @@ impl Files {
                     Provider::Claude if depth == 1 && is_uuid(name) => {
                         self.walk(&path.join("subagents"), provider, 0, Some(name))
                     }
+                    Provider::Grok if depth == 2 => self.walk(&path, provider, 1, None),
+                    Provider::Grok if depth == 1 && is_uuid(name) => {
+                        self.walk(&path, provider, 0, Some(name))
+                    }
                     _ => {}
                 }
                 continue;
             }
-            if !metadata.is_file() || (provider == Provider::Claude && depth == 2) {
+            if !metadata.is_file() || (matches!(provider, Provider::Claude | Provider::Grok) && depth == 2) {
+                continue;
+            }
+            if provider == Provider::Grok {
+                if depth == 0
+                    && name == "usage.json"
+                    && let Some(id) = parent
+                {
+                    self.found.push((path.clone(), id.into()));
+                }
+                continue;
+            }
+            if provider == Provider::Antigravity {
+                let lower = name.to_ascii_lowercase();
+                if let Some(stem) = lower.strip_suffix(".db")
+                    && is_uuid(stem)
+                {
+                    self.found.push((path.clone(), name[..36].into()));
+                }
                 continue;
             }
             let lower = name.to_ascii_lowercase();
@@ -505,6 +609,8 @@ impl Index {
                 files.walk(&home.join("archived_sessions"), provider, 0, None);
             }
             Provider::Claude => files.walk(&home.join("projects"), provider, 2, None),
+            Provider::Grok => files.walk(&home.join("sessions"), provider, 2, None),
+            Provider::Antigravity => files.walk(&home.join("conversations"), provider, 0, None),
             _ => {}
         }
         let since = now.saturating_sub(WEEK);
@@ -517,11 +623,18 @@ impl Index {
                 files.partial = true;
                 break;
             }
-            if fs::metadata(&path)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .is_some_and(|d| d.as_secs() < since.max(0) as u64)
+            let recent_wal = provider == Provider::Antigravity
+                && fs::metadata(path.with_extension("db-wal"))
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .is_some_and(|d| d.as_secs() >= since.max(0) as u64);
+            if !recent_wal
+                && fs::metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .is_some_and(|d| d.as_secs() < since.max(0) as u64)
             {
                 continue;
             }

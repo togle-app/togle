@@ -83,11 +83,14 @@ fn console_children(home: &Path, file: &Path, root: &str) -> Option<HashSet<Stri
         let Some(child) = header(home, &path, &id) else {
             return;
         };
-        if child["session_id"] == root
-            && let Some(parent) =
+        if child["session_id"] == root {
+            if crate::cli::resume::is_guardian_review(&child) {
+                workers.insert(id);
+            } else if let Some(parent) =
                 child["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str()
-        {
-            parents.insert(id, parent.to_owned());
+            {
+                parents.insert(id, parent.to_owned());
+            }
         }
     });
     // A complete chain to this root is required, including nested workers.

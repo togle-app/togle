@@ -154,7 +154,7 @@ impl Figures {
         }
     }
 
-    pub(in crate::cli) fn grok(&mut self, summary: &Value, signals: &Value) {
+    pub(in crate::cli) fn grok(&mut self, summary: &Value, signals: &Value, usage: &Value) {
         if let Some(model) = model_name(&summary["current_model_id"])
             .or_else(|| model_name(&signals["primaryModelId"]))
         {
@@ -164,10 +164,25 @@ impl Figures {
                 fast: false,
             });
         }
+        if let Some(total) = usage["session"]["totalTokens"].as_u64() {
+            self.total = Some(total);
+        }
         if let Some(used) = signals["contextTokensUsed"].as_u64() {
             self.context = Some(Context {
                 used: Some(used),
                 capacity: signals["contextWindowTokens"].as_u64().unwrap_or(0),
+            });
+        }
+    }
+
+    pub(in crate::cli) fn agy(&mut self, total: u64, context_used: Option<u64>) {
+        if total > 0 {
+            self.total = Some(total);
+        }
+        if let Some(used) = context_used.filter(|&n| n > 0) {
+            self.context = Some(Context {
+                used: Some(used),
+                capacity: 0,
             });
         }
     }

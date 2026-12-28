@@ -60,6 +60,7 @@ impl Beside {
             helps,
             history: 0,
             yolo: None,
+            usage: None,
             offer: Some(offer(&["a", "b"])),
             agent_status: None,
         }));

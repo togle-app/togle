@@ -108,6 +108,7 @@ pub(super) struct Terminals {
 #[derive(Default)]
 struct Pane {
     decoder: decode::Decoder,
+    usage: Option<togle_session::Usage>,
     /// The agent whose own terminal this is.
     agent: Option<Provider>,
     /// A new report about the agent leading this group, even in a split.
@@ -710,6 +711,9 @@ impl Pane {
                 self.status = Some(status);
             } else if view.master_ended {
                 self.status = Some(AgentStatus::Stopped);
+            }
+            if let Some(usage) = view.usage {
+                self.usage = Some(usage);
             }
         }
         if view.panes.is_some() && controls {

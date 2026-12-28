@@ -344,6 +344,7 @@ impl Worker {
             self.confirm(&mut reading);
             let says = (
                 reading.stream.yolo(),
+                reading.stream.usage(),
                 reading.stream.panes().cloned(),
                 reading.stream.agent_status(),
             );
@@ -486,6 +487,7 @@ impl Worker {
             helps: reading.stream.shell_helps(),
             history: reading.history,
             yolo: reading.stream.yolo(),
+            usage: reading.stream.usage(),
             offer: reading.stream.panes().cloned(),
             agent_status: reading.stream.agent_status(),
         };

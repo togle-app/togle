@@ -47,6 +47,7 @@ pub(super) struct Response {
     pub revision: u64,
     pub screen: Option<PairedTerminalScreen>,
     pub agent_status: Option<togle_session::AgentStatus>,
+    pub usage: Option<togle_session::Usage>,
     pub panes: Option<Vec<SharedTerminalPane>>,
     pub pane_token: Option<String>,
     pub master_ended: bool,
@@ -76,6 +77,7 @@ impl Response {
         let earlier = std::mem::replace(self, later);
         self.screen = self.screen.take().or(earlier.screen);
         self.agent_status = self.agent_status.or(earlier.agent_status);
+        self.usage = self.usage.take().or(earlier.usage);
         if self.panes.is_none() {
             self.panes = earlier.panes;
             self.pane_token = earlier.pane_token;
@@ -107,6 +109,7 @@ impl Response {
             handle,
             screen: self.screen,
             agent_status: self.agent_status,
+            usage: self.usage,
             panes: self.panes,
             pane_token: self.pane_token,
             master_ended: self.master_ended,
@@ -588,6 +591,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
     Ok(Response {
         master_ended,
         agent_status: togle_session::AgentStatus::deserialize(&frame["agentStatus"]).ok(),
+        usage: serde_json::from_value(frame["usage"].clone()).ok(),
         pane_token,
         pane_error,
         input_notice: frame["inputNotice"]

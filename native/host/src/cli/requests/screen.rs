@@ -23,7 +23,9 @@ pub(super) fn read(frame: &Frame, provider: Provider) -> Option<Shown> {
     match provider {
         Provider::Codex => codex(&lines),
         Provider::Hermes => hermes(&lines),
-        Provider::Claude | Provider::Grok | Provider::Antigravity => None,
+        Provider::Grok => grok(&lines),
+        Provider::Antigravity => agy(&lines),
+        Provider::Claude => None,
     }
 }
 
@@ -239,6 +241,149 @@ fn hermes(lines: &[String]) -> Option<Shown> {
     })
 }
 
+/// ┃  ›  Print 999 with Python
+/// ┃  │ python3 -c "print(999)"
+/// ┃  e edit pattern
+/// ┃
+/// ┃  1 (○) Always allow: python3 -c print(999)
+/// ┃  3 (●) Yes, proceed
+/// ┃  4 (○) No, reject (type to add feedback)
+/// ┃  5 (○) Never allow: python3 -c
+/// ┃    (○) Yes, and don't ask again for anything (always-approve mode)
+/// ┃
+/// 1/5:select  │  Tab:next option  │  e:edit pattern  │  Ctrl+c:cancel  │  Esc:scrollback
+fn grok(lines: &[String]) -> Option<Shown> {
+    let foot = lines.iter().rposition(|line| {
+        line.contains(":select") && line.contains("Tab:next option")
+    })?;
+    let trailing = lines[foot + 1..].iter().filter(|l| !l.trim().is_empty()).count();
+    if trailing > 2 {
+        return None;
+    }
+    let mut end = foot;
+    while end > 0 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && lines[start - 1].trim_start().starts_with('┃') {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    let mut allow = None;
+    let mut deny = None;
+    let mut command_lines = Vec::new();
+    let mut title = None;
+    for raw in &lines[start..end] {
+        let inner = raw.trim_start().strip_prefix('┃')?.trim_start();
+        if let Some((num, rest)) = inner.split_once(' ')
+            && num.len() == 1
+            && num.as_bytes()[0].is_ascii_digit()
+            && let Some(label) = rest
+                .strip_prefix("(○) ")
+                .or_else(|| rest.strip_prefix("(●) "))
+        {
+            let label = label.trim();
+            if label == "Yes" || label.starts_with("Yes, proceed") {
+                allow = Some(num.as_bytes()[0]);
+            } else if label.starts_with("No, reject") {
+                deny = Some(num.as_bytes()[0]);
+            }
+        } else if let Some(cmd) = inner.strip_prefix("│ ") {
+            command_lines.push(cmd.trim_end());
+        } else if let Some(name) = inner.strip_prefix('›') {
+            let name = name.trim();
+            if !name.is_empty() {
+                title.get_or_insert_with(|| name.to_owned());
+            }
+        }
+    }
+    let command = command_lines.join("\n");
+    let command = command.trim_end();
+    let request = if !command.trim().is_empty() {
+        let details = RequestDetails {
+            reason: title,
+            danger: danger::of(command).map(str::to_owned),
+            ..RequestDetails::default()
+        };
+        Some((command.to_owned(), details))
+    } else if let Some(file) = title
+        .as_deref()
+        .and_then(|t| t.strip_prefix("Allow Edit to "))
+        .and_then(|t| t.strip_suffix('?'))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let details = RequestDetails {
+            files: vec![file.to_owned()],
+            ..RequestDetails::default()
+        };
+        Some((file.to_owned(), details))
+    } else {
+        None
+    };
+    Some(Shown {
+        allow: allow?,
+        deny: deny?,
+        request,
+    })
+}
+
+/// Requesting permission for:
+///    python3 -c "print(999)"
+///
+/// Run this command?
+/// > 1. Yes, run command
+///   2. Yes, and always allow in this conversation ...
+///   3. Yes, and always allow ... (Persist to settings.json)
+///   4. No, cancel
+///
+///   ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+fn agy(lines: &[String]) -> Option<Shown> {
+    let foot = lines.iter().rposition(|line| line.contains("↑/↓ Navigate"))?;
+    let trailing = lines[foot + 1..].iter().filter(|l| !l.trim().is_empty()).count();
+    if trailing > 2 {
+        return None;
+    }
+    let (first, answers) = options(&lines[..foot], '>')?;
+    let allow = key(&answers, "Yes, run command")?;
+    let deny = key(&answers, "No, cancel")?;
+    let mut question = first;
+    while question > 0 && lines[question - 1].trim().is_empty() {
+        question -= 1;
+    }
+    let request = if question > 0 && lines[question - 1].trim() == "Run this command?" {
+        let before = &lines[..question - 1];
+        let mut heads =
+            (0..before.len()).filter(|&i| before[i].trim() == "Requesting permission for:");
+        if let Some(head) = heads.next().filter(|_| heads.next().is_none()) {
+            let body: Vec<&str> = before[head + 1..]
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let command = body.join("\n");
+            (!command.is_empty()).then(|| {
+                let details = RequestDetails {
+                    danger: danger::of(&command).map(str::to_owned),
+                    ..RequestDetails::default()
+                };
+                (command, details)
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Some(Shown {
+        allow,
+        deny,
+        request,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +531,89 @@ mod tests {
         let rows = [&[title, " ls"][..], &answers].concat();
         let old = boxed(&rows) + &"said\n".repeat(8);
         assert_eq!(read(&frame(&old), Provider::Hermes), None);
+    }
+
+    #[test]
+    fn a_grok_approval_picks_yes_proceed_not_always_allow() {
+        let text = "\
+  ┃
+  ┃  ›  Print 999 with Python
+  ┃  │ python3 -c \"print(999)\"
+  ┃  e edit pattern
+  ┃
+  ┃  1 (○) Always allow: python3 -c print(999)
+  ┃  3 (●) Yes, proceed
+  ┃  4 (○) No, reject (type to add feedback)
+  ┃  5 (○) Never allow: python3 -c
+  ┃    (○) Yes, and don't ask again for anything (always-approve mode)
+  ┃
+
+  1/5:select  │  Tab:next option  │  e:edit pattern  │  Ctrl+c:cancel  │  Esc:scrollback";
+        let shown = read(&frame(text), Provider::Grok).unwrap();
+        assert_eq!((shown.allow, shown.deny), (b'3', b'4'));
+        let (command, details) = shown.request.unwrap();
+        assert_eq!(command, "python3 -c \"print(999)\"");
+        assert_eq!(details.reason.as_deref(), Some("Print 999 with Python"));
+        assert_eq!(details.danger, None);
+
+        let danger_text = text.replace("python3 -c \"print(999)\"", "rm -rf build");
+        let (_, details) = read(&frame(&danger_text), Provider::Grok)
+            .unwrap()
+            .request
+            .unwrap();
+        assert!(details.danger.is_some());
+
+        let edit_text = "\
+  ┃
+  ┃  ›  Allow Edit to /private/tmp/togle-prompt-probe/sample.txt?
+  ┃
+  ┃  2 (○) Yes, allow edits in togle-prompt-probe/ and memory for this session
+  ┃  3 (●) Yes
+  ┃  4 (○) No, reject (type to add feedback)
+  ┃    (○) Yes, and don't ask again for anything (always-approve mode)
+  ┃
+
+  2/4:select  │  Tab:next option  │  Ctrl+c:cancel  │  Esc:scrollback";
+        let shown = read(&frame(edit_text), Provider::Grok).unwrap();
+        assert_eq!((shown.allow, shown.deny), (b'3', b'4'));
+        let (path, details) = shown.request.unwrap();
+        assert_eq!(path, "/private/tmp/togle-prompt-probe/sample.txt");
+        assert_eq!(details.files, vec!["/private/tmp/togle-prompt-probe/sample.txt"]);
+    }
+
+    #[test]
+    fn an_agy_approval_picks_yes_run_command_only() {
+        let text = "\
+Command
+────────────────────────────────────────
+
+Requesting permission for:
+   python3 -c \"print(999)\"
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'python3 -c \"print(999)\"'
+  3. Yes, and always allow for commands that start with 'python3 -c \"print(999)\"' (Persist to settings.json)
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                         accept-edits · Gemini Helium · high · ⚑ 1 needs you";
+        let shown = read(&frame(text), Provider::Antigravity).unwrap();
+        assert_eq!((shown.allow, shown.deny), (b'1', b'4'));
+        let (command, details) = shown.request.unwrap();
+        assert_eq!(command, "python3 -c \"print(999)\"");
+        assert_eq!(details.danger, None);
+
+        let danger_text = text.replace("python3 -c \"print(999)\"", "rm -rf build");
+        let (_, details) = read(&frame(&danger_text), Provider::Antigravity)
+            .unwrap()
+            .request
+            .unwrap();
+        assert!(details.danger.is_some());
+
+        // Missing request header leaves no card so YOLO cannot approve blindly.
+        let truncated = text.replace("Requesting permission for:\n   python3 -c \"print(999)\"\n", "");
+        let shown = read(&frame(&truncated), Provider::Antigravity).unwrap();
+        assert_eq!(shown.request, None);
     }
 }

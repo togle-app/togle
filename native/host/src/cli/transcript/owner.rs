@@ -55,6 +55,7 @@ fn lock_folder(home: &Path, name: &str) -> Option<PathBuf> {
 /// whether to read, and after that every lock is asked about again: only
 /// these answers name a conversation. This can take seconds. `locks` becomes
 /// the locks that were seen.
+#[cfg(all(test, any(windows, target_os = "linux")))]
 pub(in crate::cli) fn thread<T>(
     home: &Path,
     program: Program,
@@ -62,6 +63,40 @@ pub(in crate::cli) fn thread<T>(
     accept: impl FnOnce(String) -> Option<T>,
 ) -> Option<T> {
     owned_thread(folder(home)?, program, locks, accept)
+}
+
+/// The conversations that this Codex program has open, as `accept` picks its
+/// single main root from them. Codex 0.180+ can hold writer locks for Guardian
+/// reviews or spawned subagents on the same process.
+pub(in crate::cli) fn threads<T>(
+    home: &Path,
+    program: Program,
+    locks: &mut Vec<String>,
+    accept: impl FnOnce(&[String]) -> Option<(String, T)>,
+) -> Option<T> {
+    let folder = folder(home)?;
+    if !program.runs() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let owned;
+        (owned, *locks) = holders::likely_all(&folder, program);
+        let owned = owned?;
+        let (root, accepted) = accept(&owned)?;
+        let proven = holders::proven_all(&folder, program)?;
+        (proven == owned && proven.contains(&root) && program.runs()).then_some(accepted)
+    }
+    #[cfg(not(windows))]
+    {
+        *locks = owners(&folder, program.pid)?;
+        locks.sort_unstable();
+        locks.dedup();
+        if locks.is_empty() {
+            return None;
+        }
+        accept(locks).map(|(_, accepted)| accepted)
+    }
 }
 
 /// AGY holds a presence lock in its own account for the active conversation.

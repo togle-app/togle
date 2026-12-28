@@ -73,7 +73,8 @@ pub(super) fn usage(path: &Path, cursor: &mut Cursor) {
         && let Ok(summary) = metadata(dir, "summary.json")
     {
         let signals = metadata(dir, "signals.json").unwrap_or_default();
-        cursor.usage.grok(&summary, &signals);
+        let usage = metadata(dir, "usage.json").unwrap_or_default();
+        cursor.usage.grok(&summary, &signals, &usage);
     }
 }
 

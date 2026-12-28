@@ -96,6 +96,7 @@ impl Host {
         mut note: serde_json::Value,
         input: bool,
         yolo: bool,
+        agent_usage: bool,
     ) -> Result<crate::reach_setup::Unsent> {
         let change = if input && note["request"]["op"] == "change-pane" {
             let result = self
@@ -112,6 +113,7 @@ impl Host {
         let access = crate::reach_setup::TerminalAccess {
             input,
             yolo,
+            agent_usage,
             agents: &self.cli,
         };
         let mut replies =
@@ -266,6 +268,7 @@ mod tests {
                 let access = TerminalAccess {
                     input: true,
                     yolo: false,
+                    agent_usage: false,
                     agents: &host.cli,
                 };
                 let say = |terminals: &mut Terminals, _: &View, id: &str| {
@@ -336,6 +339,7 @@ mod tests {
                         peer,
                         note,
                         true,
+                        false,
                         false,
                     )
                 })??

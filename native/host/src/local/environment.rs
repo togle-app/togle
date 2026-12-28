@@ -70,7 +70,12 @@ fn inside_agent(name: &OsStr) -> bool {
     }
     matches!(
         name.as_str(),
-        "CLAUDECODE" | "CLAUDE_PID" | "CLAUDE_CODE_ENTRYPOINT" | "CLAUDE_CODE_EXECPATH"
+        "CLAUDECODE"
+            | "CLAUDE_PID"
+            | "CLAUDE_CODE_ENTRYPOINT"
+            | "CLAUDE_CODE_EXECPATH"
+            | "AGY_CLI_OSC7501"
+            | "AGY_CLI_OSC7501_MESSAGES"
     ) || [
         "CLAUDE_CODE_CHILD_",
         "CLAUDE_CODE_MESSAGING_",

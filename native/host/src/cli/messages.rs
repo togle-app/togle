@@ -849,6 +849,7 @@ impl Journal {
             )?;
             if self.port.paste_if_current(revision, vec![b'\r'])? {
                 state.last_sent = Some(revision);
+                state.exit_sent = true;
                 break;
             }
             ensure!(

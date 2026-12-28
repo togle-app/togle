@@ -185,6 +185,7 @@ pub struct LiveTerminal {
     shells: shells::Shells,
     error: Option<String>,
     yolo: Option<TerminalYolo>,
+    usage: Option<togle_session::Usage>,
     yolo_control: togle_native_terminal::ui::YoloControl<TerminalYolo>,
     /// A test shows the screens. The made-up computer answers all else.
     #[cfg(test)]
@@ -248,6 +249,7 @@ impl LiveTerminal {
             shells: shells::Shells::default(),
             error: None,
             yolo: None,
+            usage: None,
             yolo_control: Default::default(),
             #[cfg(test)]
             played: false,
@@ -548,7 +550,12 @@ impl LiveTerminal {
         }
         self.check_typed(ui.ctx());
         let asks = if self.asks() { shells::ASK } else { 0. };
-        let height = (ui.available_height() - FOOT - asks).max(40.);
+        let usage_bar = if self.selected == 0 && self.usage.is_some() {
+            22.
+        } else {
+            0.
+        };
+        let height = (ui.available_height() - FOOT - asks - usage_bar).max(40.);
         let margin = egui::Margin::symmetric(SIDE as i8, 0);
         egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
             let screen = egui::vec2(ui.available_width(), height);
@@ -564,6 +571,17 @@ impl LiveTerminal {
         self.wants_keys &= writable || !self.live;
         let paste = std::mem::take(&mut self.wants_paste);
         if !self.keyboard(ui, paste, || clipboard.paste()) {
+            if self.selected == 0
+                && let Some(usage) = &self.usage
+            {
+                let margin = egui::Margin::symmetric(SIDE as i8, 0);
+                egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |at| at.as_secs());
+                    togle_native_terminal::ui::usage_line(ui, usage, now);
+                });
+            }
             action = self.foot(ui, &clipboard, around).or(action);
         }
         self.flush_input(ui, self.requested_pane.is_some());

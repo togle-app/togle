@@ -2102,7 +2102,12 @@ impl Host {
         if request["kind"] == "terminal-request" {
             let terminal = self.reach_setup.access.terminal(book, pass)?;
             let yolo = self.reach_setup.access.yolo(book, pass)?;
-            return self.paired_terminal(folder, &context, request, terminal, yolo);
+            let agent_usage = self
+                .reach_setup
+                .access
+                .project(book, pass, folder, togle_session::WorkspaceView::AgentUsage)
+                .unwrap_or(false);
+            return self.paired_terminal(folder, &context, request, terminal, yolo, agent_usage);
         }
         self.device_answer(folder, context, request).map(Into::into)
     }
@@ -3356,8 +3361,9 @@ impl Host {
         }
         let root = crate::codex::dev_home()?;
         let (process, journal) =
-            crate::cli::Journal::resume(&root, id, flags, |home, profile, thread| {
-                self.ensure_thread_free(home, profile, thread)
+            crate::cli::Journal::resume(&root, id, flags, |home, profile, thread| match thread {
+                Some(thread) => self.ensure_thread_free(home, profile, thread),
+                None => self.ensure_sign_in_idle(home),
             })?;
         self.keep_journal(id, journal);
         let started = self.insert(process)?;

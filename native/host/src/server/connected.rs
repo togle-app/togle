@@ -244,17 +244,22 @@ impl Host {
             };
             let input = self.reach_setup.access.terminal(book, pass)?;
             let yolo = self.reach_setup.access.yolo(book, pass)?;
+            let agent_usage = self
+                .reach_setup
+                .access
+                .project(book, pass, &folder, togle_session::WorkspaceView::AgentUsage)
+                .unwrap_or(false);
             let over = self.device_terminals.over(&peer, input);
             notes.extend(
                 over.into_iter()
                     .map(|note| (view.clone(), Unsent::from(note))),
             );
-            views.insert(view, (pass, input, yolo, folder));
+            views.insert(view, (pass, input, yolo, agent_usage, folder));
         }
         let clock = Instant::now();
         let room = room.less(notes.len());
         let say = |terminals: &mut Terminals, view: &View, id: &str| {
-            let &(pass, input, yolo, ref folder) = views.get(view)?;
+            let &(pass, input, yolo, agent_usage, ref folder) = views.get(view)?;
             let peer = Peer {
                 book,
                 pass,
@@ -264,6 +269,7 @@ impl Host {
             let access = TerminalAccess {
                 input,
                 yolo,
+                agent_usage,
                 agents: &self.cli,
             };
             terminals.news(&self.sessions, folder, &peer, &access, id, asked.remove(id))

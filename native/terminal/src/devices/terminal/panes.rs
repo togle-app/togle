@@ -13,7 +13,7 @@ use togle_native_terminal::{
         team::command::Yolo,
     },
     theme::palette,
-    ui::{AgentMark, CLI_PERMISSIONS, Density, Symbol, YoloControl, YoloMode},
+    ui::{AgentMark, CLI_PERMISSIONS, Density, Symbol, YoloControl, YoloMode, usage_line},
     view::{self, Look, btn},
 };
 use togle_session::PairedTerminalRequest;
@@ -215,7 +215,7 @@ impl Terminals {
                     ui.ctx().request_repaint();
                 }
                 if id == PaneId::Primary && provider.is_some() && foot.rest.width() > 80. {
-                    permission(ui, foot.rest);
+                    permission_and_usage(ui, foot.rest, pane.usage.as_ref());
                 }
             }
             wish = wish.or(self.help.show(ui, id, pane, &around));
@@ -338,13 +338,23 @@ impl Terminals {
     }
 }
 
-/// The CLI of a paired agent keeps its own permissions.
-fn permission(ui: &mut Ui, rest: Rect) {
+/// The CLI of a paired agent keeps its own permissions, and shows any shared
+/// usage figures beside the button.
+fn permission_and_usage(ui: &mut Ui, rest: Rect, usage: Option<&togle_session::Usage>) {
     let layout = egui::Layout::left_to_right(Align::Center);
     let builder = UiBuilder::new().id(ui.id().with("paired-permission"));
     let mut line = ui.new_child(builder.max_rect(rest).layout(layout));
     let mode = YoloMode::unavailable(CLI_PERMISSIONS);
     YoloControl::<()>::default().show(&mut line, Density::Desktop, mode, Yolo::default);
+    if let Some(usage) = usage
+        && line.available_width() > 140.
+    {
+        line.add_space(10.);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |at| at.as_secs());
+        usage_line(&mut line, usage, now);
+    }
 }
 
 impl Pane {

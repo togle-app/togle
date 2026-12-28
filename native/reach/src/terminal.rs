@@ -109,6 +109,7 @@ pub struct TerminalPlace {
 struct Frame {
     #[serde(rename = "agentStatus")]
     agent_status: Option<String>,
+    usage: Option<togle_session::Usage>,
     #[serde(rename = "paneOffer")]
     panes: Option<togle_session::PaneOffer>,
     #[serde(rename = "addedPane")]
@@ -264,6 +265,7 @@ pub struct TerminalUpdate {
 
 pub struct TerminalStream {
     agent_status: Option<togle_session::AgentStatus>,
+    usage: Option<togle_session::Usage>,
     input_notice: Option<String>,
     panes: Option<togle_session::PaneOffer>,
     reader: DeviceReader,
@@ -625,6 +627,7 @@ impl Live {
             }
             frame.input_notice = frame.input_notice.or(old.input_notice);
             frame.agent_status = frame.agent_status.or(old.agent_status);
+            frame.usage = frame.usage.or(old.usage);
         }
         self.kept.push(frame);
         Ok(())
@@ -642,6 +645,7 @@ impl TerminalStream {
         let open = open_frame(&mut reader, task, pane, cols, rows)?;
         let mut stream = Self {
             agent_status: None,
+            usage: None,
             panes: None,
             reader,
             lease: String::new(),
@@ -672,6 +676,7 @@ impl TerminalStream {
 
     fn install(&mut self, mut open: Frame) -> Result<Vec<TerminalUpdate>> {
         self.agent_status = open.agent_status.as_deref().and_then(reported_status);
+        self.usage = open.usage.clone();
         self.panes = open.panes.clone().filter(togle_session::PaneOffer::valid);
         self.lease = open.lease.clone();
         self.next = 0;
@@ -921,6 +926,9 @@ impl TerminalStream {
         if let Some(status) = frame.agent_status.as_deref().and_then(reported_status) {
             self.agent_status = Some(status);
         }
+        if let Some(usage) = &frame.usage {
+            self.usage = Some(usage.clone());
+        }
         self.yolo = frame.yolo;
         let notice = frame.input_notice.as_ref();
         let notice = notice.map(|text| text.chars().take(180).collect());
@@ -947,6 +955,10 @@ impl TerminalStream {
     /// Older hosts only send it in their session list.
     pub fn agent_status(&self) -> Option<togle_session::AgentStatus> {
         self.agent_status
+    }
+
+    pub fn usage(&self) -> Option<togle_session::Usage> {
+        self.usage.clone()
     }
 
     /// The lease determines the agent. Closing the selected extra pane

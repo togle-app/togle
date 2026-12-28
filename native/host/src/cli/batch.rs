@@ -105,6 +105,7 @@ impl Batch {
             next: 0,
             next_review: 0,
             resume: None,
+            empty_start: None,
             imported_images: BTreeMap::new(),
             native_images: BTreeMap::new(),
             legacy_loaded: false,

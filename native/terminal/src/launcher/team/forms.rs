@@ -392,10 +392,23 @@ impl Launcher {
             .collect();
         if others {
             let programs = self.directory.programs.iter();
-            runs.extend(programs.filter(|agent| agent.installed).map(|agent| {
+            for agent in programs.filter(|agent| agent.installed) {
+                let mut name = agent.name.clone();
+                if !agent.added
+                    && let Some(provider) = crate::agent_terminal::profile_for_program(&agent.id)
+                {
+                    // Setup and the directory refresh independently during a host update.
+                    if runs
+                        .iter()
+                        .any(|(run, _, _)| matches!(run, Run::Profile(p, _) if *p == provider))
+                    {
+                        continue;
+                    }
+                    name.push_str(" · Terminal only");
+                }
                 let mark = AgentMark::of(&agent.id, &agent.name);
-                (Run::Program(agent.id.clone()), agent.name.clone(), mark)
-            }));
+                runs.push((Run::Program(agent.id.clone()), name, mark));
+            }
         }
         runs
     }

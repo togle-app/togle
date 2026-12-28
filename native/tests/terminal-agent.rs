@@ -127,13 +127,26 @@ fn main() -> io::Result<()> {
             "❯"
         }
         "GROK_HOME" => {
-            assert_eq!(&args[2..], ["--fullscreen"]);
+            assert!(
+                args[2..] == ["--fullscreen"]
+                    || args[2..] == ["--fullscreen", "--permission-mode", "default"],
+                "unexpected Grok args: {args:?}"
+            );
             assert!(matches!(args[0].as_str(), "--session-id" | "--resume"));
             assert_eq!(args[1].len(), 36);
             "❯"
         }
         "AGY" => {
-            assert!(args.is_empty() || (args.len() == 2 && args[0] == "--conversation"));
+            let rest = if args.first().is_some_and(|a| a == "--conversation") {
+                assert!(args.len() >= 2);
+                &args[2..]
+            } else {
+                &args[..]
+            };
+            assert!(
+                rest.is_empty() || rest == ["--mode", "plan"],
+                "unexpected AGY args: {args:?}"
+            );
             ">"
         }
         "HERMES_HOME" => {
@@ -1222,7 +1235,15 @@ fn input_mode(mode: Mode) -> io::Result<()> {
         Mode::Keys => &["-icanon", "-echo", "isig", "min", "1"],
         Mode::EveryKey => &["-icanon", "-echo", "-isig", "min", "1"],
     };
-    let result = std::process::Command::new("stty").args(args).status()?;
+    let stty = if Path::new("/bin/stty").is_file() {
+        "/bin/stty"
+    } else {
+        "stty"
+    };
+    let result = std::process::Command::new(stty)
+        .args(args)
+        .status()
+        .map_err(|e| io::Error::new(e.kind(), format!("{stty}: {e}")))?;
     if !result.success() {
         return Err(io::Error::other("Could not configure the test PTY"));
     }

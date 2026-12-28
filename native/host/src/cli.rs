@@ -61,6 +61,7 @@ pub(crate) mod team;
 pub(crate) mod tools;
 mod transcript;
 mod turns;
+pub(crate) use transcript::agy_step_usage;
 #[cfg(feature = "geni-api")]
 pub(crate) use transcript::review::Turn as CheckedTurn;
 
@@ -186,6 +187,15 @@ impl ResumeRecord {
     }
 }
 
+/// Grok and AGY can exit at the welcome screen before creating a conversation.
+/// Only a fresh launch that ended without a submission gets this checkpoint.
+#[derive(Clone, Serialize, Deserialize)]
+struct EmptyStart {
+    folder: PathBuf,
+    binding: profile::Binding,
+    asks: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Archive {
     session: Session,
@@ -205,6 +215,8 @@ struct Archive {
     next_review: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resume: Option<ResumeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    empty_start: Option<EmptyStart>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     imported_images: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -230,6 +242,7 @@ impl Archive {
             next: 0,
             next_review: 0,
             resume,
+            empty_start: None,
             imported_images: BTreeMap::new(),
             native_images: BTreeMap::new(),
             legacy_loaded: false,
@@ -274,6 +287,7 @@ impl Archive {
             next: 0,
             next_review: 0,
             resume: Some(source.clone()),
+            empty_start: None,
             imported_images: BTreeMap::new(),
             native_images: BTreeMap::new(),
             legacy_loaded: false,
@@ -301,7 +315,33 @@ impl Archive {
             .is_some_and(|source| source.provider == Provider::Claude)
     }
 
+    fn check_empty(&self, start: &EmptyStart) -> Result<()> {
+        let session = &self.session;
+        ensure!(
+            self.resume.is_none()
+                && self.binding.is_some()
+                && self.messages.is_empty()
+                && self.queue.is_empty()
+                && self.next == 0
+                && session.agent_item()
+                && session.imported.is_none()
+                && session.background_job.is_none()
+                && session
+                    .cli
+                    .as_ref()
+                    .is_some_and(|p| p.provider.interactive_only()
+                        && p.provider == start.binding.provider
+                        && p.id == start.binding.id)
+                && session.folder.canonicalize()? == start.folder,
+            "The original agent session changed"
+        );
+        start.binding.check()
+    }
+
     fn can_resume(&self, root: Option<&Path>) -> bool {
+        if let Some(start) = &self.empty_start {
+            return self.check_empty(start).is_ok();
+        }
         // Only a staged Claude copy rechecks its owner at every launch.
         // A promoted Codex conversation always needs its original binding.
         if self.copied_claude() {
@@ -487,6 +527,8 @@ struct State {
     last_sent: Option<u64>,
     hold: queue::Hold,
     stopped: crate::commands::Stopped,
+    empty_start: Option<EmptyStart>,
+    exit_sent: bool,
     launch: Option<Launch>,
     follow: transcript::Follower,
     requests: Arc<requests::Requests>,
@@ -503,6 +545,8 @@ impl State {
             observed: None,
             last_sent: None,
             stopped: Default::default(),
+            empty_start: None,
+            exit_sent: false,
             launch: None,
             follow: Default::default(),
             status: prompt::Prompt::Unknown,
@@ -751,9 +795,26 @@ impl Journal {
         folder: PathBuf,
         asks: bool,
     ) -> Result<(Process, Self)> {
+        Self::start_new(root, id, profile, program, folder, asks, None)
+    }
+
+    fn start_new(
+        root: &Path,
+        id: u64,
+        profile: AgentProfile,
+        program: PathBuf,
+        folder: PathBuf,
+        asks: bool,
+        previous: Option<Archive>,
+    ) -> Result<(Process, Self)> {
         let provider = profile.provider;
         let account = crate::local::account(provider, &profile.id)?;
         account.prepare()?;
+        let path = if previous.is_some() {
+            history::path(root, id)
+        } else {
+            new_archive(root, id)?
+        };
         let hearing = requests::Hearing::open(root, provider, &folder, 0);
         let (mut args, launch, thread) = match provider {
             Provider::Codex => {
@@ -791,6 +852,15 @@ impl Journal {
                 ))
             })
             .transpose()?;
+        let empty_start = match (&launch, &resume) {
+            (Some(Launch::Antigravity(start)), _) => Some(start.empty_start(asks)),
+            (_, Some(source)) if provider == Provider::Grok => Some(EmptyStart {
+                folder: source.folder.clone(),
+                binding: source.binding.clone(),
+                asks,
+            }),
+            _ => None,
+        };
         let handed = tools::Tools::open(root, provider);
         if let Some(handed) = &handed {
             tools::join(provider, &mut args, &handed.arguments);
@@ -802,11 +872,22 @@ impl Journal {
         process.session.label = Some(profile.label());
         process.session.cli = Some(profile);
         process.session.updated_at = process.updated_millis();
-        let record = Archive::fresh(process.session.clone(), resume)?;
-        let path = new_archive(root, id)?;
+        let record = if let Some(mut record) = previous {
+            process.session.label.clone_from(&record.session.label);
+            record.session = process.session.clone();
+            record.empty_start = None;
+            record.resume = resume;
+            record
+        } else {
+            Archive::fresh(process.session.clone(), resume)?
+        };
         let (process, journal) = Self::attach(process, path, record, hearing)?;
         journal.keep_tools(handed.map(|handed| handed.tools));
-        journal.state.lock().unwrap().launch = launch;
+        {
+            let mut state = journal.state.lock().unwrap();
+            state.launch = launch;
+            state.empty_start = empty_start;
+        }
         Ok((process, journal))
     }
 
@@ -851,9 +932,30 @@ impl Journal {
         root: &Path,
         id: u64,
         flags: Vec<String>,
-        check_home: impl FnOnce(&Path, &AgentProfile, &str) -> Result<()>,
+        check_home: impl FnOnce(&Path, &AgentProfile, Option<&str>) -> Result<()>,
     ) -> Result<(Process, Self)> {
-        let mut ready = Ready::check(root, id, archive(root, id)?, check_home)?;
+        let record = archive(root, id)?;
+        if let Some(start) = &record.empty_start {
+            record.check_empty(start)?;
+            ensure!(flags.is_empty(), "Start a new agent to change its options");
+            let provider = start.binding.provider;
+            let profile = crate::local::profile(provider, &start.binding.id)?;
+            check_home(start.binding.home(), &profile, None)?;
+            let program = crate::local::executable(provider)
+                .with_context(|| format!("Install {} first", provider.label()))?;
+            return Self::start_new(
+                root,
+                id,
+                profile,
+                program,
+                record.session.folder.clone(),
+                start.asks,
+                Some(record),
+            );
+        }
+        let mut ready = Ready::check(root, id, record, |home, profile, thread| {
+            check_home(home, profile, Some(thread))
+        })?;
         ready.ordinary()?;
         // Without new ones the session keeps those it had.
         if let Some(record) = ready.record.resume.as_mut().filter(|_| !flags.is_empty()) {
@@ -1112,6 +1214,17 @@ impl Journal {
             && !first.text.starts_with("[Image]")
             && (!first.id.starts_with("terminal-") || first.id == "terminal-1"))
             .then(|| first.text.chars().take(4000).collect())
+    }
+
+    /// Read cached usage figures without mutating state or blocking a frame poll.
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn cached_usage(&self) -> Option<Usage> {
+        let state = self.state.try_lock().ok()?;
+        let usage = state.archive.progress.usage();
+        Some(Usage {
+            context: usage.context.or_else(|| state.archive.context_usage.clone()),
+            ..usage
+        })
     }
 
     pub fn chat(&self) -> Chat {

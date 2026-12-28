@@ -63,7 +63,10 @@ fn every_agent(root: &Path) -> Result<()> {
     ensure!(root.join("isolated-test").is_file());
     let agents = Provider::ALL.into_iter().zip(1..);
     let agents = agents.map(|(provider, id)| Real::start(root, provider, id));
-    let agents = agents.collect::<Result<Vec<_>>>()?;
+    let mut agents = agents.collect::<Result<Vec<_>>>()?;
+    for agent in agents.iter_mut().filter(|a| a.provider.interactive_only()) {
+        agent.continue_before_first_turn(root)?;
+    }
     thread::scope(|scope| {
         for agent in &agents {
             scope.spawn(|| agent.follows_the_rules());
@@ -103,6 +106,39 @@ impl Real {
             journal,
             trace,
         })
+    }
+
+    fn continue_before_first_turn(&mut self, root: &Path) -> Result<()> {
+        let original = self.journal.live();
+        let id = original.id;
+        let binding = archive(root, id)?.binding;
+        for finish in [true, false] {
+            self.until("the welcome screen", |chat| chat.ready);
+            if finish {
+                self.journal.finish_terminal()?;
+            } else {
+                self.process.stop()?;
+            }
+            let ended = self.until("the empty session to end", |chat| chat.disconnected);
+            assert!(ended.can_resume && self.journal.live().can_resume);
+            assert!(saved_chat(root, id)?.can_resume);
+            let mut changed = archive(root, id)?;
+            changed.session.folder = root.into();
+            assert!(!changed.can_resume(Some(root)));
+            let (process, journal) = Journal::resume(root, id, vec![], |_, profile, thread| {
+                assert_eq!(Some(profile), original.cli.as_ref());
+                assert!(thread.is_none());
+                Ok(())
+            })?;
+            assert_eq!(process.session.id, id);
+            assert_eq!(process.session.folder, original.folder);
+            assert_eq!(archive(root, id)?.binding, binding);
+            self.trace
+                .set_file_name(format!("fixture-{}.txt", process.session.pid));
+            self.process = process;
+            self.journal = journal;
+        }
+        Ok(())
     }
 
     fn types(&self, line: &str) {
@@ -145,7 +181,9 @@ impl Real {
 
     fn trace(&self) -> Vec<String> {
         let text = fs::read_to_string(&self.trace).unwrap_or_default();
-        text.lines().skip(3).map(str::to_owned).collect()
+        // A formatted write can still be appending the reply after its prefix.
+        let complete = text.rsplit_once('\n').map_or("", |(lines, _)| lines);
+        complete.lines().skip(3).map(str::to_owned).collect()
     }
 
     fn wrote(&self, expected: &[&str]) {
@@ -226,6 +264,10 @@ impl Real {
         assert!(self.queued().is_empty());
         self.until("the last prompt", |chat| chat.ready);
         self.types("exit");
-        self.until("its end", |chat| chat.disconnected);
+        let ended = self.until("its end", |chat| chat.disconnected);
+        if self.provider.interactive_only() {
+            // The fixture accepted real input but did not save a transcript.
+            assert!(!ended.can_resume);
+        }
     }
 }

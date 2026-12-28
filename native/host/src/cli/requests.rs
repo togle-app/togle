@@ -700,9 +700,6 @@ impl Hearing {
     /// of this session. Without an address, Claude Code asks in its terminal
     /// only.
     pub fn open(root: &Path, provider: Provider, folder: &Path, last: u64) -> Self {
-        if provider.interactive_only() {
-            return Self::terminal_only(last);
-        }
         let requests = Arc::new(Requests::new(last, true));
         if provider != Provider::Claude {
             return Self {

@@ -183,6 +183,7 @@ impl Page {
             helps: false,
             history,
             yolo: None,
+        usage: None,
             offer: Some(offer),
             agent_status: None,
         }));
@@ -202,6 +203,7 @@ impl Page {
             helps: false,
             history: 0,
             yolo: None,
+        usage: None,
             offer: Some(offer(&["a", "b"])),
             agent_status: None,
         }));
@@ -227,6 +229,7 @@ impl Page {
             helps: false,
             history: 0,
             yolo: None,
+        usage: None,
             offer: self.page.offer.clone(),
             agent_status: None,
         });
@@ -932,6 +935,7 @@ fn chat_follows_a_hidden_agent_without_consuming_its_new_screen() {
         helps: false,
         history: 0,
         yolo: None,
+        usage: None,
         offer: Some(offer(&["a", "b"])),
         agent_status: Some(AgentStatus::Working),
     });
@@ -1000,6 +1004,7 @@ fn a_status_only_update_keeps_the_screen_and_pending_local_edit() {
         helps: false,
         history: 0,
         yolo: None,
+        usage: None,
         offer: Some(offer(&["a", "b"])),
         agent_status: Some(status),
     };
@@ -1035,6 +1040,7 @@ fn a_quick_receipt_never_overwrites_an_unpainted_screen_or_crosses_tabs() {
         helps: false,
         history: 0,
         yolo: None,
+        usage: None,
         offer: None,
         agent_status: None,
     };
@@ -1077,6 +1083,7 @@ fn receipt(frame_taken: Option<u64>, taken: u64) -> Rendered {
         helps: false,
         history: 0,
         yolo: None,
+        usage: None,
         offer: Some(offer(&["a", "b"])),
         agent_status: None,
     }
@@ -1146,6 +1153,7 @@ fn a_burst_stays_in_the_mobile_prompt_as_the_host_draws_one_letter_at_a_time() {
             helps: false,
             history: 0,
             yolo: None,
+        usage: None,
             offer: Some(offer(&["a", "b"])),
             agent_status: None,
         };
@@ -1541,6 +1549,7 @@ fn a_host_that_shares_only_the_screen_gets_nothing() {
         helps: false,
         history: 0,
         yolo: None,
+        usage: None,
         offer: None,
         agent_status: None,
     }));

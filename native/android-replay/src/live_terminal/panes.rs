@@ -41,6 +41,7 @@ pub(super) struct Rendered {
     /// How many rows back an older host shows its terminal.
     pub history: u32,
     pub yolo: Option<TerminalYolo>,
+    pub usage: Option<togle_session::Usage>,
     pub offer: Option<PaneOffer>,
     pub agent_status: Option<AgentStatus>,
 }
@@ -225,6 +226,9 @@ impl LiveTerminal {
                     self.receipt(render.taken);
                 }
                 self.yolo = render.yolo;
+                if render.usage.is_some() {
+                    self.usage = render.usage;
+                }
                 if let Some(added) = mailbox
                     .added
                     .filter(|id| self.panes.iter().any(|pane| pane.id == *id))
@@ -242,6 +246,7 @@ impl LiveTerminal {
                     self.status_update = None;
                     self.offer = None;
                     self.yolo = None;
+                    self.usage = None;
                     self.yolo_control.dismiss();
                     self.requested_pane = None;
                     self.keys = Default::default();

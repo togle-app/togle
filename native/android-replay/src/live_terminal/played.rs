@@ -126,6 +126,7 @@ impl Played {
             helps: self.pane.is_some(),
             history: 0,
             yolo: None,
+            usage: None,
             offer: Some(self.offer.clone()),
             agent_status: Some(self.status),
         }));

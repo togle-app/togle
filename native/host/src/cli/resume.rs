@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::DateTime;
 use serde_json::Value;
 use std::{
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader, Read},
     path::{Component, Path, PathBuf},
@@ -23,6 +24,14 @@ pub(super) struct Launch {
 }
 
 impl Launch {
+    pub(super) fn empty_start(&self, asks: bool) -> super::EmptyStart {
+        super::EmptyStart {
+            folder: self.folder.clone(),
+            binding: self.binding.clone(),
+            asks,
+        }
+    }
+
     pub fn record(account: &crate::local::Account, folder: &Path) -> Result<Self> {
         crate::local::profile(account.provider, &account.id)?;
         let started = std::time::SystemTime::now()
@@ -77,22 +86,59 @@ impl Launch {
                 ))
             });
         }
-        super::transcript::codex_thread(&home, self.process?, locks, |thread| {
-            read(self.bind(thread, super::transcript::now())?)
+        super::transcript::codex_threads(&home, self.process?, locks, |owned| {
+            let record = self.bind_locks(owned, super::transcript::now())?;
+            let root = record.thread.clone();
+            read(record).map(|value| (root, value))
         })
     }
 
     pub fn resolve(&self, tail: &[u8], ended: u64) -> Option<ResumeRecord> {
+        if self.binding.provider == Provider::Antigravity {
+            // A short conversation can release its presence lock before the
+            // first poll. Require AGY's final handoff and a new trajectory in
+            // this profile and workspace, never the last-used conversation.
+            let thread = agy_exit_thread(tail)?;
+            self.binding.check().ok()?;
+            let file =
+                super::transcript::agy_file(self.binding.home(), &self.folder, &thread).ok()?;
+            let created = file.metadata().ok()?.created().ok()?;
+            let at = created
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_millis();
+            if !(u128::from(self.started)..=u128::from(ended)).contains(&at) {
+                return None;
+            }
+            return Some(ResumeRecord::new(
+                thread,
+                self.folder.clone(),
+                self.binding.clone(),
+            ));
+        }
         self.bind(exit_thread(tail)?, ended)
     }
 
     fn bind(&self, thread: String, ended: u64) -> Option<ResumeRecord> {
+        self.bind_locks(&[thread], ended)
+    }
+
+    fn bind_locks(&self, locks: &[String], ended: u64) -> Option<ResumeRecord> {
         let binding = self.binding.codex_at_exit().ok()?;
         let home = crate::local::home(Provider::Codex, &self.binding.id).ok()?;
-        let (rollout, created) = find_rollout(&home, &thread, self.started, &self.folder).ok()?;
-        if created.saturating_add(2_000) < self.started || created > ended.saturating_add(2_000) {
-            return None;
-        }
+        let (thread, rollout) = match locks {
+            [id] => {
+                let (rollout, created) =
+                    find_rollout(&home, id, self.started, &self.folder).ok()?;
+                if created.saturating_add(2_000) < self.started
+                    || created > ended.saturating_add(2_000)
+                {
+                    return None;
+                }
+                (id.clone(), rollout)
+            }
+            many => resolve_codex_locks(&home, many, self.started, ended, &self.folder)?,
+        };
         Some(ResumeRecord {
             rollout: Some(rollout),
             ..ResumeRecord::new(thread, self.folder.clone(), binding)
@@ -126,6 +172,15 @@ pub(super) fn exit_text(tail: &[u8]) -> String {
         }
     }
     text
+}
+
+fn agy_exit_thread(tail: &[u8]) -> Option<String> {
+    let output = exit_text(tail);
+    let mut lines = output.trim_end().lines().rev();
+    let thread = lines.next()?.trim().strip_prefix("agy --conversation=")?;
+    (lines.next()?.trim() == "Resume with -c (or command below):"
+        && legacy_claude::valid_thread(thread))
+    .then(|| thread.to_owned())
 }
 
 fn exit_thread(tail: &[u8]) -> Option<String> {
@@ -192,23 +247,28 @@ pub(super) fn within(home: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// `account` also takes the conversation that a check of an account started
-/// with `codex exec`. Every other one has to come from the Codex terminal.
-fn check_rollout(path: &Path, thread: &str, folder: &Path, account: bool) -> Result<u64> {
-    ensure!(
-        legacy_claude::valid_thread(thread),
-        "Invalid Codex session ID"
-    );
+pub(in crate::cli) fn is_guardian_review(meta: &Value) -> bool {
+    meta["source"]["subagent"]["other"] == "guardian" && meta["thread_source"] == "guardian_review"
+}
+
+fn read_rollout_meta(path: &Path) -> Result<Value> {
     let mut line = String::new();
     BufReader::new(File::open(path)?.take(META_LIMIT)).read_line(&mut line)?;
     ensure!(line.ends_with('\n'), "Missing Codex session header");
     let row: Value = serde_json::from_str(&line)?;
-    let meta = &row["payload"];
+    ensure!(row["type"] == "session_meta", "Missing Codex session header");
+    Ok(row["payload"].clone())
+}
+
+fn check_rollout_meta(meta: &Value, thread: &str, folder: &Path, account: bool) -> Result<u64> {
+    ensure!(
+        legacy_claude::valid_thread(thread),
+        "Invalid Codex session ID"
+    );
     let terminal = meta["source"] == "cli";
     let check = account && meta["source"] == "exec" && meta["originator"] == "codex_exec";
     ensure!(
-        row["type"] == "session_meta"
-            && (terminal || check)
+        (terminal || check)
             && meta["id"] == thread
             && meta["forked_from_id"].is_null()
             && (meta["thread_source"].is_null() || meta["thread_source"] == "user")
@@ -226,6 +286,12 @@ fn check_rollout(path: &Path, thread: &str, folder: &Path, account: bool) -> Res
             .context("Missing Codex session time")?,
     )?;
     Ok(created.timestamp_millis().try_into()?)
+}
+
+/// `account` also takes the conversation that a check of an account started
+/// with `codex exec`. Every other one has to come from the Codex terminal.
+fn check_rollout(path: &Path, thread: &str, folder: &Path, account: bool) -> Result<u64> {
+    check_rollout_meta(&read_rollout_meta(path)?, thread, folder, account)
 }
 
 // Only explicit continuation scans the profile for duplicate IDs.
@@ -286,6 +352,104 @@ fn rollout(home: &Path, thread: &str, links: bool) -> Result<Option<PathBuf>> {
         }
     }
     Ok(candidate)
+}
+
+fn find_rollout_header(home: &Path, thread: &str, started: u64, ended: u64) -> Result<(PathBuf, Value)> {
+    ensure!(
+        legacy_claude::valid_thread(thread),
+        "Invalid Codex session ID"
+    );
+    let start =
+        DateTime::from_timestamp_millis(started.try_into()?).context("Invalid launch time")?;
+    let end =
+        DateTime::from_timestamp_millis(ended.max(started).try_into()?).context("Invalid time")?;
+    let days = (end.date_naive() - start.date_naive()).num_days();
+    if days > 7 {
+        let relative = unique_rollout(home, thread, false)?;
+        let meta = read_rollout_meta(&within(home, &relative)?)?;
+        return Ok((relative, meta));
+    }
+    let suffix = format!("-{thread}.jsonl");
+    let home_real = home.canonicalize()?;
+    let mut found = None;
+    for offset in -1..=(days + 1) {
+        let day = start + chrono::TimeDelta::days(offset);
+        let relative = PathBuf::from("sessions").join(day.format("%Y/%m/%d").to_string());
+        let directory = home.join(&relative);
+        if !directory.is_dir() || !directory.canonicalize()?.starts_with(&home_real) {
+            continue;
+        }
+        for file in fs::read_dir(&directory)?.take(SEARCH_LIMIT) {
+            let file = file?;
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("rollout-") || !name.ends_with(&suffix) {
+                continue;
+            }
+            ensure!(found.is_none(), "The Codex session ID is ambiguous");
+            found = Some(relative.join(name.as_ref()));
+        }
+    }
+    let relative = found.context("The original Codex session is unavailable")?;
+    let meta = read_rollout_meta(&within(home, &relative)?)?;
+    Ok((relative, meta))
+}
+
+/// Resolve the single interactive root when a Codex process holds its own
+/// writer lock together with Guardian review or spawned subagent locks.
+/// Rejects zero roots, multiple roots, wrong `session_id`, missing headers,
+/// ambiguous files, or any unrecognized lock on the same process.
+fn resolve_codex_locks(
+    home: &Path,
+    locks: &[String],
+    started: u64,
+    ended: u64,
+    folder: &Path,
+) -> Option<(String, PathBuf)> {
+    let mut headers = Vec::with_capacity(locks.len());
+    for id in locks {
+        headers.push((id, find_rollout_header(home, id, started, ended).ok()?));
+    }
+    let mut roots = headers.iter().filter(|(id, (_, meta))| {
+        check_rollout_meta(meta, id, folder, false).is_ok_and(|created| {
+            created.saturating_add(2_000) >= started && created <= ended.saturating_add(2_000)
+        })
+    });
+    let (root_id, (root_rel, _)) = roots.next()?;
+    if roots.next().is_some() {
+        return None;
+    }
+    let mut workers = HashSet::new();
+    let mut parents = HashMap::new();
+    for (id, (_, meta)) in &headers {
+        if *id == *root_id {
+            continue;
+        }
+        if meta["id"] != id.as_str() || meta["session_id"] != root_id.as_str() {
+            return None;
+        }
+        if is_guardian_review(meta) {
+            workers.insert((*id).clone());
+        } else if let Some(parent) =
+            meta["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str()
+        {
+            parents.insert((*id).as_str(), parent);
+        } else {
+            return None;
+        }
+    }
+    loop {
+        let before = workers.len();
+        for (id, parent) in &parents {
+            if *parent == root_id.as_str() || workers.contains(*parent) {
+                workers.insert((*id).to_owned());
+            }
+        }
+        if workers.len() == before {
+            break;
+        }
+    }
+    (workers.len() + 1 == locks.len()).then(|| ((*root_id).clone(), root_rel.clone()))
 }
 
 fn find_rollout(home: &Path, thread: &str, started: u64, folder: &Path) -> Result<(PathBuf, u64)> {
@@ -452,6 +616,24 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn agy_needs_the_complete_final_handoff() {
+        let id = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+        let hint = format!("Resume with -c (or command below):\r\nagy --conversation={id}");
+        assert_eq!(
+            agy_exit_thread(format!("{hint}\r\n").as_bytes()).as_deref(),
+            Some(id)
+        );
+        for text in [
+            format!("agy --conversation={id}"),
+            format!("{hint} --other"),
+            format!("{hint}\nmore output"),
+            hint.replace(id, "../other"),
+        ] {
+            assert!(agy_exit_thread(text.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
     fn only_the_explicit_exit_hint_identifies_a_thread() {
         let id = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
         let hint = format!("To continue this session, run:\r\n  codex resume {id}");
@@ -532,6 +714,121 @@ mod tests {
         }
         write("cli", "codex_cli_rs")?;
         assert!(check_rollout(&path, id, &root, true).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_root_when_codex_holds_guardian_or_spawned_subagent_locks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let sessions = root.join("sessions/2026/12/28");
+        fs::create_dir_all(&sessions)?;
+        let started = 1_798_470_129_324;
+        let ended = 1_798_480_000_000;
+        let main = "01a2bd2c-5f0a-72a1-91d0-f7c36cd6d463";
+        let guardian = "01a2bd2c-5f9f-7a43-92d8-9c7a100ee08c";
+        let worker = "01a2bd2c-6000-7000-8000-000000000001";
+        let nested = "01a2bd2c-6000-7000-8000-000000000002";
+        let other = "01a2bd2c-6000-7000-8000-000000000003";
+        let write = |id: &str, payload: Value| -> Result<PathBuf> {
+            let path = sessions.join(format!("rollout-2026-12-28T07-02-11-{id}.jsonl"));
+            let row = serde_json::json!({"type": "session_meta", "payload": payload});
+            writeln!(File::create(&path)?, "{row}")?;
+            Ok(path)
+        };
+        let main_path = write(
+            main,
+            serde_json::json!({
+                "id": main,
+                "session_id": main,
+                "source": "cli",
+                "thread_source": "user",
+                "cwd": root,
+                "timestamp": "2026-12-28T15:02:11.478Z",
+            }),
+        )?;
+        write(
+            guardian,
+            serde_json::json!({
+                "id": guardian,
+                "session_id": main,
+                "source": {"subagent": {"other": "guardian"}},
+                "thread_source": "guardian_review",
+                "cwd": root,
+                "timestamp": "2026-12-28T15:02:11.900Z",
+            }),
+        )?;
+        write(
+            worker,
+            serde_json::json!({
+                "id": worker,
+                "session_id": main,
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": main}}},
+                "cwd": root,
+                "timestamp": "2026-12-28T16:00:00Z",
+            }),
+        )?;
+        write(
+            nested,
+            serde_json::json!({
+                "id": nested,
+                "session_id": main,
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": worker}}},
+                "cwd": root,
+                "timestamp": "2026-12-28T16:05:00Z",
+            }),
+        )?;
+        let locks = [main, guardian, worker, nested].map(str::to_owned);
+        let (found, rel) = resolve_codex_locks(&root, &locks, started, ended, &root).unwrap();
+        assert_eq!(found, main);
+        assert_eq!(root.join(rel), main_path);
+
+        // Guardian belonging to a different session must be rejected.
+        write(
+            other,
+            serde_json::json!({
+                "id": other,
+                "session_id": guardian,
+                "source": {"subagent": {"other": "guardian"}},
+                "thread_source": "guardian_review",
+                "cwd": root,
+                "timestamp": "2026-12-28T15:02:12Z",
+            }),
+        )?;
+        let bad_owner = [main, other].map(str::to_owned);
+        assert!(resolve_codex_locks(&root, &bad_owner, started, ended, &root).is_none());
+
+        // Two independent CLI roots on the same process must be rejected.
+        write(
+            other,
+            serde_json::json!({
+                "id": other,
+                "session_id": other,
+                "source": "cli",
+                "thread_source": "user",
+                "cwd": root,
+                "timestamp": "2026-12-28T15:02:12Z",
+            }),
+        )?;
+        let two_roots = [main, other].map(str::to_owned);
+        assert!(resolve_codex_locks(&root, &two_roots, started, ended, &root).is_none());
+
+        // Missing or unrecognized subagent lock must be rejected.
+        let missing = [main, "01a2bd2c-6000-7000-8000-000000000099"].map(str::to_owned);
+        assert!(resolve_codex_locks(&root, &missing, started, ended, &root).is_none());
+        write(
+            other,
+            serde_json::json!({
+                "id": other,
+                "session_id": main,
+                "source": {"subagent": {"other": "unknown"}},
+                "thread_source": "other",
+                "cwd": root,
+                "timestamp": "2026-12-28T15:02:12Z",
+            }),
+        )?;
+        let unknown = [main, other].map(str::to_owned);
+        assert!(resolve_codex_locks(&root, &unknown, started, ended, &root).is_none());
         Ok(())
     }
 }

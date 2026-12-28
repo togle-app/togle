@@ -3,7 +3,14 @@
 use crate::{Live, Workspace, terminal_pane::Order};
 use eframe::egui::Ui;
 use togle_native_terminal::view::{self, *};
-use togle_session::{AgentProgram, ProgramExit};
+use togle_session::{AgentProgram, ProgramExit, Provider, agent_program_id};
+
+/// A window can still be connected to a host from before these profiles existed.
+pub(crate) fn profile_for_program(id: &str) -> Option<Provider> {
+    [Provider::Grok, Provider::Antigravity]
+        .into_iter()
+        .find(|provider| agent_program_id(provider.label()) == id)
+}
 
 /// What a person can press above the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +25,9 @@ fn ending(program: &AgentProgram) -> String {
         Some(ProgramExit::Failed(code)) => {
             format!("{name} stopped (exit code {code}). What it printed stays here.")
         }
+        _ if profile_for_program(&program.id).is_some() => format!(
+            "{name} ended in terminal-only mode. For Chat and Continue, choose a {name} profile in New session."
+        ),
         _ => format!("{name} has ended. What it printed stays here."),
     }
 }
@@ -128,6 +138,18 @@ mod tests {
         assert!(done.contains("Aider has ended.") && !done.contains("End it"));
         let failed = text(&program(None, Some(ProgramExit::Failed(3))), true);
         assert!(failed.contains("Aider stopped (exit code 3)."));
+    }
+
+    #[test]
+    fn ended_terminal_only_agents_explain_how_to_get_continue() {
+        for provider in [Provider::Grok, Provider::Antigravity] {
+            let mut agent = program(None, Some(ProgramExit::Stopped));
+            agent.id = agent_program_id(provider.label());
+            agent.name = provider.label().into();
+            let done = text(&agent, true);
+            assert!(done.contains("terminal-only") && done.contains("New session"));
+            assert!(!done.contains("End it"));
+        }
     }
 
     #[test]

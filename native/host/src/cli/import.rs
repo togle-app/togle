@@ -269,6 +269,7 @@ fn new_archive(id: u64, title: &str, copy: &Copy) -> Archive {
         context_usage: None,
         next,
         resume: None,
+        empty_start: None,
         next_review: 0,
         imported_images: Default::default(),
         native_images: Default::default(),

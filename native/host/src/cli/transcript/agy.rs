@@ -93,6 +93,61 @@ struct Reply {
     rendered: String,
 }
 
+#[derive(prost::Message)]
+struct StepUsage {
+    #[prost(uint64, tag = "2")]
+    input: u64,
+    #[prost(uint64, tag = "3")]
+    output: u64,
+    #[prost(uint64, tag = "5")]
+    cached: u64,
+}
+#[derive(prost::Message)]
+struct StepMeta {
+    #[prost(message, optional, tag = "1")]
+    created: Option<Created>,
+    #[prost(message, optional, tag = "9")]
+    usage: Option<StepUsage>,
+}
+
+/// Decodes timestamp (ms) and `(total_tokens, context_tokens)` from an AGY
+/// `steps.metadata` protobuf blob. Unknown fields are skipped.
+pub(crate) fn step_usage(metadata: &[u8]) -> Option<(Option<i64>, u64, u64)> {
+    let meta = StepMeta::decode(metadata).ok()?;
+    let usage = meta.usage?;
+    let context = usage.input.checked_add(usage.cached)?;
+    let total = context.checked_add(usage.output)?;
+    let at = meta.created.and_then(|created| {
+        let secs = i64::try_from(created.seconds).ok()?;
+        let ms = i64::from(created.nanos / 1_000_000);
+        secs.checked_mul(1000)?.checked_add(ms)
+    });
+    Some((at, total, context))
+}
+
+fn read_usage(tx: &Connection, figures: &mut crate::cli::found::usage::Figures) {
+    let Ok(mut query) = tx.prepare(
+        "SELECT metadata FROM steps WHERE step_type=15 AND status=3
+         AND metadata IS NOT NULL AND length(metadata)<=65536 ORDER BY idx",
+    ) else {
+        return;
+    };
+    let Ok(rows) = query.query_map([], |row| row.get::<_, Vec<u8>>(0)) else {
+        return;
+    };
+    let mut total = 0u64;
+    let mut context = None;
+    for meta in rows.flatten() {
+        if let Some((_, step_total, step_context)) = step_usage(&meta) {
+            total = total.saturating_add(step_total);
+            if step_context > 0 {
+                context = Some(step_context);
+            }
+        }
+    }
+    figures.agy(total, context);
+}
+
 fn decode(kind: i32, bytes: &[u8], position: u64) -> Option<Message> {
     let step = Step::decode(bytes).ok()?;
     if step.kind != kind || step.status != 3 {
@@ -149,6 +204,7 @@ pub(super) fn read(input: &mut Read) -> Result<()> {
 fn read_steps(input: &mut Read, mut db: Connection) -> Result<()> {
     let tx = db.transaction()?;
     verify(&tx, &input.source.thread)?;
+    read_usage(&tx, &mut input.cursor.usage);
     let mut query = tx.prepare(
         "SELECT idx+1, step_type, status, CASE WHEN step_type IN (14,15)
            AND step_format=0 AND length(step_payload)<=?3 THEN step_payload END
@@ -269,5 +325,25 @@ mod tests {
         db.execute("UPDATE trajectory_meta SET cascade_id=?1", [OTHER])?;
         assert!(read_steps(&mut read, database(&path)?).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn decodes_step_metadata_token_usage_and_context() {
+        let meta = StepMeta {
+            created: Some(Created {
+                seconds: 1_798_481_610,
+                nanos: 250_000_000,
+            }),
+            usage: Some(StepUsage {
+                input: 3_849,
+                output: 1_516,
+                cached: 170_086,
+            }),
+        };
+        let (at, total, context) = step_usage(&meta.encode_to_vec()).unwrap();
+        assert_eq!(at, Some(1_798_481_610_250));
+        assert_eq!(context, 173_935);
+        assert_eq!(total, 175_451);
+        assert!(step_usage(&[]).is_none());
     }
 }

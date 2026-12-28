@@ -31,6 +31,7 @@ mod search;
 #[cfg(test)]
 mod tests;
 mod turn;
+pub(crate) use agy::step_usage as agy_step_usage;
 pub(super) use hermes::{
     database as hermes_database, identify as hermes_thread, latest as hermes_latest,
 };
@@ -39,7 +40,7 @@ use merge::Message;
 pub(super) use merge::Progress;
 #[cfg(windows)]
 pub(super) use owner::writer as codex_writer;
-pub(super) use owner::{Program, thread as codex_thread};
+pub(super) use owner::{Program, threads as codex_threads};
 #[cfg(all(test, windows))]
 pub(super) use owner::{pretend, questions};
 pub(crate) use part::Older;
@@ -288,8 +289,9 @@ impl Launch {
     fn at_exit(&self, port: &AgentPort) -> Option<ResumeRecord> {
         let tail = port.successful_exit_tail()?;
         match self {
-            Self::Codex(launch) => launch.resolve(&tail, port.activity().1),
-            Self::Antigravity(_) => None,
+            Self::Codex(launch) | Self::Antigravity(launch) => {
+                launch.resolve(&tail, port.activity().1)
+            }
             Self::Hermes(launch) => launch.resolve(&tail),
         }
     }
@@ -480,6 +482,23 @@ impl State {
                 resolved.thread.clone_from(&record.thread);
             }
             source = Some(resolved);
+        }
+        // Finish types a single /exit. Every other Enter may have submitted
+        // work, even when a provider's transcript is missing or unreadable.
+        if let Some(start) = self.empty_start.take()
+            && port.entered() == u64::from(self.exit_sent)
+            && !matches!(port.exit(), Some(togle_session::ProgramExit::Failed(_)))
+            && source.as_ref().is_none_or(|source| {
+                source.binding.provider == Provider::Grok && source.file().is_err()
+            })
+        {
+            let mut next = self.archive.clone();
+            next.resume = None;
+            if next.check_empty(&start).is_ok() {
+                next.empty_start = Some(start);
+                let _ = self.replace(next);
+                return;
+            }
         }
         let Some(source) = source else { return };
         // A short-lived CLI can finish before the first poll. Read its last

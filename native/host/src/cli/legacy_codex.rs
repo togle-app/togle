@@ -111,6 +111,7 @@ impl SavedCodex {
             next: record.next_message,
             next_review: 0,
             resume: Some(source),
+            empty_start: None,
             imported_images,
             native_images: BTreeMap::new(),
             legacy_loaded: true,

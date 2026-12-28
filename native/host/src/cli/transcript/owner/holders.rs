@@ -197,30 +197,59 @@ impl Locks {
         Some(own)
     }
 
-    fn only(&self, program: Program) -> Option<String> {
-        match self.of(program, |_| false)?[..] {
-            [id] => Some(id.to_owned()),
-            _ => None,
+    /// All locks that this program holds, sorted. `None` when it may have an
+    /// unknown or unclear lock.
+    fn all(&self, program: Program) -> Option<Vec<String>> {
+        let mut own: Vec<String> = self
+            .of(program, |_| false)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if own.is_empty() {
+            return None;
         }
+        own.sort_unstable();
+        own.dedup();
+        Some(own)
     }
+
+    #[cfg(test)]
+    fn only(&self, program: Program) -> Option<String> {
+        let mut own = self.all(program)?;
+        (own.len() == 1).then(|| own.pop().unwrap())
+    }
+}
+
+/// The conversations that this program seems to have open, by what is known,
+/// and which files are locked.
+pub(super) fn likely_all(folder: &Path, program: Program) -> (Option<Vec<String>>, Vec<String>) {
+    let home = home(folder);
+    let owned = home
+        .ask(folder, Instant::now(), KNOWN, |_| false)
+        .and_then(|locks| locks.all(program));
+    let locks = home.locks.lock().unwrap();
+    (owned, locks.held.keys().cloned().collect())
 }
 
 /// The conversation that this program seems to have open, by what is known,
 /// and which files are locked.
 pub(super) fn likely(folder: &Path, program: Program) -> (Option<String>, Vec<String>) {
+    let (owned, held) = likely_all(folder, program);
+    let thread = owned.and_then(|mut own| (own.len() == 1).then(|| own.pop().unwrap()));
+    (thread, held)
+}
+
+/// The conversations that this program has open right now.
+pub(super) fn proven_all(folder: &Path, program: Program) -> Option<Vec<String>> {
     let home = home(folder);
-    let thread = home
-        .ask(folder, Instant::now(), KNOWN, |_| false)
-        .and_then(|locks| locks.only(program));
-    let locks = home.locks.lock().unwrap();
-    (thread, locks.held.keys().cloned().collect())
+    let locks = home.ask(folder, Instant::now(), Duration::ZERO, |_| false)?;
+    locks.all(program)
 }
 
 /// The conversation that this program has open right now.
 pub(super) fn proven(folder: &Path, program: Program) -> Option<String> {
-    let home = home(folder);
-    let locks = home.ask(folder, Instant::now(), Duration::ZERO, |_| false)?;
-    locks.only(program)
+    let mut own = proven_all(folder, program)?;
+    (own.len() == 1).then(|| own.pop().unwrap())
 }
 
 /// The program that writes to this conversation now, unless it also writes to

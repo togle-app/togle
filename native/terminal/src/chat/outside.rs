@@ -268,6 +268,22 @@ mod tests {
     }
 
     #[test]
+    fn stopped_profiles_get_the_same_continue_action_in_the_terminal() {
+        for provider in togle_session::Provider::ALL {
+            let mut row = session();
+            row.cli.as_mut().unwrap().provider = provider;
+            row.can_resume = true;
+            let mut line = banner(&row);
+            line.continues = row.can_resume;
+            let vacancy = line.vacancy();
+            let next = vacancy.buttons.first().unwrap();
+            assert_eq!((next.label, next.action), ("Continue", Go::Here));
+            line.continues = false;
+            assert!(!line.vacancy().buttons.iter().any(|b| b.action == Go::Here));
+        }
+    }
+
+    #[test]
     fn the_terminal_says_what_keeps_its_agent_away() {
         let mut session = session();
         let mut shown = |outside, set: &dyn Fn(&mut Banner<'_>)| {
