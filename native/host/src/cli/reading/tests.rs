@@ -10,6 +10,43 @@ fn after<'a>(line: &'a [String], start: &str) -> Vec<&'a str> {
 }
 
 #[test]
+fn the_terminal_of_an_account_agent_gets_no_tool_that_acts() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let settings = r#"
+sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+[mcp_servers.gmail]
+url = "https://mail.example.org/mcp"
+[mcp_servers.other]
+command = "server"
+enabled_tools = ["send_message"]
+"#;
+    fs::write(&file, settings).unwrap();
+    let line = view([file].into_iter()).unwrap();
+    let start = ["--sandbox", "read-only", "--disable", "shell_tool", "-c"];
+    assert_eq!(line[..start.len()], start);
+    let end = [
+        "--ask-for-approval",
+        "never",
+        "-c",
+        "check_for_update_on_startup=false",
+    ];
+    assert_eq!(line[line.len() - end.len()..], end);
+    // Not even the tools that only read, which a check gets.
+    assert_eq!(
+        after(&line, "mcp_servers."),
+        ["gmail.enabled=false", "other.enabled=false"]
+    );
+    for feature in ["apps", "plugins", "hooks", "unified_exec", "multi_agent"] {
+        assert_eq!(after(&line, &format!("features.{feature}=")), ["false"]);
+    }
+    for word in ["--ephemeral", "--skip-git-repo-check", "--ignore-rules"] {
+        assert!(!line.iter().any(|part| part == word), "{word}");
+    }
+}
+
+#[test]
 fn codex_gets_the_listed_tools_of_its_servers_and_nothing_else() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("config.toml");
