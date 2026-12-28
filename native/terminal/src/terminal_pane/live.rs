@@ -111,7 +111,8 @@ impl Live {
             original: reconnect::Program::of(session),
             retry: None,
             session: session.id,
-            agent_pid: (session.agent_item() && session.cli.is_some()).then_some(session.pid),
+            agent_pid: ((session.agent_item() || session.account_agent) && session.cli.is_some())
+                .then_some(session.pid),
             agent: session.cli.as_ref().map(|cli| cli.provider),
             output: 0,
             revision: None,

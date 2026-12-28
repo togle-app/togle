@@ -198,13 +198,13 @@ impl Window {
                     &Default::default(),
                 ),
                 codex,
-                show_chat: vacant && session.background_job.is_some(),
+                show_chat: vacant && session.scheduled_run(),
                 sign_in: session.sign_in,
                 terminal_history: session.terminal_history(),
                 controls: Default::default(),
                 ending: None,
                 opening: None,
-                foot: !(vacant && session.background_job.is_some()),
+                foot: !(vacant && session.scheduled_run()),
             }),
         })
     }
@@ -653,7 +653,7 @@ impl Window {
                 && let Some(chat) = &mut workspace.codex
             {
                 // A scheduled run has only what it said.
-                let scheduled = workspace.master.background_job.is_some();
+                let scheduled = workspace.master.scheduled_run();
                 let words = workspace.message.as_deref();
                 let back = [(view::Look::Text, "Back to terminal", ())];
                 let back = back.into_iter().filter(|_| !scheduled);

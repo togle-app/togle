@@ -15,6 +15,7 @@ use togle_session::{
     UpdateBlocker, UpdateTerminal, VERSION, write_frame,
 };
 
+mod account_agents;
 mod asked_by;
 #[cfg(test)]
 mod broken_start;
@@ -395,6 +396,8 @@ impl Host {
                 meeting_reviews: cfg!(feature = "reach-setup"),
                 meeting_requests: cfg!(feature = "geni-api"),
                 meeting_results: cfg!(feature = "geni-api"),
+                source_links: true,
+                account_agents: true,
                 voice: cfg!(feature = "voice"),
                 take_over: true,
                 profile_choices: true,
@@ -1048,9 +1051,7 @@ impl Host {
                     linked,
                 )?))
             }
-            Action::ScheduledJobs => Ok(Reply::ScheduledJobs(
-                self.workspace.scheduled_jobs(crate::workspace::now()),
-            )),
+            Action::ScheduledJobs => Ok(Reply::ScheduledJobs(self.listed_jobs())),
             Action::ServiceReports { job } => {
                 Ok(Reply::ServiceReports(self.workspace.service_report(job)))
             }
@@ -1392,6 +1393,14 @@ impl Host {
                 self.workspace.remove_job(id, version)?;
                 Ok(Reply::Ok)
             }
+            Action::OpenAccountAgent { job, again } => self.open_account_agent(job, again),
+            Action::AccountAgents => Ok(Reply::AccountAgents(self.account_agent_rows())),
+            Action::ChooseSourceLink {
+                job,
+                version,
+                offer,
+                key,
+            } => self.choose_source_link(job, version, &offer, &key),
             Action::EndChecks { id, version } => {
                 self.workspace.end_checks(id, version)?;
                 Ok(Reply::Ok)
@@ -1474,14 +1483,17 @@ impl Host {
             Action::DeleteProfile { profile } => {
                 let home = local::home(profile.provider, &profile.id)?;
                 self.ensure_sign_in_idle(&home)?;
-                self.ensure_profile_idle(&home)?;
                 let key = profile.schedule_key();
                 let jobs = self.workspace.scheduled_jobs(crate::workspace::now());
                 anyhow::ensure!(
                     !jobs.jobs.iter().any(|job| job.schedule.profile == key),
                     "Move scheduled jobs to another profile before deleting this one."
                 );
+                // Last, because it ends the resting account terminals.
+                self.ensure_profile_idle(&home)?;
                 local::delete_profile(&self.data, &profile)?;
+                self.workspace
+                    .forget_account_agents(profile.provider, &profile.id)?;
                 Ok(Reply::LocalSetup(self.local_setup()?))
             }
             Action::ChooseProfile {
@@ -1903,10 +1915,19 @@ impl Host {
         }
 
         let active_sessions = "Host has active sessions";
+        // A resting account terminal opens again after the update.
+        let resting: BTreeSet<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, state)| state.process.session.account_agent)
+            .map(|(&id, _)| id)
+            .filter(|&id| self.rests_for_good(id, true))
+            .collect();
         for state in self
             .sessions
             .values()
             .filter(|state| !state.process.ended())
+            .filter(|state| !resting.contains(&state.process.session.id))
         {
             let session = &state.process.session;
             let terminal = self
@@ -2530,7 +2551,7 @@ impl Host {
                 .cli
                 .as_ref()
                 .is_some_and(|cli| cli.provider == provider && cli.id == profile.id)
-                && session.background_job.is_none()
+                && !session.scheduled_run()
             {
                 session.label = Some(format!("{} · {}", provider.label(), profile.name));
                 session.cli = Some(profile.clone());
@@ -3378,9 +3399,10 @@ impl Host {
         self.insert(process)
     }
 
-    fn ensure_profile_idle(&self, home: &Path) -> Result<()> {
+    fn ensure_profile_idle(&mut self, home: &Path) -> Result<()> {
         anyhow::ensure!(
             self.sessions.values().all(|state| state.process.ended()
+                || state.process.session.account_agent
                 || state.process.profile_home.as_deref() != Some(home))
                 && self.jobs.values().all(|job| !job
                     .batch
@@ -3388,7 +3410,7 @@ impl Host {
                     .is_some_and(|batch| batch.uses_home(home))),
             "Finish the sessions and jobs using this profile first."
         );
-        Ok(())
+        self.end_account_terminals(home)
     }
 
     fn ensure_sign_in_idle(&mut self, home: &Path) -> Result<()> {

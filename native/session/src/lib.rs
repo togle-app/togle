@@ -9,6 +9,7 @@ pub use chat::{
     ChatDelivery, ChatMeta, ChatSteps, CliContinuation, CliTakeover, PAIRED_MESSAGE_UNITS,
     PAIRED_REPLY_UNITS, keep_older, paired_text,
 };
+pub mod account_agents;
 pub mod account_plan;
 pub mod assistant;
 pub mod calls;
@@ -39,6 +40,7 @@ pub mod schedules;
 pub mod server_setup;
 pub mod service_agents;
 pub mod skills;
+pub mod source_links;
 mod task_account;
 pub use task_account::TaskAccount;
 pub mod task_launch;
@@ -179,6 +181,26 @@ pub enum Action {
     ServiceAgent {
         folder: PathBuf,
         request: service_agents::Request,
+    },
+    /// Shows the terminal of the account agent of this check. It starts one
+    /// when the account never had one. `again` starts a new conversation after
+    /// the saved one was lost.
+    OpenAccountAgent {
+        job: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+    },
+    /// The terminals of the account agents of this computer. The list of
+    /// sessions leaves them out. Answers `Reply::AccountAgents`.
+    AccountAgents,
+    /// Says which linked account the check of this job reads, from a list that
+    /// `ScheduledJobs::source_links` offered. `Reply::SourceLink` has the
+    /// job's new state.
+    ChooseSourceLink {
+        job: u64,
+        version: u64,
+        offer: String,
+        key: String,
     },
     StartPairedService {
         device: String,
@@ -963,6 +985,7 @@ impl Action {
             _ => matches!(
                 self,
                 Self::HostInfo
+                    | Self::AccountAgents
                     | Self::DeviceSetup
                     | Self::StartDeviceRead { .. }
                     | Self::DeviceRead { .. }
@@ -1074,6 +1097,10 @@ pub struct Session {
     /// Set while this conversation belongs to an agent program outside Togle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside: Option<Outside>,
+    /// The terminal of an account agent. `background_job` names its check, so
+    /// no list of sessions takes it for an agent of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_agent: bool,
 }
 
 /// Where a conversation that Togle did not start is open now.
@@ -1135,8 +1162,12 @@ impl Session {
     }
 
     pub fn opens_terminal(&self) -> bool {
-        // A running scheduled CLI is a batch job. It has no interactive PTY.
-        self.cli.is_some() && !self.ended && self.background_job.is_none() || !self.has_chat()
+        self.cli.is_some() && !self.ended && !self.scheduled_run() || !self.has_chat()
+    }
+
+    /// A run of a schedule. It is a batch job with no interactive terminal.
+    pub fn scheduled_run(&self) -> bool {
+        self.background_job.is_some() && !self.account_agent
     }
 }
 
@@ -2016,6 +2047,10 @@ pub struct ScheduledJobs {
     /// older one does not say it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limits: bool,
+    /// Which linked account each check reads, or has to be told. Only for the
+    /// window on this computer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub source_links: std::collections::BTreeMap<u64, source_links::SourceLink>,
 }
 
 impl ScheduledJobs {
@@ -2665,6 +2700,9 @@ pub enum Reply {
         scope: String,
     },
     ServiceAgent(service_agents::Response),
+    SourceLink(Option<source_links::SourceLink>),
+    AccountAgent(account_agents::Opened),
+    AccountAgents(Vec<account_agents::Row>),
     PairedService {
         device: String,
         scope: String,
@@ -2761,6 +2799,14 @@ pub enum Reply {
         paired_schedules: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         service_agents: bool,
+        /// A check can read one linked account of a connected app, and the
+        /// person picks which one.
+        #[serde(default, skip_serializing_if = "is_false")]
+        source_links: bool,
+        /// Each account has one agent for its mail or calendar, with a
+        /// terminal that can be opened.
+        #[serde(default, skip_serializing_if = "is_false")]
+        account_agents: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         agent_usage: bool,
         /// Agents say themselves whether they work, wait or rest. An older

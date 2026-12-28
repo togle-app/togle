@@ -1,7 +1,10 @@
 //! One CLI invocation per reserved occurrence. Tasks have a viewable
 //! transcript. A service or meeting returns its private result directly
 //! to the corresponding workspace record.
-use super::Host;
+use super::{
+    Host,
+    account_agents::{AccountRun, Over},
+};
 use crate::{
     cli::reading::Rights,
     github::{self, Found},
@@ -37,6 +40,13 @@ pub(super) struct JobDispatch {
     /// starts with its answer.
     looks: Option<(Receiver<Result<Found, Trouble>>, String)>,
     trouble: Option<Trouble>,
+    /// The run belongs to an account agent.
+    account: Option<AccountRun>,
+    /// While Togle reads an app of the profile. The agent starts with what
+    /// came back.
+    app: Option<app_reading::AppRead>,
+    /// The app wasn't read, and whether another try may work.
+    refused: Option<bool>,
 }
 
 /// Store a fingerprint of the reviewed input and host setup. No credential
@@ -196,6 +206,9 @@ impl Host {
         skip: Option<String>,
     ) -> Result<JobRun> {
         self.verify_phone_job(id, version, at, !automatic && skip.is_none())?;
+        if !automatic && skip.is_none() {
+            self.free_account_terminal(id)?;
+        }
         if !automatic && !self.workspace.only_reads(id) {
             self.lets_agents_work()?;
         }
@@ -208,6 +221,8 @@ impl Host {
         let mut check = None;
         let mut unlisted = None;
         let mut looks = None;
+        let mut account = None;
+        let mut app = None;
         // Send while the host still holds the reviewed grant. The child
         // reads stdin and will never receive a second copy of this prompt.
         let started = (|| -> Result<()> {
@@ -217,8 +232,15 @@ impl Host {
             let private = schedule.service.is_some() || meeting.is_some();
             let repository = self.workspace.github_repository(id).map(str::to_owned);
             let mut rights = Rights::Profile;
+            let mut through_app = None;
+            let mut review = String::new();
             let prompt = if let Some(service) = schedule.service {
                 let request = Check::new(service, id, at)?;
+                if repository.is_none() {
+                    let folder = &schedule.folder;
+                    through_app = self.app_ask(id, &profile, &home, folder, service, &request)?;
+                    review.clone_from(&schedule.instructions);
+                }
                 let text = if repository.is_some() {
                     schedule.instructions
                 } else {
@@ -237,6 +259,10 @@ impl Host {
                 }
                 schedule.instructions
             };
+            let own = match schedule.service.is_some() && meeting.is_none() {
+                true => self.account_run(id, profile.provider),
+                false => None,
+            };
             let operation = crate::cli::Batch::new(
                 self.cli_ids.reserve()?,
                 profile,
@@ -247,9 +273,16 @@ impl Host {
             )?;
             run.session = operation.archived().then_some(operation.session().id);
             let operation = batch.insert(operation);
-            match repository {
-                Some(repository) => looks = Some((github::fetch(repository)?, prompt)),
-                None => operation.send(prompt, rights)?,
+            if let Some((thread, run)) = own {
+                operation.keep_conversation(thread)?;
+                account = Some(run);
+            }
+            match (repository, through_app) {
+                (Some(repository), _) => looks = Some((github::fetch(repository)?, prompt)),
+                (None, Some(ask)) => {
+                    app = Some(app_reading::AppRead::start(ask, review, (prompt, rights))?);
+                }
+                (None, None) => operation.send(prompt, rights)?,
             }
             Ok(())
         })();
@@ -281,6 +314,9 @@ impl Host {
                     meeting,
                     looks,
                     trouble: None,
+                    account,
+                    app,
+                    refused: None,
                 },
             );
         }
@@ -354,6 +390,8 @@ impl Host {
             return;
         }
         self.tell_from_github();
+        self.note_account_threads();
+        self.tell_from_apps();
         #[cfg(feature = "reach-setup")]
         self.remote_signins.retain(|_, login| {
             login.active();
@@ -378,14 +416,33 @@ impl Host {
             let task = std::thread::Builder::new().name("togle-queue".into());
             let _ = task.spawn(move || waiting.release());
         }
+        let mut over = Vec::new();
         for job in self.jobs.values_mut() {
             if job.run.state.active() {
                 job.advance();
                 if !job.run.state.active()
                     && let Some(batch) = job.batch.take()
-                    && batch.archived()
                 {
-                    self.saved.push(batch.completed_session());
+                    if let Some(run) = job.account.take() {
+                        let report = job.check.as_ref().zip(job.answer.as_deref());
+                        let other = report.is_some_and(|(request, answer)| {
+                            request.parse(answer).is_ok_and(|report| {
+                                let binding = report.binding.as_ref();
+                                self.workspace.reads_other_account(job.job, binding)
+                            })
+                        });
+                        over.push(Over {
+                            job: job.job,
+                            run,
+                            thread: batch.conversation(),
+                            kept: batch.kept(),
+                            failed: job.run.state == JobState::Failed,
+                            other,
+                        });
+                    }
+                    if batch.archived() {
+                        self.saved.push(batch.completed_session());
+                    }
                 }
                 if !job.run.state.active() {
                     job.persist = true;
@@ -424,6 +481,9 @@ impl Host {
                 } else if let Some(trouble) = job.trouble {
                     self.workspace
                         .fail_github_check(job.job, job.run.clone(), trouble)
+                } else if let Some(passes) = job.refused {
+                    self.workspace
+                        .fail_service_check(job.job, job.run.clone(), passes)
                 } else if job.run.state == JobState::Finished
                     && let Some(meeting) = job.meeting
                 {
@@ -450,12 +510,16 @@ impl Host {
         }
         self.jobs
             .retain(|_, job| job.run.state.active() || job.persist);
+        for over in over {
+            self.check_is_over(over);
+        }
         // Someone may have turned Geni off or lets agents only read. A time
         // that comes before the host knows stays open.
         if !self.control.known() {
             return;
         }
-        if let Some(job) = self.workspace.due(at) {
+        let waits = self.checks_that_wait(at);
+        if let Some(job) = self.workspace.due(at, &waits) {
             // Check delegation before requesting even an allowance refresh.
             // Dispatch validates it again after any asynchronous read.
             if !self.phone_job_current(job.id, job.version) {
@@ -539,7 +603,7 @@ impl JobDispatch {
     }
 
     fn advance(&mut self) {
-        if self.looks.is_some() {
+        if self.looks.is_some() || self.app.is_some() {
             return;
         }
         let Some(batch) = self.batch.as_mut() else {
@@ -560,6 +624,7 @@ impl JobDispatch {
     }
 }
 
+mod app_reading;
 #[cfg(test)]
 mod unwatched;
 
@@ -584,7 +649,7 @@ mod tests {
                 workspace.connect_service(profile, service, folder.path().into(), true, at)?;
             let back = at + 7 * 86_400;
             // A new connection cannot catch up before its first verified read.
-            assert!(workspace.due(back).is_none());
+            assert!(workspace.due(back, &Default::default()).is_none());
             let (_, mut run) = workspace.claim(job.id, job.version, at, false, None)?;
             run.state = JobState::Finished;
             let rows = match service {
@@ -606,7 +671,7 @@ mod tests {
             )?;
             drop(workspace);
             let mut workspace = Workspace::open(folder.path())?;
-            let due = workspace.due(back).expect("an overdue service check");
+            let due = workspace.due(back, &Default::default()).expect("an overdue service check");
             assert!(!missed(&due, back));
             let (_, mut run) = workspace.claim(due.id, due.version, back, true, None)?;
             assert_eq!(run.at, back);
@@ -615,12 +680,12 @@ mod tests {
             run.state = JobState::Failed;
             workspace.fail_service_check(job.id, run, true)?;
             assert_eq!(workspace.service_report(job.id)[0].updated_at, at);
-            assert!(workspace.due(back).is_none());
+            assert!(workspace.due(back, &Default::default()).is_none());
             let next = workspace.scheduled_jobs(back).jobs[0].next_at.unwrap();
             assert!(next > back);
-            let job = workspace.due(next).expect("the next recurring check");
+            let job = workspace.due(next, &Default::default()).expect("the next recurring check");
             workspace.enable_job(job.id, job.version, false, next)?;
-            assert!(workspace.due(next + 86_400).is_none());
+            assert!(workspace.due(next + 86_400, &Default::default()).is_none());
         }
         Ok(())
     }

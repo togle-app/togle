@@ -33,7 +33,7 @@ impl Older {
 
 /// The number of the first saved run that the list of sessions still has.
 pub(super) fn first_listed(saved: &[Session]) -> u64 {
-    let runs = saved.iter().filter(|row| row.background_job.is_some());
+    let runs = saved.iter().filter(|row| row.scheduled_run());
     let mut runs: Vec<_> = runs.map(|row| row.id).collect();
     if runs.len() <= LISTED_RUNS {
         return 0;

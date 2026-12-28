@@ -8,7 +8,7 @@ use eframe::egui::{
 use serde_json::{Value, json};
 use togle_native_terminal::pages::accounts::Area;
 
-const NO_SERVER: &str = "Togle couldn’t identify an MCP server for mail in this profile’s Codex settings. A check leaves Codex apps off, so a Gmail app can work in a Codex terminal and still be missing here. Review the profile’s MCP servers.";
+const NO_SERVER: &str = "Togle couldn’t identify an MCP server for mail in this profile’s Codex settings. Review the profile’s MCP servers.";
 
 fn check(id: u64, service: &str, account: &str, failed: bool, now: i64) -> Value {
     let label = match service {
@@ -20,7 +20,7 @@ fn check(id: u64, service: &str, account: &str, failed: bool, now: i64) -> Value
     let state = if failed { "failed" } else { "finished" };
     let calendars = || {
         let words = NO_SERVER.replace("for mail in", "for calendars in");
-        words.replace("Gmail", "Google Calendar")
+        words
     };
     let notice = failed.then(|| match service {
         "calendar" => calendars(),

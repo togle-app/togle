@@ -22,6 +22,8 @@ pub(super) struct Program {
     agent: Option<(Provider, String)>,
     program: Option<String>,
     sign_in: bool,
+    /// An account agent, which only the list of account agents has.
+    account: bool,
 }
 
 impl Program {
@@ -34,13 +36,19 @@ impl Program {
             agent: row.cli.as_ref().map(|cli| (cli.provider, cli.id.clone())),
             program: row.program.as_ref().map(|program| program.id.clone()),
             sign_in: row.sign_in,
+            account: row.account_agent,
         }
     }
 
     fn open(&self, endpoint: &Path, read: Action) -> Result<Opened> {
         let mut client = Client::connect(endpoint)?;
-        let rows = match client.call(Action::List)? {
+        let ask = match self.account {
+            true => Action::AccountAgents,
+            false => Action::List,
+        };
+        let rows = match client.call(ask)? {
             Reply::Sessions(rows) => rows,
+            Reply::AccountAgents(rows) => rows.into_iter().map(|row| row.session).collect(),
             Reply::Error(error) => bail!("{error}"),
             _ => bail!("Could not check this terminal. Open it from Sessions."),
         };

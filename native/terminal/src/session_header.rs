@@ -96,6 +96,12 @@ pub(crate) struct Heading {
 }
 
 impl Heading {
+    /// Under a name of its own.
+    pub fn called(mut self, name: &str) -> Self {
+        name.clone_into(&mut self.title);
+        self
+    }
+
     pub fn local(
         session: &Session,
         groups: &AgentGroups,

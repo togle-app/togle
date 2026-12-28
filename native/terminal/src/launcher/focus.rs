@@ -19,7 +19,7 @@ pub(super) struct Focus {
 
 impl Launcher {
     /// The session whose terminal the page shows.
-    pub(super) fn in_front(&self) -> Option<Place> {
+    fn in_front(&self) -> Option<Place> {
         if !self.in_view().has_terminal() || self.over().is_some() {
             return None;
         }

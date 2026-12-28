@@ -892,6 +892,8 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 meeting_reviews: false,
                 meeting_requests: false,
                 meeting_results: false,
+                source_links: false,
+                account_agents: false,
                 voice: false,
                 take_over: true,
                 profile_choices: false,
