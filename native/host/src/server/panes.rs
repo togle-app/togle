@@ -449,11 +449,16 @@ mod tests {
             assert!(!notes.iter().any(|note| comes_from(note, 7)), "{notes:?}");
             thread::sleep(Duration::from_millis(2));
         }
-        // Someone who types hears that the program has the keys.
+        // Someone who types hears that the program has the keys. A picture that
+        // was due before says first that it does not show them yet.
         let mut phone = LiveTerminal::new(lease, 1, true, Instant::now());
         let keys = types(&mut phone, "dir")?;
         assert_eq!(shell.hands(&keys)?, None);
-        assert_eq!(shell.shown()?, 3);
+        let taken = match shell.shown()? {
+            0 => shell.shown()?,
+            taken => taken,
+        };
+        assert_eq!(taken, 3);
         Ok(())
     }
 

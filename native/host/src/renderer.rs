@@ -162,7 +162,7 @@ impl Renderer {
     }
 
     /// Its screen is always the one that the asking one has.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "reach-setup"))]
     pub fn unchanged() -> Self {
         let (requests, queue) = mpsc::sync_channel(32);
         thread::spawn(move || {
