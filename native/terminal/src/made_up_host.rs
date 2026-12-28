@@ -68,6 +68,16 @@ pub(crate) struct MadeUpHost {
     _folder: tempfile::TempDir,
 }
 
+/// The real client accepts sockets only in directories private to the user.
+#[cfg(unix)]
+pub(crate) fn socket_folder() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 impl MadeUpHost {
     /// `answer` gets the number of the connection. Without a reply, that
     /// connection ends.
@@ -77,7 +87,7 @@ impl MadeUpHost {
         #[cfg(windows)]
         let endpoint = PathBuf::from(format!("togle-made-up-{}-{number}", std::process::id()));
         #[cfg(unix)]
-        let folder = tempfile::tempdir().unwrap();
+        let folder = socket_folder();
         #[cfg(unix)]
         let endpoint = folder.path().join(format!("{number}.sock"));
         let listener = crate::launcher::listen(&endpoint);

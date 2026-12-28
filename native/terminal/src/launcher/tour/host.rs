@@ -36,7 +36,7 @@ impl Host {
         #[cfg(windows)]
         let endpoint = PathBuf::from(format!("togle-tour-{number}"));
         #[cfg(unix)]
-        let folder = tempfile::tempdir().unwrap();
+        let folder = crate::made_up_host::socket_folder();
         #[cfg(unix)]
         let endpoint = folder.path().join(format!("{number}.sock"));
         let mut listener = listen(&endpoint);
