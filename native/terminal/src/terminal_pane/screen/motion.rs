@@ -73,6 +73,30 @@ pub(super) fn turned(events: &[Event], row: f32, page: f32) -> Turned {
     turned
 }
 
+/// Horizontal trackpad motion is local to this viewport. Shift belongs to
+/// scrollback and Command to zoom, even when the platform swaps the axes.
+pub(super) fn across(events: &[Event], column: f32, page: f32) -> f32 {
+    let mut across = 0.;
+    for event in events {
+        if let Event::MouseWheel {
+            unit,
+            delta,
+            modifiers,
+        } = event
+            && !modifiers.command
+            && !modifiers.shift
+            && delta.is_finite()
+        {
+            across -= match unit {
+                MouseWheelUnit::Point => delta.x / column,
+                MouseWheelUnit::Line => delta.x * NOTCH,
+                MouseWheelUnit::Page => delta.x * page,
+            };
+        }
+    }
+    across
+}
+
 /// Turns that were too small to do something. They count with the next ones.
 #[derive(Default)]
 pub(super) struct Turning {
@@ -205,8 +229,6 @@ impl Bar {
 #[derive(Default)]
 pub(super) struct Fitting {
     size: Option<(u16, u16)>,
-    /// When the program got it.
-    told: f64,
     /// A newer size, and since when it is the same.
     next: Option<((u16, u16), f64)>,
 }
@@ -215,8 +237,6 @@ impl Fitting {
     pub const REST: Duration = Duration::from_millis(150);
     /// The same while someone holds the edge that changes the size.
     const HELD: Duration = Duration::from_millis(1500);
-    /// How long a program can take to draw its screen for a new size.
-    const REDRAW: f64 = 2.;
 
     /// Whether the program can have this size now.
     pub fn rests(&mut self, size: (u16, u16), now: f64, held: bool) -> bool {
@@ -235,14 +255,8 @@ impl Fitting {
             return false;
         }
         self.size = Some(size);
-        self.told = now;
         self.next = None;
         true
-    }
-
-    /// The screen is not the one for the pane yet, but it soon will be.
-    pub fn redraws(&self, drawn: (u16, u16), now: f64) -> bool {
-        self.next.is_some() || (self.size != Some(drawn) && now - self.told < Self::REDRAW)
     }
 }
 
@@ -405,29 +419,14 @@ mod tests {
         assert_eq!(told.into_iter().collect::<Vec<_>>(), [(65, 30)]);
 
         // Letters that grow and shrink again leave the program alone.
-        let before = fitting.told;
+        let before = fitting.size;
         assert!(!fitting.rests((70, 26), 6., false));
         assert!(fitting.rests((65, 30), 6.05, false));
-        assert_eq!(fitting.told, before);
+        assert_eq!(fitting.size, before);
 
         // Someone who holds the edge still wants to see what it does.
         assert!(!fitting.rests((40, 30), 7., true));
         assert!(!fitting.rests((40, 30), 8., true));
         assert!(fitting.rests((40, 30), 8.6, true));
-    }
-
-    #[test]
-    fn letters_keep_their_size_while_a_program_draws_anew() {
-        let mut fitting = Fitting::default();
-        fitting.rests((100, 30), 0., false);
-        assert!(fitting.redraws((80, 24), 0.5));
-        assert!(!fitting.redraws((100, 30), 0.5));
-        // Its host gives the program another size than the pane has.
-        assert!(!fitting.redraws((80, 24), 2.5));
-        assert!(!fitting.rests((90, 27), 3., false));
-        assert!(fitting.redraws((100, 30), 3.1));
-        assert!(fitting.rests((90, 27), 3.2, false));
-        assert!(fitting.redraws((100, 30), 3.3));
-        assert!(!fitting.redraws((90, 27), 3.4));
     }
 }

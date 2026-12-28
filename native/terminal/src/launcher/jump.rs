@@ -230,7 +230,8 @@ impl Launcher {
                 continue;
             };
             let names = SessionNames::paired(report.sessions);
-            all.extend(report.sessions.iter().map(|row| {
+            let current = report.sessions.iter().filter(|row| !row.archived);
+            all.extend(current.map(|row| {
                 let device = &computer.host.device;
                 let agent = computers::paired(device, row, &names);
                 let name = if row.agent.trim().is_empty() {

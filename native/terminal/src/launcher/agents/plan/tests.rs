@@ -620,6 +620,116 @@ fn group(member: u64, name: &str, kind: SharedGroupKind) -> Option<SharedAgentGr
 }
 
 #[test]
+fn a_paired_mac_shows_four_current_sessions_and_eight_under_its_own_archive() {
+    // The earlier protocol includes folder labels but no nativeGroup.
+    for groups in [false, true] {
+        let mut rows = Vec::new();
+        for (id, agent, title) in [
+            (1, "agy", "Default · Antigravity CLI"),
+            (2, "grok", "Default · Grok"),
+            (3, "claude", "Claude"),
+            (4, "codex", "mac work"),
+            (5, "codex", "Release review"),
+            (6, "codex", "Personal"),
+            (7, "codex", "Run tests"),
+            (8, "codex", "Check folder"),
+            (9, "codex", "Build"),
+            (10, "claude", "Default"),
+            (11, "codex", "Codex"),
+            (12, "codex", "Release notes"),
+        ] {
+            let mut item = shared(id);
+            item.agent = agent.into();
+            item.title = title.into();
+            item.folder = "repos".into();
+            item.archived = id > 4;
+            item.waiting = item.archived;
+            item.updated_at = id;
+            if groups {
+                // A valid group can name an archived session as its member.
+                item.group = group(5, "repos", SharedGroupKind::Project);
+            }
+            rows.push(item);
+        }
+        let mut fixture = Fixture {
+            hosts: vec![(host("mac", "Build Mac"), Reach::Online, rows)],
+            ..Fixture::default()
+        };
+        let mac = Which::Paired("mac".into());
+        let plan = fixture.plan(mac.clone(), "", Filter::All);
+        assert_eq!(
+            outline(&plan),
+            [
+                "Build Mac",
+                "  repos",
+                "    Default",
+                "    Default",
+                "    Claude",
+                "    mac work",
+                "  Archived · 8 +",
+            ]
+        );
+        let agy = row(&plan, "there/mac/session/1");
+        let grok = row(&plan, "there/mac/session/2");
+        assert!(agy.mark == Some(Provider::Antigravity.into()));
+        assert!(grok.mark == Some(Provider::Grok.into()));
+        assert!(agy.tip.contains("Antigravity CLI") && grok.tip.contains("Grok"));
+        let key = "there/mac/archived";
+        assert_eq!(plan.targets[key], Target::Archived(Some("mac".into())));
+        assert!(!plan.targets.contains_key("there/mac/session/5"));
+        fixture.folds.turn(&plan.targets[key]);
+        let opened = fixture.plan(mac.clone(), "", Filter::All);
+        assert!(opened.open.contains(key) && !fixture.folds.archived);
+        let Branch::Folder(archive) = &opened.tree.computers[0].branches[1] else {
+            panic!("Expected the remote archive");
+        };
+        assert_eq!(archive.label, "Archived · 8 on Build Mac");
+        assert_eq!(archive.branches.len(), 8);
+        assert_eq!(row(&opened, "there/mac/session/5").title, "Release review");
+        assert!(opened.group_of("there/mac/session/5").is_none());
+        assert!(opened.group_of("there/mac/session/4").is_some());
+        assert!(outline(&fixture.plan(mac.clone(), "release", Filter::All)).is_empty());
+        assert!(outline(&fixture.plan(mac.clone(), "", Filter::Waiting)).is_empty());
+        assert_eq!(
+            outline(&fixture.plan(mac, "mac work", Filter::All)),
+            ["Build Mac", "  repos", "    mac work"]
+        );
+    }
+}
+
+#[test]
+fn an_archive_only_report_never_claims_the_device_has_no_sessions() {
+    let mut saved = shared(7);
+    saved.archived = true;
+    let mut inaccessible = shared(8);
+    inaccessible.agent = "terminal".into();
+    inaccessible.can_read = false;
+    inaccessible.terminal = false;
+    inaccessible.archived = true;
+    let mut fixture = Fixture {
+        hosts: vec![
+            (
+                host("a", "First"),
+                Reach::Online,
+                vec![saved.clone(), inaccessible],
+            ),
+            (host("b", "Second"), Reach::Online, vec![saved]),
+        ],
+        ..Fixture::default()
+    };
+    let plan = fixture.full();
+    fixture.folds.turn(&plan.targets["there/a/archived"]);
+    assert_eq!(
+        outline(&fixture.plan(Which::Paired("a".into()), "", Filter::All)),
+        ["First", "  Archived · 1", "    Task 7"]
+    );
+    assert_eq!(
+        outline(&fixture.plan(Which::Paired("b".into()), "", Filter::All)),
+        ["Second", "  Archived · 1 +"]
+    );
+}
+
+#[test]
 fn a_host_groups_only_declared_members_and_keeps_legacy_rows_separate() {
     let mut rows: Vec<_> = (1..6).map(shared).collect();
     rows[0].group = group(1, "same", SharedGroupKind::Project);

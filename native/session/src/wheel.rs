@@ -45,6 +45,33 @@ pub enum Wheel {
 }
 
 impl Wheel {
+    /// A viewer can scroll, click, or focus the terminal without taking
+    /// over its grid. These reports travel in the same batches as typing.
+    /// Wheel arrows and identical keys on a keyboard are indistinguishable.
+    pub fn navigation_only(input: &str) -> bool {
+        let mut bytes = input.as_bytes();
+        while !bytes.is_empty() {
+            bytes = match bytes {
+                [27, b'[' | b'O', b'A'..=b'D', rest @ ..] => rest,
+                [27, b'[', b'I' | b'O', rest @ ..] => rest,
+                [27, b'[', b'5' | b'6', b'~', rest @ ..] => rest,
+                [27, b'[', b'M', _, _, _, rest @ ..] => rest,
+                [27, b'[', b'<', report @ ..] => {
+                    let end = report
+                        .iter()
+                        .take_while(|&&b| b.is_ascii_digit() || b == b';')
+                        .count();
+                    let [b'M' | b'm', rest @ ..] = &report[end..] else {
+                        return false;
+                    };
+                    rest
+                }
+                _ => return false,
+            };
+        }
+        true
+    }
+
     /// How an agent takes the wheel. An older host says nothing about it.
     /// Claude Code and Codex scroll with reports of the mouse while they fill
     /// the screen, and then no lines are `above` it. They ignore the reports
@@ -151,6 +178,30 @@ impl Wheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_in_a_batch_does_not_hide_real_typing() {
+        let mut batch = String::from("\x1b[I\x1b[D\x1bOC\x1b[5~\x1b[6~");
+        for mode in [
+            Wheel::Mouse,
+            Wheel::MouseBytes,
+            Wheel::Codex,
+            Wheel::Claude,
+            Wheel::Arrows,
+            Wheel::Keypad,
+        ] {
+            for steps in [-4, 2] {
+                batch += &mode.keys(steps, (30, 97)).unwrap();
+            }
+            if let Some(click) = mode.click((90, 15)) {
+                batch += &click;
+            }
+            assert!(Wheel::navigation_only(&batch));
+        }
+        for key in ["x", "\r", "\x1b", "東京", "\x1b[200~text\x1b[201~"] {
+            assert!(!Wheel::navigation_only(&format!("{batch}{key}{batch}")));
+        }
+    }
 
     #[test]
     fn a_click_reports_its_exact_cell_and_releases_the_button() {

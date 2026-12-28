@@ -196,6 +196,10 @@ mod tests {
 
     impl Followed {
         fn new() -> Result<Self> {
+            Self::paired(DeviceKind::Phone)
+        }
+
+        fn paired(kind: DeviceKind) -> Result<Self> {
             let root = tempfile::tempdir()?;
             let mut host = Host::new(Workspace::open(root.path())?, root.path().to_owned())?;
             let folder = std::env::temp_dir().canonicalize()?;
@@ -203,7 +207,7 @@ mod tests {
             let (manager, mut book) = GroupDraft::new("scope", "account", "Desk")?.preview(AT)?;
             let phone = Candidate {
                 keys: Identity::generate()?.public_keys(),
-                kind: DeviceKind::Phone,
+                kind,
                 name: "Pocket".into(),
                 presence: None,
             };
@@ -526,6 +530,97 @@ mod tests {
     fn types(phone: &mut LiveTerminal, words: &str) -> Result<LiveRequest> {
         assert!(phone.type_keys(words));
         phone.due(Instant::now())?.context("No keys went out")
+    }
+
+    #[test]
+    fn a_paired_view_only_takes_the_grid_when_its_computer_types() -> Result<()> {
+        use togle_session::Action;
+
+        for kind in [DeviceKind::Computer, DeviceKind::Phone] {
+            let mut shell = Followed::paired(kind)?;
+            let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+            let typed = state.process.draws_with(shows("\nready"));
+            let process = &state.process;
+            // A pending picture records the program and the actual PTY grid
+            // at the time of the request, independent of the test renderer.
+            process.resize(112, 36)?;
+            let remote = process.pictures().ask(None, 0);
+            process.resize(95, 24)?;
+            let local = process.pictures().ask(None, 0);
+            let first = process.pictures().ask(None, 0);
+            shell.host.device_terminals.ready(Some(first));
+            let open = LiveRequest {
+                id: "o".repeat(22),
+                request: json!({"op":"open","live":true,"attempts":true,"task":"7",
+                    "size":{"cols":145,"rows":50}}),
+            };
+            let opened = shell.hands(&open)?.context("Open reply")?;
+            let lease = opened["frame"]["lease"].as_str().context("Lease")?;
+            assert!(local.shows(&shell.host.sessions[&7].process));
+            let keep = LiveRequest {
+                id: "k".repeat(22),
+                request: json!({"op":"keep","lease":lease,"from":0,
+                    "size":{"cols":112,"rows":36}}),
+            };
+            shell.hands(&keep)?;
+            assert!(local.shows(&shell.host.sessions[&7].process));
+            let mut viewer = LiveTerminal::new(lease.to_owned(), 0, true, Instant::now());
+            for input in ["\x1b[A", "\x1b[<64;3;4M", "\x1b[Ma%*", "\x1bOB"] {
+                let mut scroll = types(&mut viewer, input)?;
+                scroll.request["size"] = keep.request["size"].clone();
+                assert_eq!(shell.hands(&scroll)?, None);
+                assert_eq!(typed.try_recv()?, input.as_bytes());
+                assert!(local.shows(&shell.host.sessions[&7].process));
+            }
+            shell.taken(Some(1));
+            let mut refused = types(&mut viewer, "x")?;
+            refused.request["size"] = json!({"cols":123,"rows":40});
+            assert_eq!(shell.hands(&refused)?.context("Refusal")?["code"], "in-use");
+            assert!(viewer.turned_away(&refused.id));
+            assert!(local.shows(&shell.host.sessions[&7].process));
+            shell.taken(None);
+            // An older viewer sent its size separately, on the keep above.
+            let write = types(&mut viewer, "a")?;
+            assert_eq!(shell.hands(&write)?, None);
+            assert_eq!(typed.try_recv()?, b"a");
+            let active = if kind == DeviceKind::Computer {
+                &remote
+            } else {
+                &local
+            };
+            assert!(active.shows(&shell.host.sessions[&7].process));
+            shell.taken(Some(1));
+            let local_size = || Action::Resize {
+                session: 7,
+                cols: 95,
+                rows: 24,
+            };
+            shell.host.request(1, local_size())?;
+            assert!(active.shows(&shell.host.sessions[&7].process));
+            for (sequence, input) in ["\x1b[A", "z"].into_iter().enumerate() {
+                shell.host.request(
+                    1,
+                    Action::Input {
+                        session: 7,
+                        sequence: sequence as u64,
+                        bytes: input.as_bytes().to_vec(),
+                    },
+                )?;
+                assert_eq!(typed.try_recv()?, input.as_bytes());
+                shell.host.request(1, local_size())?;
+                let expected = if sequence == 0 { active } else { &local };
+                assert!(expected.shows(&shell.host.sessions[&7].process));
+            }
+            shell.taken(None);
+            // A delayed duplicate cannot take back the grid or repeat a key.
+            assert!(shell.hands(&write)?.context("Stale input")?["error"].is_string());
+            shell.hands(&keep)?;
+            assert!(local.shows(&shell.host.sessions[&7].process));
+            assert_eq!(shell.hands(&types(&mut viewer, "b")?)?, None);
+            assert_eq!(typed.try_recv()?, b"b");
+            assert!(active.shows(&shell.host.sessions[&7].process));
+        }
+        Ok(())
     }
 
     #[test]

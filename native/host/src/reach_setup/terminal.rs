@@ -26,7 +26,7 @@ use std::{
 use togle_native_reach::{CHANGES, DeviceKind, Rows, Sent};
 use togle_session::{
     CursorShape, Frame, INPUT_BYTES, ScreenView, SeenRequest, SharedTerminalPane, TERMINAL_SIDE,
-    TerminalMarks,
+    TerminalMarks, Wheel,
 };
 
 mod asks;
@@ -152,6 +152,8 @@ struct Lease {
     /// puts its screens together. The text is written without the host, so
     /// they have a lock of their own.
     sent: Option<Arc<Mutex<Sent>>>,
+    /// A preference for the next write. Earlier viewers say it on a
+    /// keep-alive and then omit it from the keys themselves.
     size: Option<(u16, u16)>,
     /// Goes with the view. Whoever writes the text of a picture sees by this
     /// that the view is over, also without the host.
@@ -161,6 +163,8 @@ struct Lease {
 struct Burst {
     request: String,
     words: String,
+    /// A later keep-alive cannot change the grid requested by these keys.
+    size: Option<(u16, u16)>,
     count: u64,
     retry: Instant,
     expires: Instant,
@@ -172,10 +176,11 @@ struct Burst {
 impl Burst {
     const RETRY: Duration = Duration::from_millis(24);
 
-    fn new(request: &str, words: &str, now: Instant) -> Self {
+    fn new(request: &str, words: &str, now: Instant, size: Option<(u16, u16)>) -> Self {
         Self {
             request: request.to_owned(),
             words: words.to_owned(),
+            size,
             count: 1,
             retry: now + Self::RETRY,
             expires: now + Duration::from_millis(1500),
@@ -184,12 +189,15 @@ impl Burst {
         }
     }
 
-    fn extend(&mut self, words: &str, now: Instant) -> Result<()> {
+    fn extend(&mut self, words: &str, now: Instant, size: Option<(u16, u16)>) -> Result<()> {
         ensure!(
             now < self.expires && self.words.len() + words.len() <= INPUT_BYTES,
             Refusal::InUse
         );
         self.words.push_str(words);
+        if !Wheel::navigation_only(words) {
+            self.size = size;
+        }
         self.count += 1;
         Ok(())
     }
@@ -255,6 +263,7 @@ impl Lease {
     fn retry(
         &mut self,
         state: &SessionState,
+        role: DeviceKind,
         now: Instant,
         look: Option<Look>,
     ) -> Result<Option<Value>> {
@@ -262,7 +271,7 @@ impl Lease {
             return Ok(None);
         };
         // A window here that takes the keys now waits until these are in.
-        let hold = state.entry.hold();
+        let mut hold = state.entry.hold();
         let ready = burst.ready(now, hold.owner.is_none());
         // A look in hand does not wait for the next try. It would be lost.
         if look.is_none() && (matches!(ready, Ok(false)) || ready.is_ok() && burst.looks) {
@@ -273,6 +282,9 @@ impl Lease {
             match state.process.send_by(words, Some(guard), look.as_ref()) {
                 Ok(notice) => {
                     self.sequence += burst.count;
+                    if notice.is_none() && fit_writer(state, role, burst.size, &burst.words) {
+                        hold.paired_writer(&self.here);
+                    }
                     let live = self.live.as_mut().expect("live input");
                     live.typed(burst.words.len(), now);
                     live.notice = notice.or(live.notice.take());
@@ -551,7 +563,7 @@ impl Terminals {
         }
         let look = coming.take_if(|coming| coming.for_keys());
         let look = look.and_then(|coming| coming.look(state.process.agent()));
-        if let Some(refusal) = lease.retry(state, now, look)? {
+        if let Some(refusal) = lease.retry(state, peer.pass.role, now, look)? {
             return Ok(Some(refusal.into()));
         }
         let (compressed, before) = (lease.compressed, lease.sent.clone());
@@ -827,7 +839,7 @@ impl Terminals {
             .map_err(|_| anyhow::anyhow!("Could not open terminal lease"))?;
         let id = URL_SAFE_NO_PAD.encode(random);
         let compressed = request["screenCompression"] == true;
-        let size = window(peer, state, request, None);
+        let size = preferred_size(peer.pass.role, request, None);
         let follows = request["live"] == true;
         let attempt = (follows && request["attempts"] == true).then_some(0);
         let builds = follows && compressed && request["changes"] == CHANGES;
@@ -1008,12 +1020,13 @@ impl Terminals {
             .as_u64()
             .context("Invalid terminal position")?;
         let mut notice = None;
+        let size = preferred_size(peer.pass.role, request, lease.size);
         if operation == "sync" {
             let input = request["input"]
                 .as_str()
                 .context("Invalid terminal input")?;
             let next = lease.admits(request)?;
-            let hold = state.entry.hold();
+            let mut hold = state.entry.hold();
             ensure!(hold.owner.is_none(), Refusal::InUse);
             ensure!(
                 !input.is_empty() && input.len() <= INPUT_BYTES && !input.contains('\0'),
@@ -1026,7 +1039,7 @@ impl Terminals {
                 agent.person_acts();
             }
             if let Some((_, burst)) = &mut lease.held {
-                burst.extend(input, now)?;
+                burst.extend(input, now, size)?;
             } else {
                 let look = self.ready.take();
                 let look = look.and_then(|coming| coming.look(state.process.agent()));
@@ -1036,6 +1049,9 @@ impl Terminals {
                         // A lost response cannot repeat the keys.
                         notice = sent;
                         lease.sequence = next;
+                        if notice.is_none() && fit_writer(state, peer.pass.role, size, input) {
+                            hold.paired_writer(&lease.here);
+                        }
                         if let Some(live) = &mut lease.live {
                             live.typed(input.len(), now);
                         }
@@ -1048,7 +1064,7 @@ impl Terminals {
                         let full = error.downcast::<InputFull>()?;
                         ensure!(lease.live.is_some(), Refusal::InUse);
                         let request = note["id"].as_str().context("Missing terminal request ID")?;
-                        lease.held = Some((full, Burst::new(request, input, now)));
+                        lease.held = Some((full, Burst::new(request, input, now, size)));
                     }
                 }
             }
@@ -1059,7 +1075,7 @@ impl Terminals {
             );
         }
         lease.until = peer.now.saturating_add(LEASE);
-        lease.size = window(peer, state, request, lease.size);
+        lease.size = size;
         if let Some(live) = &mut lease.live {
             live.confirmed(after);
             if let Some(sent) = &lease.sent {
@@ -1183,29 +1199,44 @@ fn scoped<'a>(
     Ok(pane)
 }
 
-/// Gives the program the size of the window that shows it on another
-/// computer, unless someone uses it here. Returns the size it now has.
-fn window(
-    peer: &Peer<'_>,
-    state: &SessionState,
+/// Merely viewing the program must never resize its shared terminal.
+fn preferred_size(
+    role: DeviceKind,
     request: &Value,
-    now: Option<(u16, u16)>,
+    previous: Option<(u16, u16)>,
 ) -> Option<(u16, u16)> {
+    if role != DeviceKind::Computer {
+        return None;
+    }
+    if request.get("size").is_none() {
+        return previous;
+    }
     let side = |name: &str| {
         let side = request["size"][name].as_u64()?;
         (2..=u64::from(TERMINAL_SIDE))
             .contains(&side)
             .then_some(side as u16)
     };
-    let size = side("cols").zip(side("rows"));
-    let hold = state.entry.hold();
-    let free =
-        peer.pass.role == DeviceKind::Computer && hold.owner.is_none() && !state.process.ended();
-    match size.filter(|size| free && Some(*size) != now) {
-        // A busy screen keeps its size. The viewer asks again.
-        Some((cols, rows)) if state.process.resize(cols, rows).is_ok() => size,
-        _ => now,
+    side("cols").zip(side("rows"))
+}
+
+/// Only after input was accepted, with the same entry lock still held.
+/// The process compares against its actual grid, which another writer
+/// may have changed. A busy renderer cannot undo an accepted write.
+fn fit_writer(
+    state: &SessionState,
+    role: DeviceKind,
+    size: Option<(u16, u16)>,
+    input: &str,
+) -> bool {
+    if let Some((cols, rows)) = size
+        && role == DeviceKind::Computer
+        && !Wheel::navigation_only(input)
+        && !state.process.ended()
+    {
+        return state.process.resize(cols, rows).is_ok();
     }
+    false
 }
 
 /// What a device reads about a screen, and the picture if there is a new one.
@@ -1451,18 +1482,19 @@ mod tests {
     #[test]
     fn a_held_burst_retains_order_but_never_grows_or_extends_its_deadline() {
         let now = Instant::now();
-        let mut burst = Burst::new("first", "go", now);
+        let mut burst = Burst::new("first", "go", now, Some((90, 30)));
         let expires = burst.expires;
         assert!(!burst.ready(now, true).unwrap());
         let due = now + Burst::RETRY;
-        burst.extend("é", due).unwrap();
-        burst.extend("\r", due).unwrap();
+        burst.extend("é", due, Some((90, 30))).unwrap();
+        burst.extend("\r", due, Some((120, 48))).unwrap();
         assert_eq!(burst.words, "goé\r");
         assert_eq!(burst.count, 3);
         assert!(burst.ready(due, true).unwrap());
         assert!(burst.ready(due, false).is_err());
-        assert!(burst.extend(&"x".repeat(INPUT_BYTES), due).is_err());
-        assert!(burst.extend("x", expires).is_err());
+        assert!(burst.extend(&"x".repeat(INPUT_BYTES), due, None).is_err());
+        assert!(burst.extend("x", expires, None).is_err());
+        assert_eq!(burst.size, Some((120, 48)));
         assert!(burst.ready(expires, true).is_err());
         assert_eq!(burst.count, 3);
         assert_eq!(burst.request, "first");

@@ -103,7 +103,8 @@ impl Launcher {
             let sessions = report.map_or(computer.last, |report| report.sessions);
             let names = SessionNames::paired(sessions);
             let host = computer.host;
-            rows.extend(sessions.iter().map(|session: &SharedSession| {
+            let current = sessions.iter().filter(|session| !session.archived);
+            rows.extend(current.map(|session: &SharedSession| {
                 let agent = computers::paired(&host.device, session, &names);
                 let tool = agent.maker.clone();
                 row(agent, &tool, &session.folder, &host.name, online)
@@ -126,7 +127,10 @@ fn away(computers: Vec<PairedComputer<'_>>) -> Vec<Item> {
     for computer in gone.filter(|computer| computer.report.is_none()) {
         let names = SessionNames::paired(computer.last);
         let host = computer.host;
-        let running = computer.last.iter().filter(|row| computers::runs(row));
+        let running = computer
+            .last
+            .iter()
+            .filter(|row| !row.archived && computers::runs(row));
         let agents = running.map(|row| computers::paired(&host.device, row, &names));
         rows.extend(agents.filter(Agent::active).map(|agent| {
             let account = agent.account.as_ref().unwrap_or(&agent.maker);
@@ -184,6 +188,10 @@ mod tests {
             row("1", "running", false),
             row("2", "running", true),
             row("3", "stopped", false),
+            SharedSession {
+                archived: true,
+                ..row("4", "running", true)
+            },
         ];
         let gone = PairedComputer {
             host: &host,

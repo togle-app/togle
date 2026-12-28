@@ -203,7 +203,7 @@ impl Find {
     }
 
     /// The cell of this screen where someone is among the places.
-    fn at(&self, frame: &Frame, view: &ScreenView, shown: u32) -> Option<usize> {
+    pub(super) fn at(&self, frame: &Frame, view: &ScreenView, shown: u32) -> Option<usize> {
         let (line, col) = self.here?;
         let top = view.scrolled.saturating_sub(shown.into());
         let row = usize::try_from(line.checked_sub(top)?).ok()?;

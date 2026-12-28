@@ -1794,7 +1794,11 @@ impl Host {
                 rows,
             } => {
                 terminals::check_size(cols, rows)?;
-                self.writer(session, client)?.process.resize(cols, rows)?;
+                let state = self.writer(session, client)?;
+                let hold = state.entry.hold();
+                if hold.fits_here() {
+                    state.process.resize(cols, rows)?;
+                }
                 Ok(Reply::Ok)
             }
             Action::Stop { session } => {

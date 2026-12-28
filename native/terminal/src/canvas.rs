@@ -90,10 +90,15 @@ impl Letters {
     }
 }
 
+/// Physical cell spacing for this viewer, independent of a shared PTY size.
+pub fn desktop_cell(ui: &egui::Ui) -> Vec2 {
+    Letters::of(ui, Density::Desktop).cell(ui)
+}
+
 /// The columns and rows that fill the rest of a pane on a computer. A host
 /// from before large screens takes fewer.
 pub fn fit(ui: &egui::Ui, large: bool) -> (u16, u16) {
-    let cell = Letters::of(ui, Density::Desktop).cell(ui);
+    let cell = desktop_cell(ui);
     let room = ui.available_size();
     let count = |room: f32, cell: f32| (room / cell).floor().max(0.) as u16;
     let most = if large { TERMINAL_SIDE } else { 150 };

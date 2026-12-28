@@ -332,6 +332,61 @@ fn a_row_that_was_held_in_its_place_moves_when_the_pointer_rests() {
 }
 
 #[test]
+fn a_remote_archive_survives_cached_frames_and_tracks_restore_on_reconnect() {
+    for wide in [false, true] {
+        let mut window = Window::new(10);
+        window.search = wide.then(String::new);
+        let path = "there/vps/session/7";
+        let archive = "there/vps/archived";
+        let before = window.frame();
+        assert!(keys(&before).contains(&path));
+        let mut old = shared(7);
+        old.archived = true;
+        window.paired.say("vps", vec![old.clone(), shared(8)]);
+        let now = window.frame();
+        assert!(!Rc::ptr_eq(&now, &before));
+        assert!(keys(&now).contains(&archive) && !keys(&now).contains(&path));
+        assert!(keys(&now).contains(&"here/session/7"));
+        assert!(Rc::ptr_eq(&now, &window.frame()));
+        window.paired.lose("vps");
+        let cached = window.frame();
+        assert!(keys(&cached).contains(&archive) && !keys(&cached).contains(&path));
+        assert!(keys(&cached).contains(&"there/vps/again"));
+        window.paired.say("vps", vec![old, shared(8)]);
+        let returned = window.frame();
+        assert!(keys(&returned).contains(&archive) && !keys(&returned).contains(&path));
+        window.paired.say("vps", vec![shared(7), shared(8)]);
+        let restored = window.frame();
+        assert!(keys(&restored).contains(&path) && !keys(&restored).contains(&archive));
+    }
+}
+
+#[test]
+fn selecting_a_paired_archive_reveals_just_that_branch_once() {
+    let mut window = Window::new(10);
+    let mut old = shared(7);
+    old.archived = true;
+    window.paired.say("vps", vec![old.clone(), shared(8)]);
+    window
+        .list
+        .folds
+        .devices
+        .insert("vps".into(), (true, ["folder:same".into()].into()));
+    window.front = Some(Place::Paired {
+        device: "vps".into(),
+        key: "7".into(),
+    });
+    let opened = window.frame();
+    assert!(jumps(&opened, "there/vps/session/7"));
+    assert!(!opened.open.contains("there/vps/folder:same"));
+    let key = "there/vps/archived";
+    window.list.folds.turn(&opened.targets[key]);
+    window.paired.say("vps", vec![old, shared(8)]);
+    assert!(!window.frame().open.contains(key));
+    assert!(!window.list.folds.archived);
+}
+
+#[test]
 fn a_session_in_front_is_found_when_its_computer_lists_it() {
     let mut window = Window::new(10);
     window.front = Some(Place::Paired {

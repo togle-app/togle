@@ -131,6 +131,8 @@ pub(super) struct Lease {
     remote: String,
     revision: u64,
     sequence: u64,
+    /// The polling viewer's latest grid, for its next write.
+    size: Option<(u16, u16)>,
     busy: bool,
     /// The host sends its screens, so nobody waits for an answer.
     live: bool,
@@ -269,11 +271,12 @@ impl Reads {
         let mut sequence = lease.sequence;
         let note = match request {
             PairedTerminalRequest::Read { size } => {
-                let mut note = json!({"op": "keep", "lease": lease.remote, "from": lease.revision});
-                if let Some((cols, rows)) = size {
-                    note["size"] = json!({"cols": cols, "rows": rows});
+                // Older hosts resize the PTY on receiving a size, even if
+                // the viewer is just reading. Keep this preference here.
+                if size.is_some() {
+                    lease.size = size;
                 }
-                note
+                json!({"op": "keep", "lease": lease.remote, "from": lease.revision})
             }
             PairedTerminalRequest::History { rows, printed } => {
                 ensure!(rows <= 50_000, "Invalid terminal history position");
@@ -298,7 +301,13 @@ impl Reads {
             PairedTerminalRequest::Input { text } => {
                 ensure!(valid_input(&text), "Invalid terminal input");
                 sequence = sequence.checked_add(1).context("Reopen the terminal")?;
-                json!({"op": "sync", "lease": lease.remote, "from": lease.revision, "sequence": sequence, "input": text})
+                let mut note = json!({"op": "sync", "lease": lease.remote, "from": lease.revision, "sequence": sequence, "input": text});
+                if let Some((cols, rows)) = lease.size
+                    && !Wheel::navigation_only(&text)
+                {
+                    note["size"] = json!({"cols": cols, "rows": rows});
+                }
+                note
             }
             PairedTerminalRequest::Files { .. }
             | PairedTerminalRequest::Shell { .. }
@@ -399,6 +408,7 @@ impl Reads {
                         remote: response.lease.clone(),
                         revision: response.revision,
                         sequence: 0,
+                        size: None,
                         busy: false,
                         live: response.live,
                         checked: Instant::now(),
@@ -677,6 +687,47 @@ mod tests {
         r#"{"attempts":true,"data":"\u001b[0m\u001b[?25l\u001b[2J\u001b[1;1H\u001b[0m$\u001b[0m\u001b[1;3H\u001b[?25h\u001b[1 q","end":3,"historyRows":0,"kept":0,"lease":"llllllllllllllllllllll","live":true,"next":3,"reset":true,"scrolled":0,"shellHelp":true,"size":{"cols":80,"rows":31},"wheel":"history"}"#,
         r#"{"compressed":true,"data":"fdQ7CsJQFIThhdzmLCEz17ywsBW3kEowkkBM8IHr98bppzpw+KuvmDRUjzScWC9p4CUNOOKcyi8iENdY5nWM7R6fqZzlFt/x9Z63tbSlKw1dk9Vk1xzUHFxTq6ld06hpXNOqaV3Tqelc06vpXYPqH6Gy0a5doK00RA1LDVnDWkPYsNiQNqw2xA3LDXnDekPgsOCQOKw4JU4rTonTilPitOKUOK04JU4rTonTilPitOKUOK04JU4rTonTimeJZyu+z0vWqpSVmcrCxPMH","end":9,"historyRows":0,"kept":0,"lease":"llllllllllllllllllllll","live":true,"next":9,"reset":true,"scrolled":0,"sequence":1,"shellHelp":true,"size":{"cols":80,"rows":31},"taken":1,"wheel":"history"}"#,
     ];
+
+    #[test]
+    fn polling_a_legacy_host_keeps_the_grid_local_until_typing() -> Result<()> {
+        if std::env::var_os("TOGLE_NATIVE_HEADLESS").is_some() {
+            return Ok(());
+        }
+        let mut reads = Reads::new(Default::default());
+        let (sent, _) = reads.take().unwrap();
+        let mut pending = opening().pending;
+        let Pending::Open { binding, .. } = &mut pending else {
+            unreachable!()
+        };
+        binding.remote = "r".repeat(22);
+        let mut first: Value = serde_json::from_str(EARLIER[0])?;
+        first["live"] = json!(false);
+        let answer = || Ok(ReadReply::Terminal(Box::new(response(&first)?)));
+        reads.finish_terminal(1, 42, pending, answer())?;
+        let mut post = |request| -> Result<Value> {
+            reads.terminal(1, 42, request)?;
+            let Query::Terminal(out) = sent.try_recv()?.query else {
+                unreachable!()
+            };
+            reads.finish_terminal(1, 42, out.pending, answer())?;
+            Ok(out.request)
+        };
+        for cols in [100, 120] {
+            let keep = post(PairedTerminalRequest::Read {
+                size: Some((cols, 32)),
+            })?;
+            assert_eq!(keep["op"], "keep");
+            assert!(keep.get("size").is_none());
+        }
+        let input = |text: &str| PairedTerminalRequest::Input { text: text.into() };
+        assert!(post(input("\x1b[<64;5;10M"))?.get("size").is_none());
+        for key in ["a", "\r"] {
+            let sync = post(input(key))?;
+            assert_eq!(sync["op"], "sync");
+            assert_eq!(sync["size"], json!({"cols":120,"rows":32}));
+        }
+        Ok(())
+    }
 
     #[test]
     fn an_earlier_computer_shows_its_screens_as_before() {

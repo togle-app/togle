@@ -10,7 +10,7 @@ use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
-use togle_session::terminal_chunk_len;
+use togle_session::{Wheel, terminal_chunk_len};
 
 /// A host lets go of a viewer that says nothing for 24 seconds.
 const BEAT: Duration = Duration::from_secs(8);
@@ -56,8 +56,8 @@ pub struct LiveTerminal {
     waiting: VecDeque<Waiting>,
     size: Option<(u16, u16)>,
     keeps_yolo: bool,
-    /// The two above, as the host knows them.
-    told: (Option<(u16, u16)>, bool),
+    /// The last YOLO preference sent to the host.
+    told_yolo: bool,
     /// The screens on which a host builds that sends only what changed.
     screens: Option<Screens>,
     /// Since when nothing that it sent fits them.
@@ -104,7 +104,7 @@ impl LiveTerminal {
             waiting: VecDeque::new(),
             size: None,
             keeps_yolo: false,
-            told: (None, false),
+            told_yolo: false,
             screens: None,
             unfit: None,
             whole: false,
@@ -189,7 +189,8 @@ impl LiveTerminal {
         posted + self.typed.len() as u64
     }
 
-    /// The columns and rows that this viewer has room for.
+    /// Remember the grid for the next write. An older host applies any
+    /// size it sees, even on a keep-alive while someone else is typing.
     pub fn resize(&mut self, size: Option<(u16, u16)>) {
         self.size = size;
     }
@@ -210,6 +211,11 @@ impl LiveTerminal {
             self.sequence += 1;
             self.sent += words.len() as u64;
             request["op"] = json!("sync");
+            if let Some((cols, rows)) = self.size
+                && !Wheel::navigation_only(&words)
+            {
+                request["size"] = json!({"cols": cols, "rows": rows});
+            }
             request["input"] = json!(words);
             request["sequence"] = json!(self.sequence);
             if let Some(attempt) = self.attempt {
@@ -225,15 +231,12 @@ impl LiveTerminal {
         } else {
             return Ok(None);
         };
-        if let Some((cols, rows)) = self.size {
-            request["size"] = json!({"cols": cols, "rows": rows});
-        }
         if self.asks(now).is_some_and(|wait| wait.is_zero()) {
             request["whole"] = json!(true);
             self.whole = false;
             self.asked = Some(now);
         }
-        self.told = (self.size, self.keeps_yolo);
+        self.told_yolo = self.keeps_yolo;
         self.fresh = None;
         self.spoke = now;
         let mut random = [0; 16];
@@ -250,7 +253,7 @@ impl LiveTerminal {
 
     /// How long nothing has to be said.
     pub fn wait(&self, now: Instant) -> Duration {
-        if !self.typed.is_empty() || self.told != (self.size, self.keeps_yolo) {
+        if !self.typed.is_empty() || self.told_yolo != self.keeps_yolo {
             return Duration::ZERO;
         }
         let beat = self.spoke + if self.keeps_yolo { YOLO_BEAT } else { BEAT };
@@ -591,17 +594,43 @@ mod tests {
     }
 
     #[test]
-    fn a_new_size_is_told_once_and_goes_along_with_keys() {
+    fn only_typing_carries_the_latest_size_even_to_an_older_host() {
         let start = Instant::now();
-        let mut live = LiveTerminal::new("a".into(), 0, true, start);
-        live.resize(Some((90, 30)));
-        let sent = all(&mut live, start);
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].request["size"], json!({"cols": 90, "rows": 30}));
-        live.type_keys("a");
-        let sent = all(&mut live, start);
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].request["size"]["cols"], 90);
+        for attempts in [false, true] {
+            let mut live = LiveTerminal::new("a".into(), 0, attempts, start);
+            live.resize(Some((90, 30)));
+            assert!(all(&mut live, start).is_empty());
+            let now = start + BEAT;
+            let keep = live.due(now).unwrap().unwrap();
+            assert_eq!(keep.request["op"], "keep");
+            assert!(keep.request.get("size").is_none());
+            for wheel in [
+                Wheel::Mouse,
+                Wheel::MouseBytes,
+                Wheel::Arrows,
+                Wheel::Keypad,
+            ] {
+                assert!(live.type_keys(&wheel.keys(-3, (0, 0)).unwrap()));
+                let scroll = live.due(now).unwrap().unwrap();
+                assert_eq!(scroll.request["op"], "sync");
+                assert!(scroll.request.get("size").is_none());
+            }
+            live.resize(Some((100, 31)));
+            for key in ["a", "b"] {
+                assert!(live.type_keys(key));
+                let sync = live.due(now).unwrap().unwrap();
+                assert_eq!(sync.request["size"], json!({"cols": 100, "rows": 31}));
+            }
+            live.keep_yolo(true);
+            assert!(
+                live.due(now)
+                    .unwrap()
+                    .unwrap()
+                    .request
+                    .get("size")
+                    .is_none()
+            );
+        }
     }
 
     #[test]

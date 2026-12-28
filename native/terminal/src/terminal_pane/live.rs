@@ -570,7 +570,9 @@ impl Live {
         let denied = matches!(done, Some(writer::Done::Denied(_)));
         match done {
             Some(writer::Done::Input(Ok((sequence, notice)))) if !self.ended => {
-                if self.input.is_none() {
+                // A temporary input lease can have followed a remote writer.
+                // Retry our own size only after keys were actually accepted.
+                if self.input.is_none() || (notice.is_none() && self.grid != self.shown) {
                     self.grid = None;
                 }
                 self.input = Some(sequence);

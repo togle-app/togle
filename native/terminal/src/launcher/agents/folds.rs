@@ -20,6 +20,8 @@ pub(super) struct Folds {
     pub devices: BTreeMap<String, (bool, BTreeSet<String>)>,
     pub earlier: bool,
     pub archived: bool,
+    /// Expanded archives, by the paired computer's stable ID.
+    pub paired_archives: BTreeSet<String>,
 }
 
 impl Folds {
@@ -37,7 +39,8 @@ impl Folds {
                 }
             }
             Target::Earlier => turn(&mut self.earlier),
-            Target::Archived => turn(&mut self.archived),
+            Target::Archived(None) => turn(&mut self.archived),
+            Target::Archived(Some(device)) => turn_in(&mut self.paired_archives, device.clone()),
             Target::Session(_) | Target::Ask(_) | Target::History(..) => {}
         }
     }
@@ -51,13 +54,22 @@ impl Folds {
     /// that has to be open as well.
     pub fn reveal(&mut self, home: Home) -> Option<String> {
         if let Some(device) = &home.device {
+            if home.archived {
+                self.paired_archives.insert(device.clone());
+            }
             if let Some((closed, groups)) = self.devices.get_mut(device) {
                 *closed = false;
-                groups.remove(&home.group);
+                if !home.archived {
+                    groups.remove(&home.group);
+                }
             }
             return None;
         }
         self.local = false;
+        if home.archived {
+            self.archived = true;
+            return None;
+        }
         self.earlier |= home.earlier;
         let subject = home.subject.as_deref();
         let part = subject.map(|name| subject_key(&home.group, home.earlier, name));
@@ -135,6 +147,7 @@ mod tests {
         list.folds
             .turn(&Target::Computer(Some("workstation".into())));
         list.folds.turn(&group(Some("laptop"), "demo", false));
+        list.folds.turn(&Target::Archived(Some("laptop".into())));
         list.remember_folds();
         let restored = AgentList::from_preferences(file).folds;
         assert!(restored == list.folds);
@@ -142,6 +155,7 @@ mod tests {
         assert!(restored.groups.contains(&demo(true)) && !restored.groups.contains(&demo(false)));
         assert!(restored.devices["workstation"].0 && !restored.devices["laptop"].0);
         assert!(restored.devices["laptop"].1.contains("demo"));
+        assert!(restored.paired_archives.contains("laptop") && !restored.archived);
     }
 
     #[test]
@@ -157,6 +171,7 @@ mod tests {
             device: None,
             group: key.clone(),
             earlier: true,
+            archived: false,
             subject: Some("Billing".into()),
         });
         assert!(folds.earlier && !folds.local);
@@ -170,6 +185,7 @@ mod tests {
             device: Some(device.into()),
             group: "shop".into(),
             earlier: false,
+            archived: false,
             subject: None,
         };
         let shop = BTreeSet::from(["shop".to_owned(), "docs".to_owned()]);

@@ -1325,6 +1325,28 @@ mod tests {
     }
 
     #[test]
+    fn paired_desktop_and_legacy_lists_keep_scoped_archive_flags() {
+        let report = json!({"tasks":[
+            {"key":"1","agent":"codex","title":"Same","nativeArchived":true},
+            {"key":"2","agent":"codex","title":"Same"},
+            {"key":"3","agent":"codex","nativeArchived":true,"background":true}
+        ]});
+        for with_setup in [false, true] {
+            let rows = match session_list(&report, with_setup).unwrap() {
+                Reply::PairedSessions { sessions, .. } | Reply::DeviceSessions(sessions) => {
+                    sessions
+                }
+                _ => panic!("Expected a session directory"),
+            };
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].key, "1");
+            assert!(rows[0].archived);
+            assert_eq!(rows[1].key, "2");
+            assert!(!rows[1].archived);
+        }
+    }
+
+    #[test]
     fn paired_groups_must_point_to_a_present_member_of_the_same_section() {
         let tag = json!({"member":4,"kind":"custom","name":"Review"});
         let mut report = json!({"tasks":[

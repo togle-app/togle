@@ -40,7 +40,7 @@ pub(in crate::launcher) enum Target {
     Session(Place),
     /// The sessions of earlier days, and the archived ones.
     Earlier,
-    Archived,
+    Archived(Option<String>),
     /// Asks a paired computer again.
     Ask(String),
     /// Another part of the long history of a paired computer.
@@ -172,6 +172,7 @@ pub(super) struct Home {
     pub device: Option<String>,
     pub group: String,
     pub earlier: bool,
+    pub archived: bool,
     pub subject: Option<String>,
 }
 
@@ -282,6 +283,7 @@ impl Facts<'_> {
                     device: None,
                     group: self.groups.group(row),
                     earlier: self.earlier(row),
+                    archived: self.groups.archived.contains(id),
                     subject: self.groups.subject(row).map(str::to_owned),
                 })
             }
@@ -292,6 +294,7 @@ impl Facts<'_> {
                     device: Some(device.clone()),
                     group: agent_group::shared(row).0,
                     earlier: false,
+                    archived: row.archived,
                     subject: None,
                 })
             }
@@ -628,9 +631,7 @@ impl<'a> Maker<'a> {
                 branches.push(self.card(card, true));
             }
         }
-        let words = format!("Earlier · {many}");
-        let tip = "Sessions that did nothing today and need no answer";
-        self.kept("here/earlier", Symbol::History, words, tip, open, branches)
+        self.kept("here/earlier", None, many, open, branches)
     }
 
     fn archived(&mut self, rows: &[&Session]) -> Branch {
@@ -642,28 +643,36 @@ impl<'a> Maker<'a> {
                 branches.push(self.local(row, key));
             }
         }
-        let words = format!("Archived · {}", rows.len());
-        let tip = "Sessions that someone put away";
-        self.kept(key, Symbol::Archive, words, tip, open, branches)
+        self.kept(key, None, rows.len(), open, branches)
     }
 
     fn kept(
         &mut self,
         key: &str,
-        symbol: Symbol,
-        words: String,
-        tip: &str,
+        paired: Option<&Listed<'_>>,
+        many: usize,
         open: bool,
         branches: Vec<Branch>,
     ) -> Branch {
-        let target = match key {
-            "here/earlier" => Target::Earlier,
-            _ => Target::Archived,
+        let computer = paired.map_or(self.facts.computer, |one| &one.host.name);
+        let (target, symbol, words, tip) = match key {
+            "here/earlier" => (
+                Target::Earlier,
+                Symbol::History,
+                format!("Earlier · {many}"),
+                "Sessions that did nothing today and need no answer",
+            ),
+            _ => (
+                Target::Archived(paired.map(|one| one.host.device.clone())),
+                Symbol::Archive,
+                format!("Archived · {many}"),
+                "Sessions that someone put away",
+            ),
         };
         self.plan.targets.insert(key.to_owned(), target);
         Branch::Folder(Folder {
             key: key.to_owned(),
-            label: format!("{words} on {}", self.facts.computer),
+            label: format!("{words} on {computer}"),
             name: words,
             tip: tip.to_owned(),
             symbol,
@@ -766,16 +775,25 @@ impl<'a> Maker<'a> {
         let gone = one.reach != Reach::Online;
         let at = computer_key(Some(device));
         let mut rows = Vec::new();
+        let mut archived = Vec::new();
         for &row in &one.rows {
-            let place = Place::Paired {
-                device: device.to_owned(),
-                key: row.key.clone(),
-            };
             let runs = is_agent_report(&row.agent, row.can_read);
             if !runs && !row.terminal {
                 continue;
             }
+            // Both live and cached reports carry the owning computer's flag.
+            // Group membership, age and session numbers here say nothing about it.
+            if row.archived {
+                if !part {
+                    archived.push(row);
+                }
+                continue;
+            }
             if part {
+                let place = Place::Paired {
+                    device: device.to_owned(),
+                    key: row.key.clone(),
+                };
                 let agent = reported(one, row, gone);
                 let (_, group) = agent_group::shared(row);
                 let status = SessionStatus::from_report(&row.state, row.waiting);
@@ -808,9 +826,21 @@ impl<'a> Maker<'a> {
         let open = self.open(&at, *closed);
         let mut branches = Vec::new();
         if open {
-            let empty = rows.is_empty();
+            let empty = rows.is_empty() && archived.is_empty();
             for section in sections(&rows, one, self.facts.pins, part) {
                 branches.push(self.section(section, one, folded));
+            }
+            if !archived.is_empty() {
+                archived.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+                let key = format!("{at}/archived");
+                let open = self.open(&key, !self.shown.folds.paired_archives.contains(device));
+                let mut children = Vec::new();
+                if open {
+                    for row in &archived {
+                        children.push(self.paired(one, row, &key));
+                    }
+                }
+                branches.push(self.kept(&key, Some(one), archived.len(), open, children));
             }
             if !part {
                 branches.extend(self.lines(one, empty));

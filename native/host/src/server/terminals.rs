@@ -26,9 +26,21 @@ use togle_session::{Action, INPUT_BYTES, Provider};
 pub(crate) struct Hold {
     pub owner: Option<u64>,
     pub next_input: u64,
+    /// A paired keyboard chose this grid. A local pane can take a temporary
+    /// input lease just to measure itself. That alone must not take it back.
+    paired_grid: std::sync::Weak<()>,
 }
 
 impl Hold {
+    #[cfg(feature = "reach-setup")]
+    pub fn paired_writer(&mut self, lease: &Arc<()>) {
+        self.paired_grid = Arc::downgrade(lease);
+    }
+
+    pub(super) fn fits_here(&self) -> bool {
+        self.paired_grid.strong_count() == 0
+    }
+
     /// Only one window at a time holds the keys.
     pub fn take(&mut self, client: u64) -> Result<u64> {
         ensure!(
@@ -59,7 +71,12 @@ impl Hold {
             !bytes.is_empty() && bytes.len() <= INPUT_BYTES,
             "Invalid terminal input length"
         );
+        let local_writer = !self.fits_here()
+            && !std::str::from_utf8(&bytes).is_ok_and(togle_session::Wheel::navigation_only);
         let notice = send(bytes)?;
+        if local_writer && notice.is_none() {
+            self.paired_grid = std::sync::Weak::new();
+        }
         self.next_input += 1;
         Ok(notice.map_or(Reply::Queued, Reply::InputNotice))
     }
@@ -307,7 +324,13 @@ impl Terminals {
                 let hold = row.hold.lock().unwrap();
                 check_size(*cols, *rows)
                     .and_then(|()| hold.check(client))
-                    .and_then(|()| row.line.resize(*cols, *rows))
+                    .and_then(|()| {
+                        if hold.fits_here() {
+                            row.line.resize(*cols, *rows)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .map(|()| Reply::Ok)
             }
             _ => return None,

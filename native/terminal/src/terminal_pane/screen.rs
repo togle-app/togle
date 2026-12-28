@@ -5,6 +5,7 @@ mod composed;
 mod find;
 mod motion;
 mod pointer;
+mod viewport;
 
 use super::PASTE;
 use crate::{
@@ -103,6 +104,7 @@ pub(crate) struct Screen {
     on_note: bool,
     turning: Turning,
     fitting: Fitting,
+    viewport: viewport::Viewport,
     /// Where someone holds the handle beside the screen, from its top.
     grip: Option<f32>,
     /// The keyboard was here with the last frame.
@@ -131,9 +133,9 @@ pub(crate) struct Screen {
 /// How a screen stands in its pane this time.
 pub(crate) struct Look<'a> {
     pub title: &'a str,
-    /// Shrinks a screen that is larger than the pane.
+    /// A host screen with its own terminal scrollback.
     pub fit: bool,
-    /// The program draws its screen for the size of this pane.
+    /// A shared program grid. Its size may have been chosen by another viewer.
     pub follows: bool,
     /// The program takes keys and the wheel from here. Without this the wheel
     /// moves through the lines above, and the program hears nothing.
@@ -312,6 +314,7 @@ impl Screen {
             || self.rest.down()
             || !self.selection.is_empty()
             || self.grip.is_some()
+            || self.viewport.horizontal_grip.is_some()
             || self.focused_pane != Some((ui.id(), ui.available_rect_before_wrap()))
             || !ui.is_enabled()
             || !ui.is_visible()
@@ -374,6 +377,7 @@ impl Screen {
         self.forget_waiting();
         self.turning = Turning::default();
         self.grip = None;
+        self.viewport.horizontal_grip = None;
         self.gestures = pointer::Gestures::default();
     }
 
@@ -477,14 +481,32 @@ impl Screen {
         room.min += pad;
         room.max.x = room.max.x.min(pane.right() - pad.x);
         room.max.y -= pad.y;
-        let (rests, mut whole) = self.fit(ui, room, look);
+        let rests = self.rests(ui, room);
         // The search takes its line from the screen. The program keeps its
         // size, so opening the search never makes it draw everything anew.
         let all = room;
         room.min.y = (room.top() + self.line).min(room.bottom());
-        whole |= self.find.is_some() && look.fit && self.fits(ui, all);
+        let shared = look.fit && look.follows;
+        let whole = shared || (self.find.is_some() && look.fit && self.fits(ui, all));
+        let mut horizontal = None;
         let mut place = room;
-        if whole && let Some(frame) = &self.frame {
+        if shared && let Some(frame) = &self.frame {
+            let cell = canvas::desktop_cell(ui);
+            let found = self
+                .find
+                .as_ref()
+                .and_then(|find| find.at(frame, &self.view, look.shown));
+            horizontal = self.viewport.arrange(
+                &mut room,
+                cell,
+                frame,
+                found,
+                look.shown > 0,
+                self.question_height > 0.,
+            );
+            place = room.translate(-self.viewport.offset(cell));
+            track.max.y = track.bottom().min(room.bottom() + pad.y);
+        } else if whole && let Some(frame) = &self.frame {
             let mut up = if self.question_height > 0. {
                 canvas::below_question(ui, frame, room.height())
             } else {
@@ -496,6 +518,9 @@ impl Screen {
             }
             place = place.translate(vec2(0., -up));
         }
+        if !shared {
+            self.viewport = viewport::Viewport::default();
+        }
         // Put the background behind the cells. A short screen may leave
         // unused space below or beside them, including during a resize.
         let background = look.fit
@@ -505,6 +530,9 @@ impl Screen {
         let mut screen = ui.new_child(UiBuilder::new().max_rect(place));
         screen.set_clip_rect(room.intersect(ui.clip_rect()));
         let mut touched = self.grid(&mut screen, room, look, whole, preview);
+        if !touched.words.is_empty() {
+            self.viewport.follow_cursor();
+        }
         touched.room = all;
         touched.scroll += wants.scroll;
         // A press beside the letters is meant for them too.
@@ -536,7 +564,10 @@ impl Screen {
         // Someone can change the letters while this frame is drawn.
         touched.rests = rests && TerminalLook::of(ui.ctx()) == letters;
         if look.fit {
-            self.bar(ui, track, look, &mut touched);
+            self.bar(ui, track, look, &mut touched, false);
+            if let Some(track) = horizontal {
+                self.bar(ui, track, look, &mut touched, true);
+            }
         }
         self.grid = Some(touched.response.id);
         self.focused = touched.response.has_focus().then_some(touched.response.id);
@@ -622,9 +653,9 @@ impl Screen {
         room.with_max_y(room.bottom() + self.question_height)
     }
 
-    /// Whether the size of the pane rests, and whether the letters keep
-    /// theirs because the program soon draws its screen for that size.
-    fn fit(&mut self, ui: &mut Ui, room: Rect, look: &Look<'_>) -> (bool, bool) {
+    /// Delay physical resize hints while dragging. The displayed font is
+    /// independent of the wait and of the size returned by the host.
+    fn rests(&mut self, ui: &mut Ui, room: Rect) -> bool {
         let place = ui.new_child(UiBuilder::new().max_rect(self.program_room(room)));
         let size = canvas::fit(&place, true);
         let (now, held) = ui.input(|input| (input.time, input.pointer.any_down()));
@@ -632,17 +663,7 @@ impl Screen {
         if !rests {
             ui.ctx().request_repaint_after(Fitting::REST);
         }
-        let rows = self.frame.as_ref().map(|frame| &frame.rows);
-        let drawn = rows.map_or((0, 0), |rows| {
-            let cols = rows.first().map_or(0, Vec::len);
-            (cols as u16, rows.len() as u16)
-        });
-        let follows = look.fit && look.follows && look.writable;
-        let covered = self.question_height > 0. && drawn == size;
-        (
-            rests,
-            follows && (covered || self.fitting.redraws(drawn, now)),
-        )
+        rests
     }
 
     fn grid(
@@ -864,6 +885,14 @@ impl Screen {
             turned.rows += swipe / cell.y;
             letters = turned.letters;
             if look.fit {
+                if over && self.viewport.right > 0 {
+                    let across = ui.input(|input| {
+                        motion::across(&input.events, cell.x, room.width() / cell.x)
+                    });
+                    if self.viewport.pan(across) {
+                        ui.ctx().request_repaint();
+                    }
+                }
                 // Nothing around the terminal scrolls with it.
                 ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
             }
@@ -883,6 +912,11 @@ impl Screen {
                 let own = self.wheel(look);
                 for (wheel, rows) in [(Wheel::History, turned.saved), (own, turned.rows)] {
                     let steps = self.turning.rows(wheel, rows);
+                    let rest = self.viewport.vertical(steps, look.back);
+                    if rest != steps {
+                        ui.ctx().request_repaint();
+                    }
+                    let steps = rest;
                     if steps == 0 {
                         continue;
                     }
@@ -905,7 +939,11 @@ impl Screen {
                     let Some(amount) = motion::history_key(event, page) else {
                         return true;
                     };
-                    touched.scroll = touched.scroll.saturating_add(amount);
+                    let remaining = self.viewport.vertical(amount, look.back);
+                    if remaining != amount {
+                        ui.ctx().request_repaint();
+                    }
+                    touched.scroll = touched.scroll.saturating_add(remaining);
                     false
                 });
             });
@@ -961,46 +999,89 @@ impl Screen {
         theme::change_terminals(ctx, look);
     }
 
-    /// The handle beside the screen moves through the lines above it.
-    fn bar(&mut self, ui: &mut Ui, track: Rect, look: &Look<'_>, touched: &mut Touched) {
+    /// The vertical track covers both the PTY's visible lines and scrollback.
+    /// The horizontal one only moves the device's own view.
+    fn bar(
+        &mut self,
+        ui: &mut Ui,
+        track: Rect,
+        look: &Look<'_>,
+        touched: &mut Touched,
+        across: bool,
+    ) {
+        let history = look.above.unwrap_or_default().min(HISTORY.into()) as u32;
+        let view = &mut self.viewport;
+        let rows = self.frame.as_ref().map_or(&[][..], |frame| &frame.rows);
+        let (count, above, mut back, grip, id, label) = if across {
+            (
+                rows.first().map_or(0, Vec::len) as u32,
+                view.right,
+                view.right - view.left,
+                &mut view.horizontal_grip,
+                "terminal-pan",
+                "Scroll across the terminal",
+            )
+        } else {
+            (
+                rows.len() as u32,
+                history + view.bottom,
+                look.back.saturating_add_signed(touched.scroll) + view.bottom - view.top,
+                &mut self.grip,
+                "terminal-scroll",
+                "Scroll through the terminal",
+            )
+        };
         let bar = Bar {
-            track: track.height(),
-            above: look.above.unwrap_or_default().min(HISTORY.into()) as u32,
-            shown: self.frame.as_ref().map_or(0, |frame| frame.rows.len()) as u32,
+            track: if across {
+                track.width()
+            } else {
+                track.height()
+            },
+            above,
+            shown: count.saturating_sub(if across { view.right } else { view.bottom }),
         };
         if bar.above == 0 || bar.shown == 0 || !bar.movable() {
-            self.grip = None;
+            *grip = None;
             return;
         }
-        let id = ui.id().with("terminal-scroll");
+        let id = ui.id().with(id);
         // The Tab key passes it, because the keyboard belongs to the program.
         let hold = ui.interact(track, id, Sense::CLICK | Sense::DRAG);
-        let mut back = look.back.saturating_add_signed(touched.scroll);
         let held = hold.is_pointer_button_down_on();
         if let Some(at) = hold.interact_pointer_pos().filter(|_| held) {
-            let at = at.y - track.top();
+            let at = if across {
+                at.x - track.left()
+            } else {
+                at.y - track.top()
+            };
             let handle = bar.handle(back);
             let middle = (handle.end - handle.start) / 2.;
-            let grip = *self.grip.get_or_insert(if handle.contains(&at) {
+            let grip = *grip.get_or_insert(if handle.contains(&at) {
                 at - handle.start
             } else {
                 middle
             });
             let wanted = bar.back(at - grip);
             if wanted != back {
-                touched.scroll += wanted.cast_signed() - back.cast_signed();
+                if across {
+                    view.left = view.right.saturating_sub(wanted);
+                } else {
+                    view.top = view.bottom.saturating_sub(wanted);
+                    touched.scroll =
+                        wanted.saturating_sub(view.bottom).cast_signed() - look.back.cast_signed();
+                }
                 back = wanted;
                 ui.ctx().request_repaint();
             }
         } else {
-            self.grip = None;
+            *grip = None;
         }
         if hold.clicked() && self.focused.is_some() {
             // The keyboard stays with the program.
             touched.response.request_focus();
         }
         let line = f64::from(bar.above - back.min(bar.above));
-        hold.widget_info(|| WidgetInfo::slider(true, line, "Scroll through the terminal"));
+        hold.widget_info(|| WidgetInfo::slider(true, line, label));
         let look = TerminalLook::of(ui.ctx());
         let (wide, share) = match (held, hold.hovered()) {
             (true, _) => (7., 0.7),
@@ -1008,10 +1089,17 @@ impl Screen {
             _ => (5., 0.4),
         };
         let handle = bar.handle(back);
-        let place = Rect::from_x_y_ranges(
-            track.right() - wide..=track.right(),
-            track.top() + handle.start..=track.top() + handle.end,
-        );
+        let place = if across {
+            Rect::from_x_y_ranges(
+                track.left() + handle.start..=track.left() + handle.end,
+                track.bottom() - wide..=track.bottom(),
+            )
+        } else {
+            Rect::from_x_y_ranges(
+                track.right() - wide..=track.right(),
+                track.top() + handle.start..=track.top() + handle.end,
+            )
+        };
         // The words of some palettes are too faint for a thin line.
         let color = if look.dark(ui.visuals()) {
             Color32::WHITE
