@@ -12,11 +12,11 @@ use anyhow::{Context, Result};
 use std::sync::mpsc::{Receiver, TryRecvError};
 #[cfg(feature = "geni-api")]
 use togle_session::{
-    AgentProfile, Provider,
+    AgentProfile,
     schedules::{NEEDS_READING, below_reserve},
 };
 use togle_session::{
-    JobRun, JobState, ScheduledJob,
+    JobRun, JobState, Provider, ScheduledJob,
     github::Trouble,
     reading,
     schedules::{ACCESS_CHANGED, MISSED, OTHER_SERVICE},

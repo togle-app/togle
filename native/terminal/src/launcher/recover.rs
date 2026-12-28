@@ -2,11 +2,11 @@
 //! profile and folder of that check, and offers the way back to where someone
 //! was waiting.
 
-use super::{Launcher, Page, notes, notes::Tone};
+use super::{Launcher, Page, asked::Origin, computers::Place, notes, notes::Tone};
 use crate::services::{GONE, ServiceDestination, ServicePanel};
 use eframe::egui;
 use togle_native_terminal::view::Look;
-use togle_session::Provider;
+use togle_session::{Action, Provider};
 
 /// Where someone was when a failed check opened a terminal.
 pub(super) struct WayBack {
@@ -17,6 +17,20 @@ pub(super) struct WayBack {
     check: String,
     /// Codex shows its tools to someone who types "/mcp".
     codex: bool,
+    /// The request for the terminal, to know its answer.
+    asks: String,
+    terminal: Terminal,
+}
+
+/// The session that the check asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Terminal {
+    /// The host has not answered.
+    Asked,
+    /// The session and the process that the start made.
+    Opened(u64, u32),
+    /// The start failed, or nobody knows what became of it.
+    Missing,
 }
 
 #[derive(Clone, Copy)]
@@ -38,13 +52,18 @@ impl Launcher {
                 continue;
             };
             let end = end.and_then(|place| {
-                let ServiceDestination::Setup { profile, .. } = &place else {
+                let ServiceDestination::Setup { profile, folder } = place else {
                     return Err(GONE);
                 };
                 let mut known = self.setup.known_profiles().into_iter();
-                let own = known.find(|one| one.schedule_key() == *profile);
-                let codex = own.ok_or(GONE)?.provider == Provider::Codex;
-                Ok((codex, place))
+                let own = known.find(|one| one.schedule_key() == profile);
+                let own = own.ok_or(GONE)?;
+                let start = Action::LaunchProfile {
+                    provider: own.provider,
+                    id: own.id.clone(),
+                    folder,
+                };
+                Ok((own.provider == Provider::Codex, start))
             });
             ctx.request_repaint();
             match end {
@@ -52,10 +71,10 @@ impl Launcher {
                     panel.refuse(failure.job, words);
                     self.check_note = Some(words);
                 }
-                Ok((codex, place)) => {
+                Ok((codex, start)) => {
                     let check = panel.recovery_of(failure.job);
                     let check = check.map_or_else(|| "a check".to_owned(), |one| one.name());
-                    self.leave_for_terminal(ctx, check, codex, place);
+                    self.leave_for_terminal(ctx, check, codex, start);
                 }
             }
         }
@@ -66,13 +85,15 @@ impl Launcher {
         ctx: &egui::Context,
         check: String,
         codex: bool,
-        place: ServiceDestination,
+        start: Action,
     ) {
         self.way_back = Some(WayBack {
             page: self.page,
             panel: self.geni.open,
             check,
             codex,
+            asks: format!("{start:?}"),
+            terminal: Terminal::Asked,
         });
         self.check_note = None;
         // Ask Geni shows the same conversation and draft on the way back.
@@ -85,7 +106,36 @@ impl Launcher {
             self.leave_over();
             self.give_back();
         }
-        self.follow_service(ctx, Some(place));
+        self.show_agents();
+        self.error = None;
+        self.request(ctx, Origin::Page, start);
+    }
+
+    /// The host answered a start. The way back takes the session of the one
+    /// that it asked for, and of no other.
+    pub(super) fn terminal_answered(
+        &mut self,
+        from: Origin,
+        asked: &str,
+        opened: Option<(u64, u32)>,
+    ) {
+        let waits = |way: &&mut WayBack| way.terminal == Terminal::Asked && way.asks == asked;
+        if from == Origin::Page
+            && let Some(way) = self.way_back.as_mut().filter(waits)
+        {
+            way.terminal = match opened {
+                Some((id, pid)) => Terminal::Opened(id, pid),
+                None => Terminal::Missing,
+            };
+        }
+    }
+
+    /// The terminal in front is that of this process. A session of another
+    /// computer can be in front, and a restart gives a session a new process.
+    fn shows_process(&self, session: u64, process: u32) -> bool {
+        let mut rows = self.sessions.iter();
+        self.in_front() == Some(Place::Local(session))
+            && rows.any(|row| (row.id, row.pid) == (session, process))
     }
 
     /// The lines below the page about a terminal that opened or did not.
@@ -117,7 +167,17 @@ impl Launcher {
             true => " Type /mcp to see available tools.",
             false => "",
         };
-        let words = format!("This terminal is for {}.{tools}", way.check);
+        // The account is named under its own terminal only.
+        let words = match way.terminal {
+            Terminal::Asked => "The terminal for this check has not opened yet.".to_owned(),
+            Terminal::Missing => {
+                "Togle could not confirm a new terminal for this check.".to_owned()
+            }
+            Terminal::Opened(session, process) if self.shows_process(session, process) => {
+                format!("This terminal is for {}.{tools}", way.check)
+            }
+            Terminal::Opened(..) => return,
+        };
         let buttons = [
             (Look::Soft, back, Press::Back),
             (Look::Text, "Dismiss", Press::Dismiss),
