@@ -10,6 +10,7 @@ mod paired_geni;
 mod plan;
 mod reads;
 mod reports;
+pub(crate) mod sharing;
 mod sign_out;
 pub(crate) mod standing;
 mod terminal;
@@ -170,6 +171,8 @@ pub(crate) struct Signal(Arc<Called>);
 
 #[derive(Default)]
 struct Called {
+    /// Do not switch projects in the middle of serving a remote request.
+    serving: Mutex<()>,
     connection: Mutex<Option<Waker>>,
     screens: AtomicBool,
     left: AtomicBool,
@@ -529,24 +532,25 @@ impl Setup {
                             },
                         });
                     }
-                    if let Some(folder) = &folder {
-                        for member in members
-                            .roster
-                            .devices(at)
-                            .filter(|pass| pass.role == DeviceKind::Phone)
-                        {
-                            let rights = self.access.phone(
-                                &members.roster,
-                                local_computer,
-                                member,
-                                folder,
-                            )?;
-                            phones.push(PairedPhone {
-                                name: names.display(&member.keys.device, &member.name).to_owned(),
-                                online: self.signal.present(&member.keys.device),
-                                ..rights
-                            });
-                        }
+                    for member in members
+                        .roster
+                        .devices(at)
+                        .filter(|pass| pass.role == DeviceKind::Phone)
+                    {
+                        let rights = if let Some(folder) = &folder {
+                            self.access
+                                .phone(&members.roster, local_computer, member, folder)?
+                        } else {
+                            PairedPhone {
+                                device: member.keys.device.clone(),
+                                ..Default::default()
+                            }
+                        };
+                        phones.push(PairedPhone {
+                            name: names.display(&member.keys.device, &member.name).to_owned(),
+                            online: self.signal.present(&member.keys.device),
+                            ..rights
+                        });
                     }
                 }
                 Err(_) => {
@@ -572,6 +576,12 @@ impl Setup {
             phones,
             hosts,
             shared_project: folder.is_some(),
+            project_sharing: std::env::var_os("TOGLE_NATIVE_HEADLESS")
+                .is_none()
+                .then(|| togle_session::ProjectSharing {
+                    folder: folder.clone(),
+                    all_projects: folder.is_some() && shares_everything(),
+                }),
             all_projects: folder.is_some() && shares_everything(),
             manager: manages.then(|| manager.status.clone()),
             server_recipients,

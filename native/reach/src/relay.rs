@@ -28,6 +28,7 @@ pub const MESSAGES: usize = 34;
 const POSTED: usize = 256;
 /// Where the members of a group ask for a connection.
 const MEMBERS: &str = "/v1/admission";
+const INVITATIONS: &str = "/v1/invitations/admission";
 const MEMBERSHIP: &str = "The relay membership changed";
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -196,6 +197,34 @@ impl std::fmt::Display for AccountRefused {
 }
 
 impl std::error::Error for AccountRefused {}
+
+/// Invitation refusals can explain how to retry. Never display arbitrary
+/// relay text or interpret it as a change to an existing membership.
+fn invitation_problem(status: u16, body: impl Read) -> &'static str {
+    #[derive(Deserialize)]
+    struct Refusal {
+        error: String,
+    }
+    let reason: Option<Refusal> = serde_json::from_reader(body.take(4096)).ok();
+    match (status, reason.as_ref().map(|r| r.error.as_str())) {
+        (401, Some("The new device could not prove it holds its key.")) => {
+            "Togle couldn’t verify this device. Check its date and time, then try a new invitation."
+        }
+        (401, _) => {
+            "This invitation expired or is invalid. On the managing computer, choose Add device and copy a fresh invitation."
+        }
+        (403, Some("That device group is unavailable.")) => {
+            "This device group is unavailable. Reconnect the managing computer and create a new invitation there."
+        }
+        (403, _) => {
+            "Check that both devices use the same Togle account and that the managing computer is online."
+        }
+        (409, _) => "This device already belongs to another group.",
+        (429, _) => "Too many pairing attempts. Wait a few minutes before trying again.",
+        (500..=599, _) => "The pairing service is unavailable. Try again shortly.",
+        _ => "Togle couldn’t join this group. Check your connection and try a new invitation.",
+    }
+}
 
 pub enum RelayAuthorization<'a> {
     Account(&'a str),
@@ -439,7 +468,7 @@ impl RelayEndpoint {
             "invitation": room, "guest": guest, "at": at,
             "signature": identity.sign_text(&format!("{INVITE_PURPOSE}\n{text}")),
         });
-        let admission = self.admit("/v1/invitations/admission", &body, Some(account_access))?;
+        let admission = self.admit(INVITATIONS, &body, Some(account_access))?;
         let mut socket = self.open_socket("/v1/pair", &admission.token)?;
         let deadline = Instant::now() + TIMEOUT;
         ensure!(
@@ -496,7 +525,17 @@ impl RelayEndpoint {
             .http_status_as_error(false)
             .build()
             .send_json(body)
-            .map_err(|_| anyhow!("The relay did not admit this device"))?;
+            .map_err(|_| if path == INVITATIONS {
+                anyhow!("Togle couldn’t reach the pairing service. Check your connection and try again.")
+            } else {
+                anyhow!("The relay did not admit this device")
+            })?;
+        if path == INVITATIONS && !response.status().is_success() {
+            bail!(invitation_problem(
+                response.status().as_u16(),
+                response.body_mut().as_reader()
+            ));
+        }
         if response.status().as_u16() == 403 && path == MEMBERS && bearer.is_some() {
             // A code or recoveryGrant alone is never proof. Leave the saved
             // group alone and use the existing verified invitation flow.
@@ -1353,6 +1392,44 @@ pub(crate) mod tests {
                 "{body}"
             );
             assert!(!error.to_string().contains("ignore"));
+        }
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn an_invitation_refusal_explains_the_next_step_without_echoing_the_relay() {
+        let cases = [
+            (
+                401,
+                "Use a current invitation from a paired device.",
+                "fresh invitation",
+            ),
+            (
+                401,
+                "The new device could not prove it holds its key.",
+                "date and time",
+            ),
+            (403, "That device group is unavailable.", "Reconnect"),
+            (403, "sensitive text", "same Togle account"),
+            (409, "sensitive text", "another group"),
+            (429, "sensitive text", "Wait a few minutes"),
+            (503, "sensitive text", "unavailable"),
+        ];
+        let responses = cases
+            .iter()
+            .map(|(status, error, _)| (*status, serde_json::json!({"error":error}).to_string()))
+            .collect();
+        let (origin, served) = crate::stand_in::serve(responses);
+        let relay = RelayEndpoint::on_this_computer(&origin);
+        for (_, _, expected) in cases {
+            let error = relay
+                .admit(INVITATIONS, &serde_json::json!({}), Some("account"))
+                .err()
+                .unwrap();
+            assert!(!error.is::<AccountRefused>());
+            let message = error.to_string();
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("sensitive text"));
         }
         served.join().unwrap();
     }

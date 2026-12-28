@@ -18,8 +18,8 @@ use togle_native_terminal::{
     view::{Look, face_of},
 };
 use togle_session::{
-    Action, DeviceInvitation, DeviceManager, DeviceSetup, ManageDevices, Reply, SecretText,
-    device_name_problem,
+    Action, DeviceInvitation, DeviceManager, DeviceSetup, ManageDevices, ProjectSharing, Reply,
+    SecretText, device_name_problem,
 };
 
 mod page;
@@ -29,6 +29,8 @@ const EMAIL: &str = "Email";
 const CODE: &str = "Code from email";
 const NAME: &str = "Name for this computer";
 const DEVICE_NAME: &str = "Device name";
+const NICKNAME: &str = "Nickname (optional)";
+const FIND_DEVICE: &str = "Find a device";
 const INVITATION: &str = "Invitation";
 const RECOVERY: &str = "Saved recovery key";
 const USE_THIS_ONE: &str = "Sign in to use this one too.";
@@ -49,6 +51,8 @@ pub enum Press {
     Add,
     /// The device to add is a phone, or a computer.
     Kind(bool),
+    /// Pick a nickname without sending the invitation.
+    Nickname(String),
     /// Opens the form that renames a device. `None` is this computer.
     Rename(Option<String>),
     /// Does what the open form says.
@@ -70,6 +74,10 @@ pub enum Press {
     Choose(Option<String>),
     /// Shows what this device may do on this computer.
     Guest(String),
+    PickFolder {
+        all_projects: bool,
+    },
+    ApplySharing,
     Go(Wish),
 }
 
@@ -89,6 +97,7 @@ pub enum Wish {
 /// A box below the line that asked for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
+    Sharing(ProjectSharing),
     SignOut,
     Clear,
     Recovery,
@@ -125,8 +134,8 @@ impl Form {
 /// The device that someone adds.
 struct Adding {
     phone: bool,
-    /// What it is going to be called.
-    name: String,
+    /// Leave the joining device's own name alone unless a nickname was chosen.
+    name: Option<String>,
     /// The invitation waits until this computer has its group.
     invite: bool,
     /// The invitation was there.
@@ -144,6 +153,7 @@ struct Joins {
 
 #[derive(Default)]
 pub struct Devices {
+    folder: crate::file_dialog::Choosing<bool>,
     status: Option<DeviceSetup>,
     checked: Option<Instant>,
     read: Pending,
@@ -163,6 +173,7 @@ pub struct Devices {
     ask: Option<Ask>,
     /// The device that shows. Nothing is this computer.
     chosen: Option<String>,
+    search: String,
     /// The device whose rights show.
     guest: Option<String>,
     joins: Option<Joins>,
@@ -210,7 +221,12 @@ impl Devices {
             return;
         }
         self.email.clear();
-        self.name.clear();
+        self.name = self
+            .status
+            .as_ref()
+            .map(computer_name)
+            .unwrap_or_default()
+            .into();
         self.form = None;
         self.name_edited = false;
         self.code_sent = false;
@@ -246,6 +262,12 @@ impl Devices {
     /// Reads the state while one of the two pages shows.
     pub fn refresh(&mut self, ctx: &Context, client: &mut Client) {
         ctx.request_repaint_after(Duration::from_secs(1));
+        if let Some((all_projects, folder)) = self.folder.take_path() {
+            self.ask = Some(Ask::Sharing(ProjectSharing {
+                folder: Some(folder),
+                all_projects,
+            }));
+        }
         self.renames = client.supports_device_names();
         self.settle(ctx, client);
         self.refresh_status(ctx, client);
@@ -266,6 +288,7 @@ impl Devices {
     /// Shows this device, or this computer.
     pub fn choose(&mut self, device: Option<String>) {
         self.chosen = device;
+        self.search.clear();
         self.ask = None;
         self.form = None;
         self.adds_first = false;
@@ -358,19 +381,29 @@ impl Devices {
         self.renames && (managing || !member && device.is_none())
     }
 
+    /// Names already in the group, apart from the device being renamed.
+    fn other_names<'a>(
+        status: &'a DeviceSetup,
+        renamed: Option<Option<&'a str>>,
+    ) -> impl Iterator<Item = &'a str> {
+        let own = (renamed != Some(None)).then(|| computer_name(status));
+        let peers = Peer::all(status)
+            .filter(move |peer| renamed != Some(Some(peer.id())))
+            .map(|peer| peer.name());
+        own.into_iter().chain(peers)
+    }
+
     /// Why the open form can't be saved.
     fn form_problem(&self) -> Option<&'static str> {
         let (form, status) = (self.form.as_ref()?, self.status.as_ref()?);
         if form.rename.is_none() && form.phone && !status.phones.is_empty() {
             return Some(ONE_PHONE);
         }
-        // The names of the other devices. The one that is renamed is no other.
+        if form.rename.is_none() && form.name.trim().is_empty() {
+            return None;
+        }
         let renamed = form.rename.as_ref().map(Option::as_deref);
-        let own = status.name.as_deref().filter(|_| renamed != Some(None));
-        let peers = Peer::all(status)
-            .filter(|peer| renamed != Some(Some(peer.id())))
-            .map(|peer| peer.name());
-        device_name_problem(&form.name, own.into_iter().chain(peers))
+        device_name_problem(&form.name, Self::other_names(status, renamed))
     }
 
     /// What still has to happen for the device that someone adds.
@@ -379,8 +412,11 @@ impl Devices {
             return Vec::new();
         };
         if let Some(device) = adding.joined.take() {
-            let name = std::mem::take(&mut adding.name);
+            let name = adding.name.take();
             self.adding = None;
+            let Some(name) = name else {
+                return Vec::new();
+            };
             let mut peers = Peer::all(status);
             let other = peers.any(|peer| peer.id() == device && peer.name() != name);
             if !(self.renames && other) {
@@ -438,6 +474,38 @@ impl Devices {
         let asked = self.ask.take();
         let action = match press {
             Press::Go(_) => return Vec::new(),
+            Press::PickFolder { all_projects } => {
+                let title = if all_projects {
+                    "Choose a starting folder for new sessions"
+                } else {
+                    "Choose a folder to share"
+                };
+                let mut dialog = crate::file_dialog::FileDialog::folder().title(title);
+                if let Some(current) = self
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.project_sharing.as_ref())
+                    && let Some(folder) = &current.folder
+                {
+                    dialog = dialog.starts_in(folder);
+                }
+                self.folder.open(ctx, dialog, all_projects);
+                return Vec::new();
+            }
+            Press::ApplySharing => {
+                let Some(Ask::Sharing(sharing)) = asked else {
+                    return Vec::new();
+                };
+                if self.chosen.is_some()
+                    || !self
+                        .status
+                        .as_ref()
+                        .is_some_and(|s| s.paired && s.project_sharing.is_some())
+                {
+                    return Vec::new();
+                }
+                Action::SetProjectSharing { sharing }
+            }
             Press::Ask(ask) => {
                 self.recovery_copied = false;
                 self.ask = ask;
@@ -445,6 +513,7 @@ impl Devices {
             }
             Press::Choose(device) => {
                 self.choose(device);
+                forget(ctx, FIND_DEVICE);
                 return Vec::new();
             }
             Press::Guest(device) => {
@@ -459,14 +528,25 @@ impl Devices {
             }
             Press::Add => {
                 self.form = Some(Form::add());
-                forget(ctx, DEVICE_NAME);
+                forget(ctx, NICKNAME);
                 return Vec::new();
             }
             Press::Kind(phone) => {
-                if let Some(form) = &mut self.form {
+                if let Some(form) = &mut self.form
+                    && form.phone != phone
+                {
                     form.phone = phone;
                     form.name.clear();
-                    forget(ctx, DEVICE_NAME);
+                    forget(ctx, NICKNAME);
+                }
+                return Vec::new();
+            }
+            Press::Nickname(name) => {
+                if let Some(form) = &mut self.form
+                    && form.rename.is_none()
+                {
+                    form.name = name;
+                    forget(ctx, NICKNAME);
                 }
                 return Vec::new();
             }
@@ -504,7 +584,7 @@ impl Devices {
                         let member = status.paired || status.membership_saved;
                         self.adding = Some(Adding {
                             phone: form.phone,
-                            name,
+                            name: (self.renames && !name.is_empty()).then_some(name),
                             invite: !member,
                             invited: false,
                             joined: None,
@@ -514,9 +594,8 @@ impl Devices {
                                 request: ManageDevices::Invite,
                             }
                         } else {
-                            let own = status.name.clone();
                             Action::CreateDeviceGroup {
-                                name: own.unwrap_or_else(|| "This computer".into()),
+                                name: computer_name(status).into(),
                             }
                         }
                     }
@@ -556,11 +635,23 @@ impl Devices {
                 code: SecretText(std::mem::take(&mut self.code)),
             },
             Press::SignOut => Action::SignOutDevices,
-            press @ (Press::Join | Press::Replace) => Action::JoinDeviceGroup {
-                invitation: SecretText(std::mem::take(&mut self.invitation)),
-                name: self.name.clone(),
-                replace: press == Press::Replace,
-            },
+            press @ (Press::Join | Press::Replace) => {
+                let Some(status) = &self.status else {
+                    return Vec::new();
+                };
+                if self.invitation.trim().is_empty() || self.busy() {
+                    return Vec::new();
+                }
+                let name = match self.name.trim() {
+                    "" => computer_name(status),
+                    custom => custom,
+                };
+                Action::JoinDeviceGroup {
+                    invitation: SecretText(std::mem::take(&mut self.invitation)),
+                    name: name.to_owned(),
+                    replace: press == Press::Replace,
+                }
+            }
             Press::Recover => Action::RecoverDeviceGroup {
                 name: self.name.clone(),
                 recovery: SecretText(std::mem::take(&mut self.recovery)),
@@ -640,6 +731,11 @@ impl Devices {
     }
 
     pub(crate) fn receive(&mut self, state: DeviceSetup) {
+        // Follow the host's name until someone edits the joining computer's field.
+        let previous = self.status.as_ref().map(computer_name).unwrap_or_default();
+        if self.name == previous {
+            self.name = computer_name(&state).into();
+        }
         let invite = state.manager.as_ref().map(|manager| &manager.invite);
         if !matches!(invite, Some(Some(DeviceInvitation::Share { .. }))) {
             self.qr = invitation::InvitationQr::default();
@@ -655,14 +751,15 @@ impl Devices {
             // one, where someone says what the phone may do.
             joined = (!joins.phone).then(|| joins.device.clone());
             let mut name = joins.name;
-            match &mut self.adding {
-                // It gets the name that someone gave it, when it is the kind
-                // of device that they wanted to add.
-                Some(adding) if adding.phone == joins.phone => {
-                    name.clone_from(&adding.name);
-                    adding.joined = Some(joins.device);
-                }
-                _ => self.adding = None,
+            if let Some(adding) = &mut self.adding
+                && adding.phone == joins.phone
+                && self.renames
+                && let Some(nickname) = &adding.name
+            {
+                name.clone_from(nickname);
+                adding.joined = Some(joins.device);
+            } else {
+                self.adding = None;
             }
             self.ask = Some(Ask::Paired(name, joins.phone));
         }
@@ -788,6 +885,22 @@ impl Devices {
         lines.push(Line::Buttons(buttons));
         block.line(Line::Review(lines))
     }
+}
+
+/// Offer an editable name even when the system could not report one.
+fn computer_name(status: &DeviceSetup) -> &str {
+    let fallback = if cfg!(windows) {
+        "Windows PC"
+    } else if cfg!(target_os = "macos") {
+        "My Mac"
+    } else {
+        "My computer"
+    };
+    status
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(fallback)
 }
 
 /// What this computer has from another Togle service, and how to use this one.

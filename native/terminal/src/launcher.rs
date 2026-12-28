@@ -474,8 +474,6 @@ impl Launcher {
         };
         let mut opens = voice.update(ctx, self.preparation.is_recording());
         opens.extend(voice.offer(ctx));
-        #[cfg(not(windows))]
-        voice.bar(ctx);
         for open in opens {
             match open {
                 Open::QuickTask => self.toggle_quick_task(),

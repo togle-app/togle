@@ -195,6 +195,7 @@ pub(crate) fn says(action: &Action) -> &'static str {
         Action::InstallAgent { .. } => "Starting the installation…",
         Action::SignInCodex { .. } | Action::SignInProfile { .. } => "Opening the sign-in…",
         Action::SaveProfile { .. }
+        | Action::DeleteProfile { .. }
         | Action::ChooseProfile { .. }
         | Action::SaveAgentProgram { .. }
         | Action::ListAgent { .. } => "Saving…",
@@ -209,6 +210,7 @@ pub(crate) fn unconfirmed(action: &Action) -> &'static str {
             "The installation is unconfirmed. Check the agent before trying again."
         }
         Action::SaveProfile { .. }
+        | Action::DeleteProfile { .. }
         | Action::ChooseProfile { .. }
         | Action::SaveAgentProgram { .. }
         | Action::ListAgent { .. } => {

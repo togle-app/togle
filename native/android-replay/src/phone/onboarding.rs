@@ -464,8 +464,7 @@ impl Forms {
         let named = !self.name.trim().is_empty();
         if self.show_invitation {
             let ready = named && !self.invitation.trim().is_empty();
-            let words =
-                "On your computer, choose Copy invitation below the QR code, then paste it here.";
+            let words = "Keep the suggested name or choose your own. On your computer, choose Copy invitation and paste it here.";
             return Welcome {
                 fields: vec![
                     Entry::Name.field(&mut self.name, focused),
@@ -485,14 +484,14 @@ impl Forms {
         let words = if replacement {
             "On the managing computer, open Devices & access in Settings. Remove this phone if it’s still listed, then choose Add device to review it."
         } else {
-            "On your computer, open Devices → Add device. Choose Phone to pair this screen."
+            "On your computer, choose Devices → Add device → Phone → Review pairing. Keep the suggested name here or choose your own."
         };
         let (title, words) = note.unwrap_or((title, words));
         let mut page = plain(title, words);
         page.note = self.elsewhere.map(|kept| kept.words("phone"));
+        page.fields = vec![Entry::Name.field(&mut self.name, focused)];
         #[cfg(target_os = "android")]
         {
-            page.fields = vec![Entry::Name.field(&mut self.name, focused)];
             page.buttons = vec![Choice::new("Scan QR code", Press::Scan).ready(named)];
         }
         page.buttons
@@ -900,6 +899,8 @@ mod tests {
     fn opens_pairing_fields_and_waits_for_the_existing_computer_approval() {
         let mut phone = Fixture::new(true);
         assert!(phone.has_text("Pair this phone"));
+        assert!(phone.has_text("Device name"));
+        assert_eq!(phone.forms.name, "Fixture phone");
         #[cfg(target_os = "android")]
         assert!(matches!(phone.tap("Scan QR code"), Some(Action::Scan)));
         assert!(phone.tap("Paste invitation").is_none());

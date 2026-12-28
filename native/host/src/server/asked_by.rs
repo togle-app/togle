@@ -492,6 +492,16 @@ mod tests {
                 program: "togle".into(),
             },
             Action::SignOutDevices,
+            Action::DeleteProfile {
+                profile: togle_session::AgentProfile {
+                    provider: togle_session::Provider::Codex,
+                    id: "profile-1".into(),
+                    name: "Old".into(),
+                },
+            },
+            Action::SetProjectSharing {
+                sharing: Default::default(),
+            },
             Action::SetDeviceTerminal {
                 device: "phone".into(),
                 enabled: true,

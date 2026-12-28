@@ -50,6 +50,8 @@ pub(crate) struct Pane {
     pub(crate) message: Option<String>,
     pub(crate) shell_title: Option<String>,
     pub(crate) follow_failed: bool,
+    /// The socket closed while keys were awaiting a receipt.
+    unconfirmed_input: bool,
     /// The line that this terminal showed at the top when it was last open.
     look_back: Option<u64>,
     /// The agent that has nothing on its screen yet.
@@ -57,6 +59,8 @@ pub(crate) struct Pane {
 }
 
 pub(crate) struct PaneView {
+    /// Room temporarily occupied by an asynchronous question above Codex.
+    pub(crate) question_height: f32,
     pub(crate) master_title: Option<&'static str>,
     /// The agent in it. A shell has none.
     pub(crate) mark: Option<AgentMark>,
@@ -103,6 +107,7 @@ impl Pane {
             message: None,
             shell_title: None,
             follow_failed: false,
+            unconfirmed_input: false,
             look_back: None,
             opens: None,
         })
@@ -140,10 +145,14 @@ impl Pane {
         self.focus_on_open = false;
         self.preview.cancel();
         self.screen.forget_waiting();
+        if self.follow_failed {
+            return;
+        }
         let Some(live) = self.live.as_mut() else {
             return;
         };
         live.pause_screen();
+        let pending = live.pending_input();
         match live.suspend(ctx) {
             Ok(Some(note)) => {
                 if note.denied {
@@ -152,19 +161,37 @@ impl Pane {
                 self.screen.told(&note.message);
             }
             Ok(None) => {}
-            Err(error) => {
-                self.message = Some(error.to_string());
-                self.follow_failed = true;
-                let _ = live.release();
-            }
+            Err(error) => self.lost(error, pending),
         }
     }
 
+    fn lost(&mut self, error: anyhow::Error, pending: bool) {
+        self.preview.cancel();
+        self.screen.stop_typing();
+        self.earlier = self.screen.frame.is_some();
+        self.follow_failed = true;
+        self.unconfirmed_input |= pending;
+        let recovering = self.live.as_mut().is_some_and(|live| live.lost(&error));
+        self.message = (!recovering).then(|| error.to_string());
+    }
+
     pub(crate) fn refresh(&mut self, ctx: &egui::Context) {
-        if self.follow_failed {
-            return;
-        }
         let Some(live) = &mut self.live else { return };
+        if self.follow_failed {
+            match live.recovered(ctx) {
+                Ok(false) => return,
+                Err(error) => {
+                    self.message = Some(error.to_string());
+                    return;
+                }
+                Ok(true) => {
+                    self.follow_failed = false;
+                    self.message = std::mem::take(&mut self.unconfirmed_input)
+                        .then(|| "Check the last input before typing it again.".into());
+                }
+            }
+        }
+        let pending = live.pending_input();
         let first = live.revision.is_none() && self.screen.frame.is_none();
         if first {
             self.look_back = places(ctx, |places| places.get(&live.session).copied());
@@ -193,15 +220,8 @@ impl Pane {
         });
         match update {
             Err(error) => {
-                self.preview.cancel();
-                live.pause_screen();
-                // Release the lease on a connection that can no longer show fresh output.
-                if live.input.is_some() || live.sending() {
-                    let _ = live.release();
-                }
-                self.follow_failed = true;
-                self.message = Some(error.to_string());
-                self.screen.stop_typing();
+                self.lost(error, pending);
+                ctx.request_repaint();
             }
             Ok(Some(note)) => {
                 if note.denied {
@@ -301,10 +321,12 @@ impl Pane {
 
     pub(crate) fn reconnect(&mut self) {
         self.preview.cancel();
-        let again = self.live.as_mut().map(Live::reconnect);
-        self.message = again.and_then(Result::err).map(|error| error.to_string());
-        self.follow_failed = self.message.is_some();
         self.earlier = self.screen.frame.is_some();
+        if let Some(live) = &mut self.live {
+            live.reconnect();
+            self.message = None;
+            self.follow_failed = true;
+        }
     }
 
     pub(crate) fn show(&mut self, parent: &mut Ui, bounds: Rect, view: Option<PaneView>) -> Shown {
@@ -314,6 +336,7 @@ impl Pane {
             .map(|live| (live.session, live.agent_pid));
         let mut child = terminal_layout::pane_ui(parent, ("terminal-pane", session), bounds);
         let ui = &mut child;
+        self.screen.question_height = view.as_ref().map_or(0., |view| view.question_height);
         self.screen.pad = view
             .as_ref()
             .map(|view| pad(view.alone))
@@ -450,7 +473,8 @@ impl Pane {
             .preview
             .show(ui, &look, &mut self.screen, self.live.as_ref());
         if look.fit && running && touched.rests {
-            let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(touched.room));
+            let room = self.screen.program_room(touched.room);
+            let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(room));
             self.resize(&mut grid);
         }
         if let Some(words) = &opens {
@@ -554,6 +578,11 @@ impl Pane {
         let next = vacancy.as_ref().and_then(|vacancy| vacancy.buttons.first());
         let next = next.filter(|button| button.action == Go::Here);
         let banner = match (&self.message, failed) {
+            (_, true) if self.live.as_ref().is_some_and(Live::recovering) => {
+                let action =
+                    (!self.live.as_ref().is_some_and(Live::checking)).then_some("Retry now");
+                Some(("Reconnecting…".into(), action))
+            }
             (Some(message), true) => Some((message.clone(), Some("Reconnect"))),
             (None, true) => Some(("Disconnected".to_owned(), Some("Reconnect"))),
             (Some(message), false) => Some((message.clone(), None)),

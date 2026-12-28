@@ -21,7 +21,7 @@ const HARM: [&str; 8] = [
     "interrupt_and_send",
 ];
 
-fn voice() -> VoiceState {
+pub(super) fn voice() -> VoiceState {
     VoiceState {
         settings: VoiceSettings::default(),
         vocabulary: Default::default(),

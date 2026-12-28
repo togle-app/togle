@@ -606,6 +606,26 @@ impl Host {
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
+            Action::SetProjectSharing { sharing } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    let changed = self.reach_setup.set_sharing(sharing)?;
+                    for device in changed {
+                        self.device_control.clear(&device);
+                        self.device_terminals.clear(&device);
+                        self.paired_geni.revoke(&device);
+                        #[cfg(feature = "geni-api")]
+                        self.geni.revoke_goals(&device);
+                    }
+                    self.check_device_work();
+                    self.device_setup()
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = sharing;
+                    anyhow::bail!("This host has no device controls")
+                }
+            }
             action @ (Action::SetDeviceChat { .. }
             | Action::SetDeviceTerminal { .. }
             | Action::SetDeviceYolo { .. }) => self.set_device_control(action),
@@ -1454,6 +1474,19 @@ impl Host {
             }
             Action::SaveProfile { provider, id, name } => {
                 Ok(Reply::Profile(self.save_profile(provider, id, &name)?))
+            }
+            Action::DeleteProfile { profile } => {
+                let home = local::home(profile.provider, &profile.id)?;
+                self.ensure_sign_in_idle(&home)?;
+                self.ensure_profile_idle(&home)?;
+                let key = profile.schedule_key();
+                let jobs = self.workspace.scheduled_jobs(crate::workspace::now());
+                anyhow::ensure!(
+                    !jobs.jobs.iter().any(|job| job.schedule.profile == key),
+                    "Move scheduled jobs to another profile before deleting this one."
+                );
+                local::delete_profile(&self.data, &profile)?;
+                Ok(Reply::LocalSetup(self.local_setup()?))
             }
             Action::ChooseProfile {
                 provider,
@@ -2817,7 +2850,7 @@ impl Host {
                     return Ok(DeviceAgentResult::SignIn(login.status()));
                 }
                 self.ensure_sign_in_idle(&home)?;
-                self.ensure_profile_ready_for_sign_in(&home)?;
+                self.ensure_profile_idle(&home)?;
                 anyhow::ensure!(
                     !self.geni.busy(),
                     "Finish Geni's current answer before signing in"
@@ -3324,7 +3357,7 @@ impl Host {
             return Ok(Reply::Started(state.process.session.clone()));
         }
         self.ensure_sign_in_idle(&home)?;
-        self.ensure_profile_ready_for_sign_in(&home)?;
+        self.ensure_profile_idle(&home)?;
         let program = local::executable(provider)
             .ok_or_else(|| anyhow::anyhow!("Install {} on this device first", provider.label()))?;
         if provider == Provider::Codex {
@@ -3349,7 +3382,7 @@ impl Host {
         self.insert(process)
     }
 
-    fn ensure_profile_ready_for_sign_in(&self, home: &Path) -> Result<()> {
+    fn ensure_profile_idle(&self, home: &Path) -> Result<()> {
         anyhow::ensure!(
             self.sessions.values().all(|state| state.process.ended()
                 || state.process.profile_home.as_deref() != Some(home))
@@ -3357,7 +3390,7 @@ impl Host {
                     .batch
                     .as_ref()
                     .is_some_and(|batch| batch.uses_home(home))),
-            "Finish the conversations using this profile before signing in again"
+            "Finish the sessions and jobs using this profile first."
         );
         Ok(())
     }
@@ -3506,6 +3539,8 @@ fn gate_closed(gate: Option<&Path>) -> bool {
 pub fn serve(path: &Path) -> io::Result<()> {
     let _owner = local::claim_data()?;
     let root = crate::codex::dev_home().map_err(io::Error::other)?;
+    #[cfg(feature = "reach-setup")]
+    crate::reach_setup::sharing::load(&root);
     local::programs::prepare();
     let _ = local::accounts::refresh(&root);
     let workspace = Workspace::start(&root).map_err(io::Error::other)?;

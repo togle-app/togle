@@ -18,6 +18,15 @@ const QUIET: Duration = Duration::from_millis(40);
 pub(super) const BURST: Duration = Duration::from_millis(180);
 pub(super) const BACKOFF: Duration = Duration::from_secs(5);
 
+/// Snapshot requests have a 400 ms deadline. Both results leave the PTY and
+/// the connection intact. Only another screen read is needed.
+pub(super) fn late(message: &str) -> bool {
+    matches!(
+        message,
+        "Ghostty renderer is busy" | "Ghostty renderer did not answer"
+    )
+}
+
 pub(super) struct Watch {
     // Dropping the last reference cancels this exact request, including an
     // in-flight read that returns after a resize, a scroll or a reconnect.
@@ -347,7 +356,7 @@ impl Request {
                 }
             }
             Some(Reply::Screen(_)) => {}
-            Some(Reply::Error(message)) if message == "Ghostty renderer is busy" => {}
+            Some(Reply::Error(message)) if late(&message) => {}
             _ => {
                 self.finish(None);
                 return false;

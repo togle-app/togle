@@ -118,6 +118,8 @@ pub(crate) struct Screen {
     line: f32,
     /// What stays free around the letters.
     pub pad: Vec2,
+    /// A temporary question should not shrink the editor that takes its reply.
+    pub question_height: f32,
     /// Someone wants to choose files for the program.
     pub wants_files: bool,
     /// The dialog for that. Its files come here, whatever shows meanwhile.
@@ -480,13 +482,23 @@ impl Screen {
         whole |= self.find.is_some() && look.fit && self.fits(ui, all);
         let mut place = room;
         if whole && let Some(frame) = &self.frame {
-            let mut up = canvas::overflow(ui, frame, room.height());
+            let mut up = if self.question_height > 0. {
+                canvas::below_question(ui, frame, room.height())
+            } else {
+                canvas::overflow(ui, frame, room.height())
+            };
             let found = self.find.as_ref();
             if let Some(row) = found.and_then(|find| find.row(frame, &self.view, look.shown)) {
                 up = canvas::reveal(ui, up, row, room.height());
             }
             place = place.translate(vec2(0., -up));
         }
+        // Put the background behind the cells. A short screen may leave
+        // unused space below or beside them, including during a resize.
+        let background = look.fit
+            && ui
+                .interact(around, ui.id().with("terminal-background"), Sense::CLICK)
+                .clicked_by(egui::PointerButton::Primary);
         let mut screen = ui.new_child(UiBuilder::new().max_rect(place));
         screen.set_clip_rect(room.intersect(ui.clip_rect()));
         let mut touched = self.grid(&mut screen, room, look, whole, preview);
@@ -515,7 +527,7 @@ impl Screen {
         // egui takes the keyboard from the letters when that press ends.
         let ends = released && std::mem::take(&mut self.beside);
         let ends = ends && ui.memory(|memory| memory.focused().is_none());
-        if wants.closes || beside || ends {
+        if wants.closes || beside || ends || background {
             touched.response.request_focus();
         }
         // Someone can change the letters while this frame is drawn.
@@ -600,10 +612,17 @@ impl Screen {
         })
     }
 
+    /// Keep the PTY at the height it had before the question appeared. Only
+    /// the visible rows receive clicks. Codex can still show the whole answer
+    /// to the host, including when a host update is waiting on this session.
+    pub(super) fn program_room(&self, room: Rect) -> Rect {
+        room.with_max_y(room.bottom() + self.question_height)
+    }
+
     /// Whether the size of the pane rests, and whether the letters keep
     /// theirs because the program soon draws its screen for that size.
     fn fit(&mut self, ui: &mut Ui, room: Rect, look: &Look<'_>) -> (bool, bool) {
-        let place = ui.new_child(UiBuilder::new().max_rect(room));
+        let place = ui.new_child(UiBuilder::new().max_rect(self.program_room(room)));
         let size = canvas::fit(&place, true);
         let (now, held) = ui.input(|input| (input.time, input.pointer.any_down()));
         let rests = self.fitting.rests(size, now, held);
@@ -616,7 +635,11 @@ impl Screen {
             (cols as u16, rows.len() as u16)
         });
         let follows = look.fit && look.follows && look.writable;
-        (rests, follows && self.fitting.redraws(drawn, now))
+        let covered = self.question_height > 0. && drawn == size;
+        (
+            rests,
+            follows && (covered || self.fitting.redraws(drawn, now)),
+        )
     }
 
     fn grid(
@@ -1537,7 +1560,9 @@ mod tests {
                 page.show(ctx, |ui| {
                     let shown = self.screen.show_with_preview(ui, look, self.preview);
                     if shown.rests {
-                        let grid = ui.new_child(UiBuilder::new().max_rect(shown.room));
+                        let grid = ui.new_child(
+                            UiBuilder::new().max_rect(self.screen.program_room(shown.room)),
+                        );
                         self.told.push(canvas::fit(&grid, true));
                         self.told.dedup();
                     }
@@ -1951,6 +1976,145 @@ mod tests {
     }
 
     #[test]
+    fn a_small_pointer_drift_keeps_the_pressed_cell() {
+        for away in [false, true] {
+            let look = Look { away, ..LOOK };
+            let mut stage = Stage::new(Wheel::Codex);
+            stage.screen.pointer = true;
+            // The boundary between columns 6 and 7 is at x=48, the one
+            // between rows 3 and 4 at y=45.
+            let start = pos2(47.5, 44.5);
+            let end = pos2(48.5, 45.5);
+            for buffered in [false, true] {
+                stage.frame(&look, vec![Event::PointerMoved(start)]);
+                let mut events = vec![button(start, true)];
+                if !buffered {
+                    let down = stage.frame(&look, std::mem::take(&mut events));
+                    assert!(down.turns.is_empty());
+                }
+                events.extend([Event::PointerMoved(end), button(end, false)]);
+                let up = stage.frame(&look, events);
+                assert_eq!(up.turns, "\x1b[<0;6;3M\x1b[<0;6;3m");
+                assert!(stage.screen.selection.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_trackpad_wheel_event_that_does_nothing_keeps_the_click() {
+        let at = pos2(50., 50.);
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        for delta in [Vec2::ZERO, vec2(1., 0.), vec2(0., 45.)] {
+            stage.frame(&LOOK, vec![button(at, true)]);
+            let event = Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta,
+                modifiers: Modifiers::NONE,
+            };
+            let wheel = stage.frame(&LOOK, vec![event]);
+            let up = stage.frame(&LOOK, vec![button(at, false)]);
+            if delta.y == 0. {
+                assert!(wheel.turns.is_empty());
+                assert_eq!(up.turns, "\x1b[<0;7;4M\x1b[<0;7;4m");
+            } else {
+                assert!(!wheel.turns.is_empty());
+                assert!(up.turns.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn unused_space_inside_a_pane_accepts_focus_without_a_program_click() {
+        for follows in [false, true] {
+            let look = Look { follows, ..LOOK };
+            let mut stage = Stage::new(Wheel::Mouse);
+            stage.screen.pointer = true;
+            for at in [pos2(300., 50.), pos2(50., 120.)] {
+                let grid = stage.frame(&look, vec![Event::PointerMoved(at)]);
+                assert!(grid.room.contains(at));
+                grid.response.surrender_focus();
+                let down = stage.frame(&look, vec![button(at, true)]);
+                let up = stage.frame(&look, vec![button(at, false)]);
+                assert!(down.turns.is_empty() && up.turns.is_empty());
+                let typed = stage.frame(&look, vec![Event::Text("k".into())]);
+                assert_eq!(typed.words, "k", "click at {at:?}, follows={follows}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_codex_card_keeps_the_editor_size_and_mouse_coordinates_of_every_visible_pixel() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        let cell = vec2(8., 15.);
+        let pad = vec2(23., 18.);
+        stage.screen.pad = pad;
+        // The scrollbar fits inside this pane's right padding.
+        stage.window = vec2(89. * cell.x, 30. * cell.y + FOOT) + pad * 2.;
+        let frame = stage.screen.frame.as_mut().unwrap();
+        let one = frame.rows[0][0].clone();
+        frame.rows = vec![vec![one; 89]; 30];
+        frame.cursor = Some((2, 25));
+        for _ in 0..12 {
+            stage.frame(&LOOK, vec![]);
+        }
+        assert_eq!(stage.told.last(), Some(&(89, 30)));
+        stage.told.clear();
+        // A large card in a short window leaves eleven rows in view.
+        stage.screen.question_height = 19. * cell.y;
+        stage.window.y -= stage.screen.question_height;
+        stage.time += 3.;
+        stage.frame(&LOOK, vec![]);
+        let visible = stage.frame(&LOOK, vec![]);
+        assert_eq!(stage.told, [(89, 30)]);
+        let grid = visible.response.rect;
+        let room = visible.room;
+        assert_eq!(room.min, egui::Pos2::ZERO + pad);
+        assert_eq!(room.size(), cell * vec2(89., 11.));
+        let pane = stage.screen.focused_pane.unwrap().0;
+        let background = stage
+            .ctx
+            .read_response(pane.with("terminal-background"))
+            .unwrap();
+        assert_eq!(
+            background.interact_rect,
+            Rect::from_min_size(Pos2::ZERO, stage.window - vec2(0., FOOT))
+        );
+        let frame = stage.screen.frame.as_ref().unwrap();
+        for y in 0..165 {
+            for x in 0..712 {
+                let at = room.min + vec2(x as f32 + 0.5, y as f32 + 0.5);
+                assert!(visible.response.interact_rect.contains(at), "{at:?}");
+                let (target, rect) = pointer::hit(frame, room, grid, cell, at).unwrap();
+                assert!(rect.contains(at));
+                assert_eq!(target, (x / 8, y / 15 + 19));
+            }
+        }
+        assert!(pointer::hit(frame, room, grid, cell, room.min - vec2(0., 1.)).is_none());
+        for (x, y) in [(0, 0), (33, 6), (44, 7), (88, 10)] {
+            let at = room.min + vec2(x as f32 + 0.5, y as f32 + 0.5) * cell;
+            stage.frame(&LOOK, vec![Event::PointerMoved(at), button(at, true)]);
+            let up = stage.frame(&LOOK, vec![button(at, false)]);
+            assert_eq!(up.turns, Wheel::Mouse.click((x, y + 19)).unwrap());
+        }
+    }
+
+    #[test]
+    fn an_empty_scrollbar_gutter_also_accepts_focus() {
+        let mut stage = Stage::new(Wheel::Mouse);
+        stage.screen.pointer = true;
+        let at = pos2(stage.window.x - 1., 95.);
+        let grid = stage.frame(&LOOK, vec![Event::PointerMoved(at)]);
+        grid.response.surrender_focus();
+        stage.frame(&LOOK, vec![button(at, true)]);
+        let up = stage.frame(&LOOK, vec![button(at, false)]);
+        assert!(up.turns.is_empty());
+        let typed = stage.frame(&LOOK, vec![Event::Text("k".into())]);
+        assert_eq!(typed.words, "k");
+    }
+
+    #[test]
     fn a_click_cannot_cross_a_resize_or_start_in_padding() {
         let mut stage = Stage::new(Wheel::Mouse);
         stage.screen.pointer = true;
@@ -1976,6 +2140,12 @@ mod tests {
         assert!(up.turns.is_empty(), "padding: {:?}", up.turns);
         let up = stage.frame(&look, vec![button(last, true), button(last, false)]);
         assert_eq!(up.turns, "\x1b[<0;20;2M\x1b[<0;20;2m");
+        stage.frame(&look, vec![button(last, true)]);
+        let up = stage.frame(
+            &look,
+            vec![Event::PointerMoved(empty), button(empty, false)],
+        );
+        assert!(up.turns.is_empty(), "released in padding: {:?}", up.turns);
     }
 
     #[test]

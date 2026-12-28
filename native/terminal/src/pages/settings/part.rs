@@ -1,6 +1,6 @@
 //! What a page of the settings consists of. `K` is what a control means. The
 //! caller chooses it and gets it back when someone uses the control.
-use super::{Act, Usage};
+use super::{Act, Usage, suggestions::Suggestions};
 use crate::{
     ui::{AgentMark, MenuItem, Symbol, menu},
     view::{El, Look},
@@ -505,6 +505,7 @@ pub struct Field<'a, K> {
     pub(super) title: String,
     pub(super) hint: String,
     pub(super) text: &'a mut String,
+    pub(super) suggestions: Option<Suggestions<K>>,
     /// More than one line.
     pub(super) lines: bool,
     /// Shows dots instead of the text.
@@ -541,6 +542,7 @@ impl<'a, K> Field<'a, K> {
             title,
             hint: String::new(),
             text,
+            suggestions: None,
             lines: false,
             secret: false,
             limit: usize::MAX,
@@ -559,6 +561,18 @@ impl<'a, K> Field<'a, K> {
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
+        self
+    }
+
+    /// A dropdown filtered by the words typed into this field. Without an
+    /// empty message the field accepts custom values and hides exact matches.
+    pub fn suggest(
+        mut self,
+        label: &str,
+        choices: Vec<(String, String, K)>,
+        empty: Option<&'static str>,
+    ) -> Self {
+        self.suggestions = Some(Suggestions::new(label, self.text, choices, empty));
         self
     }
 
@@ -601,6 +615,7 @@ impl<'a, K> Field<'a, K> {
 /// What the keys mean in a field that shows.
 pub(super) struct Typed<K> {
     pub id: Id,
+    pub suggestions: Option<Suggestions<K>>,
     pub enter: Option<K>,
     pub leave: Option<K>,
     pub start: bool,
@@ -610,10 +625,17 @@ impl<K: Clone> Typed<K> {
     /// The Enter key in it. Call it before the field shows, because the field
     /// gives the keys back on Enter.
     pub fn sent(&self, ctx: &Context) -> Option<K> {
-        let enter = self.enter.as_ref()?;
         let here = ctx.memory(|memory| memory.has_focus(self.id));
+        if !here {
+            return None;
+        }
+        if let Some(list) = &self.suggestions
+            && let Some(taken) = list.key(ctx, self.id)
+        {
+            return Some(taken);
+        }
         let pressed = ctx.input(|input| input.key_pressed(Key::Enter));
-        (here && pressed).then(|| enter.clone())
+        pressed.then(|| self.enter.clone()).flatten()
     }
 
     /// Whether someone went on to something else. Call it after it showed.

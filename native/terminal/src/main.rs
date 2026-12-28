@@ -223,7 +223,7 @@ impl Window {
         self.focus_pane = Some(PaneId::Primary);
     }
 
-    fn show_panes(&mut self, ui: &mut egui::Ui) {
+    fn show_panes(&mut self, ui: &mut egui::Ui, question_height: f32) {
         let viewport = match self.workspace {
             Some(_) => terminal_layout::place(ui),
             None => ui.available_rect_before_wrap(),
@@ -322,6 +322,7 @@ impl Window {
                             .unwrap_or("Agent terminal")
                     }),
                     mark: mark.filter(|_| index == 0),
+                    question_height: if index == 0 { question_height } else { 0. },
                     alone,
                     index,
                     active,
@@ -612,6 +613,7 @@ impl Window {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
+        let mut question_height = 0.;
         if let Some(workspace) = &mut self.workspace {
             workspace.foot = false;
             #[cfg(windows)]
@@ -670,10 +672,13 @@ impl Window {
                 return;
             }
             if let Some(chat) = &mut workspace.codex {
-                chat.show_approvals(ui, &mut workspace.browser, &workspace.master);
+                let before = terminal_layout::place(ui).top();
+                if chat.show_approvals(ui, &mut workspace.browser, &workspace.master) {
+                    question_height = (terminal_layout::place(ui).top() - before).max(0.);
+                }
             }
         }
-        self.show_panes(ui);
+        self.show_panes(ui, question_height);
     }
 }
 

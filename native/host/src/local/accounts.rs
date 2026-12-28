@@ -322,6 +322,7 @@ fn register(root: &Path, places: &[Place]) -> Result<()> {
                 .map(|row| row.profile.name.to_lowercase())
                 .collect();
             let account = Saved {
+                deleted: false,
                 profile: AgentProfile {
                     provider,
                     name: name(&place.kind, &names),
@@ -535,6 +536,7 @@ mod tests {
         let notes = root.join("claude").join(id);
         fs::create_dir_all(&notes).unwrap();
         let account = Saved {
+            deleted: false,
             profile: AgentProfile {
                 provider: Provider::Claude,
                 id: id.into(),
@@ -543,6 +545,35 @@ mod tests {
             home: None,
         };
         write_saved(&notes, &account, false).unwrap();
+    }
+
+    #[test]
+    fn only_a_removed_profile_can_be_deleted_and_discovery_leaves_it_deleted() {
+        use crate::local::{delete_profile, offers::Offers, profile_in, profiles_in};
+        use togle_session::launch::ProfileChoice;
+
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("togle-native");
+        let person = person(parent.path());
+        let auth = person.home.join(".codex/auth.json");
+        write(auth.clone());
+        let places = person.places(|_| false);
+        register(&root, &places).unwrap();
+        let profile = profile_in(&root, Provider::Codex, "codex").unwrap();
+        let offers = Offers::new(&root);
+        assert!(delete_profile(&root, &profile).is_err());
+        offers.choose(&profile, ProfileChoice::Hide).unwrap();
+        let mut stale = profile.clone();
+        stale.name.push('!');
+        assert!(delete_profile(&root, &stale).is_err());
+        offers.choose(&profile, ProfileChoice::Offer).unwrap();
+        assert!(delete_profile(&root, &profile).is_err());
+        offers.choose(&profile, ProfileChoice::Hide).unwrap();
+        delete_profile(&root, &profile).unwrap();
+        register(&root, &places).unwrap();
+        assert!(profiles_in(&root, Provider::Codex).unwrap().is_empty());
+        assert!(profile_in(&root, Provider::Codex, "codex").is_err());
+        assert_eq!(fs::read(auth).unwrap(), b"{}");
     }
 
     #[test]

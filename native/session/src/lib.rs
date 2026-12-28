@@ -274,6 +274,10 @@ pub enum Action {
     ManageDevices {
         request: ManageDevices,
     },
+    /// Only the local computer may change which projects its peers can see.
+    SetProjectSharing {
+        sharing: ProjectSharing,
+    },
     SetDeviceChat {
         device: String,
         enabled: bool,
@@ -712,6 +716,11 @@ pub enum Action {
         provider: Provider,
         id: Option<String>,
         name: String,
+    },
+    /// Permanently forget a hidden profile on this computer. The name is
+    /// included so that a stale review cannot delete a renamed profile.
+    DeleteProfile {
+        profile: AgentProfile,
     },
     /// Which profile new work starts with and which ones the launchers offer.
     /// Answers with the setup.
@@ -1235,6 +1244,8 @@ impl AgentProfile {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct LocalSetup {
     pub agents: Vec<InstalledAgent>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_delete_profiles: bool,
     /// What the launchers offer. The first one of an agent is its default.
     pub profiles: Vec<AgentProfile>,
     /// The ones that someone took off the launchers. Their sign-ins, sessions
@@ -2986,6 +2997,14 @@ pub enum Reply {
     Error(String),
 }
 
+/// A computer may show every project, but still needs a starting folder
+/// for new sessions. No folder means sharing is off.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSharing {
+    pub folder: Option<PathBuf>,
+    pub all_projects: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct DeviceSetup {
     pub available: bool,
@@ -3006,6 +3025,9 @@ pub struct DeviceSetup {
     pub hosts: Vec<PairedHost>,
     #[serde(default)]
     pub shared_project: bool,
+    /// Absent on servers and on hosts without editable project sharing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_sharing: Option<ProjectSharing>,
     /// Paired devices see every project here, not only the shared folder.
     #[serde(default, skip_serializing_if = "is_false")]
     pub all_projects: bool,
@@ -3677,10 +3699,17 @@ pub enum PairedReplyState {
 
 pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<T>> {
     let mut size = [0; 4];
-    match reader.read(&mut size[..1])? {
-        0 => return Ok(None),
-        _ => reader.read_exact(&mut size[1..])?,
+    // Like read_exact below, keep the stream through an interrupted syscall.
+    // No byte has been consumed and no request needs to be sent again.
+    loop {
+        match reader.read(&mut size[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
     }
+    reader.read_exact(&mut size[1..])?;
     let size = u32::from_le_bytes(size) as usize;
     if size > MAX_FRAME_BYTES {
         return Err(io::Error::new(
@@ -3693,6 +3722,26 @@ pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Opt
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(io::Error::other)
+}
+
+#[test]
+fn interrupted_header_reads_keep_the_same_stream() {
+    struct Interrupted<'a>(&'a [u8], bool);
+    impl Read for Interrupted<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.1) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.0.read(bytes)
+        }
+    }
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, &17_u64).unwrap();
+    write_frame(&mut bytes, &23_u64).unwrap();
+    let mut stream = Interrupted(&bytes, true);
+    assert_eq!(read_frame::<u64>(&mut stream).unwrap(), Some(17));
+    assert_eq!(read_frame::<u64>(&mut stream).unwrap(), Some(23));
+    assert_eq!(read_frame::<u64>(&mut stream).unwrap(), None);
 }
 
 pub fn write_frame(writer: &mut impl Write, value: &impl Serialize) -> io::Result<()> {

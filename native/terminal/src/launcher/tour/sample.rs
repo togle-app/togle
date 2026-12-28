@@ -45,6 +45,9 @@ pub struct Work {
     pub typed: String,
     /// It did not send its screen since then.
     pub echoes: bool,
+    pub yolo_available: bool,
+    /// The size of Codex's editor in the question tour.
+    pub question_terminal: Option<(usize, usize)>,
 }
 
 pub fn reply(name: &str, data: Value) -> Option<Value> {
@@ -85,6 +88,8 @@ impl Work {
             looks_only: false,
             typed: String::new(),
             echoes: false,
+            yolo_available: false,
+            question_terminal: None,
         }
     }
 
@@ -93,6 +98,36 @@ impl Work {
             let action = serde_json::from_value(action.clone()).unwrap();
             if !togle_native_host::an_agent_may(&action) {
                 return reply("error", super::looks::REFUSED.into());
+            }
+        }
+        if let Some((cols, rows)) = self.question_terminal {
+            match name {
+                "attach_agent" => return reply("acquired", json!({"next_input": 0})),
+                "resize" => {
+                    self.question_terminal = Some((
+                        action["cols"].as_u64()? as usize,
+                        action["rows"].as_u64()? as usize,
+                    ));
+                    return Some(json!({"result":"ok"}));
+                }
+                "screen" => {
+                    let revision = cols * 1000 + rows;
+                    let frame = (action["revision"] != revision).then(|| {
+                        let mut lines = vec![""; rows];
+                        let work = rows.saturating_sub(6);
+                        lines[work] = "  Reviewing changes";
+                        lines[rows - 1] = "  > ";
+                        drawn(&lines, cols, &[work, rows - 1])
+                    });
+                    return reply(
+                        "screen",
+                        json!({
+                            "revision":revision, "frame":frame, "exit_code":null, "history_rows":0,
+                            "kept":0, "view":{"pastes":true,"wheel":"mouse"},
+                        }),
+                    );
+                }
+                _ => {}
             }
         }
         let areas = [
@@ -173,6 +208,7 @@ impl Work {
                     "agent_groups",
                     "linked_agent_tasks",
                     "hand_back",
+                    "codex_async_questions",
                     "geni_cancel",
                     "geni_skills",
                     "geni_goals",
@@ -476,6 +512,7 @@ impl Work {
 
     pub fn chat(&self, session: u64) -> Value {
         let mut chat = json!({
+            "yolo": {"available": self.yolo_available, "enabled": false, "version": 7},
             "ready": true, "working": false, "disconnected": false, "pending": [],
             "notice": null, "draft": {"text": "", "version": 0}, "queued": [],
             "messages": [{
@@ -483,6 +520,22 @@ impl Work {
                 "text": "The fix is ready for review. I changed the export to use the report’s time zone and added a test for each city.",
             }],
         });
+        if session == 11 && self.question_terminal.is_some() && !self.answered {
+            chat["pending"] = json!([{
+                "id": 7,
+                "prompt": {
+                    "kind": "questions",
+                    "questions": [{
+                        "id": json!(["request_user_input_async", "call_fixture", 0]).to_string(),
+                        "text": "In the lower middle of the terminal, what do you want to click?",
+                        "options": ["Click to focus, then type", "Drag to select terminal text",
+                                    "Click a choice, question or button", "Click a file or link",
+                                    "Move the cursor within my prompt"],
+                        "free": true, "secret": false,
+                    }],
+                },
+            }]);
+        }
         if session == 12 && !self.answered {
             chat["pending"] = json!([{
                 "id": 5,

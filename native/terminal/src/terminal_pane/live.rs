@@ -1,5 +1,6 @@
 //! The connection of a pane to its program: the screen it reads, the keys it
 //! sends and the size it asks for.
+mod reconnect;
 mod watch;
 mod writer;
 mod writes;
@@ -61,6 +62,8 @@ pub(crate) struct Live {
     read_epoch: u64,
     fallback: Option<Box<Reply>>,
     endpoint: PathBuf,
+    original: reconnect::Program,
+    retry: Option<reconnect::Retry>,
     pub(crate) session: u64,
     pub(crate) agent_pid: Option<u32>,
     /// The agent whose own terminal this is.
@@ -105,6 +108,8 @@ impl Live {
             read_epoch: 0,
             fallback: None,
             endpoint: endpoint.to_owned(),
+            original: reconnect::Program::of(session),
+            retry: None,
             session: session.id,
             agent_pid: (session.agent_item() && session.cli.is_some()).then_some(session.pid),
             agent: session.cli.as_ref().map(|cli| cli.provider),
@@ -128,27 +133,6 @@ impl Live {
             ended: false,
             view: None,
         })
-    }
-
-    /// Starts over with the same program after the connection ended.
-    pub(super) fn reconnect(&mut self) -> Result<()> {
-        self.pause_screen();
-        self.lose_order();
-        self.client = Client::connect(&self.endpoint)?.into();
-        self.output = 0;
-        self.revision = None;
-        self.retry_after = None;
-        self.host_screen = true;
-        self.painted_history = 0;
-        self.resize_retry = None;
-        self.grid = None;
-        self.shown = None;
-        self.kept = None;
-        self.input = None;
-        self.typed = None;
-        self.outbox.clear();
-        self.view = None;
-        Ok(())
     }
 
     /// A hidden pane must not keep asking for frames. A different viewport
@@ -255,7 +239,7 @@ impl Live {
                 match self.read(ctx, action)? {
                     Some(Reply::Screen(screen)) => Some(screen),
                     Some(Reply::ScreenUnavailable) => None,
-                    Some(Reply::Error(error)) if error == "Ghostty renderer is busy" => {
+                    Some(Reply::Error(error)) if watch::late(&error) => {
                         return Ok(None);
                     }
                     Some(Reply::Error(error)) => bail!("{error}"),

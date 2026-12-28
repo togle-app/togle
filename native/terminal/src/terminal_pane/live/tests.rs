@@ -1,6 +1,8 @@
 //! Orders to a program while its host takes its time.
 use super::*;
 use crate::made_up_host::Held;
+use crate::terminal_pane::Pane;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn shell() -> Session {
     session(serde_json::json!({"id": 9, "pid": 122, "parent": 5, "folder": "project"}))
@@ -15,6 +17,236 @@ fn agent() -> Session {
 
 fn session(row: serde_json::Value) -> Session {
     serde_json::from_value(row).unwrap()
+}
+
+fn picture() -> Reply {
+    Reply::Screen(Screen {
+        revision: 17,
+        frame: Some(Frame {
+            rows: vec![vec![togle_session::Cell {
+                text: ">".into(),
+                style: Default::default(),
+                foreground: Default::default(),
+                background: Default::default(),
+                selected: false,
+            }]],
+            background: Default::default(),
+            cursor: Some((0, 0)),
+        }),
+        exit_code: None,
+        history_rows: 0,
+        kept: Some(0),
+        view: Some(ScreenView::default()),
+    })
+}
+
+fn pane(host: &Held) -> Option<Pane> {
+    let library = std::env::var_os("TOGLE_GHOSTTY_VT")?;
+    host.hold(false);
+    Some(Pane::attach(Path::new(&library), host.endpoint(), &agent()).unwrap())
+}
+
+fn next_picture(pane: &mut Pane, ctx: &egui::Context) {
+    let until = Instant::now() + Duration::from_secs(4);
+    while pane.newest().is_none() && Instant::now() < until {
+        pane.refresh(ctx);
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert_eq!(
+        pane.newest().map(|(revision, _)| revision),
+        Some(17),
+        "{:?}",
+        pane.message
+    );
+}
+
+#[test]
+fn a_slow_renderer_keeps_the_same_terminal_connected() {
+    let count = AtomicUsize::new(0);
+    let host = Held::start(move |action| match action {
+        Action::Screen { .. } if count.fetch_add(1, Ordering::Relaxed) < 2 => {
+            Some(Reply::Error("Ghostty renderer did not answer".into()))
+        }
+        Action::Screen { .. } => Some(picture()),
+        _ => panic!("an overdue frame needs only another read"),
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    next_picture(&mut pane, &egui::Context::default());
+    assert!(pane.message.is_none());
+}
+
+#[test]
+fn a_dropped_screen_recovers_without_a_click_and_checks_the_process() {
+    let count = AtomicUsize::new(0);
+    let host = Held::start(move |action| match action {
+        Action::Screen { .. } if count.fetch_add(1, Ordering::Relaxed) == 0 => None,
+        Action::List => Some(Reply::Sessions(vec![agent()])),
+        Action::Screen { .. } => Some(picture()),
+        _ => panic!("reconnecting must only read"),
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    next_picture(&mut pane, &egui::Context::default());
+    assert!(
+        host.asked()
+            .starts_with(&["Screen".into(), "List".into(), "Screen".into()])
+    );
+    assert!(pane.message.is_none());
+}
+
+#[test]
+fn a_running_pane_recovers_if_both_screen_connections_drop() {
+    let count = AtomicUsize::new(0);
+    let host = Held::start(move |action| match action {
+        Action::Screen { revision, .. } => {
+            let step = count.fetch_add(1, Ordering::Relaxed);
+            match step {
+                0 => Some(picture()),
+                // Lose the shared reader, then the pane's fallback.
+                1 | 2 => {
+                    assert_eq!(revision, Some(17));
+                    None
+                }
+                _ => {
+                    if step == 3 {
+                        assert_eq!(revision, None);
+                    }
+                    let Reply::Screen(mut next) = picture() else {
+                        unreachable!()
+                    };
+                    next.revision = 18;
+                    Some(Reply::Screen(next))
+                }
+            }
+        }
+        Action::List => Some(Reply::Sessions(vec![agent()])),
+        _ => panic!("the reader should never claim the keyboard"),
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    let ctx = egui::Context::default();
+    next_picture(&mut pane, &ctx);
+    let mut reconnecting = false;
+    Held::until(|| {
+        pane.refresh(&ctx);
+        if pane.follow_failed {
+            reconnecting = true;
+            assert!(pane.screen.frame.is_some());
+            assert!(!pane.runs());
+        }
+        (pane.newest()?.0 == 18).then_some(())
+    });
+    assert!(reconnecting && pane.message.is_none());
+    assert_eq!(host.asked().iter().filter(|row| *row == "List").count(), 1);
+}
+
+#[test]
+fn a_reused_session_number_never_attaches_to_another_process() {
+    let host = Held::start(move |action| match action {
+        Action::Screen { .. } => None,
+        Action::List => {
+            let mut replacement = agent();
+            replacement.pid += 1;
+            Some(Reply::Sessions(vec![replacement]))
+        }
+        _ => panic!("reconnecting cannot send input"),
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    let ctx = egui::Context::default();
+    Held::until(|| {
+        pane.refresh(&ctx);
+        pane.message.clone()
+    });
+    assert!(
+        pane.message
+            .as_deref()
+            .unwrap()
+            .contains("terminal changed")
+    );
+    assert!(!pane.runs() && !pane.live.as_ref().unwrap().recovering());
+    assert_eq!(host.asked(), ["Screen", "List"]);
+    pane.reconnect();
+    Held::until(|| {
+        pane.refresh(&ctx);
+        pane.message.clone()
+    });
+    assert_eq!(host.asked(), ["Screen", "List", "List"]);
+}
+
+#[test]
+fn a_hidden_pane_tries_again_only_when_shown_and_survives_a_second_drop() {
+    let count = AtomicUsize::new(0);
+    let host = Held::start(move |action| match action {
+        Action::Release { .. } => None,
+        Action::List if count.fetch_add(1, Ordering::Relaxed) == 0 => None,
+        Action::List => Some(Reply::Sessions(vec![agent()])),
+        Action::Screen { .. } => Some(picture()),
+        _ => panic!("unexpected action"),
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    let ctx = egui::Context::default();
+    pane.live.as_mut().unwrap().input = Some(9);
+    pane.hide(Some(&ctx));
+    assert!(!pane.runs());
+    pane.hide(Some(&ctx));
+    assert_eq!(host.asked(), ["Release"]);
+    next_picture(&mut pane, &ctx);
+    assert!(pane.message.is_none());
+    assert!(
+        host.asked()
+            .iter()
+            .take(4)
+            .eq(["Release", "List", "List", "Screen"])
+    );
+}
+
+#[test]
+fn an_explicit_screen_error_does_not_start_a_retry_loop() {
+    let host = Held::start(|_| Some(Reply::Error("Unknown session".into())));
+    let Some(mut pane) = pane(&host) else { return };
+    let ctx = egui::Context::default();
+    Held::until(|| {
+        pane.refresh(&ctx);
+        pane.message.clone()
+    });
+    assert_eq!(pane.message.as_deref(), Some("Unknown session"));
+    assert!(!pane.live.as_ref().unwrap().recovering());
+    assert_eq!(host.asked(), ["Screen"]);
+}
+
+#[test]
+fn a_lost_input_receipt_restores_the_screen_without_replaying_any_keys() {
+    let writes = AtomicUsize::new(0);
+    let host = Held::start(move |action| match action {
+        Action::Screen { .. } => Some(picture()),
+        Action::List => Some(Reply::Sessions(vec![agent()])),
+        Action::Acquire { .. } => Some(Reply::Acquired { next_input: 9 }),
+        Action::Input { bytes, .. } if writes.fetch_add(1, Ordering::Relaxed) == 0 => {
+            assert_eq!(bytes, b"first");
+            None
+        }
+        Action::Input { bytes, .. } => {
+            assert_eq!(bytes, b"new");
+            Some(Reply::Queued)
+        }
+        Action::Release { .. } => Some(Reply::Ok),
+        _ => panic!("unexpected action"),
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    let ctx = egui::Context::default();
+    let live = pane.live.as_mut().unwrap();
+    live.send(&ctx, "first").unwrap();
+    live.send(&ctx, "second").unwrap();
+    next_picture(&mut pane, &ctx);
+    let live = pane.live.as_ref().unwrap();
+    assert!(!live.pending_input() && live.input.is_none());
+    assert_eq!(host.asked().iter().filter(|s| *s == "Input").count(), 1);
+    assert!(pane.message.as_deref().is_some_and(|s| s.contains("last")));
+    pane.send(&ctx, "new", None, false);
+    Held::until(|| {
+        pane.refresh(&ctx);
+        (pane.live.as_ref()?.input == Some(10)).then_some(())
+    });
+    assert!(pane.message.is_none());
+    assert_eq!(host.asked().iter().filter(|s| *s == "Input").count(), 2);
 }
 
 /// Runs frames until the pane knows what came of the order.
@@ -127,7 +359,7 @@ fn a_new_connection_says_that_the_last_order_is_unconfirmed() {
     let ctx = egui::Context::default();
     let mut live = Live::connect(host.endpoint(), &agent()).unwrap();
     live.order(&ctx, Order::HandBack(120)).unwrap();
-    live.reconnect().unwrap();
+    live.reconnect();
     assert!(live.ordered().is_none() && !live.handed_back);
     let (order, result) = live.told().unwrap();
     assert_eq!(order, Order::HandBack(120));

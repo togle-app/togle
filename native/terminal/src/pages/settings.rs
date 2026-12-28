@@ -15,6 +15,7 @@ pub mod naming;
 mod part;
 pub mod rights;
 pub mod skills;
+mod suggestions;
 pub mod terminal_text;
 mod usage;
 pub mod voice;
@@ -323,6 +324,12 @@ fn outcome<K: Clone>(
         let beside = seen.answer(field.id);
         if beside.is_some_and(egui::Response::clicked) {
             ctx.memory_mut(|memory| memory.request_focus(field.id));
+        }
+        if let Some(list) = &field.suggestions
+            && let Some(input) = beside
+        {
+            let arrow = seen.answer(field.id.with("arrow"));
+            acts.extend(list.show(field.id, input, arrow).map(Act::Press));
         }
         acts.extend(field.left(ctx).map(Act::Press));
     }

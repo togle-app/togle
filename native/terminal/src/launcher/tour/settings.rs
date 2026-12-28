@@ -156,6 +156,12 @@ pub fn answer(work: &mut Work, name: &str, action: &Value) -> Option<Value> {
     let status = |devices: &Value| reply("device_setup", devices.clone());
     match name {
         "device_setup" => status(devices),
+        "set_project_sharing" => {
+            devices["project_sharing"] = action["sharing"].clone();
+            devices["shared_project"] = json!(action["sharing"]["folder"].is_string());
+            devices["all_projects"] = action["sharing"]["all_projects"].clone();
+            status(devices)
+        }
         "create_device_group" => {
             devices["paired"] = json!(true);
             devices["membership_saved"] = json!(true);
@@ -370,6 +376,37 @@ impl Tour {
     }
 }
 
+/// Changing project sharing requires a review on this computer.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_settings_devices_shares_one_folder_or_all_projects() {
+    let mut status = group();
+    status["shared_project"] = json!(false);
+    status["project_sharing"] = json!({"folder":null, "all_projects":false});
+    let Some(mut tour) = devices_of(status) else {
+        return;
+    };
+    let dialog = crate::file_dialog::MadeUp::over(&tour.ctx);
+    tour.press("Choose folder");
+    dialog.choose(["/Users/alex/Code"]);
+    tour.see("Share this folder?");
+    tour.scroll(105.);
+    tour.picture("settings-share-folder");
+    assert!(tour.host.asked("set_project_sharing").is_empty());
+    tour.press("Share folder");
+    tour.see("Only /Users/alex/Code");
+    tour.press("All projects");
+    dialog.choose(["/Users/alex/Code"]);
+    tour.see("Share all projects?");
+    tour.press("Share all projects");
+    tour.see("All projects. New sessions");
+    tour.press("Stop sharing");
+    tour.see("Stop sharing projects?");
+    tour.press("Stop sharing");
+    tour.see("Off. Paired devices");
+    assert_eq!(tour.host.asked("set_project_sharing").len(), 3);
+}
+
 /// Pairs a phone by its name, as the pictures of the design do.
 #[test]
 #[ignore = "it needs a home of its own"]
@@ -388,9 +425,7 @@ fn tour_settings_devices_pairs_a_phone() {
     tour.picture("dev-add");
     tour.press("Phone");
     tour.picture("dev-add-phone");
-    // The choice of the kind has the keyboard, so the field gets a click.
-    tour.click(pos2(826., 416.));
-    tour.enter("Personal phone");
+    // The invitation needs no nickname. The phone supplies its own.
     tour.press("Review pairing");
     tour.see("Pairing invitation");
     assert_eq!(tour.host.asked("create_device_group").len(), 1);
@@ -427,6 +462,32 @@ fn tour_settings_devices_pairs_a_phone() {
     tour.see("Phone removed");
 }
 
+/// A pasted invitation is enough, even if someone cleared the suggested name.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_settings_devices_joins_with_the_suggested_name() {
+    let Some(mut tour) = devices_of(alone()) else {
+        return;
+    };
+    tour.press("Use this computer in an existing group");
+    tour.scroll(4000.);
+    tour.see("Join device group");
+    assert!(!tour.offers("Join device group"));
+    tour.fill("Invitation", "togle://pair?made-up");
+    assert!(tour.offers("Join device group"));
+    tour.focus("Name for this computer");
+    tour.key(Key::A, Modifiers::COMMAND);
+    tour.key(Key::Backspace, Modifiers::NONE);
+    tour.focus("Invitation");
+    tour.picture("dev-join-ready");
+    tour.press("Join device group");
+    let sent = tour.host.asked("join_device_group");
+    assert_eq!(sent.len(), 1);
+    let action: Value = serde_json::from_str(&sent[0]).unwrap();
+    assert_eq!(action["name"], "My computer");
+    assert_ne!(action["replace"], true);
+}
+
 /// Adds a computer and gives it access to this one.
 #[test]
 #[ignore = "it needs a home of its own"]
@@ -435,7 +496,10 @@ fn tour_settings_devices_adds_a_computer() {
         return;
     };
     tour.press("Add device");
-    tour.enter("Work laptop");
+    tour.enter("lap");
+    tour.picture("dev-suggest");
+    tour.press("Work laptop");
+    assert!(tour.host.asked("create_device_group").is_empty());
     tour.picture("dev-add-typed");
     tour.press("Add computer");
     tour.see("Pairing invitation");
@@ -450,6 +514,11 @@ fn tour_settings_devices_adds_a_computer() {
         "{asked:?}"
     );
     tour.picture("dev-two");
+    tour.fill("Find a device", "my comp");
+    tour.picture("dev-find");
+    tour.key(Key::Enter, Modifiers::NONE);
+    tour.see("Managing computer");
+    assert_eq!(tour.host.asked("manage_devices"), asked);
 }
 
 /// Gives all tools of one account to another agent.

@@ -312,6 +312,7 @@ impl Scene {
                     let from = all.min + vec2(width * index as f32, 0.);
                     let room = Rect::from_min_size(from, vec2(width - 8., all.height()));
                     let view = PaneView {
+                        question_height: 0.,
                         master_title: None,
                         mark: None,
                         alone: false,
