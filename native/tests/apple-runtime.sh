@@ -197,6 +197,16 @@ case "$platform" in
             bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
             icon=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist")
             [[ $icon == AppIcon && -s "$app/Assets.car" ]]
+            if [[ $mode == workspace ]]; then
+                # An app can open the sign-in form even when it cannot save the session.
+                executable="$app/TogleNativeReplay"
+                xcrun otool -l "$executable" >"$output/ios-workspace-sections.log"
+                for section in __entitlements __ents_der; do
+                    grep -Eq "sectname $section$" "$output/ios-workspace-sections.log"
+                done
+                LC_ALL=C grep -aFq '<key>keychain-access-groups</key>' "$executable"
+                LC_ALL=C grep -aFq "TOGLEDEV01.$bundle" "$executable"
+            fi
             xcrun simctl install "$device" "$app"
             log="$output/ios-$mode.log"
             launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")

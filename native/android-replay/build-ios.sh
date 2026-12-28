@@ -191,8 +191,29 @@ xcrun --sdk "$sdk" vtool -arch arm64 -show-build "$library" |
         export SDKROOT
         export IPHONEOS_DEPLOYMENT_TARGET=15.0
     fi
-    cargo build --locked --release -p togle-native-android-replay --features "$features" \
+    set -- --locked --release -p togle-native-android-replay --features "$features" \
         --bin togle-native-ios-replay --target "$target" --target-dir "$cache"
+    if [ "$destination" = simulator ] && [ "$mode" = workspace ]; then
+        # Simulator reads Keychain entitlements from the executable's Mach-O
+        # sections. Keep this simulated app ID stable across Dev upgrades.
+        app_id="TOGLEDEV01.$bundle"
+        signing="$cache/$target/$app_id"
+        mkdir -p "$signing"
+        cat >"$signing/entitlements.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>application-identifier</key><string>$app_id</string>
+    <key>keychain-access-groups</key><array><string>$app_id</string></array>
+</dict></plist>
+PLIST
+        /usr/bin/derq query -f xml -i "$signing/entitlements.plist" -o "$signing/entitlements.der" --raw
+        cargo rustc "$@" -- \
+            -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements" -C link-arg=-Xlinker -C "link-arg=$signing/entitlements.plist" \
+            -C "link-arg=-Wl,-sectcreate,__TEXT,__ents_der" -C link-arg=-Xlinker -C "link-arg=$signing/entitlements.der"
+    else
+        cargo build "$@"
+    fi
 )
 mkdir -p "$framework"
 cp "$cache/$target/release/togle-native-ios-replay" "$output/TogleNativeReplay"
