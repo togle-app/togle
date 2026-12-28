@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui::{self, Rect, Ui, vec2};
-pub(crate) use live::{Live, Order};
+pub(crate) use live::{Live, Order, connection_lost, host_changing};
 use preview::Preview;
 pub(crate) use screen::{Files, Look, Screen, bar, latest};
 use std::path::Path;

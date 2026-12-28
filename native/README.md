@@ -60,6 +60,8 @@ On the desktop, click a pane and type. The first key takes the input from a phon
 
 If the desktop loses its connection to a local terminal, it keeps the last screen visible and reconnects automatically to the same process. Togle never replays unconfirmed keystrokes. If you see a warning about the last input, check the terminal before typing it again. If the program has changed, open it from **Sessions**.
 
+When a paired terminal loses its connection, keep the pane visible. Togle retries while the other computer is unavailable, waiting up to eight seconds between attempts. If the connection keeps dropping, check the last line before typing again. Togle discards queued keys on repeated interruptions. If the other computer refuses access, check **Settings → Devices & access** there.
+
 While Codex is working, you can click an answer on its question card or type one and choose **Send answer**. The card leaves the terminal editor at its original size. If Togle cannot confirm the draft, check the terminal before submitting again.
 
 On a phone, swipe to read earlier output and tap **Jump to latest** to return to the end. The host keeps the last 5,000 lines of each terminal. In a program that fills the screen, such as Claude Code, Codex or an editor, a swipe moves the text of that program. Pinch to change the text size, or open **Manage session → Terminal colors and text** to choose the colors and the size. The phone remembers both. When you switch to another agent or tab, you see its last screen until the live one arrives.

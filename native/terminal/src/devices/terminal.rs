@@ -1,6 +1,6 @@
 use crate::shell_help::ShellHelp;
 use crate::terminal_layout::PaneId;
-use crate::terminal_pane::{Files, Look, Screen, latest, piece};
+use crate::terminal_pane::{Files, Look, Screen, connection_lost, latest, piece};
 use eframe::egui;
 use std::{
     collections::BTreeMap,
@@ -165,6 +165,8 @@ struct Pane {
     /// response to release the ticket, but never paste the result.
     upload: Option<(u64, Option<String>)>,
     fault: Option<String>,
+    /// A failed open is retried only while this terminal is visible.
+    reopen: Option<(Instant, Duration)>,
 }
 
 impl Terminals {
@@ -375,6 +377,7 @@ impl Pane {
         self.seeking = None;
         self.decoder = decode::Decoder::default();
         self.live.close();
+        self.reopen = None;
         self.status = None;
         self.echo = None;
         self.screen.progress_over();
@@ -482,8 +485,12 @@ impl Pane {
                         Err(error) => self.fail(client, error.to_string()),
                     }
                 }
-                Ok(Reply::Error(error)) => self.fail(client, error),
-                _ => self.fail(client, "The paired terminal disconnected.".into()),
+                Ok(Reply::Error(error)) => self.open_failed(ctx, client, error),
+                Err(error) if connection_lost(&error) => {
+                    self.open_failed(ctx, client, live::LOST.into())
+                }
+                Err(error) => self.fail(client, error.to_string()),
+                _ => self.fail(client, live::LOST.into()),
             }
             return found;
         }
@@ -535,6 +542,12 @@ impl Pane {
             };
             Action::PairedTerminal { handle, request }
         } else if visible {
+            if let Some((at, _)) = self.reopen
+                && let Some(left) = at.checked_duration_since(Instant::now())
+            {
+                canvas::after(ctx, left);
+                return found;
+            }
             Action::OpenPairedTerminal {
                 device: session.device.to_owned(),
                 task: session.task.to_owned(),
@@ -551,7 +564,11 @@ impl Pane {
                 self.asked = Some(Instant::now());
                 ctx.request_repaint_after(SOON);
             }
-            Ok(Reply::Error(error)) => self.fail(client, error),
+            Ok(Reply::Error(error)) => self.open_failed(ctx, client, error),
+            Err(error) if connection_lost(&error) => {
+                self.open_failed(ctx, client, live::LOST.into())
+            }
+            Err(error) => self.fail(client, error.to_string()),
             _ => self.fail(
                 client,
                 "The other computer could not open the terminal.".into(),
@@ -630,6 +647,7 @@ impl Pane {
         let returns =
             opens && self.screen.frame.is_some() && self.scroll.is_some_and(|rows| rows > 0);
         if opens {
+            self.reopen = None;
             self.live.on = view.live;
             self.ahead = Ahead::default();
             self.told = 0;

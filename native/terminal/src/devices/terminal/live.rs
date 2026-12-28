@@ -22,9 +22,9 @@ const TYPES: Duration = Duration::from_secs(1);
 /// came. So this only says that the terminal is still in view.
 const QUIET: Duration = Duration::from_millis(500);
 const BEHIND: Duration = Duration::from_millis(500);
-/// A terminal that got lost opens again by itself, but not over and over.
+/// Only a single brief interruption can keep unsent input.
 pub(super) const AGAIN: Duration = Duration::from_secs(10);
-const LOST: &str = "The paired terminal disconnected.";
+pub(super) const LOST: &str = "The paired terminal disconnected.";
 const BROKE: &str = "The connection broke while you typed. Check the last words.";
 const LONG: &str = "The connection was away for a while. Type the last words again.";
 
@@ -267,6 +267,51 @@ impl Pane {
         }
     }
 
+    /// Only connection failures are temporary. A refusal or a closed
+    /// program must not cause repeated opens.
+    fn interrupted(error: &str) -> bool {
+        crate::terminal_pane::host_changing(error)
+            || matches!(
+                error,
+                LOST | "The paired terminal disconnected"
+                    | "The other computer disconnected"
+                    | "The other computer did not reply"
+                    | "The terminal was disconnected."
+            )
+    }
+
+    pub(super) fn open_failed(
+        &mut self,
+        ctx: &egui::Context,
+        client: &mut impl TerminalClient,
+        error: String,
+    ) {
+        if self.handle.is_some() || self.writing || !Self::interrupted(&error) {
+            return self.fail(client, error);
+        }
+        self.wait_to_reopen(client);
+        if let Some((_, wait)) = self.reopen {
+            after(ctx, wait);
+        }
+    }
+
+    /// Keep the last frame, but never carry keystrokes over a second
+    /// interruption. A new lease could already be at a different prompt.
+    fn wait_to_reopen(&mut self, client: &mut impl TerminalClient) {
+        let delay = self.reopen.map_or(Duration::from_secs(1), |(_, delay)| {
+            (delay * 2).min(Duration::from_secs(8))
+        });
+        let typing = !self.input.is_empty() || self.live.sending;
+        self.rest(client);
+        self.live.whole = false;
+        self.reopen = Some((Instant::now() + delay, delay));
+        self.screen
+            .progress("Reconnecting…", "Waiting for the other computer.");
+        if typing {
+            self.screen.told(BROKE);
+        }
+    }
+
     /// The way to the terminal broke. It opens again by itself, and the last
     /// screen stays until then. Keys that went out are never sent again. If
     /// one of them has no receipt, the ones after it stay here too, because
@@ -284,8 +329,11 @@ impl Pane {
         };
         self.input.insert_str(0, &left);
         let sent = self.live.sent.saturating_sub(left.len() as u64);
-        if self.live.again.is_some_and(|at| at.elapsed() < AGAIN) {
+        if !Self::interrupted(&error) {
             return self.fail(client, error);
+        }
+        if self.live.again.is_some_and(|at| at.elapsed() < AGAIN) {
+            return self.wait_to_reopen(client);
         }
         let whole = sent == 0 || self.live.taken >= Some(sent);
         let words = std::mem::take(&mut self.input);
@@ -363,6 +411,7 @@ mod tests {
         asked: Vec<u32>,
         came: Vec<PairedTerminalView>,
         opened: usize,
+        open_error: Option<&'static str>,
         lost: bool,
         lose_receipt: bool,
         reject_tail: bool,
@@ -383,6 +432,9 @@ mod tests {
                     return Ok(Reply::DeviceReadTicket(1));
                 }
                 Action::DeviceRead { ticket: 1 } => {
+                    if let Some(error) = self.open_error.take() {
+                        return Ok(Reply::Error(error.into()));
+                    }
                     return Ok(Reply::PairedTerminal(screen(0, 100, "first")));
                 }
                 Action::DeviceRead { .. } => {
@@ -923,6 +975,56 @@ mod tests {
     }
 
     #[test]
+    fn failed_opens_back_off_until_the_computer_returns_without_sending_old_keys() {
+        let Some((mut pane, mut near)) = open() else {
+            return;
+        };
+        pane.write(&egui::Context::default(), "later");
+        near.lost = true;
+        next_poll(&mut pane, &mut near);
+        for seconds in [1, 2, 4, 8, 8] {
+            near.open_error = Some("The other computer did not reply");
+            update(&mut pane, &mut near);
+            assert!(pane.input.is_empty() && pane.ticket.is_none() && pane.fault.is_none());
+            assert_eq!(shown(&pane), "first");
+            let opened = near.opened;
+            update(&mut pane, &mut near);
+            assert_eq!(near.opened, opened);
+            assert_eq!(pane.reopen.unwrap().1, Duration::from_secs(seconds));
+            pane.reopen.as_mut().unwrap().0 = Instant::now();
+            update(&mut pane, &mut near);
+            assert_eq!(near.opened, opened + 1);
+        }
+        update(&mut pane, &mut near);
+        update(&mut pane, &mut near);
+        assert!(pane.live.on && pane.reopen.is_none() && near.typed.is_empty());
+    }
+
+    #[test]
+    fn a_refusal_ends_automatic_retries() {
+        let mut pane = Pane::default();
+        let mut near = Near::default();
+        for reason in [
+            "The other computer did not reply",
+            "The other computer is no longer paired",
+        ] {
+            near.open_error = Some(reason);
+            update(&mut pane, &mut near);
+            update(&mut pane, &mut near);
+            if let Some((at, _)) = &mut pane.reopen {
+                *at = Instant::now();
+            }
+        }
+        update(&mut pane, &mut near);
+        assert_eq!(
+            pane.fault.as_deref(),
+            Some("The other computer is no longer paired")
+        );
+        assert!(pane.reopen.is_none());
+        assert_eq!(near.opened, 2);
+    }
+
+    #[test]
     fn a_lost_terminal_opens_again_and_keeps_its_last_screen() {
         let Some((mut pane, mut near)) = open() else {
             return;
@@ -936,13 +1038,19 @@ mod tests {
         update(&mut pane, &mut near);
         update(&mut pane, &mut near);
         assert_eq!(near.typed, "later");
-        // It does not go on like this for ever.
+        // A second interruption waits instead of spinning or needing a click.
         near.lost = true;
         next_poll(&mut pane, &mut near);
         assert_eq!(near.opened, 2);
-        assert_eq!(
-            pane.fault.as_deref(),
-            Some("The other computer disconnected")
-        );
+        assert!(pane.fault.is_none() && pane.reopen.is_some());
+        assert_eq!(shown(&pane), "first");
+        update(&mut pane, &mut near);
+        assert_eq!(near.opened, 2);
+        pane.reopen.as_mut().unwrap().0 = Instant::now();
+        update(&mut pane, &mut near);
+        update(&mut pane, &mut near);
+        assert_eq!(near.opened, 3);
+        assert!(pane.live.on && pane.reopen.is_none());
+        assert_eq!(near.typed, "later");
     }
 }

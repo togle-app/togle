@@ -94,6 +94,31 @@ fn a_dropped_screen_recovers_without_a_click_and_checks_the_process() {
 }
 
 #[test]
+fn a_host_check_during_both_the_read_and_reconnect_recovers_without_a_click() {
+    let count = AtomicUsize::new(0);
+    let host = Held::start(move |action| match action {
+        Action::Screen { .. } if count.load(Ordering::Relaxed) == 0 => Some(Reply::Error(
+            "Togle is checking an update. Try again in a moment.".into(),
+        )),
+        Action::List if count.fetch_add(1, Ordering::Relaxed) == 0 => {
+            Some(Reply::Error("Host is stopping".into()))
+        }
+        Action::List => Some(Reply::Sessions(vec![agent()])),
+        Action::Screen { .. } => Some(picture()),
+        _ => panic!("restoring the same terminal must only read"),
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    next_picture(&mut pane, &egui::Context::default());
+    assert!(
+        host.asked()
+            .iter()
+            .take(4)
+            .eq(["Screen", "List", "List", "Screen"])
+    );
+    assert!(pane.message.is_none());
+}
+
+#[test]
 fn a_running_pane_recovers_if_both_screen_connections_drop() {
     let count = AtomicUsize::new(0);
     let host = Held::start(move |action| match action {

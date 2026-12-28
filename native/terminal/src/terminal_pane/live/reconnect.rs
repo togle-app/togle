@@ -77,10 +77,25 @@ pub(super) struct Retry {
 }
 
 fn transient(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<io::Error>() {
+        Some(error) => connection_lost(error),
+        None => host_changing(&error.to_string()),
+    }
+}
+
+// The socket can still answer while the host changes over. Both local
+// and paired panes can see these replies before the socket goes away.
+pub(crate) fn host_changing(message: &str) -> bool {
+    matches!(
+        message,
+        "Host is stopping"
+            | "The native host is restarting"
+            | "Togle is checking an update. Try again in a moment."
+    )
+}
+
+pub(crate) fn connection_lost(error: &io::Error) -> bool {
     use io::ErrorKind::*;
-    let Some(error) = error.downcast_ref::<io::Error>() else {
-        return false;
-    };
     matches!(
         error.kind(),
         BrokenPipe

@@ -603,6 +603,34 @@ fn the_wheel_and_the_keys_go_back_and_to_the_end_while_lines_come() {
     }
 }
 
+#[test]
+fn a_focused_terminal_accepts_keys_after_repeated_losses_without_a_click() {
+    let Some(mut scene) = Scene::open(&[CODEX]) else {
+        return;
+    };
+    scene.write("one");
+    scene.until("the first keys", |scene| scene.got(0) == "one");
+    for (error, keys, expected) in [
+        (
+            std::io::Error::from(std::io::ErrorKind::ConnectionReset).into(),
+            "two",
+            "onetwo",
+        ),
+        (
+            anyhow::anyhow!("Togle is checking an update. Try again in a moment."),
+            "three",
+            "onetwothree",
+        ),
+    ] {
+        scene.programs[0].pane.lost(error, false);
+        scene.until("the same terminal", |scene| scene.programs[0].pane.runs());
+        scene.write(keys);
+        scene.until("keys without another click", |scene| {
+            scene.got(0) == expected
+        });
+    }
+}
+
 /// Someone presses a button over the terminal and types on.
 #[test]
 fn a_button_over_a_terminal_gives_the_keyboard_back() {

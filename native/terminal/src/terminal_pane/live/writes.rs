@@ -15,6 +15,9 @@ const CAPACITY: usize = super::super::PASTE + INPUT_BYTES;
 pub(super) fn released(reply: Reply) -> Result<()> {
     match reply {
         Reply::Ok => Ok(()),
+        // If ownership already lapsed, releasing it is complete. This
+        // reply still rejects an input packet or a resize.
+        Reply::Error(error) if error == "Acquire terminal input first" => Ok(()),
         Reply::Error(error) => bail!("{error}"),
         _ => bail!("Could not release input"),
     }
@@ -179,6 +182,23 @@ mod tests {
         assert!(writes.is_empty());
         assert!(note.is_some());
         assert_eq!(next, Some(5));
+    }
+
+    #[test]
+    fn hiding_after_losing_the_keyboard_does_not_disconnect_the_screen() {
+        let mut writes = Writes::default();
+        let mut next = Some(4);
+        let lost = || Reply::Error("Acquire terminal input first".into());
+        writes
+            .hide(&mut next, 17, false, |action| {
+                assert!(matches!(action, Action::Release { session: 17 }));
+                Ok(lost())
+            })
+            .unwrap();
+        assert!(next.is_none());
+        writes.append("once").unwrap();
+        assert!(writes.flush(&mut Some(4), |_, _| Ok(lost())).is_err());
+        assert!(released(Reply::Error("Unknown session".into())).is_err());
     }
 
     #[test]

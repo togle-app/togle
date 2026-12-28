@@ -8,6 +8,7 @@ mod writes;
 use crate::launcher::refresh::MOMENT;
 use anyhow::{Result, anyhow, bail};
 use eframe::egui;
+pub(crate) use reconnect::{connection_lost, host_changing};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
@@ -274,6 +275,7 @@ impl Live {
         )? {
             None => return Ok(None),
             Some(Reply::Output(output)) => output,
+            Some(Reply::Error(error)) => bail!("{error}"),
             _ => bail!("Could not read terminal output"),
         };
         if output.start != self.output {
