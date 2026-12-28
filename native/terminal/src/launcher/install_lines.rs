@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn each_provider_has_a_line_and_the_page_of_its_maker() {
-        for provider in Provider::WORKERS {
+        for provider in [Provider::Codex, Provider::Claude, Provider::Hermes] {
             let install = INSTALLS
                 .iter()
                 .find(|row| row.provider == provider)

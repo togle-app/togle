@@ -175,14 +175,31 @@ impl Figures {
         }
     }
 
-    pub(in crate::cli) fn agy(&mut self, total: u64, context_used: Option<u64>) {
+    pub(in crate::cli) fn agy(
+        &mut self,
+        total: u64,
+        context_used: Option<u64>,
+        capacity: u64,
+        model: Option<String>,
+        effort: Option<String>,
+    ) {
         if total > 0 {
             self.total = Some(total);
         }
         if let Some(used) = context_used.filter(|&n| n > 0) {
             self.context = Some(Context {
                 used: Some(used),
-                capacity: 0,
+                capacity,
+            });
+        }
+        if let Some(model) = model
+            .as_deref()
+            .and_then(|name| model_name(&Value::String(name.to_owned())))
+        {
+            self.model = Some(AgentModel {
+                model,
+                effort,
+                fast: false,
             });
         }
     }

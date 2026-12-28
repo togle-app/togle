@@ -1125,6 +1125,145 @@ fn a_title_is_one_short_line_without_credentials() {
     assert!(!title("Use sk-ant-0123456789abcdefghijklmnop please").contains("0123456789"));
 }
 
+#[test]
+fn grok_lists_interactive_sessions_skips_headless_and_reading_and_resolves_found_file() -> Result<()> {
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Grok);
+    let data = crate::codex::dev_home()?;
+    let write_session = |thread: &str, summary: Value, updates: &[Value]| {
+        let dir = folder.join("sessions/bucket").join(thread);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("summary.json"), summary.to_string()).unwrap();
+        write(&dir.join("updates.jsonl"), updates);
+    };
+    let user_msg = |thread: &str, text: &str| {
+        json!({
+            "method": "session/update",
+            "params": {
+                "sessionId": thread,
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": text}
+                }
+            }
+        })
+    };
+    write_session(
+        ONE,
+        json!({
+            "info": {"id": ONE, "cwd": home.project},
+            "generated_title": "Prune the hedges",
+            "created_at": "2026-12-28T10:00:00Z",
+            "updated_at": "2026-12-28T10:05:00Z",
+            "num_messages": 2
+        }),
+        &[user_msg(ONE, "Please prune the hedges")],
+    );
+    write_session(
+        TWO,
+        json!({
+            "info": {"id": TWO, "cwd": home.project},
+            "session_kind": "headless",
+            "session_summary": "Batch run",
+            "num_messages": 2
+        }),
+        &[user_msg(TWO, "Hidden batch")],
+    );
+    write_session(
+        THREE,
+        json!({
+            "info": {"id": THREE, "cwd": data.join("reading")},
+            "generated_title": "Read mail",
+            "num_messages": 2
+        }),
+        &[user_msg(THREE, "Mail check")],
+    );
+    const FOUR: &str = "41234567-89ab-cdef-0123-456789abcdef";
+    write_session(
+        FOUR,
+        json!({
+            "info": {"id": FOUR, "cwd": home.project},
+            "num_messages": 1
+        }),
+        &[user_msg(FOUR, "Fallback prompt title")],
+    );
+    let now_us = millis(std::time::SystemTime::now()) * 1000;
+    fs::write(
+        folder.join("active_sessions.json"),
+        json!([{"session_id": ONE, "pid": std::process::id(), "pid_start": now_us}]).to_string(),
+    )?;
+    let found = home.look();
+    assert_eq!(titles(&found), ["Fallback prompt title", "Prune the hedges"]);
+    let one = found.iter().find(|row| row.thread == ONE).unwrap();
+    assert_eq!(one.session().outside, Some(Outside::Terminal));
+    let record = one.source(&home.root)?;
+    assert_eq!(
+        record.file()?,
+        folder.join("sessions/bucket").join(ONE).join("updates.jsonl")
+    );
+    Ok(())
+}
+
+#[test]
+fn agy_lists_top_level_sessions_skips_subagents_and_resolves_found_file() -> Result<()> {
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Antigravity);
+    let db = rusqlite::Connection::open(folder.join("conversation_summaries.db"))?;
+    db.execute_batch(
+        "CREATE TABLE conversation_summaries(
+            conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER,
+            last_modified_time TEXT, status TEXT, not_fully_idle INTEGER,
+            has_waiting_steps INTEGER, workspace_uris TEXT,
+            parent_conversation_id TEXT, non_top_level INTEGER, killed INTEGER
+        );",
+    )?;
+    let convs = folder.join("conversations");
+    fs::create_dir_all(&convs)?;
+    for id in [ONE, TWO, THREE] {
+        fs::write(convs.join(format!("{id}.db")), b"stub")?;
+    }
+    let uri = url::Url::from_directory_path(&home.project).unwrap();
+    let uris = serde_json::to_string(&[uri.as_str()])?;
+    let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now())
+        .format("%Y-%m-%d %H:%M:%S%.6f+00:00")
+        .to_string();
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES (?1,'Fix parser','preview',5,?2,'CASCADE_RUN_STATUS_RUNNING',1,0,?3,'',0,0)",
+        rusqlite::params![ONE, now, uris],
+    )?;
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES (?1,'','Preview title',3,?2,'CASCADE_RUN_STATUS_IDLE',0,1,?3,'',0,0)",
+        rusqlite::params![TWO, now, uris],
+    )?;
+    // Subagent and empty and killed rows must be skipped.
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES (?1,'Subagent','sub',2,?2,'CASCADE_RUN_STATUS_IDLE',0,0,?3,?4,1,0)",
+        rusqlite::params![THREE, now, uris, ONE],
+    )?;
+    const FOUR: &str = "41234567-89ab-cdef-0123-456789abcdef";
+    fs::write(convs.join(format!("{FOUR}.db")), b"stub")?;
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES (?1,'Empty','empty',0,?2,'CASCADE_RUN_STATUS_IDLE',0,0,?3,'',0,0)",
+        rusqlite::params![FOUR, now, uris],
+    )?;
+    const FIVE: &str = "51234567-89ab-cdef-0123-456789abcdef";
+    fs::write(convs.join(format!("{FIVE}.db")), b"stub")?;
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES (?1,'Killed','killed',4,?2,'CASCADE_RUN_STATUS_IDLE',0,0,?3,'',0,1)",
+        rusqlite::params![FIVE, now, uris],
+    )?;
+    let found = home.look();
+    assert_eq!(titles(&found), ["Fix parser", "Preview title"]);
+    let one = found.iter().find(|row| row.thread == ONE).unwrap();
+    assert!(one.session().working);
+    assert_eq!(one.session().outside, Some(Outside::Terminal));
+    let two = found.iter().find(|row| row.thread == TWO).unwrap();
+    assert_eq!(two.session().waiting, 1);
+    let record = one.source(&home.root)?;
+    assert_eq!(record.file()?, convs.join(format!("{ONE}.db")));
+    Ok(())
+}
+
 /// How long the real folders take. It prints numbers only, no name and no text.
 #[test]
 #[ignore = "Reads the agent folders of this computer. Set TOGLE_NATIVE_FIND_AGENTS=1."]

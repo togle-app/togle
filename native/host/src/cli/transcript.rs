@@ -202,7 +202,7 @@ pub(super) fn now() -> u64 {
 
 /// Only open provider databases and their ordinary sidecars in place.
 /// Never create a store, migrate it, or open a linked WAL from elsewhere.
-fn database(path: &std::path::Path) -> Result<rusqlite::Connection> {
+pub(in crate::cli) fn database(path: &std::path::Path) -> Result<rusqlite::Connection> {
     use rusqlite::{Connection, OpenFlags};
     let parent = path
         .parent()

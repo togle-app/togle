@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_and_agy_can_launch_interactively_without_becoming_workers() {
+    fn grok_and_agy_report_accurate_worker_capabilities() {
         let mut setup: LocalSetup = serde_json::from_value(json!({
             "agents": [{"provider":"grok","executable":"grok"},{"provider":"agy","executable":"agy"}],
             "profiles": [{"provider":"grok","id":"one","name":"Mine"},{"provider":"agy","id":"two","name":"Personal"}]
@@ -240,12 +240,25 @@ mod tests {
                 .map(|p| p.provider)
                 .collect::<Vec<_>>()
         };
+        let providers = |profiles: Vec<&togle_session::AgentProfile>| {
+            profiles.into_iter().map(|p| p.provider).collect::<Vec<_>>()
+        };
         assert_eq!(kinds(&setup), [Provider::Grok, Provider::Antigravity]);
-        assert!(setup.background_profiles().is_empty());
-        assert!(setup.known_profiles().is_empty());
+        assert_eq!(
+            providers(setup.background_profiles()),
+            [Provider::Grok, Provider::Antigravity]
+        );
+        assert_eq!(
+            providers(setup.known_profiles()),
+            [Provider::Grok, Provider::Antigravity]
+        );
+        assert_eq!(providers(setup.service_profiles()), [Provider::Grok]);
+        assert_eq!(providers(setup.known_service_profiles()), [Provider::Grok]);
         leave_out(&mut setup, &[Provider::Grok]);
         assert_eq!(kinds(&setup), [Provider::Antigravity]);
-        assert!(setup.known_profiles().is_empty());
+        assert_eq!(providers(setup.known_profiles()), [Provider::Antigravity]);
+        assert!(setup.service_profiles().is_empty());
+        assert!(setup.known_service_profiles().is_empty());
     }
 
     #[test]

@@ -93,7 +93,12 @@ impl Host {
         }
         let mut choices = Vec::new();
         let chosen = local::offers::chosen();
-        for provider in Provider::WORKERS {
+        let providers: &[Provider] = if matches!(refresh, Refresh::ServiceReview) {
+            &Provider::WORKERS[..]
+        } else {
+            &Provider::ALL[..]
+        };
+        for provider in providers.iter().copied() {
             let Some(program) = local::executable(provider) else {
                 continue;
             };

@@ -50,3 +50,20 @@ fn the_events_of_a_run_give_its_conversation_and_last_answer() {
     assert_eq!(answer.unwrap(), "");
     assert!(thread.lock().unwrap().is_none());
 }
+
+#[test]
+fn agy_events_reads_result_response_and_rejects_failure_status() {
+    let long = "x".repeat(MAX_EVENT as usize + 10);
+    let output = format!(
+        r#"not json
+{{"event":"assistant","message":{{"content":"ignored"}}}}
+{{"event":"big","data":"{long}"}}
+{{"event":"result","result":{{"status":"SUCCESS","response":"OK\n"}}}}
+"#
+    );
+    assert_eq!(agy_events(output.as_bytes()).unwrap(), "OK\n");
+
+    let failed = br#"{"event":"result","result":{"status":"ERROR","response":"nope"}}"#;
+    let err = agy_events(&failed[..]).unwrap_err().to_string();
+    assert!(err.contains("ERROR"), "{err}");
+}

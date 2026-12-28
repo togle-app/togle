@@ -15,9 +15,9 @@ pub enum Hold {
 
 pub fn hold(provider: Provider) -> Hold {
     match provider {
-        Provider::Codex | Provider::Claude => Hold::Tools,
+        Provider::Codex | Provider::Claude | Provider::Grok => Hold::Tools,
         Provider::Hermes => Hold::Connections,
-        Provider::Grok | Provider::Antigravity => Hold::Unavailable,
+        Provider::Antigravity => Hold::Unavailable,
     }
 }
 

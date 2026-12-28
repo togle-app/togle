@@ -18,9 +18,11 @@ use std::{
 };
 use togle_session::{AgentProfile, Chat, ImportedConversation, Outside, Provider, Session};
 
+mod agy;
 mod claude;
 mod codex;
 mod files;
+mod grok;
 mod hermes;
 mod open;
 #[cfg(windows)]
@@ -241,7 +243,7 @@ fn look(root: &Path, memory: &mut Memory, whole: bool) -> Vec<Row> {
     files.begin(whole);
     let mut rows: Vec<Row> = Vec::new();
     let mut kept = Heads::new();
-    for provider in [Provider::Claude, Provider::Codex, Provider::Hermes] {
+    for provider in Provider::ALL {
         for profile in local::profiles_in(root, provider).unwrap_or_default() {
             let Ok(account) = local::account_in(root, provider, &profile.id) else {
                 continue;
@@ -257,7 +259,8 @@ fn look(root: &Path, memory: &mut Memory, whole: bool) -> Vec<Row> {
                     files,
                 ),
                 Provider::Hermes => hermes::rows(&account.home, &profile),
-                Provider::Grok | Provider::Antigravity => continue,
+                Provider::Grok => grok::rows(&account.home, &profile, heads, &mut kept, files),
+                Provider::Antigravity => agy::rows(&account.home, &profile),
             });
         }
     }
@@ -269,7 +272,7 @@ fn look(root: &Path, memory: &mut Memory, whole: bool) -> Vec<Row> {
         let reading = home.join("reading");
         rows.retain(|row| {
             let folder = row.folder.to_string_lossy();
-            row.profile.provider != Provider::Codex
+            !matches!(row.profile.provider, Provider::Codex | Provider::Grok)
                 || !super::reading::same_folder(&folder, &reading)
         });
     }
@@ -364,8 +367,8 @@ impl Row {
                 self.updated,
             ),
             Provider::Codex => codex::again(self, open),
-            Provider::Hermes => (Some(open.clone()), self.updated),
-            Provider::Grok | Provider::Antigravity => (None, self.updated),
+            Provider::Hermes | Provider::Antigravity => (Some(open.clone()), self.updated),
+            Provider::Grok => (open.grok_again(&self.home, &self.thread), self.updated),
         }
     }
 

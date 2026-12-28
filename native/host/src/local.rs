@@ -293,6 +293,8 @@ pub fn scheduled_profile(key: &str) -> Result<AgentProfile> {
         None => (Provider::Codex, key),
         Some(("claude", id)) => (Provider::Claude, id),
         Some(("hermes", id)) => (Provider::Hermes, id),
+        Some(("grok", id)) => (Provider::Grok, id),
+        Some(("agy", id)) => (Provider::Antigravity, id),
         _ => anyhow::bail!("Choose a supported agent profile"),
     };
     profile(provider, id)

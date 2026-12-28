@@ -248,8 +248,23 @@ impl Batch {
             None => Stdio::null(),
         });
         match provider {
-            Provider::Grok | Provider::Antigravity => {
-                anyhow::bail!("Use this agent in an interactive session")
+            Provider::Grok => {
+                command
+                    .args(["-p", "--output-format", "plain"])
+                    .args(limits.into_iter().flatten())
+                    .stdin(Stdio::piped());
+            }
+            Provider::Antigravity => {
+                command
+                    .args([
+                        "--input-format",
+                        "stream-json",
+                        "--output-format",
+                        "stream-json",
+                        "--no-server",
+                    ])
+                    .args(limits.into_iter().flatten())
+                    .stdin(Stdio::piped());
             }
             Provider::Claude => {
                 command
@@ -339,10 +354,21 @@ impl Batch {
             .spawn(move || {
                 let answer = (|| {
                     if let Some(mut stdin) = stdin.take() {
-                        stdin.write_all(prompt.as_bytes())?;
+                        if provider == Provider::Antigravity {
+                            let mut payload = serde_json::to_vec(&serde_json::json!({
+                                "event": "user",
+                                "message": {"content": prompt}
+                            }))?;
+                            payload.push(b'\n');
+                            stdin.write_all(&payload)?;
+                        } else {
+                            stdin.write_all(prompt.as_bytes())?;
+                        }
                     }
                     let mut text = String::new();
-                    if told {
+                    if provider == Provider::Antigravity {
+                        text = agy_events(stdout)?;
+                    } else if told {
                         text = events(stdout, &thread, &calls)?;
                     } else {
                         stdout
@@ -512,6 +538,37 @@ fn events(
             && let Some(text) = event["item"]["text"].as_str()
         {
             text.clone_into(&mut answer);
+        }
+    }
+}
+
+/// The answer of an Antigravity CLI `stream-json` run.
+fn agy_events(output: impl Read) -> Result<String> {
+    let mut output = BufReader::new(output);
+    let mut line = Vec::new();
+    let mut answer = String::new();
+    loop {
+        line.clear();
+        let read = (&mut output).take(MAX_EVENT).read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(answer);
+        }
+        if read as u64 == MAX_EVENT && !line.ends_with(b"\n") {
+            output.skip_until(b'\n')?;
+            continue;
+        }
+        let Ok(event) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if event["event"] == "result" {
+            if let Some(status) = event["result"]["status"].as_str()
+                && status != "SUCCESS"
+            {
+                anyhow::bail!("Antigravity CLI finished with status {status}");
+            }
+            if let Some(text) = event["result"]["response"].as_str() {
+                text.clone_into(&mut answer);
+            }
         }
     }
 }

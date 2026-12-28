@@ -36,7 +36,7 @@ impl Launcher {
     }
 
     pub(super) fn show_inbox(&mut self, ctx: &egui::Context) {
-        let workers = self.setup.background_profiles();
+        let workers = self.setup.service_profiles();
         // A letter that asks for a meeting gets times from the calendars.
         let offered = self.inbox.asked().and_then(|asked| {
             let offered = self.preparation.offer(
@@ -51,7 +51,7 @@ impl Launcher {
         if self.inbox.offer(offered) {
             ctx.request_repaint();
         }
-        let workers = self.setup.known_profiles();
+        let workers = self.setup.known_service_profiles();
         let open = self.inbox.open_letter_key();
         let talked = open.is_some_and(|key| self.geni.has_conversation(key.id()));
         let around = Around {
@@ -71,7 +71,7 @@ impl Launcher {
     pub(super) fn show_meetings(&mut self, ctx: &egui::Context) {
         let managing = self.manages(Area::Calendar);
         let answers = self.private_answers();
-        let workers = self.setup.known_profiles();
+        let workers = self.setup.known_service_profiles();
         let around = around(&workers, &self.folder, &self.geni, managing, answers);
         let next = self
             .preparation
@@ -89,7 +89,7 @@ impl Launcher {
     pub(super) fn show_meeting_dialogs(&mut self, ctx: &egui::Context) {
         let managing = self.manages(Area::Calendar);
         let answers = self.private_answers();
-        let workers = self.setup.background_profiles();
+        let workers = self.setup.service_profiles();
         let around = around(&workers, &self.folder, &self.geni, managing, answers);
         let next =
             self.preparation
@@ -104,7 +104,7 @@ impl Launcher {
     pub(super) fn show_live_meeting(&mut self, ctx: &egui::Context, space: Space) {
         let managing = self.manages(Area::Calendar);
         let answers = self.private_answers();
-        let workers = self.setup.background_profiles();
+        let workers = self.setup.service_profiles();
         let around = around(&workers, &self.folder, &self.geni, managing, answers);
         let mut ui = egui::Ui::new(
             ctx.clone(),
@@ -148,7 +148,7 @@ impl Launcher {
             Some(ServiceDestination::Calendar) => self.page = Page::Meetings,
             Some(ServiceDestination::Invite { more }) => {
                 if let Some(asked) = self.inbox.asked() {
-                    let workers = self.setup.background_profiles();
+                    let workers = self.setup.service_profiles();
                     self.preparation
                         .invite(&mut self.meetings, &workers, &asked, more);
                     ctx.request_repaint();

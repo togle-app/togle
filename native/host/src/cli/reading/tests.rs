@@ -443,3 +443,61 @@ fn a_codex_profile_without_a_known_mail_server_is_told_as_that() {
     assert_eq!(unlisted_with("", Service::Slack), None);
     assert_eq!(unlisted_with("[mcp_servers", Service::Email), None);
 }
+
+#[test]
+fn grok_gets_only_listed_mcp_tools_and_fails_closed() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("config.toml");
+    let settings = r#"
+[mcp_servers.gmail]
+command = "a"
+[mcp_servers.narrow]
+command = "b"
+enabled_tools = ["get_thread", "send_message"]
+[mcp_servers.off]
+command = "c"
+enabled = false
+[mcp_servers.other]
+command = "d"
+enabled_tools = ["send_message"]
+"#;
+    fs::write(&file, settings).unwrap();
+    let line = grok(&file, &TOOLS).unwrap();
+    assert_eq!(
+        &line[..7],
+        [
+            "--permission-mode",
+            "dontAsk",
+            "--tools",
+            "",
+            "--disable-web-search",
+            "--no-subagents",
+            "--no-memory",
+        ]
+    );
+    assert_eq!(
+        line[7],
+        "--allowedTools=mcp__gmail__search_threads,mcp__gmail__get_thread,mcp__narrow__get_thread"
+    );
+    assert_eq!(
+        grok(&file, &[]).unwrap().last().map(String::as_str),
+        Some("--disallowedTools=mcp__*")
+    );
+    let nowhere = home.path().join("missing.toml");
+    assert_eq!(
+        grok(&nowhere, &TOOLS).unwrap().last().map(String::as_str),
+        Some("--disallowedTools=mcp__*")
+    );
+    for broken in [
+        "[mcp_servers",
+        "mcp_servers = 4",
+        "[mcp_servers.\"a.b\"]\ncommand = \"a\"",
+        "[mcp_servers.a]\nenabled_tools = \"all\"",
+        "[mcp_servers.a]\nenabled_tools = [1]",
+    ] {
+        fs::write(&file, broken).unwrap();
+        assert_eq!(grok(&file, &TOOLS).unwrap_err().to_string(), UNREADABLE, "{broken}");
+    }
+    let reading_dir = folder(Provider::Grok, home.path()).unwrap();
+    assert!(reading_dir.ends_with("reading"));
+}

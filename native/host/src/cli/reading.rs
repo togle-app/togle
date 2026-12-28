@@ -67,7 +67,8 @@ pub(super) fn arguments(
         }
         Provider::Claude => claude(home, folder, tools),
         Provider::Hermes => hermes(&home.join("config.yaml"), tools),
-        Provider::Grok | Provider::Antigravity => {
+        Provider::Grok => grok(&home.join("config.toml"), tools),
+        Provider::Antigravity => {
             anyhow::bail!("Choose an agent that supports background checks")
         }
     }
@@ -139,10 +140,10 @@ fn server(files: impl Iterator<Item = PathBuf>, no_apps: bool) -> Result<Vec<Str
     Ok(line)
 }
 
-/// Codex takes more settings from the project, and those can start programs.
-/// It needs nothing of the project to read a service.
+/// Codex and Grok take more settings from the project, and those can start
+/// programs. They need nothing of the project to read a service.
 pub(crate) fn folder(provider: Provider, project: &Path) -> Result<PathBuf> {
-    if provider != Provider::Codex {
+    if !matches!(provider, Provider::Codex | Provider::Grok) {
         return Ok(project.to_owned());
     }
     let empty = crate::codex::dev_home()?.join("reading");
@@ -582,6 +583,60 @@ fn hermes_servers(text: &str) -> Result<Vec<String>> {
         names.push(name.to_owned());
     }
     Ok(names)
+}
+
+fn grok(file: &Path, tools: &[&str]) -> Result<Vec<String>> {
+    let mut line: Vec<String> = [
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        "",
+        "--disable-web-search",
+        "--no-subagents",
+        "--no-memory",
+    ]
+    .map(str::to_owned)
+    .into();
+    if tools.is_empty() {
+        line.push("--disallowedTools=mcp__*".into());
+        return Ok(line);
+    }
+    let mut servers = BTreeMap::<String, Option<BTreeSet<String>>>::new();
+    if let Some(text) = text(file)? {
+        let settings: toml_edit::DocumentMut = text.parse().ok().context(UNREADABLE)?;
+        if let Some(listed) = settings.get("mcp_servers") {
+            for (name, server) in listed.as_table_like().context(UNREADABLE)?.iter() {
+                ensure!(plain(name), UNREADABLE);
+                if server.get("enabled").and_then(toml_edit::Item::as_bool) == Some(false) {
+                    continue;
+                }
+                let own = match server.get("enabled_tools") {
+                    None => None,
+                    Some(listed) => {
+                        let listed = listed.as_array().context(UNREADABLE)?.iter();
+                        let listed = listed.map(|tool| tool.as_str().map(str::to_owned));
+                        Some(listed.collect::<Option<BTreeSet<_>>>().context(UNREADABLE)?)
+                    }
+                };
+                servers.insert(name.to_owned(), own);
+            }
+        }
+    }
+    ensure!(servers.len() <= SERVERS, UNREADABLE);
+    let mut rules = Vec::new();
+    for (name, own) in servers {
+        for tool in tools {
+            if own.as_ref().is_none_or(|own| own.contains(*tool)) {
+                rules.push(format!("mcp__{name}__{tool}"));
+            }
+        }
+    }
+    if rules.is_empty() {
+        line.push("--disallowedTools=mcp__*".into());
+    } else {
+        line.push(format!("--allowedTools={}", rules.join(",")));
+    }
+    Ok(line)
 }
 
 #[cfg(test)]

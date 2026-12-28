@@ -109,6 +109,62 @@ struct StepMeta {
     #[prost(message, optional, tag = "9")]
     usage: Option<StepUsage>,
 }
+#[derive(prost::Message)]
+struct GenMetadata {
+    #[prost(message, optional, tag = "1")]
+    request: Option<GenRequest>,
+    #[prost(message, optional, tag = "3")]
+    config: Option<GenConfig>,
+}
+#[derive(prost::Message)]
+struct GenRequest {
+    #[prost(string, tag = "19")]
+    model: String,
+}
+#[derive(prost::Message)]
+struct GenConfig {
+    #[prost(uint64, tag = "6")]
+    context_window: u64,
+    #[prost(string, tag = "28")]
+    variant: String,
+}
+
+/// Decodes `(model, effort, context_window)` from an AGY `gen_metadata.data`
+/// protobuf blob. Unknown fields are skipped.
+pub(crate) fn gen_metadata_info(data: &[u8]) -> (Option<String>, Option<String>, u64) {
+    let Ok(meta) = GenMetadata::decode(data) else {
+        return (None, None, 0);
+    };
+    let capacity = meta
+        .config
+        .as_ref()
+        .map_or(0, |config| config.context_window);
+    let variant = meta
+        .config
+        .as_ref()
+        .map(|config| config.variant.as_str())
+        .filter(|variant| !variant.is_empty());
+    let mut effort = None;
+    let mut variant_model = None;
+    if let Some(variant) = variant {
+        if let Some((base, suffix)) = variant.rsplit_once('-')
+            && matches!(suffix, "xhigh" | "high" | "medium" | "low")
+        {
+            effort = Some(suffix.to_owned());
+            if !base.is_empty() {
+                variant_model = Some(base.to_owned());
+            }
+        } else {
+            variant_model = Some(variant.to_owned());
+        }
+    }
+    let model = meta
+        .request
+        .map(|req| req.model)
+        .filter(|model| !model.is_empty())
+        .or(variant_model);
+    (model, effort, capacity)
+}
 
 /// Decodes timestamp (ms) and `(total_tokens, context_tokens)` from an AGY
 /// `steps.metadata` protobuf blob. Unknown fields are skipped.
@@ -126,26 +182,47 @@ pub(crate) fn step_usage(metadata: &[u8]) -> Option<(Option<i64>, u64, u64)> {
 }
 
 fn read_usage(tx: &Connection, figures: &mut crate::cli::found::usage::Figures) {
-    let Ok(mut query) = tx.prepare(
-        "SELECT metadata FROM steps WHERE step_type=15 AND status=3
-         AND metadata IS NOT NULL AND length(metadata)<=65536 ORDER BY idx",
-    ) else {
-        return;
-    };
-    let Ok(rows) = query.query_map([], |row| row.get::<_, Vec<u8>>(0)) else {
-        return;
-    };
     let mut total = 0u64;
     let mut context = None;
-    for meta in rows.flatten() {
-        if let Some((_, step_total, step_context)) = step_usage(&meta) {
-            total = total.saturating_add(step_total);
-            if step_context > 0 {
-                context = Some(step_context);
+    if let Ok(mut query) = tx.prepare(
+        "SELECT metadata FROM steps WHERE step_type=15 AND status=3
+         AND metadata IS NOT NULL AND length(metadata)<=65536 ORDER BY idx",
+    ) && let Ok(rows) = query.query_map([], |row| row.get::<_, Vec<u8>>(0))
+    {
+        for meta in rows.flatten() {
+            if let Some((_, step_total, step_context)) = step_usage(&meta) {
+                total = total.saturating_add(step_total);
+                if step_context > 0 {
+                    context = Some(step_context);
+                }
             }
         }
     }
-    figures.agy(total, context);
+    let mut model = None;
+    let mut effort = None;
+    let mut capacity = 0u64;
+    if let Ok(mut query) = tx.prepare(
+        "SELECT data FROM gen_metadata WHERE data IS NOT NULL
+         AND length(data)<=262144 ORDER BY idx DESC LIMIT 8",
+    ) && let Ok(rows) = query.query_map([], |row| row.get::<_, Vec<u8>>(0))
+    {
+        for data in rows.flatten() {
+            let (row_model, row_effort, row_capacity) = gen_metadata_info(&data);
+            if model.is_none() {
+                model = row_model;
+            }
+            if effort.is_none() {
+                effort = row_effort;
+            }
+            if capacity == 0 && row_capacity > 0 {
+                capacity = row_capacity;
+            }
+            if model.is_some() && effort.is_some() && capacity > 0 {
+                break;
+            }
+        }
+    }
+    figures.agy(total, context, capacity, model, effort);
 }
 
 fn decode(kind: i32, bytes: &[u8], position: u64) -> Option<Message> {
@@ -345,5 +422,61 @@ mod tests {
         assert_eq!(context, 173_935);
         assert_eq!(total, 175_451);
         assert!(step_usage(&[]).is_none());
+    }
+
+    #[test]
+    fn reads_model_effort_and_context_capacity_from_gen_metadata() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().canonicalize()?;
+        let mut read = input(&home, Provider::Antigravity, ID)?;
+        let folder = home.join("conversations");
+        fs::create_dir(&folder)?;
+        let path = folder.join(format!("{ID}.db"));
+        let db = Connection::open(&path)?;
+        db.execute_batch(
+            "CREATE TABLE trajectory_meta(cascade_id TEXT);
+             CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,status INTEGER,step_format INTEGER,step_payload BLOB,metadata BLOB);
+             CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);",
+        )?;
+        db.execute("INSERT INTO trajectory_meta VALUES (?1)", [ID])?;
+        let meta = StepMeta {
+            created: Some(Created {
+                seconds: 1_798_481_610,
+                nanos: 0,
+            }),
+            usage: Some(StepUsage {
+                input: 10_000,
+                output: 500,
+                cached: 20_000,
+            }),
+        };
+        let gen_meta = GenMetadata {
+            request: Some(GenRequest {
+                model: "gemini-4-neon".into(),
+            }),
+            config: Some(GenConfig {
+                context_window: 262_144,
+                variant: "gemini-4-neon-high".into(),
+            }),
+        };
+        db.execute(
+            "INSERT INTO steps VALUES (0,15,3,0,NULL,?1)",
+            [meta.encode_to_vec()],
+        )?;
+        db.execute(
+            "INSERT INTO gen_metadata VALUES (0,?1)",
+            [gen_meta.encode_to_vec()],
+        )?;
+        read_steps(&mut read, database(&path)?)?;
+        let usage = read.cursor.usage.snapshot();
+        assert_eq!(usage.session_tokens, Some(30_500));
+        let context = usage.context.unwrap();
+        assert_eq!(context.used, 30_000);
+        assert_eq!(context.capacity, 262_144);
+        let model = usage.model.unwrap();
+        assert_eq!(model.model, "gemini-4-neon");
+        assert_eq!(model.effort.as_deref(), Some("high"));
+        assert!(!model.fast);
+        Ok(())
     }
 }

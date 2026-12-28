@@ -1205,8 +1205,17 @@ impl Provider {
         Self::Antigravity,
     ];
 
-    /// Agents with a separate non-interactive worker for unattended tasks.
-    pub const WORKERS: [Self; 3] = [Self::Codex, Self::Claude, Self::Hermes];
+    /// Agents with a separate non-interactive worker and `home_variable` for
+    /// unattended tasks and service checks.
+    pub const WORKERS: [Self; 4] = [Self::Codex, Self::Claude, Self::Hermes, Self::Grok];
+
+    pub fn supports_scheduled_tasks(self) -> bool {
+        true
+    }
+
+    pub fn supports_service_checks(self) -> bool {
+        crate::reading::hold(self) != crate::reading::Hold::Unavailable
+    }
 
     pub fn interactive_only(self) -> bool {
         matches!(self, Self::Grok | Self::Antigravity)
@@ -1326,11 +1335,11 @@ impl LocalSetup {
             .collect()
     }
 
-    /// Profiles with an unattended worker for schedules and service checks.
+    /// Profiles with an unattended worker for scheduled tasks.
     pub fn background_profiles(&self) -> Vec<&AgentProfile> {
         self.profiles
             .iter()
-            .filter(|p| !p.provider.interactive_only() && self.runs(p))
+            .filter(|p| p.provider.supports_scheduled_tasks() && self.runs(p))
             .collect()
     }
 
@@ -1338,7 +1347,23 @@ impl LocalSetup {
     /// already.
     pub fn known_profiles(&self) -> Vec<&AgentProfile> {
         let all = self.profiles.iter().chain(&self.hidden);
-        all.filter(|p| !p.provider.interactive_only() && self.runs(p))
+        all.filter(|p| p.provider.supports_scheduled_tasks() && self.runs(p))
+            .collect()
+    }
+
+    /// Profiles that can be held to reading for Inbox and Calendar checks.
+    pub fn service_profiles(&self) -> Vec<&AgentProfile> {
+        self.profiles
+            .iter()
+            .filter(|p| p.provider.supports_service_checks() && self.runs(p))
+            .collect()
+    }
+
+    /// The same with the hidden ones at the end, for checks that have a profile
+    /// already.
+    pub fn known_service_profiles(&self) -> Vec<&AgentProfile> {
+        let all = self.profiles.iter().chain(&self.hidden);
+        all.filter(|p| p.provider.supports_service_checks() && self.runs(p))
             .collect()
     }
 

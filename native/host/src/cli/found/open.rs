@@ -68,6 +68,12 @@ impl Open {
             None => Some(self.clone()),
         }
     }
+
+    /// What a Grok Build process says now. The last look can be a few seconds old.
+    pub fn grok_again(&self, home: &Path, thread: &str) -> Option<Self> {
+        alive(self.pid)?;
+        grok(home).remove(thread)
+    }
 }
 
 /// Most programs that one account can have open.
@@ -208,6 +214,124 @@ fn held_files() -> HashSet<u64> {
         .collect()
 }
 
+/// The running Grok Build conversations listed in `active_sessions.json`.
+pub(super) fn grok(home: &Path) -> HashMap<String, Open> {
+    let mut text = String::new();
+    let Ok(file) = File::open(home.join("active_sessions.json")) else {
+        return HashMap::new();
+    };
+    if file.take(256 * 1024).read_to_string(&mut text).is_err() {
+        return HashMap::new();
+    }
+    let Ok(rows) = serde_json::from_str::<Vec<Value>>(&text) else {
+        return HashMap::new();
+    };
+    rows.into_iter()
+        .take(NOTES)
+        .filter_map(|row| {
+            let thread = row["session_id"].as_str().filter(|id| valid_thread(id))?;
+            let pid = u32::try_from(row["pid"].as_u64()?).ok().filter(|&p| p > 0)?;
+            let started_ms = row["pid_start"].as_u64().unwrap_or(0) / 1000;
+            let live = if started_ms > 0 {
+                running(pid, started_ms)
+            } else {
+                alive(pid).is_some()
+            };
+            live.then(|| {
+                (
+                    thread.to_owned(),
+                    Open {
+                        how: Outside::Terminal,
+                        pid,
+                        working: false,
+                        waiting: false,
+                        reported: None,
+                        #[cfg(feature = "reach-setup")]
+                        commands: false,
+                        job: None,
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
+/// Whether an Antigravity CLI conversation is active right now. AGY leaves
+/// 0-byte `.lock` files behind on disk after exiting, so existence alone is
+/// never treated as open.
+pub(super) fn agy(
+    home: &Path,
+    thread: &str,
+    status: &str,
+    not_fully_idle: bool,
+    has_waiting_steps: bool,
+    updated_ms: u64,
+) -> Option<Open> {
+    let lock_path = home.join("presence").join(format!("{thread}.lock"));
+    #[cfg(target_os = "linux")]
+    let is_locked = locked(&lock_path, &held_files());
+    #[cfg(windows)]
+    let is_locked = locked(&lock_path);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let is_locked = {
+        let _ = lock_path;
+        false
+    };
+    let working = status == "CASCADE_RUN_STATUS_RUNNING" || not_fully_idle;
+    let now = super::millis(std::time::SystemTime::now());
+    let recent = working
+        && updated_ms > 0
+        && updated_ms <= now.saturating_add(2_000)
+        && now.saturating_sub(updated_ms) < 5 * 60_000;
+    (is_locked || has_waiting_steps || recent).then_some(Open {
+        how: Outside::Terminal,
+        pid: 0,
+        working,
+        waiting: has_waiting_steps,
+        reported: None,
+        #[cfg(feature = "reach-setup")]
+        commands: false,
+        job: None,
+    })
+}
+
+fn agy_now(home: &Path, thread: &str) -> Option<Open> {
+    let db_path = home.join("conversation_summaries.db");
+    let (status, not_fully_idle, has_waiting_steps, updated_ms) = if db_path.is_file()
+        && let Ok(db) = crate::cli::transcript::database(&db_path)
+    {
+        db.query_row(
+            "SELECT coalesce(status,''), coalesce(not_fully_idle,0),
+                    coalesce(has_waiting_steps,0), coalesce(last_modified_time,'')
+             FROM conversation_summaries WHERE conversation_id=?1",
+            [thread],
+            |row| {
+                let status: String = row.get(0)?;
+                let busy: i64 = row.get(1)?;
+                let waiting: i64 = row.get(2)?;
+                let modified: String = row.get(3)?;
+                Ok((
+                    status,
+                    busy != 0,
+                    waiting != 0,
+                    super::agy::parse_time(&modified),
+                ))
+            },
+        )
+        .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    agy(
+        home,
+        thread,
+        &status,
+        not_fully_idle,
+        has_waiting_steps,
+        updated_ms,
+    )
+}
+
 /// Hermes leaves no lock. One that wrote a moment ago still runs.
 pub(super) fn hermes(updated: u64, ended: bool) -> Option<Open> {
     let now = super::millis(std::time::SystemTime::now());
@@ -238,7 +362,9 @@ pub(super) fn now(home: &Path, provider: Provider, thread: &str) -> Option<Open>
             commands: false,
             job: None,
         }),
-        Provider::Hermes | Provider::Grok | Provider::Antigravity => None,
+        Provider::Grok => grok(home).remove(thread),
+        Provider::Antigravity => agy_now(home, thread),
+        Provider::Hermes => None,
     }
 }
 
@@ -395,5 +521,60 @@ mod tests {
         assert!(hermes(now, false).is_some());
         assert!(hermes(now, true).is_none());
         assert!(hermes(now - 120_000, false).is_none());
+    }
+
+    #[test]
+    fn grok_active_sessions_only_counts_live_pids() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let live_id = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+        let dead_id = "01234567-89ab-cdef-0123-456789abcdef";
+        let now_us = super::super::millis(std::time::SystemTime::now()) * 1000;
+        let rows = json!([
+            {
+                "session_id": live_id,
+                "pid": std::process::id(),
+                "pid_start": now_us,
+            },
+            {
+                "session_id": dead_id,
+                "pid": 4_294_967_294u32,
+                "pid_start": now_us,
+            }
+        ]);
+        std::fs::write(home.path().join("active_sessions.json"), rows.to_string())?;
+        let open = grok(home.path());
+        assert_eq!(open.keys().collect::<Vec<_>>(), [live_id]);
+        Ok(())
+    }
+
+    #[test]
+    fn agy_ignores_stale_lock_files_and_tracks_recent_or_waiting_state() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let id = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+        std::fs::create_dir_all(home.path().join("presence"))?;
+        std::fs::write(home.path().join("presence").join(format!("{id}.lock")), b"")?;
+        let now = super::super::millis(std::time::SystemTime::now());
+        // Mere presence of a 0-byte lock file while idle does not mark open.
+        assert!(agy(home.path(), id, "CASCADE_RUN_STATUS_IDLE", false, false, now).is_none());
+        // Stale running row older than 5 minutes does not mark open.
+        assert!(
+            agy(
+                home.path(),
+                id,
+                "CASCADE_RUN_STATUS_RUNNING",
+                true,
+                false,
+                now - 6 * 60_000,
+            )
+            .is_none()
+        );
+        // Recent running row or waiting steps marks open.
+        let running =
+            agy(home.path(), id, "CASCADE_RUN_STATUS_RUNNING", true, false, now).unwrap();
+        assert!(running.working && !running.waiting);
+        let waiting =
+            agy(home.path(), id, "CASCADE_RUN_STATUS_IDLE", false, true, now - 600_000).unwrap();
+        assert!(waiting.waiting);
+        Ok(())
     }
 }

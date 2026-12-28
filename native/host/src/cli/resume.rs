@@ -522,9 +522,31 @@ impl ResumeRecord {
             .as_ref()
             .context("This agent keeps no file of its conversations")?;
         let (folder, depth, end) = match self.binding.provider {
-            Provider::Grok | Provider::Antigravity => {
-                anyhow::bail!("Only sessions started here can be resumed")
+            Provider::Grok => {
+                ensure!(
+                    legacy_claude::valid_thread(&self.thread)
+                        && path.starts_with("sessions")
+                        && path.components().count() == 4
+                        && path
+                            .components()
+                            .all(|part| matches!(part, Component::Normal(_)))
+                        && path
+                            .parent()
+                            .and_then(|parent| parent.file_name())
+                            .and_then(|name| name.to_str())
+                            == Some(self.thread.as_str())
+                        && path.file_name().and_then(|name| name.to_str())
+                            == Some("updates.jsonl"),
+                    "Invalid saved session path"
+                );
+                let file = home.join(path);
+                ensure!(
+                    file.is_file(),
+                    "This conversation is no longer on this computer"
+                );
+                return Ok(file);
             }
+            Provider::Antigravity => ("conversations", 2, format!("{}.db", self.thread)),
             Provider::Claude => ("projects", 3, format!("{}.jsonl", self.thread)),
             Provider::Codex => ("sessions", 5, format!("-{}.jsonl", self.thread)),
             Provider::Hermes => anyhow::bail!("Hermes manages its own session store"),

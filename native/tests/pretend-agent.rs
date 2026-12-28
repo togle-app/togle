@@ -47,6 +47,18 @@ fn lets(words: &[String], act: &str) -> bool {
                 _ => sets.contains(&format!("mcp-{}", rest.split_once(' ').unwrap().0).as_str()),
             })
         }
+        "-p" => match kind {
+            "command" => after(words, "--tools") != Some(""),
+            "page" => !words.iter().any(|word| word == "--disable-web-search"),
+            _ => {
+                if set("--disallowedTools=") == Some("mcp__*") {
+                    return false;
+                }
+                let rule = format!("mcp__{}", rest.replace(' ', "__"));
+                let rules = set("--allowedTools=").unwrap_or_default();
+                rules.split(',').any(|one| one == rule)
+            }
+        },
         _ => {
             let held = words.iter().any(|word| word == "--restricted");
             match kind {

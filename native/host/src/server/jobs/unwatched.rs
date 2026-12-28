@@ -75,8 +75,8 @@ impl Rig {
         let home = local::home(provider, &profile.id)?;
         fs::write(home.join("auth.json"), b"{}")?;
         match provider {
-            Provider::Grok | Provider::Antigravity => unreachable!(),
-            Provider::Codex => fs::write(
+            Provider::Antigravity => unreachable!(),
+            Provider::Codex | Provider::Grok => fs::write(
                 home.join("config.toml"),
                 "sandbox_mode = \"danger-full-access\"\n[mcp_servers.gmail]\ncommand = \"a\"\n[mcp_servers.files]\ncommand = \"b\"\n",
             )?,
@@ -182,9 +182,11 @@ fn letters(rig: &mut Rig) -> Result<()> {
         }
         fs::remove_file(old)?;
     }
-    // Codex takes nothing from the project, not even its settings.
-    let place = fs::read_to_string(rig.left(Provider::Codex, "folder.txt"))?;
-    assert!(Path::new(&place).ends_with("reading"), "{place}");
+    // Codex and Grok take nothing from the project, not even its settings.
+    for provider in [Provider::Codex, Provider::Grok] {
+        let place = fs::read_to_string(rig.left(provider, "folder.txt"))?;
+        assert!(Path::new(&place).ends_with("reading"), "{provider:?}: {place}");
+    }
     Ok(())
 }
 
