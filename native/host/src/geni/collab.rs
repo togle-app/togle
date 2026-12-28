@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use togle_session::{
-    collab::{Hold, Letter, PARTNERS, Party, RATE, RATE_TIME, Receipt, Right, STEPS, WAITING},
+    collab::{Letter, Party, Receipt, Right, WAITING},
     team::Key,
 };
 
@@ -48,9 +48,6 @@ struct Rights {
     grants: Vec<Grant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     told: Vec<Told>,
-    /// When a person let a session that had sent too many messages go on.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    calm: BTreeMap<u64, u64>,
     /// New agents start without the tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     off: bool,
@@ -58,6 +55,20 @@ struct Rights {
     /// and paired again joined at another time.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     joined: BTreeMap<String, u64>,
+}
+
+/// A wake-up only asks the recipient to check its mailbox. It is independent
+/// of whether the recipient has taken the actual message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Wake {
+    /// The original host could deliver message text in the prompt.
+    #[default]
+    Legacy,
+    Queued,
+    Prompted,
+    Unconfirmed,
+    Follows,
 }
 
 /// A message with what only this computer needs to know about it.
@@ -75,6 +86,16 @@ pub(crate) struct Kept {
     /// that queue before the session goes on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+    /// A tool may collect this letter, but it must never reach the terminal.
+    /// Persist this with the letter so that a restart cannot change the route.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mailbox_only: bool,
+    #[serde(default)]
+    pub wake: Wake,
+    /// The paired computer's enrollment when the message was accepted.
+    /// Zero and absent values are distinct for older books.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership: Option<u64>,
     /// Why no answer to it can come in now, for the agent that asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_answer: Option<String>,
@@ -136,10 +157,6 @@ fn has_room(grants: &[Grant], from: &Key) -> Result<()> {
         let from = grants.iter().map(|grant| &grant.from.key);
         from.filter(|key| counts(key)).count()
     };
-    ensure!(
-        count(&|key| key == from) < PARTNERS,
-        "One session can work with up to {PARTNERS} others. End one of these first."
-    );
     if from.host.is_some() {
         ensure!(
             count(&|key| key.host == from.host) < COMPUTER,
@@ -282,6 +299,7 @@ impl Book {
         Ok(&self.rights()?.grants)
     }
 
+    #[cfg(any(test, feature = "reach-setup"))]
     pub fn right(&mut self, from: &Key, to: &Key) -> Result<Option<Right>> {
         let mut grants = self.rights()?.grants.iter();
         let found = grants.find(|grant| grant.from.key == *from && grant.to.key == *to);
@@ -476,17 +494,21 @@ impl Book {
         Ok(&self.all()?.letters)
     }
 
-    /// Always include outgoing reviews. Otherwise a busy conversation can
-    /// push the very message a notice opens beyond the recent history.
+    /// Keep unresolved messages visible even after a burst of newer traffic.
+    /// A legacy review belongs to the sender until the person releases it.
     pub fn visible(&mut self, session: u64, recent: usize) -> Result<Vec<Letter>> {
         let letters = self.letters()?.iter().rev();
         Ok(letters
-            .filter(|kept| kept.sent_by(session) || kept.sent_to(session))
+            .filter(|kept| {
+                kept.sent_by(session)
+                    || (kept.sent_to(session)
+                        && !matches!(kept.letter.receipt, Receipt::Held { .. }))
+            })
             .enumerate()
             .filter(|(index, kept)| {
                 *index < recent
-                    || (kept.sent_by(session)
-                        && matches!(kept.letter.receipt, Receipt::Held { .. }))
+                    || kept.letter.receipt.open()
+                    || kept.letter.receipt == Receipt::Unknown
             })
             .map(|(_, kept)| kept.letter.clone())
             .collect())
@@ -536,6 +558,31 @@ impl Book {
 
     /// Kept before it goes out, so nothing is ever sent twice.
     pub fn add(&mut self, letter: Letter, own: &str) -> Result<()> {
+        self.store(letter, own, false, Wake::Legacy)
+    }
+
+    /// For a paired computer that may send messages without terminal access.
+    #[cfg(any(test, feature = "reach-setup"))]
+    pub fn add_to_inbox(&mut self, letter: Letter, own: &str) -> Result<()> {
+        self.store(letter, own, true, Wake::Legacy)
+    }
+
+    /// Store the request and the status of the content-free prompt together.
+    pub fn add_for_tool(&mut self, letter: Letter, own: &str, wake: Wake) -> Result<()> {
+        self.store(letter, own, false, wake)
+    }
+
+    fn store(&mut self, letter: Letter, own: &str, mailbox_only: bool, wake: Wake) -> Result<()> {
+        let remote = letter
+            .from
+            .key
+            .host
+            .as_deref()
+            .or(letter.to.key.host.as_deref());
+        let membership = match remote {
+            Some(device) => self.joined(device)?,
+            None => None,
+        };
         let mut all = self.all()?.clone();
         all.change += 1;
         if !letter.only_receipt && !matches!(letter.receipt, Receipt::Held { .. }) {
@@ -546,23 +593,27 @@ impl Book {
             own: own.to_owned(),
             change: all.change,
             left: false,
+            mailbox_only,
+            wake,
+            membership,
             no_answer: None,
         });
         while all.letters.len() > LETTERS {
-            // Keep pending messages and every ancestor needed to check
-            // their permission. If nothing can go, leave the book unchanged.
-            let mut needed = BTreeSet::new();
-            let mut trim = None;
-            for (at, kept) in all.letters.iter().enumerate().rev() {
-                let row = &kept.letter;
-                if kept.left || row.receipt.open() || needed.contains(&row.id) {
-                    if let Some(id) = &row.answers {
-                        needed.insert(id);
-                    }
-                } else {
-                    trim = Some(at);
-                }
-            }
+            // A pending reply needs its parent for matching. Keeping every
+            // ancestor forever would stop a continuous conversation once its
+            // history filled up. Never evict a pending message, or the new one.
+            let pending = |kept: &Kept| kept.left || kept.letter.receipt.open();
+            let needed: BTreeSet<&str> = all
+                .letters
+                .iter()
+                .filter(|kept| pending(kept))
+                .filter_map(|kept| kept.letter.answers.as_deref())
+                .collect();
+            let trim = all
+                .letters
+                .iter()
+                .take(all.letters.len() - 1)
+                .position(|kept| !pending(kept) && !needed.contains(kept.letter.id.as_str()));
             let old = trim.and_then(|at| all.letters.remove(at)).context(
                 "Too many messages are still pending. Wait for an answer or review them in Togle.",
             )?;
@@ -606,20 +657,19 @@ impl Book {
         })
     }
 
-    /// Unread messages between two sessions.
-    pub fn waiting(&mut self, from: &Key, to: &Key) -> Result<usize> {
+    /// Backpressure follows the destination's terminal capacity, shared by all
+    /// senders. A receipt is collected by a tool and uses no terminal slot.
+    pub fn full(&mut self, to: &Key) -> Result<bool> {
         let waits = |kept: &&Kept| {
-            kept.letter.from.key == *from
-                && kept.letter.to.key == *to
+            kept.letter.to.key == *to
+                && !kept.mailbox_only
+                && !kept.letter.only_receipt
                 && matches!(kept.letter.receipt, Receipt::Sending | Receipt::Waiting)
         };
-        Ok(self.all()?.letters.iter().filter(waits).count())
+        Ok(self.all()?.letters.iter().filter(waits).count() >= WAITING)
     }
 
-    pub fn full(&mut self, from: &Key, to: &Key) -> Result<bool> {
-        Ok(self.waiting(from, to)? >= WAITING)
-    }
-
+    #[cfg(test)]
     pub fn held(&mut self, session: u64) -> Result<usize> {
         let held = |kept: &&Kept| {
             kept.sent_by(session) && matches!(kept.letter.receipt, Receipt::Held { .. })
@@ -627,60 +677,15 @@ impl Book {
         Ok(self.all()?.letters.iter().filter(held).count())
     }
 
-    /// Answers that `from` already gave to a message.
-    pub fn answers(&mut self, from: &Key, message: &str) -> Result<usize> {
-        let answers = |kept: &&Kept| {
-            kept.letter.from.key == *from && kept.letter.answers.as_deref() == Some(message)
-        };
-        Ok(self.all()?.letters.iter().filter(answers).count())
-    }
-
-    /// Messages that this session sent in the last minutes.
-    pub fn sent_lately(&mut self, from: &Key, now: u64) -> Result<usize> {
-        let calm = match from.host {
-            None => self.rights()?.calm.get(&from.session).copied(),
-            Some(_) => None,
-        };
-        let since = now.saturating_sub(RATE_TIME).max(calm.unwrap_or(0));
-        let sent = |kept: &&Kept| {
-            kept.letter.from.key == *from
-                && kept.letter.at > since
-                && !kept.letter.only_receipt
-                && !matches!(
-                    kept.letter.receipt,
-                    Receipt::Held { .. } | Receipt::Refused { .. }
-                )
-        };
-        Ok(self.all()?.letters.iter().filter(sent).count())
-    }
-
-    /// Why a new message waits for a person.
-    pub fn limit(&mut self, letter: &Letter) -> Result<Option<Hold>> {
-        let from = &letter.from.key;
-        Ok(if letter.step > STEPS {
-            Some(Hold::Chain)
-        } else if self.sent_lately(from, letter.at)? >= RATE {
-            Some(Hold::Rate)
-        } else {
-            None
-        })
-    }
-
-    /// A person looked and lets it go on. The count starts again.
+    /// A decision on a held message releases exactly that message. In
+    /// particular, upgrading never silently sends a previously held request.
     pub fn let_go(&mut self, id: &str, now: u64) -> Result<Option<Kept>> {
         let Some(kept) = self.letter(id)?.cloned() else {
             return Ok(None);
         };
-        let Receipt::Held { why } = kept.letter.receipt else {
+        let Receipt::Held { .. } = kept.letter.receipt else {
             return Ok(None);
         };
-        if why == Hold::Rate && kept.letter.from.key.host.is_none() {
-            let mut rights = self.rights()?.clone();
-            let least = now.saturating_sub(RATE_TIME);
-            rights.calm.retain(|_, at| *at > least);
-            rights.calm.insert(kept.letter.from.key.session, now);
-            self.keep_rights(rights)?;
-        }
         let mut going = kept.letter;
         self.begin_again(&going.from.key, &going.to.key, now)?;
         (going.step, going.since) = self.next_step(&going.from.key, &going.to.key)?;

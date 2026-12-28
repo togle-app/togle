@@ -47,7 +47,7 @@ pub(super) fn column<'a>(p: &'static Palette, chat: &Chat, room: Room) -> Part<'
         .align(AlignItems::START)
         .kids([
             icon(Symbol::Shield, 17.).mt(2.),
-            text("Only linked sessions are visible here. Messages require your review.").grow(),
+            text("Review Geni assignments here. Agents can message each other directly.").grow(),
         ]);
     // The margins of the parts below each other overlap.
     block()

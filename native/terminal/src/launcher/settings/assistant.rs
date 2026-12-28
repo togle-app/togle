@@ -446,7 +446,7 @@ fn access<'a>(around: &Around<'_>) -> Block<'a, Press> {
             (words.to_owned(), set)
         });
         let row = Row::new("Worker access");
-        let row = row.note("Messages and invitations always require review.");
+        let row = row.note("Controls Geni assignments. Agents can still message each other.");
         block = block.line(row.pick(chosen, options.into()));
     }
     block.line(Row::new("Phone access").button(link("Devices", Section::Devices)))

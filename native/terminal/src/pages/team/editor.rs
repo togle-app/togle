@@ -144,9 +144,7 @@ pub fn child(key: &str) -> Id {
 /// The line under the heading of the child sessions.
 fn hint(chosen: usize, editing: bool, problem: bool) -> &'static str {
     match () {
-        () if chosen > 0 => {
-            "Geni can read each selected session. You review messages before sending."
-        }
+        () if chosen > 0 => "Geni can read these sessions. Review assignments before sending.",
         () if editing && !problem => {
             "This device can’t see the remaining children. You can add another here."
         }
@@ -623,7 +621,7 @@ fn rights<'a>(form: Fields, tiny: bool, name: &str, reads: bool) -> Part<'a> {
 }
 
 /// The rights that someone can give.
-const ACCESS: [&str; 2] = ["Read & message", "Read only"];
+const ACCESS: [&str; 2] = ["Read & assign", "Read only"];
 /// `scroll-margin` of a new child, without the 3 px that egui keeps itself.
 const ROOM: f32 = 12.;
 

@@ -527,7 +527,7 @@ fn geni<'a>(scene: Scene, typed: &'a mut Typed) -> Page<'a> {
         )
         .line(
             Row::new("Worker access")
-                .note("Messages and invitations always require review.")
+                .note("Controls Geni assignments. Agents can still message each other.")
                 .pick(Some(0), names(&["Ask first", "Read only"])),
         )
         .line(Row::new("Phone access").button(words(Look::Text, "Devices")));

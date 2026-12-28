@@ -6,7 +6,7 @@ use super::{Dock, PICTURES, dropped, keeps_draft};
 use crate::{
     chat::{
         Asked, ChatPanel, Pressed, Request, Reveal, Wants, images, provider, requests, sending,
-        thread::{Thread, before, kept_back},
+        thread::{Thread, agent_notice, before, kept_back},
     },
     tasks::{About, Answered, REPLY_HINT, heading_brief},
 };
@@ -51,6 +51,9 @@ fn uncertain(thread: Thread<'_>, row: &QueuedMessage) -> Option<Uncertain> {
     let dismiss = connected.then_some(("Dismiss", Next::Forget));
     if let Some(receipt) = row.legacy_receipt {
         return Some((before(receipt), dismiss.into_iter().collect()));
+    }
+    if let Some(why) = agent_notice(row) {
+        return Some((why, dismiss.into_iter().collect()));
     }
     if let Some(why) = kept_back(row) {
         let edit = connected.then_some(("Edit", Next::Edit));
@@ -169,6 +172,7 @@ fn turns<'a>(
         talk.add(
             ui,
             Spoken {
+                sender: row.sender.as_deref(),
                 pictures: (!row.images.is_empty()).then(|| {
                     let wide = images::said_width(ui, &row.images);
                     (wide, Box::new(draw) as page::Slot<'_>)

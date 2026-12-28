@@ -14,27 +14,30 @@ use std::{
 };
 use togle_session::{
     Action, GroupChange, Reply,
-    collab::{EMPTY, STEPS, TOO_LONG},
+    collab::{EMPTY, TOO_LONG},
     team::{Child, Link, Request as Team, Response as Told, Settings},
 };
 
-const TEST: &str = "server::geni_sessions::partners::tests::sessions_work_only_as_a_person_allowed";
+const TEST: &str =
+    "server::geni_sessions::partners::tests::workspace_messages_are_separate_from_private_progress";
 
 #[test]
-fn sessions_work_only_as_a_person_allowed() -> Result<()> {
+fn workspace_messages_are_separate_from_private_progress() -> Result<()> {
     rehearse(TEST, |root| {
         crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
         let mut desk = Desk::new(root)?;
-        nothing_works_until_a_person_allows_it(&mut desk);
-        let (one, two) = a_right_says_what_works(&mut desk);
+        discovery_does_not_expose_private_progress(&mut desk);
+        let (one, two) = progress_is_shared_separately(&mut desk);
         a_message_arrives_once(&mut desk, one, two);
         nothing_is_typed_that_is_not_noted(&mut desk, one, two);
         an_answer_goes_back_and_nowhere_else(&mut desk, one, two);
-        a_right_that_ends_takes_the_message_along(&mut desk, one, two);
-        read_only_for_all_stops_messages(&mut desk, one, two);
-        a_geni_session_uses_its_links_and_no_more(&mut desk, one);
+        ambiguous_delivery_can_be_answered_only_by_the_recipient(&mut desk, one, two);
+        one_wake_serves_multiple_senders(&mut desk, one, two);
+        ending_progress_keeps_the_conversation(&mut desk, one, two);
+        worker_settings_do_not_block_agent_messages(&mut desk, one, two);
+        geni_links_manage_work_and_progress_only(&mut desk, one);
         a_coordinator_link_and_an_independent_reverse_grant(&mut desk);
-        reading_through_the_tool_does_not_start_the_count_again(&mut desk, one, two);
+        long_exchanges_have_no_turn_limit(&mut desk, one, two);
         new_agents_start_without_the_tools(&mut desk, one, two);
         a_deleted_session_is_like_none(&mut desk, one, two)?;
         a_new_host_knows_what_was_sent(desk, root)?;
@@ -118,8 +121,41 @@ fn until_received(desk: &mut Desk, me: u64, message: &str) {
     while receipt(desk, me, message) != Receipt::Received {
         assert!(started.elapsed() < Duration::from_secs(20), "Not received");
         queues_go_on(desk);
+        let target = desk
+            .host
+            .leading
+            .partners
+            .book
+            .letter(message)
+            .unwrap()
+            .unwrap()
+            .letter
+            .to
+            .key
+            .session;
+        check_when_prompted(desk, target, message);
         thread::sleep(Duration::from_millis(40));
     }
+}
+
+/// A fake CLI cannot execute an MCP call. Make the same authenticated
+/// pickup a real agent makes only after seeing the fixed prompt.
+pub(super) fn check_when_prompted(desk: &mut Desk, to: u64, id: &str) -> bool {
+    desk.host.settle_letters().unwrap();
+    let item = desk.host.leading.partners.book.letter(id).unwrap().cloned();
+    let Some(item) = item else {
+        return false;
+    };
+    if item.letter.receipt == Receipt::Received {
+        return true;
+    }
+    if item.wake != Wake::Prompted {
+        return false;
+    }
+    assert_eq!(item.letter.receipt, Receipt::Waiting);
+    let (_, got) = mail(desk, to);
+    got.iter()
+        .any(|msg| msg.message == id && msg.new && msg.text == item.letter.text)
 }
 
 fn allow(desk: &mut Desk, from: u64, to: u64, right: Option<Right>) -> Response {
@@ -207,13 +243,15 @@ fn agent(desk: &mut Desk) -> u64 {
     id
 }
 
-fn nothing_works_until_a_person_allows_it(desk: &mut Desk) {
+fn discovery_does_not_expose_private_progress(desk: &mut Desk) {
     let (one, two) = (agent(desk), agent(desk));
     assert!(desk.host.cli[&one].has_tools());
-    assert!(seen(desk, one).is_empty());
-    let unknown = no(send(desk, one, two, "Hello", "a"));
-    assert_eq!(unknown, UNKNOWN);
-    assert_eq!(no(send(desk, one, 9_999, "Hello", "a")), unknown);
+    let peers = seen(desk, one);
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].id, name(&Key::here(two)));
+    assert!(!peers[0].can_read_progress);
+    assert_eq!(peers[0].may, Right::Send);
+    assert_eq!(no(send(desk, one, 9_999, "Hello", "a")), UNKNOWN);
     let progress = |to: u64| Call::ReadProgress {
         session: name(&Key::here(to)),
         cursor: None,
@@ -221,7 +259,7 @@ fn nothing_works_until_a_person_allows_it(desk: &mut Desk) {
     assert_eq!(no(tool(desk, one, progress(two))), UNKNOWN);
     assert_eq!(no(tool(desk, one, progress(9_999))), UNKNOWN);
     assert_eq!(no(send(desk, one, one, "Hello", "a")), SELF);
-    // The window offers the other one and says that nothing is allowed.
+    // The progress-sharing UI still shows no shared history.
     let view = open(desk, one);
     assert!(view.tools && !view.no_tools && view.partners.is_empty());
     let others: Vec<_> = view
@@ -239,7 +277,10 @@ fn nothing_works_until_a_person_allows_it(desk: &mut Desk) {
     let personal = desk.personal.clone();
     let other = desk.agent(&personal);
     desk.rests(other);
-    assert_eq!(no(send(desk, one, other, "Hello", "a")), UNKNOWN);
+    let asked = gone(send(desk, one, other, "Check this folder", "a"));
+    until_received(desk, one, &asked.message);
+    assert_eq!(no(tool(desk, one, progress(other))), UNKNOWN);
+    assert_eq!(no(tool(desk, other, progress(one))), UNKNOWN);
     let view = open(desk, one);
     let mut accounts: Vec<_> = view.others.iter().map(|row| row.account.clone()).collect();
     accounts.sort();
@@ -255,7 +296,7 @@ fn nothing_works_until_a_person_allows_it(desk: &mut Desk) {
     }
 }
 
-fn a_right_says_what_works(desk: &mut Desk) -> (u64, u64) {
+fn progress_is_shared_separately(desk: &mut Desk) -> (u64, u64) {
     let (one, two) = (agent(desk), agent(desk));
     assert_eq!(allow(desk, one, two, Some(Right::Read)), Response::Done);
     let sessions = seen(desk, one);
@@ -263,9 +304,13 @@ fn a_right_says_what_works(desk: &mut Desk) -> (u64, u64) {
     assert_eq!(sessions[0].id, name(&Key::here(two)));
     assert_eq!(
         (sessions[0].may, sessions[0].can_reply),
-        (Right::Read, true)
+        (Right::Send, true)
     );
-    assert!(seen(desk, two).is_empty(), "It holds in one direction.");
+    assert!(sessions[0].can_read_progress);
+    assert!(
+        !seen(desk, two)[0].can_read_progress,
+        "Progress is directional."
+    );
     desk.types(two, "The export works again");
     wrote(desk, two, "The export works again");
     let progress = Call::ReadProgress {
@@ -273,7 +318,8 @@ fn a_right_says_what_works(desk: &mut Desk) -> (u64, u64) {
         cursor: None,
     };
     assert!(matches!(tool(desk, one, progress), Answer::Progress(_)));
-    assert_eq!(no(send(desk, one, two, "Hello", "a")), READ_ONLY);
+    let asked = gone(send(desk, one, two, "Hello", "a"));
+    until_received(desk, one, &asked.message);
     assert_eq!(allow(desk, one, two, Some(Right::Send)), Response::Done);
     assert_eq!(seen(desk, one)[0].may, Right::Send);
     let view = open(desk, two);
@@ -295,11 +341,20 @@ fn a_message_arrives_once(desk: &mut Desk, one: u64, two: u64) {
     assert_eq!(no(send(desk, one, two, "  ", "b")), EMPTY);
     assert_eq!(no(send(desk, one, two, &"a".repeat(3_001), "b")), TOO_LONG);
     let text = everything(desk, two);
-    assert_eq!(text.matches("Is the export ready?").count(), 1, "{text}");
+    assert!(text.contains(WAKE), "{text}");
     assert!(
-        text.contains("An agent wrote it, not the person."),
+        !text.contains("Is the export ready?") && !text.contains(&first.message),
         "{text}"
     );
+    let (_, messages) = mail(desk, two);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m.text == "Is the export ready?")
+            .count(),
+        1
+    );
+    assert!(messages.iter().all(|m| !m.new));
     // Only the two of them know about it.
     let three = agent(desk);
     let (sent, received) = mail(desk, three);
@@ -314,8 +369,9 @@ fn a_message_arrives_once(desk: &mut Desk, one: u64, two: u64) {
 fn an_answer_goes_back_and_nowhere_else(desk: &mut Desk, one: u64, two: u64) {
     let asked = gone(send(desk, one, two, "Which tests failed?", "tests-1"));
     until_received(desk, one, &asked.message);
-    // It may answer without a right of its own, and write nothing else.
-    assert_eq!(no(send(desk, two, one, "Hello", "a")), UNKNOWN);
+    // It may reply or start a new conversation, but only with its own identity.
+    let direct = gone(send(desk, two, one, "Hello", "a"));
+    until_received(desk, two, &direct.message);
     let answer = gone(reply(desk, two, &asked.message, "Two of them.", "r-1"));
     until_received(desk, two, &answer.message);
     let (_, received) = mail(desk, one);
@@ -324,15 +380,9 @@ fn an_answer_goes_back_and_nowhere_else(desk: &mut Desk, one: u64, two: u64) {
     assert!(!got.new && got.text == "Two of them.");
     let again = gone(reply(desk, two, &asked.message, "Two of them.", "r-1"));
     assert_eq!(again.message, answer.message);
-    // The agent writes its record a moment after it took the message.
-    let started = Instant::now();
-    while !log(desk, one).contains("Two of them.") {
-        assert!(started.elapsed() < Duration::from_secs(20), "Not written");
-        thread::sleep(Duration::from_millis(40));
-    }
-    desk.rests(one);
     // A receipt wakes nobody. It is there when the other one looks.
-    wrote(desk, one, "Two of them.");
+    desk.rests(one);
+    assert!(!log(desk, one).contains("Two of them."));
     let before = everything(desk, one);
     let thanks = gone(reply(desk, two, &asked.message, "Thanks!", "r-2"));
     assert_eq!(thanks.receipt, Receipt::Waiting);
@@ -346,12 +396,72 @@ fn an_answer_goes_back_and_nowhere_else(desk: &mut Desk, one: u64, two: u64) {
     );
     assert_eq!(log(desk, one), before);
     assert!(!everything(desk, one).contains("Thanks!"));
-    gone(reply(desk, two, &asked.message, "A third one.", "r-3"));
-    assert_eq!(
-        no(reply(desk, two, &asked.message, "And more.", "r-4")),
-        ANSWERED
-    );
+    let third = gone(reply(desk, two, &asked.message, "A third one.", "r-3"));
+    until_received(desk, two, &third.message);
+    let fourth = gone(reply(desk, two, &asked.message, "And more.", "r-4"));
+    until_received(desk, two, &fourth.message);
     desk.rests(one);
+}
+
+fn ambiguous_delivery_can_be_answered_only_by_the_recipient(desk: &mut Desk, one: u64, two: u64) {
+    let sent = gone(send(desk, one, two, "Read board", "lost-ack"));
+    until_received(desk, one, &sent.message);
+    // A legacy write that actually reached the agent lost its receipt.
+    let book = &mut desk.host.leading.partners.book;
+    book.edit(&sent.message, |kept| {
+        kept.wake = Wake::Legacy;
+        kept.letter.receipt = Receipt::Unknown;
+    })
+    .unwrap();
+    let previous = everything(desk, two);
+    let ambiguous = mail(desk, two)
+        .1
+        .into_iter()
+        .find(|row| row.message == sent.message)
+        .unwrap();
+    assert!(!ambiguous.new && ambiguous.unconfirmed && ambiguous.text.is_empty());
+    let other = agent(desk);
+    assert_eq!(
+        no(reply(
+            desk,
+            other,
+            &sent.message,
+            "Wrong recipient",
+            "bad-id"
+        )),
+        UNKNOWN_MESSAGE
+    );
+    assert_eq!(receipt(desk, one, &sent.message), Receipt::Unknown);
+    let answer = gone(reply(desk, two, &sent.message, "Board checked", "ack-ok"));
+    let again = gone(reply(desk, two, &sent.message, "Board checked", "ack-ok"));
+    assert_eq!(again.message, answer.message);
+    assert_eq!(receipt(desk, one, &sent.message), Receipt::Received);
+    until_received(desk, two, &answer.message);
+    assert_eq!(previous, log(desk, two), "No repeat of the original");
+    desk.host.cli.remove(&other);
+}
+
+fn one_wake_serves_multiple_senders(desk: &mut Desk, one: u64, two: u64) {
+    let other = agent(desk);
+    let before = everything(desk, two).matches(WAKE).count();
+    let first = gone(send(desk, one, two, "First task", "queued-a"));
+    let second = gone(send(desk, other, two, "Second task", "queued-b"));
+    let third = gone(send(desk, one, two, "Third task", "queued-c"));
+    assert!(second.note.as_deref().unwrap().contains("earlier"));
+    until_received(desk, one, &first.message);
+    assert_eq!(receipt(desk, other, &second.message), Receipt::Received);
+    assert_eq!(receipt(desk, one, &third.message), Receipt::Received);
+    let text = everything(desk, two);
+    assert_eq!(text.matches(WAKE).count(), before + 1);
+    assert!(
+        !text.contains("First task")
+            && !text.contains("Second task")
+            && !text.contains("Third task")
+    );
+    let msgs = mail(desk, two).1;
+    let last: Vec<_> = msgs.iter().rev().take(3).map(|r| r.text.as_str()).collect();
+    assert_eq!(last, ["Third task", "Second task", "First task"]);
+    desk.host.cli.remove(&other);
 }
 
 /// The messages with their senders and counts cannot be saved meanwhile.
@@ -384,60 +494,29 @@ fn nothing_is_typed_that_is_not_noted(desk: &mut Desk, one: u64, two: u64) {
     // It never went out, so the same id works now.
     let sent = gone(send(desk, one, two, "This one is noted", "noted-1"));
     until_received(desk, one, &sent.message);
-    wrote(desk, two, "This one is noted");
+    assert!(!log(desk, two).contains("This one is noted"));
     let saved = Book::new(desk.host.leading.partners.book.root())
         .next_step(&Key::here(one), &Key::here(two))
         .unwrap();
     assert_eq!(saved.0, before + 1);
 }
 
-fn a_right_that_ends_takes_the_message_along(desk: &mut Desk, one: u64, two: u64) {
-    // A question of the agent takes the place of its prompt.
+fn ending_progress_keeps_the_conversation(desk: &mut Desk, one: u64, two: u64) {
     desk.types(two, "trust");
     desk.asks(two);
-    let waits = gone(send(desk, one, two, "Delete the branch", "late-1"));
+    let waits = gone(send(desk, one, two, "Check the branch", "late-1"));
     assert_eq!(waits.receipt, Receipt::Waiting);
+    assert!(waits.note.is_some());
+    assert!(open(desk, one).waiting.contains_key(&waits.message));
     assert_eq!(allow(desk, one, two, None), Response::Done);
-    assert_eq!(receipt(desk, one, &waits.message), Receipt::Withdrawn);
-    assert_eq!(no(send(desk, one, two, "Hello", "late-2")), UNKNOWN);
+    assert!(!seen(desk, one)[0].can_read_progress);
+    assert_eq!(receipt(desk, one, &waits.message), Receipt::Waiting);
+    assert!(mail(desk, two).1.last().unwrap().new);
+    assert!(!mail(desk, two).1.last().unwrap().new);
+    assert_eq!(receipt(desk, one, &waits.message), Receipt::Received);
     desk.types(two, "yes");
     wrote(desk, two, "confirmation yes");
-    assert!(!everything(desk, two).contains("Delete the branch"));
-
-    // The same when it is not running at that moment.
-    assert_eq!(allow(desk, one, two, Some(Right::Send)), Response::Done);
-    desk.types(two, "trust");
-    desk.asks(two);
-    let waits = gone(send(desk, one, two, "Delete the tag", "late-3"));
-    assert_eq!(waits.receipt, Receipt::Waiting);
-    let journal = desk.host.cli.remove(&two).unwrap();
-    assert_eq!(allow(desk, one, two, None), Response::Done);
-    assert_eq!(receipt(desk, one, &waits.message), Receipt::Withdrawn);
-    desk.host.cli.insert(two, journal);
-    desk.host.tick_partners();
-    desk.types(two, "yes");
-    assert!(!everything(desk, two).contains("Delete the tag"));
-
-    // The agent takes something in while the right ends and comes back.
-    assert_eq!(allow(desk, one, two, Some(Right::Send)), Response::Done);
-    desk.types(two, "trust");
-    desk.asks(two);
-    let waits = gone(send(desk, one, two, "Delete the fork", "late-4"));
-    assert_eq!(waits.receipt, Receipt::Waiting);
-    let busy = |desk: &Desk, on| desk.host.cli[&two].busy.store(on, Ordering::Relaxed);
-    busy(desk, true);
-    assert_eq!(allow(desk, one, two, None), Response::Done);
-    assert_eq!(allow(desk, one, two, Some(Right::Send)), Response::Done);
-    assert_eq!(receipt(desk, one, &waits.message), Receipt::Waiting);
-    busy(desk, false);
-    let started = Instant::now();
-    while receipt(desk, one, &waits.message) != Receipt::Withdrawn {
-        assert!(started.elapsed() < Duration::from_secs(20), "Still there");
-        thread::sleep(Duration::from_millis(20));
-    }
-    desk.types(two, "yes");
-    queues_go_on(desk);
-    assert!(!everything(desk, two).contains("Delete the fork"));
+    assert!(!everything(desk, two).contains("Check the branch"));
 
     // The other session can also read its mail while it waits.
     assert_eq!(allow(desk, one, two, Some(Right::Send)), Response::Done);
@@ -452,7 +531,7 @@ fn a_right_that_ends_takes_the_message_along(desk: &mut Desk, one: u64, two: u64
     assert!(!everything(desk, two).contains("Read this first"));
 }
 
-fn read_only_for_all_stops_messages(desk: &mut Desk, one: u64, two: u64) {
+fn worker_settings_do_not_block_agent_messages(desk: &mut Desk, one: u64, two: u64) {
     let workers = |desk: &mut Desk, read_only| {
         let request = Team::Workers {
             read_only: Some(read_only),
@@ -463,21 +542,20 @@ fn read_only_for_all_stops_messages(desk: &mut Desk, one: u64, two: u64) {
     desk.asks(two);
     let pending = gone(send(desk, one, two, "Wait for approval", "ro-pending"));
     assert_eq!(pending.receipt, Receipt::Waiting);
-    // No background tick or tool read happens between these two choices.
     workers(desk, true);
+    assert_eq!(receipt(desk, one, &pending.message), Receipt::Waiting);
+    assert!(mail(desk, two).1.last().unwrap().new);
+    let next = gone(send(desk, one, two, "Hello", "ro-1"));
+    assert!(mail(desk, two).1.last().unwrap().new);
+    assert_eq!(receipt(desk, one, &next.message), Receipt::Received);
+    assert_eq!(seen(desk, one)[0].may, Right::Send);
+    assert!(!open(desk, one).read_only);
     workers(desk, false);
-    assert_eq!(receipt(desk, one, &pending.message), Receipt::Withdrawn);
     desk.types(two, "yes");
     assert!(!everything(desk, two).contains("Wait for approval"));
-    workers(desk, true);
-    assert_eq!(no(send(desk, one, two, "Hello", "ro-1")), READ_ONLY);
-    assert_eq!(seen(desk, one)[0].may, Right::Read);
-    assert!(open(desk, one).read_only);
-    workers(desk, false);
-    assert_eq!(seen(desk, one)[0].may, Right::Send);
 }
 
-fn a_geni_session_uses_its_links_and_no_more(desk: &mut Desk, one: u64) {
+fn geni_links_manage_work_and_progress_only(desk: &mut Desk, one: u64) {
     let children: Vec<Child> = vec![
         desk.child("Fix the export", false),
         desk.child("Review the export", true),
@@ -492,10 +570,16 @@ fn a_geni_session_uses_its_links_and_no_more(desk: &mut Desk, one: u64) {
         desk.rests(id);
     }
     let sessions = seen(desk, lead);
-    let rights: Vec<_> = sessions.iter().map(|seen| seen.may).collect();
-    assert_eq!(rights, [Right::Send, Right::Read]);
-    assert_eq!(no(send(desk, lead, reads, "Hello", "g-0")), READ_ONLY);
-    assert_eq!(no(send(desk, lead, one, "Hello", "g-0")), UNKNOWN);
+    for id in [writes, reads, one] {
+        let row = sessions
+            .iter()
+            .find(|r| r.id == name(&Key::here(id)))
+            .unwrap();
+        assert_eq!(row.may, Right::Send);
+        assert_eq!(row.can_read_progress, id != one);
+    }
+    let check = gone(send(desk, lead, reads, "How is the review?", "g-0"));
+    until_received(desk, lead, &check.message);
     // A person can only change its links.
     let response = allow(desk, lead, one, Some(Right::Send));
     assert_eq!(
@@ -504,51 +588,22 @@ fn a_geni_session_uses_its_links_and_no_more(desk: &mut Desk, one: u64) {
             text: BY_LEAD.into()
         }
     );
-    // What it sends waits for the person, as in its window.
-    let review = Receipt::Held { why: Hold::Review };
-    let held = gone(send(desk, lead, writes, "Run the checks", "g-1"));
-    assert_eq!(held.receipt, review);
-    let Response::Held { letters } = desk.host.session_partners(Request::Held) else {
-        panic!("Expected what waits");
-    };
-    assert_eq!(letters.len(), 1);
-    let decide = |message: &str, send| Request::Decide {
-        message: message.into(),
-        send,
-    };
-    let response = desk.host.session_partners(decide(&held.message, true));
-    assert_eq!(response, Response::Done);
-    until_received(desk, lead, &held.message);
-    let twice = desk.host.session_partners(decide(&held.message, true));
-    assert!(matches!(twice, Response::Refused { .. }));
-    let held = gone(send(desk, lead, writes, "Delete everything", "g-2"));
-    let response = desk.host.session_partners(decide(&held.message, false));
-    assert_eq!(response, Response::Done);
-    assert_eq!(
-        receipt(desk, lead, &held.message),
-        Receipt::Refused {
-            text: NOT_SENT.into()
-        }
-    );
-    assert!(!everything(desk, writes).contains("Delete everything"));
-    // Its child answers without a grant.
-    let (_, received) = mail(desk, writes);
-    let asked = received.last().unwrap().message.clone();
-    let answer = gone(reply(desk, writes, &asked, "All passed.", "g-3"));
+    // The separate agent channel neither controls linked work nor reads
+    // private history. Its messages need no input from the person.
+    let request = gone(send(desk, lead, writes, "Run the checks", "g-1"));
+    until_received(desk, lead, &request.message);
+    let response = desk.host.session_partners(Request::Held);
+    assert_eq!(response, Response::Held { letters: vec![] });
+    let answer = gone(reply(desk, writes, &request.message, "All passed.", "g-3"));
     until_received(desk, writes, &answer.message);
-    // Replying to a child still sends work on behalf of the coordinator.
-    // Neither a direct reply nor a receipt flag can bypass its review.
-    let follow = gone(reply(desk, lead, &answer.message, "Now publish", "g-5"));
-    assert_eq!(follow.receipt, review);
-    let silent = Call::Reply {
-        message: answer.message,
-        text: "Another instruction".into(),
-        id: "g-6".into(),
-        only_receipt: true,
-    };
-    assert_eq!(gone(tool(desk, lead, silent)).receipt, review);
-    assert!(!everything(desk, writes).contains("Now publish"));
-    // While it is paused it uses nobody.
+    let follow = gone(reply(
+        desk,
+        lead,
+        &answer.message,
+        "Good. Check output.",
+        "g-5",
+    ));
+    until_received(desk, lead, &follow.message);
     let revision = desk.view(lead).lead.revision;
     let pause = Team::Pause {
         lead,
@@ -556,12 +611,18 @@ fn a_geni_session_uses_its_links_and_no_more(desk: &mut Desk, one: u64) {
         paused: true,
     };
     assert_eq!(desk.ask(pause), Told::Done);
-    assert!(seen(desk, lead).is_empty());
-    assert_eq!(no(send(desk, lead, writes, "Hello", "g-4")), UNKNOWN);
-    let late = desk.host.session_partners(decide(&follow.message, true));
-    assert!(matches!(late, Response::Refused { .. }));
-    assert_eq!(receipt(desk, lead, &follow.message), Receipt::Withdrawn);
-    assert!(!everything(desk, writes).contains("Now publish"));
+    assert!(seen(desk, lead).iter().all(|r| !r.can_read_progress));
+    assert_eq!(
+        no(tool(
+            desk,
+            lead,
+            Call::ReadProgress {
+                session: name(&Key::here(writes)),
+                cursor: None,
+            }
+        )),
+        UNKNOWN
+    );
     let rows = open(desk, writes).partners;
     assert!(rows[0].by_lead && rows[0].lets == Some(Right::Send));
 }
@@ -600,65 +661,60 @@ fn a_coordinator_link_and_an_independent_reverse_grant(desk: &mut Desk) {
     assert_eq!(allow(desk, child, lead, None), Response::Done);
     assert_eq!(row(desk, lead), (read, None));
     assert_eq!(row(desk, child), (None, read));
-    assert!(seen(desk, child).is_empty());
-    assert_eq!(seen(desk, lead)[0].may, Right::Read);
+    assert!(seen(desk, child).iter().all(|r| !r.can_read_progress));
+    let sessions = seen(desk, lead);
+    let child = sessions
+        .iter()
+        .find(|r| r.id == name(&Key::here(child)))
+        .unwrap();
+    assert_eq!(child.may, Right::Send);
+    assert!(child.can_read_progress);
 }
 
 /// Both agents ask something, so no message comes into a chat. They read each
 /// one with `check_messages` and write a new message instead of an answer.
-fn reading_through_the_tool_does_not_start_the_count_again(desk: &mut Desk, one: u64, two: u64) {
+fn long_exchanges_have_no_turn_limit(desk: &mut Desk, one: u64, two: u64) {
     for id in [one, two] {
         desk.rests(id);
         desk.types(id, "trust");
         desk.asks(id);
     }
-    // A choice of the person begins it again.
-    for (from, to) in [(one, two), (two, one)] {
-        assert_eq!(allow(desk, from, to, Some(Right::Send)), Response::Done);
-    }
-    let held = Receipt::Held { why: Hold::Chain };
     let (mut from, mut to) = (one, two);
-    for step in 1..=2 * STEPS {
-        let sent = gone(send(desk, from, to, "And you?", &format!("poll-{step}")));
+    let mut previous: Option<String> = None;
+    let mut first = String::new();
+    for step in 1..=72 {
+        let own = format!("poll-{step}");
+        let sent = gone(match previous {
+            None => send(desk, from, to, "And you?", &own),
+            Some(id) => reply(desk, from, &id, "And you?", &own),
+        });
         assert_eq!(sent.receipt, Receipt::Waiting, "Message {step}");
         let (_, received) = mail(desk, to);
         assert!(received.last().unwrap().new);
+        if step == 1 {
+            first = sent.message.clone();
+        }
+        previous = Some(sent.message);
         (from, to) = (to, from);
     }
-    let mut stopped = Vec::new();
-    for (from, to) in [(one, two), (two, one)] {
-        let sent = gone(send(desk, from, to, "And you?", "poll-more"));
-        assert_eq!(sent.receipt, held);
-        stopped.push(sent.message);
-    }
-    // An answer to the first message is as far along.
-    let mut letters = desk.host.leading.partners.book.letters().unwrap().iter();
-    let first = letters.find(|kept| kept.own == "poll-1").unwrap();
-    let first = first.letter.id.clone();
-    let answer = gone(reply(desk, two, &first, "Once more", "poll-r"));
-    assert_eq!(answer.receipt, held);
-    stopped.push(answer.message);
-    // A third session is another pair, and its person changes nothing here.
-    let three = agent(desk);
-    assert_eq!(allow(desk, one, three, Some(Right::Read)), Response::Done);
-    desk.host.cli[&three].person_acts();
-    let sent = gone(send(desk, one, two, "And you?", "poll-other"));
-    assert_eq!(sent.receipt, held);
-    stopped.push(sent.message);
-    assert_eq!(allow(desk, one, three, None), Response::Done);
-    desk.host.cli.remove(&three);
-    for message in stopped {
-        let decide = Request::Decide {
-            message,
-            send: false,
-        };
-        assert_eq!(desk.host.session_partners(decide), Response::Done);
-    }
-    // The person writes to one of the two.
-    desk.host.cli[&two].person_acts();
-    let sent = gone(send(desk, one, two, "And you?", "poll-again"));
-    assert_eq!(sent.receipt, Receipt::Waiting);
-    mail(desk, two);
+    // A late, ambiguous result from an old CLI must not be hidden by an
+    // otherwise healthy and busy conversation. It never repeats the text.
+    desk.host
+        .leading
+        .partners
+        .book
+        .edit(&first, |kept| {
+            kept.letter.receipt = Receipt::Unknown;
+            kept.wake = Wake::Legacy;
+        })
+        .unwrap();
+    assert!(
+        mail(desk, two)
+            .1
+            .iter()
+            .any(|m| m.message == first && !m.new && m.unconfirmed && m.text.is_empty())
+    );
+    assert_eq!(receipt(desk, one, &first), Receipt::Unknown);
     for id in [one, two] {
         desk.types(id, "yes");
         assert!(!everything(desk, id).contains("And you?"));
@@ -674,6 +730,11 @@ fn new_agents_start_without_the_tools(desk: &mut Desk, one: u64, two: u64) {
     let late = agent(desk);
     assert!(!desk.host.cli[&late].has_tools());
     assert!(!open(desk, late).tools);
+    assert_eq!(
+        no(send(desk, one, late, "Do not type this", "no-tool")),
+        NO_INBOX
+    );
+    assert!(!everything(desk, late).contains("Do not type this"));
     desk.host.cli.remove(&late);
     assert!(open(desk, one).tools);
     assert_eq!(seen(desk, one)[0].id, name(&Key::here(two)));

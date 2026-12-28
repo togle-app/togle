@@ -12,9 +12,6 @@ pub const MEMBERS: usize = 6;
 pub const TEXT: usize = 3_000;
 /// Posts in one answer. `Request::Earlier` reads the ones before.
 pub const PAGE: usize = 60;
-/// Deliveries between sessions for one message of the person, in the whole
-/// room and with every reply. The next one waits for the person.
-pub const DELIVERIES: u32 = 8;
 /// What a member gets of the posts that it missed, in letters.
 pub const MISSED: usize = 3_000;
 
@@ -27,15 +24,14 @@ pub const TOO_MANY: &str = "Add up to 6 sessions to the room.";
 pub const EMPTY: &str = "Write a message first.";
 pub const TOO_LONG: &str = "Shorten the message to 3,000 characters or fewer.";
 
-/// How the messages of other sessions reach one member. It counts for the
-/// goal that the room has now, and a new goal sets it back to `Review`.
+/// How messages reach a member. A legacy explicit review stays in effect.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Handoff {
     /// Each one waits for the person.
-    #[default]
     Review,
-    /// They go on by themselves until `DELIVERIES` is used up.
+    /// Members exchange messages until the room is paused.
+    #[default]
     Automatic,
 }
 
@@ -71,9 +67,13 @@ pub struct Room {
     pub posts: Vec<Post>,
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub earlier: bool,
-    /// Deliveries between sessions that are left for the latest message of
-    /// the person.
+    /// Retained for older windows. Current hosts impose no turn limit.
+    #[serde(default = "unlimited")]
     pub left: u32,
+}
+
+fn unlimited() -> u32 {
+    u32::MAX
 }
 
 /// Who wrote a post, as it was called then.
@@ -146,7 +146,7 @@ pub enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hold {
-    /// `DELIVERIES` is used up.
+    /// An older host paused a conversation.
     Limit,
     /// The person wrote to that session after the question went in.
     Mixed,
@@ -321,7 +321,27 @@ mod tests {
         let mut far = seat(2);
         far.key.host = Some("server".into());
         assert_eq!(clean(vec![far], 1), Err(FAR));
-        assert_eq!(seat(2).handoff, Handoff::Review);
+        assert_eq!(seat(2).handoff, Handoff::Automatic);
+    }
+
+    #[test]
+    fn a_room_defaults_to_automatic_delivery_and_preserves_explicit_legacy_choices() {
+        let mut saved = serde_json::json!({
+            "lead": 1, "revision": 0, "goal": "Review", "paused": true,
+            "members": [], "posts": []
+        });
+        let room: Room = serde_json::from_value(saved.clone()).unwrap();
+        assert!(room.paused);
+        assert_eq!(room.left, u32::MAX);
+        saved["left"] = 0.into();
+        let old: Room = serde_json::from_value(saved).unwrap();
+        assert_eq!(old.left, 0);
+        let mut seat = serde_json::json!({"key": Key::here(2)});
+        let new: Seat = serde_json::from_value(seat.clone()).unwrap();
+        assert_eq!(new.handoff, Handoff::Automatic);
+        seat["handoff"] = "review".into();
+        let old: Seat = serde_json::from_value(seat).unwrap();
+        assert_eq!(old.handoff, Handoff::Review);
     }
 
     #[test]

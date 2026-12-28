@@ -93,6 +93,31 @@ impl Standing {
         (pass.membership() == from.membership).then_some((book, pass))
     }
 
+    /// A mailbox is scoped to the authenticated computer and this enrollment.
+    /// This never authorizes terminal input or a private progress read.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn agent_computer(&self, device: &str, joined: Option<u64>) -> bool {
+        let Some(own) = &self.joined else {
+            return false;
+        };
+        own.roster.trusted(device, self.at).is_some_and(|pass| {
+            matches!(
+                pass.role,
+                togle_native_reach::DeviceKind::Computer | togle_native_reach::DeviceKind::Server
+            ) && joined.is_none_or(|when| pass.membership() == when)
+        })
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn agent_folder(&self, device: &str, joined: Option<u64>) -> Option<SharedFolder> {
+        let from = FromDevice {
+            device: device.to_owned(),
+            membership: joined?,
+        };
+        let (book, pass) = self.pass(&from)?;
+        SharedFolder::for_peer(book, pass)
+    }
+
     pub fn has(&self, device: &str) -> bool {
         let joined = self.joined.as_ref();
         joined.is_some_and(|joined| joined.roster.trusted(device, self.at).is_some())

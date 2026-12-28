@@ -1,11 +1,9 @@
-//! Sessions that work together. An agent asks through its tools, and a person
-//! decides in the window. This is the one place that says what a session may
-//! do with another one, also for Geni sessions and for paired computers. The
-//! rules that need no running agent are in `geni::collab`.
+//! Agent messaging uses the workspace directory. The optional progress
+//! grants below control access to reports and chat history independently.
 use super::{Host, Known, now_millis, team, token};
 use crate::{
-    cli::partner::{Place, state_words},
-    geni::collab::{Book, Earlier, Kept},
+    cli::partner::{Place, WAKE, state_words},
+    geni::collab::{Book, Earlier, Kept, Wake},
 };
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -13,10 +11,9 @@ use std::{collections::BTreeMap, path::Path};
 use togle_session::{
     AgentGroups, PairedReply, Provider, SecretText,
     collab::{
-        ANSWERED, ANSWERS, Answer, BAD_ID, Browse, Call, FULL, Got, HELD, HELD_FULL, Hold, Letter,
-        NO_KEY, Partner, Party, READ_ONLY, Receipt, Request, Response, Right, SELF, SENDER, Seen,
-        Sent, UNKNOWN, UNKNOWN_MESSAGE, USED, View, check, clean, only_confirms, own_id,
-        with_header,
+        Answer, BAD_ID, Browse, Call, FULL, Got, Letter, NO_KEY, Partner, Party, READ_ONLY,
+        Receipt, Request, Response, Right, SELF, SENDER, Seen, Sent, UNKNOWN, UNKNOWN_MESSAGE,
+        USED, View, check, clean, only_confirms, own_id,
     },
     team::{Key, Receipt as Handed},
 };
@@ -34,6 +31,8 @@ mod wire;
 /// Messages in one answer of `check_messages`, and in the window.
 const RECENT: usize = 20;
 const SHOWN: usize = 40;
+const NO_INBOX: &str =
+    "This agent has no Togle message tools. Open a supported session with the tools enabled.";
 const STOPPED: &str = "That session is not running. The person can open it in Togle. Use the same id when you send the message again.";
 const NOT_SENT: &str = "The person did not send this message.";
 const NO_ANSWER: &str = "That message only confirmed something. It needs no answer.";
@@ -60,14 +59,14 @@ impl Desk {
     }
 }
 
-/// Another session that a session may use now.
+/// One address and the independent progress-sharing setting.
 #[derive(Clone, Debug)]
 struct Reach {
     party: Party,
     project: String,
     right: Right,
-    /// It follows from a Geni session.
-    by_lead: bool,
+    /// A separate, explicit permission for private progress and recent chat.
+    can_read_progress: bool,
 }
 
 /// The name of a session in the tools. It says nothing about sessions that
@@ -95,9 +94,21 @@ fn line(text: &str) -> String {
     team::cut(&crate::credentials::redacted(text, 240), 240)
 }
 
-fn sent(kept: &Kept) -> Sent {
+fn sent(kept: &Kept, host: &Host) -> Sent {
     let note = match &kept.letter.receipt {
         Receipt::Held { why } => Some(why.for_agent().to_owned()),
+        Receipt::Waiting if kept.letter.only_receipt => Some("Available through check_messages. This receipt does not wake the other session.".into()),
+        Receipt::Waiting if kept.mailbox_only => Some("Waiting for the receiving agent to check its messages.".into()),
+        Receipt::Waiting if kept.wake == Wake::Prompted => Some("The reminder reached the terminal. The agent has not checked its messages yet.".into()),
+        Receipt::Waiting if kept.wake == Wake::Unconfirmed => Some("The reminder was not confirmed. The message is safe in the agent’s mailbox.".into()),
+        Receipt::Waiting if kept.wake == Wake::Follows => Some("Waiting with earlier messages in the same mailbox.".into()),
+        Receipt::Waiting if kept.letter.to.key.host.is_none() => host.cli
+            .get(&kept.letter.to.key.session)
+            .and_then(|journal| journal.wait_reason(&origin(&kept.letter.id)))
+            .map(str::to_owned),
+        Receipt::Waiting if host.far_state(kept.letter.from.key.session, &kept.letter.to.key).2 => {
+            Some("Saved in the other agent’s mailbox. It receives this when it calls check_messages. Nothing was typed in its terminal.".into())
+        }
         Receipt::Sending => {
             Some("Its computer has not answered yet. Call check_messages later.".into())
         }
@@ -116,7 +127,8 @@ fn sent(kept: &Kept) -> Sent {
     }
 }
 
-/// Nobody sends while worker access is read only.
+/// Old Geni and progress grants retain their own control settings.
+#[cfg(feature = "reach-setup")]
 fn within(right: Right, read_only: bool) -> Right {
     if read_only { Right::Read } else { right }
 }
@@ -181,7 +193,9 @@ impl Host {
         match call {
             Call::ListSessions {} => self.list_partners(me),
             Call::ReadProgress { session, cursor } => {
-                let key = self.reach(me, &session)?.party.key;
+                let reach = self.reach(me, &session)?;
+                ensure!(reach.can_read_progress, UNKNOWN);
+                let key = reach.party.key;
                 match &key.host {
                     None => {
                         let journal = self.cli.get(&key.session).context(STOPPED)?;
@@ -200,6 +214,11 @@ impl Host {
             Call::CheckMessages { cursor } => self.check_mail(me, cursor),
             Call::Wait { ticket } => self.far_answer(me, &ticket),
         }
+    }
+
+    #[cfg(not(feature = "reach-setup"))]
+    fn member_now(&mut self, from: &Key) -> Result<bool> {
+        Ok(from.host.is_none())
     }
 
     #[cfg(not(feature = "reach-setup"))]
@@ -242,7 +261,9 @@ impl Host {
             Some(journal) => Some(&journal.session),
             None => self.saved.iter().find(|row| row.id == id),
         };
-        !groups.archived.contains(&id) && row.is_some_and(|row| row.agent_item())
+        !groups.archived.contains(&id)
+            && row.is_some_and(|row| row.agent_item() && !row.account_agent && row.cli.is_some())
+            && !self.is_account_agent(id)
     }
 
     fn party(&self, groups: &AgentGroups, id: u64) -> Option<(Party, String)> {
@@ -254,10 +275,19 @@ impl Host {
         !team.paused && self.control.rests().is_none() && !self.profile_hidden(lead)
     }
 
-    /// Everything that a session may use now, with the names of now.
+    /// Messages can be exchanged between ordinary live CLI roots, even when
+    /// their folders, profiles and projects differ. Never infer history access
+    /// from a session's presence here.
     fn reaches(&mut self, me: u64) -> Result<Vec<Reach>> {
-        let mut found = self.rights_of(me)?;
         let groups = self.groups.read()?.clone();
+        if !self.stands(&groups, me) {
+            return Ok(Vec::new());
+        }
+        let jobs = crate::server::active_sessions(&self.jobs);
+        if jobs.contains(&me) {
+            return Ok(Vec::new());
+        }
+        let mut found = self.rights_of(me)?;
         for reach in &mut found {
             let key = &reach.party.key;
             if key.host.is_none()
@@ -265,12 +295,32 @@ impl Host {
             {
                 (reach.party, reach.project) = now;
             }
+            reach.right = Right::Send;
         }
+        for &id in self.cli.keys() {
+            if id == me
+                || jobs.contains(&id)
+                || !self.stands(&groups, id)
+                || found.iter().any(|row| row.party.key == Key::here(id))
+            {
+                continue;
+            }
+            if let Some(known) = self.known_here(&groups, id).filter(|row| row.running) {
+                let (party, project) = named(known);
+                found.push(Reach {
+                    party,
+                    project,
+                    right: Right::Send,
+                    can_read_progress: false,
+                });
+            }
+        }
+        #[cfg(feature = "reach-setup")]
+        self.reaches_far(me, &mut found)?;
         Ok(found)
     }
 
-    /// The same with the names of the time when a person allowed it. A Geni
-    /// session has the rights of its links and no others.
+    /// Explicit progress grants and Geni links. Discovery never adds grants.
     fn rights_of(&mut self, me: u64) -> Result<Vec<Reach>> {
         let groups = self.groups.read()?.clone();
         if !self.stands(&groups, me) {
@@ -285,7 +335,7 @@ impl Host {
                         party: linked(link),
                         project: link.project.clone(),
                         right: of_link(link.read_only),
-                        by_lead: true,
+                        can_read_progress: true,
                     })
                     .collect()
             }
@@ -297,16 +347,12 @@ impl Host {
                         party: grant.to.clone(),
                         project: "Project".into(),
                         right: grant.right,
-                        by_lead: false,
+                        can_read_progress: true,
                     })
                     .collect()
             }
         };
-        #[cfg(feature = "reach-setup")]
-        self.reaches_far(me, &mut found)?;
-        let read_only = self.workers_read_only();
-        found.retain_mut(|reach| {
-            reach.right = within(reach.right, read_only);
+        found.retain(|reach| {
             let key = &reach.party.key;
             key.host.is_some() || key.session != me && self.stands(&groups, key.session)
         });
@@ -323,7 +369,8 @@ impl Host {
             .context(UNKNOWN)
     }
 
-    /// What one session may do with another one now. One of them runs here.
+    /// The receiving computer rechecks a caller's progress grant separately.
+    #[cfg(feature = "reach-setup")]
     fn right_between(&mut self, from: &Key, to: &Key) -> Result<Option<Right>> {
         if from.host.is_none() {
             let reaches = self.rights_of(from.session)?;
@@ -338,36 +385,31 @@ impl Host {
         Ok(right.map(|right| within(right, self.workers_read_only())))
     }
 
-    /// An answer follows the right of the first message that it goes back to.
+    /// A message is addressed to two immutable session IDs. Revocation is
+    /// checked on both hosts. An old progress grant or an arbitrarily long
+    /// reply chain has no bearing on whether a message can still arrive.
     fn still_allowed(&mut self, letter: &Letter) -> Result<bool> {
-        // A reply must not give a coordinator a way to contact an unlinked
-        // session. Recheck the link before releasing a message from review.
-        if letter.answers.is_some()
-            && letter.from.key.host.is_none()
-            && self.leading.book.lead(letter.from.key.session)?.is_some()
-            && self.right_between(&letter.from.key, &letter.to.key)? != Some(Right::Send)
-        {
-            return Ok(false);
-        }
-        let mut first = letter.clone();
-        for _ in 0..64 {
-            let Some(before) = &first.answers else {
-                let right = self.right_between(&first.from.key, &first.to.key)?;
-                return Ok(right == Some(Right::Send));
-            };
-            let Some(kept) = self.leading.partners.book.letter(before)? else {
+        let groups = self.groups.read()?.clone();
+        for key in [&letter.from.key, &letter.to.key] {
+            if let Some(device) = &key.host {
+                let book = &mut self.leading.partners.book;
+                let joined = book.joined(device)?;
+                let was = book.letter(&letter.id)?.and_then(|kept| kept.membership);
+                if joined.is_none() || was.is_some() && was != joined {
+                    return Ok(false);
+                }
+            } else if !self.stands(&groups, key.session) {
                 return Ok(false);
-            };
-            first = kept.letter.clone();
+            }
         }
-        Ok(false)
+        Ok(true)
     }
 
     fn partners_seen(&mut self, me: u64) -> Result<Vec<Seen>> {
         let reaches = self.reaches(me)?;
         let seen = |reach: Reach| {
             let key = &reach.party.key;
-            let (state, can_reply) = match &key.host {
+            let (state, can_reply, mailbox_only) = match &key.host {
                 None => {
                     let row = self.record(key.session).map(|(row, _)| row);
                     let ended = row.as_ref().is_none_or(|row| row.ended);
@@ -376,6 +418,7 @@ impl Host {
                     (
                         state_words(ended, status).to_owned(),
                         journal.is_some_and(|journal| journal.has_tools()),
+                        false,
                     )
                 }
                 Some(_) => self.far_state(me, key),
@@ -388,6 +431,8 @@ impl Host {
                 project: reach.project,
                 state,
                 may: reach.right,
+                can_read_progress: reach.can_read_progress,
+                mailbox_only,
                 can_reply,
             }
         };
@@ -395,8 +440,8 @@ impl Host {
     }
 
     #[cfg(not(feature = "reach-setup"))]
-    fn far_state(&self, _me: u64, _key: &Key) -> (String, bool) {
-        ("offline".into(), false)
+    fn far_state(&self, _me: u64, _key: &Key) -> (String, bool, bool) {
+        ("offline".into(), false, false)
     }
 
     fn send_message(&mut self, me: u64, session: &str, text: &str, own: &str) -> Result<Answer> {
@@ -406,7 +451,7 @@ impl Host {
         self.settle_letters()?;
         let book = &mut self.leading.partners.book;
         match book.earlier(me, own, Some(&reach.party.key), None, &text)? {
-            Earlier::Same(kept) => return Ok(Answer::Sent(sent(&kept))),
+            Earlier::Same(kept) => return Ok(Answer::Sent(sent(&kept, self))),
             Earlier::Other => bail!(USED),
             Earlier::New => {}
         }
@@ -428,7 +473,7 @@ impl Host {
             only_receipt: false,
             receipt: Receipt::Sending,
         };
-        self.post(letter, own, reach.by_lead)
+        self.post(letter, own)
     }
 
     pub(in crate::server) fn own_party(&mut self, me: u64) -> Result<Party> {
@@ -450,26 +495,30 @@ impl Host {
         self.settle_letters()?;
         let book = &mut self.leading.partners.book;
         match book.earlier(me, own, None, Some(message), &text)? {
-            Earlier::Same(kept) => return Ok(Answer::Sent(sent(&kept))),
+            Earlier::Same(kept) => return Ok(Answer::Sent(sent(&kept, self))),
             Earlier::Other => bail!(USED),
             Earlier::New => {}
         }
         let kept = book.letter(message)?.cloned();
         let first = kept
-            .filter(|kept| kept.sent_to(me) && kept.letter.receipt == Receipt::Received)
+            .filter(|kept| {
+                kept.sent_to(me)
+                    && matches!(kept.letter.receipt, Receipt::Received | Receipt::Unknown)
+            })
             .context(UNKNOWN_MESSAGE)?
             .letter;
         ensure!(!first.only_receipt, NO_ANSWER);
         check(&text).map_err(anyhow::Error::msg)?;
-        ensure!(self.still_allowed(&first)?, UNKNOWN_MESSAGE);
-        let by_lead = self.leading.book.lead(me)?.is_some();
-        if by_lead {
-            let right = self.right_between(&Key::here(me), &first.from.key)?;
-            ensure!(right == Some(Right::Send), UNKNOWN_MESSAGE);
+        ensure!(
+            self.still_allowed(&first)? && self.member_now(&first.from.key)?,
+            UNKNOWN_MESSAGE
+        );
+        // A legacy agent can have the message ID in its authenticated
+        // terminal even though the write receipt was lost. Its answer is
+        // evidence of delivery. Never replay the original prompt.
+        if first.receipt == Receipt::Unknown {
+            self.confirm_arrival(message)?;
         }
-        let book = &mut self.leading.partners.book;
-        let given = book.answers(&Key::here(me), message)?;
-        ensure!(given < ANSWERS, ANSWERED);
         let letter = Letter {
             id: new_id()?,
             from: self.own_party(me)?,
@@ -482,44 +531,76 @@ impl Host {
             since: 0,
             receipt: Receipt::Sending,
         };
-        self.post(letter, own, by_lead)
+        self.post(letter, own)
     }
 
-    /// Keeps a message and sends it, unless a person has to look first.
-    fn post(&mut self, mut letter: Letter, own: &str, by_lead: bool) -> Result<Answer> {
+    fn confirm_arrival(&mut self, id: &str) -> Result<()> {
+        self.leading.partners.book.edit(id, |kept| {
+            if kept.letter.receipt == Receipt::Unknown || kept.letter.receipt.open() {
+                kept.letter.receipt = Receipt::Received;
+            }
+        })?;
+        Ok(())
+    }
+
+    /// One wake can cover several messages. Its text is fixed. The prompt
+    /// never carries an assignment, an agent name, a count or a message ID.
+    fn wake_for(&mut self, letter: &Letter) -> Result<Wake> {
+        if letter.only_receipt || letter.to.key.host.is_some() {
+            return Ok(Wake::Legacy);
+        }
+        let outstanding = self.leading.partners.book.letters()?.iter().any(|item| {
+            item.letter.id != letter.id
+                && item.letter.to.key == letter.to.key
+                && matches!(item.letter.receipt, Receipt::Waiting | Receipt::Sending)
+                && matches!(item.wake, Wake::Queued | Wake::Prompted | Wake::Unconfirmed)
+        });
+        Ok(if outstanding {
+            Wake::Follows
+        } else {
+            Wake::Queued
+        })
+    }
+
+    /// Persist before allowing any delivery. The local queue and remote
+    /// transport never need a per-message confirmation from the person.
+    fn post(&mut self, mut letter: Letter, own: &str) -> Result<Answer> {
         let from = letter.from.key.clone();
         ensure!(from != letter.to.key, SELF);
         let book = &mut self.leading.partners.book;
         (letter.step, letter.since) = book.next_step(&from, &letter.to.key)?;
-        let hold = if by_lead {
-            Some(Hold::Review)
-        } else if letter.only_receipt {
-            None
+        self.takes_letter(&letter)?;
+        let wake = self.wake_for(&letter)?;
+        if wake == Wake::Legacy {
+            self.leading.partners.book.add(letter.clone(), own)?;
         } else {
-            book.limit(&letter)?
-        };
-        if let Some(why) = hold {
-            ensure!(book.held(from.session)? < HELD, HELD_FULL);
-            letter.receipt = Receipt::Held { why };
-        } else {
-            self.takes_letter(&letter)?;
+            self.leading
+                .partners
+                .book
+                .add_for_tool(letter.clone(), own, wake)?;
         }
-        self.leading.partners.book.add(letter.clone(), own)?;
-        if hold.is_none() {
-            self.send_letter(&letter)?;
-        }
-        let kept = self.leading.partners.book.letter(&letter.id)?;
-        Ok(Answer::Sent(sent(kept.context(UNKNOWN_MESSAGE)?)))
+        self.send_letter(&letter)?;
+        let kept = self.leading.partners.book.letter(&letter.id)?.cloned();
+        Ok(Answer::Sent(sent(&kept.context(UNKNOWN_MESSAGE)?, self)))
     }
 
     /// Why a message cannot go now. Nothing is kept of it, so the same id can
     /// be used again.
     fn takes_letter(&mut self, letter: &Letter) -> Result<()> {
-        let (from, to) = (&letter.from.key, &letter.to.key);
-        ensure!(!self.leading.partners.book.full(from, to)?, FULL);
+        let to = &letter.to.key;
+        ensure!(
+            letter.only_receipt || !self.leading.partners.book.full(to)?,
+            FULL
+        );
         if to.host.is_none() && !letter.only_receipt {
             let runs = self.record(to.session).is_some_and(|(_, runs)| runs);
             ensure!(runs, STOPPED);
+            ensure!(
+                self.cli
+                    .get(&to.session)
+                    .is_some_and(|j| j.accepts_message_wake()),
+                NO_INBOX
+            );
         }
         Ok(())
     }
@@ -528,7 +609,17 @@ impl Host {
     fn send_letter(&mut self, letter: &Letter) -> Result<()> {
         let receipt = match &letter.to.key.host {
             Some(_) => self.send_far(letter),
-            None => self.put_in_queue(letter),
+            None => {
+                let book = &mut self.leading.partners.book;
+                if book
+                    .letter(&letter.id)?
+                    .is_some_and(|item| item.wake == Wake::Follows)
+                {
+                    Receipt::Waiting
+                } else {
+                    self.put_in_queue(letter)
+                }
+            }
         };
         self.leading.partners.book.settle(&letter.id, receipt)?;
         Ok(())
@@ -547,9 +638,12 @@ impl Host {
             return Receipt::Waiting;
         }
         let to = letter.to.key.session;
-        let journal = self.cli.get(&to);
-        let can_reply = journal.is_some_and(|journal| journal.has_tools());
-        let words = with_header(letter, can_reply);
+        if !self.cli.get(&to).is_some_and(|j| j.accepts_message_wake()) {
+            return Receipt::Refused {
+                text: NO_INBOX.into(),
+            };
+        }
+        let words = WAKE.to_owned();
         let devices = match self.computer_of(&letter.from.key) {
             Ok(computer) => computer.into_iter().collect(),
             Err(error) => {
@@ -560,10 +654,11 @@ impl Host {
         };
         let sender = Some(letter.from.clone());
         match self.hand_over(devices, to, origin(&letter.id), words, sender) {
-            Handed::Received => Receipt::Received,
             Handed::Refused { text } => Receipt::Refused { text },
-            Handed::Unconfirmed { .. } => Receipt::Unknown,
-            Handed::Sending | Handed::Queued => Receipt::Waiting,
+            // Even a confirmed reminder says nothing about tool pickup.
+            Handed::Received | Handed::Unconfirmed { .. } | Handed::Sending | Handed::Queued => {
+                Receipt::Waiting
+            }
         }
     }
 
@@ -595,12 +690,28 @@ impl Host {
             }
             // While nobody can read the group, nothing changes.
             let allowed = self.still_allowed(&kept.letter)?
-                && self.writes_here(&kept.letter.from.key)? != Some(false);
+                && (kept.mailbox_only || self.writes_here(&kept.letter.from.key)? != Some(false));
             let held = matches!(kept.letter.receipt, Receipt::Held { .. });
-            if held || kept.letter.only_receipt {
+            if held
+                || kept.mailbox_only
+                || kept.letter.only_receipt
+                || matches!(
+                    kept.wake,
+                    Wake::Follows | Wake::Prompted | Wake::Unconfirmed
+                )
+            {
                 if !allowed {
                     let book = &mut self.leading.partners.book;
                     book.settle(id, Receipt::Withdrawn)?;
+                } else if kept.wake == Wake::Follows && self.wake_for(&kept.letter)? == Wake::Queued
+                {
+                    // A former first sender may have been archived. Keep
+                    // later accepted messages eligible for their own wake.
+                    self.leading
+                        .partners
+                        .book
+                        .edit(id, |item| item.wake = Wake::Queued)?;
+                    self.send_letter(&kept.letter)?;
                 }
                 continue;
             }
@@ -633,6 +744,23 @@ impl Host {
                 // there again.
                 Place::Waits | Place::Withheld if journal.take_back(&origin) => Receipt::Withdrawn,
                 Place::Waits | Place::Withheld => continue,
+                place @ (Place::Received | Place::Unknown) if kept.wake == Wake::Queued => {
+                    let wake = if matches!(place, Place::Received) {
+                        Wake::Prompted
+                    } else {
+                        Wake::Unconfirmed
+                    };
+                    self.leading.partners.book.edit(id, |item| {
+                        item.wake = wake;
+                        item.letter.receipt = if allowed {
+                            Receipt::Waiting
+                        } else {
+                            Receipt::Withdrawn
+                        };
+                    })?;
+                    journal.settled(&origin);
+                    continue;
+                }
                 Place::Received => Receipt::Received,
                 Place::Unknown => Receipt::Unknown,
             };
@@ -669,6 +797,7 @@ impl Host {
             .cloned()
             .collect();
         let mut received = Vec::new();
+        let mut blocked = false;
         for kept in mine.iter().filter(|kept| kept.sent_to(me)) {
             let id = &kept.letter.id;
             let new = match kept.letter.receipt {
@@ -678,21 +807,36 @@ impl Host {
                     // The first pass skips a busy queue. Check access again
                     // before removing a letter for display through the tool.
                     if !self.still_allowed(&kept.letter)?
-                        || self.writes_here(&kept.letter.from.key)? != Some(true)
+                        || (!kept.mailbox_only
+                            && self.writes_here(&kept.letter.from.key)? != Some(true))
+                        || !self.member_now(&kept.letter.from.key)?
                     {
                         continue;
                     }
                     let journal = self.cli.get(&me);
                     let taken = kept.letter.only_receipt
-                        || journal.is_some_and(|journal| journal.take_back(&origin(id)));
+                        || (!blocked
+                            && journal.is_some_and(|journal| {
+                                if kept.mailbox_only
+                                    || matches!(
+                                        kept.wake,
+                                        Wake::Follows | Wake::Prompted | Wake::Unconfirmed
+                                    )
+                                {
+                                    journal.agent_can_read()
+                                } else {
+                                    journal.take_for_agent(&origin(id))
+                                }
+                            }));
                     if !taken {
+                        blocked = true;
                         continue;
                     }
                     let book = &mut self.leading.partners.book;
                     book.settle(id, Receipt::Received)?;
                     true
                 }
-                Receipt::Received if kept.change > after => false,
+                Receipt::Received | Receipt::Unknown if kept.change > after => false,
                 _ => continue,
             };
             let answers = kept.letter.answers.as_ref().and_then(|answered| {
@@ -703,7 +847,14 @@ impl Host {
             received.push(Got {
                 message: id.clone(),
                 from: kept.letter.from.place(),
-                text: kept.letter.text.clone(),
+                // A lost legacy write receipt is not an invitation to
+                // execute the task again. Only expose its metadata.
+                text: if kept.letter.receipt == Receipt::Unknown {
+                    String::new()
+                } else {
+                    kept.letter.text.clone()
+                },
+                unconfirmed: kept.letter.receipt == Receipt::Unknown,
                 answers,
                 only_receipt: kept.letter.only_receipt,
                 new,
@@ -712,16 +863,28 @@ impl Host {
         let mut sends: Vec<Sent> = mine
             .iter()
             .filter(|kept| kept.sent_by(me) && kept.change > after)
-            .map(sent)
+            .map(|kept| sent(kept, self))
             .collect();
-        sends.drain(..sends.len().saturating_sub(RECENT));
-        // New ones always come along.
-        while received.len() > RECENT {
-            let Some(at) = received.iter().position(|got| !got.new) else {
-                break;
-            };
-            received.remove(at);
+        // Recent history is bounded. Pending or unconfirmed mail must stay
+        // discoverable when a busy session has many newer messages.
+        if cursor.is_none() {
+            let old = sends.len().saturating_sub(RECENT);
+            sends = sends
+                .into_iter()
+                .enumerate()
+                .filter(|(at, sent)| {
+                    *at >= old || sent.receipt.open() || sent.receipt == Receipt::Unknown
+                })
+                .map(|(_, sent)| sent)
+                .collect();
         }
+        let old = received.len().saturating_sub(RECENT);
+        let received = received
+            .into_iter()
+            .enumerate()
+            .filter(|(at, got)| *at >= old || got.new || got.unconfirmed)
+            .map(|(_, got)| got)
+            .collect();
         Ok(Answer::Messages {
             sent: sends,
             received,
@@ -791,6 +954,11 @@ impl Host {
             .map_err(|_| anyhow::anyhow!("That session takes no message now. Try again later."))?;
         let book = &mut self.leading.partners.book;
         let kept = book.let_go(message, now_millis())?.context(DECIDED)?;
+        let wake = self.wake_for(&kept.letter)?;
+        self.leading
+            .partners
+            .book
+            .edit(message, |item| item.wake = wake)?;
         self.send_letter(&kept.letter)?;
         Ok(Response::Done)
     }
@@ -891,6 +1059,20 @@ impl Host {
         self.leading.partners.book.rename(&names)?;
         let (others, more) = self.other_sessions(&groups, session, &partners, browse)?;
         let letters = self.leading.partners.book.visible(session, SHOWN)?;
+        let mut waiting = BTreeMap::new();
+        for letter in letters.iter().filter(|row| row.receipt == Receipt::Waiting) {
+            let item = self.leading.partners.book.letter(&letter.id)?.cloned();
+            if let Some(kept) = item {
+                let reason = if kept.mailbox_only {
+                    Some("Waiting for the receiving agent to check its messages.".into())
+                } else {
+                    sent(&kept, self).note
+                };
+                if let Some(reason) = reason {
+                    waiting.insert(letter.id.clone(), reason);
+                }
+            }
+        }
         let journal = self.cli.get(&session);
         let cli = self.record(session).and_then(|(row, _)| row.cli);
         Ok(View {
@@ -899,11 +1081,12 @@ impl Host {
             no_tools: cli
                 .is_none_or(|cli| !matches!(cli.provider, Provider::Claude | Provider::Codex)),
             leads: self.leading.book.lead(session)?.is_some(),
-            read_only: self.workers_read_only(),
+            read_only: false,
             partners,
             others,
             more,
             letters,
+            waiting,
         })
     }
 

@@ -58,6 +58,9 @@ impl Host {
             }
             return Ok(report);
         }
+        if matches!(fresh.request.query, Query::Partners { .. }) {
+            return self.partner_request_from_device(Some(folder), peer, fresh);
+        }
         let access = Access::current(&mut self.reach_setup, peer, folder, &fresh.request)?;
         let may_start =
             peer::can_start(&mut self.reach_setup, peer, folder, &fresh.request).unwrap_or(false);
@@ -79,23 +82,6 @@ impl Host {
                 let response = self.goal_team(folder, peer, phone, access.terminal, *team);
                 Ok(Report::Team {
                     response: Box::new(response),
-                })
-            }
-            Query::Partners { ask } => {
-                // A phone has no sessions of its own.
-                ensure!(!from_phone, CHANGED);
-                if ask.writes() {
-                    self.once(peer, id, at)?;
-                }
-                let visitor = PartnerVisitor {
-                    device: peer.pass.keys.device.clone(),
-                    joined: peer.pass.membership(),
-                    name: peer.pass.name.clone(),
-                    folder: folder.to_owned(),
-                    terminal: access.terminal,
-                };
-                Ok(Report::Partners {
-                    says: Box::new(self.serve_partner(&visitor, *ask)),
                 })
             }
             Query::Read { target, before } => {
@@ -206,6 +192,48 @@ impl Host {
             }
         }
         Ok(())
+    }
+
+    /// Ordinary messages have a dedicated route that carries neither PTY
+    /// access nor the ability to read chat history. Only a computer in this
+    /// enrollment can originate them. The caller is never named by the body.
+    pub(in crate::server) fn partner_request_from_device(
+        &mut self,
+        folder: Option<&crate::reach_setup::SharedFolder>,
+        peer: &Peer<'_>,
+        fresh: Fresh<'_>,
+    ) -> Result<Report> {
+        use togle_session::collab::Far;
+        let Fresh { id, at, request } = fresh;
+        ensure!(
+            (peer.pass.role == togle_native_reach::DeviceKind::Computer
+                || (peer.pass.role == togle_native_reach::DeviceKind::Server
+                    && request.agent_mail()))
+                && request.phone.is_none()
+                && peer::token(&request.binding),
+            CHANGED
+        );
+        let Query::Partners { ask } = &request.query else {
+            anyhow::bail!(CHANGED)
+        };
+        let scoped = folder
+            .and_then(|folder| Access::current(&mut self.reach_setup, peer, folder, &request).ok());
+        if matches!(**ask, Far::Progress { .. } | Far::Allow { .. }) {
+            ensure!(scoped.is_some(), CHANGED);
+        }
+        if ask.writes() {
+            self.once(peer, id, at)?;
+        }
+        let visitor = PartnerVisitor {
+            device: peer.pass.keys.device.clone(),
+            joined: peer.pass.membership(),
+            name: peer.pass.name.clone(),
+            folder: scoped.as_ref().and(folder.cloned()),
+            terminal: scoped.is_some_and(|a| a.terminal),
+        };
+        Ok(Report::Partners {
+            says: Box::new(self.serve_partner(&visitor, (**ask).clone())),
+        })
     }
 
     /// A change is accepted once, however often its request arrives.

@@ -126,13 +126,23 @@ impl Dock<'_> {
     /// Returns the message that the Up arrow brings back.
     fn queue(&mut self, ui: &mut Ui) -> Option<u64> {
         let view = self.view;
-        let waits = view
+        let rows = view
             .queued
             .iter()
-            .filter(|row| row.waits() && row.legacy_receipt.is_none())
+            .filter(|row| row.waits() && row.legacy_receipt.is_none());
+        let agents = rows.clone().any(|row| row.by_session());
+        let person = rows.clone().any(|row| !row.by_session());
+        // The reminder belongs to Agent messages. Show it here only if
+        // the person needs to resume a stopped queue. It is never a draft.
+        let waits = rows
+            .filter(|row| !row.by_session() || !person && view.queue.paused)
             .map(|row| Waiting {
                 id: row.id,
-                text: &row.text,
+                text: if row.by_session() {
+                    "Agent reminder"
+                } else {
+                    &row.text
+                },
                 pictures: row.images.len(),
             });
         let connected = !view.disconnected;
@@ -155,9 +165,9 @@ impl Dock<'_> {
             }
             .filter(|_| connected),
             busy: view.queue.stopping.then_some(QueueAction::Interrupt),
-            editable: connected && empty && !self.panel.draft.conflict,
-            removable: connected,
-            clearable: connected,
+            editable: connected && person && empty && !self.panel.draft.conflict,
+            removable: connected && person,
+            clearable: connected && !agents,
         };
         let last = queue.last();
         match queue.show(ui, DESKTOP) {
@@ -443,6 +453,7 @@ mod tests {
                         writes: true,
                         pressed: &mut pressed,
                     };
+                    let _ = dock.queue(ui);
                     dock.reply(ui, Id::new("reply"), Some(5));
                 });
             });
@@ -480,6 +491,39 @@ mod tests {
             self.panel.draft.text = words.into();
             self.panel.draft.quote = Quote::from_visible_text("Earlier words");
         }
+    }
+
+    #[test]
+    fn automatic_reminders_stay_out_of_my_drafts_and_can_resume_after_a_stop() {
+        let mut desk = Desk::new(Prompt::Command {
+            command: "cargo test".into(),
+            folder: "/work/project".into(),
+            approve: true,
+            deny: true,
+            details: Default::default(),
+        });
+        let reminder = serde_json::json!({
+            "id": 9, "state": "queued", "text": "Fixed wake",
+            "paired_reply": {
+                "device": togle_session::collab::SENDER, "membership": 0, "request": "a"
+            }
+        });
+        desk.view.queued = vec![serde_json::from_value(reminder).unwrap()];
+        let normal = desk.look();
+        assert!(!normal.has("Fixed wake") && !normal.has("Agent reminder"));
+        assert!(!normal.has("Edit queued message 1"));
+        desk.view.queue.paused = true;
+        let stopped = desk.look();
+        assert!(stopped.has("Agent reminder") && stopped.has("Send now"));
+        assert!(!stopped.has("Edit queued message 1"));
+        assert!(!stopped.has("Remove queued message 1"));
+        let mine = serde_json::json!({"id": 10, "state": "queued", "text": "My own draft"});
+        desk.view
+            .queued
+            .insert(0, serde_json::from_value(mine).unwrap());
+        let both = desk.look();
+        assert!(both.has("My own draft") && both.has("Edit queued message 1"));
+        assert!(!both.has("Remove all") && !both.has("Edit queued message 2"));
     }
 
     #[test]

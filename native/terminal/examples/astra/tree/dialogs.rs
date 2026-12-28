@@ -397,7 +397,8 @@ fn links(studio: &Studio) {
                     true => task::Master {
                         mark: mark("claude").unwrap(),
                         name: "Claude Code · studio-claude".into(),
-                        words: "This task belongs to the Geni session. You review any messages to linked agents.".into(),
+                        words: "This task belongs to the Geni session. Review assignments there."
+                            .into(),
                     },
                     false => task::Master {
                         mark: mark("codex").unwrap(),

@@ -36,6 +36,7 @@ fn initial() -> View {
         partners: vec![],
         others: vec![other()],
         more: false,
+        waiting: Default::default(),
         letters: vec![],
     }
 }
@@ -94,7 +95,7 @@ impl Form {
 }
 
 #[test]
-fn choosing_a_session_grants_nothing_and_each_button_changes_one_direction() {
+fn sharing_progress_is_optional_and_each_button_changes_one_direction() {
     for density in [Density::Desktop, Density::Touch] {
         let mut screen = Probe::new(density);
         let mut page = Form::default();
@@ -103,13 +104,13 @@ fn choosing_a_session_grants_nothing_and_each_button_changes_one_direction() {
         let key = remote.key.clone();
         let me = Key::here(view.session);
         let mut act = |label: &str| page.act(&mut screen, &view, Some(label));
-        assert_eq!(act("Add session"), [Press::Add]);
+        assert_eq!(act("Progress sharing"), [Press::Sharing]);
         assert_eq!(
             act(&format!("Choose · {}", remote.place())),
             [Press::Select(key.clone())]
         );
         assert_eq!(
-            act("This session · Read progress"),
+            act("Review → Implement · Share progress"),
             [Press::Request(Request::Allow {
                 from: me.clone(),
                 to: key.clone(),
@@ -117,19 +118,21 @@ fn choosing_a_session_grants_nothing_and_each_button_changes_one_direction() {
             })]
         );
         assert_eq!(
-            act("Other session · Read and send"),
+            act("Implement → Review · Share progress"),
             [Press::Request(Request::Allow {
                 from: key.clone(),
                 to: me.clone(),
-                right: Some(Right::Send),
+                right: Some(Right::Read),
             })]
         );
         let mut chosen = view.others.remove(0);
         chosen.may = Some(Right::Read);
         chosen.pending = true;
         view.partners.push(chosen);
-        let revoke = page.act(&mut screen, &view, Some("This session · No access"));
+        let revoke = page.act(&mut screen, &view, Some("Review → Implement · Private"));
         assert!(screen.says("Waiting for the other computer"));
+        assert!(screen.says("still message each other"));
+        assert!(!screen.says("Read and send"));
         assert_eq!(
             revoke,
             [Press::Request(Request::Allow {
@@ -142,7 +145,7 @@ fn choosing_a_session_grants_nothing_and_each_button_changes_one_direction() {
 }
 
 #[test]
-fn linked_sessions_keep_geni_permissions_and_read_only_never_offers_to_send() {
+fn linked_progress_and_worker_policy_stay_out_of_message_history() {
     let mut screen = Probe::new(Density::Touch);
     let mut page = Form::default();
     let mut view = initial();
@@ -155,13 +158,42 @@ fn linked_sessions_keep_geni_permissions_and_read_only_never_offers_to_send() {
     };
     view.partners.push(partner);
     page.act(&mut screen, &view, None);
+    assert!(screen.says("No agent messages yet"));
+    assert!(!screen.says("Messages are paused"));
+    assert!(!screen.offers("Manage linked sessions"));
+    page.act(&mut screen, &view, Some("Progress sharing"));
+    page.act(&mut screen, &view, None);
     assert!(screen.offers("Manage linked sessions"));
     assert!(!screen.offers("Add session"));
     page.selection.session = Some(other().party.key);
     page.act(&mut screen, &view, None);
     assert!(screen.says("Managed in the Geni session"));
-    assert!(!screen.offers("This session · No access"));
-    assert!(!screen.offers("Other session · Read and send"));
+    assert!(!screen.offers("Review → Implement · Private"));
+    assert!(screen.offers("Implement → Review · Share progress"));
+}
+
+#[test]
+fn matching_names_never_reverse_the_direction_of_progress_sharing() {
+    let mut screen = Probe::new(Density::Touch);
+    let mut page = Form::default();
+    let mut view = initial();
+    view.others[0].party.title = "Implement".into();
+    let reader = view.others[0].party.key.clone();
+    page.selection.session = Some(reader.clone());
+    let viewed = page.act(
+        &mut screen,
+        &view,
+        Some("This session → Implement · Laptop · Share progress"),
+    );
+    assert_eq!(
+        viewed,
+        [Press::Request(Request::Allow {
+            from: reader,
+            to: Key::here(view.session),
+            right: Some(Right::Read),
+        })]
+    );
+    assert!(screen.offers("Implement · Laptop → This session · Share progress"));
 }
 
 #[test]
@@ -179,7 +211,7 @@ fn a_geni_link_cannot_hide_an_independent_reverse_grant() {
     let from = other.party.key.clone();
     view.partners.push(other);
     page.selection.session = Some(from.clone());
-    let events = page.act(&mut screen, &view, Some("Other session · No access"));
+    let events = page.act(&mut screen, &view, Some("Implement → Review · Private"));
     assert_eq!(
         events,
         [Press::Request(Request::Allow {
@@ -188,11 +220,12 @@ fn a_geni_link_cannot_hide_an_independent_reverse_grant() {
             right: None
         })]
     );
-    assert!(!screen.offers("This session · No access"));
+    assert!(!screen.offers("Review → Implement · Private"));
+    assert!(!screen.says("Read and send"));
     view.leads = false;
     page.act(&mut screen, &view, None);
-    assert!(screen.offers("This session · No access"));
-    assert!(!screen.offers("Other session · No access"));
+    assert!(screen.offers("Review → Implement · Private"));
+    assert!(!screen.offers("Implement → Review · Private"));
 }
 
 #[test]
@@ -215,7 +248,7 @@ fn only_a_held_message_has_controls_and_review_names_the_exact_message() {
     }
     view.read_only = true;
     page.act(&mut screen, &view, None);
-    assert!(!screen.offers("Send once"));
+    assert!(screen.offers("Send once"));
     assert!(screen.offers("Dismiss"));
     view.letters[0].receipt = Receipt::Received;
     page.act(&mut screen, &view, None);
@@ -225,11 +258,11 @@ fn only_a_held_message_has_controls_and_review_names_the_exact_message() {
 }
 
 #[test]
-fn a_person_sees_the_account_before_two_sessions_work_together() {
+fn a_person_sees_the_account_before_sharing_progress() {
     let mut screen = Probe::new(Density::Desktop);
     let mut page = Form::default();
     let view = initial();
-    page.act(&mut screen, &view, Some("Add session"));
+    page.act(&mut screen, &view, Some("Progress sharing"));
     page.act(&mut screen, &view, None);
     assert!(screen.says("Codex · Personal · Laptop · web"));
 }
@@ -242,16 +275,14 @@ fn a_missing_agent_or_missing_tools_never_suggests_installing_mcp() {
     view.tools = false;
     page.act(&mut screen, &view, None);
     assert!(screen.says("reopen the agent"));
-    assert!(
-        screen.says("Let sessions work together"),
-        "The switch is off."
-    );
+    assert!(screen.says("Agent messaging"));
     view.no_tools = true;
+    page.act(&mut screen, &view, None);
+    assert!(screen.says("can’t use Togle’s messaging tools"));
     page.selection.session = Some(Key::here(99));
     page.act(&mut screen, &view, None);
-    assert!(screen.says("can’t use Togle’s session tools"));
     assert!(screen.says("no longer available"));
-    assert!(!screen.offers("This session · Read and send"));
+    assert!(!screen.offers("Review → Implement · Share progress"));
 }
 
 #[test]
@@ -260,7 +291,7 @@ fn every_page_is_reachable_and_back_clears_the_search() {
     let mut page = Form::default();
     let mut view = initial();
     view.more = true;
-    page.act(&mut screen, &view, Some("Add session"));
+    page.act(&mut screen, &view, Some("Progress sharing"));
     assert_eq!(page.act(&mut screen, &view, Some("Next")), [Press::Next]);
     assert_eq!(page.selection.browse().unwrap().page, 1);
     view.more = false;
@@ -270,7 +301,49 @@ fn every_page_is_reachable_and_back_clears_the_search() {
     );
     assert_eq!(page.selection.browse().unwrap().page, 0);
     page.selection.filter = "Review".into();
+    let remote = other().party;
+    page.act(
+        &mut screen,
+        &view,
+        Some(&format!("Choose · {}", remote.place())),
+    );
+    assert_eq!(page.act(&mut screen, &view, Some("Back")), [Press::Back]);
+    assert_eq!(page.selection.filter, "Review");
     assert_eq!(page.act(&mut screen, &view, Some("Back")), [Press::Back]);
     assert_eq!(page.selection.browse(), None);
     assert!(page.selection.filter.is_empty());
+}
+
+#[test]
+fn the_history_shows_delivery_reasons_without_a_setup_step() {
+    for density in [Density::Touch, Density::Desktop] {
+        let mut screen = Probe::new(density);
+        let mut page = Form::default();
+        let mut view = initial();
+        view.read_only = true;
+        let mut message = held();
+        message.receipt = Receipt::Waiting;
+        view.waiting.insert(
+            message.id.clone(),
+            "Waiting for the draft to be sent or cleared.".into(),
+        );
+        view.letters.push(message);
+        assert!(page.act(&mut screen, &view, None).is_empty());
+        assert!(screen.says("Agent messages"));
+        assert!(screen.says("Implement → Review"));
+        assert!(screen.says("Check the export before publishing."));
+        assert!(screen.says("Waiting for the draft"));
+        assert!(screen.offers("Progress sharing"));
+        assert!(!screen.offers("Send once"));
+        assert!(!screen.offers("Add session"));
+        assert!(!screen.says("Read and send"));
+        view.letters[0].receipt = Receipt::Received;
+        page.act(&mut screen, &view, None);
+        assert!(screen.says("Received"));
+        assert!(!screen.says("Waiting for the draft"));
+        view.letters[0].receipt = Receipt::Unknown;
+        page.act(&mut screen, &view, None);
+        assert!(screen.says("Delivery is unconfirmed"));
+        assert!(!screen.offers("Send once"));
+    }
 }

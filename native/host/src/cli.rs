@@ -390,6 +390,9 @@ impl PendingSend {
 pub(crate) struct Outgoing {
     journal: Journal,
     write: Option<crate::process::ChatWrite>,
+    /// The head of the queue when this send became due. The recipient
+    /// might collect it through check_messages before this worker runs.
+    queued: Option<u64>,
 }
 
 impl Outgoing {
@@ -425,10 +428,7 @@ impl Outgoing {
     /// Sends what waited for the agent, unless it does something else by now.
     pub(crate) fn release(self) {
         let mut state = self.journal.state.lock().unwrap();
-        if state.takes_batch() {
-            // A failure stays with the queue, where the person sees it.
-            let _ = self.journal.release(&mut state);
-        }
+        self.journal.release_due(&mut state, self.queued);
     }
 
     pub(crate) fn control(self, control: togle_session::TurnControl) -> Result<Option<Draft>> {
@@ -470,6 +470,8 @@ struct State {
     shown: Option<requests::Shown>,
     /// Its input box is empty, so it also takes words while it works.
     open: bool,
+    /// The CLI shows only its own empty marker, without a box.
+    plain: bool,
     /// What the CLI asks for while it waits, and since when.
     need: togle_session::TerminalNeed,
     asked: Option<std::time::Instant>,
@@ -509,6 +511,7 @@ impl State {
             unread: None,
             shown: None,
             open: false,
+            plain: false,
             need: Default::default(),
             asked: None,
             unclear: None,
@@ -684,6 +687,10 @@ impl State {
             None => prompt::Prompt::Unknown,
         };
         self.open = !editing && provider.is_some_and(|provider| prompt::open(frame, provider));
+        self.plain = !editing
+            && !self.open
+            && self.screen == prompt::Prompt::Ready
+            && provider.is_some_and(|provider| prompt::plain(frame, provider));
         self.need = if self.shown.is_some() {
             togle_session::TerminalNeed::Approval
         } else {
@@ -952,6 +959,7 @@ impl Journal {
                 bound: self.bound.clone(),
             },
             write: Some(write),
+            queued: None,
         })
     }
 

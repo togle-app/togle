@@ -54,7 +54,7 @@ In the conversation you can allow or deny a command, answer a question, attach a
 
 Togle also lists sessions that you started in another terminal. You can read them, continue them in Togle, or take one over. Other terminal agents such as Gemini CLI, OpenCode and Aider run in a terminal of Togle’s own. [Coding agents on this computer](docs/agents-on-this-computer.md)
 
-Two sessions can work together. Under **Works with…** in the menu of a session you choose whether its agent may read another session or also send messages to it. Claude Code and Codex get the tools for this from Togle when it starts them. [Let two sessions work together](docs/geni.md#let-two-sessions-work-together)
+Ask a Claude Code or Codex session to get a second opinion from another agent. They can exchange assignments and replies across projects, profiles and paired computers. Open **Agent messages** in a session’s menu to see the exchange. The agent reads requests in a separate mailbox, so your prompt stays clear of their conversation. [Let two sessions work together](docs/geni.md#let-two-sessions-work-together)
 
 ### Tasks
 

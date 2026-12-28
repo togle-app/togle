@@ -43,9 +43,7 @@ impl Master {
     /// The agent of a session. That of a Geni session keeps the task for it.
     pub fn of(agent: &togle_session::AgentProfile, geni: bool) -> Self {
         let words = match geni {
-            true => {
-                "This task belongs to the Geni session. You review any messages to linked agents."
-            }
+            true => "This task belongs to the Geni session. Review assignments there.",
             false => "This running agent will work on the task.",
         };
         Self {

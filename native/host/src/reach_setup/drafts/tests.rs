@@ -152,6 +152,39 @@ impl Desk {
     }
 }
 
+#[test]
+fn server_binding_is_only_for_mail_to_a_current_desktop() -> Result<()> {
+    let mut desk = Desk::new()?;
+    let now = NOW + 1;
+    let server = Identity::generate()?.public_keys();
+    let id = server.device.clone();
+    let candidate = Candidate {
+        keys: server,
+        kind: DeviceKind::Server,
+        name: "VPS".into(),
+        presence: None,
+    };
+    desk.joined
+        .roster
+        .add_approved(&desk.manager, candidate, now)?;
+    let mut binding = desk.talk(&id, 'f', now)?.binding;
+    std::mem::swap(&mut binding.local, &mut binding.remote);
+    std::mem::swap(
+        &mut binding.local_membership,
+        &mut binding.remote_membership,
+    );
+    let roster = &desk.joined.roster;
+    assert!(!binding.matches(roster, &id, USER, now));
+    assert!(binding.matches_route(roster, &id, USER, now, true));
+    assert!(!binding.matches_route(roster, &id, "other-account", now, true));
+    binding.local_membership += 1;
+    assert!(!binding.matches_route(roster, &id, USER, now, true));
+    binding.local_membership -= 1;
+    desk.remove(&id, now + 1)?;
+    assert!(!binding.matches_route(&desk.joined.roster, &id, USER, now + 1, true));
+    Ok(())
+}
+
 fn nobody() -> Result<Group> {
     anyhow::bail!("nobody asks for the group here")
 }

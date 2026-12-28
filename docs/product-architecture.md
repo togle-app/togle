@@ -30,7 +30,7 @@ Each session runs the CLI of its agent in a terminal of the host. Chat uses the 
 - Claude Code posts its permission requests to an address on this computer. Each session has its own address with a secret. The host reads the approvals of Codex and Hermes from their screens.
 - The status comes from the records of Claude Code and Codex. The host reads the screen where an agent has no such record.
 
-When Togle starts Claude Code or Codex, it also gives the CLI a small tool server, `togle mcp`. The agent uses it to list the sessions that you allowed, read their progress and send them messages. The host checks your choice under **Works with…** for each call. [Let two sessions work together](geni.md#let-two-sessions-work-together)
+When Togle starts Claude Code or Codex, it also gives the CLI a small tool server, `togle mcp`. It lists ordinary agent sessions in the workspace and delivers messages using session IDs. Each host checks device membership. The receiving agent picks up the text from its mailbox with `check_messages`. The only text Togle may type at a ready prompt is a fixed reminder. A computer without terminal access to the project cannot trigger even that reminder. Reading recent chat requires separate progress access. [Let two sessions work together](geni.md#let-two-sessions-work-together)
 
 A scheduled run or a background check starts the CLI in its mode for a single answer, apart from your open sessions. The computer has to be awake with its host running. Agents without Chat run only in their terminal. [Coding agents on this computer](agents-on-this-computer.md)
 

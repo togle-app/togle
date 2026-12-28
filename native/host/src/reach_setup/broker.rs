@@ -46,6 +46,9 @@ pub struct Broker(Arc<AtomicBool>);
 /// The host, as its paired devices use it.
 pub(crate) trait Service: Send + 'static {
     fn respond(&self, folder: &SharedFolder, from: &Caller<'_>, request: Value) -> Result<Answers>;
+    /// No project selected. Only the typed agent mailbox can answer here.
+    #[cfg(feature = "geni-api")]
+    fn mailbox(&self, from: &Caller<'_>, request: Value) -> Result<Answers>;
     /// What devices hear without asking.
     fn news(&self, book: &Roster, room: Room) -> Result<News>;
     /// The secure channel of this view ended.
@@ -539,7 +542,30 @@ impl Work {
                         let Some(pass) = link.joined.roster.trusted(&id, at) else {
                             continue;
                         };
-                        let Some(folder) = SharedFolder::for_peer(&link.joined.roster, pass) else {
+                        let folder = SharedFolder::for_peer(&link.joined.roster, pass);
+                        // Servers are never passed through the desktop request
+                        // path, even if a project is shared with that device.
+                        #[cfg(feature = "geni-api")]
+                        if (folder.is_none() || pass.role == DeviceKind::Server)
+                            && request["kind"] == "native-goal-sources"
+                            && request["request"]["query"]["op"] == "partners"
+                        {
+                            let caller = Caller {
+                                book: &link.joined.roster,
+                                device: &id,
+                                connection: peer.connection_id(),
+                            };
+                            if let Ok(answers) = service.mailbox(&caller, request) {
+                                link.late.push(Late {
+                                    device: id,
+                                    connection: peer.connection_id().to_owned(),
+                                    answers,
+                                });
+                                link.answer_late()?;
+                            }
+                            continue;
+                        }
+                        let Some(folder) = folder else {
                             if let Some(empty) = unshared_report(&request, now()?) {
                                 link.late.push(Late {
                                     device: id,
@@ -770,11 +796,12 @@ impl Link<'_> {
                 .trusted(&read.host, at)
                 .is_some_and(|pass| matches!(pass.role, DeviceKind::Computer | DeviceKind::Server))
                 || read.binding.as_ref().is_some_and(|binding| {
-                    !binding.matches(
+                    !binding.matches_route(
                         roster,
                         &self.identity.public_keys().device,
                         self.joined.relay_pass.account_id(),
                         at,
+                        read.agent_mail(),
                     )
                 })
             {

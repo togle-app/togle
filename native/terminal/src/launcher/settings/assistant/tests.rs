@@ -126,7 +126,7 @@ fn the_page_offers_what_the_computer_can_change() {
         "/brief",
         "Summarize my open tasks",
         "Work and Personal",
-        "Messages and invitations always require review.",
+        "Controls Geni assignments. Agents can still message each other.",
     ] {
         assert!(bench.says(words), "{words}: {:#?}", bench.texts());
     }

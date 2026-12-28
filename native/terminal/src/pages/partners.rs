@@ -1,5 +1,5 @@
-//! A session's "Works with" dialog. Only the host decides whether a change
-//! is possible. Choosing a session here never grants access by itself.
+//! Direct agent messages. Sharing the rest of a conversation is optional
+//! and lives on a separate page. Opening either page changes nothing.
 #[cfg(test)]
 mod tests;
 
@@ -13,7 +13,7 @@ use togle_session::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Press {
-    Add,
+    Sharing,
     Previous,
     Next,
     Select(Key),
@@ -25,7 +25,7 @@ pub enum Press {
 
 #[derive(Default)]
 pub struct Selection {
-    pub adding: bool,
+    pub sharing: bool,
     pub session: Option<Key>,
     pub filter: String,
     pub page: u32,
@@ -34,7 +34,7 @@ pub struct Selection {
 
 impl Selection {
     pub fn browse(&self) -> Option<Browse> {
-        (self.adding || self.session.is_some()).then(|| Browse {
+        (self.sharing || self.session.is_some()).then(|| Browse {
             filter: self.filter.trim().chars().take(180).collect(),
             page: self.page,
             selected: self.session.clone(),
@@ -43,9 +43,10 @@ impl Selection {
 
     pub fn choose(&mut self, press: Press) {
         match press {
-            Press::Add => self.adding = true,
+            Press::Sharing => self.sharing = true,
             Press::Previous => self.page = self.page.saturating_sub(1),
             Press::Next => self.page = self.page.saturating_add(1),
+            Press::Back if self.session.is_some() => self.session = None,
             Press::Back => *self = Self::default(),
             Press::Select(key) => self.session = Some(key),
             _ => {}
@@ -59,14 +60,6 @@ pub struct Panel<'a> {
     pub selection: &'a mut Selection,
     pub busy: bool,
     pub problem: Option<&'a str>,
-}
-
-fn access(right: Option<Right>) -> &'static str {
-    match right {
-        None => "No access",
-        Some(Right::Read) => "Read progress",
-        Some(Right::Send) => "Read and send",
-    }
 }
 
 fn identity(one: &Partner) -> String {
@@ -88,11 +81,11 @@ fn summary(one: &Partner) -> String {
     if one.by_lead {
         parts.push("Geni link".to_owned());
     }
-    if let Some(may) = one.may {
-        parts.push(format!("This session · {}", access(Some(may))));
-    }
-    if let Some(lets) = one.lets {
-        parts.push(format!("Other session · {}", access(Some(lets))));
+    match (one.may.is_some(), one.lets.is_some()) {
+        (true, true) => parts.push("Sharing progress both ways".to_owned()),
+        (true, false) => parts.push("Shares progress with this session".to_owned()),
+        (false, true) => parts.push("Can read this session’s progress".to_owned()),
+        _ => {}
     }
     if one.pending {
         parts.push("Waiting for the other computer".to_owned());
@@ -100,10 +93,10 @@ fn summary(one: &Partner) -> String {
     parts.join("\n")
 }
 
-fn partner<'a>(form: Fields, one: &Partner, adding: bool) -> El<'a, Press> {
+fn partner<'a>(form: Fields, one: &Partner, shared: bool) -> El<'a, Press> {
     let p = form.p;
     let key = one.party.key.clone();
-    let verb = if adding { "Choose" } else { "Details" };
+    let verb = if shared { "Details" } else { "Choose" };
     row().gap(10.).kids([
         block()
             .grow()
@@ -118,6 +111,7 @@ fn partner<'a>(form: Fields, one: &Partner, adding: bool) -> El<'a, Press> {
 fn changes<'a>(
     form: Fields,
     view: &View,
+    session: &str,
     one: &Partner,
     outgoing: bool,
     busy: bool,
@@ -125,28 +119,30 @@ fn changes<'a>(
     let p = form.p;
     let me = Key::here(view.session);
     let other = one.party.key.clone();
+    let (here, there) = if session == one.party.title {
+        (
+            "This session",
+            format!("{} · {}", one.party.title, one.party.computer),
+        )
+    } else {
+        (session, one.party.title.clone())
+    };
+    // Request::Allow grants the reader (from) access to the author (to).
+    // Show the direction the private information would actually travel.
     let (from, to, now, subject) = if outgoing {
-        (me, other, one.may, "This session")
+        (me, other, one.may, format!("{there} → {here}"))
     } else {
-        (other, me, one.lets, "Other session")
+        (other, me, one.lets, format!("{here} → {there}"))
     };
-    let title = if outgoing {
-        format!("What this session can do in {}", one.party.title)
-    } else {
-        format!("What {} can do here", one.party.title)
-    };
-    let card = block().kid(strong(p, title));
+    let card = block().kid(strong(p, &subject));
     if (outgoing && view.leads) || (!outgoing && !view.leads && one.by_lead && one.lets.is_some()) {
-        return card.kid(small(
-            p,
-            format!("{} · Managed in the Geni session", access(now)),
-        ));
+        let state = if now.is_some() { "Shared" } else { "Private" };
+        return card.kid(small(p, format!("{state} · Managed in the Geni session")));
     }
     let mut options = row().wrap().gap(6.).mt(7.);
-    for right in [None, Some(Right::Read), Some(Right::Send)] {
-        let active = now == right;
-        let new_send = right == Some(Right::Send) && view.read_only;
-        let name = access(right);
+    // An older saved Send grant also shared progress. Never create one.
+    for (right, name) in [(None, "Private"), (Some(Right::Read), "Share progress")] {
+        let active = now.is_some() == right.is_some();
         let button = if active {
             btn_with(p, Look::Soft, Symbol::Check, name)
                 .gap(4.)
@@ -156,7 +152,7 @@ fn changes<'a>(
         } else {
             btn(p, Look::Outline, name)
                 .label(format!("{subject} · {name}"))
-                .disabled(busy || new_send)
+                .disabled(busy)
                 .on(Press::Request(Request::Allow {
                     from: from.clone(),
                     to: to.clone(),
@@ -171,7 +167,7 @@ fn changes<'a>(
     card.kid(options)
 }
 
-fn letter<'a>(form: Fields, one: &Letter, busy: bool, read_only: bool) -> El<'a, Press> {
+fn letter<'a>(form: Fields, one: &Letter, busy: bool, view: &View) -> El<'a, Press> {
     let p = form.p;
     let status = one.receipt.words();
     let heading = format!("{} → {}", one.from.title, one.to.title);
@@ -200,7 +196,7 @@ fn letter<'a>(form: Fields, one: &Letter, busy: bool, read_only: bool) -> El<'a,
             let decide = |send, name, look| {
                 btn(p, look, name)
                     .id(("decide", &one.id, send))
-                    .disabled(busy || (read_only && send))
+                    .disabled(busy)
                     .on(Press::Request(Request::Decide {
                         message: one.id.clone(),
                         send,
@@ -213,6 +209,20 @@ fn letter<'a>(form: Fields, one: &Letter, busy: bool, read_only: bool) -> El<'a,
                     decide(true, "Send once", Look::Primary),
                 ]),
             ]);
+        }
+        Receipt::Waiting => {
+            if let Some(reason) = view.waiting.get(&one.id) {
+                card = card.kid(small(p, reason).mt(7.));
+            }
+        }
+        Receipt::Unknown => {
+            card = card.kid(
+                small(
+                    p,
+                    "Delivery is unconfirmed. Check the receiving session before sending again.",
+                )
+                .ink(p.warn),
+            );
         }
         Receipt::Refused { text } => card = card.kid(small(p, text).ink(p.warn)),
         _ => {}
@@ -228,20 +238,19 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
         rows = rows.kid(small(p, reason).ink(p.warn));
     }
     let mut footer = Vec::new();
-    if selected.is_some() || page.selection.adding {
+    let sharing = selected.is_some() || page.selection.sharing;
+    if sharing {
         footer.push(btn(p, Look::Plain, "Back").on(Press::Back));
+    } else if page.view.is_some() {
+        footer.push(btn(p, Look::Plain, "Progress sharing").on(Press::Sharing));
     }
     footer.push(btn(p, Look::Outline, "Done").on(Press::Close));
     if let Some(view) = page.view {
-        if view.read_only {
-            rows =
-                rows.kid(small(p, "Worker access is read only. Messages are paused.").ink(p.warn));
-        }
-        if view.no_tools || !view.tools {
+        if !sharing && (view.no_tools || !view.tools) {
             let note = if view.no_tools {
-                "This agent can’t use Togle’s session tools."
+                "This agent can’t use Togle’s messaging tools."
             } else {
-                "This agent started without Togle’s session tools. Check “Let sessions work together” under Settings, Tasks & terminal, then reopen the agent."
+                "This session started without messaging tools. Check Agent messaging in Settings under Tasks & terminal, then reopen the agent."
             };
             rows = rows.kid(small(p, note));
         }
@@ -254,12 +263,12 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
             if let Some(one) = paired {
                 rows = rows.kids([
                     form.review().kids([strong(p, &one.party.title), small(p, identity(one))]),
-                    changes(form, view, one, true, page.busy),
-                    changes(form, view, one, false, page.busy),
-                    small(p, "Read progress shares recent chat. Read and send also allows messages. Choose No access to stop sharing."),
+                    small(p, "Sharing progress lets the receiving agent read recent chat and the latest reply. Agents can still message each other when progress is private."),
+                    changes(form, view, page.title, one, false, page.busy),
+                    changes(form, view, page.title, one, true, page.busy),
                 ]);
                 if one.party.key.host.is_some() {
-                    rows = rows.kid(small(p, "The other computer also checks its sharing settings. Either computer can stop access."));
+                    rows = rows.kid(small(p, "Either computer can stop sharing progress."));
                 }
                 if one.pending {
                     rows = rows
@@ -268,12 +277,21 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
             } else {
                 rows = rows.kid(para("This session is no longer available."));
             }
-        } else if page.selection.adding {
+        } else if page.selection.sharing {
             let browse = page.selection.browse().unwrap_or_default();
-            let matches = view
-                .others
+            rows = rows.kid(small(p, "Optional. Choose who can read recent chat and the latest reply. Messages work without sharing progress."));
+            if view.leads {
+                rows = rows
+                    .kid(row().kid(btn(p, Look::Soft, "Manage linked sessions").on(Press::Manage)));
+            }
+            let shared = view
+                .partners
                 .iter()
-                .filter(|one| browse.matches(&one.party, &one.project));
+                .filter(|_| browse.page == 0)
+                .map(|one| (one, true));
+            let matches = shared
+                .chain(view.others.iter().map(|one| (one, false)))
+                .filter(|(one, _)| browse.matches(&one.party, &one.project));
             rows = rows.kid(form.input(
                 Id::new(("partner-filter", view.session)),
                 "Find a session",
@@ -297,9 +315,9 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
                     );
                 }
                 let mut any = false;
-                for one in matches {
+                for (one, shared) in matches {
                     any = true;
-                    rows = rows.kid(partner(form, one, true));
+                    rows = rows.kid(partner(form, one, shared));
                 }
                 if !any {
                     let none = if browse.page > 0 {
@@ -313,38 +331,35 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
                 }
             }
         } else {
-            let held = |one: &&Letter| matches!(one.receipt, Receipt::Held { .. });
-            for one in view.letters.iter().filter(held) {
-                rows = rows.kid(letter(form, one, page.busy, view.read_only));
-            }
-            if view.leads {
-                rows = rows
-                    .kid(row().kid(btn(p, Look::Soft, "Manage linked sessions").on(Press::Manage)));
-            } else {
-                rows = rows.kid(row().kid(btn(p, Look::Soft, "Add session").on(Press::Add)));
-            }
-            if view.partners.is_empty() {
-                rows = rows.kid(small(
-                    p,
-                    "No sessions have access. You choose what each agent can read or send.",
-                ));
-            }
-            for one in &view.partners {
-                rows = rows.kid(partner(form, one, false));
-            }
-            let mut history = view.letters.iter().filter(|one| !held(one)).peekable();
-            if history.peek().is_some() {
-                rows = rows.kid(strong(p, "Recent messages"));
-                for one in history {
-                    rows = rows.kid(letter(form, one, page.busy, view.read_only));
+            if view.letters.is_empty() {
+                rows = rows.kid(para("No agent messages yet."));
+                if view.tools && !view.no_tools {
+                    rows = rows.kid(small(
+                        p,
+                        "Ask this agent to work with another session by name.",
+                    ));
                 }
+            }
+            let held = |one: &&Letter| matches!(one.receipt, Receipt::Held { .. });
+            let history = view
+                .letters
+                .iter()
+                .filter(held)
+                .chain(view.letters.iter().filter(|one| !held(one)));
+            for one in history {
+                rows = rows.kid(letter(form, one, page.busy, view));
             }
         }
     } else if page.problem.is_none() {
-        rows = rows.kid(small(p, "Checking session access…"));
+        rows = rows.kid(small(p, "Loading…"));
     }
     Dialog {
-        title: "Works with".into(),
+        title: if sharing {
+            "Progress sharing"
+        } else {
+            "Agent messages"
+        }
+        .into(),
         width: 536.,
         body: rows,
         footer,
@@ -357,7 +372,7 @@ pub fn show(ctx: &Context, session: u64, page: Panel<'_>) -> Vec<Press> {
     let id = Id::new((
         "session-partners",
         session,
-        page.selection.adding,
+        page.selection.sharing,
         &page.selection.session,
     ));
     dialog(ctx, id, form.narrow, body(form, page)).actions
