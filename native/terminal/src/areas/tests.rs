@@ -8,6 +8,7 @@ use crate::pages::{
         reply::{Event, Message, Results},
         scope::{self, Access, Reader, Source, Sources},
     },
+    recover::{BACKGROUND, Failure, Recovery, Retry, Step},
     route::Issue,
 };
 use chrono::NaiveDate;
@@ -483,4 +484,127 @@ fn clearing_names_what_goes_and_the_kept_questions_stay_apart() {
     // A file of before had only the direct chats.
     let old: super::Chats = serde_json::from_str(r#"{"chats":{}}"#).unwrap();
     assert!(old.talks.is_empty());
+}
+
+/// A failed check of this computer for an account, as the window tells of it.
+fn failed(account: &str, service: Service, job: u64) -> Recovery {
+    Recovery {
+        failure: Failure {
+            job,
+            run: 1,
+            source: job,
+            setup: job,
+        },
+        account: account.to_owned(),
+        service,
+        problem: "Check the MCP sign-in for this profile.".to_owned(),
+        note: None,
+        open: true,
+        retry: Retry::Ready,
+    }
+}
+
+/// The failed checks that the last answer offers.
+fn offered(areas: &Areas) -> Vec<String> {
+    let area = areas.area().unwrap();
+    let context = areas.context(area).unwrap();
+    let (turns, _) = answers::turns(&areas.world, &context, areas.chats.talk(&context.key));
+    let last = turns.into_iter().filter_map(|turn| turn.answer).next_back();
+    let cards = last.into_iter().flatten().filter_map(|part| match part {
+        Part::Recover(one) => Some(one.name()),
+        _ => None,
+    });
+    cards.collect()
+}
+
+fn with_failures() -> Areas {
+    let mut areas = areas();
+    areas.world.recover = vec![
+        failed("Work", Service::Email, 1),
+        failed("Personal", Service::Email, 2),
+        failed("Work", Service::Calendar, 3),
+    ];
+    areas
+}
+
+#[test]
+fn an_answer_offers_each_failed_account_that_it_covers() {
+    let mut areas = with_failures();
+    areas.ask("What needs a reply?".to_owned());
+    // All accounts offers every account of this area, and none of the other.
+    assert_eq!(offered(&areas), ["Work · Email", "Personal · Email"]);
+    assert!(said(&areas).contains(&BACKGROUND.to_owned()));
+    areas.world.filter = (Some("Personal".to_owned()), None);
+    areas.ask("What needs a reply?".to_owned());
+    assert_eq!(offered(&areas), ["Personal · Email"]);
+    areas.world.filter = (None, None);
+    areas.world.page = Some(Area::Calendar);
+    areas.ask("Plan my day".to_owned());
+    assert_eq!(offered(&areas), ["Work · Calendar"]);
+}
+
+#[test]
+fn an_answer_that_reads_nothing_offers_the_way_forward() {
+    let mut areas = with_failures();
+    for source in &mut areas.world.sources.sources {
+        source.issue = Some(Issue::Missing);
+    }
+    areas.ask("What needs a reply?".to_owned());
+    let words = said(&areas);
+    assert!(words.contains(&"Check the sources before trying again.".to_owned()));
+    assert_eq!(offered(&areas), ["Work · Email", "Personal · Email"]);
+}
+
+#[test]
+fn a_press_in_an_answer_asks_the_window_for_that_failure() {
+    let mut areas = with_failures();
+    let calendar = areas.world.recover[2].failure;
+    areas.recover(Step::Terminal, calendar);
+    let asked = Want::Recover(Step::Terminal, Service::Calendar, calendar);
+    assert_eq!(std::mem::take(&mut areas.wants), [asked]);
+    // Nothing is known of a schedule that the window no longer lists.
+    areas.recover(Step::Retry, failed("Work", Service::Email, 9).failure);
+    assert!(areas.wants.is_empty());
+}
+
+#[test]
+fn the_agent_of_an_account_shows_its_own_failed_check() {
+    let mut areas = with_failures();
+    // A source of this computer carries the number of its schedule.
+    "1".clone_into(&mut areas.world.sources.sources[0].version);
+    let listed = scope::recipients(&areas.world.sources, Area::Inbox);
+    let of = |account: &str| {
+        let one = listed.iter().find(|one| one.account == account).unwrap();
+        let failed = areas.failed_of(one).into_iter();
+        failed.map(|one| one.name()).collect::<Vec<_>>()
+    };
+    assert_eq!(of("Work"), ["Work · Email"]);
+    assert_eq!(of("Personal"), [""; 0]);
+}
+
+#[test]
+fn the_same_conversation_shows_again_after_a_terminal() {
+    let mut areas = areas();
+    areas.manage(Area::Inbox);
+    areas.pick(Area::Inbox, false);
+    let listed = scope::recipients(&areas.world.sources, Area::Inbox);
+    let ticket = listed[0].ticket.clone();
+    areas.turn_to(ticket.clone(), Tab::Chat);
+    areas.hold();
+    // The terminal is on another page, which leaves what was opened here.
+    areas.page(None);
+    assert!(!areas.holds());
+    areas.page(Some(Area::Inbox));
+    let direct = areas.direct.as_ref().unwrap();
+    assert_eq!(direct.ticket.as_ref(), Some(&ticket));
+    // Only once, and not after the panel closed.
+    areas.page(None);
+    areas.page(Some(Area::Inbox));
+    assert!(areas.direct.is_none());
+    areas.pick(Area::Inbox, false);
+    areas.hold();
+    areas.close();
+    areas.page(None);
+    areas.page(Some(Area::Inbox));
+    assert!(areas.direct.is_none());
 }

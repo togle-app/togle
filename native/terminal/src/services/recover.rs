@@ -259,3 +259,6 @@ impl ServicePanel {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,270 @@
+//! A check that did not reach its account: from the line that says so, the view
+//! that has nothing and the answer of Geni to its terminal, and back again.
+use super::{Page, Tour};
+use eframe::egui::{
+    Event,
+    accesskit::{Action, ActionRequest, Node, Rect, Role},
+};
+use serde_json::{Value, json};
+use togle_native_terminal::pages::accounts::Area;
+
+const NO_SERVER: &str = "Togle couldn’t identify an MCP server for mail in this profile’s Codex settings. A check leaves Codex apps off, so a Gmail app can work in a Codex terminal and still be missing here. Review the profile’s MCP servers.";
+
+fn check(id: u64, service: &str, account: &str, failed: bool, now: i64) -> Value {
+    let label = match service {
+        "email" => "Email",
+        "slack" => "Slack",
+        _ => "Calendar",
+    };
+    let profile = format!("codex-{}", account.to_lowercase());
+    let state = if failed { "failed" } else { "finished" };
+    let calendars = || {
+        let words = NO_SERVER.replace("for mail in", "for calendars in");
+        words.replace("Gmail", "Google Calendar")
+    };
+    let notice = failed.then(|| match service {
+        "calendar" => calendars(),
+        _ => NO_SERVER.to_owned(),
+    });
+    json!({
+        "id": id, "version": 1, "enabled": false, "next_at": null,
+        "schedule": {
+            "title": format!("{label} · {account}"), "instructions": "", "profile": profile,
+            "folder": "/fixture", "first_day": "2026-09-01", "time": "08:00",
+            "timezone": "Europe/Berlin", "repeat": "weekdays", "service": service,
+        },
+        "latest": {"id": id * 10, "at": now - 900, "state": state, "session": null, "notice": notice},
+    })
+}
+
+impl Tour {
+    /// These are the only checks of the computer.
+    fn checks(&mut self, rows: &[(u64, &str, &str, bool)]) {
+        let mut work = self.host.work.lock().unwrap();
+        let now = work.now;
+        let rows = rows.iter();
+        let rows =
+            rows.map(|&(id, service, account, failed)| check(id, service, account, failed, now));
+        work.settings.checks = Some(rows.collect());
+    }
+
+    fn change_check(&mut self, id: u64, change: impl FnOnce(&mut Value)) {
+        let mut work = self.host.work.lock().unwrap();
+        let mut rows = work.settings.checks.iter_mut().flatten();
+        change(rows.find(|row| row["id"] == id).unwrap());
+    }
+
+    /// Waits for this many new sessions, and returns what started the last.
+    #[track_caller]
+    fn terminals(&mut self, count: usize) -> String {
+        self.until("a terminal opens", |tour| {
+            tour.host.asked("launch_profile").len() >= count
+        });
+        self.rest(1.);
+        let started = self.host.asked("launch_profile");
+        assert_eq!(started.len(), count, "{started:?}");
+        // Togle types nothing in it.
+        assert!(!self.host.names().iter().any(|name| name == "input"));
+        started.last().unwrap().clone()
+    }
+
+    /// The first node on the side of the panel that passes.
+    #[track_caller]
+    fn in_panel(&mut self, what: &str, so: impl Fn(&Node) -> bool, action: Action) {
+        self.rest(0.5);
+        let right = |node: &Node| node.bounds().is_some_and(|bounds| bounds.x0 > 700.);
+        let mut nodes = self.nodes.iter();
+        let found = nodes.find(|(_, node)| so(node) && right(node));
+        let Some(target) = found.map(|(id, _)| *id) else {
+            panic!("no {what} in the panel: {:#?}", self.texts());
+        };
+        self.frame(vec![Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target,
+            data: None,
+        })]);
+        self.rest(0.4);
+    }
+}
+
+/// Email and Calendar of Personal failed, and nothing else reads them. The view
+/// with nothing in it leads to the terminal and back, shows how the check ran
+/// and runs it again.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_leads_from_a_failed_check_to_its_terminal_and_back() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.checks(&[
+        (25, "email", "Personal", true),
+        (26, "calendar", "Personal", true),
+    ]);
+    tour.rest(1.5);
+    tour.open(Page::Inbox);
+    tour.see("Inbox unavailable");
+    tour.see("This check ran in the background without a terminal.");
+    tour.see("couldn’t identify an MCP server for mail");
+    tour.picture("recover-unavailable");
+    tour.press("Open terminal for Personal · Email");
+    let started = tour.terminals(1);
+    assert!(started.contains(r#""id":"codex-personal""#), "{started}");
+    assert!(started.contains("fixture"), "{started}");
+    tour.see("This terminal is for Personal · Email.");
+    assert!(tour.window.page == Page::Agents);
+    tour.picture("recover-terminal");
+    tour.press("Back to Inbox");
+    assert!(tour.window.page == Page::Inbox);
+    tour.see("Inbox unavailable");
+    assert_eq!(tour.count("This terminal is for"), 0);
+
+    tour.press("Details of Personal · Email");
+    tour.see("Codex · Personal");
+    tour.see("Codex apps, plugins and project settings are off.");
+    tour.picture("recover-details");
+    tour.press("Close dialog");
+    assert!(tour.host.asked("run_scheduled_job").is_empty());
+
+    tour.press("Retry the check of Personal · Email");
+    tour.see("Checking…");
+    let asked = tour.host.asked("run_scheduled_job");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains(r#""id":25"#), "{asked:?}");
+    let busy = "The service was temporarily unavailable";
+    tour.change_check(25, |row| {
+        row["latest"]["state"] = json!("failed");
+        row["latest"]["notice"] = json!(busy);
+    });
+    tour.see(busy);
+
+    tour.open(Page::Meetings);
+    tour.see("couldn’t identify an MCP server for calendars");
+    tour.picture("recover-calendar");
+    tour.press("Open terminal for Personal · Calendar");
+    tour.terminals(2);
+    tour.see("This terminal is for Personal · Calendar.");
+    tour.press("Back to Calendar");
+    assert!(tour.window.page == Page::Meetings);
+
+    // A profile that left this computer gets no terminal, and the page stays.
+    tour.change_check(25, |row| {
+        row["schedule"]["profile"] = json!("codex-gone");
+        row["version"] = json!(2);
+    });
+    tour.open(Page::Inbox);
+    tour.rest(1.5);
+    tour.press("Open terminal for Personal · Email");
+    tour.see("The CLI profile of this check is gone from this computer");
+    assert!(tour.window.page == Page::Inbox);
+    assert_eq!(tour.host.asked("launch_profile").len(), 2);
+    tour.picture("recover-gone");
+}
+
+/// Email of both accounts failed while Slack works. Geni answers from what it
+/// has and offers both, and the conversation and draft are there on the way back.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_comes_back_from_a_terminal_to_the_answer_and_draft() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.checks(&[
+        (21, "email", "Work", true),
+        (22, "slack", "Work", false),
+        (25, "email", "Personal", true),
+    ]);
+    tour.rest(1.5);
+    tour.open(Page::Inbox);
+    tour.see("Personal · Email · Togle couldn’t identify an MCP server for mail");
+    tour.picture("recover-warning");
+    let ctx = tour.ctx.clone();
+    tour.window.manage(&ctx, Area::Inbox);
+    tour.rest(1.);
+    tour.press("What needs a reply?");
+    tour.see("Partial results");
+    let field = |node: &Node| matches!(node.role(), Role::TextInput | Role::MultilineTextInput);
+    tour.in_panel("box", field, Action::Focus);
+    tour.frame(vec![Event::Text("And the older ones?".to_owned())]);
+    tour.see("And the older ones?");
+    tour.picture("recover-answer");
+    let named = |name: &'static str| {
+        move |node: &Node| node.supports_action(Action::Click) && node.label() == Some(name)
+    };
+    let work = "Open terminal for Work · Email";
+    assert!(tour.count(work) > 0, "{:#?}", tour.texts());
+    let personal = "Open terminal for Personal · Email";
+    tour.in_panel(personal, named(personal), Action::Click);
+    let started = tour.terminals(1);
+    assert!(started.contains(r#""id":"codex-personal""#), "{started}");
+    tour.press("Back to conversation");
+    assert!(tour.window.page == Page::Inbox);
+    assert!(tour.window.geni.open);
+    tour.see("And the older ones?");
+    tour.see("Partial results");
+}
+
+impl Tour {
+    /// Where the first node with these words stands.
+    #[track_caller]
+    fn place(&self, words: &str) -> Rect {
+        let said = |node: &Node| {
+            let said = node.label().or_else(|| node.value());
+            said.is_some_and(|said| said.starts_with(words))
+        };
+        let mut nodes = self.nodes.iter();
+        let found = nodes.find(|(_, node)| said(node) && node.bounds().is_some());
+        let Some((_, node)) = found else {
+            panic!("“{words}” has no place: {:#?}", self.texts());
+        };
+        node.bounds().unwrap()
+    }
+}
+
+/// A terminal of a Codex check says how to see its tools, and Togle types
+/// none of it. Another program gets no such words. The line and its buttons
+/// stay inside a narrow window.
+#[test]
+#[ignore = "it needs a home of its own"]
+fn tour_tells_a_codex_terminal_how_to_see_its_tools() {
+    let Some(mut tour) = Tour::begin() else {
+        return;
+    };
+    tour.checks(&[
+        (25, "email", "Personal", true),
+        (24, "calendar", "Work", true),
+    ]);
+    tour.change_check(24, |row| {
+        row["schedule"]["profile"] = json!("claude:claude-work");
+    });
+    tour.rest(1.5);
+    tour.open(Page::Inbox);
+    tour.press("Open terminal for Personal · Email");
+    tour.terminals(1);
+    let line = "This terminal is for Personal · Email. Type /mcp to see available tools.";
+    tour.see(line);
+    let wide = tour.place("Back to Inbox").height();
+    for width in [700., 400.] {
+        tour.size.x = width;
+        tour.rest(1.);
+        for words in [line, "Back to Inbox", "Dismiss"] {
+            let at = tour.place(words);
+            assert!(at.x0 >= 0. && at.x1 <= f64::from(width), "{words} {at:?}");
+        }
+        // A button that was squeezed breaks its words and grows.
+        let back = tour.place("Back to Inbox").height();
+        assert!((back - wide).abs() < 1., "{width}: {back} {wide}");
+        let dismiss = tour.place("Dismiss").height();
+        assert!((dismiss - wide).abs() < 1., "{width}: {dismiss} {wide}");
+        tour.picture(&format!("recover-mcp-{width}"));
+    }
+    tour.size.x = 1440.;
+    tour.rest(0.5);
+    tour.press("Back to Inbox");
+
+    tour.open(Page::Meetings);
+    tour.press("Open terminal for Work · Calendar");
+    let started = tour.terminals(2);
+    assert!(started.contains("claude-work"), "{started}");
+    tour.see("This terminal is for Work · Calendar.");
+    assert_eq!(tour.count("Type /mcp"), 0, "{:#?}", tour.texts());
+}

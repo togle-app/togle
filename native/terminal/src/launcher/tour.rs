@@ -25,6 +25,7 @@ mod overview;
 mod plans;
 mod ports;
 mod profiles;
+mod recover;
 mod sample;
 mod settings;
 mod starts;
