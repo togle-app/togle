@@ -35,7 +35,7 @@ function MailboxPicker({target:t,onChoose,heading=true}){
   {choices.map(l=><button key={l.id} onClick={()=>pick(l.id)} aria-pressed={l.address===selected}>
    <I n="mail" s={17}/><span className="grow">{l.address}</span><I n={l.address===selected?'check':'right'} s={15}/>
   </button>)}
-  <small>Only the selected mailbox will be read. You can review your choice before the first check.</small>
+  <small>Togle checks only the mailbox you choose. Codex saves check history in this profile. It may include email text.</small>
   {problem&&<div role="alert">{problem}</div>}
  </div>
 }
@@ -172,6 +172,6 @@ export function SourceTerminal({target,previous}){
  </div>
  {(pick||choosing)&&t.appOnly&&<MailboxPicker target={t} onChoose={()=>{choose(false);clearError()}}/>}
  {error&&<div role="alert" className="source-retry-error">{error}</div>}
- <small className="source-privacy">Back hides this agent. Its history stays here. Sample data only.</small>
+ <small className="source-privacy">Back hides this agent and keeps its history. {throughTogle&&'Changing permissions or reopening this chat outside Togle can give it more access. '}Sample data only.</small>
  </Modal>
 }
