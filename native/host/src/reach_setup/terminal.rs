@@ -915,7 +915,10 @@ impl Terminals {
     #[cfg(test)]
     pub(crate) fn put_off_keys(&mut self, id: &str) -> bool {
         let lease = self.leases.get_mut(id).expect("a lease");
-        let looks = lease.coming.as_ref().is_some_and(|coming| coming.for_keys());
+        let looks = lease
+            .coming
+            .as_ref()
+            .is_some_and(|coming| coming.for_keys());
         let held = lease.held.as_mut().filter(|_| looks);
         held.map(|(_, keys)| keys.retry = Instant::now() + Duration::from_secs(60))
             .is_some()

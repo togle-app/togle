@@ -442,7 +442,10 @@ mod tests {
                 break keys;
             }
             shows(asked.try_iter().count())?;
-            anyhow::ensure!(since.elapsed() < Duration::from_secs(10), "The look got lost");
+            anyhow::ensure!(
+                since.elapsed() < Duration::from_secs(10),
+                "The look got lost"
+            );
         };
         assert_eq!(keys, b"dir\r");
         Ok(())
