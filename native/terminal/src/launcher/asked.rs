@@ -32,8 +32,6 @@ pub(super) enum Origin {
 /// A press, with what follows once its session is there.
 pub(super) struct Press {
     from: Origin,
-    /// The request that went out for it.
-    asked: String,
     /// What someone called the session.
     pub name: Option<String>,
     /// The next session starts in this folder too.
@@ -46,7 +44,6 @@ impl From<Origin> for Press {
     fn from(from: Origin) -> Self {
         Self {
             from,
-            asked: String::new(),
             name: None,
             folder: None,
             program: None,
@@ -298,7 +295,6 @@ impl Asked {
         action: Action,
     ) {
         let says = says(&action);
-        press.asked.clone_from(&request);
         let name = press.name.take();
         let course = Course::start(client, move |host| carry_out(host, action, name));
         self.waiting.push(Waiting {
@@ -363,10 +359,7 @@ impl Launcher {
             match end {
                 Ok(Did::Started(started)) => self.started(ctx, press, stand, *started),
                 Ok(Did::Changed(known)) => self.saved(press.from, known),
-                Err(problem) => {
-                    self.terminal_answered(press.from, &press.asked, None);
-                    self.refused(press.from, problem);
-                }
+                Err(problem) => self.refused(press.from, problem),
             }
         }
         self.settle_tasks(ctx);
@@ -398,10 +391,8 @@ impl Launcher {
         if let Some(folder) = press.folder {
             self.folder = folder.display().to_string();
         }
-        let own = (session.id, session.pid);
         // Someone who went on meanwhile stays there. The list has the session.
         if stand != self.stand() {
-            self.terminal_answered(press.from, &press.asked, Some(own));
             self.error = listed.err().map(|error| error.to_string());
             return;
         }
@@ -410,8 +401,6 @@ impl Launcher {
         }
         let focus = session.cli.is_some() || session.program.is_some();
         let opened = listed.and_then(|()| self.show_listed(ctx, session.id, session.pid, focus));
-        let own = opened.is_ok().then_some(own);
-        self.terminal_answered(press.from, &press.asked, own);
         self.error = opened.err().map(|error| error.to_string());
     }
 

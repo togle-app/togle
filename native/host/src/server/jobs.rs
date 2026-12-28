@@ -1,7 +1,10 @@
 //! One CLI invocation per reserved occurrence. Tasks have a viewable
 //! transcript. A service or meeting returns its private result directly
 //! to the corresponding workspace record.
-use super::Host;
+use super::{
+    Host,
+    account_agents::{AccountRun, Over},
+};
 use crate::{
     cli::reading::Rights,
     github::{self, Found},
@@ -37,6 +40,8 @@ pub(super) struct JobDispatch {
     /// starts with its answer.
     looks: Option<(Receiver<Result<Found, Trouble>>, String)>,
     trouble: Option<Trouble>,
+    /// The run belongs to an account agent.
+    account: Option<AccountRun>,
 }
 
 /// Store a fingerprint of the reviewed input and host setup. No credential
@@ -211,6 +216,7 @@ impl Host {
         let mut check = None;
         let mut unlisted = None;
         let mut looks = None;
+        let mut account = None;
         // Send while the host still holds the reviewed grant. The child
         // reads stdin and will never receive a second copy of this prompt.
         let started = (|| -> Result<()> {
@@ -240,6 +246,10 @@ impl Host {
                 }
                 schedule.instructions
             };
+            let own = match schedule.service.is_some() && meeting.is_none() {
+                true => self.account_run(id, profile.provider),
+                false => None,
+            };
             let operation = crate::cli::Batch::new(
                 self.cli_ids.reserve()?,
                 profile,
@@ -250,6 +260,10 @@ impl Host {
             )?;
             run.session = operation.archived().then_some(operation.session().id);
             let operation = batch.insert(operation);
+            if let Some((thread, run)) = own {
+                operation.keep_conversation(thread)?;
+                account = Some(run);
+            }
             match repository {
                 Some(repository) => looks = Some((github::fetch(repository)?, prompt)),
                 None => operation.send(prompt, rights)?,
@@ -284,6 +298,7 @@ impl Host {
                     meeting,
                     looks,
                     trouble: None,
+                    account,
                 },
             );
         }
@@ -382,14 +397,32 @@ impl Host {
             let task = std::thread::Builder::new().name("togle-queue".into());
             let _ = task.spawn(move || waiting.release());
         }
+        let mut over = Vec::new();
         for job in self.jobs.values_mut() {
             if job.run.state.active() {
                 job.advance();
                 if !job.run.state.active()
                     && let Some(batch) = job.batch.take()
-                    && batch.archived()
                 {
-                    self.saved.push(batch.completed_session());
+                    if let Some(run) = job.account.take() {
+                        let report = job.check.as_ref().zip(job.answer.as_deref());
+                        let other = report.is_some_and(|(request, answer)| {
+                            request.parse(answer).is_ok_and(|report| {
+                                let binding = report.binding.as_ref();
+                                self.workspace.reads_other_account(job.job, binding)
+                            })
+                        });
+                        over.push(Over {
+                            job: job.job,
+                            run,
+                            thread: batch.conversation(),
+                            failed: job.run.state == JobState::Failed,
+                            other,
+                        });
+                    }
+                    if batch.archived() {
+                        self.saved.push(batch.completed_session());
+                    }
                 }
                 if !job.run.state.active() {
                     job.persist = true;
@@ -454,6 +487,9 @@ impl Host {
         }
         self.jobs
             .retain(|_, job| job.run.state.active() || job.persist);
+        for over in over {
+            self.check_is_over(over);
+        }
         // Someone may have turned Geni off or lets agents only read. A time
         // that comes before the host knows stays open.
         if !self.control.known() {

@@ -24,6 +24,31 @@ pub(super) const GONE: &str = "Togle can’t open the saved conversation of this
 pub(super) const STILL_WORKING: &str =
     "An account agent of this profile is still working. Try again when it rests.";
 
+/// What a run has to tell its account agent once it is over.
+pub(super) struct AccountRun {
+    /// Codex was to go on with a conversation.
+    resumed: bool,
+    /// The account that the check was to read.
+    identity: Identity,
+}
+
+/// A run of a check that just ended.
+pub(super) struct Over {
+    pub job: u64,
+    pub run: AccountRun,
+    /// The conversation that Codex named.
+    pub thread: Option<String>,
+    pub failed: bool,
+    /// It found another account than the one that the check read before.
+    pub other: bool,
+}
+
+fn name_thread(threads: &mut Vec<String>, thread: &str) {
+    if !threads.iter().any(|known| known == thread) {
+        threads.push(thread.to_owned());
+    }
+}
+
 /// Which check the agent is for, in which CLI profile and folder. A title
 /// says nothing about whose account it reads.
 fn key(job: &ScheduledJob) -> String {
@@ -39,7 +64,7 @@ impl Host {
         let key = key(&job);
         let profile = local::scheduled_profile(&job.schedule.profile)?;
         ensure!(profile.provider != Provider::Hermes, cli::NO_HERMES);
-        // The history that a change of account leaves behind stays hidden.
+        // What a change of account leaves behind stays hidden.
         self.note_account_threads();
         let identity = self.workspace.source_identity(job.id);
         let known = self.account_agent_of(&key, &identity)?;
@@ -60,7 +85,7 @@ impl Host {
             .as_ref()
             .is_some_and(|known| known.identity.differs(&identity));
         if let Some(known) = known.as_ref().filter(|_| !other) {
-            if Journal::account_resumable(&root, known.session) {
+            if !known.closed && Journal::account_resumable(&root, known.session) {
                 self.resume_account_terminal(&root, known.session, view)?;
                 return self.account_opened(&key);
             }
@@ -105,12 +130,129 @@ impl Host {
             job: job.id,
             identity,
             former,
+            closed: false,
             provider,
             profile: profile.id,
             threads,
         };
         self.workspace.keep_account_agent(&key, agent)?;
         self.account_opened(&key)
+    }
+
+    /// The conversation that the check of this job goes on with, and what to
+    /// tell its account agent once the run is over. Only Codex keeps one.
+    pub(super) fn account_run(
+        &mut self,
+        job: u64,
+        provider: Provider,
+    ) -> Option<(Option<String>, AccountRun)> {
+        if provider != Provider::Codex {
+            return None;
+        }
+        let job = self.workspace.check_job(job)?;
+        self.note_account_threads();
+        let identity = self.workspace.source_identity(job.id);
+        // Without its agent the check starts a conversation of its own.
+        let agent = self.account_agent_of(&key(&job), &identity).ok().flatten();
+        let agent = agent.filter(|agent| !agent.closed && !agent.identity.differs(&identity));
+        let root = self.cli_ids.root().ok()?;
+        let thread = agent.and_then(|agent| Journal::account_thread(root, agent.session));
+        let resumed = thread.is_some();
+        Some((thread, AccountRun { resumed, identity }))
+    }
+
+    /// Keeps the conversation of a check that is over for its account agent,
+    /// and out of every list of sessions.
+    pub(super) fn check_is_over(&mut self, over: Over) {
+        let Over { job, run, thread, failed, other } = over;
+        let Some(job) = self.workspace.check_job(job) else {
+            return;
+        };
+        let key = key(&job);
+        // The person can pick another account while the check runs. What it
+        // read stays with the account that it was asked to read.
+        let now = self.workspace.source_identity(job.id);
+        let identity = match run.identity.differs(&now) {
+            true => run.identity,
+            false => run.identity.and(&now),
+        };
+        if let Some(thread) = &thread {
+            // The folder of the checks is hidden too, so a miss shows nothing.
+            let _ = self.keep_account_thread(&job, &key, identity, thread);
+        }
+        // Codex names a conversation before it works in it, so one that it
+        // was to go on with and never named can't be opened.
+        if (other || failed && run.resumed && thread.is_none())
+            && let Some(mut agent) = self.workspace.account_agent(&key).cloned()
+        {
+            agent.closed = true;
+            let _ = self.workspace.keep_account_agent(&key, agent);
+        }
+    }
+
+    fn keep_account_thread(
+        &mut self,
+        job: &ScheduledJob,
+        key: &str,
+        identity: Identity,
+        thread: &str,
+    ) -> Result<()> {
+        let known = self.account_agent_of(key, &identity)?;
+        let own = known.as_ref().filter(|known| !known.identity.differs(&identity));
+        let root = self.cli_ids.root()?.to_owned();
+        self.forget_ended();
+        let mut unwritten = None;
+        if let Some(own) = own {
+            let same = Journal::account_thread(&root, own.session).as_deref() == Some(thread);
+            // A terminal that someone uses keeps what it has.
+            if same && !own.closed || self.live_terminal(own.session) {
+                let mut agent = own.clone();
+                name_thread(&mut agent.threads, thread);
+                return self.workspace.keep_account_agent(key, agent);
+            }
+            let free = !self.cli.contains_key(&own.session);
+            unwritten = Some(own.session)
+                .filter(|&session| free && Journal::account_unwritten(&root, session));
+        }
+        let profile = local::scheduled_profile(&job.schedule.profile)?;
+        let folder = cli::account_folder(profile.provider, &job.schedule.folder)?;
+        let session = match unwritten {
+            Some(session) => session,
+            None => self.cli_ids.reserve()?,
+        };
+        let row = Journal::keep_account_thread(
+            &root,
+            session,
+            profile.clone(),
+            &folder,
+            job.id,
+            thread,
+        )?;
+        self.saved.retain(|saved| saved.id != session);
+        self.saved.push(row);
+        let other = own.is_none();
+        let (mut former, mut threads) = Default::default();
+        if let Some(known) = known {
+            (former, threads) = (known.former, known.threads);
+            if other {
+                former.push(Former {
+                    identity: known.identity,
+                    session: known.session,
+                });
+            }
+        }
+        name_thread(&mut threads, thread);
+        let agent = AccountAgent {
+            session,
+            job: job.id,
+            identity,
+            former,
+            closed: false,
+            provider: profile.provider,
+            profile: profile.id,
+            threads,
+        };
+        self.workspace.keep_account_agent(key, agent)
     }
 
     /// The agent of this check as it stands for this account. An account that
@@ -330,3 +472,6 @@ impl Host {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests;

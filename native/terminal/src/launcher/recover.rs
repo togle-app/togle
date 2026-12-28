@@ -1,47 +1,47 @@
-//! "Open terminal" on a failed check: the window opens a new session in the
-//! profile and folder of that check, and offers the way back to where someone
-//! was waiting.
+//! "Open terminal" on a failed check. The host shows the account agent of that
+//! check and starts it once, and the window offers the way back to where
+//! someone was.
 
-use super::{Launcher, Page, asked::Origin, computers::Place, notes, notes::Tone};
-use crate::services::{GONE, ServiceDestination, ServicePanel};
+use super::{Launcher, Page, notes, notes::Tone};
+use crate::{
+    launcher::refresh::Errand,
+    services::{GONE, ServiceDestination, ServicePanel},
+};
 use eframe::egui;
-use togle_native_terminal::view::Look;
-use togle_session::{Action, Provider};
+use togle_native_terminal::{pages::recover::ACCESS, view::Look};
+use togle_session::{Action, Provider, Reply, account_agents};
 
-/// Where someone was when a failed check opened a terminal.
-pub(super) struct WayBack {
-    page: Page,
-    /// Ask Geni was open over it.
-    panel: bool,
+const SILENT: &str = "Togle did not answer, so no terminal was opened. Try again.";
+
+/// A press on "Open terminal" that is on its way, or what stands in its place.
+pub(super) struct Asked {
+    /// The number of the check.
+    job: u64,
     /// "Personal · Email"
     check: String,
-    /// Codex shows its tools to someone who types "/mcp".
-    codex: bool,
-    /// The request for the terminal, to know its answer.
-    asks: String,
-    terminal: Terminal,
+    calendar: bool,
+    /// The page, and whether Ask Geni was open over it.
+    from: (Page, bool),
+    answer: Answer,
 }
 
-/// The session that the check asked for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Terminal {
-    /// The host has not answered.
-    Asked,
-    /// The session and the process that the start made.
-    Opened(u64, u32),
-    /// The start failed, or nobody knows what became of it.
-    Missing,
+enum Answer {
+    Waits(Errand),
+    /// The saved conversation can't open again, with the words of the host.
+    Gone(String),
 }
 
 #[derive(Clone, Copy)]
 enum Press {
     Back,
+    Details,
+    Again,
     Dismiss,
 }
 
 impl Launcher {
-    /// Opens the terminals that failed checks asked for. Nothing opens for a
-    /// failure that is over, or for a profile that this computer lost.
+    /// Opens the account agents that failed checks asked for. Nothing opens for
+    /// a profile that this computer lost.
     pub(super) fn serve_terminals(&mut self, ctx: &egui::Context) {
         for calendar in [false, true] {
             let panel = match calendar {
@@ -52,50 +52,99 @@ impl Launcher {
                 continue;
             };
             let end = end.and_then(|place| {
-                let ServiceDestination::Setup { profile, folder } = place else {
+                let ServiceDestination::Setup { profile, .. } = place else {
                     return Err(GONE);
                 };
                 let mut known = self.setup.known_profiles().into_iter();
-                let own = known.find(|one| one.schedule_key() == profile);
-                let own = own.ok_or(GONE)?;
-                let start = Action::LaunchProfile {
-                    provider: own.provider,
-                    id: own.id.clone(),
-                    folder,
-                };
-                Ok((own.provider == Provider::Codex, start))
+                let own = known.any(|one| one.schedule_key() == profile);
+                own.then_some(()).ok_or(GONE)
             });
             ctx.request_repaint();
             match end {
                 Err(words) => {
                     panel.refuse(failure.job, words);
-                    self.check_note = Some(words);
+                    self.check_note = Some(words.to_owned());
                 }
-                Ok((codex, start)) => {
-                    let check = panel.recovery_of(failure.job);
-                    let check = check.map_or_else(|| "a check".to_owned(), |one| one.name());
-                    self.leave_for_terminal(ctx, check, codex, start);
+                Ok(()) => {
+                    let check = panel.check_name(failure.job);
+                    let asked = Asked {
+                        job: failure.job,
+                        check: check.unwrap_or_else(|| "a check".to_owned()),
+                        calendar,
+                        from: (self.page, self.geni.open),
+                        answer: Answer::Gone(String::new()),
+                    };
+                    self.ask_account_agent(ctx, asked, false);
                 }
             }
         }
+        self.take_account_agent(ctx);
     }
 
-    fn leave_for_terminal(
+    fn ask_account_agent(&mut self, ctx: &egui::Context, asked: Asked, again: bool) {
+        // Another press while one is on its way is the same one.
+        let waits = |old: &Asked| old.job == asked.job && matches!(old.answer, Answer::Waits(_));
+        if self.asked_account.as_ref().is_some_and(waits) {
+            return;
+        }
+        let open = Action::OpenAccountAgent {
+            job: asked.job,
+            again,
+        };
+        self.check_note = None;
+        let answer = Answer::Waits(Errand::start(&mut self.client, open));
+        self.asked_account = Some(Asked { answer, ..asked });
+        self.take_account_agent(ctx);
+    }
+
+    fn take_account_agent(&mut self, ctx: &egui::Context) {
+        let here = (self.page, self.geni.open);
+        let Some(asked) = &self.asked_account else {
+            return;
+        };
+        // Someone who went on meanwhile stays there.
+        if asked.from != here {
+            self.asked_account = None;
+            return;
+        }
+        let Answer::Waits(errand) = &asked.answer else {
+            return;
+        };
+        let Some(end) = errand.take(&self.client) else {
+            return;
+        };
+        let Some(asked) = self.asked_account.take() else {
+            return;
+        };
+        ctx.request_repaint();
+        match end {
+            Ok(Reply::AccountAgent(account_agents::Opened::Open { row })) => {
+                self.reveal_account_agent(ctx, *row, asked);
+            }
+            Ok(Reply::AccountAgent(account_agents::Opened::Gone { words })) => {
+                let answer = Answer::Gone(words);
+                self.asked_account = Some(Asked { answer, ..asked });
+            }
+            Ok(Reply::Error(words)) => self.no_terminal(asked, words),
+            Ok(_) | Err(_) => self.no_terminal(asked, SILENT.to_owned()),
+        }
+    }
+
+    fn no_terminal(&mut self, asked: Asked, words: String) {
+        let panel = match asked.calendar {
+            true => &mut self.meetings,
+            false => &mut self.inbox,
+        };
+        panel.refuse(asked.job, words.clone());
+        self.check_note = Some(words);
+    }
+
+    fn reveal_account_agent(
         &mut self,
         ctx: &egui::Context,
-        check: String,
-        codex: bool,
-        start: Action,
+        row: account_agents::Row,
+        asked: Asked,
     ) {
-        self.way_back = Some(WayBack {
-            page: self.page,
-            panel: self.geni.open,
-            check,
-            codex,
-            asks: format!("{start:?}"),
-            terminal: Terminal::Asked,
-        });
-        self.check_note = None;
         // Ask Geni shows the same conversation and draft on the way back.
         self.geni.areas.hold();
         // These dialogs would lie over the terminal.
@@ -106,94 +155,114 @@ impl Launcher {
             self.leave_over();
             self.give_back();
         }
-        self.show_agents();
-        self.error = None;
-        self.request(ctx, Origin::Page, start);
+        let shown = self.show_account_agent(ctx, row, asked.check, asked.calendar, asked.from);
+        self.error = shown.err().map(|error| error.to_string());
     }
 
-    /// The host answered a start. The way back takes the session of the one
-    /// that it asked for, and of no other.
-    pub(super) fn terminal_answered(
-        &mut self,
-        from: Origin,
-        asked: &str,
-        opened: Option<(u64, u32)>,
-    ) {
-        let waits = |way: &&mut WayBack| way.terminal == Terminal::Asked && way.asks == asked;
-        if from == Origin::Page
-            && let Some(way) = self.way_back.as_mut().filter(waits)
-        {
-            way.terminal = match opened {
-                Some((id, pid)) => Terminal::Opened(id, pid),
-                None => Terminal::Missing,
-            };
-        }
-    }
-
-    /// The terminal in front is that of this process. A session of another
-    /// computer can be in front, and a restart gives a session a new process.
-    fn shows_process(&self, session: u64, process: u32) -> bool {
-        let mut rows = self.sessions.iter();
-        self.in_front() == Some(Place::Local(session))
-            && rows.any(|row| (row.id, row.pid) == (session, process))
-    }
-
-    /// The lines below the page about a terminal that opened or did not.
+    /// The lines below the page about the terminal of an account agent.
     pub(super) fn show_check_notes(&mut self, ctx: &egui::Context) {
-        if let Some(words) = self.check_note {
+        if let Some(words) = &self.check_note {
             let close = [(Look::Text, "Close", ())];
             if notes::below(ctx, "check-refused", Tone::Quiet, words, close).is_some() {
                 self.check_note = None;
                 ctx.request_repaint();
             }
         }
-        let Some(way) = &self.way_back else {
+        self.show_asked_note(ctx);
+        self.show_account_note(ctx);
+    }
+
+    fn show_asked_note(&mut self, ctx: &egui::Context) {
+        let Some(asked) = &self.asked_account else {
             return;
         };
-        // Someone went back without the button.
-        if way.page == self.page && (way.page != Page::Agents || self.geni.open) {
-            self.way_back = None;
-            return;
-        }
-        if self.page != Page::Agents {
-            return;
-        }
-        let back = match (way.panel, way.page) {
-            (false, Page::Inbox) => "Back to Inbox",
-            (false, Page::Meetings) => "Back to Calendar",
-            _ => "Back to conversation",
-        };
-        let tools = match way.codex {
-            true => " Type /mcp to see available tools.",
-            false => "",
-        };
-        // The account is named under its own terminal only.
-        let words = match way.terminal {
-            Terminal::Asked => "The terminal for this check has not opened yet.".to_owned(),
-            Terminal::Missing => {
-                "Togle could not confirm a new terminal for this check.".to_owned()
+        let words = match &asked.answer {
+            Answer::Waits(_) => {
+                let words = format!("Opening the terminal for {}.", asked.check);
+                notes::below(ctx, "account-asked", Tone::Quiet, &words, notes::NONE);
+                return;
             }
-            Terminal::Opened(session, process) if self.shows_process(session, process) => {
-                format!("This terminal is for {}.{tools}", way.check)
-            }
-            Terminal::Opened(..) => return,
+            Answer::Gone(words) => words,
         };
         let buttons = [
-            (Look::Soft, back, Press::Back),
+            (Look::Soft, "Start again", Press::Again),
             (Look::Text, "Dismiss", Press::Dismiss),
         ];
-        let pressed = notes::below(ctx, "way-back", Tone::Quiet, &words, buttons);
+        let pressed = notes::below(ctx, "account-gone", Tone::Warn, words, buttons);
         let Some(pressed) = pressed else {
             return;
         };
         ctx.request_repaint();
-        let way = self.way_back.take();
-        let (Press::Back, Some(way)) = (pressed, way) else {
+        if let Some(asked) = self.asked_account.take()
+            && matches!(pressed, Press::Again)
+        {
+            self.ask_account_agent(ctx, asked, true);
+        }
+    }
+
+    /// Says under an account agent whose it is and what Togle itself could
+    /// check. The terminal can't tell that.
+    fn show_account_note(&mut self, ctx: &egui::Context) {
+        let Some(front) = &self.account_agents.front else {
             return;
         };
-        self.page = way.page;
-        if way.panel {
-            self.geni.open = true;
+        let hidden = self.page != Page::Agents || self.paired.in_use();
+        if hidden || self.desk.shown() != Some(front.session) {
+            return;
         }
+        let panel = match front.calendar {
+            true => &self.meetings,
+            false => &self.inbox,
+        };
+        let row = self.account_agents.row(front.session);
+        let profile = row.and_then(|row| row.session.cli.as_ref());
+        let history = match profile.map(|profile| profile.provider) {
+            Some(Provider::Codex) => "Codex keeps each new check of this account here.",
+            _ => "The checks are not part of this conversation. Details shows the last one.",
+        };
+        let mut words = format!(
+            "This is the agent for {}. Togle starts it without tools for this account and runs the checks itself. {history}",
+            front.check
+        );
+        let mut more = |sentence: &str| {
+            words.push(' ');
+            words.push_str(sentence);
+        };
+        if let Some(last) = panel.last_check(front.job) {
+            more(&last);
+        }
+        if row.is_some_and(|row| row.check_waits) {
+            more("A scheduled check is waiting. It runs after you go back, once the agent rests.");
+        }
+        more(ACCESS);
+        let back = match (front.panel, front.page) {
+            (false, Page::Inbox) => "Back to Inbox",
+            (false, Page::Meetings) => "Back to Calendar",
+            _ => "Back to conversation",
+        };
+        let buttons = [
+            (Look::Soft, back, Press::Back),
+            (Look::Text, "Details", Press::Details),
+        ];
+        let (page, over, job, calendar) = (front.page, front.panel, front.job, front.calendar);
+        let pressed = notes::below(ctx, "account-agent", Tone::Quiet, &words, buttons);
+        match pressed {
+            Some(Press::Back) => {
+                self.leave_account_agent();
+                self.page = page;
+                if over {
+                    self.geni.open = true;
+                }
+            }
+            Some(Press::Details) => {
+                let panel = match calendar {
+                    true => &mut self.meetings,
+                    false => &mut self.inbox,
+                };
+                panel.open_check(job);
+            }
+            _ => return,
+        }
+        ctx.request_repaint();
     }
 }

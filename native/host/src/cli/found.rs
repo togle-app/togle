@@ -262,6 +262,15 @@ fn look(root: &Path, memory: &mut Memory, whole: bool) -> Vec<Row> {
     }
     *heads = kept;
     files.end();
+    // Togle's checks and account agents work there. Their conversations can
+    // hold mail, so nothing lists them or offers to go on with them.
+    if let Ok(home) = crate::codex::dev_home() {
+        let reading = home.join("reading");
+        rows.retain(|row| {
+            let folder = row.folder.to_string_lossy();
+            row.profile.provider != Provider::Codex || !super::reading::same_folder(&folder, &reading)
+        });
+    }
     // Two accounts can share a folder of conversations. The newest copy wins.
     rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
     let mut seen = BTreeSet::new();

@@ -9,7 +9,9 @@ use taffy::prelude::AlignItems;
 use togle_session::{Provider, Service};
 
 /// Why there is no terminal to go back to, and what "Open terminal" does.
-pub const BACKGROUND: &str = "This check ran in the background. Open terminal shows the agent of this account, in the same profile and folder. Mail and calendar tools are off in that terminal.";
+pub const BACKGROUND: &str = "This check ran in the background. Open terminal shows the agent of this account, with the same CLI profile. Togle starts that terminal with mail and calendar tools off.";
+/// What Togle can't hold to, which someone should know.
+pub const ACCESS: &str = "Changing permissions in that terminal, or resuming its conversation outside Togle, can give it more access.";
 /// What a check says while it runs again.
 pub const CHECKING: &str = "Checking…";
 
@@ -76,6 +78,8 @@ pub struct Recovery {
 /// The accounts of a connected app. None of them is picked for the person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choose {
+    /// What the CLI saves of what a check reads, when it saves it.
+    pub keeps: Option<&'static str>,
     /// A number for each one, and its address.
     pub choices: Vec<(u64, String)>,
     /// A press counts now.
@@ -113,6 +117,8 @@ pub fn buttons<'a, A: Clone + 'a>(
             .label(format!("{words} {what} {}", one.name()))
     };
     let failure = one.failure;
+    let keeps = one.choose.as_ref().and_then(|choose| choose.keeps);
+    let keeps = keeps.map(|words| para(words).px(12.).line(1.45).ink(p.muted));
     let choices = one.choose.as_ref().map(|choose| {
         let choices = choose.choices.iter().map(|(number, name)| {
             btn(p, Look::Soft, format!("Use {name}"))
@@ -149,6 +155,7 @@ pub fn buttons<'a, A: Clone + 'a>(
         .align(AlignItems::STRETCH)
         .gap(6.)
         .maybe(note)
+        .maybe(keeps)
         .maybe(choices)
         .kid(buttons)
 }

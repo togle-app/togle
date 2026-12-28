@@ -4,7 +4,7 @@ use crate::{
     pages::{
         accounts::symbol,
         jobs::check_times,
-        recover::{BACKGROUND, Failure},
+        recover::{ACCESS, BACKGROUND, Failure},
     },
     theme::Palette,
     ui::{AgentMark, Symbol},
@@ -521,6 +521,7 @@ fn ran<'a>(p: &'static Palette, one: &'a FailedCheck) -> Part<'a> {
         .kid(fact("Profile", &one.profile))
         .kid(fact("Folder", &one.folder))
         .kid(quiet(BACKGROUND))
+        .kid(quiet(ACCESS))
         .kid(quiet(one.reach))
         .kid(open)
 }

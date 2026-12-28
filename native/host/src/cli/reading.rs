@@ -50,7 +50,6 @@ pub(super) fn arguments(
 /// [`folder`]. The model gets no shell, no app and no MCP server, and nothing
 /// can be approved, so the terminal can show and discuss what the checks said
 /// and can change nothing with it.
-#[allow(dead_code)] // The terminal of an account agent calls this.
 pub(crate) fn view_arguments(home: &Path) -> Result<Vec<String>> {
     let files = [Some(home.join("config.toml")), codex_of_computer()];
     view(files.into_iter().flatten())
@@ -412,7 +411,7 @@ fn rule_name(server: &str) -> String {
     server.chars().map(letter).collect()
 }
 
-fn same_folder(written: &str, folder: &Path) -> bool {
+pub(super) fn same_folder(written: &str, folder: &Path) -> bool {
     let plain = |path: &str| {
         let path = path.replace('\\', "/");
         let path = path.strip_prefix("//?/").unwrap_or(&path);

@@ -298,7 +298,7 @@ pub struct ServicePanel {
     /// What came of it, for the window to take.
     opened: Option<recover::Opened>,
     /// The schedule whose terminal did not open, and why.
-    refusal: Option<(u64, &'static str)>,
+    refusal: Option<(u64, String)>,
     /// The host that runs has no account agent terminals.
     older_host: bool,
     /// What happened to letters, for Geni to keep with its conversation.

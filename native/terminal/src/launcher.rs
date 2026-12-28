@@ -15,6 +15,7 @@ use togle_native_terminal::{
 };
 use togle_session::{Action, AgentDirectory, LocalSetup, Reply, Session};
 
+mod account_agent;
 mod accounts;
 mod agent;
 mod agent_settings;
@@ -130,10 +131,12 @@ pub struct Launcher {
     preparation: crate::meetings::Preparation,
     /// What an Inbox agent said before, on its way to its chat.
     past: Option<accounts::PastRead>,
-    /// The way back from a terminal that a failed check opened.
-    way_back: Option<recover::WayBack>,
+    /// An "Open terminal" that is on its way, or whose conversation is gone.
+    asked_account: Option<recover::Asked>,
+    /// The account agent that the window opened.
+    account_agents: account_agent::AccountAgents,
     /// Why "Open terminal" opened nothing, until someone closes the line.
-    check_note: Option<&'static str>,
+    check_note: Option<String>,
     quick_task: crate::quick_task::QuickTask,
     shortcuts: shortcuts::Shortcuts,
     devices: crate::devices::Devices,
@@ -228,7 +231,8 @@ impl Launcher {
             meetings: crate::services::ServicePanel::default(),
             preparation: crate::meetings::Preparation::default(),
             past: None,
-            way_back: None,
+            asked_account: None,
+            account_agents: Default::default(),
             check_note: None,
             quick_task: crate::quick_task::QuickTask::load(),
             shortcuts: shortcuts::Shortcuts::load(),
@@ -334,7 +338,8 @@ impl Launcher {
         if !self.client.knows_agent_states() {
             self.steady.settle(&mut sessions, Instant::now());
         }
-        self.desk.follow(&sessions);
+        let all = self.with_account_agents(&sessions);
+        self.desk.follow(&all);
         self.sessions = sessions;
         self.see();
         self.refreshed = Some(Instant::now());
@@ -615,6 +620,7 @@ impl Launcher {
         self.meetings.settle(ctx, &mut self.client);
         self.inbox.settle(ctx, &mut self.client);
         self.serve_terminals(ctx);
+        self.follow_account_agents(ctx);
         self.settle_asked(ctx);
         self.take_chosen();
         if !unseen && self.reload_when_clean(ctx) {

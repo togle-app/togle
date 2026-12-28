@@ -134,7 +134,6 @@ impl Batch {
 
     /// Codex keeps the conversation of this run, and goes on with `thread` when
     /// there is one. Call it before [`Batch::send`]. Other programs ignore it.
-    #[allow(dead_code)] // The account agent of a check calls this.
     pub fn keep_conversation(&mut self, thread: Option<String>) -> Result<()> {
         ensure!(self.reader.is_none(), "This schedule already started");
         ensure!(
@@ -147,7 +146,6 @@ impl Batch {
 
     /// The conversation of a run that keeps one, as soon as Codex has named it.
     /// Nothing after a run that couldn't open the one it was given.
-    #[allow(dead_code)] // The account agent of a check calls this.
     pub fn conversation(&self) -> Option<String> {
         self.thread.lock().ok()?.clone()
     }

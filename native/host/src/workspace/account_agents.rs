@@ -7,7 +7,7 @@ use super::Workspace;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use togle_session::{Provider, ScheduledJob, Service, source_links::SourceLink};
+use togle_session::{Provider, ScheduledJob, source_links::SourceLink};
 
 /// What was verified about the account that a check reads. It holds
 /// fingerprints, never an address.
@@ -69,6 +69,10 @@ pub(crate) struct AccountAgent {
     pub identity: Identity,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub former: Vec<Former>,
+    /// Its conversation must not go on: Codex could not open it, or a check
+    /// found another account than the one it holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
     pub provider: Provider,
     /// The ID of the CLI profile.
     pub profile: String,
@@ -96,6 +100,12 @@ impl Workspace {
         self.replace(records)
     }
 
+    /// Whether a check found another account than the one that it read before.
+    pub(crate) fn reads_other_account(&self, job: u64, binding: Option<&String>) -> bool {
+        let known = self.records.bindings.get(&job);
+        matches!((known, binding), (Some(known), Some(found)) if known != found)
+    }
+
     /// The profile is gone, and with it what its agents had.
     pub(crate) fn forget_account_agents(&mut self, provider: Provider, id: &str) -> Result<()> {
         let mut records = self.records.clone();
@@ -116,21 +126,28 @@ impl Workspace {
             Some(SourceLink::Bound { name }) => Some(fingerprint(name)),
             _ => None,
         };
-        let account = self.records.bindings.get(&job);
+        // A GitHub check reads one repository.
+        let repository = || self.records.github.get(&job).map(|source| &source.repository);
+        let account = self.records.bindings.get(&job).or_else(repository);
         Identity {
             link,
             account: account.map(|binding| fingerprint(binding)),
         }
     }
 
+    /// As a check does that verified this account.
+    #[cfg(test)]
+    pub(crate) fn verified_for_test(&mut self, job: u64, account: &str) -> Result<()> {
+        let mut records = self.records.clone();
+        records.bindings.insert(job, account.to_owned());
+        self.replace(records)
+    }
+
     /// The check of an account with this number.
     pub(crate) fn check_job(&self, id: u64) -> Option<ScheduledJob> {
         let job = self.records.jobs.iter().find(|job| job.id == id)?;
         let job = self.display_job(job);
-        // Togle reads GitHub itself, so no agent holds that account.
-        let service = job.schedule.service;
-        let agent = service.is_some_and(|service| service != Service::Github);
-        let check = agent && job.schedule.meeting.is_none();
+        let check = job.schedule.service.is_some() && job.schedule.meeting.is_none();
         check.then_some(job)
     }
 

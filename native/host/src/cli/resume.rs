@@ -166,7 +166,9 @@ pub(super) fn within(home: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn check_rollout(path: &Path, thread: &str, folder: &Path) -> Result<u64> {
+/// `account` also takes the conversation that a check of an account started
+/// with `codex exec`. Every other one has to come from the Codex terminal.
+fn check_rollout(path: &Path, thread: &str, folder: &Path, account: bool) -> Result<u64> {
     ensure!(
         legacy_claude::valid_thread(thread),
         "Invalid Codex session ID"
@@ -176,9 +178,11 @@ fn check_rollout(path: &Path, thread: &str, folder: &Path) -> Result<u64> {
     ensure!(line.ends_with('\n'), "Missing Codex session header");
     let row: Value = serde_json::from_str(&line)?;
     let meta = &row["payload"];
+    let terminal = meta["source"] == "cli";
+    let check = account && meta["source"] == "exec" && meta["originator"] == "codex_exec";
     ensure!(
         row["type"] == "session_meta"
-            && meta["source"] == "cli"
+            && (terminal || check)
             && meta["id"] == thread
             && meta["forked_from_id"].is_null()
             && (meta["thread_source"].is_null() || meta["thread_source"] == "user")
@@ -262,7 +266,7 @@ fn find_rollout(home: &Path, thread: &str, started: u64, folder: &Path) -> Resul
                 continue;
             }
             let relative = relative.join(name.as_ref());
-            let created = check_rollout(&within(home, &relative)?, thread, folder)?;
+            let created = check_rollout(&within(home, &relative)?, thread, folder, false)?;
             return Ok((relative, created));
         }
     }
@@ -351,7 +355,8 @@ impl ResumeRecord {
                         "The original Codex session header changed"
                     );
                 } else {
-                    check_rollout(&path, &self.thread, &self.folder)?;
+                    let account = self.account && session.account_agent;
+                    check_rollout(&path, &self.thread, &self.folder, account)?;
                 }
             }
             Provider::Claude => {

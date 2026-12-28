@@ -3,13 +3,13 @@
 //! terminal of the profile keeps.
 
 use super::{
-    AgentProfile, Archive, Journal, Launch, Ready, ResumeRecord, archive, new_archive, profile,
-    requests, resume, thread_id,
+    AgentProfile, Archive, DIRECTORY, Journal, Launch, Ready, ResumeRecord, archive, history,
+    new_archive, profile, requests, resume, thread_id,
 };
 use crate::process::Process;
 use anyhow::{Result, bail, ensure};
 use std::path::{Path, PathBuf};
-use togle_session::Provider;
+use togle_session::{Provider, Session};
 
 pub(crate) const NO_HERMES: &str =
     "Hermes has no account agent terminal. Details shows what each check said.";
@@ -110,30 +110,68 @@ impl Journal {
     /// Whether the conversation of this account agent can open again. A CLI
     /// that ended before anybody wrote has saved none.
     pub(crate) fn account_resumable(root: &Path, id: u64) -> bool {
-        let Ok(record) = archive(root, id) else {
-            return false;
-        };
-        let Some(resume) = record.resume.as_ref() else {
-            return false;
-        };
-        let provider = resume.binding.provider;
-        let Ok(home) = crate::local::home(provider, &resume.binding.id) else {
-            return false;
-        };
-        match provider {
-            Provider::Codex => {
-                resume::unique_rollout(&home, &resume.thread, resume.found).is_ok()
-            }
-            Provider::Claude => claude_saved(&home, &resume.thread),
-            Provider::Hermes => false,
-        }
+        Self::account_thread(root, id).is_some()
     }
-}
 
-/// Claude Code keeps a conversation in one file of one of its projects.
-fn claude_saved(home: &Path, thread: &str) -> bool {
-    let name = format!("{thread}.jsonl");
-    let projects = std::fs::read_dir(home.join("projects"));
-    let mut projects = projects.into_iter().flatten().flatten();
-    projects.any(|project| project.path().join(&name).is_file())
+    /// The saved conversation of this account agent, when it can go on.
+    pub(crate) fn account_thread(root: &Path, id: u64) -> Option<String> {
+        let record = archive(root, id).ok()?;
+        let resume = record.resume.as_ref()?;
+        resume.verify(&record.session).ok()?;
+        Some(resume.thread.clone())
+    }
+
+    /// Whether the record of this account agent has no conversation yet.
+    pub(crate) fn account_unwritten(root: &Path, id: u64) -> bool {
+        archive(root, id).is_ok_and(|record| record.resume.is_none())
+    }
+
+    /// Points the saved record of an account agent at the conversation that a
+    /// check of its account started. It opens nowhere else.
+    pub(crate) fn keep_account_thread(
+        root: &Path,
+        id: u64,
+        profile: AgentProfile,
+        folder: &Path,
+        job: u64,
+        thread: &str,
+    ) -> Result<Session> {
+        ensure!(
+            profile.provider == Provider::Codex,
+            "Only Codex keeps the conversation of a check"
+        );
+        let account = crate::local::account(profile.provider, &profile.id)?;
+        let binding = profile::Binding::record(&account)?;
+        let mut record = ResumeRecord::new(thread.to_owned(), folder.canonicalize()?, binding);
+        record.rollout = Some(resume::unique_rollout(&account.home, thread, false)?);
+        record.account = true;
+        let session = Session {
+            id,
+            pid: 0,
+            folder: folder.to_owned(),
+            parent: None,
+            ended: true,
+            codex_profile: None,
+            label: Some(profile.label()),
+            cli: Some(profile),
+            program: None,
+            updated_at: crate::workspace::now().max(0) as u64 * 1_000,
+            sign_in: false,
+            waiting: 0,
+            working: false,
+            agent_status: None,
+            commands_running: false,
+            new_turn: None,
+            background_job: Some(job),
+            can_resume: false,
+            legacy_chat: false,
+            imported: None,
+            outside: None,
+            account_agent: true,
+        };
+        record.verify(&session)?;
+        let path = root.join(DIRECTORY).join(format!("{id}.json"));
+        history::persist(&path, &Archive::fresh(session.clone(), Some(record))?)?;
+        Ok(session)
+    }
 }

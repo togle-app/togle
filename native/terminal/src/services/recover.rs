@@ -91,6 +91,21 @@ fn name_of(job: &ScheduledJob, service: Service) -> String {
     format!("{account} · {}", service.label())
 }
 
+/// What a Codex profile saves of the checks of this service. Claude Code keeps
+/// no conversation of a check.
+fn keeps(job: &ScheduledJob, service: Service) -> Option<&'static str> {
+    let provider = AgentProfile::scheduled_provider(&job.schedule.profile);
+    (provider == Provider::Codex).then_some(match service {
+        Service::Email => {
+            "Codex saves check history in this profile. It can include email text."
+        }
+        Service::Calendar => {
+            "Codex saves check history in this profile. It can include event details."
+        }
+        _ => "Codex saves check history in this profile. It can include message text.",
+    })
+}
+
 fn number_of(offer: &str, choice: &LinkChoice) -> u64 {
     number(&(offer, &choice.key))
 }
@@ -183,10 +198,11 @@ impl ServicePanel {
         } else {
             Retry::Ready
         };
-        let note = self.refusal.filter(|(id, _)| *id == job.id);
+        let refused = self.refusal.as_ref().filter(|(id, _)| *id == job.id);
         let cannot = self.no_terminal(job);
-        let note = note.map(|(_, words)| words).or(cannot);
+        let note = refused.map(|(_, words)| words.as_str()).or(cannot);
         let choose = asks.filter(|_| !checking).map(|asks| Choose {
+            keeps: keeps(job, service),
             choices: asks
                 .choices
                 .iter()
@@ -265,7 +281,7 @@ impl ServicePanel {
             _ => Err(SILENT),
         };
         if let Err(words) = verdict {
-            self.refusal = Some((failure.job, words));
+            self.refusal = Some((failure.job, words.to_owned()));
         }
         self.opened = Some((failure, verdict));
     }
@@ -275,8 +291,8 @@ impl ServicePanel {
     }
 
     /// Keeps why a terminal did not open, for the buttons of that check.
-    pub(crate) fn refuse(&mut self, job: u64, words: &'static str) {
-        self.refusal = Some((job, words));
+    pub(crate) fn refuse(&mut self, job: u64, words: impl Into<String>) {
+        self.refusal = Some((job, words.into()));
     }
 
     /// Runs the check of this schedule once more. It does nothing while nobody
@@ -344,7 +360,7 @@ impl ServicePanel {
             Some((asks.offer.to_owned(), one.key.clone()))
         });
         let Some((offer, key)) = choice else {
-            self.refusal = Some((id, source_links::CHANGED));
+            self.refusal = Some((id, source_links::CHANGED.to_owned()));
             return;
         };
         self.refusal = None;

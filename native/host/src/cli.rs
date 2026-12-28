@@ -110,6 +110,10 @@ struct ResumeRecord {
     /// identifies it, since its agent can change folders on the way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     found: bool,
+    /// A check of an account started this conversation with `codex exec`. Only
+    /// the account agent of that check opens it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    account: bool,
     /// How the person had started it in a terminal, such as its model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     flags: Vec<String>,
@@ -124,13 +128,14 @@ impl ResumeRecord {
             rollout: None,
             original_header: None,
             found: false,
+            account: false,
             flags: Vec::new(),
         }
     }
 
     fn check(&self, session: &Session) -> Result<()> {
         ensure!(
-            session.agent_item()
+            (session.agent_item() || session.account_agent)
                 && session
                     .cli
                     .as_ref()
