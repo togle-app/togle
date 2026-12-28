@@ -263,7 +263,8 @@ impl Lease {
         // A window here that takes the keys now waits until these are in.
         let hold = state.entry.hold();
         let ready = burst.ready(now, hold.owner.is_none());
-        if matches!(ready, Ok(false)) || ready.is_ok() && burst.looks && look.is_none() {
+        // A look in hand does not wait for the next try. It would be lost.
+        if look.is_none() && (matches!(ready, Ok(false)) || ready.is_ok() && burst.looks) {
             return Ok(None);
         }
         if ready.is_ok() {
@@ -290,7 +291,7 @@ impl Lease {
             }
         }
         let note = refused(&burst.request, &Refusal::InUse.into());
-        self.held = None;
+        (self.held, self.coming) = (None, None);
         ensure!(self.turn_away(None), Refusal::Earlier);
         Ok(Some(note))
     }
@@ -907,6 +908,17 @@ impl Terminals {
             .get_mut(id)
             .and_then(|lease| lease.held.as_mut());
         held.expect("keys that wait").1.expires = Instant::now() + time;
+    }
+
+    /// Whether a picture is on its way for keys that wait. Their own time to
+    /// try again then lies far ahead.
+    #[cfg(test)]
+    pub(crate) fn put_off_keys(&mut self, id: &str) -> bool {
+        let lease = self.leases.get_mut(id).expect("a lease");
+        let looks = lease.coming.as_ref().is_some_and(|coming| coming.for_keys());
+        let held = lease.held.as_mut().filter(|_| looks);
+        held.map(|(_, keys)| keys.retry = Instant::now() + Duration::from_secs(60))
+            .is_some()
     }
 
     fn expire(&mut self, peer: &Peer<'_>) {

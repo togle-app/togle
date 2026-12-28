@@ -406,6 +406,49 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_comes_before_the_next_try_of_the_keys_lets_them_in() -> Result<()> {
+        let (renderer, asked, show) = Renderer::held();
+        let mut shell = Followed::new()?;
+        let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+        let typed = state.process.as_agent(Provider::Claude, renderer);
+        while state.process.send(b"x".to_vec()).is_ok() {}
+        state.process.prints(b"more");
+        let lease = shell.follow(true)?;
+        let mut phone = LiveTerminal::new(lease.clone(), 1, true, Instant::now());
+        // In one go the Enter would ask for its own look at once.
+        for words in ["di", "r\r"] {
+            let keys = types(&mut phone, words)?;
+            assert_eq!(shell.hands(&keys)?, None);
+            let terminals = &mut shell.host.device_terminals;
+            terminals.keep_keys(&lease, Duration::from_secs(60));
+        }
+        assert!(typed.try_iter().all(|key| key == b"x"));
+        let shows = |count| (0..count).try_for_each(|_| show.send(screen("\n❯ ")));
+        let since = Instant::now();
+        loop {
+            shell.hears()?;
+            let open = asked.try_iter().count();
+            let waits = shell.host.device_terminals.put_off_keys(&lease);
+            shows(open)?;
+            if waits {
+                break;
+            }
+            anyhow::ensure!(since.elapsed() < Duration::from_secs(10), "Nobody looks");
+        }
+        let keys = loop {
+            thread::sleep(Duration::from_millis(2));
+            shell.hears()?;
+            if let Ok(keys) = typed.try_recv() {
+                break keys;
+            }
+            shows(asked.try_iter().count())?;
+            anyhow::ensure!(since.elapsed() < Duration::from_secs(10), "The look got lost");
+        };
+        assert_eq!(keys, b"dir\r");
+        Ok(())
+    }
+
+    #[test]
     fn a_picture_says_nothing_about_the_keys_that_came_after_it() -> Result<()> {
         let (renderer, asked, show) = Renderer::held();
         let (mut shell, _typed) = Followed::two(renderer, Renderer::unchanged())?;
