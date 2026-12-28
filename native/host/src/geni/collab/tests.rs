@@ -1,6 +1,114 @@
 use super::*;
 use togle_session::{Provider, collab::Hold};
 
+impl Book {
+    /// Simulate traffic in another conversation through the real store, and
+    /// reload it from disk so the test cannot depend on process-local state.
+    pub(crate) fn unrelated_deliveries(&mut self) -> Result<()> {
+        for n in 0..320 {
+            let mut other = letter(20_000 + n, 8_800, 8_801, "Unrelated", n);
+            other.receipt = Receipt::Received;
+            self.add(other, &format!("other-{n}"))?;
+        }
+        *self = Book::new(&self.root);
+        assert_eq!(self.letters()?.len(), LETTERS);
+        Ok(())
+    }
+}
+
+#[test]
+fn reply_metadata_is_bounded_private_and_removed_with_its_endpoints() -> Result<()> {
+    let mut desk = Desk::new();
+    let book = &mut desk.book;
+    book.join("laptop", 37)?;
+    for id in 0..6 {
+        let mut row = letter(id, 5, 6, "PRIVATE MESSAGE BODY", 0);
+        row.receipt = match id {
+            1 => Receipt::Unknown,
+            2 => Receipt::Withdrawn,
+            3 => Receipt::Refused {
+                text: "Denied".into(),
+            },
+            _ => Receipt::Received,
+        };
+        if id == 1 {
+            row.from = party(Some("laptop"), 5);
+        }
+        row.only_receipt = id == 4;
+        if id == 5 {
+            row.from = party(Some("unpaired"), 5);
+        }
+        book.add(row, &format!("original-{id}"))?;
+    }
+    book.unrelated_deliveries()?;
+    let id = |n: u64| format!("m-{n:016x}");
+    assert!(book.visible(6, LETTERS)?.is_empty());
+    assert!(!serde_json::to_string(book.all()?)?.contains("PRIVATE MESSAGE BODY"));
+    assert_eq!(book.old_route(&id(0))?.unwrap().own, "original-0");
+    assert_eq!(book.old_route(&id(1))?.unwrap().membership, Some(37));
+    for n in 2..6 {
+        assert!(book.old_route(&id(n))?.is_none());
+    }
+    book.leave("laptop")?;
+    book.join("laptop", 38)?;
+    assert!(book.old_route(&id(1))?.is_none());
+    book.forget(&[6].into_iter().collect())?;
+    let mut desk = desk.restarted();
+    assert!(desk.book.old_route(&id(0))?.is_none());
+    Ok(())
+}
+
+#[test]
+fn reply_routes_have_per_direction_and_total_limits() {
+    let mut all = Letters::default();
+    let mut row = Kept {
+        letter: letter(1, 1, 2, "Test", 0),
+        own: "one".into(),
+        wake: Wake::Legacy,
+        change: 1,
+        left: false,
+        mailbox_only: false,
+        membership: None,
+        no_answer: None,
+    };
+    row.letter.receipt = Receipt::Received;
+    all.remember_reply(&row);
+    row.letter.to.key.session = 3;
+    for n in 0..REPLY_ROUTES + 1 {
+        row.letter.id = format!("m-{:016x}", 2 + n);
+        all.remember_reply(&row);
+    }
+    assert_eq!(all.routes.len(), 1 + PER_DIRECTION);
+    assert_eq!(all.routes[0].to.key.session, 2);
+    // The oldest route would normally go first under either limit. It must
+    // survive until the outstanding answer no longer needs its correlation.
+    let parent = all.routes[0].id.clone();
+    let mut answer = row.clone();
+    answer.letter = letter(9_999, 2, 1, "Still waiting", 0);
+    answer.letter.answers = Some(parent.clone());
+    answer.letter.receipt = Receipt::Waiting;
+    all.letters.push_back(answer);
+    row.letter.to.key.session = 2;
+    for n in 0..PER_DIRECTION + 1 {
+        row.letter.id = format!("m-{:016x}", 2_000 + n);
+        all.remember_reply(&row);
+    }
+    assert_eq!(all.routes.len(), 2 * PER_DIRECTION);
+    assert_eq!(all.routes[0].id, parent);
+    for n in 0..REPLY_ROUTES + 1 {
+        row.letter.id = format!("m-{:016x}", 5_000 + n);
+        row.letter.to.key.session = 5_000 + n as u64;
+        all.remember_reply(&row);
+    }
+    assert_eq!(all.routes.len(), REPLY_ROUTES);
+    assert_eq!(all.routes[0].id, parent);
+    all.letters[0].letter.receipt = Receipt::Received;
+    row.letter.id = "m-0000000000010000".into();
+    all.remember_reply(&row);
+    assert_eq!(all.routes.len(), REPLY_ROUTES);
+    assert!(!all.routes.iter().any(|route| route.id == parent));
+}
+
 fn party(host: Option<&str>, session: u64) -> Party {
     Party {
         key: Key {

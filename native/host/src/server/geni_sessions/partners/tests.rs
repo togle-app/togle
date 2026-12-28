@@ -22,6 +22,65 @@ const TEST: &str =
     "server::geni_sessions::partners::tests::workspace_messages_are_separate_from_private_progress";
 
 #[test]
+fn only_the_recipient_can_answer_after_history_rolls_over() -> Result<()> {
+    let test = "server::geni_sessions::partners::tests::only_the_recipient_can_answer_after_history_rolls_over";
+    rehearse(test, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+        let mut desk = Desk::new(root)?;
+        let (one, two, other) = (agent(&mut desk), agent(&mut desk), agent(&mut desk));
+        let first = gone(send(&mut desk, one, two, "Check once", "first"));
+        until_received(&mut desk, one, &first.message);
+        desk.rests(two);
+        let second = gone(send(&mut desk, one, two, "Legacy message", "second"));
+        until_received(&mut desk, one, &second.message);
+        let book = &mut desk.host.leading.partners.book;
+        book.edit(&second.message, |kept| {
+            kept.letter.receipt = Receipt::Unknown
+        })?;
+        book.unrelated_deliveries()?;
+        assert!(mail(&mut desk, two).1.is_empty());
+        for (request, own) in [(&first.message, "first"), (&second.message, "second")] {
+            assert_eq!(
+                no(reply(&mut desk, other, request, "Forged", "wrong")),
+                UNKNOWN_MESSAGE
+            );
+            let id = format!("reply-{own}");
+            let answer = gone(reply(&mut desk, two, request, "Checked once", &id));
+            assert!(
+                desk.host
+                    .leading
+                    .partners
+                    .book
+                    .old_route(request)?
+                    .unwrap()
+                    .received
+            );
+            let retry = gone(reply(&mut desk, two, request, "Checked once", &id));
+            assert_eq!(answer.message, retry.message);
+            until_received(&mut desk, two, &answer.message);
+            let received = mail(&mut desk, one).1;
+            let got = received
+                .iter()
+                .find(|got| got.message == answer.message)
+                .unwrap();
+            assert_eq!(got.answers.as_deref(), Some(own));
+            desk.rests(one);
+        }
+        desk.host
+            .leading
+            .partners
+            .book
+            .forget(&[one].into_iter().collect())?;
+        assert_eq!(
+            no(reply(&mut desk, two, &first.message, "Too late", "late")),
+            UNKNOWN_MESSAGE
+        );
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
+}
+
+#[test]
 fn workspace_messages_are_separate_from_private_progress() -> Result<()> {
     rehearse(TEST, |root| {
         crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;

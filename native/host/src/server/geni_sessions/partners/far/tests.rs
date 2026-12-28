@@ -54,6 +54,131 @@ fn surroundings(child: &mut Command, root: &Path) {
 }
 
 #[test]
+fn a_paired_answer_survives_both_histories_but_not_a_new_pairing() -> Result<()> {
+    let test = "server::geni_sessions::partners::far::tests::a_paired_answer_survives_both_histories_but_not_a_new_pairing";
+    rehearse_with(test, surroundings, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-paired-mail-test"))?;
+        let mut pair = Pair::new(root)?;
+        let one = Pair::agent(&mut pair.here);
+        let two = Pair::agent(&mut pair.there);
+        pair.visitor.terminal = false;
+        pair.visitor.folder = None;
+        assert_eq!(pair.list(one), (1, Vec::new()));
+        let sent = gone(pair.send(one, two, "Review once", "quiet-pair"));
+        let known = gone(pair.send(one, two, "Also check this", "known"));
+        pair.until("the waiting mailbox", |pair| {
+            pair.hurry();
+            receipt(&mut pair.here, one, &sent.message) == Receipt::Waiting
+                && receipt(&mut pair.here, one, &known.message) == Receipt::Waiting
+        });
+        let picked = mail(&mut pair.there, two).1;
+        for request in [&sent.message, &known.message] {
+            assert!(picked.iter().any(|row| row.message == *request && row.new));
+        }
+        // A legacy native delivery can lose the receipt despite the agent
+        // actually receiving the message ID. An answer proves it arrived.
+        let book = &mut pair.there.host.leading.partners.book;
+        book.edit(&sent.message, |kept| kept.letter.receipt = Receipt::Unknown)?;
+        book.unrelated_deliveries()?;
+        assert!(!book.old_route(&sent.message)?.unwrap().received);
+        // Even the first delivery receipt now comes from the compact record.
+        pair.until("the delayed receipt", |pair| {
+            pair.hurry();
+            receipt(&mut pair.here, one, &sent.message) == Receipt::Unknown
+                && receipt(&mut pair.here, one, &known.message) == Receipt::Received
+        });
+        pair.here
+            .host
+            .leading
+            .partners
+            .book
+            .unrelated_deliveries()?;
+        let answer = gone(reply(
+            &mut pair.there,
+            two,
+            &sent.message,
+            "Checked once",
+            "answer",
+        ));
+        assert!(
+            pair.there
+                .host
+                .leading
+                .partners
+                .book
+                .old_route(&sent.message)?
+                .unwrap()
+                .received
+        );
+        let original = pair
+            .there
+            .host
+            .leading
+            .partners
+            .book
+            .letter(&answer.message)?
+            .unwrap()
+            .letter
+            .clone();
+        for (device, from, to) in [
+            ("other", two, one),
+            (laptop(), two + 1, one),
+            (laptop(), two, one + 1),
+        ] {
+            let mut forged = original.clone();
+            forged.id = new_id()?;
+            forged.from.key.session = from;
+            forged.to.key.session = to;
+            assert_eq!(
+                pair.here.host.take_answer(device, forged, None)?,
+                Receipt::Refused {
+                    text: UNKNOWN_MESSAGE.into()
+                }
+            );
+        }
+        assert!(
+            !pair
+                .here
+                .host
+                .leading
+                .partners
+                .book
+                .old_route(&sent.message)?
+                .unwrap()
+                .received
+        );
+        pair.until("the answer via the original computer's poll", |pair| {
+            pair.hurry();
+            mail(&mut pair.here, one).1.iter().any(|row| {
+                row.new
+                    && row.message == answer.message
+                    && row.answers.as_deref() == Some("quiet-pair")
+            })
+        });
+        assert!(
+            pair.here
+                .host
+                .leading
+                .partners
+                .book
+                .old_route(&sent.message)?
+                .unwrap()
+                .received
+        );
+        assert!(!everything(&mut pair.here, one).contains("Checked once"));
+        let book = &mut pair.there.host.leading.partners.book;
+        let enrollment = book.joined(studio())?.unwrap();
+        book.join(studio(), enrollment + 1)?;
+        assert_eq!(
+            no(reply(&mut pair.there, two, &sent.message, "Stale", "stale")),
+            UNKNOWN_MESSAGE
+        );
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
+}
+
+#[test]
 fn workspace_mail_and_private_progress_on_two_computers() -> Result<()> {
     rehearse_with(TEST, surroundings, |root| {
         crate::cli::tools::offer(root, Path::new("togle-paired-mail-test"))?;
