@@ -681,6 +681,7 @@ fn long_exchanges_have_no_turn_limit(desk: &mut Desk, one: u64, two: u64) {
     }
     let (mut from, mut to) = (one, two);
     let mut previous: Option<String> = None;
+    let mut first = String::new();
     for step in 1..=72 {
         let own = format!("poll-{step}");
         let sent = gone(match previous {
@@ -690,9 +691,30 @@ fn long_exchanges_have_no_turn_limit(desk: &mut Desk, one: u64, two: u64) {
         assert_eq!(sent.receipt, Receipt::Waiting, "Message {step}");
         let (_, received) = mail(desk, to);
         assert!(received.last().unwrap().new);
+        if step == 1 {
+            first = sent.message.clone();
+        }
         previous = Some(sent.message);
         (from, to) = (to, from);
     }
+    // A late, ambiguous result from an old CLI must not be hidden by an
+    // otherwise healthy and busy conversation. It never repeats the text.
+    desk.host
+        .leading
+        .partners
+        .book
+        .edit(&first, |kept| {
+            kept.letter.receipt = Receipt::Unknown;
+            kept.wake = Wake::Legacy;
+        })
+        .unwrap();
+    assert!(
+        mail(desk, two)
+            .1
+            .iter()
+            .any(|m| m.message == first && !m.new && m.unconfirmed && m.text.is_empty())
+    );
+    assert_eq!(receipt(desk, one, &first), Receipt::Unknown);
     for id in [one, two] {
         desk.types(id, "yes");
         assert!(!everything(desk, id).contains("And you?"));

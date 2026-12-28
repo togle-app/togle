@@ -4,7 +4,6 @@
 use super::{Running, endpoint, every_action::every_action, fixture_host, list, test_agent, until};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     io::{Read, Write},
     net::TcpStream,
@@ -27,7 +26,6 @@ struct Desk {
     endpoint: PathBuf,
     host: Option<Running>,
     client: Option<Client>,
-    inputs: BTreeMap<u64, u64>,
     accounts: u32,
 }
 
@@ -81,7 +79,6 @@ impl Desk {
             endpoint,
             host: None,
             client: None,
-            inputs: BTreeMap::new(),
             accounts: 0,
         };
         desk.starts();
@@ -114,7 +111,6 @@ impl Desk {
     fn starts(&mut self) {
         self.client = None;
         self.host = None;
-        self.inputs.clear();
         let mut host = fixture_host();
         host.arg(&self.endpoint)
             .arg("serve")
@@ -183,22 +179,25 @@ impl Desk {
     /// A person types a line into the terminal of an agent.
     fn types(&mut self, agent: &Agent, line: &str) {
         let session = agent.session.id;
-        if !self.inputs.contains_key(&session) {
-            let Reply::Acquired { next_input } = self.call(Action::Acquire { session }) else {
-                panic!("No input");
-            };
-            self.inputs.insert(session, next_input);
-        }
-        let next = self.inputs.get_mut(&session).unwrap();
-        let sequence = *next;
-        *next += 1;
-        let bytes = format!("{line}\r").into_bytes();
-        let input = Action::Input {
-            session,
-            sequence,
-            bytes,
+        let sequence = match self.call(Action::Acquire { session }) {
+            Reply::Acquired { next_input } => next_input,
+            other => panic!("Could not acquire session {session}: {other:?}"),
         };
-        assert!(matches!(self.call(input), Reply::Queued));
+        let bytes = format!("{line}\r").into_bytes();
+        // As in the desktop writer, only retry a known pre-admission refusal.
+        // A CLI can log the wake before the host finishes checking its echo.
+        until(|| {
+            let input = Action::Input {
+                session,
+                sequence,
+                bytes: bytes.clone(),
+            };
+            match self.call(input) {
+                Reply::Queued => Some(()),
+                Reply::Error(text) if text == "Terminal input queue is full" => None,
+                other => panic!("Session {session} input {sequence}: {other:?}"),
+            }
+        });
     }
 
     /// Lets an agent call a tool. The answer is the JSON that it reads, or

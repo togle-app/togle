@@ -865,14 +865,26 @@ impl Host {
             .filter(|kept| kept.sent_by(me) && kept.change > after)
             .map(|kept| sent(kept, self))
             .collect();
-        sends.drain(..sends.len().saturating_sub(RECENT));
-        // New ones always come along.
-        while received.len() > RECENT {
-            let Some(at) = received.iter().position(|got| !got.new) else {
-                break;
-            };
-            received.remove(at);
+        // Recent history is bounded. Pending or unconfirmed mail must stay
+        // discoverable when a busy session has many newer messages.
+        if cursor.is_none() {
+            let old = sends.len().saturating_sub(RECENT);
+            sends = sends
+                .into_iter()
+                .enumerate()
+                .filter(|(at, sent)| {
+                    *at >= old || sent.receipt.open() || sent.receipt == Receipt::Unknown
+                })
+                .map(|(_, sent)| sent)
+                .collect();
         }
+        let old = received.len().saturating_sub(RECENT);
+        let received = received
+            .into_iter()
+            .enumerate()
+            .filter(|(at, got)| *at >= old || got.new || got.unconfirmed)
+            .map(|(_, got)| got)
+            .collect();
         Ok(Answer::Messages {
             sent: sends,
             received,
