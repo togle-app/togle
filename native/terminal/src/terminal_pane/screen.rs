@@ -934,19 +934,22 @@ impl Screen {
             // belong to the shell or editor, including in alternate screens.
             let shown = self.frame.as_ref().map_or(0, |frame| frame.rows.len());
             let page = ((room.height() / cell.y) as usize).min(shown).max(2) as i32 - 1;
+            let mut moved = false;
             ui.input_mut(|input| {
                 input.events.retain(|event| {
                     let Some(amount) = motion::history_key(event, page) else {
                         return true;
                     };
                     let remaining = self.viewport.vertical(amount, look.back);
-                    if remaining != amount {
-                        ui.ctx().request_repaint();
-                    }
+                    moved |= remaining != amount;
                     touched.scroll = touched.scroll.saturating_add(remaining);
                     false
                 });
             });
+            // Repainting takes the same context lock as editing input.
+            if moved {
+                ui.ctx().request_repaint();
+            }
         }
         if touched.scroll != 0 {
             // No further than the first line and the last one.
@@ -2169,6 +2172,11 @@ mod tests {
         }
         assert_eq!((mac.screen.viewport.left, mac.screen.viewport.top), (0, 0));
         assert!(pc.screen.viewport.left > 0 && pc.screen.viewport.top > 0);
+        let top = pc.screen.viewport.top;
+        let page = pc.frame(&LOOK, vec![key(egui::Key::PageUp, Modifiers::SHIFT)]);
+        assert!(pc.screen.viewport.top < top);
+        assert_eq!(page.scroll, 0);
+        assert!(page.words.is_empty() && page.turns.is_empty());
         // A read-only viewer can drag to either edge without sending
         // mouse input to a full-screen program or changing any other view.
         let look = Look {
@@ -2201,6 +2209,7 @@ mod tests {
     #[test]
     fn search_reaches_offscreen_columns_and_rows_without_typing_or_resizing() {
         let mut pc = Stage::new(Wheel::History);
+        togle_native_terminal::theme::apply_desktop_style(&pc.ctx);
         let look = Look { away: true, ..LOOK };
         let mut frame = pc.screen.frame.take().unwrap();
         frame.rows = vec![vec![frame.rows[0][0].clone(); 121]; 39];
