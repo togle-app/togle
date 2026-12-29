@@ -170,6 +170,7 @@ pub struct Access {
     /// A yes to control the shared work ends when this changes.
     scope: Option<Scope>,
     grants: Option<BTreeMap<String, Grant>>,
+    replacing: bool,
     replies: Option<BTreeMap<String, u64>>,
     project: Option<BTreeMap<String, ProjectGrant>>,
     geni: Option<BTreeMap<String, GeniGrant>>,
@@ -184,6 +185,7 @@ impl Access {
             root: root.into(),
             scope: Scope::now(),
             grants: None,
+            replacing: false,
             replies: None,
             project: None,
             geni: None,
@@ -191,6 +193,20 @@ impl Access {
             #[cfg(feature = "geni-api")]
             assistant_review: None,
         }
+    }
+
+    // Grant records also carry terminal and automatic-control privileges.
+    // During replacement neither the worker nor an old cache may authorize
+    // a request for the new identity, even if the manager is unchanged.
+    pub(super) fn replacing(&mut self, on: bool) {
+        if self.replacing != on {
+            self.replacing = on;
+            self.grants = on.then(BTreeMap::new);
+        }
+    }
+
+    pub(super) fn retire_chat(vault: &Vault) -> Result<()> {
+        vault.save(Record::ChatGrants, "{}")
     }
 
     fn grants(&mut self) -> Result<&BTreeMap<String, Grant>> {
@@ -914,6 +930,7 @@ impl Access {
         device: Option<&str>,
         at: u64,
     ) -> Result<()> {
+        ensure!(!self.replacing, "Finish device replacement first.");
         let vault = vault::open(&self.root)?;
         if let Some(id) = device {
             let mut chat = self.grants()?.clone();
@@ -961,6 +978,7 @@ impl Access {
         permission: Permission,
         at: u64,
     ) -> Result<()> {
+        ensure!(!self.replacing, "Finish device replacement first.");
         if !enabled && matches!(permission, Permission::Chat) {
             self.revoke_checks(peer)?;
         }
@@ -1162,6 +1180,44 @@ mod tests {
     use super::*;
     use crate::reach_setup::broker::tests::sharing_everything;
     use togle_native_reach::BookData;
+
+    #[test]
+    fn replacing_this_computer_retires_chat_to_the_same_manager() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path();
+        let vault = Vault::new(folder)?;
+        let at = 1_797_811_200_000;
+        let draft = togle_native_reach::GroupDraft::new("dev-scope", "account", "Manager")?;
+        let (_, book) = draft.preview(at)?;
+        let device = book.roster.owner().device.clone();
+        let pass = book.roster.trusted(&device, at).context("manager")?;
+        let mut access = Access::new(folder);
+        for right in [Permission::Chat, Permission::Terminal] {
+            access.set(&book.roster, &device, true, right, at)?;
+        }
+        assert!(access.allowed(&book.roster, pass)? && access.terminal(&book.roster, pass)?);
+        // Aborted verification or normal reconnect keeps the original grant.
+        access.replacing(true);
+        assert!(!access.allowed(&book.roster, pass)?);
+        assert!(
+            access
+                .set(&book.roster, &device, true, Permission::Chat, at)
+                .is_err()
+        );
+        access.replacing(false);
+        assert!(access.allowed(&book.roster, pass)? && access.terminal(&book.roster, pass)?);
+        access.replacing(true);
+        Access::retire_chat(&vault)?;
+        access.replacing(false);
+        for mut copy in [access, Access::new(folder)] {
+            assert!(
+                !copy.allowed(&book.roster, pass)?
+                    && !copy.terminal(&book.roster, pass)?
+                    && !copy.yolo(&book.roster, pass)?
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_phone_that_is_paired_again_starts_without_any_access() -> Result<()> {
