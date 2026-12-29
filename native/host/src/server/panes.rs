@@ -582,6 +582,16 @@ mod tests {
             assert_eq!(shell.hands(&refused)?.context("Refusal")?["code"], "in-use");
             assert!(viewer.turned_away(&refused.id));
             assert!(local.shows(&shell.host.sessions[&7].process));
+            // Register the smaller local desktop grid first (95x24).
+            shell.taken(Some(1));
+            let local_size = |force| Action::Resize {
+                session: 7,
+                cols: 95,
+                rows: 24,
+                force,
+            };
+            shell.host.request(1, local_size(false))?;
+            assert!(local.shows(&shell.host.sessions[&7].process));
             shell.taken(None);
             // An older viewer sent its size separately, on the keep above.
             let write = types(&mut viewer, "a")?;
@@ -594,12 +604,6 @@ mod tests {
             };
             assert!(active.shows(&shell.host.sessions[&7].process));
             shell.taken(Some(1));
-            let local_size = |force| Action::Resize {
-                session: 7,
-                cols: 95,
-                rows: 24,
-                force,
-            };
             shell.host.request(1, local_size(false))?;
             assert!(active.shows(&shell.host.sessions[&7].process));
             for (sequence, input) in ["\x1b[A", "z"].into_iter().enumerate() {
@@ -612,26 +616,28 @@ mod tests {
                     },
                 )?;
                 assert_eq!(typed.try_recv()?, input.as_bytes());
+                // Even typing or forcing local size must not shrink below an active paired computer.
                 shell.host.request(1, local_size(false))?;
-                let expected = if sequence == 0 { active } else { &local };
-                assert!(expected.shows(&shell.host.sessions[&7].process));
+                assert!(active.shows(&shell.host.sessions[&7].process));
+                shell.host.request(1, local_size(true))?;
+                assert!(active.shows(&shell.host.sessions[&7].process));
             }
             shell.taken(None);
             // A delayed duplicate cannot take back the grid or repeat a key.
             assert!(shell.hands(&write)?.context("Stale input")?["error"].is_string());
             shell.hands(&keep)?;
-            assert!(local.shows(&shell.host.sessions[&7].process));
+            assert!(active.shows(&shell.host.sessions[&7].process));
             assert_eq!(shell.hands(&types(&mut viewer, "b")?)?, None);
             assert_eq!(typed.try_recv()?, b"b");
             assert!(active.shows(&shell.host.sessions[&7].process));
             if kind == DeviceKind::Computer {
-                // Explicit local click-to-fit overrides the paired computer's grid.
-                shell.taken(Some(1));
-                shell.host.request(1, local_size(false))?;
-                assert!(active.shows(&shell.host.sessions[&7].process));
-                shell.host.request(1, local_size(true))?;
+                // Closing the paired computer settles the PTY back to the local desktop size.
+                let close = LiveRequest {
+                    id: "c".repeat(22),
+                    request: json!({"op": "close", "lease": lease}),
+                };
+                let _ = shell.hands(&close)?;
                 assert!(local.shows(&shell.host.sessions[&7].process));
-                assert!(shell.host.sessions[&7].entry.hold().fits_here());
             }
         }
         Ok(())
@@ -721,16 +727,23 @@ mod tests {
                 assert_eq!(err["code"], "no-access");
                 continue;
             }
-            // Refused while a local client holds input.
+            // Reporting desktop dimensions succeeds even while a local client holds input,
+            // using max-grid consensus across active desktop viewers.
             shell.taken(Some(1));
-            let err = shell.hands(&fit)?.context("Held terminal must be refused")?;
-            assert_eq!(err["code"], "in-use");
-            // Allowed once idle.
-            shell.taken(None);
+            shell.host.request(
+                1,
+                togle_session::Action::Resize {
+                    session: 7,
+                    cols: 120,
+                    rows: 48,
+                    force: false,
+                },
+            )?;
             let accepted = shell.hands(&fit)?;
             assert!(accepted.is_none() || accepted.as_ref().is_some_and(|v| v["error"].is_null()));
             let state = &shell.host.sessions[&7];
-            assert!(!state.entry.hold().fits_here());
+            assert_eq!(state.entry.hold().target_size(), Some((140, 48)));
+            shell.taken(None);
             let mut ok = false;
             for _ in 0..20 {
                 let snap = state.process.pictures().ask(None, 0).wait()?;

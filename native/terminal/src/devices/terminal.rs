@@ -133,6 +133,10 @@ struct Pane {
     earlier: bool,
     /// The columns and rows that fill the pane.
     size: Option<(u16, u16)>,
+    /// The last pane size reported to the host via `Fit`.
+    reported_size: Option<(u16, u16)>,
+    /// Whether the currently in-flight ticket is a `Fit` report.
+    editing_fit: bool,
     next_poll: Option<Instant>,
     history: u32,
     /// How many lines the program had printed when these rows were counted.
@@ -404,6 +408,8 @@ impl Pane {
         self.told = 0;
         self.files = None;
         self.can_fit = false;
+        self.reported_size = None;
+        self.editing_fit = false;
         self.helps = false;
         self.asks.clear();
         if self.upload.take().is_some() {
@@ -469,6 +475,7 @@ impl Pane {
                 Ok(Reply::PairedTerminal(view)) => {
                     self.ticket = None;
                     self.writing = false;
+                    self.editing_fit = false;
                     match self.accept(ctx, session.ghostty, view, false) {
                         Ok(panes) => {
                             if self.edit.is_some()
@@ -494,7 +501,19 @@ impl Pane {
                         Err(error) => self.fail(client, error.to_string()),
                     }
                 }
-                Ok(Reply::Error(error)) => self.open_failed(ctx, client, error),
+                Ok(Reply::Error(error)) => {
+                    let was_fit = std::mem::take(&mut self.editing_fit);
+                    if self.handle.is_some() && error == "The terminal is in use on the host" {
+                        self.ticket = None;
+                        self.writing = false;
+                        if !was_fit {
+                            self.screen.told(&error);
+                        }
+                        ctx.request_repaint();
+                        return found;
+                    }
+                    self.open_failed(ctx, client, error);
+                }
                 Err(error) if connection_lost(&error) => {
                     self.open_failed(ctx, client, live::LOST.into())
                 }
@@ -508,6 +527,7 @@ impl Pane {
         }
         let action = if let Some(handle) = self.handle {
             let request = if let Some(edit) = self.edit.take() {
+                self.editing_fit = matches!(edit, PairedTerminalRequest::Fit { .. });
                 self.writing = true;
                 edit
             } else if let Some(rows) = self.scroll.take()
@@ -573,7 +593,19 @@ impl Pane {
                 self.asked = Some(Instant::now());
                 ctx.request_repaint_after(SOON);
             }
-            Ok(Reply::Error(error)) => self.open_failed(ctx, client, error),
+            Ok(Reply::Error(error)) => {
+                let was_fit = std::mem::take(&mut self.editing_fit);
+                if self.handle.is_some() && error == "The terminal is in use on the host" {
+                    self.ticket = None;
+                    self.writing = false;
+                    if !was_fit {
+                        self.screen.told(&error);
+                    }
+                    ctx.request_repaint();
+                    return found;
+                }
+                self.open_failed(ctx, client, error);
+            }
             Err(error) if connection_lost(&error) => {
                 self.open_failed(ctx, client, live::LOST.into())
             }
@@ -903,30 +935,26 @@ impl Pane {
         let response = touched.response;
         if response.clicked() {
             response.request_focus();
-            if self.can_fit
-                && !self.read_only
-                && self.history == 0
-                && self.handle.is_some()
-                && self.edit.is_none()
-            {
-                let grid = egui::UiBuilder::new().max_rect(touched.room);
-                let size = canvas::fit(&ui.new_child(grid), true);
-                let differs = self.screen.frame.as_ref().is_some_and(|frame| {
-                    let cols = frame.rows.first().map_or(0, Vec::len);
-                    cols != usize::from(size.0) || frame.rows.len() != usize::from(size.1)
-                });
-                if differs {
-                    self.size = Some(size);
-                    self.edit = Some(PairedTerminalRequest::Fit { size });
-                    ui.ctx().request_repaint();
-                }
-            }
         }
         // A keystroke can arrive while this pane is still settling. The
         // program sees no later size-only update, so measure it now too.
         if touched.rests || !touched.words.is_empty() {
             let grid = egui::UiBuilder::new().max_rect(touched.room);
-            self.size = Some(canvas::fit(&ui.new_child(grid), true));
+            let size = canvas::fit(&ui.new_child(grid), true);
+            self.size = Some(size);
+            if touched.rests
+                && self.can_fit
+                && !self.read_only
+                && self.history == 0
+                && self.handle.is_some()
+                && self.edit.is_none()
+                && self.ticket.is_none()
+                && self.reported_size != Some(size)
+            {
+                self.reported_size = Some(size);
+                self.edit = Some(PairedTerminalRequest::Fit { size });
+                ui.ctx().request_repaint();
+            }
         }
         *keys_taken |= !look.focus && response.has_focus();
         if touched.scroll != 0 && self.input.is_empty() {
@@ -2104,5 +2132,56 @@ mod tests {
         // Typed words go to the newest line first.
         pane.write(&egui::Context::default(), "ls\r");
         assert_eq!(pane.scroll, Some(0));
+    }
+
+    #[test]
+    fn in_use_error_keeps_open_paired_pane_alive_without_blanking() {
+        let mut pane = Pane {
+            handle: Some(5),
+            ticket: Some(9),
+            editing_fit: true,
+            writing: true,
+            ..Pane::default()
+        };
+        pane.screen.frame = Some(Frame {
+            rows: vec![vec![Cell {
+                text: ">".into(),
+                foreground: Rgb(250, 250, 250),
+                background: Rgb(20, 20, 20),
+                selected: false,
+                style: Default::default(),
+            }]],
+            background: Rgb(20, 20, 20),
+            cursor: Some((1, 0)),
+        });
+        let mut client = Far {
+            replies: vec![Reply::Error("The terminal is in use on the host".into())],
+            ..Default::default()
+        };
+        let session = Session {
+            ghostty: Path::new(""),
+            device: "mac",
+            task: "7",
+            visible: true,
+        };
+        pane.update(&egui::Context::default(), &mut client, &session, None);
+        assert_eq!(pane.handle, Some(5));
+        assert!(pane.screen.frame.is_some());
+        assert!(pane.fault.is_none());
+        assert!(!pane.writing);
+        assert!(pane.ticket.is_none());
+        assert!(!pane.editing_fit);
+
+        // A direct in-use error from a non-fit request also preserves the pane.
+        let mut client = Far {
+            replies: vec![Reply::Error("The terminal is in use on the host".into())],
+            ..Default::default()
+        };
+        pane.edit = Some(PairedTerminalRequest::Read { size: None });
+        pane.update(&egui::Context::default(), &mut client, &session, None);
+        assert_eq!(pane.handle, Some(5));
+        assert!(pane.screen.frame.is_some());
+        assert!(pane.fault.is_none());
+        assert!(!pane.writing);
     }
 }

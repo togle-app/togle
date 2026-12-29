@@ -26,23 +26,69 @@ use togle_session::{Action, INPUT_BYTES, Provider};
 pub(crate) struct Hold {
     pub owner: Option<u64>,
     pub next_input: u64,
-    /// A paired keyboard chose this grid. A local pane can take a temporary
-    /// input lease just to measure itself. That alone must not take it back.
-    paired_grid: std::sync::Weak<()>,
+    /// Preferred grid of the local desktop window viewing this terminal.
+    local_grid: Option<(u64, (u16, u16))>,
+    /// Preferred grids of active paired desktop viewers (`Weak` drops when closed).
+    paired_grids: Vec<(std::sync::Weak<()>, (u16, u16))>,
 }
 
 impl Hold {
+    fn prune_paired(&mut self) {
+        self.paired_grids.retain(|(weak, _)| weak.strong_count() > 0);
+    }
+
+    pub fn set_local_grid(&mut self, client: u64, size: (u16, u16)) -> (u16, u16) {
+        self.local_grid = Some((client, size));
+        self.target_size().unwrap_or(size)
+    }
+
+    pub fn clear_local_grid(&mut self, client: u64) -> Option<(u16, u16)> {
+        if self.local_grid.is_some_and(|(id, _)| id == client) {
+            self.local_grid = None;
+            self.target_size()
+        } else {
+            None
+        }
+    }
+
     #[cfg(feature = "reach-setup")]
-    pub fn paired_writer(&mut self, lease: &Arc<()>) {
-        self.paired_grid = Arc::downgrade(lease);
+    pub fn set_paired_grid(&mut self, lease: &Arc<()>, size: (u16, u16)) -> (u16, u16) {
+        self.prune_paired();
+        let ptr = Arc::as_ptr(lease);
+        if let Some((_, existing)) = self
+            .paired_grids
+            .iter_mut()
+            .find(|(weak, _)| weak.as_ptr() == ptr)
+        {
+            *existing = size;
+        } else {
+            self.paired_grids.push((Arc::downgrade(lease), size));
+        }
+        self.target_size().unwrap_or(size)
     }
 
-    pub(super) fn fits_here(&self) -> bool {
-        self.paired_grid.strong_count() == 0
-    }
-
-    pub(super) fn clear_paired_writer(&mut self) {
-        self.paired_grid = std::sync::Weak::new();
+    pub fn target_size(&mut self) -> Option<(u16, u16)> {
+        self.prune_paired();
+        let mut max_cols = 0u16;
+        let mut max_rows = 0u16;
+        let mut any = false;
+        for (cols, rows) in self
+            .local_grid
+            .map(|(_, size)| size)
+            .into_iter()
+            .chain(self.paired_grids.iter().map(|(_, size)| *size))
+        {
+            any = true;
+            max_cols = max_cols.max(cols);
+            max_rows = max_rows.max(rows);
+        }
+        if !any {
+            return None;
+        }
+        if u32::from(max_cols) * u32::from(max_rows) > togle_session::LARGE_TERMINAL_CELLS {
+            max_rows = (togle_session::LARGE_TERMINAL_CELLS / u32::from(max_cols)).max(1) as u16;
+        }
+        Some((max_cols, max_rows))
     }
 
     /// Only one window at a time holds the keys.
@@ -75,12 +121,7 @@ impl Hold {
             !bytes.is_empty() && bytes.len() <= INPUT_BYTES,
             "Invalid terminal input length"
         );
-        let local_writer = !self.fits_here()
-            && !std::str::from_utf8(&bytes).is_ok_and(togle_session::Wheel::navigation_only);
         let notice = send(bytes)?;
-        if local_writer && notice.is_none() {
-            self.paired_grid = std::sync::Weak::new();
-        }
         self.next_input += 1;
         Ok(notice.map_or(Reply::Queued, Reply::InputNotice))
     }
@@ -273,7 +314,8 @@ impl Terminals {
             | Action::Acquire { session }
             | Action::Release { session }
             | Action::Input { session, .. }
-            | Action::Resize { session, .. } => *session,
+            | Action::Resize { session, .. }
+            | Action::ClearGrid { session } => *session,
             _ => return None,
         };
         if let Action::Input {
@@ -324,23 +366,23 @@ impl Terminals {
                     Reply::Ok
                 })
             }
-            Action::Resize {
-                cols, rows, force, ..
-            } => {
-                let mut hold = row.hold.lock().unwrap();
-                check_size(*cols, *rows)
-                    .and_then(|()| hold.check(client))
-                    .and_then(|()| {
-                        if *force {
-                            hold.clear_paired_writer();
-                        }
-                        if *force || hold.fits_here() {
-                            row.line.resize(*cols, *rows)
-                        } else {
-                            Ok(())
-                        }
-                    })
+            Action::Resize { cols, rows, .. } => {
+                let target = {
+                    let mut hold = row.hold.lock().unwrap();
+                    check_size(*cols, *rows)
+                        .and_then(|()| hold.check(client))
+                        .map(|()| hold.set_local_grid(client, (*cols, *rows)))
+                };
+                target
+                    .and_then(|(cols, rows)| row.line.resize(cols, rows))
                     .map(|()| Reply::Ok)
+            }
+            Action::ClearGrid { .. } => {
+                let target = row.hold.lock().unwrap().clear_local_grid(client);
+                if let Some((cols, rows)) = target {
+                    let _ = row.line.resize(cols, rows);
+                }
+                Ok(Reply::Ok)
             }
             _ => return None,
         })
@@ -731,5 +773,33 @@ mod tests {
             drop(busy);
             done?
         })
+    }
+
+    #[test]
+    fn hold_uses_max_grid_consensus_and_settles_on_clear_grid() -> Result<()> {
+        let terminals = Terminals::default();
+        let process = terminal(7)?;
+        let entry = terminals.enter(&process, None);
+        let paired_lease = Arc::new(());
+        {
+            let mut hold = entry.hold();
+            assert_eq!(hold.set_local_grid(1, (105, 30)), (105, 30));
+            #[cfg(feature = "reach-setup")]
+            {
+                assert_eq!(hold.set_paired_grid(&paired_lease, (190, 45)), (190, 45));
+                // Smaller local update never shrinks below the active paired desktop.
+                assert_eq!(hold.set_local_grid(1, (110, 32)), (190, 45));
+                // Dropping the paired lease settles back to the local desktop size.
+                drop(paired_lease);
+                assert_eq!(hold.target_size(), Some((110, 32)));
+            }
+        }
+        // ClearGrid removes the local registration without requiring input ownership.
+        assert!(matches!(
+            ask(&terminals, 1, Action::ClearGrid { session: 7 })?,
+            Reply::Ok
+        ));
+        assert_eq!(entry.hold().target_size(), None);
+        Ok(())
     }
 }

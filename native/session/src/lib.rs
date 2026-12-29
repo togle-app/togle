@@ -954,6 +954,9 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
     },
+    ClearGrid {
+        session: u64,
+    },
     Stop {
         session: u64,
     },

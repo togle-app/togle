@@ -1690,13 +1690,17 @@ impl Line {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        self.resize_changed(cols, rows).map(|_| ())
+    }
+
+    pub fn resize_changed(&self, cols: u16, rows: u16) -> Result<bool> {
         self.sender()?;
         let live = self.live.lock().unwrap();
         let live = live.as_ref().context("Session ended")?;
         let mut size = self.size.lock().unwrap();
         if *size == (cols, rows) {
             // A program draws everything again when it gets a size.
-            return Ok(());
+            return Ok(false);
         }
         if let Some(renderer) = &self.renderer {
             anyhow::ensure!(
@@ -1711,7 +1715,7 @@ impl Line {
         live.master.resize(grid(cols, rows))?;
         *size = (cols, rows);
         self.watch.changed();
-        Ok(())
+        Ok(true)
     }
 }
 

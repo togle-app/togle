@@ -498,17 +498,6 @@ impl Pane {
         let response = touched.response;
         if response.clicked() {
             response.request_focus();
-            if look.fit
-                && running
-                && self
-                    .live
-                    .as_ref()
-                    .is_some_and(|live| live.history_rows == 0 && !live.handed_back)
-            {
-                let room = self.screen.program_room(touched.room);
-                let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(room));
-                self.resize_with(&mut grid, true);
-            }
         }
         if touched.scroll != 0
             && let Some(live) = &mut self.live
@@ -577,18 +566,9 @@ impl Pane {
 
     /// The program gets the size of its pane.
     fn resize(&mut self, ui: &mut Ui) {
-        self.resize_with(ui, false);
-    }
-
-    fn resize_with(&mut self, ui: &mut Ui, force: bool) {
         if let Some(live) = &mut self.live {
             let (cols, rows) = canvas::fit(ui, live.large());
-            let result = if force {
-                live.fit(cols, rows, ui.ctx())
-            } else {
-                live.resize(cols, rows, ui.ctx())
-            };
-            match result {
+            match live.resize(cols, rows, ui.ctx()) {
                 Ok(true) => {
                     self.preview.cancel();
                     ui.ctx().request_repaint();

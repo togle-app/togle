@@ -62,7 +62,7 @@ impl Programs {
                 got.push_str(&String::from_utf8_lossy(&bytes));
                 Reply::Queued
             }
-            Action::Resize { .. } | Action::Release { .. } => Reply::Ok,
+            Action::Resize { .. } | Action::ClearGrid { .. } | Action::Release { .. } => Reply::Ok,
             _ => Reply::Error("The made-up host has only programs.".into()),
         }
     }

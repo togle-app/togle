@@ -83,6 +83,7 @@ pub fn an_agent_may(action: &Action) -> bool {
         | Action::GeniConnection
         // These are about the connection itself.
         | Action::Release { .. }
+        | Action::ClearGrid { .. }
         | Action::ReleaseMicrophone
         // `togle run` and `togle tasks`. The new session names its sender.
         | Action::StartAgentTask { .. }

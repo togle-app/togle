@@ -1792,16 +1792,22 @@ impl Host {
                 session,
                 cols,
                 rows,
-                force,
+                ..
             } => {
                 terminals::check_size(cols, rows)?;
                 let state = self.writer(session, client)?;
-                let mut hold = state.entry.hold();
-                if force {
-                    hold.clear_paired_writer();
-                }
-                if force || hold.fits_here() {
-                    state.process.resize(cols, rows)?;
+                let (cols, rows) = state.entry.hold().set_local_grid(client, (cols, rows));
+                state.process.resize(cols, rows)?;
+                Ok(Reply::Ok)
+            }
+            Action::ClearGrid { session } => {
+                if let Some(state) = self.sessions.get(&session)
+                    && !state.process.ended()
+                {
+                    let target = state.entry.hold().clear_local_grid(client);
+                    if let Some((cols, rows)) = target {
+                        let _ = state.process.resize(cols, rows);
+                    }
                 }
                 Ok(Reply::Ok)
             }
@@ -3683,9 +3689,17 @@ pub fn serve(path: &Path) -> io::Result<()> {
                     let _saves = save::Scope::open();
                     let mut state = host.lock().unwrap();
                     for session in state.sessions.values() {
-                        let mut hold = session.entry.hold();
-                        if hold.owner == Some(client) {
-                            hold.owner = None;
+                        let target = {
+                            let mut hold = session.entry.hold();
+                            if hold.owner == Some(client) {
+                                hold.owner = None;
+                            }
+                            hold.clear_local_grid(client)
+                        };
+                        if !session.process.ended()
+                            && let Some((cols, rows)) = target
+                        {
+                            let _ = session.process.resize(cols, rows);
                         }
                     }
                     state.connected -= 1;
@@ -3752,7 +3766,8 @@ fn answer(
         | Action::Acquire { .. }
         | Action::Release { .. }
         | Action::Input { .. }
-        | Action::Resize { .. }) => terminals.request(host, client, request),
+        | Action::Resize { .. }
+        | Action::ClearGrid { .. }) => terminals.request(host, client, request),
         request @ (Action::ShellOutput { .. }
         | Action::PortConflict { .. }
         | Action::TypeFreePort { .. }) => terminals.shell_request(client, request),

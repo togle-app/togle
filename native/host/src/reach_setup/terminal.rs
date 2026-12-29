@@ -283,8 +283,16 @@ impl Lease {
             match state.process.send_by(words, Some(guard), look.as_ref()) {
                 Ok(notice) => {
                     self.sequence += burst.count;
-                    if notice.is_none() && fit_writer(state, role, burst.size, &burst.words) {
-                        hold.paired_writer(&self.here);
+                    let target = (notice.is_none()
+                        && role == DeviceKind::Computer
+                        && !Wheel::navigation_only(&burst.words)
+                        && !state.process.ended())
+                    .then_some(burst.size)
+                    .flatten()
+                    .map(|size| hold.set_paired_grid(&self.here, size));
+                    drop(hold);
+                    if let Some((cols, rows)) = target {
+                        let _ = state.process.resize_changed(cols, rows);
                     }
                     let live = self.live.as_mut().expect("live input");
                     live.typed(burst.words.len(), now);
@@ -372,7 +380,19 @@ impl Terminals {
     }
 
     pub fn clear(&mut self, device: &str) {
-        self.leases.retain(|_, lease| lease.view.device != device);
+        self.clear_sessions(device);
+    }
+
+    fn clear_sessions(&mut self, device: &str) -> Vec<u64> {
+        let mut removed = Vec::new();
+        self.leases.retain(|_, lease| {
+            let keep = lease.view.device != device;
+            if !keep {
+                removed.push(lease.session);
+            }
+            keep
+        });
+        removed
     }
 
     /// The secure channel of this view ended.
@@ -533,7 +553,9 @@ impl Terminals {
     ) -> Option<Unsent> {
         self.next(sessions, root, peer, access, id, coming)
             .unwrap_or_else(|error| {
-                self.close(id);
+                if let Some(session_id) = self.close_session(id) {
+                    settle_grid(sessions, session_id);
+                }
                 Some(turned_out(id, &error).into())
             })
     }
@@ -549,7 +571,11 @@ impl Terminals {
 
     /// Its device can't show this view, or needs it no more.
     pub(crate) fn close(&mut self, id: &str) {
-        self.leases.remove(id);
+        self.close_session(id);
+    }
+
+    fn close_session(&mut self, id: &str) -> Option<u64> {
+        self.leases.remove(id).map(|lease| lease.session)
     }
 
     /// The next word about one followed terminal, if it is time for one.
@@ -773,9 +799,13 @@ impl Terminals {
         let operation = request["op"]
             .as_str()
             .context("Missing terminal operation")?;
-        self.expire(peer);
+        for session_id in self.expire_sessions(peer) {
+            settle_grid(sessions, session_id);
+        }
         if !access.input || !fresh(at, peer.now) {
-            self.clear(&peer.pass.keys.device);
+            for session_id in self.clear_sessions(&peer.pass.keys.device) {
+                settle_grid(sessions, session_id);
+            }
             let refusal = Refusal::NoAccess("Terminal access is unavailable.");
             return Ok(refused(id, &refusal.into()).into());
         }
@@ -783,8 +813,9 @@ impl Terminals {
             if operation == "close"
                 && let Some(id) = request["lease"].as_str()
                 && self.leases.get(id).is_some_and(|lease| owns(lease, peer))
+                && let Some(session_id) = self.close_session(id)
             {
-                self.close(id);
+                settle_grid(sessions, session_id);
             }
             if operation == "close" && peer.pass.role == DeviceKind::Computer {
                 return Ok(json!({"kind": "terminal-response", "id": id, "closed": true}).into());
@@ -814,8 +845,10 @@ impl Terminals {
                         error = Refusal::Earlier.into();
                     }
                     let refusal = error.downcast_ref::<Refusal>();
-                    if matches!(refusal, Some(Refusal::Closed | Refusal::Earlier)) {
-                        self.close(lease);
+                    if matches!(refusal, Some(Refusal::Closed | Refusal::Earlier))
+                        && let Some(session_id) = self.close_session(lease)
+                    {
+                        settle_grid(sessions, session_id);
                     }
                 }
                 return Ok(refused(id, &error).into());
@@ -862,12 +895,23 @@ impl Terminals {
         };
         let state = scoped(sessions, root, primary, session)?;
         if peer.pass.role == DeviceKind::Phone {
-            self.clear(&peer.pass.keys.device);
+            for session_id in self.clear_sessions(&peer.pass.keys.device) {
+                settle_grid(sessions, session_id);
+            }
         }
         // Its earlier connection is gone. It cannot come back for these.
+        let mut stale = Vec::new();
         self.leases.retain(|_, lease| {
-            lease.view.device != peer.pass.keys.device || lease.view.connection == peer.connection
+            let keep = lease.view.device != peer.pass.keys.device
+                || lease.view.connection == peer.connection;
+            if !keep {
+                stale.push(lease.session);
+            }
+            keep
         });
+        for session_id in stale {
+            settle_grid(sessions, session_id);
+        }
         ensure!(self.leases.len() < 16, "Too many remote terminals are open");
         // Allow different paired devices/connections (e.g. phone and desktop)
         // to attach to the same terminal simultaneously. Only prevent a single
@@ -981,15 +1025,20 @@ impl Terminals {
             .is_some()
     }
 
-    fn expire(&mut self, peer: &Peer<'_>) {
+    fn expire_sessions(&mut self, peer: &Peer<'_>) -> Vec<u64> {
         let over = self
             .leases
             .iter()
             .filter(|(_, lease)| lease.until <= peer.now || lease.revision != peer.book.revision());
         let over: Vec<_> = over.map(|(id, _)| id.clone()).collect();
+        let mut removed = Vec::new();
         for id in over {
+            if let Some(lease) = self.leases.get(&id) {
+                removed.push(lease.session);
+            }
             self.end(&id);
         }
+        removed
     }
 
     fn update(
@@ -1093,8 +1142,16 @@ impl Terminals {
                         // A lost response cannot repeat the keys.
                         notice = sent;
                         lease.sequence = next;
-                        if notice.is_none() && fit_writer(state, peer.pass.role, size, input) {
-                            hold.paired_writer(&lease.here);
+                        let target = (notice.is_none()
+                            && peer.pass.role == DeviceKind::Computer
+                            && !Wheel::navigation_only(input)
+                            && !state.process.ended())
+                        .then_some(size)
+                        .flatten()
+                        .map(|size| hold.set_paired_grid(&lease.here, size));
+                        drop(hold);
+                        if let Some((cols, rows)) = target {
+                            let _ = state.process.resize_changed(cols, rows);
                         }
                         if let Some(live) = &mut lease.live {
                             live.typed(input.len(), now);
@@ -1118,13 +1175,11 @@ impl Terminals {
                 Refusal::NoAccess("Only paired computers can resize this terminal.")
             );
             ensure!(!state.process.ended(), "This agent session ended");
-            let mut hold = state.entry.hold();
-            ensure!(hold.owner.is_none(), Refusal::InUse);
             let (cols, rows) = preferred_size(peer.pass.role, request, None)
                 .context("Invalid terminal dimensions")?;
-            state.process.resize(cols, rows)?;
-            hold.paired_writer(&lease.here);
-            drop(hold);
+            let (target_cols, target_rows) =
+                state.entry.hold().set_paired_grid(&lease.here, (cols, rows));
+            let changed = state.process.resize_changed(target_cols, target_rows)?;
             lease.until = peer.now.saturating_add(LEASE);
             lease.size = Some((cols, rows));
             let session_id = lease.session;
@@ -1134,11 +1189,13 @@ impl Terminals {
                 live.sent()
             });
             let live_reply = live_sent.map(|sent| lease.word(id, sent));
-            for other in self.leases.values_mut() {
-                if other.session == session_id
-                    && let Some(other_live) = &mut other.live
-                {
-                    other_live.changed(resized_at);
+            if changed {
+                for other in self.leases.values_mut() {
+                    if other.session == session_id
+                        && let Some(other_live) = &mut other.live
+                    {
+                        other_live.changed(resized_at);
+                    }
                 }
             }
             if let Some(frame) = live_reply {
@@ -1304,20 +1361,17 @@ fn preferred_size(
 /// Only after input was accepted, with the same entry lock still held.
 /// The process compares against its actual grid, which another writer
 /// may have changed. A busy renderer cannot undo an accepted write.
-fn fit_writer(
-    state: &SessionState,
-    role: DeviceKind,
-    size: Option<(u16, u16)>,
-    input: &str,
-) -> bool {
-    if let Some((cols, rows)) = size
-        && role == DeviceKind::Computer
-        && !Wheel::navigation_only(input)
-        && !state.process.ended()
-    {
-        return state.process.resize(cols, rows).is_ok();
+fn settle_grid(sessions: &BTreeMap<u64, SessionState>, session_id: u64) {
+    let Some(state) = sessions.get(&session_id) else {
+        return;
+    };
+    if state.process.ended() {
+        return;
     }
-    false
+    let target = state.entry.hold().target_size();
+    if let Some((cols, rows)) = target {
+        let _ = state.process.resize_changed(cols, rows);
+    }
 }
 
 /// What a device reads about a screen, and the picture if there is a new one.

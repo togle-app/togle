@@ -27,9 +27,9 @@ pub(super) struct InputNotice {
 const HISTORY: u32 = 50_000;
 /// A phone or another window can type here once nobody did in this one for
 /// this long. The next key takes the input back.
-const REST: Duration = Duration::from_secs(15);
+const REST: Duration = Duration::from_millis(800);
 /// The same while another app is in front.
-const REST_BEHIND: Duration = Duration::from_secs(2);
+const REST_BEHIND: Duration = Duration::from_millis(250);
 
 /// A transient full queue must not permanently pin the old grid, or make
 /// an active pane issue another resize on every paint.
@@ -405,12 +405,18 @@ impl Live {
         } else {
             None
         };
-        if !self.sending() && self.input.is_some() {
-            self.grid = None;
-            self.outbox
-                .hide(&mut self.input, self.session, false, |action| {
-                    self.client.call(action)
-                })?;
+        if !self.sending() {
+            if self.input.is_some() {
+                self.outbox
+                    .hide(&mut self.input, self.session, false, |action| {
+                        self.client.call(action)
+                    })?;
+            }
+            if self.grid.take().is_some() {
+                let _ = self.client.call(Action::ClearGrid {
+                    session: self.session,
+                });
+            }
         }
         Ok(note)
     }
@@ -570,9 +576,8 @@ impl Live {
         let denied = matches!(done, Some(writer::Done::Denied(_)));
         match done {
             Some(writer::Done::Input(Ok((sequence, notice)))) if !self.ended => {
-                // A temporary input lease can have followed a remote writer.
-                // Retry our own size only after keys were actually accepted.
-                if self.input.is_none() || (notice.is_none() && self.grid != self.shown) {
+                // Retry our own size only if we do not hold a grid preference.
+                if self.input.is_none() {
                     self.grid = None;
                 }
                 self.input = Some(sequence);
@@ -620,69 +625,48 @@ impl Live {
         Ok(note.map(|message| InputNotice { message, denied }))
     }
 
-    /// Explicitly fits the shared PTY to this local pane, clearing any paired
-    /// desktop grid preference.
-    pub(super) fn fit(&mut self, cols: u16, rows: u16, ctx: &egui::Context) -> Result<bool> {
-        self.resize_inner(cols, rows, true, ctx)
-    }
-
-    /// Asks once for each size. Another window can choose its own afterwards,
-    /// until someone types here again.
+    /// Reports this desktop pane's preferred grid once per size. The host
+    /// uses max-grid consensus across active desktop viewers, so this never
+    /// shrinks a larger active paired desktop.
     pub(super) fn resize(&mut self, cols: u16, rows: u16, ctx: &egui::Context) -> Result<bool> {
-        self.resize_inner(cols, rows, false, ctx)
-    }
-
-    fn resize_inner(
-        &mut self,
-        cols: u16,
-        rows: u16,
-        force: bool,
-        ctx: &egui::Context,
-    ) -> Result<bool> {
-        if self.writer_busy() || (force && self.ended) {
+        if self.writer_busy() {
             return Ok(false);
         }
         let size = (cols, rows);
         if self.resize_retry.is_some_and(|retry| retry.size != size) {
             self.resize_retry = None;
         }
-        if self.handed_back || (!force && self.grid == Some(size)) {
+        if self.handed_back || self.grid == Some(size) {
             return Ok(false);
         }
-        if !force
-            && let Some(wait) = self
-                .resize_retry
-                .and_then(|retry| retry.at.checked_duration_since(Instant::now()))
+        if let Some(wait) = self
+            .resize_retry
+            .and_then(|retry| retry.at.checked_duration_since(Instant::now()))
         {
             after(ctx, wait);
             return Ok(false);
         }
         let first = self.input.is_none();
-        if self.shown == Some(size) {
-            self.resize_retry = None;
-            self.grid = Some(size);
-            return Ok(false);
-        }
-        // Someone else types there now, and keeps their size.
+        // Someone else types there now; retry when input is idle.
         if first && self.take_input().is_err() {
             self.resize_retry = None;
-            self.grid = Some(size);
             return Ok(false);
         }
         // An ambiguous transport failure must not be retried. Only a full
         // renderer queue says for certain that the size wasn't applied.
         let previous = self.resize_retry.take();
         self.grid = Some(size);
-        match self.client.call(Action::Resize {
+        let result = self.client.call(Action::Resize {
             session: self.session,
             cols,
             rows,
-            force,
-        })? {
-            Reply::Ok => {
-                self.change_view();
-                Ok(true)
-            }
+            force: false,
+        });
+        if first {
+            self.lend();
+        }
+        match result? {
+            Reply::Ok => Ok(false),
             Reply::Error(error) if error == "Ghostty renderer is busy" => {
                 let now = Instant::now();
                 let retry = ResizeRetry::next(previous, size, now);
