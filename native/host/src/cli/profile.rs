@@ -109,6 +109,30 @@ impl Binding {
         Self::read(account)
     }
 
+    /// Old terminal journals name a profile but lack its original stamps.
+    /// Never create a missing marker or accept a later sign-in as that launch.
+    pub(super) fn existing_codex(id: &str, started: u64) -> Result<Self> {
+        let account = crate::local::account(Provider::Codex, id)?;
+        let binding = Self::read(&account)?;
+        ensure!(account.home.is_dir(), "The original Codex home is missing");
+        for path in [
+            generation(&account.notes),
+            crate::local::note(&account.notes),
+        ] {
+            let marker = path.symlink_metadata()?;
+            ensure!(
+                marker.is_file()
+                    && marker
+                        .modified()?
+                        .duration_since(SystemTime::UNIX_EPOCH)?
+                        .as_millis()
+                        <= u128::from(started),
+                "The original Codex profile changed"
+            );
+        }
+        Ok(binding)
+    }
+
     pub fn check(&self) -> Result<()> {
         ensure!(
             Self::read(&self.account()?)? == *self,

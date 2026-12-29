@@ -169,6 +169,7 @@ impl Journal {
             imported: None,
             outside: None,
             account_agent: true,
+            queued_start: false,
         };
         record.verify(&session)?;
         // This can be the first record of the computer: a check ran before

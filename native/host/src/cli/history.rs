@@ -185,6 +185,10 @@ pub(super) fn archive(root: &Path, id: u64) -> Result<Archive> {
         }
         archive.copied_messages = copied_messages;
     }
+    // Use the original launch time, before replacing it with the list time.
+    if archive.empty_start.is_none() && archive.resume.is_none() {
+        archive.empty_start = archive.legacy_start(root);
+    }
     archive.session.ended = true;
     archive.session.pid = 0;
     archive.session.waiting = 0;
@@ -194,6 +198,7 @@ pub(super) fn archive(root: &Path, id: u64) -> Result<Archive> {
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
         .unwrap_or(archive.session.updated_at);
     archive.session.can_resume = archive.can_resume(Some(root));
+    archive.session.queued_start = archive.session.can_resume && archive.queued_start();
     if archive.copied_claude() {
         archive.session.legacy_chat |= archive.session.can_resume;
     }

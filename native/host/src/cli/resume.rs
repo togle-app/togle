@@ -29,7 +29,12 @@ impl Launch {
             folder: self.folder.clone(),
             binding: self.binding.clone(),
             asks,
+            pending: false,
         }
+    }
+
+    pub(super) fn matches(&self, start: &super::EmptyStart) -> bool {
+        self.folder == start.folder && self.binding == start.binding
     }
 
     pub fn record(account: &crate::local::Account, folder: &Path) -> Result<Self> {

@@ -272,7 +272,7 @@ struct Saved {
     home: Option<PathBuf>,
 }
 
-fn note(notes: &Path) -> PathBuf {
+pub(crate) fn note(notes: &Path) -> PathBuf {
     notes.join("togle-profile.json")
 }
 

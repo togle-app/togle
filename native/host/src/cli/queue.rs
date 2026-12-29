@@ -238,6 +238,13 @@ impl State {
     /// types on its behalf at an empty prompt, never as a steering message.
     /// The status badge alone is not evidence of an empty editor.
     pub(super) fn partner_block(&self) -> Option<&'static str> {
+        #[cfg(feature = "geni-api")]
+        if self
+            .waiting()
+            .any(|row| Some(row.id) == self.unverified_reminder)
+        {
+            return Some(Pause::PendingMail.reason());
+        }
         let draft = &self.archive.draft;
         if self.requests.asks() || self.screen == Prompt::Waiting || self.status == Prompt::Waiting
         {
@@ -428,11 +435,14 @@ impl Journal {
     /// session and has not been delivered or revoked. The normal prompt,
     /// access and interruption checks still apply before any input.
     #[cfg(feature = "geni-api")]
-    pub(crate) fn confirm_reminder(&self, origin: &PairedReply) {
+    pub(crate) fn confirm_reminder(&self, origin: &PairedReply, sender: &togle_session::team::Key) {
         let Ok(mut state) = self.state.try_lock() else {
             return;
         };
-        if state.hold.pause != Some(Pause::PendingMail) || self.port.ended() {
+        if self.port.ended()
+            || !(state.hold.pause == Some(Pause::PendingMail)
+                || state.hold.pause.is_none() && state.unverified_reminder.is_some())
+        {
             return;
         }
         if self.interrupted(&state) || state.was_stopped(&self.port) {
@@ -446,12 +456,14 @@ impl Journal {
             };
             if waiting.next().is_some()
                 || !reminder(row)
+                || row.sender.as_ref().is_none_or(|from| &from.key != sender)
                 || row.paired_reply.as_ref() != Some(origin)
                 || !self.have_access(std::slice::from_ref(row))
             {
                 return;
             }
         }
+        state.unverified_reminder = None;
         state.hold.pause = None;
         state.hold.since = None;
     }

@@ -454,6 +454,7 @@ impl State {
             return Ok(());
         }
         let mut next = self.archive.clone();
+        next.empty_start = None;
         next.resume = Some(read.source);
         let update = next.merge(read.messages);
         next.progress.cursor = read.cursor;
@@ -485,13 +486,27 @@ impl State {
         }
         // Finish types a single /exit. Every other Enter may have submitted
         // work, even when a provider's transcript is missing or unreadable.
-        if let Some(start) = self.empty_start.take()
+        if let Some(mut start) = self.empty_start.take()
             && port.entered() == u64::from(self.exit_sent)
             && !matches!(port.exit(), Some(togle_session::ProgramExit::Failed(_)))
             && source.as_ref().is_none_or(|source| {
                 source.binding.provider == Provider::Grok && source.file().is_err()
             })
         {
+            if start.binding.provider == Provider::Codex {
+                // An unresolved exit hint may name a real, missing rollout.
+                if self.was_stopped(port)
+                    || port.successful_exit_tail().is_some_and(|tail| {
+                        super::resume::exit_text(&tail).contains("codex resume ")
+                    })
+                {
+                    return;
+                }
+                let Ok(binding) = start.binding.codex_at_exit() else {
+                    return;
+                };
+                start.binding = binding;
+            }
             let mut next = self.archive.clone();
             next.resume = None;
             if next.check_empty(&start).is_ok() {
@@ -513,6 +528,7 @@ impl State {
             // Keep a confirmed exit handoff even on versions without a
             // supported transcript, or if the provider database is busy.
             let mut next = self.archive.clone();
+            next.empty_start = None;
             next.resume = Some(source);
             let _ = self.replace(next);
         }

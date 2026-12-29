@@ -320,6 +320,7 @@ fn a_closed_group_stays_closed_until_a_search_or_a_filter_finds_something_in_it(
         working: true,
         background_job: None,
         account_agent: false,
+        queued_start: false,
         can_resume: false,
         legacy_chat: false,
         cli: None,

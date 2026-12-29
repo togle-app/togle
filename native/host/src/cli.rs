@@ -20,6 +20,7 @@ mod batch;
 pub(crate) use batch::Batch;
 #[cfg(feature = "reach-setup")]
 mod continuation;
+mod empty;
 mod evidence;
 #[cfg(feature = "reach-setup")]
 pub(crate) use continuation::ReviewedCli;
@@ -187,13 +188,16 @@ impl ResumeRecord {
     }
 }
 
-/// Grok and AGY can exit at the welcome screen before creating a conversation.
-/// Only a fresh launch that ended without a submission gets this checkpoint.
-#[derive(Clone, Serialize, Deserialize)]
+/// A fresh launch at the welcome screen, before a provider conversation exists.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct EmptyStart {
     folder: PathBuf,
     binding: profile::Binding,
     asks: bool,
+    /// A new Codex journal must never fall through to legacy recovery.
+    /// Only an exit without a submission clears this provisional state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -276,6 +280,7 @@ impl Archive {
                 outside: None,
                 program: None,
                 account_agent: false,
+                queued_start: false,
             },
             binding: None,
             draft: Draft::default(),
@@ -319,19 +324,18 @@ impl Archive {
         let session = &self.session;
         ensure!(
             self.resume.is_none()
+                && !start.pending
                 && self.binding.is_some()
                 && self.messages.is_empty()
-                && self.queue.is_empty()
-                && self.next == 0
+                && self.empty_input(start.binding.provider)
+                && (start.binding.provider != Provider::Codex || start.binding.home().is_dir())
                 && session.agent_item()
                 && session.imported.is_none()
                 && session.background_job.is_none()
-                && session
-                    .cli
-                    .as_ref()
-                    .is_some_and(|p| p.provider.interactive_only()
-                        && p.provider == start.binding.provider
-                        && p.id == start.binding.id)
+                && session.cli.as_ref().is_some_and(
+                    |p| p.provider == start.binding.provider && p.id == start.binding.id
+                )
+                && session.folder.is_dir()
                 && session.folder.canonicalize()? == start.folder,
             "The original agent session changed"
         );
@@ -526,6 +530,10 @@ struct State {
     idle: Option<std::time::Instant>,
     last_sent: Option<u64>,
     hold: queue::Hold,
+    // A keyboard queue can be resumed manually. That cannot authorize a
+    // restored mailbox reminder whose letter may already be answered.
+    #[cfg(feature = "geni-api")]
+    unverified_reminder: Option<u64>,
     stopped: crate::commands::Stopped,
     empty_start: Option<EmptyStart>,
     exit_sent: bool,
@@ -540,6 +548,8 @@ impl State {
         Self {
             requests,
             hold: queue::Hold::kept(&archive),
+            #[cfg(feature = "geni-api")]
+            unverified_reminder: archive.queued_start().then(|| archive.queue[0].id),
             archive,
             path,
             observed: None,
@@ -821,16 +831,30 @@ impl Journal {
     ) -> Result<(Process, Self)> {
         let provider = profile.provider;
         let account = crate::local::account(provider, &profile.id)?;
-        account.prepare()?;
+        if previous.is_none() {
+            account.prepare()?;
+        }
         let path = if previous.is_some() {
             history::path(root, id)
         } else {
             new_archive(root, id)?
         };
-        let hearing = requests::Hearing::open(root, provider, &folder, 0);
+        let review = previous.as_ref().map_or(0, |record| record.next_review);
+        let hearing = requests::Hearing::open(root, provider, &folder, review);
         let (mut args, launch, thread) = match provider {
             Provider::Codex => {
-                let launch = resume::Launch::record(&account, &folder).ok();
+                let launch = resume::Launch::record(&account, &folder);
+                let launch = if let Some(record) = &previous {
+                    let launch = launch?;
+                    let start = record
+                        .empty_start
+                        .as_ref()
+                        .context("Missing launch identity")?;
+                    ensure!(launch.matches(start), "The original Codex session changed");
+                    Some(launch)
+                } else {
+                    launch.ok()
+                };
                 (vec!["--no-daemon".into()], launch.map(Launch::Codex), None)
             }
             Provider::Antigravity => {
@@ -865,11 +889,14 @@ impl Journal {
             })
             .transpose()?;
         let empty_start = match (&launch, &resume) {
-            (Some(Launch::Antigravity(start)), _) => Some(start.empty_start(asks)),
+            (Some(Launch::Antigravity(start) | Launch::Codex(start)), _) => {
+                Some(start.empty_start(asks))
+            }
             (_, Some(source)) if provider == Provider::Grok => Some(EmptyStart {
                 folder: source.folder.clone(),
                 binding: source.binding.clone(),
                 asks,
+                pending: false,
             }),
             _ => None,
         };
@@ -884,15 +911,8 @@ impl Journal {
         process.session.label = Some(profile.label());
         process.session.cli = Some(profile);
         process.session.updated_at = process.updated_millis();
-        let record = if let Some(mut record) = previous {
-            process.session.label.clone_from(&record.session.label);
-            record.session = process.session.clone();
-            record.empty_start = None;
-            record.resume = resume;
-            record
-        } else {
-            Archive::fresh(process.session.clone(), resume)?
-        };
+        let record =
+            Archive::launched(&mut process.session, previous, resume, empty_start.as_ref())?;
         let (process, journal) = Self::attach(process, path, record, hearing)?;
         journal.keep_tools(handed.map(|handed| handed.tools));
         {
@@ -948,11 +968,10 @@ impl Journal {
     ) -> Result<(Process, Self)> {
         let record = archive(root, id)?;
         if let Some(start) = &record.empty_start {
-            record.check_empty(start)?;
             ensure!(flags.is_empty(), "Start a new agent to change its options");
             let provider = start.binding.provider;
-            let profile = crate::local::profile(provider, &start.binding.id)?;
-            check_home(start.binding.home(), &profile, None)?;
+            let profile =
+                record.reopen(root, start, |home, profile| check_home(home, profile, None))?;
             let program = crate::local::executable(provider)
                 .with_context(|| format!("Install {} first", provider.label()))?;
             return Self::start_new(
@@ -1103,6 +1122,7 @@ impl Journal {
         if let Some(exit) = exit {
             state.finish(&self.port);
             session.can_resume = state.can_resume();
+            session.queued_start = session.can_resume && state.archive.queued_start();
             let status = match exit {
                 togle_session::ProgramExit::Failed(_) => AgentStatus::Failed,
                 _ => AgentStatus::Stopped,

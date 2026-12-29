@@ -205,6 +205,7 @@ fn row(at: usize) -> Session {
         geni: false,
         state: states[at % 10],
         fresh: at % 10 == 5,
+        queued_start: false,
         phase: at as f32 / 16.,
         tip: "Agent · Claude · Work".into(),
         chosen: at == 2,
@@ -593,4 +594,32 @@ fn a_row_that_comes_into_sight_does_so_only_once() {
     both.frame(&calm, vec![]);
     both.frame(&calm, vec![]);
     assert_eq!(both.kept.made(), made + 3);
+}
+
+#[test]
+fn continue_and_select_are_separate_for_both_queued_rows() {
+    let mut tree = work(10);
+    for at in [0, 1] {
+        let item = session(&mut tree, at);
+        item.queued_start = true;
+        item.state = Some(State::Paused);
+    }
+    let tree = Rc::new(tree);
+    let mut both = Both::new();
+    let frame = both.frame(&tree, vec![]);
+    assert!(says(&frame.out, "Continue"));
+    for at in [0, 1] {
+        let key = format!("row-{at}");
+        let button = frame.seen.place(format!("{key}/continue")).unwrap();
+        assert!(button.right() <= 251.);
+        assert_eq!(
+            both.click(&tree, frame.at(at)),
+            [TreeAction::Session(key.clone())]
+        );
+        assert_eq!(
+            both.click(&tree, button.center()),
+            [TreeAction::Continue(key)]
+        );
+    }
+    assert!(frame.seen.place("row-2/continue").is_none());
 }

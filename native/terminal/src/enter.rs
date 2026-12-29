@@ -110,6 +110,8 @@ impl Workspace {
     fn can_start(&self) -> bool {
         let chat = self.codex.as_ref();
         self.master.agent_item()
+            // Opening the row to inspect queued mail is not a request to run it.
+            && !self.master.queued_start
             && !self.master.elsewhere()
             && chat.is_some_and(|chat| chat.continues(&self.master))
     }

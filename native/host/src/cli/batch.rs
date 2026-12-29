@@ -88,6 +88,7 @@ impl Batch {
                 working: true,
                 background_job: Some(job),
                 account_agent: false,
+                queued_start: false,
                 can_resume: false,
                 legacy_chat: false,
                 cli: Some(profile),

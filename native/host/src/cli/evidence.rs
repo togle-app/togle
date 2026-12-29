@@ -1297,6 +1297,7 @@ mod tests {
                 working: false,
                 background_job: None,
                 account_agent: false,
+                queued_start: false,
                 can_resume: false,
                 legacy_chat: false,
                 cli: Some(togle_session::AgentProfile {

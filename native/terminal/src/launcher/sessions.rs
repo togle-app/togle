@@ -197,6 +197,22 @@ impl Launcher {
                     self.go_there(ctx, Destination::Session(place));
                 }
             }
+            TreeAction::Continue(key) => {
+                if let Some(Target::Session(Place::Local(id))) = target(&key)
+                    && self
+                        .sessions
+                        .iter()
+                        .any(|row| row.id == id && row.ended && row.queued_start && row.can_resume)
+                {
+                    self.show_place(ctx, Place::Local(id));
+                    if self.error.is_none()
+                        && self.desk.shown() == Some(id)
+                        && let Some(window) = self.desk.window()
+                    {
+                        window.start(ctx, crate::chat::Go::Here);
+                    }
+                }
+            }
             TreeAction::Device(key) => {
                 if let Some(Target::Computer(_)) = target(&key) {
                     self.go_there(ctx, Destination::Computer);

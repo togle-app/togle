@@ -356,6 +356,7 @@ fn a_saved_conversation_replaces_reconnect_after_a_host_restart() {
     rows[0].ended = true;
     rows[0].pid = 0;
     rows[0].can_resume = true;
+    rows[0].queued_start = true;
 
     // A list can arrive before the original connection fails.
     office.desk.follow(&rows);
@@ -374,6 +375,8 @@ fn a_saved_conversation_replaces_reconnect_after_a_host_restart() {
 
     office.desk.follow(&rows);
     assert!(office.window().primary.live.is_none());
+    let ctx = office.ctx.clone();
+    office.window().enter(&ctx, true);
     office.frame(Vec::new());
     assert!(office.words.contains("Continue"), "{}", office.words);
     assert!(office.words.contains("Read the conversation"));

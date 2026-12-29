@@ -903,3 +903,36 @@ fn an_empty_computer_says_so_and_a_long_history_has_more_of_it() {
     let found = fixture.plan(Which::All, "server", Filter::All);
     assert!(found.tree.computers.is_empty());
 }
+
+#[test]
+fn queued_starts_stay_in_their_project_and_continuable_by_search() {
+    let mut rows: Vec<_> = (1..=4).map(|id| session(id, "/work/project")).collect();
+    for item in &mut rows {
+        item.ended = true;
+        item.can_resume = true;
+        item.queued_start = item.id != 3;
+        item.updated_at = 1;
+    }
+    let mut fixture = Fixture {
+        rows,
+        now: 200_000_000,
+        ..Fixture::default()
+    };
+    fixture.groups.archived.insert(4);
+    for plan in [
+        fixture.full(),
+        fixture.plan(Which::All, "continue", Filter::All),
+    ] {
+        for id in [1, 2] {
+            let item = row(&plan, &format!("here/session/{id}"));
+            assert_eq!(item.title, format!("Work {id}"));
+            assert!(item.queued_start && item.tip.contains("Continue"));
+            assert!(!item.fresh);
+        }
+        assert!(
+            !outline(&plan)
+                .iter()
+                .any(|s| s.contains("Work 3") || s.contains("Work 4"))
+        );
+    }
+}

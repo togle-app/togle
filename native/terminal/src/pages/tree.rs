@@ -32,6 +32,7 @@ pub enum TreeAction {
     /// Opens or closes a computer, a folder or a part of one.
     Fold(String),
     Session(String),
+    Continue(String),
     /// The settings of a computer.
     Device(String),
     /// A folder that has no session.
@@ -125,6 +126,7 @@ pub struct Session {
     pub state: Option<State>,
     /// It said something that nobody has seen, and rests now.
     pub fresh: bool,
+    pub queued_start: bool,
     pub phase: f32,
     pub tip: String,
     pub chosen: bool,
@@ -516,8 +518,7 @@ fn starters<'a, A>(
 fn session<'a>(p: &'static Palette, one: &Session, look: Look) -> Part<'a> {
     let chosen = one.chosen;
     let ink = if chosen { p.accent } else { p.muted };
-    press(p)
-        .wide()
+    let main = press(p)
         .min_h(look.hit)
         .justify(JustifyContent::FLEX_START)
         .gap(8.)
@@ -575,7 +576,25 @@ fn session<'a>(p: &'static Palette, one: &Session, look: Look) -> Part<'a> {
         }))
         .kid_if(one.fresh && one.state.is_none(), || {
             flex().w(17.).fixed().center().kid(dot(p.accent))
+        });
+    if !one.queued_start {
+        return main.wide();
+    }
+    let button = press(p)
+        .fixed()
+        .min_h(look.hit)
+        .pad((0., 6.))
+        .radius(6.)
+        .font(12., 610)
+        .ink(p.accent)
+        .hover(|skin| {
+            skin.fill(p.tint);
         })
+        .id(format!("{}/continue", one.key))
+        .label(format!("Continue {}", one.title))
+        .kid(text("Continue").nowrap())
+        .on(TreeAction::Continue(one.key.clone()));
+    row().gap(2.).kid(main.grow()).kid(button)
 }
 
 /// The tag of a Geni session. `chosen` sets it in white on the accent.

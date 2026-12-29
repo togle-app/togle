@@ -1117,6 +1117,9 @@ pub struct Session {
     /// no list of sessions takes it for an agent of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_agent: bool,
+    /// Local list hint only. No message content or permission to deliver it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued_start: bool,
 }
 
 /// Where a conversation that Togle did not start is open now.

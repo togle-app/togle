@@ -21,6 +21,7 @@ pub(crate) enum Mode {
 
 #[derive(Default)]
 pub(crate) struct Script {
+    codex: bool,
     pub mode: Mode,
     /// What stands in the box.
     pub typed: String,
@@ -162,6 +163,33 @@ impl Cli {
         self.journal.stays();
     }
 
+    /// Use the normal journal checks and checkpoint, replacing just the
+    /// spawned process with an in-memory editor.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn reopen_codex(root: &Path, id: u64, pid: u32) -> Result<Self> {
+        let old = archive(root, id)?;
+        let start = old.empty_start.clone().context("No checkpoint")?;
+        let profile = old.reopen(root, &start, |_, _| Ok(()))?;
+        let mut session = old.session.clone();
+        session.pid = pid;
+        session.ended = false;
+        session.cli = Some(profile);
+        session.can_resume = false;
+        session.queued_start = false;
+        session.label = None;
+        let record = Archive::launched(&mut session, Some(old), None, Some(&start))?;
+        let path = history::path(root, id);
+        persist(&path, &record)?;
+        let cli = Self::with(tempfile::tempdir()?, record, Mode::Idle);
+        cli.journal
+            .keep_tools(Some(tools::Tools::scripted(cli.program.root.path())));
+        let mut state = cli.journal.state.lock().unwrap();
+        state.empty_start = Some(start);
+        state.path = path;
+        drop(state);
+        Ok(cli)
+    }
+
     /// The terminal that it runs in.
     pub fn terminal(&self) -> crate::process::Process {
         crate::process::Process::of(&self.journal.port, self.journal.session.clone())
@@ -178,6 +206,11 @@ impl Cli {
 
     fn with(root: tempfile::TempDir, archive: Archive, mode: Mode) -> Self {
         let script = Script {
+            codex: archive
+                .session
+                .cli
+                .as_ref()
+                .is_some_and(|cli| cli.provider == Provider::Codex),
             mode,
             ..Script::default()
         };
@@ -318,6 +351,15 @@ impl Script {
     }
 
     fn frame(&self) -> Frame {
+        if self.codex && self.mode == Mode::Idle {
+            let mut frame = screen(&format!(
+                "{0}\n\u{203a} {1}\n{0}\n  gpt-5.1-codex default \u{b7} Project",
+                "\u{2500}".repeat(WIDTH - 2),
+                self.typed
+            ));
+            frame.cursor = Some(((2 + self.typed.len()) as u16, 1));
+            return frame;
+        }
         let rule = "─".repeat(WIDTH - 2);
         let mut rows = vec![plain("❯ An earlier message"), plain("● An earlier answer")];
         let mut cursor;

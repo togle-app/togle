@@ -747,7 +747,7 @@ impl Host {
                 Place::Busy => continue,
                 Place::Waits if allowed => {
                     if kept.wake == Wake::Queued && kept.letter.receipt == Receipt::Waiting {
-                        journal.confirm_reminder(&origin);
+                        journal.confirm_reminder(&origin, &kept.letter.from.key);
                     }
                     Receipt::Waiting
                 }

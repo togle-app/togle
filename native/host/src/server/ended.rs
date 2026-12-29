@@ -53,7 +53,7 @@ pub(super) fn fitting(rows: Vec<Session>) -> Vec<Session> {
         .iter()
         .map(|row| {
             (
-                row.ended,
+                row.ended && !row.queued_start,
                 std::cmp::Reverse(row.updated_at),
                 row.id,
                 size(row),
@@ -212,11 +212,13 @@ mod tests {
     fn a_list_that_is_too_long_drops_the_oldest_ended_sessions() {
         let mut rows: Vec<_> = (1..=9_000).map(|id| session(id, false)).collect();
         rows[0].ended = false;
+        rows[1].queued_start = true;
         let whole = fitting(rows[..900].to_vec());
         assert_eq!(whole.len(), 900);
         let part = fitting(rows);
         assert!(serde_json::to_vec(&part).unwrap().len() <= LIST + 2);
         assert_eq!((part[0].id, part.last().unwrap().id), (1, 9_000));
-        assert!(part.len() > 5_000 && part[1].id > 2);
+        assert_eq!(part[1].id, 2);
+        assert!(part.len() > 5_000 && part[2].id > 3);
     }
 }

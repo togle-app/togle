@@ -914,3 +914,241 @@ fn the_picker_finds_sessions_beyond_the_first_page_and_keeps_both_computers() {
     browse.selected = Some(remote);
     assert_eq!(candidates(found, &[], &browse).0, last);
 }
+
+#[test]
+fn two_codex_starts_survive_stop_shutdown_and_another_update() -> Result<()> {
+    use crate::cli::{self, scripted::Cli};
+    use std::{env, process::Command};
+    use togle_session::Delivery;
+
+    // Isolate the host's profile lookup as well as its journals. No provider
+    // executable, terminal, credentials, or running host is involved.
+    const CHILD: &str = "TOGLE_TEST_EMPTY_CODEX";
+    let Some(folder) = env::var_os(CHILD) else {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::write(root.join("isolated"), b"")?;
+        let status = Command::new(env::current_exe()?)
+            .args(["--exact", "server::geni_sessions::partners::tests::two_codex_starts_survive_stop_shutdown_and_another_update", "--nocapture"])
+            .env(CHILD, root)
+            .env("TOGLE_NATIVE_DEV_DATA", root)
+            .env("TOGLE_NATIVE_FIND_AGENTS", "0")
+            .env("USERPROFILE", root)
+            .env("HOME", root)
+            .env("CODEX_HOME", root.join("home"))
+            .env_remove("TOGLE_NATIVE_UPDATE_GATE")
+            .status()?;
+        ensure!(status.success() && root.join("done").exists());
+        return Ok(());
+    };
+    let root = Path::new(&folder);
+    ensure!(root.join("isolated").exists() && crate::dev_home()? == root);
+    let home = root.join("home");
+    let project = root.join("project");
+    fs::create_dir(&home)?;
+    fs::create_dir(&project)?;
+    let profile = local::Account::note_for_test(root, Provider::Codex, "original", &home);
+    let account = local::account(Provider::Codex, "original")?;
+    let binding = cli::ProfileBinding::record(&account)?;
+    let ids = [1125899906842625u64, 1125899906842626];
+    let party = |session| Party {
+        key: Key::here(session),
+        title: "Same title".into(),
+        provider: Provider::Codex,
+        computer: "Fixture".into(),
+    };
+    let file = |id| root.join(format!("terminal-sessions/{id}.json"));
+    fs::create_dir(root.join("terminal-sessions"))?;
+    for (at, id) in ids.into_iter().enumerate() {
+        let letter = Letter {
+            id: format!("m-{id:016x}"),
+            from: party(ids[1 - at]),
+            to: party(id),
+            text: format!("Private work {at}"),
+            at: now_millis(),
+            answers: None,
+            step: 1,
+            since: 0,
+            only_receipt: false,
+            receipt: Receipt::Waiting,
+        };
+        Book::new(root).add_for_tool(letter.clone(), "first", Wake::Queued)?;
+        let old = serde_json::json!({
+            "session": {"id":id, "pid": 23, "folder":project, "cli":profile,
+                "label":"Same title", "updated_at":now_millis()},
+            "binding":format!("12345678-abcd-4123-8012-{at:012x}"),
+            "draft":{"text": if at == 0 {"private draft"} else {""}, "version":3,"images":[]},
+            "messages":[], "next":1, "queue":[{
+                "id":1, "state":"queued","text":WAKE,"images":[],
+                "paired_reply":origin(&letter.id), "sender":letter.from
+            }]
+        });
+        fs::write(file(id), serde_json::to_vec(&old)?)?;
+    }
+    let read =
+        |id| -> Result<serde_json::Value> { Ok(serde_json::from_slice(&fs::read(file(id))?)?) };
+    let original = [read(ids[0])?, read(ids[1])?];
+    let open = || Host::new(Workspace::open(root)?, root.to_owned());
+    for round in 0..2 {
+        let mut host = open()?;
+        for (at, session) in ids.into_iter().enumerate() {
+            let row = host
+                .saved
+                .iter()
+                .find(|s| s.id == session)
+                .context("Missing row")?;
+            assert!(row.ended && row.can_resume && row.queued_start);
+            assert_eq!(row.label.as_deref(), Some("Same title"));
+            let chat = cli::saved_chat(root, session)?;
+            assert!(chat.disconnected && chat.can_resume && chat.messages.is_empty());
+            assert_eq!(chat.queued[0].state, Delivery::Queued);
+            let pid = 100 + round * 2 + at as u32;
+            let cli = Cli::reopen_codex(root, session, pid)?;
+            assert_eq!(cli.journal.session.folder, project);
+            assert_eq!(cli.journal.session.cli.as_ref(), Some(&profile));
+            assert_eq!(cli.journal.session.label, row.label);
+            let process = cli.terminal();
+            host.keep_journal(session, cli.journal);
+            host.insert(process)?;
+            // Repeated Continue returns the current process. The mock host
+            // has no provider installed and cannot start a replacement.
+            let Reply::Started(same) = host.request(1, Action::ResumeCli { session })? else {
+                bail!("No process")
+            };
+            assert_eq!((same.id, same.pid), (session, pid));
+            host.settle_letters()?;
+            assert!(cli.program.sent().is_empty());
+            // The host CLI's stop <id> path, with no intervening Chat/List.
+            host.request(1, Action::Acquire { session })?;
+            host.request(1, Action::Stop { session })?;
+            cli.program.end();
+        }
+        host.request(1, Action::Shutdown)?;
+        drop(host);
+        for (at, id) in ids.into_iter().enumerate() {
+            let saved = read(id)?;
+            for field in ["binding", "queue", "draft"] {
+                assert_eq!(saved[field], original[at][field], "{field}");
+            }
+            assert_eq!(saved["empty_start"]["asks"], true);
+            assert!(saved["empty_start"]["pending"].is_null());
+            assert!(cli::saved_chat(root, id)?.can_resume);
+        }
+    }
+    // Losing the account between list and click cannot create a new one.
+    let aside = root.join("aside");
+    fs::rename(&home, &aside)?;
+    assert!(!cli::saved_chat(root, ids[0])?.can_resume);
+    assert!(!home.exists());
+    fs::rename(&aside, &home)?;
+    let mut host = open()?;
+    for (at, id) in ids.into_iter().enumerate() {
+        let cli = Cli::reopen_codex(root, id, 200 + at as u32)?;
+        host.keep_journal(id, cli.journal);
+        let journal = &host.cli[&id];
+        journal.stays();
+        journal.later(3);
+        assert!(journal.chat().queue.paused && cli.program.sent().is_empty());
+        host.settle_letters()?;
+        let journal = &host.cli[&id];
+        assert!(!journal.chat().queue.paused);
+        journal.later(3);
+        if at == 0 {
+            assert_eq!(journal.chat().draft.text, "private draft");
+            assert!(cli.program.sent().is_empty());
+        } else {
+            cli.program.until(|s| !s.sent.is_empty());
+            assert_eq!(cli.program.sent(), [WAKE]);
+        }
+        for new in [true, false] {
+            let Answer::Messages { received, .. } = host.check_mail(id, None)? else {
+                bail!("No mailbox")
+            };
+            assert_eq!(received.len(), 1);
+            assert_eq!(received[0].text, format!("Private work {at}"));
+            assert_eq!(received[0].new, new);
+        }
+        assert!(host.cli[&id].chat().queued.is_empty());
+        assert_eq!(cli.program.sent().len(), at);
+    }
+    drop(host);
+
+    // Real history never falls back to the welcome screen. Neither does
+    // missing identity, an ambiguous delivery or a different sign-in.
+    let id = ids[0];
+    let save = |record: &serde_json::Value| -> Result<()> {
+        fs::write(file(id), serde_json::to_vec(record)?)?;
+        Ok(())
+    };
+    for case in [
+        "sending",
+        "unconfirmed",
+        "delivered",
+        "legacy",
+        "withheld",
+        "other",
+        "binding",
+        "folder",
+        "resume",
+        "missing",
+        "prior",
+    ] {
+        let mut record = original[0].clone();
+        match case {
+            "sending" | "unconfirmed" => record["queue"][0]["state"] = case.into(),
+            "withheld" => record["queue"][0]["withheld"] = true.into(),
+            "legacy" => record["queue"][0]["legacy_receipt"] = "sending".into(),
+            "other" => record["queue"][0]["text"] = "Unverified words".into(),
+            "binding" => record["binding"] = "".into(),
+            "folder" => record["session"]["folder"] = serde_json::json!(root.join("gone")),
+            "missing" => record["session"]["cli"]["id"] = "gone".into(),
+            "prior" => record["next"] = 2.into(),
+            "delivered" => {
+                record["delivered_replies"] = serde_json::json!([{"origin":record["queue"][0]["paired_reply"],"message":"tool-1"}])
+            }
+            "resume" => {
+                record["resume"] = serde_json::json!({"thread":"12345678-abcd-4123-8012-000000000001","binding":binding, "folder":project.canonicalize()?})
+            }
+            _ => unreachable!(),
+        }
+        save(&record)?;
+        assert!(!cli::saved_chat(root, id)?.can_resume, "{case}");
+    }
+    save(&original[0])?;
+    assert!(
+        cli::Journal::resume(root, id, vec![], |path, selected, thread| {
+            assert_eq!(path, home);
+            assert_eq!(selected, &profile);
+            assert!(thread.is_none());
+            bail!("Sign-in busy")
+        })
+        .is_err()
+    );
+    assert_eq!(read(id)?, original[0]);
+    // A stale queue file cannot revive an already collected letter, even
+    // if someone resumes the keyboard queue.
+    let mut host = open()?;
+    let stale = Cli::reopen_codex(root, id, 332)?;
+    host.keep_journal(id, stale.journal);
+    host.settle_letters()?;
+    let journal = &host.cli[&id];
+    journal.draft(String::new(), None, 3)?;
+    journal.stays();
+    assert!(journal.control(togle_session::TurnControl::Send).is_err());
+    journal.later(3);
+    assert!(stale.program.sent().is_empty());
+    drop(host);
+    save(&original[0])?;
+    let stopped = Cli::reopen_codex(root, id, 333)?;
+    stopped.escape_in_terminal();
+    stopped.end();
+    assert!(!stopped.journal.live().can_resume && !cli::saved_chat(root, id)?.can_resume);
+    save(&original[0])?;
+    thread::sleep(Duration::from_millis(20));
+    cli::replace_generation(&account)?;
+    assert!(!cli::saved_chat(root, id)?.can_resume);
+    fs::remove_file(file(id))?;
+    assert!(cli::saved_chat(root, id).is_err());
+    fs::write(root.join("done"), b"")?;
+    Ok(())
+}

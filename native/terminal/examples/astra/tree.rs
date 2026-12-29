@@ -127,6 +127,7 @@ fn tree(scene: Scene) -> Tree {
                     geni: one.geni,
                     state: (state != State::Idle).then_some(state),
                     fresh: false,
+                    queued_start: false,
                     phase: 0.,
                     tip: format!("{what} · {} · {}", one.account, state.name()),
                     chosen: one.key == scene.chosen,

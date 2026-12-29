@@ -345,6 +345,7 @@ impl Row {
             agent_status: None,
             background_job: None,
             account_agent: false,
+            queued_start: false,
             can_resume: self.continues,
             legacy_chat: false,
             imported: None,

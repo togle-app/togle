@@ -361,9 +361,11 @@ mod tests {
         assert!(put_words(&cli, "wake", WAKE.into()));
         let cli = cli.restarted();
         let journal = &cli.journal;
-        journal.confirm_reminder(&origin("another"));
+        journal.confirm_reminder(&origin("wake"), &Key::here(99));
         assert!(journal.chat().queue.paused);
-        journal.confirm_reminder(&origin("wake"));
+        journal.confirm_reminder(&origin("another"), &Key::here(5));
+        assert!(journal.chat().queue.paused);
+        journal.confirm_reminder(&origin("wake"), &Key::here(5));
         assert!(!journal.chat().queue.paused);
         assert!(journal.take_for_agent(&origin("wake")));
         assert_eq!(journal.place(&origin("wake")), Place::Received);
@@ -381,7 +383,7 @@ mod tests {
         assert!(put(&cli, "old"));
         let cli = cli.restarted();
         let journal = &cli.journal;
-        journal.confirm_reminder(&origin("wake"));
+        journal.confirm_reminder(&origin("wake"), &Key::here(5));
         assert!(journal.chat().queue.paused);
         assert!(journal.agent_can_read());
         assert!(journal.take_for_agent(&origin("wake")));
@@ -408,7 +410,7 @@ mod tests {
             } else {
                 cli.journal.keep_back(&origin("one"));
             }
-            cli.journal.confirm_reminder(&origin("one"));
+            cli.journal.confirm_reminder(&origin("one"), &Key::here(5));
             cli.later(4);
             assert!(cli.journal.chat().queue.paused);
             assert!(!cli.journal.take_for_agent(&origin("one")));

@@ -305,6 +305,7 @@ impl Facts<'_> {
     fn earlier(&self, row: &Session) -> bool {
         let status = SessionStatus::from_local(row);
         row.agent_item()
+            && !row.queued_start
             && row.new_turn.is_none()
             && (row.updated_at != 0 || row.ended)
             && !matches!(
@@ -403,6 +404,7 @@ impl<'a> Maker<'a> {
                     facts.groups.subject(row).unwrap_or_default(),
                     facts.computer,
                     status.heading(),
+                    if row.queued_start { "Continue" } else { "" },
                 ];
                 if self.fits(agent.state) && self.found(&words) {
                     card.recent.push(row);
@@ -703,7 +705,11 @@ impl<'a> Maker<'a> {
         };
         let fresh = row.new_turn.is_some() && agent.state == State::Idle;
         let notes = [
-            fresh.then(|| "New answer".to_owned()),
+            if row.queued_start {
+                Some("Continue to review queued agent mail".to_owned())
+            } else {
+                fresh.then(|| "New answer".to_owned())
+            },
             row.elsewhere()
                 .then(|| "Open in another program".to_owned()),
             more,
@@ -713,7 +719,16 @@ impl<'a> Maker<'a> {
             () if runs => Kind::Agent,
             () => Kind::Terminal,
         };
-        self.session(place, agent, kind, status, fresh, notes, around)
+        self.session(
+            place,
+            agent,
+            kind,
+            status,
+            fresh,
+            row.queued_start,
+            notes,
+            around,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -724,6 +739,7 @@ impl<'a> Maker<'a> {
         kind: Kind,
         status: SessionStatus,
         fresh: bool,
+        queued_start: bool,
         notes: [Option<String>; 3],
         around: &str,
     ) -> Branch {
@@ -759,6 +775,7 @@ impl<'a> Maker<'a> {
             geni: lead.is_some(),
             state: (agent.state != State::Idle).then_some(agent.state),
             fresh,
+            queued_start,
             phase: phase(&key),
             tip,
             chosen,
@@ -957,6 +974,7 @@ impl<'a> Maker<'a> {
             agent,
             kind,
             status,
+            false,
             false,
             [elsewhere, None, None],
             around,

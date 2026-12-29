@@ -229,6 +229,7 @@ pub(super) fn tree(
                 account: account.to_owned(),
                 geni: look.tagged.contains(&key),
                 state: (state != State::Idle).then_some(state),
+                queued_start: false,
                 fresh: task.notice.is_some_and(|notice| notice.unread) && state == State::Idle,
                 phase: phase(&key),
                 tip: program(task).to_owned(),

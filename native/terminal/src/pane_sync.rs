@@ -239,6 +239,7 @@ impl Window {
         // Someone can open a saved conversation in their own terminal.
         workspace.master.outside = root.outside;
         workspace.master.can_resume = root.can_resume;
+        workspace.master.queued_start = root.queued_start;
         let current: Vec<_> = self
             .shells
             .iter()

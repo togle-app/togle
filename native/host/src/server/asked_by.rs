@@ -613,6 +613,7 @@ mod tests {
                 id,
                 ended: true,
                 account_agent: account,
+                queued_start: false,
                 ..row.clone()
             });
         }

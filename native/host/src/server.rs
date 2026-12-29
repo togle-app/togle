@@ -3428,6 +3428,7 @@ impl Host {
                 .filter(|session| session.terminal_history() && session.can_resume)
             {
                 session.can_resume = crate::cli::can_resume(&root, session.id);
+                session.queued_start &= session.can_resume;
             }
         }
         let mut process =
