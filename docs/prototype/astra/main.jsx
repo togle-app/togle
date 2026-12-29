@@ -1,3 +1,7 @@
+import {manualResult} from './work-evidence.js'
+import {phrase} from './roadmap-tools.jsx'
+import {advanceWork,stillOwner} from './continuation.js'
+import {settleTalk,nextTalk} from './terminal-talk.js'
 import {settleSchedules} from './scheduled-job.js'
 import {afterTaskReply} from './automatic-tasks.js'
 import {settleMeeting} from './live'
@@ -13,12 +17,13 @@ import {PlanDialog} from './plans.jsx'
 import {clearTransient} from './host-geni.js'
 import React,{useEffect,useState,useRef,useCallback} from 'react'
 import {createRoot} from 'react-dom/client'
-import {calendarPreference,defaults,loadPins,savePreference,sidebar,sidebarPreference,sidebarWidth,taskListLayout,taskListPreference} from './projects'
+import {calendarPreference,sessionProjects,savePreference,sidebar,sidebarPreference,sidebarWidth,taskListLayout,taskListPreference} from './projects'
 import {agentView,kindOf,threadRef,clearTemporaryAccounts} from './mcp'
 import {AccountPanel} from './account-panel.jsx'
 import {pages,uid,updateTask,agentPane,taskGroup,startTaskTurn} from './model'
 import {art,Btn,Desk,I,useWidth} from './ui'
 import {Today,DevicePage} from './today'
+import {markDue} from './follow-up.js'
 import {releaseState,finishRelease} from './attention'
 import {advanceGoal,stepAvailable} from './goals'
 import {PreviewBar,WindowBar,Navigation,scenarios,slug} from './navigation'
@@ -27,6 +32,7 @@ import {Meetings} from './meetings'
 import {Agents} from './terminal'
 import {ConversationHistory,MeetingRecord} from './conversation-history'
 import {GoalDetails} from './goals.jsx'
+import {RequestTimer} from './app-control.jsx'
 import {settleCommandOffers} from './session-state.js'
 import {Rooms} from './team-chat.jsx'
 import {settleRooms,nextRoom} from './team-chat.js'
@@ -54,7 +60,7 @@ function stepAt(id){
 
 const navIds={rooms:'roomId',tasks:'taskId',inbox:'mailId',meetings:'eventId',agents:'agentId',devices:'deviceId'}
 const startPage=step=>step==='setup'?'agents':step==='phone'?'today':step
-function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive,active,theme,setTheme,onPage,full,setFull,pairedExample}){
+function Workspace({s,change,device,mode,tour,run:runTask,setActive,active,theme,setTheme,onPage,full,setFull,pairedExample}){
  const run=(id,text,answer,group,quote)=>runTask(device,id,text,answer,group??s.tasks.find(t=>t.id===id)?.agent,quote)
  const trial=tour.trial
  const preset=caseView(trial,device)
@@ -215,7 +221,7 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
     return
    }
    const typing=e.target.matches('input,select,textarea,[contenteditable=true]')
-   const inTerminal=e.target.matches('.prompt input')
+   const inTerminal=e.target.matches('.prompt input,.prompt textarea')
    if((e.metaKey||e.ctrlKey)&&((e.key.toLowerCase()==='k'&&!inTerminal)||(e.key.toLowerCase()==='p'&&e.shiftKey))){
     e.preventDefault();show('palette');return
    }
@@ -312,12 +318,13 @@ function Workspace({s,change,pins,setPins,device,mode,tour,run:runTask,setActive
   <div className="offline-screen">
    <I n="both" s={34}/>
    <h2>{!s.prefs.shared.signedIn?'Signed out':!serviceReady(s)?'Remote access paused':s.membership.pending?'Waiting for approval':'Pair this phone'}</h2>
+   {serviceReady(s)&&s.membership.pending&&<b>{phrase(s.membership.version)}</b>}
    <p>{!s.prefs.shared.signedIn?'Sign in on your computer to use the shared workspace.':!hasPro(s)?'Remote access uses Togle Pro. Review Account & plan on your computer.':!s.plan.online?'The connection service is unavailable. Your computer keeps working.':s.membership.pending?'Check that “'+s.devices.phone.name+'” matches the request on '+s.devices.pc.name+'.':'On '+s.devices.pc.name+', open Devices → Add device. Choose Phone to pair this screen.'}</p>
    {!trial&&!s.membership.pending&&<Btn kind="soft" onClick={pairedExample}>Load paired example</Btn>}
    <small>Sample phone · No sign-in code required</small>
   </div>
  </section>
- const ctx={taskManager,trial:!!trial,s,v,change,pins,setPins,navigate,go,select,show,close,dialog,geni,setGeni,geniMode,setGeniMode,openLive,toggleGeni,browseGeni,ask,request,setRequest,sourceRef:accountPane?.item||sourceRef,setSourceRef,currentThread,accountPane,setAccountPane,showAccount,backFromAccount,areaOverride,setAreaOverride,notify,device,mobile,narrow,small,width,remain,railWidth,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
+ const ctx={taskManager,trial:!!trial,s,v,change,locations:sessionProjects(s,device).folders,navigate,go,select,show,close,dialog,geni,setGeni,geniMode,setGeniMode,openLive,toggleGeni,browseGeni,ask,request,setRequest,sourceRef:accountPane?.item||sourceRef,setSourceRef,currentThread,accountPane,setAccountPane,showAccount,backFromAccount,areaOverride,setAreaOverride,notify,device,mobile,narrow,small,width,remain,railWidth,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
  const App={rooms:Rooms,today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
  return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain-railWidth<863?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px','--rail-width':railWidth+'px','--terminal-size':s.prefs[device].terminalSize+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
  {phoneOffline&&<div className="offline-screen"><I n="offline" s={28}/><h2>Phone offline</h2><p>Reconnect to see updates or control a session. Your computers keep running.</p><button className="btn primary" onClick={()=>change(d=>{d.live.phone=true})}>Reconnect phone</button></div>}
@@ -368,8 +375,6 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
  const [mode,setMode]=useState(modeStart), [key,setKey]=useState(0)
  const [layout,layoutTo]=useState(trial?trial.layout:initial==='plans'?'desk':['both','two-devices'].includes(initial)?'both':initial==='phone'?'phone':['both','phone'].includes(query.get('view'))?query.get('view'):matchMedia('(max-width: 640px)').matches?'phone':'desk')
  const [active,setActive]=useState(layout==='phone'?'phone':'desk')
- const [pins,setPins]=useState(()=>trial?structuredClone(defaults):loadPins())
- useEffect(()=>{if(!trial)savePreference('projects',pins.filter(p=>!p.host.startsWith('computer-')))},[pins,trial])
  const [sample,setS]=useState(()=>sampleState(modeStart,initial,layout,trial))
  const currentSample=useRef(sample)
  const s=React.useMemo(()=>agentView(sample),[sample])
@@ -392,13 +397,14 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
   settleCommandOffers(next)
   settleSessionPermissions(next)
   settleRooms(next)
+  settleTalk(next)
   settleMeeting(next)
   syncReports(next)
   currentSample.current=next
   setS(next)
   return accepted
  },[])
- const due=nextRoom(sample)
+ const due=Math.min(nextRoom(sample),nextTalk(sample))
  useEffect(()=>{
   if(!Number.isFinite(due))return
   const timer=setTimeout(()=>change(()=>{}),Math.max(5,due-Date.now()))
@@ -421,6 +427,21 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
   const timer=setTimeout(tick,60000-(Date.now()-s.clockOrigin)%60000)
   return ()=>clearTimeout(timer)
  },[timed,s.routines,s.clockOrigin,key])
+ // Same example clock as the scheduled jobs. The deadline is tied to Maya’s
+ // message and shared once across views, independent of staging availability.
+ const reminder=s.release.followUp&&!s.release.reminderDue
+ useEffect(()=>{
+  if(!reminder)return
+  const timer=setTimeout(()=>change(d=>markDue(d)),Math.max(0,s.clockOrigin+330*60000-Date.now()))
+  return()=>clearTimeout(timer)
+ },[reminder,s.clockOrigin,key,change])
+ const interrupted=s.tasks.find(t=>t.id==='checkout')
+ const resume=interrupted?.handoff?.schedule&&stillOwner(s,interrupted)?interrupted.handoff:null
+ useEffect(()=>{
+  if(!resume)return
+  const timer=setTimeout(()=>change(d=>advanceWork(d,'desk',resume.rev,'resume')),Math.max(1,resume.reset-Date.now()+5))
+  return()=>clearTimeout(timer)
+ },[resume?.reset,resume?.rev,key,change])
  const watch=s.release.watch
  const watching=watch&&releaseState(s,watch.device)?.watching
  useEffect(()=>{
@@ -439,10 +460,12 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
    const t=d.tasks.find(t=>t.id===id)
    if(t?.job!==job||t.status!=='working')return
    if(!d.live[t.host]||taskGroup(d,t)?.id!==expectedGroup){updateTask(d,id,{status:'waiting',job:null,progress:null});return afterTaskReply(d,t.host,id,expectedGroup)}
-   const body=answer||(id==='review'&&text==='Returning users'?'I’d lead with “Pick up where you left off” and show the last project.':id==='review'?'I’d lead with “Start your first project”. It gives new visitors a clear next step.':id==='export'?'I checked the three example exports again. All 18 tests passed. The patch is ready to inspect in Storefront.':'I added your request to the working notes for “'+t.title+'”. The draft is ready to review. Nothing was sent.')
+   const proof=manualResult(d,t,taskGroup(d,t),text)
+   const observed=!!(answer||proof||id==='review'&&['Returning users','First-time visitors'].includes(text))
+   const body=proof?.summary||answer||(id==='review'&&text==='Returning users'?'I’d lead with “Pick up where you left off” and show the last project.':id==='review'&&text==='First-time visitors'?'I’d lead with “Start your first project”. It gives new visitors a clear next step.':id==='export'?'The existing local report covers three example exports and 18 tests on 3bf18a2 at 9:08 AM. No additional check ran.':'Request received. No matching check ran in this example. The result is still unverified.')
    const echo=agentPane(taskGroup(d,t))?.log.find(line=>line.job===job)
    if(echo)echo.lines=[body]
-   updateTask(d,id,{status:'ready',job:null,progress:null,log:[...t.log,{by:'agent',text:body}]})
+   updateTask(d,id,{status:observed?'ready':'waiting',proof,job:null,progress:null,log:[...t.log,{by:'agent',text:body}]})
    return afterTaskReply(d,t.host,id,expectedGroup)
    })
    if(next?.delivery)run(next.device,next.delivery.taskId,next.delivery.text,undefined,next.delivery.groupId)
@@ -477,7 +500,7 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
  }
  useEffect(()=>{
   if(trial||hidden)return
-  const hash=guide?'research':step==='phone'&&layout==='both'?'both':(step==='inbox'&&['expired','missing'].includes(mode)||step==='agents'&&mode==='offline'||step==='today'&&mode==='failed')?mode:slug(step)
+  const hash=guide?(location.hash==='#research/roadmap'?'research/roadmap':'research'):step==='phone'&&layout==='both'?'both':(step==='inbox'&&['expired','missing'].includes(mode)||step==='agents'&&mode==='offline'||step==='today'&&mode==='failed')?mode:slug(step)
   if(!guide&&['live','live-setup','settings','goal','history','checks','meeting-prep','scheduled','suggested','email'].includes(tour.preview)&&previewName()===tour.preview&&step===tour.step)return
   if(location.hash!=='#'+hash)history.replaceState(null,'','#'+hash)
  },[step,guide,mode,layout,tour,hidden,trial])
@@ -496,18 +519,19 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
   return()=>window.removeEventListener('hashchange',openLink)
  },[])
  useEffect(()=>{
-  if(mode==='setup'&&Object.values(s.bindings).some(b=>Object.values(b).some(Boolean)))setMode(trial?'daily':'local')
+  if(mode==='setup'&&Object.values(s.bindings).some(b=>Object.values(b).some(Boolean)))setMode('local')
  },[mode,s.bindings])
  return <div hidden={hidden} inert={hidden?true:undefined} className={'preview '+layout+'-view '+(full&&!guide?'fullscreen':'')}>
+ <RequestTimer sample={sample} change={change}/>
  {s.goals.map(g=><GoalTimer key={g.id} goal={g} s={s} change={change}/>)}
  {trial?<TrialBar {...{trial,layout,setLayout,restart,returnToCase}}/>:<PreviewBar {...{step,jump,layout,setLayout,mode,reset,theme,setTheme,guide,setGuide,setFull,openCases}}/>}
  <div className="devices-preview" hidden={guide} inert={guide?true:undefined}>
  {['desk','phone'].map(device=><div key={device} className={'frame frame-'+device}>
- {device==='phone'&&<div className="phone-status"><b>9:15</b><span/><svg viewBox="0 0 54 14" width="54" height="14" aria-hidden="true"><path fill="currentColor" d="M1 12V9h2v3zm4 0V7h2v5zm4 0V5h2v7zm4 0V2h2v10zM18 5q7-6 14 0l-7 7zM36 4h13v6H36zM52 5h2v4h-2z"/><rect x="34.5" y="2.5" width="17" height="9" rx="2" stroke="currentColor" fill="none"/></svg></div>}
- <Workspace pairedExample={()=>reset('daily','phone')} {...{s:device==='phone'?phoneState:s,change,pins,setPins,mode,device,run,theme,setTheme,setActive,tour,onPage,full,setFull}} active={!hidden&&!guide&&device===active} key={device==='phone'?key+'-'+s.membership.version:key} />
+ {device==='phone'&&<div className="phone-status"><b>{s.previewTime===885?'2:45':s.previewTime===870?'2:30':'9:15'}</b><span/><svg viewBox="0 0 54 14" width="54" height="14" aria-hidden="true"><path fill="currentColor" d="M1 12V9h2v3zm4 0V7h2v5zm4 0V5h2v7zm4 0V2h2v10zM18 5q7-6 14 0l-7 7zM36 4h13v6H36zM52 5h2v4h-2z"/><rect x="34.5" y="2.5" width="17" height="9" rx="2" stroke="currentColor" fill="none"/></svg></div>}
+ <Workspace pairedExample={()=>reset('daily','phone')} {...{s:device==='phone'?phoneState:s,change,mode,device,run,theme,setTheme,setActive,tour,onPage,full,setFull}} active={!hidden&&!guide&&device===active} key={device==='phone'?key+'-'+s.membership.version:key} />
  </div>)}
  </div>
- <footer className="previewfoot" hidden={guide||!!trial}><span>Togle Astra · Interactive prototype</span><span><span className="swipe">Swipe between devices · </span>Sample data · Nothing is sent or run</span><button onClick={()=>setGuide(true)}>Explore the research <I n="arrowNE" s={13}/></button></footer>
+ <footer className="previewfoot" hidden={guide||!!trial}><button className="design-index" onClick={()=>openCases('rules')}>Product decisions <I n="arrowNE" s={13}/></button><span><span className="swipe">Swipe between devices · </span>Sample data · Nothing is sent or run</span><button onClick={()=>setGuide(true)}>Explore the research <I n="arrowNE" s={13}/></button></footer>
  {full&&!guide&&layout==='phone'&&<button className="show-preview" onClick={()=>setFull(false)} title="Show preview controls" aria-label="Show preview controls"><I n="chevron" s={14}/></button>}
  {guide&&<Guide close={()=>setGuide(false)} jump={jump} openCases={openCases}/>}
  </div>

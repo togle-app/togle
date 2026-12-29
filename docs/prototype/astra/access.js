@@ -85,7 +85,6 @@ export function planAction(s,device,action){
   stopManagedWork(s)
  }else if(action==='outage'&&plan.online){
   plan.online=false
-  if(plan.monitor)s.release.version++
  }else return false
  if(!serviceReady(s)){
   s.membership.pending=false

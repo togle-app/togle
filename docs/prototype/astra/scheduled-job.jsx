@@ -6,7 +6,7 @@ import {canEditJob,changeJob,jobAccess,jobActionProblem,jobReference,scheduleFro
 import {Btn,Host,I,Orb,Status,useDesk} from './ui'
 
 export function ScheduleRequest({editing,done}){
- const {s,v,device,pins,change,go,notify,navigate}=useDesk()
+ const {s,v,device,locations,change,go,notify,navigate}=useDesk()
  const [original]=useState(editing)
  const [editText,setEditText]=useState(()=>editing?scheduleText(s,editing):'')
  const input=editing?editText:v.scheduleDrafts?.[v.host]||''
@@ -15,7 +15,7 @@ export function ScheduleRequest({editing,done}){
  const stale=original&&(!canEditJob(s,device,editing)||editing.version!==original.version)
  function send(){
   if(!input.trim()||stale)return
-  const result=change(d=>scheduleFromText(d,device,input,{pins,editing:original,host:v.host==='all'?undefined:v.host}))
+  const result=change(d=>scheduleFromText(d,device,input,{locations,editing:original,host:v.host==='all'?undefined:v.host}))
   if(result.error){setError(result.error);return}
   setInput('');setError('')
   if(done)done()

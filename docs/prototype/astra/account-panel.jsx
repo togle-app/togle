@@ -103,6 +103,7 @@ function DirectAnswer({r,text}){
 function AccountChat({r,draft,edit}){
  const {s,device,change,setAccountPane,narrow}=useDesk()
  const rows=s.accountChats[r.chatKey]?.turns||[]
+ const earlier=s.earlierQuestions?.[r.key]
  const latest=rows.at(-1)
  const scroller=useRef(null)
  const input=useRef(null)
@@ -126,6 +127,11 @@ function AccountChat({r,draft,edit}){
  return <>
   <div className="grow scroller g-chat" ref={scroller}>
    {r.inputs.filter(i=>i.issue).map(i=><SourceNotice key={i.kind} account={r.account} kind={i.kind}/>)}
+   {earlier?.length>0&&<details className="earlier-questions">
+    <summary>Earlier questions · {earlier.length}</summary>
+    <p>Saved on this computer before the tools changed. These questions stay out of the current conversation.</p>
+    {earlier.map((turn,i)=><blockquote key={i}>{turn.text}</blockquote>)}
+   </details>}
    {!latest?<div className="g-welcome">
     <ToolMark name={r.name} s={34}/><h2>{accounts[r.account].name} · {areaNames[r.page]}</h2>
     <p>Talk directly to {r.name} on {s.devices[r.host].name}. Only this account’s {areaNames[r.page].toLowerCase()} is in scope.</p>

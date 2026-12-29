@@ -108,6 +108,16 @@ async function smallReader(){
  console.log('320 px light theme, decision details, filters, notes and trial return passed')
 }
 async function reader(){
+ for(const width of [390,1440]){
+  const roadmap=await open('research/roadmap',width)
+  const section=roadmap.locator('#design-roadmap')
+  await section.waitFor()
+  assert.ok((await section.boundingBox()).y<190)
+  assert.ok(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+2))
+  await btn(section,'Try the customer update').click()
+  await roadmap.locator('.trial-bar[data-case="roadmap-promise"]').waitFor()
+  await roadmap.close()
+ }
  const archive=await browser.newPage({javaScriptEnabled:false})
  await archive.goto(html)
  assert.equal(await archive.locator('.static-reader details').count(),cases.length)

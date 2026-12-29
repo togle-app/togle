@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {seed,appointments} from './model.js'
 import {agentView} from './mcp.js'
 import {connectStudio,microphoneChoices,planAction,signIn} from './access.js'
-import {monitorScope,startHostedWatch,previewDeployment} from './attention.js'
+import {evidenceScope,checkDeployment} from './attention.js'
 import {newPlan,waitlist} from './plans.js'
 import {startMeeting,meetingRelease,settleMeeting,canSupportMeeting,pauseMeeting,
  continueWithNotes,askMeeting,finishMeeting,setMeetingAI} from './live.js'
@@ -47,13 +47,13 @@ test('private assistance requires Pro and its own connection, even with working 
 })
 test('a reviewed project supplies current evidence only to private answers for the selected revision',()=>{
  const s=seed(),e=standup(s)
- assert.ok(startHostedWatch(s,monitorScope(s)))
+ const scope=evidenceScope(s)
  const {key}=meetingRelease(s,e)
  assert.equal(meetingRelease(s,appointments(s).find(x=>x.account==='personal')),null)
  assert.equal(startMeeting(s,e,'desk',0,'notes',key),false)
  assert.ok(startMeeting(s,e,'desk',0,'live',key))
  for(const [status,expected] of [['staging',/Staging only/],['unknown',/Deployment unknown/],['production',/Live in production/]]){
-  assert.ok(previewDeployment(s,status))
+  assert.ok(checkDeployment(s,scope,status))
   assert.ok(askMeeting(s,'desk',1,'Release status'))
   const answer=s.call.questions.at(-1).reply
   assert.ok(answer.includes(s.release.revision))
@@ -63,7 +63,7 @@ test('a reviewed project supplies current evidence only to private answers for t
  assert.ok(askMeeting(s,'desk',2,'Has this reached production?'))
  assert.match(s.call.questions.at(-1).reply,/can’t verify/)
  assert.ok(finishMeeting(s,'desk',3000))
- assert.doesNotMatch(JSON.stringify([s.recaps,agentView(s,'phone').recaps]),/Deployment log|3bf18a2|Release status/)
+ assert.doesNotMatch(JSON.stringify([s.recaps,agentView(s,'phone').recaps]),/Agent report|3bf18a2|Release status/)
 })
 test('loss of live support pauses the provider and offers an explicit local continuation',()=>{
  for(const reason of ['outage','expired','signed-out']){

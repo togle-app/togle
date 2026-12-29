@@ -1,7 +1,7 @@
 // Sample state only. Signing into Togle, connecting a CLI and opting in
 // to a launch email are independent choices. None buys a subscription.
 export function newPlan(tier='free'){
- return {tier,waitlisted:false,online:true,ending:false,sync:false,backup:[],monitor:null}
+ return {tier,waitlisted:false,online:true,ending:false,sync:false,backup:[]}
 }
 export function planStatus(s){
  if(!s.prefs.shared.signedIn)return 'free'
@@ -18,8 +18,6 @@ export function waitlist(s,device,join){
  return true
 }
 export function stopManagedWork(s){
- if(s.plan.monitor)s.release.version++
- s.plan.monitor=null
  s.plan.sync=false
  s.prefs.shared.studio=false
  s.prefs.desk.studioMeetings=false

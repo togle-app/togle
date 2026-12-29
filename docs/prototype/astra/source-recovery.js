@@ -152,3 +152,40 @@ export function retrySource(s,device,target){
  }
  return {ok:true}
 }
+
+// Replacing a healthy mailbox is an explicit read-only check. Retain the current
+// feed on any failure. Never reuse the old mailbox's grants, approvals or jobs.
+export function replacementChoices(s,device,target){
+ if(!target?.link||target.kind!=='mail'||target.issue||!sameTerminal(s,device,target))return []
+ const now=accountTerminal(s,device,target.account,'mail')
+ if(now.issue||now.link!==target.link||now.links!==target.links)return []
+ const links=inspect(s,target.account,'mail').tool.links||[]
+ return links.filter(l=>l.id&&l.source===target.source&&links.filter(v=>v.id===l.id).length===1).map(({id,address})=>({id,address}))
+}
+export function replaceMailbox(s,device,target,id){
+ const selected=replacementChoices(s,device,target).find(l=>l.id===id)
+ if(!selected||id===target.link)return {error:changedConnection}
+ const {account,kind,source}=target
+ const trial=structuredClone(s)
+ const tool=inspect(trial,account,kind).tool
+ const next=tool.links.find(l=>l.id===id)
+ if(!Array.isArray(next?.items))return {error:changedConnection}
+ tool.link=id
+ trial.bindings[account][kind].version=++trial.revision
+ trial.data[source]=structuredClone(next.items)
+ const review=reviewSourceCheck(trial,device,account,kind)
+ if(!review||review.problem||!applySourceCheck(trial,device,review,'once'))return {error:review?.problem||changedConnection}
+ if(s.failedSourceCheck===account+':'+kind)delete s.failedSourceCheck
+ if(sourceStatus(trial,device,account,kind)?.latest?.failed)return {error:'The new mailbox could not be read. Your current inbox is unchanged.'}
+ // Retire prior confirmations. Previous drafts stay attached to their own threads.
+ inspect(s,account,kind).tool.link=id
+ s.revision=trial.revision
+ s.bindings[account][kind]=trial.bindings[account][kind]
+ s.data[source]=trial.data[source]
+ s.sourceChecks=trial.sourceChecks
+ for(const r of s.routines)if(!r.host&&r.account===account)r.active=false
+ if(account==='work')s.release.watch=null
+ const current=accountTerminal(s,device,account,kind)
+ if(current)append(s,current,{status:'Check complete · Read only · '+selected.address})
+ return {ok:true}
+}

@@ -83,7 +83,7 @@ export function SessionPermission({review,sessionId,windowId}){
    {offer?<div className="reviewbox"><b>Pending command included</b><code>{offer.command}</code>
     <small>Shows changes to the release notes. The preview records an approval only.</small></div>:
     task?.commandReview?.state==='pending'&&<p className="warning">The pending request still needs a decision on {s.devices[x.host].name}.</p>}
-   <p>Sign-ins, questions and folder trust prompts still need you.</p>
+   <p>This includes eligible commands other agents ask this session to run. Sign-ins, questions and folder trust still need you.</p>
    <small>{pairedTerminal(device,x.host)?'YOLO ends when you leave this terminal or lose access.':'YOLO stays on for this session until you switch it off or the agent stops.'} Choose YOLO on to turn it off. No commands run in this preview.</small>
   </div>
  </Modal>

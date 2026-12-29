@@ -8,7 +8,7 @@
 .today-home .day-side{align-self:start;margin-top:16px}
 .day-compose{display:flex;align-items:center;gap:8px;border:1px solid var(--border);background:var(--field);border-radius:15px;padding:8px 11px;margin-bottom:19px;width:100%;min-height:58px;box-shadow:0 3px 10px #080e250b}
 .day-compose:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--surface-glow)}
-.day-compose input{min-width:0;padding:7px 0;background:transparent;border:0;border-radius:0;font-size:14px;flex:1}
+.day-compose textarea{resize:none;field-sizing:content;max-height:104px;line-height:20px;min-width:0;padding:7px 0;background:transparent;border:0;border-radius:0;font-size:14px;flex:1}
 .day-compose button.day-orb{padding:0;background:none;border-radius:50%}
 .day-compose .day-plan{font-size:12.5px;min-height:32px;padding:7px 10px}
 .day-compose .day-plan:enabled:hover{background:var(--tint2)}
@@ -134,7 +134,7 @@
  .today-home .day-heading p{font-size:12px;margin-top:4px}
  .day-compose{min-height:51px;border-radius:13px;gap:5px;padding:6px 8px;margin-bottom:14px}
  .day-compose .day-plan{padding:6px 9px;font-size:12px;gap:5px}
- .day-compose input{font-size:13px}
+ .day-compose textarea{font-size:13px}
  .follow-card{padding:13px 14px 14px;border-radius:13px;margin-bottom:9px}
  .follow-title{font-size:18px;margin:7px 0 4px}
  .follow-card p{font-size:13px;line-height:1.45}
@@ -196,3 +196,6 @@
 .task-length{display:block;margin:5px 4px 0;text-align:right;font-size:12px}
 .narrow .task-options>.btn{min-height:35px}
 .narrow .task-options{top:1px;right:2px}
+
+.day-length{font-size:11px;white-space:nowrap;color:var(--muted)}
+.day-compose textarea[aria-invalid="true"] + .day-length,.task-length.over{color:var(--warn)}

@@ -1,56 +1,31 @@
-import React,{useState} from 'react'
-import {accounts,canWrite} from './model'
-import {folderKey,fullPath} from './projects'
-import {sessionVisible} from './session-state.js'
-import {useDesk,Btn,Modal,I} from './ui'
+import React from 'react'
+import {accounts,canWrite,computers,visible} from './model.js'
+import {fullPath} from './projects.js'
+import {Field,useDesk} from './ui.jsx'
 
-export function Starters({project}){
- const {s,device,show}=useDesk()
- const {host,folder}=project
- const allowed=canWrite(s,host,device)
- return <div className="starters" role="group" aria-label={'Start in '+folder}>
- {[['terminal','New terminal'],['bot','New agent']].map(([icon,name])=>{
-  const label=name+' in '+folder+' on '+s.devices[host].name
-  return <button key={icon} title={allowed?label:'Offline or terminal input is off'} aria-label={label} disabled={!allowed} onClick={()=>show('newSession',{project,plain:icon==='terminal'})}><I n={icon} s={16}/></button>
- })}
- </div>
-}
-export function ProjectPicker({host,folder}){
- const {s,pins,setPins,device,close,notify}=useDesk()
- const [text,setText]=useState('')
- const [account,setAccount]=useState('work')
- const mine=pins.filter(p=>p.host===host)
- const visible=s.sessions.filter(x=>x.host===host&&sessionVisible(s,device,x))
- const recent=[...new Set(visible.map(x=>x.project))]
- const known=value=>mine.some(p=>folderKey(p)===folderKey({host,folder:value}))
- const available=recent.filter(value=>!known(value))
- const allowed=canWrite(s,host,device)
- function pin(value,id){
-  if(!allowed||!value.trim()||known(value))return
-  const project={host,folder:value.trim(),account:id}
-  setPins(old=>[...old,project]);setText('')
- }
- function remove(p){
-  setPins(old=>old.filter(other=>folderKey(other)!==folderKey(p)))
-  notify('Folder unpinned. Open sessions keep running.')
- }
- return <Modal title={'Folders on '+s.devices[host].name} close={close} className="project-picker" footer={<Btn kind="primary" onClick={close}>Done</Btn>}>
- <div className="rows">
- <p>Pin a folder for quick access to a new terminal or agent.</p>
- {!allowed&&<p className="warning">Reconnect this device or allow terminal control to launch a session.</p>}
- {mine.map(p=><div key={folderKey(p)} className={'folder-entry '+(folder===p.folder?'selected':'')}>
- <div className="row"><I n="folder"/><b className="grow ellipsis" title={fullPath(host,p.folder)}>{fullPath(host,p.folder)}</b><Btn icon="smallX" label={'Unpin '+p.folder} disabled={!allowed} onClick={()=>remove(p)}/></div>
- <div className="row wrap"><select aria-label={'Account for '+p.folder} value={p.account} disabled={!allowed} onChange={e=>{const account=e.target.value;setPins(old=>old.map(o=>folderKey(o)===folderKey(p)?{...o,account}:o))}}>{Object.values(accounts).map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>
- <span className="grow"/><Starters project={p}/></div>
- </div>)}
- {available.length>0&&<div><h3>Recent folders</h3>{available.map(name=>{
- const source=visible.find(x=>x.project===name)
- return <button className="g-result" key={name} disabled={!allowed} onClick={()=>pin(name,source.account)} aria-label={'Pin '+name}><I n="pin"/><span className="grow ellipsis">{fullPath(host,name)}</span><small>Pin</small></button>
- })}</div>}
- <div><h3>Pin another folder</h3>
- <div className="row pin-input"><input aria-label="Folder path" value={text} disabled={!allowed} placeholder={s.devices[host].path+'my-project'} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')pin(text,account)}}/>
- <select aria-label="Folder account" value={account} onChange={e=>setAccount(e.target.value)}>{Object.values(accounts).map(a=><option value={a.id} key={a.id}>{a.name}</option>)}</select>
- <Btn kind="soft" disabled={!allowed||!text.trim()||known(text.trim())} onClick={()=>pin(text,account)}>Pin</Btn></div>
- <small>{text.trim()&&known(text.trim())?'Already pinned on this computer.':'Demo paths only. Folder shortcuts are saved in this browser.'}</small></div>
- </div></Modal>
+// Choosing a folder belongs to launching a session. No separate saved list.
+export function ProjectField({target,options,choose,custom,setCustom}){
+ const {s,device}=useDesk()
+ const hosts=computers(s).filter(h=>visible(s,device,h))
+ return <>
+  <Field title="Project folder">
+   <select aria-label="Project folder" value={custom?'other':target.key} onChange={e=>choose(e.target.value)}>
+    {options.map(p=><option key={p.key} value={p.key}>{hosts.length>1?s.devices[p.host].name+' · ':''}{p.folder} · {accounts[p.account].name}</option>)}
+    <option value="other">Another folder…</option>
+   </select>
+  </Field>
+  {custom&&<>
+   <div className="row wrap project-fields">
+    {hosts.length>1&&<Field title="Computer"><select aria-label="Computer" value={custom.host} onChange={e=>setCustom({...custom,host:e.target.value,folder:''})}>
+     {hosts.map(h=><option key={h} value={h} disabled={!canWrite(s,h,device)}>{s.devices[h].name}</option>)}
+    </select></Field>}
+    <Field title="Account"><select aria-label="Folder account" value={custom.account} onChange={e=>setCustom({...custom,account:e.target.value})}>
+     {Object.values(accounts).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+    </select></Field>
+   </div>
+   <Field title="Folder path" help={custom.folder.trim()?fullPath(custom.host,custom.folder.trim()):'Use a sample folder on this computer.'}>
+    <input autoFocus aria-label="Folder path" value={custom.folder} placeholder={s.devices[custom.host].path+'my-project'} onChange={e=>setCustom({...custom,folder:e.target.value})}/>
+   </Field>
+  </>}
+ </>
 }

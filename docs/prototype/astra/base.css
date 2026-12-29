@@ -100,8 +100,8 @@ kbd{background:transparent;border:1px solid var(--line);font:500 11px/1.2 var(--
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes breathe{to{opacity:.82;scale:.91}}
 .toolmark{object-fit:contain}
-:root[data-theme=dark] .toolmark.codex{filter:brightness(0) invert(.92)}
-:root[data-theme=light] .toolmark.codex{filter:brightness(0)}
+:root[data-theme=dark] .toolmark:is(.codex,.agy){filter:brightness(0) invert(.92)}
+:root[data-theme=light] .toolmark:is(.codex,.agy){filter:brightness(0)}
 .toolmark.claude{filter:brightness(0) saturate(100%) invert(63%) sepia(65%) saturate(950%) hue-rotate(320deg) brightness(100%)}
 .preview{height:100dvh;display:flex;flex-direction:column;align-items:stretch;padding:0 16px}
 .previewbar{min-height:58px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;color:var(--muted)}

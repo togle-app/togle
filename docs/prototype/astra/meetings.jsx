@@ -1,3 +1,4 @@
+import {Question} from './private-question.jsx'
 import React,{useState} from 'react'
 import {ThreadLink} from './conversation-history'
 import {ManageArea} from './account-panel'
@@ -90,7 +91,8 @@ export function briefFor(s,e,device){
  const extra=selectedSources(s,e,device)
  const mail=s.mail.find(m=>m.id===e.source&&extra.some(i=>i.page==='inbox'&&i.id===m.id))
  const text=[e.note,...extra.map(i=>i.page==='tasks'?i.title+' — '+i.text:i.text)].filter(Boolean).join(' ')
- return {mail,extra,text:text||'Check the attendee list, then agree on the next step.',ask:mail?.id==='launch'?'Who will verify the final export and sign off on the launch?':'What decision should everyone leave with?'}
+ const release=extra.some(i=>i.key==='task-api')
+ return {mail,extra,text:text||'Check the attendee list, then agree on the next step.',ask:release?'Who can confirm the production build before we announce a date?':mail?.id==='launch'?'Who will verify the final export and sign off on the launch?':'What decision should everyone leave with?'}
 }
 export function PhoneBrief({event}){
  const {s,device,change}=useDesk()
@@ -154,7 +156,7 @@ function Meeting({event:e,onClose}){
  <RecapActions recap={recap}/><LocalTranscript recap={recap}/>
  </section>:device==='phone'?<section className="suggestion"><PhoneBrief event={e}/></section>:live&&!prepared?null:<section className="suggestion">
   <div className="suggestion-header"><Orb/>Meeting prep<span className="grow"/><Btn kind="text" icon="sliders" onClick={()=>show('sources',{event:e})}>Sources</Btn></div>
-  {prepared?<><h3>What to cover</h3><p>{text}</p><h3>One question to ask</h3><p>{question}</p><div className="row wrap meta"><I n="link" s={14}/>Invitation{extra.length?' and '+extra.length+(extra.length===1?' source':' sources'):''}</div><SourceLinks extra={extra}/><BriefSharing event={e} status={status} text={text} question={question}/></>:<><p>Geni will use this invitation{mail?' and the linked email from '+people[mail.who].name:''}.</p><Btn kind="soft" disabled={!canPrepare} onClick={()=>geni?ask('Prepare me for this meeting',{intent:'brief',eventId:e.id}):change(d=>prepareBrief(d,device,e.id))}>Prepare brief</Btn></>}
+  {prepared?<><h3>What to cover</h3><p>{text}</p><Question brief={e} text={text}/><h3>One question to ask</h3><p>{question}</p><div className="row wrap meta"><I n="link" s={14}/>Invitation{extra.length?' and '+extra.length+(extra.length===1?' source':' sources'):''}</div><SourceLinks extra={extra}/><BriefSharing event={e} status={status} text={text} question={question}/></>:<><p>Geni will use this invitation{mail?' and the linked email from '+people[mail.who].name:''}.</p><Btn kind="soft" disabled={!canPrepare} onClick={()=>geni?ask('Prepare me for this meeting',{intent:'brief',eventId:e.id}):change(d=>prepareBrief(d,device,e.id))}>Prepare brief</Btn></>}
  </section>}
  {status.shared&&(recap||device==='desk'&&!canPrepare)&&<section className="block">
   <b>Shared brief</b><p className="multiline">{status.shared}</p>

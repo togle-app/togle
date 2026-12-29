@@ -1,3 +1,8 @@
+import {StagingRequest} from './staging-request.jsx'
+import {Observation} from './work-evidence.jsx'
+import {Question} from './private-question.jsx'
+import {Continuation} from './continuation.jsx'
+import {ChangeReview} from './release-evidence.jsx'
 import React,{useState,useLayoutEffect,useRef} from 'react'
 import {useDesk,MobileActions,Top,Empty,Host,Orb,Btn,Choice,Seg,Field,Modal,Badge,ToolMark,Status,I} from './ui'
 import {briefReady} from './mcp'
@@ -198,6 +203,7 @@ function AgentReply({task,source,canReply,onQuote,children}){
    <Btn kind="quiet" label="Message options" aria-expanded={open} onClick={()=>setMenu(open?null:raw)}><span aria-hidden="true">•••</span></Btn>
    {open&&<div className="task-actions row" role="group" aria-label="Reply actions">
     <Btn kind="quiet" onClick={copy}>Copy</Btn>
+    <Question task={task} source={source} text={raw}/>
     {quote&&<Btn kind="quiet" icon="reply" onClick={()=>{setMenu(null);onQuote(quote)}}>Quote</Btn>}
    </div>}
   </div>}
@@ -218,6 +224,7 @@ function Task({t,view}){
  const schedule=t.scheduleId&&s.routines.find(r=>r.id===t.scheduleId&&r.host===t.host&&r.account===t.account&&jobVisible(s,device,r))
  const report=schedule?.history?.find(r=>r.id===t.runId)
  const copy=local&&s.tasks.find(x=>x.id===t.copyId&&visible(s,device,x.host))
+ const paused=t.handoff&&!t.handoff.finished
  const allowed=action!=='hidden'&&canControlTask(s,device,t)
  const reply=allowed&&taskControl(s,device,t,'reply')
  const stop=allowed&&taskControl(s,device,t,'stop')
@@ -264,6 +271,8 @@ function Task({t,view}){
  <h1>{t.title}</h1>
  <div className="row wrap task-meta"><Status value={taskStatus(s,t)}/><span className="muted">·</span><span className="meta">{t.time==='now'?'Updated now':'Updated '+t.time+' ago'}</span></div>
  {t.prompt&&<p className="bodytext">{t.prompt}</p>}
+ {t.handoff&&<Continuation task={t}/>}
+ {t.proof&&<Observation proof={t.proof}/>}
  {report&&<p className="bodytext">{report.summary}</p>}
  {local&&<div className="rows">
   <p className="note"><I n="lock"/>This checklist stays on your phone. Only a reviewed copy goes to a computer.</p>
@@ -280,6 +289,7 @@ function Task({t,view}){
    return <div key={id} className="task-followup">
     <Btn kind="text" icon="calendar2" onClick={()=>go('meetings',id)}>{meeting.title}</Btn>
     <label><input type="checkbox" checked={!!s.recaps[id].done} disabled={!allowed} onChange={e=>{const done=e.target.checked;change(d=>setRecapDone(d,device,id,!!s.recaps[id].done,done))}}/>{s.recaps[id].action}</label>
+    <StagingRequest id={id}/>
    </div>
   })}
  </>}
@@ -289,31 +299,32 @@ function Task({t,view}){
  {t.link&&s.inbox.some(m=>m.id===t.link&&m.account===t.account)&&<Btn kind="quiet" icon="link" onClick={()=>go('inbox',t.link)}>Source</Btn>}{t.meeting&&s.events.some(e=>e.id===t.meeting&&e.account===t.account)&&<Btn kind="quiet" icon="calendar2" onClick={()=>go('meetings',t.meeting)}>Meeting</Btn>}</div>
  {session&&<button className="steps" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}><I n={expanded?'chevron':'right'} s={14}/>Earlier steps</button>}
  {expanded&&session&&<div className="steps-detail"><p>Opened the {session.project} project on {s.devices[t.host].name}.</p><p>{t.id==='export'?'Checked three time zones and ran the export tests.':'Checked the task description and project context.'}</p></div>}
- {t.answer&&<AgentReply task={t} source="answer" canReply={reply} onQuote={selectQuote}>{t.answer}{t.result&&<ul>{t.result.map(line=><li key={line}>{line}</li>)}</ul>}</AgentReply>}
+ {t.answer&&!t.proof&&<AgentReply task={t} source="answer" canReply={reply} onQuote={selectQuote}>{t.answer}{t.result&&<ul>{t.result.map(line=><li key={line}>{line}</li>)}</ul>}</AgentReply>}
+ {t.id==='export'&&session&&<ChangeReview session={session}/> }
  {t.log?.map((line,i)=>line.by==='agent'?<AgentReply task={t} source={i} canReply={reply} onQuote={selectQuote} key={i}>{line.text}</AgentReply>:
   <div className={'bubble '+line.by} key={i}>{line.quote&&<blockquote className="task-citation">{line.quote.text}</blockquote>}{line.text}</div>)}
  {t.choices&&!done&&<div className="row wrap">{t.choices.map(c=><Btn kind="outline" key={c} disabled={!reply} onClick={()=>post(c,true)}>{c}</Btn>)}</div>}
  {busy&&online&&(managed&&!stepAvailable(s,goal)?<p className="warning">The plan is paused. Open the plan to check its status.</p>:<div className="progress"><span className="typing"><i/><i/><i/></span><span>{t.progress}</span></div>)}
  {!online&&<p className="warning">{s.devices[device==='phone'&&!s.live.phone?'phone':t.host].name} is offline. Your draft stays here until it reconnects.</p>}
- {online&&!allowed&&<p className="warning">This task is read only on this device. Your draft stays here.</p>}
+ {!paused&&online&&!allowed&&<p className="warning">This task is read only on this device. Your draft stays here.</p>}
  {pending?<div className="row wrap"><p className="warning">Review the command in the agent terminal before continuing.</p>
   {allowed&&session&&action==='agent'&&<Btn kind="soft" icon="terminal" onClick={()=>go('agents',session.id,{terminalOnly:true})}>Review command</Btn>}
  </div>:allowed&&!stopped&&!busy&&!markable&&<p className="warning">Check the linked plan before changing this task.</p>}
  {stopped&&!busy?<div className="rows">
   <p className="warning">Staging checks stopped. Resume the same session on {s.devices[s.release.host].name} to verify the remaining result. Watching stays off.</p>
   <Btn kind="primary" icon="retry" disabled={!canResumeRelease(s,device,s.release.version)} onClick={()=>change(d=>resumeRelease(d,device,s.release.version))}>Resume checks</Btn>
- </div>:!busy&&<div className="row wrap donebar"><Btn kind={done?'outline':'primary'} icon={done?'retry':'check'} disabled={!markable} onClick={mark}>{done?'Reopen task':'Mark as done'}</Btn></div>}
+ </div>:!paused&&!busy&&<div className="row wrap donebar"><Btn kind={done?'outline':'primary'} icon={done?'retry':'check'} disabled={!markable} onClick={mark}>{done?'Reopen task':'Mark as done'}</Btn></div>}
  </article></div>
- {!local&&!pending&&(!stopped||busy)&&action!=='hidden'&&(!done||session||quote)&&<div className="reply-foot">
+ {!paused&&!local&&!pending&&(!stopped||busy)&&action!=='hidden'&&(!done||session||quote)&&<div className="reply-foot">
  {quote&&<div className="task-quote row" role="group" aria-label="Quoted reply">
   <I n="reply" s={16}/><div className="grow">{staleQuote?<small role="alert">The quoted reply changed. Remove it before sending.</small>:<blockquote>{quote.text}</blockquote>}</div>
   <Btn icon="smallX" label="Remove quote" kind="quiet" onClick={()=>selectQuote(null)}/>
  </div>}
  <div className="replybox taskbox row">
- <textarea aria-label="Reply to task" ref={composer} rows={1} maxLength={taskTextLimit} value={text} placeholder={session?'Reply to task…':'Give instructions to an agent…'} onChange={e=>{const value=e.target.value;change(d=>{d.drafts[key]=value})}} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();post(text)}}}/>
+ <textarea aria-label="Reply to task" ref={composer} rows={1} value={text} aria-invalid={text.length>taskTextLimit} placeholder={session?'Reply to task…':'Give instructions to an agent…'} onChange={e=>{const value=e.target.value;change(d=>{d.drafts[key]=value})}} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();post(text)}}}/>
  {busy?<Btn icon="stop" kind="stop" label="Stop working" disabled={!stop} onClick={()=>{change(d=>changeTask(d,device,t,'stop'));notify(managed?'Stopped this plan':'Stopped this task')}}/>:<Btn icon="arrowUp" kind="send" disabled={!text.trim()||text.length>taskTextLimit||!reply||staleQuote} label="Send task reply" onClick={()=>post(text)}/>}
  </div>
- {(quote||text.length>=taskTextLimit-200)&&<small className="task-length">{text.length.toLocaleString('en-US')} / 4,000{quote?' · Quote excluded':''}</small>}
+ {(quote||text.length>=taskTextLimit-200)&&<small role="status" className={text.length>taskTextLimit?"task-length over":"task-length"}>{text.length>taskTextLimit&&"Shorten your reply · "}{text.length.toLocaleString('en-US')} / 4,000{quote?' · Quote excluded':''}</small>}
  </div>}
  </>
 }

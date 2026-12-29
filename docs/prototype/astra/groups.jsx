@@ -1,3 +1,5 @@
+import {requiresReview} from './project-rules.js'
+import {RulesHint} from './project-rules.jsx'
 import React,{useState} from 'react'
 import {accounts,agentPane,canControlTask,canWrite,compatible,linkTask,profilesFor,taskGroup,uid,unlinkTask} from './model'
 import {sessionVisible} from './session-state.js'
@@ -13,7 +15,7 @@ export function ProfileChoice({host,account,value,set,master=false}){
  <span className="row profile-field">{active&&<ToolMark name={active.tool} s={19}/>}
  <select aria-label={master?'Master agent profile':'Agent profile'} value={value||''} onChange={e=>set(e.target.value)}>
  {!active&&<option value={value||''} disabled>Choose an available profile</option>}
- {profiles.map(p=><option key={p.id} value={p.id}>{p.tool}{p.label?' · '+p.label:''}</option>)}
+ {profiles.map(p=><option key={p.id} value={p.id}>{p.tool}{p.label?' · '+p.label:''}{p.hint?' · '+p.hint:''}</option>)}
  </select></span></Field>
 }
 function Location({host,account,folder}){
@@ -25,26 +27,25 @@ function Location({host,account,folder}){
 }
 
 // Both modes share the same project, title and profile in SessionEditor.
-export function RegularSession({project,target,options,sessions,chooseProject,shell,title,setTitle,chosen,setProfile,children}){
- const {s,device,go,close,change}=useDesk()
+export function RegularSession({target,sessions,shell,title,setTitle,chosen,setProfile,children}){
+ const {s,device,go,close,change,setPlan,setGeni,plan}=useDesk()
  const profile=profilesFor(target.host,target.account,s).find(p=>p.id===chosen)
  const value=title??sessionTitle({sessions},target.host,target.folder)
  const allowed=canWrite(s,target.host,device)
- const ready=!!value.trim()&&allowed&&(shell||!!profile)
+ const ready=!!target.folder&&!!value.trim()&&allowed&&(shell||!!profile&&!profile.needsLogin&&!requiresReview(s,target))
  function launch(){
   if(!ready)return
   const id=uid()
-  if(change(d=>openProject(d,target,{title:value,profile:shell?undefined:profile.id},device,id)))go('agents',id,{focusPrompt:id})
+  if(change(d=>openProject(d,target,{title:value,profile:shell?undefined:profile.id},device,id))){if(plan){setPlan(false);setGeni(false)}go('agents',id,{focusPrompt:id})}
  }
- return <Modal className="group-start" title={project?shell?'New terminal':'New agent':'New session'} close={close} footer={<>
+ return <Modal className="group-start" title="New session" close={close} footer={<>
  <Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!ready} onClick={launch}>{shell?'Open terminal':'Start agent'}<I n="enter" s={14}/></Btn></>}>
  <div className="rows">
  {children}
- {project?<Location {...target}/>:<Field title="Project folder"><select aria-label="Project folder" value={target.key} onChange={e=>chooseProject(e.target.value)}>
- {options.map(p=><option key={p.key} value={p.key}>{s.devices[p.host].name} · {p.folder} · {accounts[p.account].name}</option>)}
- </select></Field>}
  <Field title="Title"><input data-start aria-label="Title" autoComplete="off" value={value} onFocus={e=>e.target.select()} onChange={e=>setTitle(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();launch()}}}/></Field>
  {!shell&&<ProfileChoice host={target.host} account={target.account} value={chosen} set={setProfile}/>}
+ {!shell&&profile?.needsLogin&&<p className="warning">Sign in on this computer before starting this profile.</p>}
+ {!shell&&<RulesHint target={target} profile={profile}/>}
  {!allowed&&<p className="warning">This computer is offline or terminal input is off.</p>}
  </div></Modal>
 }

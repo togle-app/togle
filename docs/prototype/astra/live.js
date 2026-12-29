@@ -24,7 +24,7 @@ export function meetingRelease(s,event){
  const {id,host,project}=check.session
  const route=s.bindings.work.mail
  const key=JSON.stringify([id,host,project,check.task.id,agentPane(check.session)?.profile,route.source,route.version,check.revision])
- const status=check.deployment?'Deployment log · '+check.deployment.title:
+ const status=check.deployment?'Agent report · '+check.deployment.title:
    check.online?'Staging · '+check.summary+'. Production deployment is unconfirmed.':'The checks are offline. Production deployment is unconfirmed.'
  return {key,text:'Friday release · '+check.revision+' · '+status}
 }
@@ -99,10 +99,10 @@ export function scriptFor(e){
  const personal=e.account==='personal'
  const topic=release?'the Storefront release':personal?'our plans for the week':e.title
  const issue=release?'the last export check':personal?'the timing':'the timeline'
- const action=release?'Confirm the final CSV export with Leo':personal?'Confirm the time with '+(e.guests.length?'the group':'the organizer'):'Send a follow-up for '+e.title
+ const action=release?'Confirm the final CSV export with Leo · New York on staging':personal?'Confirm the time with '+(e.guests.length?'the group':'the organizer'):'Send a follow-up for '+e.title
  const rows=[
   [0,a,'Can we start with '+topic+'? We need a decision today.'],
-  [5,b,release?'The dates look right in Tokyo and Berlin. New York still needs a final check.':'The plan looks good. We still need to confirm '+issue+'.'],
+  [5,b,release?'The dates look right in Tokyo and Berlin. New York still needs a final check on staging.':'The plan looks good. We still need to confirm '+issue+'.'],
   [12,a,'I can share an update this afternoon. What should I tell everyone?'],
   [20,b,release?'Let’s wait for the last result before we promise Friday.':'Let’s verify '+issue+' before we commit.'],
   [33,a,'Could we get that by two? I’d like a little time to prepare.'],

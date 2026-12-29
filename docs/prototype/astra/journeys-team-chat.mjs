@@ -6,6 +6,23 @@ const send=async(el,q)=>{
 }
 const request=main=>send(main,'Compare both results with the team')
 export const roomJourneys=({click,button,text,modal})=>({
+ async 'room-remote'({desk,phone}){
+  const mobile=phone.locator('main')
+  await click(mobile,'Room members')
+  await text(mobile.locator('.rc-members'),'Remote PC')
+  await click(mobile,'Room members')
+  await send(mobile,'@Storefront Compare both results')
+  await text(mobile.locator('.room-post'),'Remote PC')
+  assert.equal(await mobile.locator('.room-approval').count(),0)
+  await text(mobile,'We still need results for 3bf18a2')
+  await text(desk,'Staging tested 76ccf01')
+  assert.equal(await mobile.locator('.room-post').count(),3)
+  await click(phone,'Today')
+  await text(phone,'Staging tested 76ccf01')
+  await click(desk,'Room members')
+  await click(desk,'Open session Release checks')
+  await text(desk,'76ccf01')
+ },
  async 'room-shared'({desk}){
   const main=desk.locator('main')
   await text(main,'Hold the release update')
@@ -55,12 +72,8 @@ export const roomJourneys=({click,button,text,modal})=>({
   assert.equal(await main.locator('.room-post,.room-activity,.room-approval').count(),0)
  },
  async 'room-handoff'({desk}){
-  const main=desk.locator('main'),draft=main.locator('.room-approval')
+  const main=desk.locator('main')
   await request(main)
-  for(const pair of ['Product → Storefront','Storefront → Release checks','Release checks → Storefront','Storefront → Product']){
-   await text(draft,pair)
-   await click(draft,'Send once')
-  }
   await text(main,'Hold the release update.')
   assert.equal(await main.locator('.room-post').count(),5)
   assert.equal(await main.locator('.room-activity,.room-approval').count(),0)
@@ -98,22 +111,16 @@ export const roomJourneys=({click,button,text,modal})=>({
  async 'room-approval'({desk}){
   const main=desk.locator('main')
   await request(main)
-  await click(main,'Allow for topic…')
-  await text(main,'It may edit files or run commands')
-  await click(main,'Allow for this topic')
-  await text(main,'Storefront → Release checks')
-  await click(main,'Send once')
-  await text(main,'Storefront → Product')
-  await click(main,'Send once')
   await text(main,'Hold the release update')
+  assert.equal(await main.locator('.room-approval').count(),0)
   await click(main,'Room settings')
-  await click(modal(desk),'Require review')
+  await text(modal(desk),'Only members see new room messages')
   assert.equal(await button(modal(desk),'Require review').count(),0)
   await click(modal(desk),'Save changes')
-  await request(main)
-  await text(main,'Product → Storefront')
-  await click(main,'Dismiss')
-  assert.equal(await main.locator('.room-post').count(),5)
+  await click(main,'Room members')
+  await click(main,'Open session Storefront')
+  assert.equal(await main.locator('.term-peers').count(),0)
+  assert.doesNotMatch(await main.locator('.term-scroll').innerText(),/Hold the release update/)
  },
  async 'room-overlap'({desk}){
   const main=desk.locator('main')
@@ -137,12 +144,22 @@ export const roomJourneys=({click,button,text,modal})=>({
   await send(main,'@Release checks Which build passed?')
   await text(main,'Waiting for a fresh turn')
   await click(main,'Pause')
-  await text(main,'Withdrawn')
+  await text(main,'Your question is saved')
   await click(main,'Resume')
+  await text(main,'Waiting for a fresh turn')
+  await click(main,'Stop handoffs')
+  await text(main,'Withdrawn')
+  await click(main,'Copy to draft')
+  assert.equal(await input(main).inputValue(),'@Release checks Which build passed?')
   assert.equal(await main.locator('.room-activity,.room-approval,.room-post').count(),0)
  },
  async 'room-scope'({desk}){
   const main=desk.locator('main'),form=modal(desk)
+  await input(main).fill('x'.repeat(3001))
+  await input(main).press('Enter')
+  assert.equal((await input(main).inputValue()).length,3001)
+  await text(main,'3,001 / 3,000')
+  assert.ok(await button(main,'Send to room').isDisabled())
   await input(main).fill('My unsent draft')
   await click(main,'Invite agents')
   await click(form,'Invite Welcome screen')
@@ -160,14 +177,22 @@ export const roomJourneys=({click,button,text,modal})=>({
  async 'room-yolo'({desk}){
   const main=desk.locator('main')
   await request(main)
-  await text(main,'YOLO is on.')
-  assert.equal(await button(main,'Allow for topic…').count(),0)
-  await click(main,'Dismiss')
-  assert.equal(await main.locator('.room-post').count(),0)
+  assert.equal(await main.getByText('Commands still need your review').count(),0)
+  assert.equal(await main.locator('.room-approval').count(),0)
+  await text(main,'Hold the release update')
  },
  async 'room-phone'({desk,phone}){
   const mobile=phone.locator('main'),pc=desk.locator('main')
   await text(mobile,'Tokyo, Berlin and New York')
+  await input(mobile).fill('First half')
+  await click(pc,'Room settings')
+  await modal(desk).getByLabel('Topic (optional)').fill('Confirm the billing dates')
+  await click(modal(desk),'Save changes')
+  assert.equal(await input(mobile).inputValue(),'First half')
+  await input(mobile).press('End')
+  await input(mobile).pressSequentially(' plus more')
+  assert.equal(await input(mobile).inputValue(),'First half plus more')
+  await input(mobile).fill('')
   assert.equal(await mobile.locator('.room-composer select').count(),0)
   await click(mobile,'Mention an agent')
   await mobile.locator('.room-mentions button').filter({hasText:'Storefront'}).click()
@@ -229,7 +254,7 @@ export const roomJourneys=({click,button,text,modal})=>({
   assert.equal(await main.locator('.room-own').count(),2)
   assert.equal(await main.locator('.room-approval').count(),0)
   await click(main,'Room settings')
-  assert.equal(await button(modal(desk),'Require review').count(),3)
+  assert.equal(await button(modal(desk),'Require review').count(),0)
  },
  async 'room-invite'({desk}){
   const main=desk.locator('main'),form=modal(desk),rows=desk.locator('.rail .tree-session')

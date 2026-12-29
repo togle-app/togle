@@ -1,3 +1,4 @@
+import {requestText,sourceId} from './work-evidence.js'
 import React,{useState} from 'react'
 import {fullPath} from './projects'
 import {computers,accounts,agentPane,canControlTask,compatible,linkTask,newSession,profilesFor,uid,visible} from './model'
@@ -11,7 +12,7 @@ import {isTimedRequest} from './time-request.js'
 import {scheduleFromText,scheduleIntent} from './scheduled-job.js'
 
 export function NewWork({name,task,text,mailId,suggestion,host,localTaskId,initialTitle,initialAccount,draftKey,onSaved}){
- const {s,pins,device,change,close,go,notify,show,run}=useDesk()
+ const {s,locations,device,change,close,go,notify,show,run}=useDesk()
  const linking=name==='linkAgent'
  const current=linking&&s.tasks.find(t=>t.id===task.id)
  const copying=!!localTaskId
@@ -33,18 +34,18 @@ export function NewWork({name,task,text,mailId,suggestion,host,localTaskId,initi
   const route=inspect(state,account,kind)
   return route.ready&&route.version===source.routeVersion&&grantProof(state,device,route.host,origin?'inbox':'calendar')===approvedSource&&
    serviceAllowed(state,device,route.host,origin?'inboxChat':'calendar')&&
-   state.data[route.tool.source]?.some(row=>row.id===source.id&&row.account===account)
+   state.data[route.tool.source]?.some(row=>row.id===source.id&&row.account===account&&(!origin||requestText(row)===requestText(source)))
  }
  const allowed=computers(s).filter(h=>visible(s,device,h))
  if(device==='phone'&&!linking&&!copying&&!origin&&!suggestion)allowed.push('phone')
- const sourceHost=source&&s.bindings[source.account]?.[origin?kindOf(source):'cal']?.host
+ const sourceHost=message?.id==='bug-218'&&device==='desk'?'pc':source&&s.bindings[source.account]?.[origin?kindOf(source):'cal']?.host
  const [target,setTarget]=useState(task?.host||sourceHost||host||allowed.find(h=>canControlTask(s,device,{host:h}))||allowed[0]||'pc')
  const privateTask=target==='phone'
- const [account,setAccount]=useState(privateTask?'personal':original?.account||task?.account||suggestion?.account||message?.account||initialAccount||pins.find(p=>p.host===target)?.account||'work')
+ const [account,setAccount]=useState(privateTask?'personal':original?.account||task?.account||suggestion?.account||message?.account||initialAccount||locations.find(p=>p.host===target)?.account||'work')
  const [title,setTitle]=useState(original?.title||task?.title||suggestion?.title||initialTitle||(message?.id==='launch'?'Prepare the Storefront launch review':message?.subject||''))
- const [prompt,setPrompt]=useState(original?.prompt||task?.prompt||'')
+ const [prompt,setPrompt]=useState(original?.prompt||task?.prompt||(message?.id==='bug-218'?requestText(message):''))
  const [startNow,setWith]=useState(linking)
- const defaultFolder=(host,account)=>pins.find(p=>p.host===host&&p.account===account)?.folder||'workspace'
+ const defaultFolder=(host,account)=>locations.find(p=>p.host===host&&p.account===account)?.folder||'workspace'
  const [folder,setFolder]=useState(()=>defaultFolder(target,account))
  const [chosen,setProfile]=useState('')
  const [groupId,setGroup]=useState('')
@@ -81,7 +82,7 @@ export function NewWork({name,task,text,mailId,suggestion,host,localTaskId,initi
    const result=change(d=>{
     const owner=scheduleIntent(d,device,title,target).host
     if(owner&&approval[owner]!==grantProof(d,device,owner))return false
-    const scheduled=scheduleFromText(d,device,title,{pins,host:target,account,details:prompt})
+    const scheduled=scheduleFromText(d,device,title,{locations,host:target,account,details:prompt})
     if(draftKey&&scheduled.jobId)delete d.drafts[draftKey]
     return scheduled
    })
@@ -94,7 +95,7 @@ export function NewWork({name,task,text,mailId,suggestion,host,localTaskId,initi
   const id=task?.id||uid()
   const label=title.trim()
   const instruction=text||prompt.trim()||label
-  const item={id,account,host:target,title:label,prompt:prompt.trim()||(withAgent?label:''),status:'todo',time:'now',link:origin,meeting:suggestion?.meeting}
+  const item={id,account,host:target,title:label,prompt:prompt.trim()||(withAgent?label:''),status:'todo',time:'now',link:origin,meeting:suggestion?.meeting,...message?.id==='bug-218'?{requestKey:sourceId(message)}:{}}
   const sessionId=groupId||uid()
   const chosenProfile=profiles.find(p=>p.id===profile)
   const saved=change(d=>{
@@ -144,7 +145,7 @@ export function NewWork({name,task,text,mailId,suggestion,host,localTaskId,initi
  <div className="rows">
  {!!groups.length&&<Field title="Terminal group"><select aria-label="Terminal group" value={groupId} onChange={e=>setGroup(e.target.value)}>
  <option value="">New group</option>{groups.map(x=><option key={x.id} value={x.id}>{x.title} · {x.project} · {x.tool}</option>)}</select></Field>}
- {!groupId&&<Field title="Project folder" help={fullPath(target,folder)}><input value={folder} list={'folders-'+device} onChange={e=>setFolder(e.target.value)}/><datalist id={'folders-'+device}>{pins.filter(p=>p.host===target&&p.account===account).map(p=><option key={p.folder} value={p.folder}/>)}</datalist></Field>}
+ {!groupId&&<Field title="Project folder" help={fullPath(target,folder)}><input value={folder} list={'folders-'+device} onChange={e=>setFolder(e.target.value)}/><datalist id={'folders-'+device}>{locations.filter(p=>p.host===target&&p.account===account).map(p=><option key={p.folder} value={p.folder}/>)}</datalist></Field>}
  <MasterChoice group={group} host={target} account={account} value={profile} set={setProfile}/>
  </div></details>
  {!profile&&<p role="alert">Choose an available profile for this account before starting.</p>}

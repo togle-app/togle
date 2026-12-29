@@ -16,7 +16,7 @@ export function nextBrief(text,events,recaps,report,now=9*60+15){
 export function replyChoices(text,messages){
  const request=text.trim().match(/^(?:please )?(?:(?:draft|write|prepare) (?:a )?)?(?:reply|respond|response) to ([\p{L} '-]+?)[.?!]?$/iu)
  if(!request)return null
- const name=request[1].toLowerCase()
+ const name=request[1].toLowerCase().split(/\s+(?:that|about|saying)\s+/)[0]
  if(/^(?:this|that|the)\b/.test(name))return null
  return messages.filter(m=>{
   const full=people[m.who]?.name.toLowerCase()

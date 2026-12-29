@@ -5,6 +5,7 @@ export const Desk=createContext(null)
 export const useDesk=()=>useContext(Desk)
 export const art=__art
 const icons={
+ message:'M6 18H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-5 4zM7 9h10m-10 4h6',
  pin:'M14 3l7 7-3 1-4 4v4l-9-9h4l4-4 1-3zM9 15l-6 6',
  folder:'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18',
  phone:'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm4 16.5h2',
@@ -56,7 +57,8 @@ export function Orb({s=23}){
  return <span className="orb" aria-hidden="true" style={{width:s,height:s}}>{['geniBase','geniOrbit','geniInner','geniOuter','geniSpark'].map(key=><img key={key} draggable="false" className={key} alt="" src={art[key]}/>)}</span>
 }
 export function ToolMark({name,s=16}){
- return ['Codex','Claude Code'].includes(name)?<img className={'toolmark '+(name==='Codex'?'codex':'claude')} src={name==='Codex'?art.codex:art.claude} width={s} height={s} alt=""/>:<I n={name==='Antigravity'?'geniSpark':'terminal'} s={s}/>
+ const mark={'Codex':'codex','Claude Code':'claude','Antigravity':'agy'}[name]
+ return mark?<img className={'toolmark '+mark} src={art[mark]} width={s} height={s} alt=""/>:<I n="terminal" s={s}/>
 }
 export function Avatar({who,size=34}){
  const p=people[who]||people.alex

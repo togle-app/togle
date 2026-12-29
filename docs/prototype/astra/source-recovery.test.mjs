@@ -4,7 +4,7 @@ import {seed} from './model.js'
 import {agentView,inspect} from './mcp.js'
 import {fixtures} from './case-seeds.js'
 import {sourceStatus} from './check-status.js'
-import {accountTerminal,inspectTerminal,chooseMailbox,linkedMailbox,mailboxChoices,terminalEvents,currentRecovery,failedSources,recoveryTarget,retrySource,previewSetup,setupPending} from './source-recovery.js'
+import {replaceMailbox,replacementChoices,accountTerminal,inspectTerminal,chooseMailbox,linkedMailbox,mailboxChoices,terminalEvents,currentRecovery,failedSources,recoveryTarget,retrySource,previewSetup,setupPending} from './source-recovery.js'
 
 function fixture(name='partialMail',kind='mail'){
  const s=seed()
@@ -171,4 +171,30 @@ test('a transient report failure can retry without setup and without enabling a 
  assert.ok(retrySource(s,'desk',t).ok)
  assert.equal(sourceStatus(s,'desk','work','mail').schedule,'off')
  assert.equal(recoveryTarget(s,'desk','work','mail'),null)
+})
+
+test('a successful check can be changed only after a verified mailbox switch',()=>{
+ const s=seed('local')
+ fixtures.emptyMailbox(s)
+ const original=accountTerminal(s,'desk','personal','mail')
+ assert.equal(replacementChoices(s,'desk',original).length,2)
+ assert.deepEqual(replacementChoices(s,'phone',original),[])
+ s.failedSourceCheck='personal:mail'
+ assert.ok(replaceMailbox(s,'desk',original,'primary').error)
+ assert.equal(sourceStatus(s,'desk','personal','mail').count,0)
+ assert.equal(accountTerminal(s,'desk','personal','mail').link,'secondary')
+ assert.ok(replaceMailbox(s,'desk',original,'primary').ok)
+ const current=accountTerminal(s,'desk','personal','mail')
+ assert.equal(current.link,'primary')
+ assert.notEqual(original.binding,current.binding)
+ assert.ok(terminalEvents(s,'desk',current).every(x=>!x.status.includes('team@example')))
+ assert.ok(replaceMailbox(s,'desk',original,'secondary').error)
+ const id=agentView(s).mail[0].id
+ s.drafts[id]='Saved for this mailbox'
+ assert.ok(replaceMailbox(s,'desk',current,'secondary').ok)
+ assert.equal(agentView(s).mail.length,0)
+ assert.ok(replaceMailbox(s,'desk',accountTerminal(s,'desk','personal','mail'),'primary').ok)
+ assert.equal(s.drafts[id],'Saved for this mailbox')
+ assert.equal(agentView(s).mail[0].id,id)
+ assert.equal(s.sent.length,0)
 })

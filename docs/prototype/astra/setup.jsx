@@ -1,12 +1,48 @@
 import React,{useState} from 'react'
-import {accounts} from './model'
+import {accounts,profilesFor} from './model'
 import {DayComposer} from './today'
 import {agentView,bind,briefReady,candidates,inspect,kindsFor,roles} from './mcp'
 import {AgentChoice,AgentSummary,AgentPlan,useAgentPlan,SharedTools} from './agents'
-import {useDesk,I,Btn,Field} from './ui'
+import {useDesk,I,Btn,Field,Modal,ToolMark} from './ui'
+import {savedSource,continueSaved} from './session-state.js'
+import {useSetup} from './app-control.jsx'
+
+export function RecentWork(){
+ const {s,device,change,go,close,setPlan,setGeni}=useDesk()
+ const [chosen,choose]=useState(null)
+ const x=s.earlier?.find(row=>row.id===chosen?.id)
+ const source=savedSource(s,device,x)
+ const [changed,warn]=useState(false)
+ if(device!=='desk'||!s.earlier?.length)return null
+ function resume(){
+  if(!change(d=>continueSaved(d,device,chosen.id,chosen.source)))return warn(true)
+  setPlan(false);setGeni(false)
+  go('agents',x.id,{terminalOnly:true})
+ }
+ return <Modal title="Recent conversations" close={close} footer={<>
+  <Btn onClick={close}>Close</Btn>
+  {source&&source===chosen.source&&!changed&&<Btn kind="primary" icon="terminal" onClick={resume}>Continue here</Btn>}
+ </>}>
+  <div className="recent-work">
+   <small>On this computer · Previewing a conversation starts nothing.</small>
+   {s.earlier.map(row=><button key={row.id} className="row" aria-pressed={row===x}
+    onClick={()=>{warn(false);choose({id:row.id,source:savedSource(s,device,row)})}}>
+    <ToolMark name={row.tool} s={20}/>
+    <span className="grow"><b>{row.title}</b><small>{row.tool} · {row.project}</small></span>
+    <small>{row.location==='saved'?'Saved':'Open elsewhere'}</small>
+   </button>)}
+   {x&&<section><b>{x.request}</b><p>{x.answer}</p>
+    <small role="status">{x.location!=='saved'?'Reply in the original window. This preview is read only.':
+     changed||!source||source!==chosen.source?'The session or its profile changed. Check the original before continuing.':
+     'Continue in the same '+x.tool+' conversation on this computer.'}</small>
+   </section>}
+  </div>
+ </Modal>
+}
 
 export function LaunchPlan(){
- const {device,change,notify,setGeni,setPlan,go,show}=useDesk()
+ const setup=useSetup()
+ const {device,change,notify,setGeni,setPlan,go,show,s,locations}=useDesk()
  const [connecting,connect]=useState(false)
  const [account,setAccount]=useState('work')
  const [brief,setBrief]=useState(false)
@@ -38,14 +74,18 @@ export function LaunchPlan(){
  if(!connecting)return <div className="launch-plan grow">
   <div className="scroller grow">
    <h2>What would you like to do?</h2>
-   <p>Ask a question or tell me what you want done. You can use the terminal right away.</p>
    <DayComposer welcome/>
-   <button className="launch-goal" aria-label="Try a two-agent goal" aria-describedby={device+'-trial'} onClick={()=>show('planGoal',{text:'Improve checkout on small screens and check for clipped labels.'})}>
-    <I n="branch"/><span className="grow"><b>Try a two-agent goal</b><small id={device+'-trial'}>Fix a sample checkout page and have the changes reviewed.</small></span><I n="arrowRight"/>
+   <button className="launch-goal launch-setup" aria-label="Set up agents" onClick={()=>setup()}>
+    <I n="bot"/><span className="grow"><b>Set up agents</b><small>Choose profiles for Work or Personal and open them together.</small></span><I n="arrowRight"/>
    </button>
-   <button className="launch-goal launch-connect" aria-label="Connect Inbox and Calendar" onClick={()=>connect(true)}>
-    <I n="plug"/><span className="grow"><b>Connect Inbox and Calendar</b><small>Choose an account and the tools you want to use.</small></span><I n="arrowRight"/>
-   </button>
+   <div className="start-locally">
+    <p>Start one session · {s.devices.pc.name}</p>
+    <div className="row wrap">{profilesFor('pc','work',s).filter((p,i,rows)=>rows.findIndex(a=>a.tool===p.tool)===i).map(p=>
+     <Btn kind="outline" key={p.id} onClick={()=>show('newSession',{host:'pc',profile:p.id,project:locations.find(p=>p.host==='pc'&&p.account==='work')})}><ToolMark name={p.tool}/>{p.tool}</Btn>)}</div>
+   </div>
+   {!!s.earlier?.length&&<Btn kind="text" icon="history" onClick={()=>show('recentWork')}>Open recent work</Btn>}
+   <Btn kind="quiet" icon="branch" onClick={()=>show('planGoal',{text:'Improve checkout on small screens and check for clipped labels.'})}>Try a two-agent goal</Btn>
+   <Btn kind="quiet" icon="plug" onClick={()=>connect(true)}>Connect Inbox and Calendar</Btn>
    <Btn kind="quiet" icon="terminal" onClick={skip}>Only use the terminal</Btn>
   </div>
  </div>

@@ -1,65 +1,46 @@
-import {accounts,agentPane,appointments,canControlTask,people,states,updateTask,visible} from './model.js'
+import {threadAnswered,accounts,agentPane,appointments,canControlTask,people,states,updateTask,visible} from './model.js'
 import {connectionIssues,inboxItems,inspect,roles,serviceAllowed} from './mcp.js'
 import {geniAccess,geniHost,hostAccess} from './host-geni.js'
 import {sessionVisible} from './session-state.js'
 import {goalRunning,releaseSource,stepAvailable,validWatch} from './goal-access.js'
 import {jobVisible} from './scheduled-job.js'
-import {serviceReady} from './plans.js'
+import {stagingReport} from './release-report.js'
+import {answered,followDue} from './follow-up.js'
 
-// One reviewed deployment feed for the exact revision behind Maya's request.
-// An event can arrive without a running CLI. It never completes a local task.
-function deploymentSource(s){
- if(s.viewer==='phone'||s.release.failed||s.release.stopped||s.replies.ship?.length)return null
- const {session}=releaseSource(s,'desk')||{}
+// Read a report through the linked agent on its own host. A different project,
+// revision or profile cannot reuse the result. No hosted subscription is involved.
+export function evidenceScope(s){
+ if(s.viewer==='phone'||s.release.failed||s.release.stopped)return null
+ const {task,session}=releaseSource(s,'desk')||{}
  const mail=s.bindings.work.mail
- if(!session||!mail)return null
- return JSON.stringify([mail.source,mail.version,session.id,session.host,session.project,agentPane(session)?.profile,s.release.revision])
+ if(!session||!mail||!canControlTask(s,'desk',task)||!s.live[session.host]||
+   !inspect(s,'work','mail').ready||geniAccess(s,'desk')!=='online')return null
+ return JSON.stringify([mail.source,mail.version,session.id,session.host,session.project,agentPane(session)?.profile,s.release.branch,s.release.revision])
 }
-export function monitorScope(s){
- if(!serviceReady(s)||s.plan.monitor||!s.live[s.release.host]||!inspect(s,'work','mail').ready||geniAccess(s,'desk')!=='online')return null
- return deploymentSource(s)
-}
-export function startHostedWatch(s,scope){
- if(!scope||scope!==monitorScope(s))return false
- s.plan.monitor={scope,status:'watching'}
- return true
-}
-const deployments={
- watching:'Watching for a deployment',
- staging:'Staging only',
- production:'Live in production',
- unknown:'Deployment unknown'
-}
-export function hostedRelease(s){
- const monitor=s.plan?.monitor
- if(!monitor?.scope||!serviceReady(s)||monitor.scope!==deploymentSource(s))return null
- const {status}=monitor
+export function deploymentResult(s){
+ const result=s.release.deployment
+ if(!result?.scope||result.scope!==evidenceScope(s))return null
  const {revision}=s.release
+ const {status,reported,checkedAt}=result
+ const title={staging:'Staging only',production:'Live in production',unknown:'Deployment unknown',older:'Different revision'}[status]
  const summary={
-  watching:'Waiting for a deployment update for '+revision+'.',
-  staging:'The export fix ('+revision+') reached staging only. I’ll hold off on confirming Friday until it reaches production.',
+  staging:'The export fix ('+revision+') reached staging only. Please hold off on confirming Friday.',
   production:'The deployment log confirms the export fix ('+revision+') is live in production.',
-  unknown:'I couldn’t verify the production deployment for '+revision+'. I’ll check again before confirming Friday.'
+  unknown:'I couldn’t verify production for '+revision+'. Please hold off on confirming Friday.',
+  older:'The production report covers '+reported+', an earlier revision. We still need confirmation for '+revision+'.'
  }[status]
- return {revision,status,summary,title:deployments[status]}
+ return {revision,status,title,summary,reported,checkedAt}
 }
-function changedEvidence(s){
- // Recheck draft reviews without cancelling a separate, already valid local watch.
+// The result selector is an offline preview control. It exercises the same source
+// and access checks as the read. Repeated results do not invalidate a review.
+export function checkDeployment(s,scope,status='staging'){
+ if(!scope||scope!==evidenceScope(s)||!['staging','production','unknown','older'].includes(status))return false
+ if(deploymentResult(s)?.status===status)return false
+ const reported=status==='older'?'76ccf01':status==='unknown'?null:s.release.revision
+ s.release.deployment={scope,status,reported,checkedAt:followDue(s)?'2:45 PM':'9:15 AM'}
  const watch=s.release.watch
  if(watch?.sourceVersion===s.release.version)watch.sourceVersion++
  s.release.version++
-}
-export function previewDeployment(s,status){
- const last=hostedRelease(s)
- if(!last||!['staging','production','unknown'].includes(status)||last.status===status)return false
- s.plan.monitor.status=status
- changedEvidence(s)
- return true
-}
-export function stopHostedWatch(s){
- if(s.viewer==='phone'||!s.plan?.monitor)return false
- if(s.plan.monitor.status!=='watching')changedEvidence(s)
- s.plan.monitor=null
  return true
 }
 
@@ -68,31 +49,46 @@ export function releaseState(s,device){
  const {task,session}=releaseSource(s,device)||{}
  if(!session)return null
  const {passed,total,failed,version,checkedAt,revision}=s.release
- const complete=passed===total
+ const {complete,observed,earlier,summary}=stagingReport(s)
  const online=s.live[session.host]&&(device!=='phone'||s.live.phone)
  const plan=s.goals.find(g=>g.release&&goalRunning(g))
  const fixing=!!plan
  const stopped=!!s.release.stopped
- const ready=complete||!failed&&!fixing&&!stopped&&task.status==='working'&&!task.job
+ const ready=complete||!earlier&&!failed&&!fixing&&!stopped&&task.status==='working'&&!task.job
  const route=inspect(s,task.account,'mail')
  const available=geniAccess(s,device)==='online'&&route.ready&&serviceAllowed(s,device,route.host,'inboxChat')
  const following=validWatch(s,task,session,route)&&ready&&!complete
  const watching=following&&online
- const summary=passed+' of '+total+' checks passed'
- const deployment=device==='desk'?hostedRelease(s):null
- const text=deployment&&deployment.status!=='watching'?deployment.summary:
-  complete?'All '+total+' release checks passed, including the CSV export. This verifies staging. Production still needs confirmation.':
+ const deployment=device==='desk'?deploymentResult(s):null
+ const text=deployment?deployment.summary:
+  earlier?'Staging tested '+observed+'. The current build '+revision+' still needs verification.':
+  complete?'All '+total+' release checks passed on staging, including the CSV export. Production is unconfirmed. Please hold off on confirming Friday.':
   failed?'The New York CSV export failed its staging check. Please hold off on confirming Friday until the fix is verified.':
-  summary+'. I’ll confirm Friday after the last export check.'
+  summary+' on staging. I’ll update you before your 3 PM call. Please hold off on confirming Friday.'
  const coordinating=fixing&&online&&stepAvailable(s,plan)
- return {task,session,complete,online,ready,available,watching,following,failed,fixing,stopped,coordinating,version,checkedAt,revision,summary,deployment,reply:'Hi Maya,\n\n'+text+'\n\nAlex'}
+ return {task,session,complete,observed,earlier,online,ready,available,watching,following,failed,fixing,stopped,coordinating,version,checkedAt,revision,summary,deployment,reply:'Hi Maya,\n\n'+text+'\n\nAlex'}
 }
+// A brief follows only the release task already selected for this event.
+// Use that task's evidence. A calendar match alone never opens a private email.
+export function meetingCheck(s,device){
+ if(device!=='desk'||s.viewer==='phone')return ''
+ const check=releaseState(s,device)
+ if(!check)return 'Release evidence is unavailable.'
+ const at=check.observed+' at '+check.checkedAt
+ if(!check.online)return 'Staging is offline. Last report for '+at+'. A fresh check is needed.'
+ if(check.earlier)return 'Staging tested '+at+'. We still need results for '+check.revision+'.'
+ if(check.fixing)return 'A fix is in progress. Wait for the staging recheck before confirming Friday.'
+ if(check.failed)return 'The New York export failed on staging for '+at+'. Hold off on confirming Friday.'
+ if(!check.complete)return check.summary+' on staging for '+at+'. '+(check.stopped?'The remaining check is paused.':'The last export check is pending.')
+ return check.summary+' on staging for '+at+'. '+(check.deployment?.summary||'Production is unconfirmed. Hold off on confirming Friday.')
+}
+
 export function watchRelease(s,device){
  const check=releaseState(s,device)
  const r=inspect(s,'work','mail')
- if(!check?.online||!check.available||!check.ready||check.complete||check.watching||!r.ready||s.replies.ship?.length)return false
+ if(!check?.online||!check.available||!check.ready||check.complete||check.watching||!r.ready||answered(s))return false
  const owner=geniHost(s,device)
- s.release.watch={session:check.session.id,task:check.task.id,sourceVersion:check.version,
+ s.release.watch={session:check.session.id,task:check.task.id,revision:check.revision,sourceVersion:check.version,
   profile:agentPane(check.session).profile,project:check.session.project,version:r.version,device,owner,ownerProfile:s.assistants[owner].profile}
  return true
 }
@@ -130,7 +126,7 @@ export function finishRelease(s,manualDevice){
  if(manualDevice?!canControlTask(s,manualDevice,check.task):!check.watching)return false
  s.release.passed=s.release.total
  s.release.version++
- s.release.checkedAt='9:15 AM'
+ s.release.checkedAt=followDue(s)?'2:45 PM':'9:15 AM'
  s.release.watch=null
  const answer='All '+s.release.total+' release checks passed, including the CSV export. The release is ready for your review.'
  updateTask(s,check.task.id,{status:'ready',progress:null,answer})
@@ -139,11 +135,13 @@ export function finishRelease(s,manualDevice){
 export function mailGroup(s,m,device){
  if(s.handled[m.id])return 'Handled'
  if(s.snoozed[m.id])return 'Later'
- if(s.replies[m.id]?.length||m.id==='launch'&&appointments(s).some(e=>e.source===m.id&&e.invited))return 'Waiting on others'
- if(m.id==='ship'){
+ if(m.id==='ship'&&!m.summaryOnly&&!answered(s)){
   const check=releaseState(s,device)
-  if(check?.watching||check?.coordinating||check?.deployment?.status==='watching')return 'Geni is watching'
+  if(followDue(s))return 'Your turn'
+  if(check?.watching||check?.coordinating)return 'Geni is watching'
+  if(s.release.followUp)return !check||!check.online||!check.available||check.complete||check.failed||!check.ready?'Your turn':'Follow up'
  }
+ if(threadAnswered(s,m.id)||m.id==='launch'&&appointments(s).some(e=>e.source===m.id&&e.invited))return 'Waiting on others'
  return m.priority?'Your turn':'Worth knowing'
 }
 export function attention(s,device){
@@ -162,12 +160,12 @@ export function attention(s,device){
  }
  for(const m of mail){
   const check=m.id==='ship'&&releaseState(s,device)
-  const state=check?.deployment?' · '+check.deployment.title:check&&!check.online?' · Offline':check?.complete?' · Checks passed':check?.failed?' · Check failed':m.id==='ship'?' · By 3 PM':''
+  const state=m.id==='ship'&&followDue(s)?' · Before Maya’s 3 PM call':check?.deployment?' · '+check.deployment.title:check&&!check.online?' · Offline':check?.complete?' · Checks passed':check?.failed?' · Check failed':m.id==='ship'?' · By 3 PM':''
   entries.push({key:'mail-'+m.id,mail:m,title:m.subject,detail:people[m.who].name+' · '+(m.channel?m.channel+' · ':'')+accounts[m.account].name+state})
  }
  for(const t of tasks){
   // The release check is evidence for Maya’s decision. Keep the full result in Tasks.
-  if(t.status!=='ready'||t.id==='api'&&s.release.passed===s.release.total&&inbox.some(m=>m.taskId===t.id))continue
+  if(t.status!=='ready'||mail.some(m=>!m.summaryOnly&&t.link===m.id&&['csv','bug-218'].includes(t.link))||t.id==='api'&&s.release.passed===s.release.total&&inbox.some(m=>m.taskId===t.id))continue
   entries.push(taskRow(t))
  }
  return entries

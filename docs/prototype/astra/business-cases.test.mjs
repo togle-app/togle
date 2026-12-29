@@ -9,6 +9,7 @@ import {geniAccess} from './host-geni.js'
 import {commandList,normalCommand,expandSkill,validSkill,preferenceIssue,savePreferenceReview} from './assistant-commands.js'
 import {sections} from './preferences.js'
 import {sampleCommand} from './session-state.js'
+import {decisionRecords} from './design-decisions.js'
 import {staticCases} from './static-cases.mjs'
 import {reviewRecord,embeddedReview} from './review-copy.js'
 import {attention,dependencies,finishRelease,watchRelease} from './attention.js'
@@ -78,7 +79,7 @@ test('review export includes every case once and only the explicit review record
  const id='room-shared'
  const notes={[id]:{status:'issue',text:'Check both screens.\n<source> & notes'},other:{text:'not from the case library'}}
  const md=reviewText(notes)
- assert.equal((md.match(/^### /gm)||[]).length,cases.length)
+ assert.equal((md.match(/^### [A-Z0-9]+-\d+ · /gm)||[]).length,cases.length)
  for(const c of cases){
   assert.ok(md.includes('#cases/'+c.id),c.id)
   assert.equal(md.includes('#try/'+c.id+'\n'),c.playable,c.id)
@@ -89,9 +90,28 @@ test('review export includes every case once and only the explicit review record
  assert.deepEqual(findCases('screens','','','issue',notes).map(c=>c.id),[id])
  assert.equal(findCases('','','','pending',notes).length,cases.length-1)
  const archive=staticCases()
+ for(const d of decisionRecords(cases)){
+  assert.ok(md.includes('#cases/rules/'+d.id),d.id)
+  assert.ok(archive.includes('id="decision-'+d.id+'"'),d.id)
+ }
  assert.equal((archive.match(/<details /g)||[]).length,cases.length)
  assert.doesNotMatch(archive,/<script|<iframe|<\/noscript/i)
  for(const c of cases)assert.ok(archive.includes('id="record-'+c.id+'"'),c.id)
+})
+test('a case keeps its own decision and evidence in both offline exports',()=>{
+ const md=reviewText(),archive=staticCases()
+ const encode=text=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+ for(const c of cases){
+  const group=areas.find(a=>a.key===c.area)
+  const changes=['basis','source','rule','reason'].filter(k=>c[k]!==group[k])
+  if(!changes.length)continue
+  const html=archive.slice(archive.indexOf('<details id="record-'+c.id+'"')).split('</details>',1)[0]
+  const text=md.slice(md.indexOf('### '+c.code+' · ')).split('\n### ',1)[0]
+  for(const key of changes){
+   assert.ok(html.includes(encode(c[key])),c.id+' HTML '+key)
+   assert.ok(text.includes(c[key]),c.id+' Markdown '+key)
+  }
+ }
 })
 test('portable reviews keep only the current case ID, valid marks and bounded plain text',()=>{
  const id='room-shared',text='Your review\n</noscript> & <b>example</b>'

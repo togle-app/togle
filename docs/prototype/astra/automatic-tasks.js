@@ -21,7 +21,7 @@ function dispatch(s,device,plan,action,record){
  state.automatic={...record,last:next.taskId,started:record.started+1}
  return {delivery:next,device,host:plan.host,request:record.id}
 }
-export function requestWork(s,device,intent,{pins=[],host,taskId}={}){
+export function requestWork(s,device,intent,{locations=[],host,taskId}={}){
  const current=intent.single&&s.tasks.find(t=>t.id===taskId&&t.host!=='phone')
  const target=current?.host||host||geniHost(s,device)
  const problem=checksAccess(s,device,target)
@@ -37,7 +37,7 @@ export function requestWork(s,device,intent,{pins=[],host,taskId}={}){
   'There are no available '+(account==='work'?'Work':'Personal')+' tasks here. Your other tasks are unchanged.'}
  const worker=profilesFor(target,account,s).find(p=>p.tool==='Codex')
  if(!worker)return {error:'There’s no available agent for these tasks on this computer.'}
- const project=pins.find(p=>p.host===target&&p.account===account)?.folder||
+ const project=locations.find(p=>p.host===target&&p.account===account)?.folder||
   s.sessions.find(x=>x.host===target&&x.account===account)?.project||'workspace'
  const items=tasks.slice(0,checkLimit).map(checkReference)
  const plan={...checkContext(s,device,target),cadence:'afterReply',account,profile:worker.id,tool:worker.tool,project,items}

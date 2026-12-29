@@ -12,7 +12,7 @@ const root = resolve(here, '../../..')
 const read = name => readFileSync(join(root, name), 'utf8')
 const uri = (filename,mime='image/png')=>'data:'+mime+';base64,'+readFileSync(join(root,filename)).toString('base64')
 const icon=uri('build/icon.svg','image/svg+xml')
-const assets={icon}
+const assets={icon,agy:uri('native/terminal/src/ui/agent_marks/antigravity-acp.png')}
 for(const id of ['geniBase','geniInner','geniOrbit','geniOuter','geniSpark','codex','claude']) assets[id]=uri('native/assets/icons/'+id+'.png')
 const output=await build({
  root:here,configFile:false,plugins:[react()],logLevel:'error',define:{__art:JSON.stringify(assets),'process.env.NODE_ENV':JSON.stringify('production')},
@@ -26,7 +26,7 @@ let css=''
 for (const [family,file] of [['Inter','inter'],['Bricolage','bricolage-grotesque']]){
  css+="@font-face{font-family:"+family+";src:url('"+uri('node_modules/@fontsource-variable/'+file+'/files/'+file+'-latin-wght-normal.woff2','font/woff2')+"') format('woff2');font-weight:100 900;font-display:swap}\n"
 }
-for(const name of ['base','mail','work','geni','small','workspace','day','planner','connections','settings','live','goals','sessions','team-chat','check-status','casebook','plans']) css+=readFileSync(join(here,name+'.css'),'utf8')+'\n'
+for(const name of ['base','mail','work','geni','small','workspace','day','planner','connections','settings','live','goals','sessions','terminal-prompt','team-chat','check-status','casebook','plans','roadmap','app-control']) css+=readFileSync(join(here,name+'.css'),'utf8')+'\n'
 const licenses=['react','react-dom','scheduler','@fontsource-variable/inter','@fontsource-variable/bricolage-grotesque'].map(name=>{
  const path='node_modules/'+name+'/LICENSE'
  return existsSync(join(root,path))?name+'\n'+read(path):''

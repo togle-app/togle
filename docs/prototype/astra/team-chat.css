@@ -198,3 +198,5 @@
 .room-input .room-error{color:var(--warn);line-height:1.25}
 .rc-chat .room-visible{max-width:calc(100% - 92px)}
 @container conversation (max-width:490px){.room-mirror{font-size:13.5px}}
+
+.rc-handoff{display:block;color:var(--muted);font-size:12px;margin:4px 0;overflow-wrap:anywhere}

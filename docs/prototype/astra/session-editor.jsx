@@ -1,6 +1,7 @@
 import React,{useEffect,useState} from 'react'
 import {computers,accounts,agentPane,canWrite,profilesFor,visible} from './model'
-import {folderKey,fullPath,sessionProjects} from './projects'
+import {ProjectField} from './project-ui'
+import {projectKey,fullPath,sessionProjects} from './projects'
 import {Btn,I,Modal,Seg,ToolMark,useDesk} from './ui'
 import {RegularSession} from './groups'
 import {currentCommand,decideCommand} from './session-state.js'
@@ -13,36 +14,39 @@ function AgentLine({x,details}){
   <span className="grow member-label"><b>{x.title}</b><small>{details||cli(x)+' · '+s.devices[x.host].name}</small></span></>
 }
 
-export function SessionEditor({project,host:defaultHost,initialMode='agent'}){
- const {s,device,pins,close,show}=useDesk()
+export function SessionEditor({project,profile:preferredProfile,host:defaultHost,initialMode='agent'}){
+ const {s,device,close,show}=useDesk()
  const [mode,setMode]=useState(initialMode)
  const [name,setName]=useState(null)
- const {sessions,folders}=sessionProjects(s,device,pins)
+ const {sessions,folders}=sessionProjects(s,device)
+ const [custom,setCustom]=useState(null)
  const [folder,pick]=useState(()=>{
-  if(project)return folderKey(project)
+  if(project)return projectKey(project)
   const candidates=defaultHost?folders.filter(p=>p.host===defaultHost):folders
   const ready=p=>canWrite(s,p.host,device)&&(initialMode==='terminal'||profilesFor(p.host,p.account,s).length)
-  return (candidates.find(ready)||candidates[0]||folders[0])?.key
+  return (candidates.find(p=>ready(p)&&p.account==='work')||candidates.find(ready)||candidates[0]||folders[0])?.key
  })
- const target=folders.find(p=>p.key===folder)
- const [selected,setProfile]=useState(()=>target&&profilesFor(target.host,target.account,s)[0]?.id)
+ const target=custom&&visible(s,device,custom.host)?{...custom,folder:custom.folder.trim()}:folders.find(p=>p.key===folder)
+ const [selected,setProfile]=useState(()=>preferredProfile||(target&&profilesFor(target.host,target.account,s)[0]?.id))
  if(!target){
-  const available=computers(s).filter(h=>visible(s,device,h)&&canWrite(s,h,device))
-  const destination=available.includes(defaultHost)?defaultHost:available[0]
   return <Modal title="New session" close={close}>
-   <p>{folder?'The chosen project is no longer available. Open a new session to choose again.':destination?'Pin a folder to start your first session.':'Choose a computer with project and terminal access.'}</p>
-   {destination?<Btn icon="folder" kind="soft" onClick={()=>show('folders',{host:destination})}>Folders on {s.devices[destination].name}</Btn>:
-    <Btn icon="both" kind="soft" onClick={()=>show('settings',{tab:'devices'})}>Devices</Btn>}
+   <p>Choose a computer with project and terminal access.</p>
+   <Btn icon="both" kind="soft" onClick={()=>show('settings',{tab:'devices'})}>Devices</Btn>
   </Modal>
  }
+ function updateCustom(next){
+  if(next.host!==target.host||next.account!==target.account)setProfile(profilesFor(next.host,next.account,s)[0]?.id)
+  setCustom(next)
+ }
  function chooseProject(key){
-  if(key===folder)return
+  if(key==='other')return updateCustom({host:target.host,account:target.account,folder:''})
   const next=folders.find(p=>p.key===key)
+  setCustom(null)
   pick(key)
-  setProfile(next&&profilesFor(next.host,next.account,s)[0]?.id)
+  if(next)setProfile(profilesFor(next.host,next.account,s)[0]?.id)
  }
  const modes=<Seg className="session-choice" label="Start with" options={[['terminal','Terminal','terminal'],['agent','Agent','bot']]} value={mode} set={setMode}/>
- return <RegularSession project={project} target={target} options={folders} sessions={sessions} chooseProject={chooseProject} shell={mode==='terminal'} title={name} setTitle={setName} chosen={selected} setProfile={setProfile}>{modes}</RegularSession>
+ return <RegularSession target={target} sessions={sessions} shell={mode==='terminal'} title={name} setTitle={setName} chosen={selected} setProfile={setProfile}>{modes}<ProjectField target={target} options={folders} choose={chooseProject} custom={custom} setCustom={updateCustom}/></RegularSession>
 }
 
 export function CommandReview({offer}){

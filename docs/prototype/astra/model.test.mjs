@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import {seed,agentPane,profilesFor,newPane,newSession,taskGroup,canWrite,linkTask,unlinkTask,prepareOutput,primaryPages,appointments,availableMail,conflict,times,visible,updateTask,scheduleDefaults} from './model.js'
 import {accountAgents,agentView,bind,briefReady,candidates,canAct,execute,inspect,repair,unbind} from './mcp.js'
 import {attention,dependencies,releaseState,watchRelease,finishRelease,mailGroup} from './attention.js'
-import {calendarPreference,defaults,folderKey,fullPath,loadPins,openProject,projectTree,savePreference,sidebar,sidebarPreference,sidebarWidth} from './projects.js'
+import {calendarPreference,defaults,folderKey,fullPath,openProject,projectTree,savePreference,sidebar,sidebarPreference,sidebarWidth} from './projects.js'
 import {routeText} from './intents.js'
 import {advanceGoal,canLinkRecap,controlGoal,goalProblem,goalProfiles,goalTask,goalVisible,isReleaseRequest,linkRecap,releasePrompt,startGoal,stepAvailable} from './goals.js'
 import {outdatedDraft,refreshReply,replyGate,setReplyDraft} from './release-drafts.js'
@@ -226,7 +226,7 @@ test('a release check prepares an updated draft without sending or duplicating t
  assert.deepEqual(s.sent,[])
  assert.deepEqual(s.agentRuns,[])
  assert.equal(s.drafts.ship,undefined)
- const req={kind:'mail',action:'send',account:'work',mailId:m.id,version:inspect(s,'work','mail').version,item:{id:'reply',account:'work',text:check().reply}}
+ const req={kind:'mail',action:'send',account:'work',mailId:m.id,follow:false,version:inspect(s,'work','mail').version,item:{id:'reply',account:'work',text:check().reply}}
  assert.ok(execute(s,req))
  assert.equal(mailGroup(s,m,'desk'),'Waiting on others')
  assert.ok(!keys().includes('mail-ship'))
@@ -356,9 +356,9 @@ test('a folder starts a single shell or agent on its host without creating a tas
  assert.equal(agentPane(vps).profile,request.profile)
  assert.equal(vps.taskId,undefined)
  assert.equal(s.tasks.length,count)
- const tree=projectTree(defaults,s.sessions,'vps')
+ const tree=projectTree(s.sessions,'vps')
  assert.deepEqual(tree[0].sessions.map(x=>x.id),['two','api'])
- assert.equal(tree[0].pinned,true)
+ assert.ok(tree.every(g=>g.sessions.length&&!('pinned' in g)))
  assert.ok(tree.every(g=>g.host==='vps'))
  assert.equal(openProject(s,defaults[0],request,'desk'),null)
  assert.equal(openProject(s,defaults[1],{title:' '},'desk'),null)
@@ -443,7 +443,7 @@ test('the sidebar snaps to icons and leaves room for the workspace',()=>{
  assert.equal(sidebarWidth(1000),sidebar.max)
 })
 
-test('the sidebar width, independent calendar choices and pinned folders survive reopening the preview',()=>{
+test('sidebar width and independent calendar choices survive reopening the preview',()=>{
  const old=Object.getOwnPropertyDescriptor(globalThis,'localStorage')
  const prefs=new Map()
  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:k=>prefs.get(k),setItem:(k,v)=>prefs.set(k,v)}})
@@ -461,10 +461,6 @@ test('the sidebar width, independent calendar choices and pinned folders survive
   savePreference('calendar.phone','week')
   assert.equal(calendarPreference('desk'),'agenda')
   assert.equal(calendarPreference('phone'),'week')
-  savePreference('projects',[defaults[1]])
-  assert.deepEqual(loadPins(),[defaults[1]])
-  savePreference('projects',[{}])
-  assert.deepEqual(loadPins(),defaults)
  }finally{
   if(old)Object.defineProperty(globalThis,'localStorage',old)
   else delete globalThis.localStorage

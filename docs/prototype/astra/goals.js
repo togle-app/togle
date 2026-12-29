@@ -76,12 +76,18 @@ export function advanceGoal(s,id,phase){
   ...(review?['git diff 3bf18a2..b61c0de','✓ Tokyo  ✓ Berlin  ✓ New York']:['src/reports/export.ts · report time zone','pnpm test export · 18 passed, 0 failed']),answer
  ]:[answer]
  updateTask(s,task.id,{status:review&&!g.release?'ready':'done',progress:null,answer})
+ if(g.release){
+  const x=taskGroup(s,task),p=agentPane(x)
+  task.report={session:x.id,profile:p.profile,tool:p.type,host:x.host,project:x.project,
+   branch:s.release.branch,revision:'b61c0de',checkedAt:'9:15 AM',...(review?{reviewed:true}:{tests:18})}
+ }
  if(review){
   g.phase=g.release?'checks':'ready'
   if(g.release){
    s.release.failed=false
    s.release.version++
-   s.release.revision='b61c0de'
+   s.release.revision=task.report.revision
+   delete s.release.reportRevision
    s.release.checkedAt='9:15 AM'
    updateTask(s,'api',{status:'working',answer:null,progress:'47 of 48 checks passed. Rechecking the CSV export on staging…'})
    watchRelease(s,g.device)
@@ -190,6 +196,7 @@ export function addChecklistTask(s,device,item,source){
  }
  const task={id,title:title.trim(),prompt:prompt?.trim()||'',host,account,status:'todo',time:'now'}
  if(item.link)task.link=item.link
+ if(item.requestKey)task.requestKey=item.requestKey
  if(item.meeting)task.meeting=item.meeting
  s.tasks.unshift(task)
  return true

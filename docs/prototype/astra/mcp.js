@@ -1,8 +1,14 @@
+import {sourceId} from './work-evidence.js'
+import {stagingStamp} from './release-report.js'
+import {withResult,proofStamp} from './work-evidence.js'
+import {phoneCopy} from './result-copy.js'
+import {profileSnapshot} from './profile-labels.js'
 // Offline simulation. The profile owns its MCP tools and the source identity.
 // A binding is a specific device, CLI profile and verified resource, never a display name.
+import {recordReply} from './follow-up.js'
 import {historyShared,hostAccess,phoneAssistants} from './host-geni.js'
 import {phoneMember} from './access.js'
-import {roomVisible} from './team-chat.js'
+import {roomVisible,roomWriter} from './team-chat.js'
 import {serviceAllowed,inboxKinds} from './account-scope.js'
 export {serviceAllowed,inboxKinds}
 import {canEditJob,jobVisible} from './scheduled-job.js'
@@ -152,6 +158,23 @@ export function inboxItems(s){
  return inboxKinds.flatMap(k=>readFeed(s,k)).sort((a,b)=>inboxTime(b)-inboxTime(a))
 }
 
+// Retain prior questions locally when the same agent keeps some of its tools.
+// A prior assignment can be read on its owner only. It cannot answer, provide
+// context to a new turn, or be forwarded to the replacement agent or phone.
+function earlierQuestions(s){
+ const history={}
+ for(const r of accountRecipients(s,'desk','inbox')){
+  if(!r.ready||r.host!=='pc')continue
+  const rows=Object.entries(s.accountChats||{}).flatMap(([key,chat])=>{
+   if(key===r.chatKey||chat.expires||chat.owner!==r.owner||
+    !r.inputs.some(i=>!i.issue&&chat.inputs?.some(old=>old.kind===i.kind&&old.version===i.version&&old.source===i.source)))return []
+   return chat.turns.map(t=>({id:t.id,text:t.text}))
+  })
+  if(rows.length)history[r.key]=rows
+ }
+ return history
+}
+
 // This is an explicit direct address, distinct from filtering the coordinator
 // to one account. Split tool assignments must never pick a host by accident.
 export function accountRecipients(s,device,page){
@@ -179,7 +202,7 @@ export function accountRecipients(s,device,page){
    const grant=device==='phone'?[s.membership.version,grants.geniVersion||0,grants[calendar?'calendarVersion':'inboxVersion']||0,grants.historyVersion||0]:null
    const ticket=JSON.stringify([key,device,grant,temporary])
    const ready=row.access==='online'&&!row.inputs.some(i=>i.issue==='identity')&&row.inputs.some(i=>!i.issue)
-   rows.push({...row,key,temporary,ticket,chatKey:temporary?ticket:key,split:groups.size>1,ready})
+   rows.push({...row,owner:identity,key,temporary,ticket,chatKey:temporary?ticket:key,split:groups.size>1,ready})
   }
  }
  return rows
@@ -208,12 +231,23 @@ export function postAccountQuestion(s,device,ref,id,text,now=Date.now()){
  const chat=s.accountChats[r.chatKey]
  const turns=chat&&(!chat.expires||now<chat.expires)?chat.turns:[]
  if(turns.some(t=>t.id===id))return false
- s.accountChats[r.chatKey]={page:r.page,turns:[...(r.temporary?turns.slice(-5):turns),{id,text:text.trim()}],
+ s.accountChats[r.chatKey]={page:r.page,owner:r.owner,inputs:r.inputs,turns:[...(r.temporary?turns.slice(-5):turns),{id,text:text.trim()}],
   expires:r.temporary?now+20*60*1000:null}
  return true
 }
 export function agentView(s,device='desk'){
- const view={...s,viewer:device,inbox:undefined,accountChats:sharedAccountChats(s,device)}
+ const other=device==='desk'?'phone':'desk'
+ const draftHolds=s.sessions.filter(x=>!!s.drafts[[other,x.id,x.tabs[0]?.id].join(':')]?.trim()&&
+  phoneMember(s)&&s.grants[x.host]?.terminal&&s.grants[x.host]?.tasks&&s.live.phone).map(x=>x.id)
+ const view={...s,profiles:profileSnapshot(s,device),draftHolds,viewer:device,inbox:undefined,accountChats:sharedAccountChats(s,device)}
+ if(device==='phone'){delete view.earlier;delete view.ruleFiles;delete view.privateNotes;delete view.releaseReviews;view.resultCopy=phoneCopy(s)}
+ view.composeDrafts=Object.fromEntries(Object.keys(s.bindings).flatMap(id=>{
+  const key=device+':compose:'+id
+  return s.composeDrafts?.[key]&&s.composeDrafts[key].scope===writeReview(s,device,id,'mail')?[[key,s.composeDrafts[key]]]:[]
+ }))
+ view.promptRefs=Object.fromEntries(Object.entries(s.promptRefs||{}).filter(([key])=>key.startsWith(device+':')))
+ if(device==='desk')view.earlierQuestions=earlierQuestions(s)
+ else delete view.earlierQuestions
  // Sent excerpts are part of the task. A pending excerpt belongs only
  // to its author and requires continuing access to that conversation.
  view.taskQuotes=Object.fromEntries(Object.entries(s.taskQuotes||{}).filter(([key])=>{
@@ -248,17 +282,26 @@ export function agentView(s,device='desk'){
    access[account][kind]=route.ready?route:null
   }
  }
- const inbox=inboxItems(view),events=readFeed(view,'cal')
+ const inbox=inboxItems(view).map(m=>withResult(view,m,device)),events=readFeed(view,'cal')
  Object.assign(view,{access,inbox,mail:inbox.filter(m=>kindOf(m)==='mail'),events})
  if(device==='desk')return view
+ delete view.appActions
+ delete view.channelReads
+ delete view.draftEvidence
+ delete view.stagingRequest
+ delete view.talkReceipts
+ if(s.talkLog)view.talkLog=s.talkLog.filter(m=>{
+  const visible=id=>s.sessions.some(x=>x.id===id&&phoneMember(s)&&s.grants[x.host]?.tasks&&s.grants[x.host]?.terminal)
+  return visible(m.from)&&visible(m.to)
+ }).map(({id,from,to,sender,target,user,state,request,reply,channel,duplicate})=>({id,from,to,sender,target,user,state,request,channel,duplicate,reply:state==='done'?reply:undefined}))
  delete view.pendingSourceSetup
  delete view.accountTerminals
  // Membership and input access are independent. Exclude the owner's
  // earlier discussions, private replies and the agent's delivery context.
  view.rooms=(s.rooms||[]).filter(r=>roomVisible(s,device,r)).map(({prior,seen,pending,...r})=>{
   if(pending){
-   const {mark,context,...safe}=pending
-   r.pending=s.grants.pc?.terminal?safe:{id:safe.id,stage:'restricted'}
+   const {mark,context,original,returned,...safe}=pending
+   r.pending=roomWriter(s,device,r)?safe:{id:safe.id,stage:'restricted'}
   }
   return r
  })
@@ -275,9 +318,9 @@ export function agentView(s,device='desk'){
  }))
  const subset=(record,ids)=>Object.fromEntries(Object.entries(record||{}).filter(([key])=>ids.has(key)))
  const call=s.call&&eventIds.has(s.call.id)?{id:s.call.id,device:s.call.device}:null
- const roomDrafts=view.rooms.map(r=>device+':room:'+r.id+':'+r.version+':')
+ const roomDrafts=view.rooms.filter(r=>roomWriter(s,device,r)).map(r=>device+':room:'+r.id+':')
  const drafts=Object.fromEntries(Object.entries(s.drafts).filter(([key])=>key.startsWith(device+':room:')?
-  roomDrafts.some(prefix=>key.startsWith(prefix)):inboxIds.has(key)||key.startsWith(device+':')))
+  roomDrafts.some(prefix=>key.startsWith(prefix)):(inboxIds.has(key)&&!(s.stagingRequest&&key==='csv'))||key.startsWith(device+':')))
  const assistants=phoneAssistants(view)
  const temporaryExpiry=Math.min(...Object.values(s.assistants).map(a=>a.transient?.expires??Infinity),...Object.values(view.accountChats).map(a=>a.expires??Infinity))
  const sharedIds=new Set(Object.keys(s.sharedBriefs||{}).filter(id=>eventIds.has(id)&&briefStatus(view,device,id).shared))
@@ -300,8 +343,11 @@ export function agentView(s,device='desk'){
  if(!inboxIds.has('ship')){
   delete release.draftBase
   delete release.draftVersion
+  delete release.followUp
+  delete release.reminderDue
   release.watch=null
  }
+ delete release.deployment
  const {tier,online,ending}=s.plan
  return {...view,plan:{tier,online,ending},assistants,temporaryExpiry,call,checksDeferred:!!s.call,localNotes:{},meetingHistory:[],lastMeeting:null,liveAI:null,sources:{},
   threads:s.threads.filter(ref=>validThread(view,device,ref)),
@@ -343,8 +389,21 @@ export function writeReview(s,device,account,kind,mailId){
   if(!m||m.summaryOnly||kind!=='cal'&&kindOf(m)!==kind)return null
   const source=inspect(s,account,kindOf(m))
   if(!allowed(source))return null
-  review.push(scope(source),mailId,m.who,m.subject,m.channel)
+  review.push(scope(source),mailId,m.who,m.subject,m.channel,m.body)
+  if(kind!=='cal'&&['csv','bug-218'].includes(mailId)){
+   const proof=proofStamp(s,m,device)
+   if(s.draftEvidence?.[mailId]&&s.draftEvidence[mailId]!==proof)return null
+   review.push(proof)
+   if(mailId==='csv'&&s.stagingRequest){
+    const {id,stamp,destination,calendar}=s.stagingRequest
+    const cal=inspect(s,'work','cal')
+    if(device!=='desk'||!allowed(cal)||s.release.meetings.indexOf(id)<0||!stamp||
+       stamp!==stagingStamp(s,id)||destination!==sourceId(m)||calendar!==cal.version)return null
+    review.push(stamp,calendar)
+   }
+  }
   if(kind!=='cal')review.push(s.drafts[mailId],s.replies[mailId]?.length)
+  if(mailId==='ship'&&kind==='mail')review.push(!!s.release.followUp)
  }
  return JSON.stringify(review)
 }
@@ -357,19 +416,29 @@ export function execute(s,request){
  const review=writeReview(s,device,account,kind,source)
  if(!review||(device==='phone'||request.review!==undefined)&&request.review!==review)return false
  const rows=s.data[r.tool.source]
+ if(kind!=='cal'&&s.draftEvidence?.[mailId]&&proofStamp(s,inboxItems(s).find(m=>m.id===mailId),device)!==s.draftEvidence[mailId])return false
  const record={agent:r.id,host:r.host,profile:r.profile,account,kind,tool:r.tool.name,action,id:item.id}
  if(kind!=='cal'&&(typeof item.text!=='string'||!item.text.trim()||s.agentRuns.some(run=>run.account===account&&run.kind===kind&&run.id===item.id)))return false
  if(kind==='mail'&&action==='send'){
   if(mailId&&!rows.some(m=>m.id===mailId&&m.account===account&&kindOf(m)===kind))return false
+  if(mailId==='ship'&&request.evidence!=null&&(request.evidence!==s.release.version||request.watchAtReview!==!!s.release.watch))return false
+  if(!mailId&&s.composeDrafts){
+   const key=device+':compose:'+account,draft=s.composeDrafts[key]
+   if(draft&&draft.to===item.to&&draft.subject===item.subject&&draft.text===item.text)delete s.composeDrafts[key]
+  }
   s.sent.unshift({...item,via:r.id})
   if(mailId){
    if(mailId==='ship'&&s.release){
-    s.release.watch=null
-    delete s.release.draftVersion
-    delete s.release.draftBase
+    recordReply(s,request.follow!==false)
    }
-   s.replies[mailId]=[...(s.replies[mailId]||[]),item.text]
+   const sent=mailId==='csv'&&s.stagingRequest?{purpose:'question',text:item.text}:item.text
+   s.replies[mailId]=[...(s.replies[mailId]||[]),sent]
    delete s.drafts[mailId]
+   if(s.draftEvidence)delete s.draftEvidence[mailId]
+   if(mailId==='csv'&&s.stagingRequest){
+    s.recaps[s.stagingRequest.id].requested=true
+    delete s.stagingRequest
+   }
    s.seen[mailId]=true
   }
  }else if(['slack','jira'].includes(kind)&&action===replyAction[kind]){
@@ -378,6 +447,7 @@ export function execute(s,request){
   record.thread=mailId
   s.replies[mailId]=[...(s.replies[mailId]||[]),item.text]
   delete s.drafts[mailId]
+   if(s.draftEvidence)delete s.draftEvidence[mailId]
   s.seen[mailId]=true
  }else if(kind==='cal'&&['create','update'].includes(action)){
   const i=rows.findIndex(e=>e.id===item.id)

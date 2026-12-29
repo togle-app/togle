@@ -1,11 +1,33 @@
 // Sessions are ordinary CLI or shell workspaces. Rooms refer to them by id.
-import {agentPane,canWrite,profilesFor,taskGroup,uid,visible} from './model.js'
+import {agentPane,canWrite,newSession,profilesFor,taskGroup,uid,visible} from './model.js'
 import {hostAccess} from './host-geni.js'
 import {goalVisible,releaseGoal,taskStatus} from './goal-access.js'
 
 export const sessionById=(s,id)=>s.sessions.find(x=>x.id===id)
-export const sessionVisible=(s,device,x)=>!!x&&visible(s,device,x.host)
-export const agentReady=(s,x)=>!!x&&!!agentPane(x)&&profilesFor(x.host,x.account,s).some(p=>p.id===agentPane(x).profile&&p.tool===agentPane(x).type)
+// The native host also has to verify the provider lock at resume time.
+export function savedSource(s,device,x){
+ if(device!=='desk'||s.viewer==='phone'||!x||x.host!=='pc'||!canWrite(s,x.host,device)||
+    x.location!=='saved'||!x.project||sessionById(s,x.id))return null
+ const p=profilesFor(x.host,x.account,s).find(p=>p.id===x.profile&&p.tool===x.tool)
+ if(!p)return null
+ return JSON.stringify([x.id,x.host,x.tool,x.profile,p.generation,x.project,x.account,x.version])
+}
+export function continueSaved(s,device,id,source){
+ const x=s.earlier?.find(t=>t.id===id)
+ if(!source||savedSource(s,device,x)!==source)return false
+ const session=newSession(id,x.title,x.host,x.tool,x.account,x.project,undefined,x.profile,s)
+ if(!session)return false
+ session.tabs[0].log.push({cmd:x.request,lines:[x.answer]})
+ s.sessions.unshift(session)
+ s.earlier=s.earlier.filter(t=>t.id!==id)
+ return true
+}
+// The host supplies the archive flag. An archive is a separate history, never
+// a source of active rows, search results, attention counts or destinations.
+export const sessionVisible=(s,device,x)=>!!x&&!x.archived&&visible(s,device,x.host)
+export const archivedOn=(s,device,host)=>visible(s,device,host)
+ ?s.sessions.filter(x=>x.host===host&&x.archived===true):[]
+export const agentReady=(s,x)=>!!x&&!x.frozen&&!!agentPane(x)&&profilesFor(x.host,x.account,s).some(p=>p.id===agentPane(x).profile&&p.tool===agentPane(x).type)
 // native/host/src/server/geni_work/review.rs uses a single-use, 15-minute review.
 export const reviewLifetime=15*60*1000
 

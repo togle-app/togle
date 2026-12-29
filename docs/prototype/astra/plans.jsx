@@ -4,14 +4,13 @@ import {hasPro,missingReports,planStatus,restoreReports,serviceReady,setSync,wai
 import {planAction,signIn} from './access.js'
 
 const offers={
- monitor:['Keep watching while you’re away','Pro can follow checks and deployments on services you choose, even when your laptop sleeps. Local agents still need an awake computer.','Continue locally'],
  live:['Ask privately during a call','Pro can answer questions using the meeting and project details you select. Live answers need a separate AI connection. You can keep taking notes for free.','Back to meeting'],
  studio:['Use Togle Microphone','Pro includes Studio microphone cleanup. You can keep using your physical microphone with Free.','Keep current input'],
  remote:['Reach your agents remotely','Pro connects your devices through Togle. Each computer must be online and you choose what to share. Local work stays free.','Continue locally'],
- history:['Back up your history','Pro can sync report history across computers. Your local records stay on this computer on either plan.','Keep history local']
+ history:['Back up scheduled reports','Pro can sync scheduled reports across computers when you opt in. Your local records stay on this computer on either plan.','Keep history local']
 }
-const free=['Local sessions, chat and terminal','Rooms and local schedules','Inbox, calendar and meeting prep','Transcripts, recaps and local history']
-const extras=['Hosted monitoring and deadline alerts','Remote access to online devices','Private live answers and Togle Studio','History backup and sync']
+const free=['Local sessions, chat and terminal','Rooms, local checks and schedules','Inbox, calendar and meeting prep','Transcripts, recaps and local history']
+const extras=['Remote access to online devices','Private live meeting answers','Studio microphone cleanup','Optional scheduled report sync']
 
 function PlanCard({pro,active}){
  return <section className={'offer-card'+(pro?' paid':'')}>
@@ -49,11 +48,11 @@ export function PlanDialog({feature,close}){
    {offer?<><div className="row"><Orb s={22}/><strong>Togle Pro · $8 USD / month proposed</strong></div><p>{offer[1]}</p></>:
     <div className="offer-grid"><PlanCard active={!pro}/><PlanCard pro active={pro}/></div>}
    {signed&&!online?<p className="warning">Managed features are paused. Keep using local sessions, drafts and schedules.</p>
-    :confirm?<p className="warning">At the end of the period, remote access, hosted watches, sync, Studio and live answers stop. Your local work and history stay available.</p>
+    :confirm?<p className="warning">At the end of the period, remote access, report sync, Studio and live answers stop. Your local work and history stay available.</p>
     :pro?<p>{ending?'Renewal is off. Pro remains available through the current period.':'Pro is active in this sample workspace.'}</p>
     :!message&&<p>{joined?'You’re on the Pro waitlist. Your plan is still Free.':signed?'Join the waitlist for a launch email. Your plan stays Free.':'Sign in to join the Pro waitlist. Use Free without signing in.'}</p>}
    {message&&<div className="offer-result" role="status">{message}</div>}
-   <small>Sample only · No email or payment. Prices in USD. Both plans use your own AI accounts. Provider charges may apply.</small>
+   <small>Sample only · No email or payment. Pro is per person, in USD. No AI credits included. Your provider’s fees and limits apply.</small>
    {!offer&&signed&&!confirm&&online&&<div className="sample-actions">
     <small>Preview controls</small>
     {!pro?<Btn kind="text" onClick={()=>act('preview','Previewing Pro. No subscription was purchased.')}>Preview Pro</Btn>:
@@ -78,7 +77,7 @@ export function AccountPlan(){
   <div className="setting-row"><Orb s={26}/><div className="grow"><b>{name}</b><small>{state}</small></div>
    {device==='desk'?<Btn kind="soft" onClick={()=>show('plan')}>{pro?'Manage plan':'Compare plans'}</Btn>:<small>Manage on desktop</small>}</div>
   {device==='desk'&&<>
-   <div className="setting-row"><div className="grow"><b>History backup & sync</b><small>{!pro?'Local history stays on this computer.':sync?ready&&s.live.pc?'Sync on · '+backup.length+(backup.length===1?' report saved':' reports saved'):'Sync paused until reconnected':'Off · Your reports stay local.'}</small></div>
+   <div className="setting-row"><div className="grow"><b>Scheduled report backup & sync</b><small>{!pro?'Local history stays on this computer.':sync?ready&&s.live.pc?'Sync on · '+backup.length+(backup.length===1?' report saved':' reports saved'):'Sync paused until reconnected':'Off · Your reports stay local.'}</small></div>
     <Btn kind="text" onClick={()=>pro?setReview(!review):show('plan',{feature:'history'})}>{pro?review?'Hide details':'Review sync':'See options'}</Btn></div>
    {pro&&review&&<div className="offer-body sync-review">
     <p>Sync scheduled report titles, times, results and summaries from this computer. Prompts, terminal output and meeting notes stay private.</p>

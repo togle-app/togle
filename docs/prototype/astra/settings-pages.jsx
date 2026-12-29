@@ -1,3 +1,4 @@
+import {UpdateState,Scripts} from './roadmap-tools.jsx'
 import {setMeetingAI} from './live.js'
 import {AccountPlan} from './plans.jsx'
 import {hasPro} from './plans.js'
@@ -65,7 +66,7 @@ export function Account({open}){
  return <div className="settings-rows">
  <div className="block"><Row title="Alex Morgan" mark={<Avatar who="alex" size={36}/>} note={shared.signedIn?'alex@northstar.example · Togle account':'Signed out in preview'}>
  {device==='desk'&&(shared.signedIn?<Confirm name="Sign out" action="Sign out of device group" onClick={()=>change(d=>signIn(d,device,false))}/>:<Btn kind="soft" onClick={()=>change(d=>signIn(d,device,true))}>Sign in</Btn>)}</Row>
- {device==='desk'&&<small>{hasPro(s)?'Signing out stops remote access and hosted watches. Local work stays here.':'Your sessions, schedules and history work without signing in.'}</small>}</div>
+ {device==='desk'&&<small>{hasPro(s)?'Signing out stops managed remote access and report sync. Local work stays here.':'Your sessions, schedules and history work without signing in.'}</small>}</div>
  <AccountPlan/>
  <Group name="Live meeting AI">
  {device==='desk'?<>
@@ -144,7 +145,7 @@ export function Assistant({open}){
  </Group>
  <Group name="Workspaces & access">
  <Row title="Work and Personal" note="Each account uses its own agent and tools."><Btn kind="text" onClick={()=>open('accounts')}>Connected tools</Btn></Row>
- <Pref shared title="Worker access" note="Messages and invitations always require review." id="worker" options={['Ask first','Read only']}/>
+ <Pref shared title="Worker access" note="Email replies and calendar invitations need your review." id="worker" options={['Ask first','Read only']}/>
  <Row title="Phone access"><Btn kind="text" onClick={()=>open('devices')}>Devices</Btn></Row>
  </Group></div>
 }
@@ -157,9 +158,8 @@ export function TerminalSettings(){
  <Pref title="Sort tasks by subject" id="bySubject" note="Group related items in your open tasks."/>
  </Group>
  <Group name="Terminal">
- <Row title="Text size"><div className="row"><Btn kind="outline" label="Smaller text" disabled={local.terminalSize<=11} onClick={()=>save('terminalSize',local.terminalSize-1)}>−</Btn><b>{local.terminalSize} px</b><Btn kind="outline" label="Bigger text" disabled={local.terminalSize>=21} onClick={()=>save('terminalSize',local.terminalSize+1)}>+</Btn></div></Row>
+ <Row title="Text size" note="Only on this device"><div className="row"><Btn kind="outline" label="Smaller text" disabled={local.terminalSize<=11} onClick={()=>save('terminalSize',local.terminalSize-1)}>−</Btn><b>{local.terminalSize} px</b><Btn kind="outline" label="Bigger text" disabled={local.terminalSize>=21} onClick={()=>save('terminalSize',local.terminalSize+1)}>+</Btn></div></Row>
  <div className="type-preview" style={{fontSize:local.terminalSize}}><span>PS storefront&gt;</span> git status<br/>On branch build</div>
- <Row title="Terminal groups" note="Start a shell or agent from a pinned folder."><Btn kind="text" onClick={()=>go('agents')}>Sessions</Btn></Row>
  </Group></div>
 }
 
@@ -214,8 +214,9 @@ export function Keys(){
  <Group name="Desktop shortcuts">
  {Object.entries(local.keys).map(([name,k])=><Row title={name} key={name}><button className="btn outline" aria-label={'Change '+name} onKeyDown={editing===name?capture:undefined} onClick={()=>{set(editing===name?'':name);report('')}} onBlur={()=>{set('');report('')}}>{editing===name?'Press keys…':k}</button></Row>)}
  {error&&<small role="alert">{error}</small>}</Group>
+ <Scripts/>
  <Group name="Inside Togle">
- {[[keyName+' K','Search and commands'],['Alt G','Ask Geni'],['Alt 1–6','Today, Tasks, Sessions, Inbox, Calendar, Devices'],['Esc','Close panel or leave focus mode'],[keyName+' Shift P','Commands in terminal'],[keyName+' Shift D','Split right'],[keyName+' Shift E','Split down'],[keyName+' Shift M','Focus terminal'],[keyName+' Shift F','Find in terminal'],['↑ / ↓','Command history']].map(([key,name])=><Row key={key} title={name}><kbd>{key}</kbd></Row>)}
+ {[[keyName+' K','Search and commands'],['Alt G','Ask Geni'],['Alt 1–6','Today, Tasks, Sessions, Inbox, Calendar, Devices'],['Esc','Close panel or leave focus mode'],[keyName+' Shift P','Commands in terminal'],[keyName+' Shift D','Split right'],[keyName+' Shift E','Split down'],[keyName+' Shift M','Focus terminal'],[keyName+' Shift F','Find in terminal'],['%','Find an agent, folder or profile'],['Tab','Insert the selected mention'],['Shift Enter','New line in the agent prompt'],[keyName+' A','Select the whole draft'],['↑ / ↓','Suggestions or command history']].map(([key,name])=><Row key={key} title={name}><kbd>{key}</kbd></Row>)}
  </Group><small>Desktop key assignments are simulated. Browser shortcuts may take precedence.</small></div>
 }
 
@@ -225,6 +226,7 @@ export function Updates(){
  return <div className="settings-rows"><Group name="Software updates">
  <Row title={device==='phone'?'Togle for Android':'Togle Native Dev'} note="Astra · Preview build"><I n="checkCircle"/></Row>
  <Pref title="Install updates" options={device==='phone'?['Ask me','Automatically']:['On quit','When idle','Ask me']} id="updates"/>
- <Row title="Update check" note={local.checked?'Up to date in this preview.':'No checks yet.'}><Btn kind="soft" onClick={()=>save('checked',true)}>{local.checked?'Check again':'Check now'}</Btn></Row>
+ <Row title="Update check" note={local.checked?'Sample check complete.':'No checks yet.'}><Btn kind="soft" onClick={()=>save('checked',true)}>{local.checked?'Check again':'Check now'}</Btn></Row>
+ {device==='desk'&&local.checked&&<UpdateState/>}
  </Group><small>Checking here simulates a result. Your installed app stays open.</small></div>
 }

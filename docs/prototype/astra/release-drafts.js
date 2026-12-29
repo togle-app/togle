@@ -1,3 +1,5 @@
+import {mailProof,proofStamp} from './work-evidence.js'
+import {inboxItems} from './mcp.js'
 // Keep the evidence behind generated text when the editor changes, closes or reopens.
 // A refresh is explicit. Do not replace a user's changes in the background.
 import {findThread,logThread,threadRef} from './mcp.js'
@@ -5,6 +7,17 @@ export function setReplyDraft(s,id,text,version,base){
  if(text.trim()&&!s.drafts[id]?.trim()){
   const ref=threadRef(s,'inbox',id)
   if(findThread(s,ref)||version!=null)logThread(s,ref,'draft','Reply draft started')
+ }
+ if(['csv','bug-218'].includes(id)){
+  const m=inboxItems(s).find(item=>item.id===id)
+  if(!text.trim()||!s.drafts[id]){
+   delete s.draftEvidence?.[id]
+   if(id==='csv')delete s.stagingRequest
+  }
+  if(m&&text&&mailProof(s,m)?.draft===text){
+   if(id==='csv')delete s.stagingRequest
+   ;(s.draftEvidence??={})[id]=proofStamp(s,m,'desk')
+  }
  }
  s.drafts[id]=text
  if(id!=='ship')return
@@ -14,6 +27,18 @@ export function setReplyDraft(s,id,text,version,base){
  }else if(version!=null){
   s.release.draftVersion=version
   s.release.draftBase=base??text.split('\n\n')[1]
+ }
+}
+
+// Undo must restore the original evidence, even after a source update.
+export function restoreReplyDraft(s,id,previous){
+ const text=previous.drafts[id]||''
+ setReplyDraft(s,id,text,previous.release.draftVersion??null,previous.release.draftBase)
+ if(previous.draftEvidence?.[id])(s.draftEvidence??={})[id]=previous.draftEvidence[id]
+ else if(previous.viewer!=='phone')delete s.draftEvidence?.[id]
+ if(id==='csv'&&previous.viewer!=='phone'){
+  if(previous.stagingRequest)s.stagingRequest=previous.stagingRequest
+  else delete s.stagingRequest
  }
 }
 

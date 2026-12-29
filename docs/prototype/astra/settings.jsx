@@ -1,3 +1,5 @@
+import {phrase,PairPhone,NetworkExample} from './roadmap-tools.jsx'
+import {useSetup} from './app-control.jsx'
 import React,{useState} from 'react'
 import {changeMembership,phoneMember} from './access.js'
 import {serviceReady} from './plans.js'
@@ -37,9 +39,10 @@ export function Settings({tab,host,add}){
 }
 
 function DeviceEditor({target,cancel,finish}){
- const {s,device,change,setPins}=useDesk()
+ const {s,device,change}=useDesk()
  const [kind,setKind]=useState('computer')
  const [name,rename]=useState(target?s.devices[target].name:'')
+ const [verify,review]=useState(null)
  const phone=!target&&kind==='phone'
  const id=target||(phone?'phone':null)
  const problem=phone&&s.membership.paired?'The preview already has a paired phone. Remove it before pairing another.':deviceNameProblem(s,id,name)
@@ -51,14 +54,24 @@ function DeviceEditor({target,cancel,finish}){
    const version=s.membership.version
    if(change(d=>!deviceNameProblem(d,'phone',name)&&changeMembership(d,device,'invite',version)&&renameDevice(d,device,'phone',name)))finish('phone')
   }else{
-   const key=change(d=>addComputer(d,device,name))
+   if(!verify)return review({name,version:s.membership.version})
+   const key=change(d=>d.membership.version===verify.version&&d.prefs.shared.signedIn&&verify.name===name&&addComputer(d,device,name))
    if(!key)return
-   setPins(old=>[...old,{host:key,folder:'workspace',account:'work'}])
    finish(key)
   }
  }
+ if(verify)return <div className="settings-rows device-editor">
+  <h3>Approve {verify.name}</h3><p>Compare <b>{phrase(verify.version+1)}</b> with the code on the other computer. Approve only if you started this request.</p>
+  <div className="rmp-card"><b>Other computer · Sample screen</b><span>{verify.name} · {phrase(verify.version+1)}</span></div>
+  <p>Paired desktops can open this computer’s sessions and type in its terminals. Your phone gets no access. Mail and calendars stay disconnected.</p>
+  <div className="row wrap"><Btn kind="outline" onClick={()=>review(null)}>Doesn’t match</Btn><Btn kind="primary" disabled={!!problem||s.membership.version!==verify.version} onClick={save}>Approve computer</Btn></div>
+ </div>
  return <div className="settings-rows device-editor">
   <h3>{target?'Rename device':'Add device'}</h3>
+  {!target&&!name&&(!s.membership.paired||!Object.values(s.devices).some(d=>d.name==='Work laptop'))&&<div className="rmp-card"><b>Found on your account</b><small>Select a device to review its access.</small>
+   <div className="row wrap">{!s.membership.paired&&<Btn icon="phone" kind="soft" onClick={()=>{setKind('phone');rename(s.devices.phone.name)}}>Use my phone</Btn>}
+    {!Object.values(s.devices).some(d=>d.name==='Work laptop')&&<Btn icon="monitor" kind="soft" onClick={()=>{setKind('computer');rename('Work laptop')}}>Work laptop</Btn>}</div>
+  </div>}
   {!target&&<Seg className="session-choice" label="Device type" options={[['computer','Computer','monitor'],['phone','Phone','phone']]} value={kind} set={mode=>{setKind(mode);rename('')}}/>}
   <p>{target?'This changes the label everywhere in this preview. Sessions and tasks stay on the same device.':phone?'Review the phone on both screens. You choose what to share after pairing.':'Give the computer a name. It starts with its own projects and sessions. Your current work stays here.'}</p>
   <Field title="Device name"><input data-start autoFocus aria-label="Device name" maxLength={36} value={name} placeholder={phone?'For example, Personal phone':'For example, Work laptop'} onChange={e=>rename(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)save()}}/></Field>
@@ -69,7 +82,7 @@ function DeviceEditor({target,cancel,finish}){
 }
 
 function Access({host,add}){
- const {s,device,change,show,go,notify,pins}=useDesk()
+ const {s,device,change,show,go,notify}=useDesk()
  const [picked,select]=useState(host||'pc')
  const [step,preview]=useState(add?'add':'')
  const devices=deviceList(s)
@@ -82,7 +95,7 @@ function Access({host,add}){
  const locked=value=>device==='phone'||!s.prefs.shared.signedIn||!ready&&!value
  const plan=()=>show('plan',{feature:'remote'})
  function pair(action){
-  if(!change(d=>changeMembership(d,device,action,version)))return
+  if(action!=='paired'&&!change(d=>changeMembership(d,device,action,version)))return
   preview(action==='cancel'?'rejected':action==='approve'?'paired':action==='remove'?'removed':'')
   select('pc')
  }
@@ -94,12 +107,8 @@ function Access({host,add}){
  {device==='desk'&&<Row title={devices.length===1?'One computer':devices.length+' devices'} note={!ready&&devices.length>1?'Remote access is paused. Work stays on each computer.':!s.live.pc?'Reconnect the managing computer to add devices.':'Add a computer for more sessions or pair a phone for remote access.'}>
   <Btn kind="soft" disabled={!s.live.pc||pending} icon="plus" onClick={()=>ready?preview('add'):plan()}>Add device</Btn>
  </Row>}
- {pending&&device==='desk'&&<div className="reviewbox rows">
-  <b>{s.devices.phone.name} · Phone</b>
-  <p>Confirm this name on the phone before granting access. Sharing starts off.</p>
-  <div className="row wrap"><Btn kind="outline" disabled={!manager} onClick={()=>pair('cancel')}>Doesn’t match</Btn><Btn kind="primary" disabled={!manager||!ready||!s.live.phone} onClick={()=>pair('approve')}>Approve phone</Btn></div>
-  {!s.live.phone&&<small>Reconnect the phone before approving.</small>}
- </div>}
+ {pending&&device==='desk'&&<PairPhone key={version} {...{pair,manager,ready}}/>}
+ {selected!=='pc'&&ready&&!pending&&s.live[selected]&&device==='desk'&&<NetworkExample id={selected}/>}
  {devices.length>1&&<div className="device-select">{devices.map(id=>{
   const label=id!=='pc'&&!ready?'Access paused':id==='phone'&&!paired?'Pending':s.live[id]?'Online':'Offline'
   return <button className={id===selected?'chosen':''} key={id} aria-pressed={selected===id} onClick={()=>{select(id);preview('')}}><I n={s.devices[id].icon} s={19}/><b>{s.devices[id].name}</b><small><Dot color={label==='Online'?'teal':'grey'}/>{label}</small></button>
@@ -109,7 +118,6 @@ function Access({host,add}){
   {device==='desk'&&(!phone||paired)&&<Btn kind="text" onClick={()=>preview('rename')}>Rename</Btn>}
   {remote?<Btn kind="outline" onClick={plan}>Remote access</Btn>:<Btn kind="outline" onClick={()=>{change(d=>{d.live[selected]=!d.live[selected]});notify(s.live[selected]?'Offline in preview':'Reconnected in preview')}}>{s.live[selected]?'Simulate offline':'Reconnect'}</Btn>}
  </div></Row>
- {!phone&&visible(s,device,selected)&&<Row title="Pinned folders" note={pins.filter(p=>p.host===selected).map(p=>p.folder).join(', ')||'None pinned'}>{device==='desk'&&<Btn kind="text" onClick={()=>show('folders',{host:selected})}>Manage</Btn>}</Row>}
  {!phone&&visible(s,device,selected)&&<Row title="Terminal groups" note="Open sessions stay on this computer."><Btn kind="text" onClick={()=>go('agents',null,{host:selected,agentQuery:'',agentFilter:'all'})}>View sessions</Btn></Row>}
  </div>
  {paired&&<div><h3>{phone?'Shared computers':'Access for '+s.devices.phone.name}</h3>
@@ -136,7 +144,7 @@ function Access({host,add}){
   {phone&&paired&&<Row title={'Remove '+h.name}><Btn kind="text" disabled={!manager} onClick={()=>preview('remove')}>Review</Btn></Row>}
   {['recover','remove','removed','paired','rejected'].includes(step)&&<div className="reviewbox rows" role="status">
    <b>{{recover:'Recover your devices',remove:'Disconnect '+h.name+'?',removed:'Phone removed',rejected:'Request cancelled',paired:'Phone paired'}[step]}</b>
-   <p>{{recover:'On the replacement computer, sign in to the same account and use your saved recovery key. Pair the devices you trust again.',remove:'Removing the phone ends its shared access. Files and running work stay on their computers.',removed:'Use Add device to pair a phone again. Its old permissions cannot be reused.',rejected:'No access was granted.',paired:'Choose what to share on each computer. Permissions start off.'}[step]}</p>
+   <p>{{recover:'On the replacement computer, sign in to the same account and use your saved recovery key. Pair the devices you trust again.',remove:'Removing the phone ends its shared access. Files and running work stay on their computers.',removed:'Use Add device to pair a phone again. Its old permissions cannot be reused.',rejected:'No access was granted.',paired:'Only the access you selected is on. Review it on each computer.'}[step]}</p>
    {step==='remove'&&phone?<div className="row wrap"><Btn kind="outline" onClick={()=>preview('')}>Cancel</Btn><Btn kind="danger" disabled={!manager} onClick={()=>pair('remove')}>Remove phone</Btn></div>:
     <Btn kind="soft" onClick={()=>preview('')}>Done</Btn>}
   </div>}
@@ -146,6 +154,7 @@ function Access({host,add}){
 }
 function Profiles({host,open}){
  const {s,device,change}=useDesk()
+ const setup=useSetup()
  const list=computers(s).filter(id=>visible(s,device,id))
  const [computer,choose]=useState(host)
  const selected=list.includes(computer)?computer:list[0]
@@ -157,14 +166,15 @@ function Profiles({host,open}){
   if(locked||!draft.label.trim()||duplicates)return
   const item={...draft,label:draft.label.trim(),host:selected,id:draft.id||'profile-'+uid()}
   change(d=>{
-   if(draft.id)Object.assign(d.profiles.find(p=>p.id===draft.id),item)
+   if(draft.id)d.profiles.find(p=>p.host===selected&&p.tool===draft.tool&&p.id===draft.id).label=item.label
    else d.profiles.push(item)
   })
   edit(null)
  }
  if(!selected)return <p>No computer is sharing its profiles here.</p>
  return <div className="settings-rows">
- <Seg label="Profile computer" options={list.map(id=>[id,s.devices[id].name,s.devices[id].icon])} value={selected} set={id=>{choose(id);edit(null)}} className="fill"/>
+ {list.length>1&&<Seg label="Profile computer" options={list.map(id=>[id,s.devices[id].name,s.devices[id].icon])} value={selected} set={id=>{choose(id);edit(null)}} className="fill"/>}
+ {!locked&&!draft&&selected==='pc'&&<div className="row"><Btn kind="soft" icon="bot" onClick={()=>setup()}>Set up agents</Btn></div>}
  {locked&&<p>{device==='phone'?'Manage profiles from the desktop.':'Reconnect the computer to edit its profiles.'}</p>}
  {draft?<div className="block rows">
  <h3>{draft.id?'Edit profile':'Add agent profile'}</h3>
@@ -179,9 +189,9 @@ function Profiles({host,open}){
  const key=selected+':'+id
  return <div key={id}><div className="row pref-title"><h3 className="grow">{a.name}</h3>
  {options.length>1&&<Pick compact title={'Default '+a.name+' profile'} options={options.map(p=>[p.id,p.label||p.id])} value={options[0].id} disabled={locked} set={value=>change(d=>{d.prefs.shared.preferred[key]=value})}/>}</div>
- <div className="block">{profiles.filter(p=>p.account===id).map(p=><Row key={p.id} mark={<ToolMark name={p.tool} s={18}/>} title={p.label||p.id} note={p.tool+(p.hidden?' · Removed from launcher':p.id===options[0]?.id?' · Default':'')}>
+ <div className="block">{profiles.filter(p=>p.account===id).map(p=><Row key={p.id} mark={<ToolMark name={p.tool} s={18}/>} title={p.label||p.id} note={p.tool+(p.hint?' · '+p.hint:'')+(p.hidden?' · Removed from launcher':p.id===options[0]?.id?' · Default':'')}>
  {!p.hidden&&<Btn icon="pencil" label={'Edit '+(p.label||p.id)} disabled={locked} onClick={()=>edit({...p,label:p.label||p.id})}/>}
- <Btn kind="text" label={(p.hidden?'Restore ':'Remove ')+(p.label||p.id)} disabled={locked} onClick={()=>change(d=>{d.profiles.find(item=>item.id===p.id).hidden=!p.hidden})}>{p.hidden?'Restore':'Remove'}</Btn>
+ <Btn kind="text" label={(p.hidden?'Restore ':'Remove ')+(p.label||p.id)} disabled={locked} onClick={()=>change(d=>{d.profiles.find(item=>item.host===selected&&item.tool===p.tool&&item.id===p.id).hidden=!p.hidden})}>{p.hidden?'Restore':'Remove'}</Btn>
  </Row>)}</div></div>
  })}
  <Btn kind="soft" icon="plus" disabled={locked} onClick={()=>edit({tool:'Codex',label:'',account:'work'})}>Add agent profile</Btn>

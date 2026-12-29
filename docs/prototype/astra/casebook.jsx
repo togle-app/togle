@@ -2,11 +2,15 @@ import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {areas,cases,deviceName,kindName,reviewName,findCases,reviewText} from './cases.js'
 import {I,Seg,Btn,Choice} from './ui'
 import {reviewHTML} from './review-copy.js'
+import {decisionBases,decisionTopics,decisionRecords,searchDecisions,decisionsFor,decisionOrigin,pending} from './design-decisions.js'
 
 const sections=[['design','Design'],['cases','Cases'],['research','Research']]
 const layouts=[['desk','Desktop','monitor'],['both','Both','both'],['phone','Phone','phone']]
 const checks=cases.filter(c=>c.playable).length
 const decisions=cases.filter(c=>c.type==='open').length
+const record=decisionRecords(cases)
+const tones={'Product direction':'direction','Astra proposal':'proposal',[pending]:'pending'}
+const count=(n,name)=>n+' '+name+(n===1?'':'s')
 
 function download(notes,html=false,id){
  const file=URL.createObjectURL(new Blob([html?reviewHTML(document,notes,id):reviewText(notes)],{type:(html?'text/html':'text/markdown')+';charset=utf-8'}))
@@ -84,32 +88,86 @@ function CaseNotes({note,save}){
  </section>
 }
 
-function DecisionIndex({browse,back}){
+function Basis({name}){return <span className={'basis '+(tones[name]||'')}>{name}</span>}
+
+function Decision({item,current}){
+ const origin=decisionOrigin(item)
+ // Leave the decision in the history, so Back returns to this row.
+ const leave=()=>history.replaceState(null,'','#cases/rules/'+item.id)
+ return <li className={'decision'+(current?' current':'')} data-decision={item.id} tabIndex={-1}>
+  <Basis name={item.basis}/>
+  <div><h3>{item.rule}</h3>
+   <p>{item.basis===pending&&<b>Until decided: </b>}{item.reason}</p>
+   {origin&&<small>{origin}</small>}
+  </div>
+  <ul aria-label="Linked cases">{item.cases.map(c=><li key={c.id}>
+   <a href={'#cases/'+c.id} onClick={leave}>{c.id===item.id?'Questions and next check':c.title}</a></li>)}</ul>
+ </li>
+}
+
+function DecisionIndex({browse,back,wanted}){
  const [query,set]=useState('')
  const [basis,filter]=useState('')
+ const [at,setAt]=useState('')
+ const page=useRef(),menu=useRef()
  const words=query.trim().toLowerCase().split(/\s+/)
  const groups=areas.filter(group=>(!basis||basis===group.basis)&&words.every(word=>
   [group.title,group.source,group.rule,group.reason,group.basis].join(' ').toLowerCase().includes(word)))
- return <section className="book-rules scroller grow" aria-label="Decision index">
+ const found=searchDecisions(record,query)
+ const shown=searchDecisions(found,'',basis)
+ const topics=decisionTopics.map(([key,title])=>({key,title,items:shown.filter(d=>d.topic===key)})).filter(topic=>topic.items.length)
+ const places=[...topics.map(topic=>[topic.key,topic.title,topic.items.length]),...(groups.length?[['areas','Rules by area',groups.length]]:[])]
+ useLayoutEffect(()=>{
+  const row=wanted&&page.current.querySelector('[data-decision="'+wanted+'"]')
+  if(!row)return
+  row.scrollIntoView({block:'center'})
+  row.focus({preventScroll:true})
+ },[])
+ // Mark the topic at the top of the page. On a phone the row of topics follows.
+ function follow(){
+  const above=[...page.current.querySelectorAll('[data-topic]')].filter(el=>el.getBoundingClientRect().top<200)
+  setAt(above.at(-1)?.dataset.topic||'')
+ }
+ useEffect(()=>{
+  const button=menu.current?.querySelector('[aria-current]')
+  if(button)menu.current.scrollTo({left:button.offsetLeft-menu.current.offsetLeft-16})
+ },[at])
+ function jump(key){
+  const heading=page.current.querySelector('[data-topic="'+key+'"] h2')
+  heading.scrollIntoView()
+  heading.focus({preventScroll:true})
+ }
+ return <section className="book-rules scroller grow" aria-label="Decision index" ref={page} onScroll={follow}>
   <div className="rule-intro">
    <Btn icon="left" kind="text" onClick={back}>All cases</Btn>
    <h1>Product decisions</h1>
-   <p>Start with a rule, see why it matters and open the cases that exercise it. Build references describe native behavior. Astra proposals still need product or implementation review.</p>
+   <p>What the product owner decided, what this design proposes and what still needs an answer. Open a linked case to see the behavior.</p>
+   <div className="decision-bases" role="group" aria-label="Show one kind of decision">
+    {decisionBases.map(([name,meaning])=><button type="button" key={name} className={tones[name]||''} aria-pressed={basis===name} onClick={()=>filter(basis===name?'':name)}>
+     <span><b>{found.filter(d=>d.basis===name).length}</b> {name}</span><small>{meaning}</small></button>)}
+   </div>
    <div className="row wrap">
     <label className="inline-search grow"><I n="search"/><input placeholder="Find a decision or source" aria-label="Search product decisions" value={query} onChange={e=>set(e.target.value)}/></label>
     <Choice small label="Decision basis" value={basis} set={filter} options={['',...new Set(areas.map(a=>a.basis))].map(k=>[k,k||'All decisions'])}/>
+    <small aria-live="polite">{count(shown.length,'decision')} · {count(groups.length,'area rule')}</small>
    </div>
   </div>
-  <div className="rule-index">
-   {groups.map(group=><section className="rule-row" key={group.key}>
-    <div><h2>{group.title}</h2><small>{group.basis}</small></div>
-    <div><strong>{group.rule}</strong><p>{group.reason}</p><small>{group.source}</small>
-     {group.key==='decisions'&&<ul>{group.items.map(([id,title])=><li key={id}>{title}</li>)}</ul>}
-    </div>
-    <button onClick={()=>browse(group)} aria-label={'Browse '+group.title+' cases'}>{group.items.length} cases<I n="arrowRight" s={15}/></button>
-   </section>)}
-   {!groups.length&&<div className="case-empty"><h2>No matching decisions</h2><Btn kind="soft" onClick={()=>{set('');filter('')}}>Clear filters</Btn></div>}
-  </div>
+  {places.length?<div className="decision-layout">
+   <nav className="decision-nav" aria-label="Decision topics" ref={menu}>
+    {places.map(([key,title,n])=><button type="button" key={key} aria-current={key===at?'true':undefined} onClick={()=>jump(key)}><span>{title}</span> <small>{n}</small></button>)}
+   </nav>
+   <div className="decision-list">
+    {topics.map(topic=><section key={topic.key} data-topic={topic.key}><h2 tabIndex={-1}>{topic.title}</h2>
+     <ul>{topic.items.map(item=><Decision key={item.id} item={item} current={item.id===wanted}/>)}</ul></section>)}
+    {!!groups.length&&<section className="rule-index" data-topic="areas"><h2 tabIndex={-1}>Rules by area</h2>
+     {groups.map(group=><section className="rule-row" key={group.key}>
+      <div><h3>{group.title}</h3><Basis name={group.basis}/></div>
+      <div><strong>{group.rule}</strong><p>{group.reason}</p><small>{group.source}</small></div>
+      <button onClick={()=>browse(group)} aria-label={'Browse '+group.title+' cases'}>{group.items.length} cases<I n="arrowRight" s={15}/></button>
+     </section>)}
+    </section>}
+   </div>
+  </div>:<div className="case-empty"><h2>No matching decisions</h2><Btn kind="soft" onClick={()=>{set('');filter('')}}>Clear filters</Btn></div>}
  </section>
 }
 
@@ -147,8 +205,11 @@ export function Casebook({book,openCases,notes,setNotes,theme,setTheme,returnTo,
  const save=delta=>setNotes(all=>({...all,[active.id]:{...all[active.id],...delta}}))
  const filter=set=>value=>{set(value);if(list.current)list.current.scrollTop=0}
  const back=()=>{setIndex(true);openCases(null)}
- const rules=book.id==='rules'&&!book.run
- const error=!rules&&(book.id&&!target||book.run&&!run)
+ const rules=!book.run&&/^rules(\/|$)/.test(book.id)
+ const asked=rules?book.id.slice(6):''
+ const wanted=record.some(d=>d.id===asked)?asked:''
+ const behind=active?decisionsFor(record,active.id):[]
+ const error=rules?asked!==wanted:book.id&&!target||book.run&&!run
  const browse=group=>{reset();setArea(group.key);select(cases.find(c=>c.area===group.key).id)}
  return <main className={'casebook '+(index||!active?'case-index':'case-detail')}>
   <header className="row book-top">
@@ -160,9 +221,9 @@ export function Casebook({book,openCases,notes,setNotes,theme,setTheme,returnTo,
    <Btn kind="outline" icon="external" label="Export all cases and review notes" onClick={()=>download(notes)}><span>Export Markdown</span></Btn>
    <Btn kind="soft" icon="archive" label="Save HTML with all review notes" onClick={()=>download(notes,true,rules?'':active?.id)}><span>Save HTML</span></Btn>
   </header>
-  {error&&<div role="alert" className="case-alert row"><span className="grow">{target?'This entry is for review only.':'Case link not found. Search the library to find a case.'}</span>
-   <Btn kind="outline" onClick={()=>target?select(target.id):back()}>Dismiss</Btn></div>}
-  {rules?<DecisionIndex browse={browse} back={()=>{reset();back()}}/>:<div className="book-body grow">
+  {error&&<div role="alert" className="case-alert row"><span className="grow">{rules?'Decision link not found. Search the list to find a decision.':target?'This entry is for review only.':'Case link not found. Search the library to find a case.'}</span>
+   <Btn kind="outline" onClick={()=>rules?openCases('rules'):target?select(target.id):back()}>Dismiss</Btn></div>}
+  {rules?<DecisionIndex key={wanted} wanted={wanted} browse={browse} back={()=>{reset();back()}}/>:<div className="book-body grow">
    <nav className="book-index" aria-label="Business cases">
     <div className="book-filter">
      <div className="book-caption"><h1>Business cases</h1><button className="book-rules-link" onClick={()=>openCases('rules')}>Decisions <I n="arrowNE" s={13}/></button></div>
@@ -213,6 +274,8 @@ export function Casebook({book,openCases,notes,setNotes,theme,setTheme,returnTo,
       <section className="case-rule">
        <h3>{active.basis}</h3><strong>{active.rule}</strong><p>{active.reason}</p><small>{active.source}</small>
       </section>
+      {!!behind.length&&<section className="case-decisions"><h3>Related decisions</h3>
+       <ul>{behind.map(d=><li key={d.id}><Basis name={d.basis}/><a href={'#cases/rules/'+d.id}>{d.rule}</a></li>)}</ul></section>}
       <Path item={active}/>
       <CaseNotes key={active.id} note={notes[active.id]||{}} save={save}/>
      </article>

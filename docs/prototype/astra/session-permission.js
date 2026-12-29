@@ -102,6 +102,7 @@ export function leavePermissionWindow(s,device,id,windowId){
 }
 
 function approveEligibleExample(s,x){
+ // The receiving session keeps the settings the person selected, regardless of sender.
  // Reuse the exact live command verifier. A transcript, question or request
  // which cannot be shown completely never becomes an approval here.
  const device=x.yolo.device

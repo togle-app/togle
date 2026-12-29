@@ -1,3 +1,6 @@
+import {StagingRequest} from './staging-request.jsx'
+import {repairProof} from './goal-access.js'
+import {answered,followDue} from './follow-up.js'
 import React,{useState} from 'react'
 import {computers,accounts,canWrite,agentPane,profilesFor,uid,visible,taskGroup} from './model.js'
 import {geniHost} from './host-geni.js'
@@ -22,7 +25,7 @@ function Role({title,value,options,choose}){
 }
 
 export function GoalPlanner({text='',release=false,account:initialAccount='work',draftKey}){
- const {s,device,change,close,go,setGeni,setPlan,notify,pins}=useDesk()
+ const {s,device,change,close,go,setGeni,setPlan,notify,locations}=useDesk()
  const allowed=computers(s).filter(h=>visible(s,device,h))
  const check=releaseState(s,device)
  const [linked,setLinked]=useState(release)
@@ -50,9 +53,8 @@ export function GoalPlanner({text='',release=false,account:initialAccount='work'
  const defaults=goalProfiles(profiles,title)
  const writer=roles.writer??defaults.writer
  const reviewer=roles.reviewer??defaults.reviewer
- const project=folder??pins.find(p=>p.host===host&&p.account===account)?.folder??s.sessions.find(x=>x.host===host&&x.account===account)?.project??'workspace'
+ const project=folder??locations.find(p=>p.host===host&&p.account===account)?.folder??s.sessions.find(x=>x.host===host&&x.account===account)?.project??'workspace'
  const g={...context,host,account,title,project,writer,reviewer,release:linked,instructions}
- const named=roles.writer||roles.reviewer||/\b(?:claude|codex|antigravity)\b/i.test(title)
  const authorized=state=>grants[host]?.project===grantProof(state,device,host)&&
   grants[g.owner]?.geni===grantProof(state,device,g.owner,'geni')&&
   (!linked||grants[state.release.host]?.project===grantProof(state,device,state.release.host)&&grants[g.mailHost]?.inbox===grantProof(state,device,g.mailHost,'inbox'))
@@ -60,7 +62,7 @@ export function GoalPlanner({text='',release=false,account:initialAccount='work'
   return <Modal title="Review unavailable" close={close}><p role="alert">The computer or its permissions changed. Reopen the goal to review it with current access.</p></Modal>
  }
  const problem=goalProblem(s,g,device)
- const example=check&&s.access.work.mail&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)&&!s.replies.ship?.length&&!check.complete&&!releaseGoal(s)&&!check.watching
+ const example=check&&s.access.work.mail&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)&&!answered(s)&&!check.complete&&!releaseGoal(s)&&!check.watching
  function start(){
   if(problem)return
   const accepted=change(d=>{
@@ -83,12 +85,15 @@ export function GoalPlanner({text='',release=false,account:initialAccount='work'
     !title&&example?<Btn className="goal-example" kind="soft" icon="geniSpark" onClick={()=>{setTitle(releasePrompt);setLinked(true);setRoles({});setInstructions({});setAccount('work');setHost('pc');setFolder('storefront')}}>Try the Friday release</Btn>:null}
    <div className="goal-scope">
     <div><I n="folder"/><span><b>{project.trim()||'Choose a project'}</b> · {accounts[account].name} · {s.devices[host].name}</span></div>
-    {named&&<div><I n="branch"/><span>{roleName(s,g,'implement')} implements · {roleName(s,g,'review')} reviews</span></div>}
+    {[['Implement',writer],['Review',reviewer]].map(([name,id])=>{
+     const p=profiles.find(p=>p.id===id)
+     return <div key={name}><ToolMark name={p?.tool}/><span>{name} · <b>{p?.tool||'Choose a profile'}</b> {p&&(p.label||id)}</span></div>
+    })}
     {linked&&<div><I n="branch"/><span>Staging · {context.stagingProject} · {s.devices[s.release.host].name}</span></div>}
    </div>
    <div className="goal-agreement"><I n="shield" s={18}/><div><b>Geni will coordinate the work and review</b>
     <p>{linked?'After review, Geni will recheck staging and draft a reply to Maya. Only you can send it.':'You’ll see the change and an independent review before you mark the goal done.'}</p>
-    <small>Preview only. Nothing is published.</small></div></div>
+    <small>These profiles use their own allowances. Nothing is published in this preview.</small></div></div>
    <details className="goal-customize"><summary>Customize plan{Object.keys(instructions).length?' · Instructions edited':''}</summary>
    <div className="rows">
    {!linked&&<>
@@ -145,19 +150,22 @@ function GoalActions({g,check,detail=false,onDone}){
   {detailsButton}
  </>
  if(release){
+  if(followDue(s)&&email&&!check.complete)return <>
+   <Btn kind="primary" icon="mail" onClick={()=>go('inbox','ship',{mailbox:'all',detail:true})}>Update Maya</Btn>{detailsButton}
+  </>
   if(!check.online)return <>
    <Btn kind="soft" icon="offline" onClick={()=>show('settings',{tab:'devices',host:check.session.host})}>Reconnect</Btn>
    {check.following&&<Btn kind="quiet" disabled={!canStopWatch(s,device)} onClick={stop}>Stop watching</Btn>}{detailsButton}
   </>
   if(check.complete)return <>
-   {check.available&&email&&!s.replies.ship?.length?<Btn kind="primary" icon="mail" onClick={review}>Review reply</Btn>:<Btn kind="soft" onClick={openTask}>Open task</Btn>}
+   {check.available&&email&&!answered(s)?<Btn kind="primary" icon="mail" onClick={review}>Review reply</Btn>:<Btn kind="soft" onClick={openTask}>Open task</Btn>}
    {detailsButton}
   </>
   if(check.fixing||!check.available)return <Btn kind="outline" onClick={openTask}>Open task</Btn>
   if(check.failed)return <>
    <Btn kind="primary" icon="branch" onClick={()=>show('planGoal',{release:true})}>Plan a fix</Btn>{detailsButton}
   </>
-  if(!check.ready||!email||s.replies.ship?.length)return <Btn kind="outline" onClick={openTask}>Open task</Btn>
+  if(!check.ready||!email||answered(s))return <><Btn kind="outline" onClick={openTask}>Open task</Btn>{detailsButton}</>
   return <>
    {check.watching?<Btn kind="outline" disabled={!canStopWatch(s,device)} onClick={stop}>Stop watching</Btn>:<Btn kind="primary" icon="bell" onClick={watch}>Watch checks</Btn>}
    {detailsButton}
@@ -169,7 +177,7 @@ function GoalActions({g,check,detail=false,onDone}){
  return detail?<Btn onClick={close}>Close</Btn>:detailsButton
 }
 
-function describe(s,g,check){
+function describe(s,g,check,device){
  if(goalRunning(g)){
   if(check&&!check.online)return {state:'waiting',label:'Plan paused',body:s.devices[check.task.host].name+' is offline. Reconnect to continue the release plan.'}
   const active=stepAvailable(s,g)
@@ -179,25 +187,33 @@ function describe(s,g,check){
  }
  if(g?.phase==='stopped')return {state:'waiting',label:'Stopped',body:'The plan stopped. No further steps will run.'}
  if(!check)return {state:'ready',label:g.phase==='ready'?'Ready for review':'Completed',body:goalTask(s,g,'review')?.answer}
+ if(followDue(s)&&!check.complete)return {state:'waiting',label:'Follow up now · 2:45 PM',body:'Maya’s customer call is at 3 PM. '+(check.online?check.summary+'. Production is unverified.':'Last result at '+check.checkedAt+' · '+check.summary+'. The staging computer is offline.')}
  if(!check.online)return {state:'waiting',label:s.devices[check.task.host].name+' offline',body:'Last result at '+check.checkedAt+' · '+check.summary+'. '+(check.following?'Watching will resume on reconnect.':'Reconnect to verify the release.')}
- if(!check.available&&!s.replies.ship?.length)return {state:'waiting',label:'Check access',body:check.summary+'. Reconnect Geni and Work email to prepare the reply.'}
- if(check.complete)return {state:'ready',label:s.replies.ship?.length?'Update sent':'Ready for review',body:s.replies.ship?.length?'All 48 staging checks passed. The preview reply is in Sent.':'All 48 staging checks passed. Review the update for Maya before her 3 PM call.'}
+ if(!check.available&&!answered(s))return {state:'waiting',label:'Check access',body:check.summary+'. Reconnect Geni and Work email to prepare the reply.'}
+ if(check.complete){
+  const proof=g&&repairProof(s,device)
+  const review=proof?proof.patch.tool+' fixed the export. '+proof.review.tool+' reviewed '+proof.review.revision+'. ':''
+  const decision=check.deployment?.status==='production'?'Production is verified.':check.deployment?.status==='older'?'Production still shows an earlier build.':'Production is unconfirmed.'
+  return {state:'ready',label:answered(s)?'Update sent':'Ready for review',body:answered(s)?'All 48 staging checks passed. The preview reply is in Sent.':review+'All 48 staging checks passed. '+decision+' Review the update for Maya before her 3 PM call.'}
+ }
  if(check.fixing)return {state:'waiting',label:'Repair in progress',body:'Open the plan on the computer that started the repair.'}
- if(check.failed)return {state:'waiting',label:'Check failed',body:'The New York export failed on staging. I can prepare a fix, get it reviewed and check staging again.'}
+ if(check.failed)return {state:'waiting',label:'Check failed',body:'The New York export failed on staging. I can have it fixed, reviewed and retested before Maya’s 3 PM call.'}
+ if(check.earlier)return {state:'waiting',label:'Earlier build',body:'Staging tested '+check.observed+'. We need results for '+check.revision+' before confirming Friday.'}
  if(!check.ready)return {state:'waiting',label:'Checks paused',body:'The release task stopped. Review the task before confirming Friday.'}
+ if(s.release.followUp)return {state:check.watching?'working':'waiting',label:check.watching?'Watching staging':'Follow up at 2:45 PM',body:'You promised Maya an update before her 3 PM call. '+(check.watching?'I’ll flag the result here or remind you at 2:45 PM.':'The reminder is set. No automatic checks are running.')}
  if(check.watching)return {state:'working',label:'Geni is following',body:'I’ll draft Maya’s reply when the last check passes. You decide when to send it.'}
  return {state:'suggest',label:'Suggested by Geni',body:'I can watch the last export check and draft a reply before Maya’s 3 PM call.'}
 }
 
 export function GoalCard({g,check}){
- const {s,show,go}=useDesk()
- const {state,label,body}=describe(s,g,check)
+ const {s,show,go,device}=useDesk()
+ const {state,label,body}=describe(s,g,check,device)
  const title=check?'Can we ship on Friday?':g.title
  const open=()=>show('goalDetails',{id:g?.id,release:!!check})
  const working=goalRunning(g)
  return <article className={'follow-card '+state+(check?.watching?' following':'')} aria-label={title}>
   <div className="row follow-label">{state==='suggest'?<I n="geniSpark" s={16}/>:<Status iconOnly value={state}/>}<b>{label}</b><span className="grow"/>
-   {check&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)?<button className="entry-link" aria-label="Open email" onClick={()=>go('inbox','ship')}><I n="mail" s={14}/>Maya Chen<I n="arrowNE" s={13}/></button>:<small><Host id={g?.host||check.session.host}/></small>}
+   {check&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)?<button className="entry-link" aria-label="Open email" onClick={()=>go('inbox','ship',{mailbox:s.snoozed.ship?'later':'all',detail:true})}><I n="mail" s={14}/>Maya Chen<I n="arrowNE" s={13}/></button>:<small><Host id={g?.host||check.session.host}/></small>}
   </div>
   <button className="follow-title" onClick={open}>{title}</button>
   <p aria-live="polite">{body}</p>
@@ -215,14 +231,15 @@ function Step({icon,title,detail,state,onClick}){
 }
 
 export function GoalDetails({id,release,back}){
- const {s,device,go,close:closeDialog,setGeni}=useDesk()
+ const {s,device,go,show,close:closeDialog,setGeni}=useDesk()
+ const showEvidence=source=>show('evidence',{source})
  const Frame=back?GeniPage:Modal
  const close=back||closeDialog
  const goal=id?s.goals.find(x=>x.id===id):releaseGoal(s)
  const g=goalVisible(s,goal,device)?goal:null
  const check=(release||g?.release)&&releaseState(s,device)
  if(!g&&!check||id&&!g||g?.release&&!check&&!goalRunning(g))return <Frame title="Plan unavailable" close={close}><p>Check your project access and open the plan again.</p></Frame>
- const {label,body}=describe(s,g,check)
+ const {label,body}=describe(s,g,check,device)
  const local=s.tasks.find(t=>t.id==='export'&&visible(s,device,t.host))
  const email=s.inbox.find(m=>m.id==='ship'&&!m.summaryOnly)
  const stagingState=!check||!check.online?'waiting':check.complete?'done':goalRunning(g)?'queued':check.failed||!check.ready?'waiting':'working'
@@ -232,7 +249,7 @@ export function GoalDetails({id,release,back}){
   <h3 className="plan-heading">{g?.title||'Confirm the Storefront release before Maya’s call'}</h3>
   <p className="plan-summary" aria-live="polite">{body}</p>
   <ol className="plan-steps">
-   {check&&local&&<Step icon="tasks" state="done" title="Local export tests" detail={'18 passed · '+s.devices[local.host].name+' · 3bf18a2'} onClick={()=>go('tasks',local.id)}/>}
+   {check&&local&&!repairProof(s,device)&&<Step icon="tasks" state="done" title={s.release.revision==='3bf18a2'&&!g?'Local export tests':'Earlier local tests'} detail={'18 passed · '+s.devices[local.host].name+' · 3bf18a2'} onClick={()=>go('tasks',local.id)}/>}
    {g&&['implement','review'].map(role=>{
     const t=goalTask(s,g,role),session=taskGroup(s,t)
     const state=!t?'queued':t.status==='working'&&!stepAvailable(s,g)?'waiting':t.status==='ready'?'done':t.status
@@ -241,14 +258,15 @@ export function GoalDetails({id,release,back}){
      onClick={session?()=>go('tasks',t.id):undefined}/>
    })}
    {check&&<Step icon={check.online?'bolt':'offline'} state={stagingState} title={'Staging checks · '+s.devices[check.task.host].name}
-    detail={check.summary+' · '+check.revision+' · '+(check.online?'View terminal':'Offline · '+check.checkedAt)} onClick={()=>go('agents',check.session.id,{terminalOnly:true})}/>}
+    detail={check.summary+' · '+check.observed+' · '+(check.online?'View terminal':'Offline · '+check.checkedAt)} onClick={()=>go('agents',check.session.id,{terminalOnly:true})}/>}
    {check&&s.release.meetings.map(id=>s.recaps[id]&&s.events.some(e=>e.id===id)&&<Step key={id} icon="calendar2" state={s.recaps[id].done?'done':'queued'}
     title={s.recaps[id].action} detail={s.recaps[id].event.title+' · '+(s.recaps[id].done?'Confirmed':'Open follow-up')} onClick={()=>go('tasks',check.task.id)}/>)}
-   {check&&email&&<Step icon="mail" state={s.replies.ship?.length?'done':check.complete?'ready':'queued'} title="Update Maya" detail={s.replies.ship?.length?'Sent in preview':check.complete?'Awaiting your approval · Work email':'Draft only after staging passes · Work email'} onClick={()=>go('inbox','ship')}/>}
+   {check&&email&&<Step icon="mail" state={answered(s)?'done':check.complete?'ready':'queued'} title="Update Maya" detail={answered(s)?'Sent in preview':check.complete?'Awaiting your approval · Work email':'Draft only after staging passes · Work email'} onClick={()=>go('inbox','ship',{mailbox:s.snoozed.ship?'later':'all',detail:true})}/>}
   </ol>
   {check&&<div className="row wrap plan-sources">
    <Btn kind="soft" icon="tasks" onClick={()=>go('tasks',check.task.id)}>Release task</Btn>
-   {email&&<Btn kind="text" icon="mail" onClick={()=>go('inbox','ship')}>Open email</Btn>}
+   {email&&<Btn kind="text" icon="branch" onClick={()=>showEvidence(check.session.id)}>Review evidence</Btn>}
+   {email&&<Btn kind="text" icon="mail" onClick={()=>go('inbox','ship',{mailbox:s.snoozed.ship?'later':'all',detail:true})}>Open email</Btn>}
    {s.release.meetings.map(e=>s.recaps[e]&&s.events.some(x=>x.id===e)&&<Btn key={e} kind="text" icon="calendar2" onClick={()=>go('meetings',e)}>{s.recaps[e].event.title}</Btn>)}
   </div>}
  </Frame>
@@ -259,9 +277,10 @@ export function RecapActions({recap}){
  const e=recap.event
  const id='recap-'+e.id
  const task=s.tasks.find(t=>(t.meeting===e.id||t.id===s.applied[id])&&visible(s,device,t.host))
- if(task)return <Btn kind="soft" icon="tasks" onClick={()=>go('tasks',task.id)}>{task.id==='api'?'Open release task':'Open task'}</Btn>
+ if(task)return <div className="row wrap">{task.id==='api'&&<StagingRequest id={e.id}/>}<Btn kind="soft" icon="tasks" onClick={()=>go('tasks',task.id)}>{task.id==='api'?'Open release task':'Open task'}</Btn></div>
  if(s.applied[id]&&s.applied[id]!=='dismissed')return <small>Linked task unavailable on this device.</small>
  return <div className="row wrap">
+  <StagingRequest id={e.id}/>
   {canLinkRecap(s,device,e.id)&&<Btn kind="soft" icon="link" onClick={()=>{change(d=>linkRecap(d,device,e.id));go('tasks','api')}}>Link to Friday release</Btn>}
   <Btn kind="text" icon="addTask" onClick={()=>show('newTask',{suggestion:{id,title:recap.action,account:e.account,meeting:e.id}})}>Add to Tasks</Btn>
  </div>

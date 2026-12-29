@@ -223,7 +223,7 @@ export function scheduleSummary(job){
 }
 // A single intentional submission authorizes the resolved request. Never ask
 // for separate CLI, folder, cadence and host fields or save an ambiguous time.
-export function scheduleFromText(s,device,input,{pins=[],host,account='work',editing,details=''}={}){
+export function scheduleFromText(s,device,input,{locations=[],host,account='work',editing,details=''}={}){
  const raw=input.trim()
  if(editing&&!canEditJob(s,device,editing))return {error:'This schedule is no longer editable here.'}
  const parsed=scheduleIntent(s,device,raw,editing?.host||host)
@@ -240,7 +240,7 @@ export function scheduleFromText(s,device,input,{pins=[],host,account='work',edi
  const day=firstDay(target,cadence,at,parsed.day,sampleNow(s,target))
  const scope=editing?.account||account
  const worker=editing?workerFor(s,editing):profilesFor(target,scope,s).find(p=>p.tool==='Codex')
- const project=editing?.project||pins.find(p=>p.host===target&&p.account===scope)?.folder||
+ const project=editing?.project||locations.find(p=>p.host===target&&p.account===scope)?.folder||
   s.sessions.find(x=>x.host===target&&x.account===scope)?.project||'workspace'
  const words=instructions.split(/[.!?\n]/)[0].trim().split(/\s+/)
  const label=words.slice(0,8).join(' ').slice(0,54).trim()||'Scheduled task'

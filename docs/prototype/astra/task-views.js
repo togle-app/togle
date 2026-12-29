@@ -1,4 +1,4 @@
-import {accounts,canWrite,niceDate,time,uid,visible} from './model.js'
+import {threadAnswered,accounts,canWrite,niceDate,time,uid,visible} from './model.js'
 import {grantProof} from './access.js'
 import {agentView,briefReady,kindOf} from './mcp.js'
 import {addChecklistTask,canReadRecap} from './goals.js'
@@ -22,7 +22,7 @@ function proposals(s,device){
   const mail=source&&s.inbox.find(m=>m.id===source&&m.account===account&&!m.summaryOnly)
   const recap=meeting&&!prep&&canReadRecap(s,device,meeting)&&s.recaps[meeting]
   const event=meeting&&(s.events.find(e=>e.id===meeting&&e.account===account)||recap?.event?.adhoc&&recap.event)
-  if(source&&(!mail||!prep&&s.replies[source]?.length))continue
+  if(source&&(!mail||!prep&&threadAnswered(s,source)))continue
   if(meeting&&(!event||event.account!==account||(!prep&&(!recap||recap.action!==idea.title))))continue
   const route=s.access[account]?.[meeting?'cal':kindOf(mail)]
   const host=event?.adhoc?'pc':route?.host

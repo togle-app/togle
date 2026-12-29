@@ -1,3 +1,5 @@
+import {ResultCopy} from './result-copy.jsx'
+import {answered,followDue,dismissReminder} from './follow-up.js'
 import React,{useState} from 'react'
 import {computers,deviceList,accounts,appointments,niceDate,time,states,visible} from './model'
 import {attention,dependencies,releaseState} from './attention'
@@ -14,8 +16,12 @@ import {TaskSessionLink} from './conversation-history'
 import {routeText} from './intents'
 import {normalCommand} from './assistant-commands.js'
 import {useMonitorRequest} from './inbox'
+import {useSetup,PendingActions} from './app-control.jsx'
+import {setupIntent} from './app-setup.js'
+import {pendingRequests} from './app-requests.js'
 
 export function DayComposer({welcome=false}){
+ const setup=useSetup()
  const requestMonitor=useMonitorRequest()
  const {s,device,narrow,ask,show,change,geni,geniMode,sourceRef,areaOverride}=useDesk()
  const host=geniHost(s,device)
@@ -24,38 +30,42 @@ export function DayComposer({welcome=false}){
  const setText=value=>change(d=>{d.drafts[key]=value})
  const name=s.assistants[host].name||'Geni'
  const enabled=geniAccess(s,device)==='online'
+ const tooLong=text.length>440
  const request=text.trim()
  // Let the same commands and timed requests through as in normal Geni.
  // Unrecognized questions should never become an implementation plan.
  const cmd=normalCommand(request,device)
+ const agents=setupIntent(request)
  const {intent,account}=routeText(request)
  const planning=cmd?.kind==='planner'||!cmd&&(intent==='goal'||intent==='help'&&/^(?:please\s+)?(?:fix|implement|build|refactor|debug|improve|optimi[sz]e)\b/i.test(request))
  function plan(){
   const goal=request.replace(/^\/goal\s*/i,'')
   const check=releaseState(s,device)
-  const release=!!(check&&s.access.work.mail&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)&&!s.replies.ship?.length&&isReleaseRequest(goal)&&account!=='personal')
+  const release=!!(check&&s.access.work.mail&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)&&!answered(s)&&isReleaseRequest(goal)&&account!=='personal')
   if(release&&(check.watching||check.complete||releaseGoal(s)))return show('goalDetails',{release:true})
   const existing=goal&&s.goals.find(g=>goalVisible(s,g,device)&&!['done','stopped'].includes(g.phase)&&g.title===goal&&(!account||g.account===account))
   if(existing)return show('goalDetails',{id:existing.id})
   show('planGoal',{text:goal,release,account,draftKey:key})
  }
  function send(){
-  if(!request||!enabled)return
+  if(tooLong||!request||!enabled)return
+  if(agents)return setup(agents,()=>setText(''))
   if(cmd?.kind==='monitor'){if(requestMonitor())setText('');return}
   if(cmd?.kind==='newTask')show('newTask',{initialTitle:cmd.title,initialAccount:cmd.account,draftKey:key})
   else if(planning)plan()
   else {ask(request);setText('')}
  }
- const action=planning?'Review plan':cmd?.kind==='newTask'?'New task':cmd?.kind==='job'?'Schedule':cmd?.kind==='checks'&&!cmd.stop&&!cmd.cadence?'Start work':'Ask '+name
+ const action=agents?'Review setup':planning?'Review plan':cmd?.kind==='newTask'?'New task':cmd?.kind==='job'?'Schedule':cmd?.kind==='checks'&&!cmd.stop&&!cmd.cadence?'Start work':'Ask '+name
  // Keep a typed draft visible. Otherwise the open sidebar is the composer.
  if(!welcome&&geni&&!request&&geniMode==='normal'&&!sourceRef&&!areaOverride)return null
  if(!enabled)return <button className="day-compose muted" onClick={()=>ask()}><Orb s={28}/>{name} is unavailable on {s.devices[host].name}<I n="right"/></button>
  return <div className={'day-compose'+(welcome?' welcome-compose':'')}>
   {!welcome&&<button className="day-orb" aria-label="Open conversation" onClick={()=>ask()}><Orb s={narrow?29:34}/></button>}
-  <input aria-label="Ask Geni or give your agents a goal" autoComplete="off" maxLength={440} placeholder={narrow||welcome?'Ask '+name+'…':'Ask '+name+' to plan, schedule or do a task…'} value={text}
-   onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/>
+  <textarea rows={welcome?2:1} aria-label="Ask Geni or give your agents a goal" autoComplete="off" aria-invalid={tooLong} placeholder={welcome?'Try “Open Claude and ChatGPT for Work”':narrow?'Ask '+name+'…':'Ask '+name+' to plan, schedule or do a task…'} value={text}
+   onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/>
+  {text.length>=400&&<small role="status" className="day-length">{tooLong&&"Shorten · "}{text.length} / 440</small>}
   {request&&!welcome&&<Btn label="Clear request" icon="smallX" kind="quiet" onClick={()=>setText('')}/>}
-  {request||welcome?<Btn kind={narrow||welcome?'send':'primary'} label="Submit to Geni" disabled={!request} className={narrow||welcome?'':'day-plan'} icon={planning?'branch':cmd?.kind==='job'?'clock':'arrowUp'} onClick={send}>
+  {request||welcome?<Btn kind={narrow||welcome?'send':'primary'} label="Submit to Geni" disabled={!request||tooLong} className={narrow||welcome?'':'day-plan'} icon={planning?'branch':cmd?.kind==='job'?'clock':'arrowUp'} onClick={send}>
     {!narrow&&!welcome&&action}
    </Btn>:<Btn kind="soft" className="day-plan" icon="branch" onClick={plan}>Plan a goal</Btn>}
  </div>
@@ -121,42 +131,54 @@ function Activity({host,list,online,running}){
  </div>
 }
 export function Today(){
- const {s,device,narrow,show,go}=useDesk()
+ const {s,device,narrow,show,go,change}=useDesk()
  const requests=attention(s,device)
  const check=releaseState(s,device)
  const plan=releaseGoal(s)
  const goals=s.goals.filter(g=>!g.release&&goalVisible(s,g,device))
  const active=goals.filter(g=>goalRunning(g)||g.phase==='ready')
- const featured=check&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)&&!s.handled.ship&&!s.snoozed.ship&&!s.replies.ship?.length&&
-  (check.following||plan||check.failed||check.complete||!check.online||s.assistants[geniHost(s,device)].suggestions&&geniAccess(s,device)==='online')
+ const featured=check&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)&&!s.handled.ship&&(!s.snoozed.ship||s.release.followUp||s.release.watch)&&!answered(s)&&
+  (s.release.followUp||check.following||plan||check.failed||check.complete||!check.online||s.assistants[geniHost(s,device)].suggestions&&geniAccess(s,device)==='online')
  // Keep the approved work reachable even if its email source goes offline.
  if(!featured&&goalRunning(plan)&&goalVisible(s,plan,device))active.unshift(plan)
  const list=requests.filter(r=>!(featured&&r.mail?.id==='ship')&&!active.some(g=>g.id===r.task?.goalId||g.release&&r.task?.id==='api'))
+ const savedReminder=device==='desk'&&s.release.followUp&&!s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)
  const releaseCard=featured&&<GoalCard g={goalVisible(s,plan,device)?plan:null} check={check}/>
- const afterUrgent=featured&&check.watching?Math.max(1,list.filter(r=>r.route||r.task?.status==='waiting').length):0
+ const afterUrgent=featured&&check.watching&&!followDue(s)?Math.max(1,list.filter(r=>r.route||r.task?.status==='waiting').length):0
  const [picked,pick]=useState(null)
  const current=picked===''?'':list.some(r=>r.key===picked)?picked:list[0]?.key
- const events=appointments(s).filter(e=>!e.day&&e.at+e.duration>555)
- const next=events.find(e=>e.at>=555)
- const count=requests.length
+ const now=s.previewTime||555
+ const events=appointments(s).filter(e=>!e.day&&e.at+e.duration>now)
+ const next=events.find(e=>e.at>=now)
+ const count=requests.length+pendingRequests(s).length
  const sent=s.agentRuns.filter(r=>s.access[r.account][r.kind]?.id===r.agent)
  const done=s.tasks.filter(t=>t.status==='done'&&t.time==='now'&&!t.goalId&&visible(s,device,t.host))
  const finished=goals.filter(g=>g.phase==='done')
  return <div className="day-scroll scroller grow"><div className="today-view today-home">
- <div className="row day-stamp"><I n="sun" s={17}/>{niceDate(0,!narrow)}<span className="grow"/>{narrow?<><Btn icon="both" label="Devices" onClick={()=>go('devices')}/><Btn icon="settings" label="Settings" onClick={()=>show('settings')}/><MobileActions sessions/></>:'9:15 AM · Berlin'}</div>
+ <div className="row day-stamp"><I n="sun" s={17}/>{niceDate(0,!narrow)}<span className="grow"/>{narrow?<><Btn icon="both" label="Devices" onClick={()=>go('devices')}/><Btn icon="settings" label="Settings" onClick={()=>show('settings')}/><MobileActions sessions/></>:time(now)+' · Berlin'}</div>
  <div className="day-columns"><section className="day-queue">
- <div className="day-heading"><h1>Good morning, Alex</h1>
- <p><span aria-live="polite">{count?count===1?'One thing needs you':count+' things need you':'You’re all caught up'}</span>
- {next&&<><span aria-hidden="true"> · </span><button onClick={()=>go('meetings',next.id)}>{next.title}{next.at===555?' now':' in '+(next.at-555)+' min'}</button></>}</p></div>
+ <div className="day-heading"><h1>Good {now>=720?'afternoon':'morning'}, Alex</h1>
+ <p><span aria-live="polite">{count?count===1?'One thing needs you':count+' things need you':active.length||featured&&check?.coordinating||check?.watching?'Work in progress · No action needed':'You’re all caught up'}</span>
+ {next&&<><span aria-hidden="true"> · </span><button onClick={()=>go('meetings',next.id)}>{next.title}{next.at===now?' now':' in '+(next.at-now)+' min'}</button></>}</p></div>
+ {s.resultCopy&&<ResultCopy/>}
  <DayComposer/>
+ <PendingActions/>
+ {device==='desk'&&<div className="row wrap"><Btn kind="text" icon="plus" onClick={()=>show('privateQuestion')}>Ask without a project</Btn></div>}
+ {savedReminder&&<article className="follow-card waiting" aria-label="Saved follow-up">
+   <div className="row follow-label"><I n="bell" s={16}/><b>{followDue(s)?'Follow up now':'Follow up at 2:45 PM'}</b></div>
+   <h2>Update Maya before 3 PM</h2>
+   <p>Work email is unavailable. Your reminder is saved here. Reconnect the original mailbox to review the conversation.</p>
+   <div className="row wrap"><Btn kind="soft" onClick={()=>show('settings',{tab:'accounts'})}>Review connections</Btn>
+    <Btn kind="text" onClick={()=>change(d=>dismissReminder(d))}>Dismiss reminder</Btn></div>
+  </article>}
  {active.map(g=><GoalCard g={g} key={g.id}/>)}
  {(!afterUrgent||!list.length)&&releaseCard}
- <div className="row"><h3 className="grow">Needs your attention</h3><small>All accounts</small></div>
+ {!!list.length&&<div className="row"><h3 className="grow">Needs your attention</h3><small>All accounts</small></div>}
  {list.map((entry,i)=><React.Fragment key={entry.key}>
   <Request entry={entry} expanded={current===entry.key} toggle={()=>pick(current===entry.key?'':entry.key)}/>
   {i+1===afterUrgent&&releaseCard}
  </React.Fragment>)}
- {!list.length&&<p className="meta">Replies, reviews and questions appear here.</p>}
+ {!list.length&&!featured&&!active.length&&!savedReminder&&<p className="meta">Replies, reviews and questions appear here.</p>}
  {(!!sent.length||!!done.length||!!finished.length)&&<section className="completed"><h3>Done today</h3>
  {finished.map(g=><button key={g.id} onClick={()=>show('goalDetails',{id:g.id})}><I n="checkCircle"/>{g.title}</button>)}
  {sent.map(r=><button key={r.id} onClick={()=>r.kind==='mail'?show('sent'):r.kind==='cal'?go('meetings',r.id):go('inbox',r.thread)}><I n="checkCircle"/>{r.kind==='mail'?'Sent email':r.kind==='cal'?'Updated calendar':r.kind==='jira'?'Commented on issue':'Replied in Slack'} · {accounts[r.account].name}</button>)}

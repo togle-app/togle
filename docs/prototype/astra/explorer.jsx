@@ -1,9 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react'
-import {computers,accounts,agentPane,states,visible} from './model'
-import {folderKey,fullPath,labelOf,projectTree} from './projects'
-import {useDesk,Btn,I,Status,Dot} from './ui'
-import {Starters} from './project-ui'
-import {sessionStatus,sessionVisible} from './session-state.js'
+import {computers,accounts,agentPane,states,visible,canWrite} from './model'
+import {projectKey,fullPath,labelOf,projectTree} from './projects'
+import {useDesk,Btn,I,Status,Dot,ToolMark,Modal} from './ui'
+import {sessionStatus,sessionVisible,archivedOn} from './session-state.js'
 
 function keys(e){
  const node=e.target.closest('[data-node]')
@@ -30,14 +29,14 @@ function keys(e){
  e.preventDefault()
 }
 export function Explorer({compact=false,rows}){
- const {pins,s,v,show,go,navigate,device,narrow,panel,small}=useDesk()
+ const {s,v,show,go,navigate,device,narrow,panel,small}=useDesk()
  const root=useRef(null)
  const [hidden,setHidden]=useState({})
  const current=v.page==='agents'&&(!narrow||v.detail)?s.sessions.find(x=>x.id===v.agentId&&sessionVisible(s,device,x)):null
  const filtering=!compact&&(v.agentQuery||v.agentFilter!=='all')
  useEffect(()=>{
   if(!current)return
-  const project=folderKey({host:current.host,folder:current.project})
+  const project=projectKey({host:current.host,folder:current.project,account:current.account})
   setHidden(h=>({...h,[current.host]:false,[project]:false}))
  },[current?.id])
  useEffect(()=>{
@@ -66,7 +65,9 @@ export function Explorer({compact=false,rows}){
  {computers(s).map(id=>{
   if(!visible(s,device,id)||!compact&&v.host!=='all'&&v.host!==id)return null
   const h=s.devices[id],expanded=expand(id)
-  const folders=projectTree(pins,rows||s.sessions.filter(x=>sessionVisible(s,device,x)),id).filter(g=>!filtering||g.sessions.length)
+  const folders=projectTree(rows||s.sessions.filter(x=>sessionVisible(s,device,x)),id)
+  const archive=filtering?[]:archivedOn(s,device,id)
+  const archiveKey='archive/'+id,openedArchive=hidden[archiveKey]===false
   if(filtering&&!folders.length)return null
   return <section data-node="" key={id}>
    <div className="row tree-machine"><button data-main="" className="grow" aria-expanded={expanded} onClick={()=>flip(id,expanded)}>{arrow(expanded)}<I n={h.icon} s={15}/>{h.name}<Dot color={s.live[id]?'teal':'grey'}/></button>
@@ -74,28 +75,58 @@ export function Explorer({compact=false,rows}){
    {expanded&&<div className="branches">{folders.map(p=>{
     const opened=expand(p.key)
     return <div data-node="" key={p.key}>
-     <div className={'row tree-folder'+(p.pinned?' pinned':'')}>
-      <button data-main="" className="grow" aria-label={p.folder+' on '+h.name} aria-expanded={p.sessions.length?opened:undefined} title={fullPath(id,p.folder)+' · '+accounts[p.account].name+(p.pinned?' · Pinned':'')} onClick={()=>p.sessions.length?flip(p.key,opened):show('folders',{host:id,folder:p.folder})}>
-       {!!p.sessions.length&&arrow(opened)}<I n="folder" s={15}/><span className="ellipsis">{labelOf(p.folder)}</span>
+     <div className="row tree-folder">
+      <button data-main="" className="grow" aria-label={p.folder+' on '+h.name} aria-expanded={opened} title={fullPath(id,p.folder)+' · '+accounts[p.account].name} onClick={()=>flip(p.key,opened)}>
+       {arrow(opened)}<I n="folder" s={15}/><span className="ellipsis">{labelOf(p.folder)}</span>
       </button>
-      {p.pinned&&<Starters project={p}/>}
+      {canWrite(s,id,device)&&<Btn className="folder-add" label={'New session in '+p.folder+' on '+h.name} icon="plus" size={15} onClick={()=>show('newSession',{project:p})}/>}
      </div>
      {opened&&<div className="branches">{p.sessions.map(x=>{
       const chosen=x.id===current?.id
       const state=sessionStatus(s,device,x)
       const agent=agentPane(x)
-      const title=x.title
+      const title=!compact&&x.setupLaunch&&x.title===x.tool+' · '+accounts[x.account].name?x.tool:x.title
+      const profile=agent&&s.profiles.find(a=>a.id===agent.profile&&a.host===id)
       const type=x.taskId?'Linked task':agent?'Agent':'Terminal'
       return <div data-node="" key={x.id}>
        <button data-main="" className={'row tree-session'+(chosen?' selected':'')} aria-current={chosen?'page':undefined} title={[title,type,agent?.profile||x.tool,accounts[x.account].name,states[state]].join(' · ')} onClick={()=>open(x)}>
-        <I n={x.taskId?'tasks':agent?'bot':'terminal'} s={15}/><span className="ellipsis grow">{title}</span>
-        {!compact&&<small>{accounts[x.account].name}</small>}{state!=='idle'&&<Status iconOnly value={state}/>}
+        {agent?<ToolMark name={agent.type} s={15}/>:<I n="terminal" s={15}/>}<span className="ellipsis grow">{title}</span>
+        {!compact&&<small>{profile?.label||accounts[x.account].name}</small>}{state!=='idle'&&<Status iconOnly value={state}/>}
        </button>
       </div>
      })}</div>}
     </div>
    })}</div>}
+   {expanded&&!folders.length&&!archive.length&&!filtering&&canWrite(s,id,device)&&<Btn kind="text" icon="plus" label={'New session on '+h.name} onClick={()=>show('newSession',{host:id})}>Start a session</Btn>}
+   {expanded&&device==='desk'&&id==='pc'&&!filtering&&!!s.earlier?.length&&
+    <button className="row tree-session" onClick={()=>show('recentWork')}><I n="history" s={15}/>Earlier · {s.earlier.length}</button>}
+   {expanded&&archive.length>0&&<div className="branches" data-node="">
+    <div className="row tree-folder"><button data-main="" className="grow" aria-label={'Archived on '+h.name+' · '+archive.length} aria-expanded={openedArchive} onClick={()=>flip(archiveKey,openedArchive)}>
+     {arrow(openedArchive)}<I n="archive" s={15}/>Archived · {archive.length}
+    </button></div>
+    {openedArchive&&<div className="branches">{archive.map(x=><div key={x.id} data-node="">
+     <button data-main="" className="row tree-session" title={[x.title,x.tool,accounts[x.account].name,x.project].join(' · ')} onClick={()=>show('archivedSession',{host:id,id:x.id})}>
+      {agentPane(x)?<ToolMark name={x.tool} s={15}/>:<I n="terminal" s={15}/>}<span className="ellipsis grow">{x.title}</span>
+      {!compact&&<small>{x.project}</small>}
+     </button>
+    </div>)}</div>}
+   </div>}
   </section>
  })}
  </div>
+}
+
+export function ArchivedSession({host,id}){
+ const {s,device,close}=useDesk()
+ // Recheck the identity and sharing on every draw, including reconnects.
+ const x=archivedOn(s,device,host).find(row=>row.id===id)
+ if(!x)return <Modal title="Session unavailable" close={close}><p>Check the current session list on this computer.</p></Modal>
+ const log=x.tabs[0].log
+ return <Modal title={x.title} close={close}>
+  <div className="rows">
+   <div className="row"><I n="archive"/><b>Archived on {s.devices[host].name}</b></div>
+   <div className="meta">{x.tool} · {accounts[x.account].name} · {x.project}</div>
+   {log.length?log.map((turn,i)=><div key={i}><b>{turn.cmd}</b><p>{turn.lines.join('\n')}</p></div>):<p>No saved output.</p>}
+  </div>
+ </Modal>
 }

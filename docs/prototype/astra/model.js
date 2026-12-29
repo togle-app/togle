@@ -84,6 +84,10 @@ const profileList=[
  ['vps','work','Antigravity','remote-antigravity'],
  ['vps','personal','Codex','personal-codex-remote']
 ].map(([host,account,tool,id])=>({host,account,tool,id}))
+// A thread can carry another request without answering the original issue.
+// Older sample replies are strings. A separate follow-up carries its purpose.
+export const threadAnswered=(s,id)=>!!s.replies[id]?.some(r=>typeof r==='string'||r.purpose==='answer')
+export const sentWords=r=>typeof r==='string'?r:r.text
 export function profilesFor(host,account,s){
  const first=s?.prefs.shared.preferred[host+':'+account]
  return (s?.profiles||profileList).filter(p=>p.host===host&&!p.hidden&&(!account||p.account===account))
@@ -112,13 +116,22 @@ export function taskGroup(s,t){
  return s.sessions.find(x=>x.id===t.agent&&x.taskId===t.id&&x.host===t.host&&x.account===t.account&&isAI(x.tabs[0]?.type))||null
 }
 function controlGroup(s,device,x){
- return !!x&&canWrite(s,x.host,device)
+ return !!x&&!x.frozen&&canWrite(s,x.host,device)
 }
 export function canControlTask(s,device,t){
  if(!t)return false
  if(t.agent)return controlGroup(s,device,taskGroup(s,t))
  if(t.host==='phone')return device==='phone'&&s.live.phone
  return canWrite(s,t.host,device)
+}
+// A turn that started before an invitation still owns the original terminal.
+export function roomInFlight(s,id){
+ return s.rooms?.some(room=>[room,...room.prior||[]].some(r=>r.pending?.stage==='running'&&
+  r.posts.some(p=>p.id===r.pending.id&&p.to===id)))
+}
+// A human turn resumes messages held by a manual interruption.
+export function humanTurn(s,id){
+ if(s.talkHold)delete s.talkHold[id]
 }
 // The initiating viewer and the original session are both checked on the
 // current state. A second answer cannot displace an already running turn.
@@ -127,6 +140,9 @@ export function startTaskTurn(s,device,id,expectedGroup,text,job,quote){
  if(!job||typeof text!=='string'||!text.trim()||text.length>taskTextLimit||!expectedGroup||expectedGroup!==t?.agent||
     t.status==='working'||t.commandReview?.state==='pending'||id==='api'&&s.release.stopped||!canControlTask(s,device,t)||
     quote!=null&&!validTaskQuote(t,quote))return false
+ if(s.talkLog?.some(q=>q.to===expectedGroup&&['running','check'].includes(q.state))||
+    roomInFlight(s,expectedGroup))return false
+ humanTurn(s,expectedGroup)
  const root=agentPane(taskGroup(s,t))
  const key=device+':task:'+id
  const stored=s.taskQuotes?.[key]
@@ -219,11 +235,15 @@ export function seed(mode='daily'){
   live:{pc:true,vps:mode!=='offline',phone:true},
   devices:hosts,preferredJobHost:local?'pc':'vps',membership:membership(),plan:newPlan('pro'),studioReady:true,
   grants:Object.fromEntries(['pc','vps'].map(host=>[host,{tasks:true,terminal:true,inbox:true,inboxChat:true,calendar:true,brief:true,checks:false,schedule:true,setupChecks:false,usage:true,history:true,yolo:false}])),
+  projectOrigins:[
+   {host:'pc',account:'work',folder:'storefront',origin:'northstar/storefront',verified:'northstar/storefront'},
+   ...local?[]:[{host:'vps',account:'work',folder:'storefront',origin:'northstar/storefront',verified:'northstar/storefront'}]
+  ],
   tasks:defaultTasks,sessions,rooms:[],goals:[],threads:[],meetingHistory:[],
   liveAI:mode==='setup'?null:sampleMeetingAI(),
   routines:[{id:'weekly',account:'work',host:'vps',title:'Summarize release changes',at:'16:30',when:'Fridays',active:true}],
   suggestions:[{id:'welcome',title:'Follow up with Sofia on the new copy',detail:'From Sofia’s email',account:'work',source:'copy'},{id:'numbers',title:'Review mobile checkout numbers',detail:'Before the metrics check-in',account:'work',source:'metrics',meeting:'metrics',prep:true}],
-  release:{host:'vps',passed:47,total:48,watch:null,version:1,failed:mode==='failed',revision:'3bf18a2',checkedAt:'9:14 AM',meetings:[]},
+  release:{host:'vps',passed:47,total:48,watch:null,version:1,failed:mode==='failed',branch:'release/friday',revision:'3bf18a2',checkedAt:'9:14 AM',meetings:[]},
   replies:{},drafts:{},recaps:{},briefs:{},sources:{},localNotes:{},sent:[],snoozed:{},handled:{},seen:{},applied:{},slots:{},call:null
  }
  const sample=structuredClone(state)

@@ -105,3 +105,17 @@ test('temporary direct chat has a six-turn window and is isolated from saved his
  assert.deepEqual(Object.keys(s.accountChats),[work.chatKey])
  assert.equal(postAccountQuestion(s,'phone',phone,'late','Stale after sharing'),false)
 })
+
+test('a tool split retains local questions without leaking them to the replacement helper',()=>{
+ const s=seed(),before=select(s)
+ assert.ok(postAccountQuestion(s,'desk',before,'ask1','Check the release email'))
+ assert.ok(bind(s,'work',{slack:'planner'}))
+ const view=agentView(s)
+ const work=accountRecipients(view,'desk','inbox').filter(r=>r.account==='work')
+ const original=work.find(r=>r.id==='office'),moved=work.find(r=>r.id==='planner')
+ assert.equal(view.earlierQuestions[original.key][0].text,'Check the release email')
+ assert.equal(view.earlierQuestions[moved.key],undefined)
+ assert.deepEqual(view.accountChats,{})
+ assert.equal(agentView(s,'phone').earlierQuestions,undefined)
+ assert.equal(accountRecipient(s,'desk',before),undefined)
+})

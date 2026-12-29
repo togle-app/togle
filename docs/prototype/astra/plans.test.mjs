@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {planAction,signIn,connectStudio} from './access.js'
-import {monitorScope,startHostedWatch,previewDeployment} from './attention.js'
+import {evidenceScope,checkDeployment,deploymentResult} from './attention.js'
 import {cases} from './cases.js'
 import {sampleState} from './case-seeds.js'
 import {agentView} from './mcp.js'
@@ -40,8 +40,7 @@ test('renewal is reversible and period end releases only managed work',()=>{
  assert.ok(connectStudio(s,'desk',true))
  s.prefs.desk.microphone='Togle Microphone'
  s.prefs.desk.studioMeetings=true
- assert.ok(startHostedWatch(s,monitorScope(s)))
- assert.ok(previewDeployment(s,'staging'))
+ assert.ok(checkDeployment(s,evidenceScope(s),'staging'))
  const version=s.release.version
  assert.equal(planAction(s,'desk','expire'),false)
  assert.equal(planAction(s,'phone','cancel'),false)
@@ -50,7 +49,7 @@ test('renewal is reversible and period end releases only managed work',()=>{
  assert.equal(planAction(s,'desk','expire'),false)
  assert.ok(planAction(s,'desk','cancel')&&planAction(s,'desk','expire'))
  assert.equal(planStatus(s),'expired')
- assert.ok(!s.plan.monitor&&s.release.version>version&&!s.plan.sync)
+ assert.ok(deploymentResult(s)&&s.release.version===version&&!s.plan.sync)
  assert.ok(!s.prefs.shared.studio&&!s.prefs.desk.studioMeetings)
  assert.equal(s.prefs.desk.microphone,'System default')
  assert.equal(s.drafts.ship,'Leave my draft here')
@@ -73,7 +72,7 @@ test('a hosted outage pauses opt-in report sync and recovery adds only new rows'
  syncReports(s)
  assert.equal(s.plan.backup.length,2)
 })
-test('restoring reports preserves current data and the phone never inherits backup or watch contents',()=>{
+test('restoring reports preserves current data and the phone never inherits backup or private deployment evidence',()=>{
  const s=sample('restore')
  assert.equal(missingReports(s).length,1)
  assert.equal(restoreReports(s,'phone'),false)
@@ -81,10 +80,10 @@ test('restoring reports preserves current data and the phone never inherits back
  job(s).history[0].summary='Newer local changes'
  assert.ok(!restoreReports(s,'desk'))
  assert.equal(job(s).history[0].summary,'Newer local changes')
- assert.ok(startHostedWatch(s,monitorScope(s)))
+ assert.ok(checkDeployment(s,evidenceScope(s),'staging'))
  const projected=agentView(s,'phone')
- assert.equal(projected.plan.monitor,undefined)
+ assert.equal(projected.release.deployment,undefined)
  assert.equal(projected.plan.backup,undefined)
  assert.ok(signIn(s,'desk',false))
- assert.ok(!s.plan.monitor&&!s.plan.sync)
+ assert.ok(deploymentResult(s)&&!s.plan.sync)
 })

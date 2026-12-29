@@ -1,5 +1,5 @@
-import React,{useState} from 'react'
-import {Btn,I,Orb} from './ui'
+import React,{useLayoutEffect,useState} from 'react'
+import {Btn,I,Orb,ToolMark} from './ui'
 const trials=[
  ['hash','Share a conversation','Rooms','In #release, open Members to see who is involved. Use @Storefront to ask one agent about the CSV dates. Read the answer in the room.','rooms','desk'],
  ['history','Find a conversation','Ask Geni → History','Choose Inbox or Calendar and pin a conversation. Select All to find it at the top. Live keeps questions with the finished call on desktop.','history','desk'],
@@ -10,7 +10,7 @@ const trials=[
  ['mail','Catch an older draft','Inbox','Choose Use draft, add a personal note, then choose When checks pass and Watch checks. Open Review reply. After the result changes, compare the new wording with your original.','inbox','desk'],
  ['plug','Start with a working shell','First launch','Type pwd. Choose Connect Inbox and Calendar, switch off Calendar and choose Connect selected tools. Open Maya’s launch review email to add a calendar agent when you need it.','setup','desk'],
  ['sun','Answer once, on either screen','Today','Respond to the welcome screen question on the phone. Watch both counts change and open the task on the desktop.','phone','both'],
- ['plug','Connect your Work tools','First launch','Open Connection settings and choose Claude Code on Remote PC. Leave Email, Slack, Jira and Calendar checked. Apply the plan, filter the inbox to Slack and check where a reply will go.','setup','desk'],
+ ['plug','Connect your Work tools','First launch','Choose Connect Inbox and Calendar. Review Email, Slack, Jira and Calendar on My computer. Apply the plan and filter Inbox to Slack.','setup','desk'],
  ['mail','Use a test result in a reply','Inbox','Open Maya’s Friday email. Choose When checks pass and Watch checks. Review the result from Remote PC before using the draft.','inbox','desk'],
  ['both','See what depends on Remote PC','Devices','Open Manage for Remote PC. Simulate going offline and check which calendars, tasks and terminals are still available.','devices','desk'],
  ['plug','Fix a missing calendar tool','Missing MCP tool','From Maya’s message, choose Check calendar. Follow the simulated setup in Claude Code and recheck its tools. Codex keeps the inbox available.','missing','desk'],
@@ -33,17 +33,25 @@ const findings=[
 ]
 export function Guide({close,jump,openCases}){
  const [section,set]=useState('overview')
- const sections=[['overview','Overview'],['try','Try the flows'],['model','Product decisions'],['research','Evidence'],['test','Usability tests']]
+ const sections=[['overview','Overview'],['roadmap','Product roadmap'],['try','Try the flows'],['model','Product decisions'],['research','Evidence'],['test','Usability tests']]
  function visit(id){
   set(id)
+  if(location.hash==='#research/roadmap'||id==='roadmap')history.replaceState(null,'',id==='roadmap'?'#research/roadmap':'#research')
   document.getElementById('design-'+id)?.scrollIntoView({block:'start'})
  }
+ useLayoutEffect(()=>{
+  const anchor=()=>{if(location.hash==='#research/roadmap')visit('roadmap')}
+  anchor()
+  window.addEventListener('hashchange',anchor)
+  return ()=>window.removeEventListener('hashchange',anchor)
+ },[])
  return <section className="guide-veil guide scroller grow"><div className="research-page">
  <aside>{sections.map(([key,name])=><button key={key} aria-current={key===section?'location':undefined} onClick={()=>visit(key)}>{name}</button>)}<Btn kind="text" icon="left" onClick={close}>Back to design</Btn></aside>
  <article><section id="design-overview" className="research">
  <div className="row"><Orb s={29}/><b>Togle Astra · Design research</b></div>
  <h1>What is Geni handling for you?</h1>
  <p>Tell Geni the outcome you want. Check the proposed scope and change the agents only if you need to. Today keeps the next decision near the evidence, whether it came from a terminal, a meeting or a message.</p>
+ <div className="row wrap"><Btn kind="primary" icon="play" onClick={()=>openCases('roadmap-promise',true)}>Try the customer update</Btn><Btn kind="text" icon="arrowRight" onClick={()=>visit('roadmap')}>See the roadmap</Btn></div>
  {[
  ['Invite agents to a room','Give each agent a role in this conversation. Post a note, ask one agent or follow an exchange between members.','Explore Rooms','rooms'],
  ['Follow a goal across agents','A failed export check needs a change, an independent review and another staging run. Inspect each step before approving the reply to Maya.','Try the failed check','failed'],
@@ -53,6 +61,90 @@ export function Guide({close,jump,openCases}){
  ['Keep the account and computer separate','Work mail follows the person. A specific profile on a specific computer handles each requested action through MCP.','Inspect devices','devices']
  ].map(([title,description,label,id])=><section key={id}><h3>{title}</h3><p>{description}</p><Btn kind="text" onClick={()=>id==='rooms'?openCases('room-shared',true):jump(id,id==='phone'?'both':'desk')}>{label}<I n="arrowNE" s={14}/></Btn></section>)}
  </section>
+ <div id="design-roadmap" className="research">
+  <h2>Product roadmap</h2>
+  <p>See what needs you across your agents, tasks, messages and meetings. Start with one laptop and your usual tools. Add other computers or accounts when they help.</p>
+  <p>Geni keeps track in the background. Today brings you decisions. Open the original session or a shared room whenever you want to step in. These are proposals and sample results.</p>
+  <section>
+   <h3>First · Bring back one decision</h3>
+   <p>Maya needs an answer before her call. Geni follows the work and brings the decision back to Today. You can open the original terminals at any point.</p>
+   <ol className="roadmap-steps" aria-label="Customer update example">
+    <li><span><I n="mail"/>Inbox</span><b>Update Maya</b><small>Before her 3 PM call</small></li>
+    <li><span><ToolMark name="Claude Code"/>Claude Code</span><b>Fix the export</b><small>18 local tests passed</small></li>
+    <li><span><ToolMark name="Codex"/>Codex</span><b>Check the fix</b><small>Same build on staging</small></li>
+    <li><span><Orb s={18}/>Today</span><b>Review the reply</b><small>Production unconfirmed</small></li>
+   </ol>
+   <div className="row wrap">
+    <Btn kind="primary" icon="play" onClick={()=>openCases('roadmap-promise',true)}>Try the customer update</Btn>
+    <Btn kind="text" onClick={()=>openCases('follow-revision',true)}>Change the build</Btn>
+    <Btn kind="text" onClick={()=>openCases('follow-deadline',true)}>Lose the connection</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-recent',true)}>Try first launch</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-issue',true)}>Check Leo’s Android issue</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-local',true)}>Answer the Tokyo email</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-meeting',true)}>Request a staging check</Btn>
+   </div>
+  </section>
+  <section>
+   <h3>Set up your agents in one request</h3>
+   <p>“Open Claude and ChatGPT for Work.” Choose the profiles and folder once. Keep the same screen whether you ask Geni, use another assistant or pick the agents yourself. A helper can propose a setup. Only you can finish a sign-in.</p>
+   <p>The app actions API is a local design example. Its sample MCP and CLI requests use the same rules as the visible controls. Try a retry, change the caller or withdraw the request to see what happens.</p>
+   <div className="row wrap">
+    <Btn kind="soft" onClick={()=>openCases('control-setup',true)}>Open several profiles</Btn>
+    <Btn kind="text" onClick={()=>openCases('control-api',true)}>Try the app API</Btn>
+    <Btn kind="text" onClick={()=>openCases('control-draft',true)}>Prepare a draft</Btn>
+    <Btn kind="text" onClick={()=>openCases('terminal-stalled',true)}>Recover waiting messages</Btn>
+   </div>
+  </section>
+  <section>
+   <h3>What the research changes</h3>
+   <p><a href="https://t3.codes/docs/portable-handoffs" target="_blank" rel="noreferrer noopener">T3 Code</a> carries selected context across providers. Keep the instructions, revision and test results with the task so another agent can pick up the work.</p>
+   <p><a href="https://claude.com/product/claude-duet" target="_blank" rel="noreferrer noopener">Claude Duet</a> brings priorities and meeting prep together. Put the decision and its deadline in Today. Update a private brief only from the sources its owner chose.</p>
+   <p><a href="https://developers.openai.com/training/walkthroughs/dots/work-and-codex" target="_blank" rel="noreferrer noopener">ChatGPT dots</a> lets someone follow delegated work in one conversation. Keep both agents available for inspection while Geni returns the verified outcome to the original request.</p>
+   <div className="row wrap">
+    <Btn kind="soft" onClick={()=>openCases('roadmap-now')}>Read the trial plan</Btn>
+    <Btn kind="text" onClick={()=>openCases('terminal-incoming',true)}>Inspect agent messages</Btn>
+    <Btn kind="text" onClick={()=>openCases('follow-changes',true)}>Review a patch</Btn>
+   </div>
+  </section>
+  <section>
+   <h3>Continue interrupted work</h3>
+   <p>Let the original agent resume after a usage reset or review one patch before another agent takes over. Check the host, profile, project instructions and test revision. If confirmation never arrives, take the work back and review any late patch separately.</p>
+   <div className="row wrap">
+    <Btn kind="soft" onClick={()=>openCases('roadmap-next',true)}>Resume at reset</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-move',true)}>Transfer one patch</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-takeback',true)}>Take work back</Btn>
+    <Btn kind="text" onClick={()=>openCases('terminal-profiles',true)}>Compare profiles</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-views',true)}>Switch Chat and Terminal</Btn>
+   </div>
+  </section>
+  <section>
+   <h3>One set of project instructions</h3>
+   <p><a href="https://github.com/pingdotgg/t3code/blob/main/CLAUDE.md" target="_blank" rel="noreferrer noopener">T3’s own Claude file</a> imports AGENTS.md. Togle can inspect the active checkout, explain which file each profile expects and offer a reviewed import when necessary. Running sessions keep their existing context.</p>
+   <div className="row wrap">
+    <Btn kind="soft" onClick={()=>openCases('roadmap-rules',true)}>Inspect AGENTS.md</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-override',true)}>Check an override</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-changed',true)}>Review new instructions</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-loaded',true)}>Check a load event</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-login',true)}>Reconnect privately</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-scripts',true)}>Try a script</Btn>
+    <Btn kind="text" onClick={()=>openCases('preferences-update',true)}>Check active versions</Btn>
+   </div>
+  </section>
+  <section>
+   <h3>Can Togle earn a place beside existing tools?</h3>
+   <p>A developer already using T3, Duet and dots can coordinate agents, prepare for meetings and follow up. <a href="https://t3.codes/docs/remote-access" target="_blank" rel="noreferrer noopener">T3 Connect</a> covers three hosts for free. Another inbox or remote connection may add little.</p>
+   <p>Start with freelancers and small agencies who answer to several clients. Can they verify a claim across independent projects, keep client accounts separate and prepare a reply in their existing work app? Test with company mail disconnected. A useful free workflow still needs a separate reason to pay.</p>
+   <div className="row wrap">
+    <Btn kind="soft" onClick={()=>openCases('roadmap-builds',true)}>Check two repositories</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-private',true)}>Ask privately</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-quick',true)}>Try without a project</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-device',true)}>Pair a phone</Btn>
+    <Btn kind="text" onClick={()=>openCases('follow-deadline',true)}>Miss a check</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-away',true)}>Compare offline results</Btn>
+    <Btn kind="text" onClick={()=>openCases('decisions-buyer')}>Read the paid pilot test</Btn>
+   </div>
+  </section>
+ </div>
  <div id="design-try"><h2>Try the flows</h2><p>Each example starts with fresh sample data. No mail, meetings or shell commands leave this page.</p>
  <div className="trials">{trials.map(([icon,title,label,body,page,mode])=><button key={title} onClick={()=>page==='rooms'?openCases('room-shared',true):jump(page,mode)}><div className="row"><I n={icon} s={19}/><b>{label}</b><span className="grow"/><I n="arrowNE" s={15}/></div><h3>{title}</h3><p>{body}</p></button>)}</div></div>
  <div id="design-model" className="research">
@@ -60,6 +152,10 @@ export function Guide({close,jump,openCases}){
  <p>Explore the decisions behind each workflow. Try the normal path, a blocked action or a recovery in a separate sample workspace.</p>
  <div className="row wrap"><Btn kind="soft" icon="tasks" onClick={()=>openCases()}>Browse cases</Btn>
  <Btn kind="outline" icon="book" onClick={()=>openCases('rules')}>Decision index</Btn>
+ <Btn kind="outline" icon="terminal" onClick={()=>openCases('terminal-project',true)}>Try a terminal mention</Btn>
+ <Btn kind="outline" icon="message" onClick={()=>openCases('terminal-race',true)}>Simultaneous messages</Btn>
+ <Btn kind="outline" icon="retry" onClick={()=>openCases('terminal-recovery',true)}>Recover a reply</Btn>
+ <Btn kind="outline" icon="info" onClick={()=>openCases('terminal-unconfirmed',true)}>Check a missing receipt</Btn>
  <Btn kind="outline" icon="branch" onClick={()=>openCases('room-shared',true)}>Explore Rooms</Btn>
  <Btn kind="outline" icon="play" onClick={()=>openCases('room-handoff',true)}>Try a handoff</Btn></div>
  <h2>What belongs where</h2>
@@ -67,6 +163,8 @@ export function Guide({close,jump,openCases}){
  {[
  ['Today · What needs me','Ask Geni a question or give agents a goal. While Geni watches a release, the request moves below urgent questions and leaves the count on both devices. It returns when the reply needs approval or the check needs help.'],
  ['Geni · When to interrupt','Geni shows questions, problems and approvals in Decisions. Check Activity for routine reports and optional preparation. If several conversations or meetings match, Geni asks you to choose.'],
+ ['Terminal · Direct messages','Ask one agent to work with another by name. Use % to choose the exact agent, project or profile. Agents across your workspace can act on requests with their usual tools. Only the request and answer are shared.'],
+ ['Delivery · Your draft comes first','The receiving computer handles one turn at a time. A message waits for a safe turn. Open Agent messages for the original text, status or a missing receipt. Unresolved messages stay visible until reconciled.'],
  ['Rooms · Shared conversations','A room keeps messages for you and the agents you invite. Start empty or add an existing or new agent. Roles vary by room and leave session permissions unchanged. Post a note, ask one member with @ or choose a default responder. No coordinator session is required.'],
  ['Goals · Who does what','Geni suggests two roles on one project. Customize plan lets you change either role. Review starts after implementation. A linked release also needs staging evidence from the selected computer. You can pause a plan, inspect each session or stop the next step. Sending the final email is a separate decision.'],
  ['Devices · Where work lives','Start with one computer. Rename it or add another computer. If you pair a phone, choose what it can see and control on each computer.'],

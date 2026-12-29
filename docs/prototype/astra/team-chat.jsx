@@ -1,35 +1,37 @@
+import {Question} from './private-question.jsx'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {agentPane,canWrite,profilesFor,uid} from './model.js'
+import {accounts,agentPane,canWrite,profilesFor,uid} from './model.js'
 import {sessionProjects,sessionTitle} from './projects.js'
 import {Btn,Empty,Field,I,MobileActions,Modal,ToolMark,Top,useDesk} from './ui'
-import {agentReady,sessionById} from './session-state.js'
-import {mentionName,roomMention,canAutomate,cancelRoom,deleteRoom,forgetPermission,pauseRoom,reviewRoomPost,roomAsk,roomAudience,roomById,roomChoices,roomLimit,roomMembers,roomName as name,roomProblem,roomTarget,roomText,roomWriter,saveRoom} from './team-chat.js'
+import {agentReady,sessionById,sessionStatus} from './session-state.js'
+import {talkDraft,continueMessages} from './terminal-talk.js'
+import {copyRoomDraft,releaseRoomDraft,mentionName,roomMention,cancelRoom,deleteRoom,pauseRoom,reviewRoomPost,roomAsk,roomAudience,roomById,roomChoices,roomMembers,roomName as name,roomProblem,roomTarget,roomText,roomWriter,saveRoom} from './team-chat.js'
 
 const mark=x=><span className="room-icon"><ToolMark name={x.tabs?agentPane(x)?.type:x.tool} s={18}/></span>
-const label=x=>x.tabs?agentPane(x)?.type:x.tool
+const label=x=>(x.tabs?agentPane(x)?.type:x.tool)+(x.account?' · '+accounts[x.account].name:'')
 const emptyRole='Member'
 const count=r=>r.members.length===1?'1 agent':r.members.length+' agents'
 const display=(r,x)=>r.roles[x.id]||emptyRole
 
 function NewAgent({add,cancel}){
- const {s,device,pins}=useDesk()
- const projects=sessionProjects(s,device,pins).folders.filter(f=>f.host==='pc')
+ const {s,device}=useDesk()
+ const projects=sessionProjects(s,device).folders.filter(f=>canWrite(s,f.host,device))
  const [folder,pick]=useState(projects[0]?.key)
  const p=projects.find(x=>x.key===folder)
- const profiles=p?profilesFor('pc',p.account,s):[]
+ const profiles=p?profilesFor(p.host,p.account,s):[]
  const [profile,set]=useState(null)
  const chosen=profiles.find(x=>x.id===profile)||profiles[0]
  const [title,rename]=useState(null),[role,describe]=useState('')
- const text=title??(p?sessionTitle(s,'pc',p.folder):'')
+ const text=title??(p?sessionTitle(s,p.host,p.folder):'')
  return <Modal title="New agent" className="room-editor" close={cancel} footer={<>
   <Btn onClick={cancel}>Back</Btn>
-  <Btn kind="primary" disabled={!p||!chosen||!text.trim()||!canWrite(s,'pc',device)}
-   onClick={()=>add({id:uid(),title:text.trim(),profile:chosen.id,tool:chosen.tool,project:p.key,folder:p.folder},role.trim())}>Add to room</Btn>
+  <Btn kind="primary" disabled={!p||!chosen||!text.trim()||!canWrite(s,p.host,device)}
+   onClick={()=>add({id:uid(),title:text.trim(),profile:chosen.id,tool:chosen.tool,host:p.host,account:p.account,project:p.key,folder:p.folder},role.trim())}>Add to room</Btn>
  </>}>
   <div className="rows room-form room-settings">
    <Field title="Agent name"><input data-start maxLength={80} value={text} onFocus={e=>e.target.select()} onChange={e=>rename(e.target.value)}/></Field>
    <Field title="Project folder"><select value={folder||''} onChange={e=>{pick(e.target.value);set(null)}}>
-    {projects.map(f=><option key={f.key} value={f.key}>{f.folder} · {f.account}</option>)}
+    {projects.map(f=><option key={f.key} value={f.key}>{f.folder} · {f.account} · {s.devices[f.host].name}</option>)}
    </select></Field>
    <Field title="Agent profile"><select value={chosen?.id||''} onChange={e=>set(e.target.value)}>
     {profiles.map(x=><option key={x.id} value={x.id}>{x.tool} · {x.label||x.id}</option>)}
@@ -63,7 +65,7 @@ function ChooseRoom({invite}){
  </Modal>
 }
 function RoomForm({room,invite,close,open}){
- const {s,device,pins,change,notify}=useDesk()
+ const {s,device,change,notify}=useDesk()
  const [id]=useState(()=>room?.id||uid())
  const [revision]=useState(room?.revision||0)
  const [title,rename]=useState(room?.name||'')
@@ -76,12 +78,13 @@ function RoomForm({room,invite,close,open}){
  const [filter,search]=useState('')
  const choices=roomChoices(s,device)
  const find=k=>choices.find(x=>x.id===k)||fresh.find(x=>x.id===k)
+ const remote=members.some(k=>find(k)?.host&&find(k).host!=='pc')
  const names=k=>find(k)?name(find(k)):room?.names[k]||'Unavailable'
  const changed=!!room&&(members.length!==room.members.length||members.some(k=>!room.members.includes(k)))
  const stale=(room?.revision||0)!==revision
  const duplicate=s.rooms.some(r=>r.id!==id&&r.name.toLowerCase()===title.trim().toLowerCase())
  const full=!room&&s.rooms.length>=50
- const valid=!full&&roomWriter(s,device)&&!stale&&!duplicate&&title.trim()&&!title.trim().startsWith('#')&&members.every(find)
+ const valid=!full&&roomWriter(s,device)&&!stale&&!duplicate&&title.trim()&&!title.trim().startsWith('#')&&members.every(k=>find(k)&&canWrite(s,find(k).host,device))
  function drop(k){
   pick(members.filter(x=>x!==k))
   if(reply===k)setReply('')
@@ -92,7 +95,7 @@ function RoomForm({room,invite,close,open}){
  }
  function save(){
   if(!valid)return
-  const ok=change(d=>saveRoom(d,device,{name:title,topic,members,roles,reply,fresh,revision},pins,id))
+  const ok=change(d=>saveRoom(d,device,{name:title,topic,members,roles,reply,fresh,revision},id))
   if(!ok){notify('Check room access and the selected agents. Nothing was saved.');return}
   open(id)
  }
@@ -103,7 +106,7 @@ function RoomForm({room,invite,close,open}){
  </>}>
   <p>This removes the room, its messages, drafts and pending handoffs. Agent sessions, their own histories and running work stay in place.</p>
  </Modal>
- const options=choices.filter(x=>!members.includes(x.id)&&(name(x)+' '+x.project+' '+label(x)).toLowerCase().includes(filter.trim().toLowerCase()))
+ const options=choices.filter(x=>!members.includes(x.id)&&(name(x)+' '+x.project+' '+s.devices[x.host].name+' '+label(x)).toLowerCase().includes(filter.trim().toLowerCase()))
  return <Modal title={room?'Room settings':'New room'} className="room-editor" close={close} footer={<>
   {room&&<Btn kind="text" className="room-delete" onClick={()=>confirm(true)}>Delete room…</Btn>}
   <span className="grow"/><Btn onClick={close}>Cancel</Btn>
@@ -118,7 +121,7 @@ function RoomForm({room,invite,close,open}){
    {!!members.length&&<div className="rc-roster">{members.map(k=>{
     const x=find(k)
     return <div className="row" key={k}>
-     {x&&mark(x)}<span className="grow member-label"><b className="ellipsis">{names(k)}</b><small className="ellipsis">{x?(x.folder?'New · ':'')+label(x)+' · '+(x.folder||x.project):'Session unavailable'}</small></span>
+     {x&&mark(x)}<span className="grow member-label"><b className="ellipsis">{names(k)}</b><small className="ellipsis">{x?(x.folder?'New · ':'')+label(x)+' · '+(x.folder||x.project)+' · '+s.devices[x.host]?.name:'Session unavailable'}</small></span>
      <input aria-label={'Role for '+names(k)} list="room-roles" placeholder="Role" maxLength={40} value={roles[k]||''} onChange={e=>role({...roles,[k]:e.target.value})}/>
      <Btn label={'Remove '+names(k)} icon="smallX" onClick={()=>drop(k)}/>
     </div>
@@ -127,21 +130,19 @@ function RoomForm({room,invite,close,open}){
    {members.length<roomMembers&&<div className="rc-choices">
     <div className="row"><I n="search" s={15}/><input aria-label="Find an agent" placeholder="Invite an existing agent…" value={filter} onChange={e=>search(e.target.value)}/></div>
     <div className="scroller">{options.map(x=><button key={x.id} className="row" aria-label={'Invite '+name(x)}
-      onClick={()=>{pick([...members,x.id]);search('')}} disabled={!agentReady(s,x)}>
-      {mark(x)}<span className="grow ellipsis">{name(x)}</span><small className="ellipsis">{label(x)} · {x.project}</small><I n="plus" s={15}/>
+      onClick={()=>{pick([...members,x.id]);search('')}} disabled={!agentReady(s,x)||!canWrite(s,x.host,device)}>
+      {mark(x)}<span className="grow ellipsis">{name(x)}</span><small className="ellipsis">{label(x)} · {x.project} · {s.devices[x.host]?.name}{!s.live[x.host]?' · Offline':''}</small><I n="plus" s={15}/>
     </button>)}
-    {!options.length&&<small>{filter?'No matching sessions.':'No other agents on this computer.'}</small>}</div>
+    {!options.length&&<small>{filter?'No matching sessions.':'No other available agents.'}</small>}</div>
    </div>}
    {!!members.length&&<Field title="Who replies by default?"><select aria-label="Who replies by default?" value={reply} onChange={e=>setReply(e.target.value)}>
     <option value="">Only when @mentioned</option>
     {members.map(k=><option key={k} value={k}>{names(k)}{roles[k]?' · '+roles[k]:''}</option>)}
    </select></Field>}
-   <small>Roles guide each agent in this room. They grant no new access. {fresh.length?'New agents start when you save.':'Inviting agents sends no messages.'}</small>
-   {changed&&<p className="warning">Changing members starts a fresh conversation. Only you keep earlier messages. Pending handoffs and automatic permissions end.</p>}
-   {room?.auto.length>0&&<div className="rc-roster">{room.auto.map(k=><div className="row" key={k}>
-    <small className="grow">Automatic · {room.names[k]}</small>
-    <Btn kind="text" onClick={()=>change(d=>forgetPermission(d,device,id,k))}>Require review</Btn>
-   </div>)}</div>}
+   <small>Only members see new room messages. Their private chats stay separate. {fresh.length?'New agents start when you save.':'Inviting agents sends no messages.'}</small>
+   {members.map(find).filter(x=>x?.account==='personal').map(x=><p className="warning" key={x.id}>{name(x)} uses your Personal account and can read new messages in this room.</p>)}
+   {remote&&<p className="note"><I n="shield"/>When asked, agents on other computers receive recent room messages. Private terminal history stays on its computer.</p>}
+   {changed&&<p className="warning">Changing members starts a fresh conversation. Only you keep earlier messages. A started answer stays there. Unsent questions can be copied into a new draft.</p>}
    {stale&&<p role="alert">Room changed. Reopen its settings.</p>}
    {full&&<p role="alert">This computer has reached its limit of 50 rooms.</p>}
    {duplicate&&<p role="alert">Choose a different room name.</p>}
@@ -174,7 +175,7 @@ export function Rooms(){
    </div>
    <small className="row"><I n="monitor" s={15}/>{s.devices.pc.name}</small>
   </aside>}
-  {r?(!narrow||v.detail)&&<RoomChat room={r} key={r.id+':'+r.version}/>:
+  {r?(!narrow||v.detail)&&<RoomChat room={r} key={r.id+':'+r.audience}/>:
    !narrow&&<div className="grow rc-empty"><Empty icon="hash" title="A shared space for your agents" text="Keep a conversation together, invite existing sessions or create an agent here.">
     {manage&&<Btn kind="primary" icon="plus" onClick={create}>Create a room</Btn>}
    </Empty></div>}
@@ -183,30 +184,20 @@ export function Rooms(){
 
 function ReviewPost({room,review}){
  const {s,device,change,notify}=useDesk()
- const [confirm,confirmGoal]=useState(false)
  const {data,reason}=review
  const from=sessionById(s,data.from),to=data.to&&sessionById(s,data.to)
- const auto=['question','reply'].includes(reason)&&canAutomate(s,device,room,data.to)
  function send(action){
   if(!change(d=>reviewRoomPost(d,device,room.id,review.id,action)))notify('This handoff changed. Check the current question.')
  }
  const heading=reason==='mixed'?'Check for private details':reason==='tool'?'Review this reply':'Review handoff'
- if(confirm&&auto)return <div className="room-approval">
-  <b>Allow messages to {name(to)} for this topic?</b>
-  <p>Each message starts a turn with this CLI’s own permissions. It may edit files or run commands. Check its settings first.</p>
-  <p>Only {name(to)} gets this permission. It ends when the topic, roles, members or default responder change. The team can exchange up to {roomLimit} automatic messages per request.</p>
-  <div className="row wrap"><Btn kind="primary" onClick={()=>send('goal')}>Allow for this topic</Btn><Btn kind="outline" onClick={()=>confirmGoal(false)}>Cancel</Btn></div>
- </div>
+
  return <div className="room-approval">
   <div className="row wrap"><I n="shield" s={16}/><b>{heading}</b><small>Only you can see this draft</small></div>
   {reason==='mixed'&&<p>A private conversation overlapped this turn. Read the reply before you share it.</p>}
-  {reason==='limit'&&<p>The team reached its limit of {roomLimit} messages. Review this one or dismiss it to stop here.</p>}
   {reason==='tool'&&<p>This session can’t post directly. Check its matching reply before sharing it.</p>}
-  <div className="room-proposal"><b>{name(from)} {to?'→ '+name(to):'→ Team'}</b><p>{data.text}</p></div>
-  {to?.yolo?.enabled&&<p>YOLO is on. Automatic messages are unavailable.</p>}
+  <div className="room-proposal"><b>{name(from)} {to?'→ '+name(to):'→ Team'}</b>{to&&from.host!==to.host&&<small className="rc-handoff">{s.devices[from.host].name} → {s.devices[to.host].name} · {to.project}</small>}<p>{data.text}</p></div>
   <div className="row wrap">
    <Btn kind="primary" onClick={()=>send('once')}>{to?'Send once':'Share reply'}</Btn>
-   {auto&&<Btn kind="outline" onClick={()=>confirmGoal(true)}>Allow for topic…</Btn>}
    <Btn kind="quiet" onClick={()=>send('dismiss')}>Dismiss</Btn>
   </div>
  </div>
@@ -217,17 +208,26 @@ function MentionText({text,tag}){
  return <>{text.slice(0,tag.start)}<span className="room-to">{text.slice(tag.start,tag.end)}</span>{text.slice(tag.end)}</>
 }
 
+function CopyQuestion({room,row}){
+ const {s,device,change,notify}=useDesk()
+ if(row.from||!roomWriter(s,device,room))return null
+ return <Btn kind="text" onClick={()=>{
+  if(change(d=>copyRoomDraft(d,device,room.id,room.version,row.id)))notify('Added to your draft. Check the members before sending.')
+ }}>Copy to draft</Btn>
+}
 function RoomPost({item,people,choose,room}){
+ const {s}=useDesk()
  const from=people.find(x=>x.id===item.from),to=people.find(x=>x.id===item.to)
  const state={received:'Received',queued:'Waiting for a fresh turn',withdrawn:'Withdrawn'}[item.receipt]
  if(!item.from)return <div className="room-own"><div className="room-question"><MentionText text={item.text} tag={item.tag}/></div>
-   <small>{to?(item.tag?'':name(to)+' · ')+state:'Posted'}</small></div>
+   <small>{to?(item.tag?'':name(to)+' · ')+state:'Posted'}</small>{item.receipt==='withdrawn'&&<CopyQuestion room={room} row={item}/>}</div>
  if(!from)return null
  return <article className="room-post">
   {mark(from)}
   <div className="grow">
-   <div className="row room-who"><b>{name(from)}</b><small className="rc-role">{item.role||display(room,from)}</small>
+   <div className="row room-who"><b>{name(from)}</b><small className="rc-role">{item.role||display(room,from)}{from.host!=='pc'?' · '+s.devices[from.host]?.name:''}</small>
     {state&&<small className="room-receipt">· {state}</small>}
+    <Question room={room} item={item} text={item.text} label={'Ask privately about '+name(from)}/>
     <Btn kind="quiet" icon="reply" size={14} label={'Reply to '+name(from)+' in the room'} onClick={()=>choose(from.id)}/>
    </div>
    <p>{to&&<span className="room-to">@{mentionName(to,people)} </span>}{item.text}</p>
@@ -256,17 +256,22 @@ function History({posts,people,choose,compact,room}){
  return rows
 }
 
-function PastTeams({chats}){
+function PastTeams({room}){
+ const chats=room.prior
  if(!chats?.length)return null
+ const last=chats.at(-1)
  return <details className="room-earlier">
-  <summary>Earlier messages · Only you</summary>
+  <summary>Earlier messages · Only you{last.pending?' · Waiting for the original reply':last.saved?' · Saved question':''}</summary>
   {chats.slice().reverse().map(chat=><details key={chat.id}>
    <summary>{chat.goal} · {chat.posts.length} {chat.posts.length===1?'post':'posts'}</summary>
-   {chat.posts.map(row=><p key={row.id}><b>{row.from?chat.names[row.from]:'You'} → {row.to?chat.names[row.to]:'You'}</b>{row.receipt==='withdrawn'?' · Withdrawn':''}<br/>{row.text}</p>)}
+   {chat.posts.map(row=><div key={row.id}><p><b>{row.from?chat.names[row.from]:'You'} → {row.to?chat.names[row.to]:'You'}</b>
+    {{withdrawn:' · Withdrawn',held:' · Unsent after members changed',unconfirmed:' · Delivery unconfirmed'}[row.receipt]}<br/>{row.text}</p>
+    {!row.from&&<CopyQuestion room={room} row={row}/>}</div>)}
+   {chat.review&&<p>Unshared answer · {chat.review.text}</p>}
+   {chat.pending&&<p>The reply will appear here. New members cannot see it.</p>}
   </details>)}
  </details>
 }
-
 
 function RoomChat({room}){
  const {s,device,change,notify,show,go}=useDesk()
@@ -276,6 +281,8 @@ function RoomChat({room}){
  const [cursor,highlight]=useState(0)
  const [compact,setCompact]=useState(false)
  const [people,see]=useState(false)
+ // Close the old member list after an edit without unmounting the draft field.
+ useEffect(()=>{see(false)},[room.version])
  const [latest,showLatest]=useState(false)
  const scroll=useRef(null),input=useRef(null),stay=useRef(true)
  const prefix=device+':room:'+room.id+':'
@@ -284,14 +291,15 @@ function RoomChat({room}){
  const draft=active+(reviewing?'review':'message')
  const previous=Object.keys(s.drafts).find(k=>k.startsWith(prefix)&&!k.startsWith(prefix+room.version+':')&&s.drafts[k]?.trim())
  const value=s.drafts[draft]||''
+ const size=[...value].length,over=size>roomText
  const recipient=!reviewing&&members.find(x=>x.id===room.reply)
  const problem=roomProblem(s,device,room)
  const pending=room.pending,waiting=pending?.stage==='review'
  const request=room.posts.find(p=>p.id===pending?.id)
  const working=request&&members.find(x=>x.id===request.to)
- const writable=roomWriter(s,device),edit=device==='desk'&&writable
+ const writable=roomWriter(s,device,room),edit=device==='desk'&&roomWriter(s,device)
  const settings=()=>show('roomSetup',{id:room.id})
- const setText=text=>change(d=>{d.drafts[draft]=[...text].slice(0,roomText).join('')})
+ const setText=text=>change(d=>{d.drafts[draft]=text})
  const bottom=()=>{
   const el=scroll.current
   if(el){el.scrollTop=el.scrollHeight;stay.current=true;showLatest(false)}
@@ -353,7 +361,7 @@ function RoomChat({room}){
   insert(prefix+value.slice(input.current.selectionEnd),prefix.length,true)
  }
  function send(){
-  if(!value.trim()||problem||pending)return
+  if(!value.trim()||problem||pending||over)return
   if(ask.error)return notify(ask.error)
   if(!ask.text)return
   const sent=change(d=>{
@@ -380,7 +388,7 @@ function RoomChat({room}){
   {people&&<div className="rc-members" aria-label="Members in this room">
     {members.map(x=><div className="row" key={x.id}>
      {mark(x)}
-     <div className="grow member-label"><b className="ellipsis">{name(x)}</b><small>{label(x)} · {x.project}</small></div>
+     <div className="grow member-label"><b className="ellipsis">{name(x)}</b><small>{label(x)} · {x.project} · {s.devices[x.host]?.name}{!s.live[x.host]?' · Offline':''}</small></div>
      <span className="rc-role ellipsis">{display(room,x)}</span>
      {x.id===room.reply&&<small className="rc-default">Replies by default</small>}
      <Btn icon="arrowNE" label={'Open session '+name(x)} onClick={()=>go('agents',x.id)}/>
@@ -399,7 +407,7 @@ function RoomChat({room}){
    if(stay.current)showLatest(false)
   }}>
    <div className="room-history">
-    <PastTeams chats={room.prior}/>
+    <PastTeams room={room}/>
     {!room.posts.length&&!problem&&<div className="room-welcome">
      <b>Welcome to #{room.name}</b>
      <p>{!members.length?'Post a note or invite agents to the room.':room.reply?room.names[room.reply]+' replies by default. Use @ to ask someone else.':'Post a note or type @ to ask one agent.'}</p>
@@ -412,26 +420,34 @@ function RoomChat({room}){
     {problem?<div className="room-issue" role="status">{problem}</div>:
      waiting?<ReviewPost key={pending.id} room={room} review={pending}/>:
      working?<div className="row room-activity" role="status">{mark(working)}
-      <span className="grow">{name(working)} {pending.stage==='queued'?'is finishing another turn.':'is preparing a reply…'}</span>
+      {pending.stage==='queued'&&s.talkHold?.[working.id]?<><span className="grow">{name(working)} has paused messages. Your question is saved.</span>
+       <Btn kind="soft" onClick={()=>change(d=>continueMessages(d,device,working.id))}>Continue messages</Btn></>:
+       pending.stage==='queued'&&['waiting','paused'].includes(sessionStatus(s,device,working))?<><span className="grow">{name(working)} needs your attention.</span>
+       <Btn kind="soft" onClick={()=>go('agents',working.id,{terminalOnly:true,host:'all'})}>Open session</Btn></>:
+       pending.stage==='queued'&&!pending.keepDraft&&(talkDraft(s,working)||s.draftHolds?.includes(working.id))?<><span className="grow">Waiting for your draft in {name(working)}. It will stay intact.</span>
+       <Btn kind="soft" onClick={()=>change(d=>releaseRoomDraft(d,device,room.id,pending.id))}>Deliver now</Btn></>:
+       <span className="grow">{name(working)} {pending.stage==='queued'?'is finishing another turn.':'is preparing a reply…'}</span>}
       <Btn kind="text" onClick={()=>change(d=>cancelRoom(d,device,room.id,pending.id))}>Stop handoffs</Btn>
      </div>:room.notice&&<div className="room-issue" role="status">{room.notice}</div>}
    </div>
   </div>
   <div className="room-composer">
    {latest&&<Btn kind="outline" className="room-latest" onClick={bottom}>Latest ↓</Btn>}
-   {previous&&!value&&writable&&<div className="row rc-draft">
+   {previous&&writable&&<div className="row rc-draft">
     <span className="grow">Room changed. An earlier draft is private.</span>
-    <Btn kind="text" onClick={()=>{change(d=>{d.drafts[active+'review']=d.drafts[previous];delete d.drafts[previous]});input.current?.focus()}}>Review draft</Btn>
+    <Btn kind="text" onClick={()=>{change(d=>{const keep=d.drafts[draft]||''
+     d.drafts[active+'review']=d.drafts[previous]+(keep?'\n'+keep:'')
+     delete d.drafts[active+'message'];delete d.drafts[previous]});input.current?.focus()}}>Review draft</Btn>
    </div>}
    <div className="room-input">
     {!!names.length&&<div className="room-mentions" role="group" aria-label="Choose one agent">
      {names.map((x,i)=><button key={x.id} id={'mention-'+device+'-'+x.id} aria-current={cursor===i} onMouseDown={e=>e.preventDefault()} onClick={()=>choose(x.id,true)}>
-      {mark(x)}<span>{mentionName(x,members)}</span><small>{display(room,x)} · {x.project}</small>
+      {mark(x)}<span>{mentionName(x,members)}</span><small>{display(room,x)} · {x.project} · {s.devices[x.host]?.name}</small>
      </button>)}
     </div>}
     <div className={'room-writing'+(tag?.id?' has-tag':'')}>
      <div className="room-mirror" aria-hidden="true" ref={mirror}><MentionText text={value} tag={tag}/>{'\u200b'}</div>
-     <textarea rows={2} aria-label="Room message" onScroll={sync} onSelect={e=>setCaret(e.target.selectionStart)} ref={input} value={value} disabled={!!problem}
+     <textarea rows={2} aria-label="Room message" aria-invalid={over} onScroll={sync} onSelect={e=>setCaret(e.target.selectionStart)} ref={input} value={value} disabled={!!problem}
      aria-activedescendant={names[cursor]?'mention-'+device+'-'+names[cursor].id:undefined}
      onChange={e=>{highlight(0);setCaret(e.target.selectionStart);setText(e.target.value)}} placeholder={pending?'Draft a follow-up…':recipient?'Ask '+name(recipient)+' or type @…':members.length?'Post a note or type @ to ask an agent…':'Write a note…'}
      onKeyDown={e=>{
@@ -451,9 +467,11 @@ function RoomChat({room}){
      <div className="row">
       {!!members.length&&<button type="button" className="room-at" aria-label="Mention an agent" title="Mention an agent" disabled={!!problem} onMouseDown={e=>e.preventDefault()} onClick={mention}>@</button>}
       <span className="grow"/>
-      {ask.error&&!names.length?<small className="room-error" role="status">{ask.error}</small>:
+      {size>=roomText-200?<small role="status" className={over?'room-error':'room-visible'}>{over?'Shorten · ':''}{size.toLocaleString('en-US')} / 3,000</small>:
+       reviewing?<small role="status" className="room-visible">Check recipients before sending</small>:
+       ask.error&&!names.length?<small className="room-error" role="status">{ask.error}</small>:
        <small className="room-visible">{recipient&&!tag&&value.trim()?name(recipient)+' replies by default':'Shared in #'+room.name}</small>}
-      <Btn kind="send" icon="arrowUp" label="Send to room" disabled={!!problem||!!pending||!ask.text||!!ask.error} onClick={send}/>
+      <Btn kind="send" icon="arrowUp" label="Send to room" disabled={over||!!problem||!!pending||!ask.text||!!ask.error} onClick={send}/>
     </div>
    </div>
   </div>

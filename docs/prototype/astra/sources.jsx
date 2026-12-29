@@ -1,4 +1,5 @@
 import React,{useState} from 'react'
+import {meetingCheck} from './attention'
 import {accounts,people,states,visible} from './model'
 import {useDesk,Modal,Btn,I,Badge} from './ui'
 import {prepareBrief,threadRef,validThread} from './mcp'
@@ -14,7 +15,7 @@ function options(s,e,device){
 }
 export function selectedSources(s,e,device){
  const selected=s.sources[e.id]||['mail-'+e.source]
- return options(s,e,device).filter(o=>selected.includes(o.key))
+ return options(s,e,device).filter(o=>selected.includes(o.key)).map(o=>o.key==='task-api'?{...o,text:meetingCheck(s,device)}:o)
 }
 
 export function Sources({event}){

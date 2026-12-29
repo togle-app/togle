@@ -1,9 +1,20 @@
+import {CheckReview} from './work-evidence.jsx'
+import {ArchivedSession} from './explorer.jsx'
+import {Builds} from './build-review.jsx'
+import {PrivateQuestion} from './private-question.jsx'
+import {Handoff} from './continuation.jsx'
+import {ProjectRules} from './project-rules.jsx'
 import {startMeeting,setMeetingAI,meetingStartProblem,meetingInput,meetingRelease} from './live'
 import {serviceReady} from './plans'
 import {CheckStatus} from './check-status.jsx'
+import {RecentWork} from './setup'
+import {AppReview,useSetup} from './app-control.jsx'
+import {AppLab} from './app-lab.jsx'
 import {NoticeList} from './geni-notices.jsx'
 import {SessionPermission} from './session-permission.jsx'
 import {AssistantReview} from './assistant-review.jsx'
+import {Evidence,FollowChoice,AwayRequest} from './release-evidence'
+import {followSuggested} from './follow-up'
 import {releaseState} from './attention'
 import {refreshReply,replyGate,setReplyDraft} from './release-drafts'
 import React,{useState} from 'react'
@@ -12,11 +23,10 @@ import {pages,people,accounts,appointments,visible,time,uid,niceDate} from './mo
 import {Sources} from './sources'
 import {Invite} from './meetings'
 import {Settings} from './settings'
-import {SourceTerminal} from './source-recovery.jsx'
+import {SourceTerminal,MailboxChange} from './source-recovery.jsx'
 import {AccountAgent,AgentRoute,RepairAgent,RouteLine} from './agents'
 import {canAct,execute,inspect,kindOf,replyAction,roles,writeReview} from './mcp'
 import {LinkTask,UnlinkTask} from './groups'
-import {ProjectPicker} from './project-ui'
 import {NewWork} from './new-work'
 import {GoalPlanner,GoalDetails} from './goals.jsx'
 import {SessionEditor,CommandReview} from './session-editor'
@@ -27,9 +37,26 @@ function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=
  const {s,device,change,close,notify,show,go}=useDesk()
  const m=s.mail.find(m=>m.id===mailId&&m.account===account&&!m.summaryOnly)
  const [id,setId]=useState(account)
- const [to,setTo]=useState(m?people[m.who].email:dest)
- const [subject,setSubject]=useState(m?'Re: '+m.subject:header)
- const [text,setText]=useState(body)
+ const composeKey=sender=>device+':compose:'+sender
+ const fresh=sender=>s.composeDrafts?.[composeKey(sender)]||{to:dest,subject:header,text:body}
+ const [to,setTo]=useState(m?people[m.who].email:fresh(id).to)
+ const [subject,setSubject]=useState(m?'Re: '+m.subject:fresh(id).subject)
+ const [text,setText]=useState(m?body:fresh(id).text)
+ const saved=!mailId&&s.composeDrafts?.[composeKey(id)]
+ function saveCompose(field,value){
+  const draft={to,subject,text,[field]:value,scope:current}
+  change(d=>{
+   if(!current||writeReview(d,device,id,'mail')!==current)return
+   const key=composeKey(id)
+   if(draft.to||draft.subject||draft.text)(d.composeDrafts??={})[key]=draft
+   else if(d.composeDrafts)delete d.composeDrafts[key]
+  })
+ }
+ function switchFrom(sender){
+  const next=fresh(sender)
+  setId(sender);setTo(next.to);setSubject(next.subject);setText(next.text)
+  reject(false)
+ }
  const [review,setReview]=useState(name==='send')
  const r=inspect(s,id,'mail')
  const current=writeReview(s,device,id,'mail',mailId)
@@ -38,7 +65,10 @@ function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=
  const [replyCount]=useState(s.replies[mailId]?.length)
  const [releaseAtReview,setReleaseAtReview]=useState(s.release.version)
  const [decision,setDecision]=useState(null)
+ const [remind,chooseReminder]=useState(null)
+ const [initialWatch,setInitialWatch]=useState(!!s.release.watch)
  const check=mailId==='ship'&&releaseState(s,device)
+ const follow=remind??followSuggested(check,text)
  const gate=mailId==='ship'&&replyGate(s,check,text,releaseAtReview,decision?.text===text)
  const [sourceText,setSourceText]=useState(s.drafts[mailId])
  if(!current||mailId&&!m)return <Modal title="Email unavailable" close={close} footer={<Btn kind="soft" onClick={close}>Close</Btn>}>
@@ -47,21 +77,23 @@ function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=
  const changed=review&&current!==pin.review
  const canSend=!changed&&!rejected&&canAct(s,id,'mail','send',review?pin.version:r.version)
  const stale=mailId&&(!m||s.replies[mailId]?.length!==replyCount||s.drafts[mailId]!==sourceText)
- const valid=!stale&&!gate?.changed&&(!review||!gate?.blocked)&&!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&canSend
+ const watchChanged=mailId==='ship'&&initialWatch!==!!s.release.watch&&!gate?.changed
+ const valid=!stale&&!watchChanged&&!gate?.changed&&(!review||!gate?.blocked)&&!!text.trim()&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)&&subject.trim()&&canSend
  function edit(value){
   if(stale||gate?.changed)return
   setText(value)
-  if(mailId==='ship'){
+  chooseReminder(null)
+  if(mailId){
    setSourceText(value)
-   change(d=>setReplyDraft(d,mailId,value,decision?.latest?check?.version:undefined,check?.reply.split('\n\n')[1]))
-  }
+   change(d=>setReplyDraft(d,mailId,value,decision?.latest?check?.version:undefined,check?.reply?.split('\n\n')[1]))
+  }else saveCompose('text',value)
   setDecision(null)
  }
  function next(){
   if(!valid)return
   if(!review){setPin({version:r.version,review:current});setReview(true);return}
   const item={id:uid(),account:id,subject,to,text}
-  const sent=change(d=>execute(d,{device,account:id,kind:'mail',action:'send',...pin,item,mailId}))
+  const sent=change(d=>execute(d,{device,account:id,kind:'mail',action:'send',...pin,item,mailId,follow,evidence:releaseAtReview,watchAtReview:initialWatch}))
   if(!sent){reject(true);return}
   close();notify('Sent via '+r.tool.name+' · Preview',()=>show('sent'),'View')
  }
@@ -70,17 +102,19 @@ function MailReview({name,account,mailId,text:body='',to:dest='',subject:header=
  <div className="rows">
  {review?<><div className="reviewbox"><small>Sending from {accounts[id].name}</small><b>{accounts[id].address}</b></div>
  <RouteLine account={id} kind="mail" write={canSend}/><div><small>To {to}</small><h3>{subject}</h3></div><div className="multiline">{text}</div><p className="note"><I n="shield"/>This confirms one message. No real email will be sent.</p></>:<>
- <Field title="From"><select value={id} disabled={!!m} onChange={e=>setId(e.target.value)}>{Object.keys(accounts).filter(k=>writeReview(s,device,k,'mail')).map(k=><option key={k} value={k}>{accounts[k].address}</option>)}</select></Field>
- <Field title="To"><input data-start type="email" value={to} readOnly={!!m} placeholder="maya@northstar.example" onChange={e=>setTo(e.target.value)}/></Field>
- <Field title="Subject"><input value={subject} onChange={e=>setSubject(e.target.value)} readOnly={!!m}/></Field>
- <Field title="Message"><textarea rows={6} value={text} disabled={stale||gate?.changed} onChange={e=>edit(e.target.value)} placeholder="Write a message…"/></Field></>}
- {check?.deployment&&review&&<p className="note"><I n="branch" s={15}/>GitHub deployments · {check.deployment.revision} · {check.deployment.title}</p>}
+ <Field title="From"><select value={id} disabled={!!m} onChange={e=>switchFrom(e.target.value)}>{Object.keys(accounts).filter(k=>writeReview(s,device,k,'mail')).map(k=><option key={k} value={k}>{accounts[k].address}{s.composeDrafts?.[composeKey(k)]?' · Draft':''}</option>)}</select></Field>
+ <Field title="To"><input data-start type="email" value={to} readOnly={!!m} placeholder="maya@northstar.example" onChange={e=>{setTo(e.target.value);saveCompose('to',e.target.value)}}/></Field>
+ <Field title="Subject"><input value={subject} onChange={e=>{setSubject(e.target.value);saveCompose('subject',e.target.value)}} readOnly={!!m}/></Field>
+ <Field title="Message"><textarea rows={6} value={text} disabled={stale||gate?.changed} onChange={e=>edit(e.target.value)} placeholder="Write a message…"/></Field>{saved&&<small role="status">Draft saved for {accounts[id].name} on this device.</small>}</>}
+ {mailId==='csv'&&s.stagingRequest&&<p className="note">Friday release · New York on staging · {s.release.revision}. This asks for a recheck. Local tests do not verify staging.</p>}
+ {check?.deployment&&review&&<p className="note"><I n="branch" s={15}/>Deployment report · {check.deployment.reported||'No revision'} · {check.deployment.title}</p>}
+ {mailId==='ship'&&review&&!stale&&!gate?.blocked&&!watchChanged&&<FollowChoice on={follow} set={chooseReminder}/>}
  {check&&review&&<button className="review-evidence" aria-label="Open staging terminal" onClick={()=>go('agents',check.session.id,{terminalOnly:true})}>
-  <I n={check.online?'terminal':'offline'} s={15}/><span>{check.online?'Staging':'Last known · '+check.checkedAt} · {s.devices[check.task.host].name} · {check.revision} · {s.release.passed}/{s.release.total} checks</span><I n="arrowNE" s={14}/>
+  <I n={check.online?'terminal':'offline'} s={15}/><span>{check.online?'Staging':'Last known · '+check.checkedAt} · {s.devices[check.task.host].name} · {check.observed} · {s.release.passed}/{s.release.total} checks</span><I n="arrowNE" s={14}/>
  </button>}
  {stale?<p role="alert" className="warning">This conversation changed. Reopen the reply to review the latest version.</p>:
- gate?.changed?<div role="alert" className="warning rows">The release evidence changed during review. Check the latest result before sending.
-  <Btn autoFocus kind="soft" onClick={()=>{setReleaseAtReview(s.release.version);setDecision(null)}}>Review updated result</Btn></div>:
+ gate?.changed||watchChanged?<div role="alert" className="warning rows">{watchChanged?'The watch changed during review.':'The release evidence changed during review.'} Check the latest result before sending.
+  <Btn autoFocus kind="soft" onClick={()=>{setReleaseAtReview(s.release.version);setDecision(null);setInitialWatch(!!s.release.watch);chooseReminder(null)}}>Review updated result</Btn></div>:
  gate?.offline?<p role="alert" className="warning">The release result can’t be verified right now. Your draft is saved. Check the release task before sending it.</p>:
  decision&&check&&review?<div className="row wrap review-choice" role="status">
   <span className="grow">{decision.latest?'Using the latest result':'Keeping your wording'}</span>
@@ -126,6 +160,7 @@ function ChannelReview({mailId,account,kind,channel,text}){
  </div></Modal>
 }
 function Palette(){
+ const setup=useSetup()
  const {s,device,go,ask,show,close,browseGeni}=useDesk()
  const [q,set]=useState(''),[idx,highlight]=useState(0)
  const items=[
@@ -136,6 +171,7 @@ function Palette(){
   ['plus','New task','Tasks',()=>show('newTask')],
   ['terminal','New terminal','Shell',()=>show('newSession',{plain:true})],
   ['bot','Start agent','Sessions',()=>show('newSession')],
+  ...(device==='desk'?[['bot','Set up agents','Profiles',()=>setup()]]:[]),
   ['calendar2','Find a meeting time','Meetings',()=>ask('Find an available time',{intent:'schedule',account:'work'})],
   ['plug','Choose inbox and calendar agents','MCP',()=>ask('Connect my inbox and calendar',{intent:'connect',feature:'both'})],
   ['usage','Agent usage','All devices',()=>show('usage')],
@@ -163,6 +199,28 @@ function Palette(){
 export function Dialogs(){
  const {s,dialog:d,change,close,show,notify,device,go,openLive}=useDesk()
  const {name}=d
+ if(name==='appReview')return <AppReview {...d}/>
+ if(name==='appLab')return <AppLab {...d}/>
+ if(name==='workCheck')return <CheckReview {...d}/>
+ if(name==='handoff')return <Handoff/>
+ if(name==='privateQuestion')return <PrivateQuestion {...d}/>
+ if(name==='builds')return <Builds {...d}/>
+ if(name==='rules')return <ProjectRules {...d}/>
+ if(name==='evidence')return <Evidence {...d}/>
+ if(name==='recentWork')return <RecentWork/>
+ if(name==='archivedSession')return <ArchivedSession {...d}/>
+ if(name==='mailboxChange')return <MailboxChange {...d}/>
+ if(name==='awayRequest')return <AwayRequest/>
+ if(name==='resolveFollow'&&(!s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)||d.review!==writeReview(s,device,'work','mail','ship')))return <Modal title="Follow-up changed" close={close}><p>Reopen the email before marking it handled.</p></Modal>
+ if(name==='resolveFollow')return <Modal title="Finish this follow-up?" close={close} footer={<>
+  <Btn onClick={close}>Keep in Today</Btn>
+  <Btn kind="primary" onClick={()=>{
+   change(next=>{if(d.review!==writeReview(next,device,'work','mail','ship'))return false;next.handled.ship=true;delete next.snoozed.ship;next.seen.ship=true;delete next.release.followUp;delete next.release.reminderDue;next.release.watch=null})
+   close()
+  }}>Finish and mark handled</Btn>
+ </>}>
+  <p>Marking Maya’s message handled removes this follow-up from Today and stops any watch. The release task keeps running. Your draft stays in Inbox.</p>
+ </Modal>
  if(name==='commandReview')return <CommandReview {...d}/>
  if(name==='roomSetup')return <RoomSetup {...d}/>
  if(name==='planGoal')return <GoalPlanner {...d}/>
@@ -174,7 +232,6 @@ export function Dialogs(){
  if(name==='newSession')return <SessionEditor {...d} initialMode={d.plain?'terminal':'agent'}/>
  if(name==='linkTask')return <LinkTask {...d}/>
  if(name==='unlinkTask')return <UnlinkTask {...d}/>
- if(name==='folders')return <ProjectPicker {...d}/>
  if(name==='settings')return <Settings {...d}/>
  if(name==='usage'||name==='commands')return <Settings tab={name==='usage'?'usage':'keys'}/>
  if(name==='accountAgent')return <AccountAgent {...d}/>
@@ -188,7 +245,7 @@ export function Dialogs(){
  if(['send','compose'].includes(name))return <MailReview {...d}/>
  if(name==='post')return <ChannelReview {...d}/>
  if(name==='sent')return <Modal title="Sent in preview" close={close}><div className="rows">{s.sent.some(m=>s.access[m.account].mail)?s.sent.filter(m=>s.access[m.account].mail).map(m=><div key={m.id} className="block"><Badge id={m.account}/><h3>{m.subject}</h3><small>To {m.to}</small><p className="multiline">{m.text}</p></div>):<p>No messages sent yet.</p>}</div></Modal>
- if(name==='snooze')return <Modal title="Snooze in Togle" close={close}><p>Move this conversation to Later on both devices. You can bring it back anytime.</p>
+ if(name==='snooze')return <Modal title="Snooze in Togle" close={close}><p>Move this conversation to Later on both devices. {d.mailId==='ship'&&(s.release.followUp||s.release.watch)?'Your follow-up stays in Today.':'You can bring it back anytime.'}</p>
  {['Later today · 3 PM','Tomorrow · 9 AM','Next Monday · 9 AM'].map(label=><button key={label} className="g-result" onClick={()=>{change(next=>{next.snoozed[d.mailId]=label;delete next.handled[d.mailId]});notify('Snoozed until '+label,()=>change(next=>{delete next.snoozed[d.mailId];next.handled[d.mailId]=s.handled[d.mailId]}));close()}}><I n="clock"/><span className="grow">{label}</span><I n="right"/></button>)}</Modal>
  if(name==='notes'&&device==='phone')return null
  const local=d.mode==='notes'

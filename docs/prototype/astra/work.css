@@ -123,8 +123,6 @@
 .usage .limit i{display:block;background:var(--accent);border-radius:inherit}
 .usage .breakdown{border-top:1px solid var(--line);margin-top:12px;padding-top:12px;font-size:12px;gap:14px;color:var(--muted)}
 .agentcol .tabs{gap:0;justify-content:space-between}
-.agentcol .add-task{margin:4px 0 2px;width:100%;background:var(--btn);justify-content:center;color:white;font-weight:560;border:0}
-.agentcol .add-task:hover{background:var(--btnH)}
 .agentcol .inline-search{margin-top:1px;height:35px}
 .agentgroup .sectionCap{width:100%;padding:19px 20px 9px}
 .agentgroup .sectionCap:hover{background:transparent;color:var(--accent)}
@@ -159,6 +157,7 @@
 .term-scroll{line-height:1.52;flex:1;cursor:text;font:440 14px/1.5 var(--mono);letter-spacing:0;padding:18px 23px;min-width:0}
 .terminalwrap:not(.single) .term-scroll{padding:13px 15px;font-size:13px}
 .termline{white-space:pre-wrap;overflow-wrap:anywhere}
+.termline.grid-line{white-space:pre;overflow-wrap:normal;width:max-content}
 .termline.tone,.termline.accent-line{color:#b4a7ff}
 .termline.subtle{color:#98a5be}
 .termline.prompt-line{color:#97d4ff}
@@ -182,3 +181,28 @@
 .port-help{margin:9px 0;gap:6px}
 .port-help .btn{font:500 12px var(--font)}
 .port-help .btn.soft{color:#c0c8ff;background:#292e54}
+
+.change-review{margin:16px 0 20px;border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.change-toggle{width:100%;padding:13px 15px;text-align:left;border-radius:0;color:var(--accent);font-size:13px;background:var(--field)}
+.change-toggle strong{font-weight:600}
+.change-toggle small{font-size:12px;color:var(--muted)}
+.change-toggle svg{flex:none}
+.change-body{padding:14px 16px;border-top:1px solid var(--line);font-size:13px;color:var(--body);overflow-wrap:anywhere}
+.change-source,.change-status{font-size:12px;color:var(--muted);line-height:1.6}
+.change-source b{color:var(--body)}
+.change-body p{margin:10px 0}
+.sample-diff{border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-top:13px}
+.sample-diff>*{display:block;padding:7px 11px;font:12px/1.55 var(--mono);white-space:pre-wrap}
+.sample-diff>div{background:var(--raised)}
+.sample-diff .before{color:var(--bad);background:var(--badbg)}
+.sample-diff .after{color:var(--ok);background:var(--okbg)}
+.change-body summary{cursor:pointer;font-size:13px;font-weight:580;color:var(--ok)}
+.change-body details .row{margin:9px 0}
+.change-body details svg{color:var(--ok)}
+.change-status{display:flex;align-items:center;gap:6px;margin:12px 0;padding-top:10px;border-top:1px solid var(--line)}
+.change-status svg{flex:none}
+@container (max-width:440px){
+ .change-toggle{padding:12px 9px;gap:6px}
+ .change-toggle small{font-size:11px;max-width:100px}
+ .change-body{padding:11px}
+}

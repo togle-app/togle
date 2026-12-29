@@ -1,3 +1,5 @@
+import {restoreReplyDraft} from './release-drafts.js'
+import {answered} from './follow-up.js'
 import {taskView,taskTabs,scheduleState,scheduleTiming} from './task-views.js'
 import {taskStatus} from './goal-access.js'
 import {taskScope,assistantProfile,clearConversation,clearTransient,conversation,conversationKey,conversationReview,geniAccess,geniHost,historyShared,postToGeni} from './host-geni'
@@ -16,6 +18,8 @@ import {TimeSuggestions,useMonitorRequest} from './inbox'
 import {briefFor,PhoneBrief} from './meetings'
 import {mailGroup,releaseState,attention,dependencies,watchRelease} from './attention'
 import {Connection,RoutinePlan,LaunchPlan} from './setup'
+import {useSetup} from './app-control.jsx'
+import {setupIntent} from './app-setup.js'
 
 import {iconFor,inboxKinds,kindOf,roles,postThread,threadRef,openThread,findThread,validThread,prepareBrief,briefStatus} from './mcp'
 import {AgentSummary} from './agents'
@@ -27,8 +31,9 @@ import {conflict,times,range} from './model'
 import {areaContext,areaNames,areaReport} from './account-scope.js'
 
 export function Geni({hidden}){
+ const setup=useSetup()
  const requestMonitor=useMonitorRequest()
- const {s,v,device,narrow,request,setRequest,plan,taskManager,geni,setGeni,geniMode,setGeniMode,browseGeni,show,go,notify,change,sourceRef,setSourceRef,currentThread,areaOverride,setAreaOverride,showAccount,accountPane,backFromAccount,pins,run}=useDesk()
+ const {s,v,device,narrow,request,setRequest,plan,taskManager,geni,setGeni,geniMode,setGeniMode,browseGeni,show,go,notify,change,sourceRef,setSourceRef,currentThread,areaOverride,setAreaOverride,showAccount,accountPane,backFromAccount,locations,run}=useDesk()
  const phone=device==='phone'
  const scoped=!!sourceRef
  const areaPage=areaOverride||v.page
@@ -112,6 +117,11 @@ export function Geni({hidden}){
  const fresh=!Object.values(s.bindings).some(a=>Object.values(a).some(Boolean))
  function append(text,opts={},typedDraft){
   if(!enabled||!text.trim())return
+  const agents=!scoped&&!meeting&&!area&&!opts.intent&&setupIntent(text)
+  if(agents){
+   if(typedDraft)setDraft(typedDraft)
+   return setup(agents,()=>{if(typedDraft)setDraft('')})
+  }
   const parsed=!scoped&&!meeting&&!opts.intent&&normalCommand(text,device)
   // Requests in Inbox and Calendar stay with their own coordinator.
   const cmd=area&&['job','checks','monitor'].includes(parsed?.kind)?null:parsed
@@ -143,7 +153,7 @@ export function Geni({hidden}){
   if(!area&&(cmd?.kind==='checks'||cmd?.kind==='job')){
    const timing=cmd.kind==='job'
    const target=v.page==='tasks'&&v.host!=='all'&&v.host!=='phone'?v.host:undefined
-   const options={pins,host:target,taskId:useLocal&&page==='tasks'?task?.id:undefined}
+   const options={locations,host:target,taskId:useLocal&&page==='tasks'?task?.id:undefined}
    const result=change(d=>{
     if(geniAccess(d,device)!=='online'||conversationKey(d,device,host,scope)!==key)return
     const outcome=timing?scheduleFromText(d,device,cmd.text,options):
@@ -492,7 +502,7 @@ function Answer({entry:q,append}){
    <p>{!check.online?s.devices[check.task.host].name+' is offline. Last result at '+check.checkedAt+'.':check.fixing?'A repair is in progress. Wait for staging before confirming Friday.':check.failed?'The New York CSV export failed on staging. Hold off on confirming Friday.':check.complete?'The CSV export passed. Confirm the release date with the team before promising it.':check.ready?'One export check is still running. Wait for its result before confirming Friday.':'The last check is paused.'}</p>
    {check.online&&check.failed&&!check.fixing?<Btn kind="primary" onClick={()=>show('planGoal',{release:true})}>Plan a fix</Btn>:<Btn kind="text" onClick={()=>show('goalDetails',{release:true})}>View plan</Btn>}
    <Btn kind="outline" icon="terminal" onClick={()=>go('agents',check.session.id,{terminalOnly:true})}>View checks</Btn>
-   {msg&&!s.replies.ship?.length&&<>
+   {msg&&!answered(s)&&<>
     {check.online&&check.ready&&check.available&&!check.complete&&(check.watching?<p>I’m waiting for the last check. Nothing will be sent.</p>:<Btn kind="soft" onClick={()=>change(d=>watchRelease(d,device))}>Watch checks</Btn>)}
     <Btn kind="text" icon="mail" onClick={()=>go('inbox',msg.id)}>Open Maya’s email</Btn>
    </>}</>
@@ -589,6 +599,7 @@ function Answer({entry:q,append}){
   if(!m)return choose(q.source||'mail')
   const choices=intent==='reply'?replyChoices(q.text,mails)||mails:mails
   if(!q.mailId)return <><p>{choices.length?'Which conversation should I use?':'I couldn’t find that person in the available conversations. Choose a message in Inbox.'}</p>
+   {choices.length>1&&/\b(pass(?:ed)?|verified)\b/i.test(q.text)&&<p className="warning">“Passed” is unverified until a result matches the request.</p>}
    {choices.length>0&&choices.every(x=>x.summaryOnly)&&<p>Only summaries are shared. Allow Inbox conversations on the computer to reply.</p>}
    {choices.filter(x=>!x.summaryOnly).slice(0,inbox?choices.length:6).map(item=><button key={item.id} className="g-result" onClick={()=>{
     if(!inbox)go('inbox',item.id)
@@ -602,11 +613,12 @@ function Answer({entry:q,append}){
   return <><Badge id={m.account}/>{m.channel&&<small>{roles[m.kind]} · {m.channel}</small>}<p>{m.summary}</p>
    {check&&<button className="subaction" onClick={()=>go('agents',check.session.id,{terminalOnly:true})}>{check.online?check.summary:'Last known · '+check.summary}<I n="arrowNE"/></button>}
    {intent==='thread'?<Btn kind="soft" icon="reply" onClick={()=>append('Draft a reply',{intent:'reply',mailId:m.id,account:m.account})}>Draft a reply</Btn>:<>
+   {['csv','bug-218'].includes(m.id)&&/\b(pass(?:ed)?|verified)\b/i.test(q.text)&&<p className="warning">Check the exact result. A local test cannot confirm Android or staging.</p>}
    <div className="g-quote">{draft}</div>
-   <Btn kind="soft" onClick={()=>{const prev=s.drafts[m.id],oldVersion=s.release.draftVersion,oldBase=s.release.draftBase
+   <Btn kind="soft" onClick={()=>{const previous=s
     change(d=>setReplyDraft(d,m.id,draft,modified?undefined:check&&check.reply===draft?check.version:null))
     go('inbox',m.id)
-    notify('Draft added',()=>change(d=>{if(d.drafts[m.id]===draft)setReplyDraft(d,m.id,prev||'',oldVersion??null,oldBase)}))}}>{s.drafts[m.id]?'Replace my draft':'Use draft'}</Btn></>}
+    notify('Draft added',()=>change(d=>{if(d.drafts[m.id]===draft)restoreReplyDraft(d,m.id,previous)}))}}>{s.drafts[m.id]?'Replace my draft':'Use draft'}</Btn></>}
    {m.id==='launch'&&<Btn kind="text" onClick={()=>append('Find a time with Maya and Leo',{intent:'schedule',mailId:m.id,account:m.account})}>Find a time</Btn>}</>
  }
  if(intent==='updates'){

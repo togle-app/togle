@@ -18,7 +18,11 @@ test('first launch and solo previews have one computer and no phone access',()=>
   for(const collection of [s.tasks,s.sessions,s.agents,s.profiles,s.routines]){
    assert.ok(collection.every(item=>item.host==='pc'))
   }
-  assert.equal(releaseSource(s,'desk').session.host,'pc')
+  if(mode==='setup'){
+   assert.equal(releaseSource(s,'desk'),null)
+   assert.deepEqual(s.sessions.map(x=>x.id),['shell'])
+   assert.deepEqual(s.tasks,[])
+  }else assert.equal(releaseSource(s,'desk').session.host,'pc')
   assert.equal(scheduleIntent(s,'desk','Check builds daily at 9 AM on Remote PC').host,'')
  }
 })

@@ -1,3 +1,4 @@
+import {rememberRules,requiresReview} from './project-rules.js'
 import {hosts,newSession,uid,canWrite,profilesFor,computers,visible} from './model.js'
 import {sessionVisible} from './session-state.js'
 
@@ -14,22 +15,34 @@ export function folderKey({host,folder}){
  const path=fullPath(host,folder).replace(/[\\/]+$/,'')
  return host+'|'+(host==='pc'?path.toLowerCase():path)
 }
-export function projectTree(pins,sessions,host){
+// A folder is a grouping of existing sessions. Never keep a second
+// user-maintained inventory. Physical paths alone cannot select an account.
+export const projectKey=p=>p.account+'|'+folderKey(p)
+export function projectTree(sessions,host){
  const groups=new Map()
- const ensure=p=>{
-  const key=folderKey(p)
+ for(const x of sessions){
+  if(x.host!==host||x.archived)continue
+  const p={host,account:x.account,folder:x.project}
+  const key=projectKey(p)
   if(!groups.has(key))groups.set(key,{...p,key,sessions:[]})
-  return groups.get(key)
+  groups.get(key).sessions.push(x)
  }
- for(const p of pins)if(p.host===host)ensure({...p,pinned:true})
- for(const x of sessions)if(x.host===host)ensure({folder:x.project,host,account:x.account}).sessions.push(x)
  return [...groups.values()]
 }
-// Build choices from the same visible sessions as the sidebar. A hidden
-// session must not reveal an unpinned folder or affect suggested titles.
-export function sessionProjects(s,device,pins){
- const sessions=s.sessions.filter(x=>sessionVisible(s,device,x))
- const folders=computers(s).filter(h=>visible(s,device,h)).flatMap(h=>projectTree(pins,sessions,h))
+// Suggestions are local to the current viewer. An empty computer can start
+// in its workspace or any folder the person chooses in New session.
+export function sessionProjects(s,device){
+ const sessions=s.sessions.filter(x=>!x.archived&&sessionVisible(s,device,x))
+ const folders=computers(s).filter(h=>visible(s,device,h)).flatMap(host=>{
+  const list=projectTree(sessions,host)
+  function suggest(account,folder){
+   const p={host,folder,account},key=projectKey(p)
+   if(!list.some(f=>f.key===key))list.push({...p,key,sessions:[]})
+  }
+  if(device==='desk'&&host==='pc')for(const x of s.earlier||[])if(x.host===host&&x.project)suggest(x.account,x.project)
+  if(!list.length)suggest('work','workspace')
+  return list
+ })
  return {sessions,folders}
 }
 export function sessionTitle(s,host,folder){
@@ -39,12 +52,14 @@ export function sessionTitle(s,host,folder){
  for(let i=2;s.sessions.some(x=>x.host===host&&x.title.toLowerCase()===title.toLowerCase());i++)title=base+' '+i
  return title
 }
-export function openProject(s,project,{title,profile},device,id=uid()){
+export function openProject(s,project,{title,profile,tool},device,id=uid()){
  const {host,folder,account}=project
  if(!canWrite(s,host,device)||!folder.trim()||!title.trim()||s.sessions.some(x=>x.id===id))return null
- const agent=profile&&profilesFor(host,account,s).find(p=>p.id===profile)
- if(profile&&!agent)return null
+ const offers=profile?profilesFor(host,account,s).filter(p=>p.id===profile&&(!tool||p.tool===tool)):[]
+ if(profile&&(offers.length!==1||requiresReview(s,project)))return null
+ const [agent]=offers
  const x=newSession(id,title.trim(),host,agent?.tool||s.devices[host].shell,account,folder.trim(),undefined,agent?.id,s)
+ rememberRules(s,x)
  s.sessions.unshift(x)
  return x
 }
@@ -55,11 +70,6 @@ export function savePreference(key,value){
 }
 function readPreference(key){
  try{return JSON.parse(localStorage.getItem(prefKey+key))}catch{return null}
-}
-export function loadPins(){
- const items=readPreference('projects')
- if(!Array.isArray(items)||!items.every(p=>p&&['pc','vps'].includes(p.host)&&typeof p.folder==='string'&&p.folder.trim()&&['work','personal'].includes(p.account)))return structuredClone(defaults)
- return items
 }
 export function calendarPreference(device){
  const saved=readPreference('calendar.'+device)

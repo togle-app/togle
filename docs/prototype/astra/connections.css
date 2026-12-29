@@ -63,9 +63,6 @@
 .explorer button[data-main]{min-height:var(--hit);padding:0 4px}
 .explorer .tree-machine button[data-main]{gap:6px;padding-left:5px}
 .explorer .tree-folder button[data-main]{color:var(--muted);font-size:inherit}
-.tree-folder.pinned button[data-main]{color:var(--body);font-weight:550}
-.tree-folder button[data-main]:not([aria-expanded])::before{content:'';flex:0 0 13px}
-.tree-folder.pinned button[data-main] svg:last-of-type{color:var(--accent);fill:var(--tint)}
 .explorer .tree-machine .btn{justify-content:center}
 .explorer button.tree-session{gap:8px;padding:0 8px 0 10px;min-height:var(--hit);border-radius:6px;font-size:inherit;scroll-margin-top:40px}
 .explorer .tree-session:hover{background:var(--raised)}
@@ -73,22 +70,8 @@
 .explorer .tree-session.selected span.ellipsis{font-weight:610}
 .explorer .tree-session>svg:first-child{color:var(--muted)}
 .explorer .tree-session.selected>svg:first-child{color:var(--accent)}
-.starters{display:flex;flex:none;align-items:center}
-.starters button,.explorer .starters button{width:31px;height:31px;justify-content:center;color:var(--muted);border-radius:6px}
-.compact .starters button{width:28px;height:28px}
-.starters button:hover,.starters button:focus-visible{background:var(--strong);color:var(--ink)}
 .roomy .tree-machine button[data-main]{font-size:14px}
 .narrow .roomy{--hit:41px;--indent:16px;padding-inline:12px;font-size:14px}
-.narrow .starters button{width:37px;height:38px}
-.narrow .starters button>*{width:18px;height:18px}
-.folder-entry{padding:10px 12px;background:var(--field);border:1px solid var(--line);border-radius:10px}
-.folder-entry.selected{border-color:var(--accent)}
-.folder-entry b{font-size:13px}
-.folder-entry .row+.row{margin-top:5px}
-.folder-entry select,.pin-input select{width:auto}
-.pin-input{margin:7px 0;flex-wrap:wrap}
-.pin-input input{flex:1;min-width:110px}
-.narrow .pin-input input{flex-basis:100%}
 
 .inbox-filters.row{gap:1px}
 .inbox-filters .choice{font-size:12px;gap:4px;min-width:0;padding-inline:4px;white-space:nowrap}
@@ -184,4 +167,26 @@
 @container detail (max-width:345px){
  .sessiontop .headtitle .meta{max-width:100%;overflow:hidden}
  .sessiontop .headtitle .meta svg{display:none}
+}
+
+.current-mailbox{padding:12px 14px 8px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.current-mailbox .row:first-child{color:var(--body);gap:7px}
+.current-mailbox .row:first-child svg{color:var(--ok)}
+.current-mailbox>span{display:block;margin:4px 0}
+.current-mailbox .btn{font-size:12px;height:27px;padding-inline:4px}
+.current-mailbox .row:last-child{justify-content:space-between;margin-inline:-4px}
+.mailbox-picker button:disabled{opacity:.8;cursor:default}
+.mailbox-picker button>span{overflow-wrap:anywhere}
+
+.earlier-questions{color:var(--muted);font-size:12px;padding:10px 12px;margin:8px 0;border-radius:10px;background:var(--raised);overflow-wrap:anywhere}
+.earlier-questions summary{color:var(--accent);cursor:pointer;font-weight:570}
+.earlier-questions p{margin:8px 0;line-height:1.5}
+.earlier-questions blockquote{padding:5px 9px;border-left:2px solid var(--border);margin:8px 0;color:var(--body)}
+
+.explorer .tree-folder .btn.folder-add{justify-content:center;min-width:26px;min-height:26px;height:26px;padding:0}
+.explorer .tree-folder .btn.folder-add:hover{background:var(--strong);color:var(--ink)}
+.explorer .tree-session small{font-size:12px;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-fields>.field{flex:1 1 112px;min-width:0}
+@media (hover:hover) and (pointer:fine){
+ .explorer :is(.tree-folder,.tree-machine):not(:hover):not(:focus-within)>.btn.icon-only{opacity:0}
 }

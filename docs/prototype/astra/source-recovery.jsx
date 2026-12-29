@@ -2,7 +2,7 @@ import React,{useState,useEffect,useRef} from 'react'
 import {accounts} from './model'
 import {inspect,roles,iconFor} from './mcp'
 import {useDesk,Btn,I,Modal,ToolMark} from './ui'
-import {accountTerminal,recoveryTarget,sameTerminal,terminalEvents,inspectTerminal,linkedMailbox,mailboxChoices,chooseMailbox,retrySource,changedConnection,previewSetup,setupPending} from './source-recovery.js'
+import {replacementChoices,replaceMailbox,accountTerminal,recoveryTarget,sameTerminal,terminalEvents,inspectTerminal,linkedMailbox,mailboxChoices,chooseMailbox,retrySource,changedConnection,previewSetup,setupPending} from './source-recovery.js'
 
 const title=(account,kind)=>accounts[account].name+' · '+roles[kind]
 const hint=r=>r.appOnly?'Choose which Gmail account to read.':r.issue==='expired'?'Check the sign-in for this profile.':
@@ -167,11 +167,56 @@ export function SourceTerminal({target,previous}){
  </div>
  <div className="source-actions">
   <Btn icon="plug" kind="soft" onClick={()=>run(commandHint)}>{throughTogle?'Check connection':'Check MCP'}</Btn>
+  {t.link&&!t.issue&&<Btn kind="text" onClick={()=>show('mailboxChange',{target:t,previous:{name:'sourceTerminal',target:t,previous}})}>Change mailbox</Btn>}
   {t.appOnly&&address&&<Btn kind="text" onClick={()=>choose(!choosing)}>Change mailbox</Btn>}
   {!t.appOnly&&!setup&&(auth||t.issue==='missing')&&<Btn kind="outline" onClick={()=>{help(false);clearError();change(d=>previewSetup(d,device,t))}}>{auth?'Simulate sign-in':'Simulate enabling tool'}</Btn>}
  </div>
  {(pick||choosing)&&t.appOnly&&<MailboxPicker target={t} onChoose={()=>{choose(false);clearError()}}/>}
  {error&&<div role="alert" className="source-retry-error">{error}</div>}
  <small className="source-privacy">Back hides this agent and keeps its history. {throughTogle&&'Changing permissions or reopening this chat outside Togle can give it more access. '}Sample data only.</small>
+ </Modal>
+}
+
+export function CurrentMailbox({account}){
+ const {s,device,show}=useDesk()
+ const t=accountTerminal(s,device,account,'mail')
+ const address=t?.link&&!t.issue&&linkedMailbox(s,device,t)
+ if(!address)return null
+ return <div className="current-mailbox">
+  <div className="row"><I n="checkCircle" s={15}/><b>{accounts[account].name} · Gmail</b></div>
+  <span>{address}</span>
+  <div className="row wrap">
+   <Btn kind="text" onClick={()=>show('mailboxChange',{target:t})}>Change mailbox</Btn>
+   <Btn kind="quiet" icon="terminal" label={'Open '+accounts[account].name+' email terminal'} onClick={()=>show('sourceTerminal',{target:t})}/>
+  </div>
+ </div>
+}
+
+export function MailboxChange({target:t,previous}){
+ const {s,device,change,show,close,notify}=useDesk()
+ const [choice,setChoice]=useState('')
+ const [error,fail]=useState('')
+ const options=replacementChoices(s,device,t)
+ const current=options.find(row=>row.id===t.link)
+ const back=()=>previous?show(previous.name,previous):close()
+ const check=()=>{
+  const result=change(d=>replaceMailbox(d,device,t,choice))
+  if(!result.ok)return fail(result.error)
+  close()
+  notify('Mailbox verified · Read only')
+ }
+ return <Modal title="Change Gmail mailbox" close={back} footer={<>
+  <Btn onClick={back}>Cancel</Btn><Btn onClick={check} disabled={!current||!choice} kind="primary">Check and switch</Btn>
+ </>}>
+  {!current?<p role="alert">{changedConnection}</p>:<div className="rows">
+   <p>Choose the mailbox for {accounts[t.account].name} Inbox on {s.devices[t.host].name}.</p>
+   <div className="mailbox-picker" role="group" aria-label="Available Gmail mailboxes">
+    {options.map(row=><button key={row.id} disabled={row.id===t.link} aria-pressed={row.id===choice} onClick={()=>{fail('');setChoice(row.id)}}>
+     <I n="mail" s={16}/><span className="grow">{row.address}</span>{row.id===t.link?<small>Current</small>:<I n={row.id===choice?'check':'right'} s={16}/>}
+    </button>)}
+   </div>
+   <p className="note"><I n="shield"/>One read-only check. If it succeeds, the new mailbox gets a separate history. Existing drafts stay with the old mailbox. Check schedules need a new review.</p>
+   {error&&<p className="warning" role="alert">{error}</p>}
+  </div>}
  </Modal>
 }

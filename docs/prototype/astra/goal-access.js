@@ -1,5 +1,6 @@
 // The timer, the decision queue and the plan check the same sessions.
 // A newer session with the same name cannot take over.
+import {answered} from './follow-up.js'
 import {agentPane,canControlTask,canWrite,profilesFor,taskGroup,visible} from './model.js'
 import {geniAccess,geniHost,hostAccess} from './host-geni.js'
 import {inspect,serviceAllowed} from './mcp.js'
@@ -15,8 +16,8 @@ export function validWatch(s,task,session,route){
  return !!(watch&&releaseSource(s,watch.device)?.session===session&&geniAccess(s,watch.device)==='online'&&
   watch.owner===geniHost(s,watch.device)&&watch.ownerProfile===s.assistants[watch.owner]?.profile&&
   watch.version===route.version&&route.ready&&serviceAllowed(s,watch.device,route.host,'inboxChat')&&
-  watch.sourceVersion===s.release.version&&watch.session===session.id&&watch.task===task.id&&
-  watch.profile===agentPane(session)?.profile&&watch.project===session.project&&!s.replies.ship?.length)
+  watch.revision===s.release.revision&&watch.sourceVersion===s.release.version&&watch.session===session.id&&watch.task===task.id&&
+  watch.profile===agentPane(session)?.profile&&watch.project===session.project&&!answered(s))
 }
 
 export const goalRunning=g=>g?.phase==='implement'||g?.phase==='review'
@@ -25,6 +26,32 @@ export const goalTask=(s,g,phase=g.phase)=>s.tasks.find(t=>t.goalId===g.id&&t.ro
 export const goalVisible=(s,g,device)=>!!g&&visible(s,device,g.host)&&(!g.release||visible(s,device,s.release.host)&&
  serviceAllowed(s,device,g.mailHost||s.bindings.work.mail?.host,'inboxChat'))&&
  (device!=='phone'||s.prefs.shared.signedIn&&s.assistants[g.owner]?.phoneAccess)
+
+
+// These two reports describe a particular patch. Reopening a task, moving its
+// agent, changing the branch or replacing the staging source invalidates the
+// comparison. A transcript, display name or count is never used as evidence.
+export function repairProof(s,device){
+ const g=releaseGoal(s)
+ if(!g||g.phase!=='checks'||!goalVisible(s,g,device))return null
+ const staging=releaseSource(s,device)?.session
+ if(!staging||g.session!==staging.id||g.stagingProject!==staging.project||
+    g.stagingProfile!==agentPane(staging)?.profile||g.writer===g.reviewer)return null
+ const find=role=>{
+  const task=goalTask(s,g,role),x=taskGroup(s,task)
+  const report=task?.report
+  if(!x||!report||task.status!=='done'||task.job||x.id!==g.id+'-'+role+'-session'||
+     x.host!==g.host||x.account!==g.account||x.project!==g.project||
+     agentPane(x)?.profile!==g[role==='implement'?'writer':'reviewer']||
+     report.session!==x.id||report.profile!==agentPane(x).profile||report.tool!==agentPane(x).type||
+     report.project!==g.project||report.host!==x.host||report.branch!==s.release.branch||
+     report.revision!==s.release.revision)return null
+  return {...report,task:task.id}
+ }
+ const patch=find('implement'),review=find('review')
+ if(!patch?.tests||!review?.reviewed)return null
+ return {patch,review}
+}
 
 export function goalInstruction(g,role){
  if(g.instructions?.[role]!=null)return g.instructions[role].trim()
@@ -53,7 +80,7 @@ export function goalProblem(s,g,device){
   const mail=inspect(s,'work','mail')
   if(g.version!==version||g.session!==session.id||passed===total||validWatch(s,task,session,mail)||
    s.release.stopped||task.job||(failed?!['waiting','ready'].includes(task.status):task.status!=='working'))return 'The release changed. Check the current result.'
-  if(!mail.ready||mail.version!==g.route||!serviceAllowed(s,device,mail.host,'inboxChat')||s.replies.ship?.length)return 'The email or its agent changed. Reopen Maya’s request.'
+  if(!mail.ready||mail.version!==g.route||!serviceAllowed(s,device,mail.host,'inboxChat')||answered(s)&&!goalRunning(g))return 'The email or its agent changed. Reopen Maya’s request.'
   if(releaseGoal(s)&&releaseGoal(s).id!==g.id)return 'Someone has already started a plan for this release.'
  }
  return ''
