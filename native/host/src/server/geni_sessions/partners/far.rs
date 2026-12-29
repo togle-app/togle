@@ -1062,7 +1062,9 @@ impl Host {
         let Some(first) = answers else {
             return Ok(unknown());
         };
-        if !self.still_allowed(&letter)? || !self.member_now(&letter.from.key)? {
+        // A new answer has no durable row yet. Its immutable parent supplies
+        // both endpoints and their original enrollment below.
+        if !self.member_now(&letter.from.key)? {
             return Ok(unknown());
         }
         if !self.endpoints_allowed(
