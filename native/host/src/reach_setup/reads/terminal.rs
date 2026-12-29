@@ -571,6 +571,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
             scrolled: frame["scrolled"].as_u64().unwrap_or_default(),
             kept: frame["kept"].as_u64(),
             wheel: Wheel::deserialize(&frame["wheel"]).unwrap_or_default(),
+            alt_screen: frame["altScreen"] == true,
             ansi,
             marks: marks(frame),
         })

@@ -72,6 +72,9 @@ pub struct ScreenView {
     /// Who takes the wheel over this screen.
     #[serde(default, skip_serializing_if = "Wheel::is_history")]
     pub wheel: Wheel,
+    /// The terminal is currently displaying its VT100 alternate screen (`?1049h`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alt_screen: bool,
     #[serde(default, skip_serializing_if = "CursorShape::is_block")]
     pub cursor: CursorShape,
     #[serde(flatten)]

@@ -269,6 +269,21 @@ impl Screen {
         self.dock_height
     }
 
+    /// Measure the terminal grid dimensions that fit inside `pane` before any
+    /// frame has arrived, matching the exact padding and scrollbar layout used
+    /// during rendering.
+    pub fn measure(&self, ui: &mut Ui, pane: Rect) -> (u16, u16) {
+        let mut room = pane;
+        room.max.y -= foot(pane);
+        room.max.x -= TRACK;
+        let pad = self.pad.min(room.size() / 6.);
+        room.min += pad;
+        room.max.x = room.max.x.min(pane.right() - pad.x);
+        room.max.y -= pad.y;
+        let grid = UiBuilder::new().max_rect(self.program_room(room));
+        canvas::fit(&ui.new_child(grid), true)
+    }
+
     pub fn note(&mut self, title: &str, text: impl Into<String>) {
         self.note = Some(Note {
             title: title.to_owned(),
@@ -524,7 +539,10 @@ impl Screen {
                 .find
                 .as_ref()
                 .and_then(|find| find.at(frame, &self.view, look.shown));
-            if source_cols > across {
+            let intact_tui = self.view.alt_screen
+                || matches!(self.view.wheel, Wheel::Arrows | Wheel::Keypad)
+                || canvas::has_solid_canvas(frame).is_some();
+            if source_cols > across && !intact_tui {
                 let source = match &self.find {
                     Some(find) => find.marked(frame, &self.view, look.shown),
                     None => std::borrow::Cow::Borrowed(frame),
@@ -594,9 +612,10 @@ impl Screen {
                 Some((reflow, marks)) => (&reflow.frame, marks),
                 None => (frame, &self.view.marks),
             };
-            if look.shown == 0 && self.view.wheel.is_history() && self.find.is_none() {
+            if look.shown == 0 && self.view.wheel.is_history() && !intact_tui && self.find.is_none()
+            {
                 self.dock.capture(active_frame, active_marks);
-            } else if !self.view.wheel.is_history() && look.shown == 0 {
+            } else if (!self.view.wheel.is_history() || intact_tui) && look.shown == 0 {
                 self.dock.clear();
             }
             if (look.shown > 0 || self.viewport.scrolled_away()) && self.find.is_none() {
@@ -3885,5 +3904,52 @@ mod tests {
         stage.frame(&away, vec![release]);
         assert!(!stage.screen.scrolled_away());
         assert_eq!(stage.screen.viewport.top, stage.screen.viewport.bottom);
+    }
+
+    #[test]
+    fn alt_screen_and_solid_canvas_tuis_render_intact_without_reflow() {
+        let blank = |bg, source| Cell {
+            text: " ".into(),
+            foreground: Rgb(230, 230, 230),
+            background: bg,
+            selected: false,
+            style: togle_session::CellStyle {
+                background: source,
+                ..Default::default()
+            },
+        };
+        let make = |bg, source| Frame {
+            rows: vec![vec![blank(bg, source); 140]; 20],
+            background: Rgb(20, 20, 20),
+            cursor: Some((2, 18)),
+        };
+
+        // Primary-screen linear stream (including mouse-tracking CLIs like
+        // Codex/Claude/AGY) reflows cleanly to fit the narrower desktop pane.
+        for wheel in [Wheel::History, Wheel::Mouse] {
+            let mut primary = Stage::new(wheel);
+            primary.window = vec2(320., 220.);
+            primary.shows(make(Rgb(20, 20, 20), togle_session::ColorSource::Default));
+            primary.frame(&LOOK, vec![]);
+            assert!(primary.screen.displayed.is_some());
+            assert_eq!(primary.screen.viewport.right, 0);
+        }
+
+        // VT100 alternate screen stays 1:1 intact (no reflow, horizontal pan available).
+        let mut alt = Stage::new(Wheel::History);
+        alt.window = vec2(320., 220.);
+        alt.screen.view.alt_screen = true;
+        alt.shows(make(Rgb(20, 20, 20), togle_session::ColorSource::Default));
+        alt.frame(&LOOK, vec![]);
+        assert!(alt.screen.displayed.is_none());
+        assert!(alt.screen.viewport.right > 0);
+
+        // Full-canvas direct-colored 2D TUI (e.g. Grok) stays 1:1 intact (no zebra-stripe reflow).
+        let mut solid = Stage::new(Wheel::History);
+        solid.window = vec2(320., 220.);
+        solid.shows(make(Rgb(12, 12, 12), togle_session::ColorSource::Direct));
+        solid.frame(&LOOK, vec![]);
+        assert!(solid.screen.displayed.is_none());
+        assert!(solid.screen.viewport.right > 0);
     }
 }

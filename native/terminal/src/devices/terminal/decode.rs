@@ -218,6 +218,7 @@ mod tests {
             taken: None,
             ansi: String::new(),
             wheel: Default::default(),
+            alt_screen: false,
             marks: Default::default(),
         }
     }

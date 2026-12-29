@@ -1357,12 +1357,12 @@ fn screen(lease: &str, snapshot: Snapshot) -> Result<Shown> {
         Unfit("Invalid terminal size")
     );
     let view = screen.view.as_ref();
-    let (scrolled, wheel) = view
-        .map(|view| (view.scrolled, view.wheel))
+    let (scrolled, wheel, alt_screen) = view
+        .map(|view| (view.scrolled, view.wheel, view.alt_screen))
         .unwrap_or_default();
     let about = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
         "historyRows": screen.history_rows, "scrolled": scrolled, "kept": screen.kept,
-        "wheel": wheel, "size": {"cols": cols, "rows": rows}});
+        "wheel": wheel, "altScreen": alt_screen, "size": {"cols": cols, "rows": rows}});
     Ok((about, Some(snapshot)))
 }
 
