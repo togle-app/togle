@@ -390,6 +390,9 @@ fn why(error: io::Error) -> Silent {
 /// Runs the command against the host at `endpoint` and returns the exit code.
 pub fn main(endpoint: PathBuf, args: impl Iterator<Item = std::ffi::OsString>) -> u8 {
     let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if args == ["claude-mail"] {
+        return mcp::idle(&endpoint);
+    }
     if args == ["mcp"] {
         return mcp::main(&endpoint);
     }

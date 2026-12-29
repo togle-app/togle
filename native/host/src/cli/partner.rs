@@ -167,11 +167,12 @@ impl Journal {
 
     pub(crate) fn has_pickup(&self) -> bool {
         self.tools.get().is_some_and(|t| {
-            t.pickup
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|s| s.pid().is_some())
+            t.claude.lock().unwrap().listening()
+                || t.pickup
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|s| s.pid().is_some())
         })
     }
 
@@ -219,6 +220,9 @@ impl Journal {
         ready: crate::codex::mail::Ready,
         attempted: &mut bool,
     ) -> Result<()> {
+        self.at_mail_prompt(|| ready.signal(attempted))
+    }
+    pub(super) fn at_mail_prompt(&self, signal: impl FnOnce() -> Result<()>) -> Result<()> {
         let revision = self
             .mail_revision()
             .ok_or_else(|| anyhow::anyhow!("The agent is busy"))?;
@@ -234,8 +238,7 @@ impl Journal {
                 && !state.was_stopped(&self.port),
             "The agent is busy"
         );
-        self.port
-            .at_idle_prompt(revision, || ready.signal(attempted))
+        self.port.at_idle_prompt(revision, signal)
     }
 
     /// Whether a key is the one that this very agent got.

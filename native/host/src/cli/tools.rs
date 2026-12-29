@@ -31,6 +31,11 @@ struct Place {
     endpoint: String,
 }
 
+#[cfg(feature = "geni-api")]
+pub(super) fn hook_program() -> Option<(&'static str, &'static str)> {
+    let place = PLACE.get()?;
+    Some((&place.program, &place.endpoint))
+}
 static PLACE: OnceLock<Place> = OnceLock::new();
 /// New agents start without the tools.
 static OFF: AtomicBool = AtomicBool::new(false);
@@ -63,6 +68,8 @@ pub(crate) struct Tools {
     pub(super) connected: AtomicBool,
     #[cfg(feature = "geni-api")]
     pub(super) checked: AtomicBool,
+    #[cfg(feature = "geni-api")]
+    pub(super) claude: Mutex<super::claude_mail::Listener>,
     #[cfg(feature = "geni-api")]
     pub(super) pickup: Mutex<Option<crate::codex::mail::Pickup>>,
     digest: [u8; 32],
@@ -146,6 +153,8 @@ impl Tools {
         };
         Ok(Some(Handed {
             tools: Self {
+                #[cfg(feature = "geni-api")]
+                claude: Mutex::default(),
                 #[cfg(feature = "geni-api")]
                 pickup: Mutex::default(),
                 digest: digest(&key.0),

@@ -45,6 +45,8 @@ pub(crate) use messages::Typed;
 #[cfg(feature = "reach-setup")]
 pub(crate) use requests::{Lease as YoloLease, Sees as YoloSees};
 #[cfg(feature = "geni-api")]
+mod claude_mail;
+#[cfg(feature = "geni-api")]
 pub(crate) mod partner;
 mod profile;
 pub(crate) mod prompt;
@@ -1556,6 +1558,21 @@ impl Ready {
         } else {
             requests::Hearing::open(root, provider, &folder, record.next_review)
         };
+        #[cfg(feature = "geni-api")]
+        if provider == Provider::Claude
+            && !attaching
+            && !held
+            && record.session.imported.is_none()
+            && !record.session.account_agent
+            && record.session.background_job.is_none()
+            && record
+                .resume
+                .as_ref()
+                .is_some_and(|r| !r.found && !r.account)
+            && let Some(handed) = &handed
+        {
+            let _ = claude_mail::attach(root, id, &program, &hearing, handed);
+        }
         args.extend(hearing.arguments());
         let key = handed
             .as_ref()

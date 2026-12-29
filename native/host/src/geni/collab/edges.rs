@@ -38,6 +38,20 @@ impl Edge {
 }
 
 impl Book {
+    pub(crate) fn mark_edges(&mut self, ids: &[String], signalled: bool) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut rights = self.rights()?.clone();
+        for id in ids {
+            let row = rights
+                .edges
+                .get_mut(id)
+                .ok_or_else(|| anyhow::anyhow!("Unknown task."))?;
+            row.signalled = signalled;
+        }
+        self.keep_rights(rights)
+    }
     pub(crate) fn edge_rows(&mut self) -> Result<Vec<Edge>> {
         Ok(self.rights()?.edges.values().cloned().collect())
     }

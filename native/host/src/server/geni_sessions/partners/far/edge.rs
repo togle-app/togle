@@ -268,6 +268,62 @@ impl Host {
         }
         Ok(ids)
     }
+    // No task text or result is queued on another machine. A worker
+    // must request the assignment, and the lead reads its own goal.
+    pub(in crate::server::geni_sessions::partners) fn paired_notices(
+        &mut self,
+    ) -> Result<Vec<(u64, String, Option<String>)>> {
+        let mut notices = vec![];
+        for row in self.leading.partners.book.edge_rows()? {
+            if !row.signalled
+                && matches!(
+                    (row.leader, row.stage),
+                    (true, Stage::Completed) | (false, Stage::Pending)
+                )
+                && self
+                    .leading
+                    .partners
+                    .far
+                    .edges
+                    .contains_key(&row.scope.work)
+                && self.fresh_edge(&row).is_ok()
+            {
+                notices.push((
+                    row.local(),
+                    row.scope.work,
+                    row.leader.then_some(row.scope.goal),
+                ));
+            }
+        }
+        Ok(notices)
+    }
+    pub(in crate::server::geni_sessions::partners) fn paired_results(
+        &mut self,
+        me: u64,
+    ) -> Result<Vec<String>> {
+        let mut ids = vec![];
+        let mut goals = std::collections::BTreeSet::new();
+        for (session, work, goal) in self.paired_notices()? {
+            if session == me
+                && let Some(goal) = goal
+            {
+                goals.insert(goal);
+                ids.push(work);
+            }
+        }
+        self.leading.partners.book.mark_edges(&ids, true)?;
+        // Results remain queryable via goal_status even after an ambiguous check.
+        for row in self.leading.partners.book.edge_rows()? {
+            if row.leader
+                && row.local() == me
+                && row.stage == Stage::Completed
+                && self.fresh_edge(&row).is_ok()
+            {
+                goals.insert(row.scope.goal);
+            }
+        }
+        Ok(goals.into_iter().collect())
+    }
     fn fresh_edge(&mut self, row: &Edge) -> Result<()> {
         let session = row.local();
         let live = self

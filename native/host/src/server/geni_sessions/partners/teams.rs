@@ -110,7 +110,12 @@ impl Host {
                 && self
                     .record(m.session)
                     .and_then(|(s, _)| s.cli)
-                    .is_some_and(|p| p.provider == togle_session::Provider::Codex)
+                    .is_some_and(|p| {
+                        matches!(
+                            p.provider,
+                            togle_session::Provider::Codex | togle_session::Provider::Claude
+                        )
+                    })
             {
                 enable.push(m.session);
             }

@@ -98,6 +98,19 @@ impl Address {
         })
     }
 
+    #[cfg(feature = "geni-api")]
+    pub(in crate::cli) fn attach_mail(&self, program: &str, endpoint: &str) -> Result<()> {
+        ensure!(Path::new(program).is_absolute(), "Absolute helper required");
+        let mut settings: Value = serde_json::from_slice(&fs::read(&self.settings)?)?;
+        let wake = json!([{"hooks":[{"type":"command","command":program,"args":[endpoint,"togle","claude-mail"],"asyncRewake":true,"timeout":33}]}]);
+        settings["hooks"]["SessionStart"] = wake.clone();
+        settings["hooks"]["Stop"] = wake;
+        let mut file =
+            tempfile::NamedTempFile::new_in(self.settings.parent().context("Missing settings")?)?;
+        file.write_all(settings.to_string().as_bytes())?;
+        file.persist(&self.settings)?;
+        Ok(())
+    }
     pub fn arguments(&self) -> [String; 2] {
         [
             "--settings".into(),
@@ -312,6 +325,26 @@ pub(in crate::cli) mod tests {
         let [flag, file] = address.arguments();
         assert_eq!(flag, "--settings");
 
+        #[cfg(feature = "geni-api")]
+        {
+            let program = std::env::current_exe().unwrap();
+            let before: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            address
+                .attach_mail(program.to_str().unwrap(), "fixture")
+                .unwrap();
+            let after: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(
+                before["hooks"]["PermissionRequest"],
+                after["hooks"]["PermissionRequest"]
+            );
+            for event in ["SessionStart", "Stop"] {
+                let h = &after["hooks"][event][0]["hooks"][0];
+                assert_eq!(h["asyncRewake"], true);
+                assert_eq!(h["args"], json!(["fixture", "togle", "claude-mail"]));
+                assert_eq!(h["timeout"], 33);
+                assert_eq!(h["command"], json!(program));
+            }
+        }
         let asking = Asking::post(&address, &runs("cargo test"));
         until(|| !requests.pending(Path::new("/work")).is_empty());
         let pending = requests.pending(Path::new("/work"));

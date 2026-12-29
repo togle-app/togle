@@ -141,8 +141,11 @@ fn state(c: &Candidate) -> &'static str {
         "Setup needed. Waiting for messaging tools to connect."
     } else if c.attached && c.enabled {
         "Automatic when idle"
-    } else if c.provider == togle_session::Provider::Codex {
-        "Manual pickup. Enable and Continue on supported Codex for automatic turns."
+    } else if matches!(
+        c.provider,
+        togle_session::Provider::Codex | togle_session::Provider::Claude
+    ) {
+        "Manual pickup. Enable and Continue on a supported version for automatic turns."
     } else {
         "Manual pickup with check_messages"
     }
@@ -420,7 +423,7 @@ impl Editor {
         ui.small("Preferences travel with the role. Existing terminals keep their current model and effort.");
         ui.checkbox(
             &mut self.automatic,
-            "Enable automatic pickup for eligible Codex sessions",
+            "Enable automatic pickup for eligible local Codex and Claude Code sessions",
         );
         ui.small("This applies to all messages in those sessions. Starting a turn may use account allowance. No sessions restart here. Pause individually in Agent messages.");
         let saved = setup.teams.iter().find(|t| t.id == self.team.id);

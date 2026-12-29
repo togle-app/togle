@@ -209,6 +209,11 @@ impl Host {
                 text: NO_KEY.into(),
             };
         };
+        if matches!(call, Call::ClaudeIdle { .. }) {
+            return self.tool(me, call).unwrap_or(Answer::Refused {
+                text: NO_KEY.into(),
+            });
+        }
         let checked = matches!(
             call,
             Call::CheckMessages {
@@ -254,6 +259,21 @@ impl Host {
             Call::PairedTask { work, phase, text } => self.paired_task(me, work, phase, text),
             #[cfg(not(feature = "reach-setup"))]
             Call::PairedTask { .. } => bail!("That computer is unavailable."),
+            Call::ClaudeIdle { thread, ticket } => {
+                ensure!(
+                    !self.leading.partners.book.off()?
+                        && self.leading.partners.book.automatic(me)?,
+                    GONE
+                );
+                let first = ticket.is_none();
+                let ticket = match ticket {
+                    Some(t) => t,
+                    None => new_id()?,
+                };
+                self.cli[&me].claude_listener(&thread, &ticket, first)?;
+                let signal = self.pickup_waiting(Some(me))?;
+                Ok(Answer::ClaudeIdle { ticket, signal })
+            }
             Call::MailboxReady {} => Ok(Answer::MailboxReady),
             Call::GoalStatus {
                 goal,
@@ -872,15 +892,15 @@ impl Host {
         let _ = self.settle_letters();
         #[cfg(feature = "reach-setup")]
         let _ = self.tick_far();
-        let _ = self.pickup_waiting();
+        let _ = self.pickup_waiting(None);
     }
 
-    fn pickup_waiting(&mut self) -> Result<()> {
+    fn pickup_waiting(&mut self, hook: Option<u64>) -> Result<bool> {
         if crate::server::staged()
             || self.control.rests().is_some()
             || self.leading.partners.book.off()?
         {
-            return Ok(());
+            return Ok(false);
         }
         let mut pending: BTreeMap<u64, std::collections::BTreeSet<String>> = BTreeMap::new();
         let mut uncertain = std::collections::BTreeSet::new();
@@ -917,11 +937,29 @@ impl Host {
             pending.entry(session).or_default();
             goals.entry(session).or_default().push(goal.id);
         }
+        #[cfg(feature = "reach-setup")]
+        let mut remote: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        #[cfg(feature = "reach-setup")]
+        for (session, work, _) in self.paired_notices()? {
+            if self.cli.get(&session).is_some_and(|j| j.has_pickup())
+                && self.leading.partners.book.automatic(session)?
+            {
+                remote.entry(session).or_default().push(work);
+                pending.entry(session).or_default();
+            }
+        }
         for (session, ids) in pending {
             if uncertain.contains(&session) || self.profile_hidden(session) {
                 continue;
             }
-            let Some(ready) = self.cli.get(&session).and_then(|j| j.ready_for_mail()) else {
+            let ready = if let Some(me) = hook {
+                if me != session || !self.cli[&session].has_pickup() {
+                    continue;
+                }
+                None
+            } else if let Some(ready) = self.cli.get(&session).and_then(|j| j.ready_for_mail()) {
+                Some(ready)
+            } else {
                 continue;
             };
             // Fresh eligibility above, checked under the host lock. Persist
@@ -935,11 +973,23 @@ impl Host {
             if !ids.is_empty() {
                 self.leading.partners.book.signal_batch(session, &ids)?;
             }
+            #[cfg(feature = "reach-setup")]
+            if let Some(batch) = remote.get(&session) {
+                self.leading.partners.book.mark_edges(batch, true)?;
+            }
             let mut attempted = false;
             if !crate::server::staged() {
-                let _ = self.cli[&session].signal_mail(ready, &mut attempted);
+                if let Some(ready) = ready {
+                    let _ = self.cli[&session].signal_mail(ready, &mut attempted);
+                } else if self.cli[&session].claude_signal(&mut attempted).is_ok() && attempted {
+                    return Ok(true);
+                }
             }
             if !attempted {
+                #[cfg(feature = "reach-setup")]
+                if let Some(batch) = remote.get(&session) {
+                    self.leading.partners.book.mark_edges(batch, false)?;
+                }
                 if !ids.is_empty() {
                     self.leading.partners.book.unwritten_batch(session, &ids)?;
                 }
@@ -951,7 +1001,7 @@ impl Host {
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn can_collect(&mut self, kept: &Kept) -> Result<bool> {
@@ -1153,6 +1203,10 @@ impl Host {
             unconfirmed_goals: self.unconfirmed_goals(me)?,
             #[cfg(feature = "reach-setup")]
             paired_tasks: self.paired_task_ids(me)?,
+            #[cfg(feature = "reach-setup")]
+            paired_results: self.paired_results(me)?,
+            #[cfg(not(feature = "reach-setup"))]
+            paired_results: vec![],
             #[cfg(not(feature = "reach-setup"))]
             paired_tasks: vec![],
             goals: self.offer_goals(me)?,
@@ -1218,7 +1272,10 @@ impl Host {
                             .session
                             .cli
                             .as_ref()
-                            .is_some_and(|p| p.provider == togle_session::Provider::Codex)),
+                            .is_some_and(|p| matches!(
+                                p.provider,
+                                togle_session::Provider::Codex | togle_session::Provider::Claude
+                            ))),
                     GONE
                 );
                 self.leading.partners.book.set_automatic(session, enabled)?;
@@ -1382,10 +1439,12 @@ impl Host {
         Ok(View {
             setup,
             session,
-            automatic: if cli
-                .as_ref()
-                .is_some_and(|p| p.provider == togle_session::Provider::Codex)
-            {
+            automatic: if cli.as_ref().is_some_and(|p| {
+                matches!(
+                    p.provider,
+                    togle_session::Provider::Codex | togle_session::Provider::Claude
+                )
+            }) {
                 Some(self.leading.partners.book.automatic(session)?)
             } else {
                 None

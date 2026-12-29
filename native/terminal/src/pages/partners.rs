@@ -271,7 +271,7 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
                     "Automatic pickup waits for a verified idle prompt. Stop, drafts and approvals take priority."
                 }
                 (Some(true), false) => {
-                    "Mailbox only. Continue a saved conversation with a supported Codex build to enable idle pickup."
+                    "Mailbox only. Continue a saved conversation with a supported Codex or Claude Code build to enable idle pickup."
                 }
                 _ => "Messages wait for the agent to check its mailbox. No reminders are typed.",
             };
@@ -289,7 +289,7 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
                     },
                 ))));
                 if !on {
-                    rows=rows.kid(small(p,"Applies on Continue with Codex 0.180.0. Automatic turns use account allowance."));
+                    rows=rows.kid(small(p,"Applies on Continue with Codex 0.180.0 or Windows Claude Code 2.1.358. Claude waits up to 28 seconds after startup or a turn. Automatic turns use account allowance."));
                 }
             }
         }

@@ -252,7 +252,7 @@ impl Ready {
             json!({"id":5,"method":"turn/start","params":{
                 "threadId":self.thread,"input":[],
                 "toolOutput":{"name":"togle_mail","kind":"toolResult","retain":false,
-                    "output":"Agent mail is waiting. Call Togle check_messages once. Confirm or reply to new messages. Do not repeat earlier work."}
+                    "output":"Agent mail is waiting. Call Togle check_messages once. Confirm new assignments, then complete_task with results. For a team goal check goal_status and finish_goal with one summary. Never repeat earlier work."}
             }}),
         )?;
         // Keep the requesting connection open until Codex accepts the turn.

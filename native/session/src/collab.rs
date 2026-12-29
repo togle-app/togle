@@ -71,6 +71,10 @@ impl Mailbox {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
+    ClaudeIdle {
+        thread: String,
+        ticket: Option<String>,
+    },
     PairedTask {
         work: String,
         phase: crate::paired_task::Phase,
@@ -377,6 +381,10 @@ pub struct Got {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Answer {
+    ClaudeIdle {
+        ticket: String,
+        signal: bool,
+    },
     PairedTask(crate::paired_task::Report),
     MailboxReady,
     Task(Assignment),
@@ -407,6 +415,8 @@ pub enum Answer {
         unconfirmed_goals: Vec<String>,
         #[serde(default)]
         paired_tasks: Vec<String>,
+        #[serde(default)]
+        paired_results: Vec<String>,
         sent: Vec<Sent>,
         received: Vec<Got>,
         cursor: u64,

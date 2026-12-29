@@ -44,6 +44,60 @@ const NOBODY: &str = "No other agent sessions are available. Start a supported a
 /// One program that asks the host.
 type Ask<'a> = &'a (dyn Fn(Call) -> Result<Answer, Silent> + Sync);
 
+// This private helper is launched by Claude Code. Success, absence of
+// mail, a timeout, or any ambiguity is silent. Only a positive, single-use
+// host signal can ask Claude to reawaken.
+pub(super) fn idle(endpoint: &Path) -> u8 {
+    let Ok(key) = std::env::var(KEY) else {
+        return 0;
+    };
+    let key = SecretText(key);
+    let Ok(event) = serde_json::from_reader::<_, Value>(std::io::stdin().lock().take(512 * 1024))
+    else {
+        return 0;
+    };
+    let Some(id) = event["session_id"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+    else {
+        return 0;
+    };
+    if !matches!(
+        event["hook_event_name"].as_str(),
+        Some("SessionStart" | "Stop")
+    ) || !event["agent_id"].is_null()
+    {
+        return 0;
+    }
+    let start = Instant::now();
+    let mut ticket = None;
+    while start.elapsed() < Duration::from_secs(28) {
+        let call = Call::ClaudeIdle {
+            thread: id.to_owned(),
+            ticket: ticket.clone(),
+        };
+        let Ok(Answer::ClaudeIdle {
+            ticket: next,
+            signal,
+        }) = host(endpoint, &key, call)
+        else {
+            break;
+        };
+        if ticket.as_ref().is_some_and(|t| *t != next) {
+            break;
+        }
+        if signal {
+            eprintln!(
+                "Togle agent mail is waiting. Call check_messages once. Confirm new work. Never repeat earlier work."
+            );
+            return 2;
+        }
+        ticket = Some(next);
+        thread::sleep(Duration::from_millis(950));
+    }
+    0
+}
+
 pub(super) fn main(endpoint: &Path) -> u8 {
     let key = [KEY, COPY].into_iter().find_map(|name| {
         let key = std::env::var(name).ok()?;
@@ -257,6 +311,9 @@ fn call(name: &str, arguments: Value) -> Result<Call, String> {
         Value::Object(words) => words,
         _ => return Err("Send the arguments as an object.".into()),
     };
+    if name == "claude_idle" {
+        return Err("Unknown tool.".into());
+    }
     words.insert("tool".into(), name.into());
     serde_json::from_value(Value::Object(words))
         .map_err(|error| format!("Check the arguments of {name}: {error}."))
@@ -373,11 +430,12 @@ fn told(answer: Answer) -> Value {
             goals,
             unconfirmed_goals,
             paired_tasks,
+            paired_results,
             sent,
             received,
             cursor,
         } => json!({
-            "goals":goals,"unconfirmed_goals":unconfirmed_goals,"paired_tasks":paired_tasks,
+            "goals":goals,"unconfirmed_goals":unconfirmed_goals,"paired_tasks":paired_tasks,"paired_results":paired_results,
             "received": received,
             "sent": sent.iter().map(message).collect::<Vec<_>>(),
             "cursor": cursor,
@@ -387,7 +445,10 @@ fn told(answer: Answer) -> Value {
             "recovered": entry,
             "note": "This response may already have been seen. Check prior work before acting. Confirm the ID after reading or reply to it."
         }),
-        Answer::MailboxReady | Answer::Wait { .. } | Answer::Refused { .. } => Value::Null,
+        Answer::ClaudeIdle { .. }
+        | Answer::MailboxReady
+        | Answer::Wait { .. }
+        | Answer::Refused { .. } => Value::Null,
     }
 }
 
@@ -514,7 +575,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "check_messages",
-            "Collect messages, team goals and receipts. Use paired_task pickup for new paired_tasks IDs. Never act without confirmation. Confirm goals via goal_status. For each goal coordinate only that scope using its goal ID, then finish_goal. Roles and model preferences grant no execution permission. Confirm each new message by ID after reading or reply to it. A needs_confirmation row without text may have lost its response. Recover only that ID and reconcile prior work before acting. Never automatically replay old or unconfirmed work. A no_answer field explains why a reply cannot arrive.",
+            "Collect messages, team goals and receipts. Use paired_task pickup for new paired_tasks IDs. Read goal_status for paired_results goal IDs. Never act without confirmation. Confirm goals via goal_status. For each goal coordinate only that scope using its goal ID, then finish_goal. Roles and model preferences grant no execution permission. Confirm each new message by ID after reading or reply to it. A needs_confirmation row without text may have lost its response. Recover only that ID and reconcile prior work before acting. Never automatically replay old or unconfirmed work. A no_answer field explains why a reply cannot arrive.",
             true,
             json!({
                 "confirm": words("Use alone. Confirm receipt of one message ID you have read. Safe to repeat. Does not indicate completion."),
@@ -562,6 +623,7 @@ mod tests {
             goals: vec![],
             unconfirmed_goals: vec![],
             paired_tasks: vec![],
+            paired_results: vec![],
             sent: vec![without],
             received: Vec::new(),
             cursor: 1,
