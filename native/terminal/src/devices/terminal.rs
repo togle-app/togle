@@ -154,6 +154,8 @@ struct Pane {
     writing: bool,
     /// The other device takes files for its programs.
     takes_files: bool,
+    /// The other device accepts click-to-fit resize requests.
+    can_fit: bool,
     /// This is a shell, and the other device answers questions about it.
     helps: bool,
     /// The questions that it has not answered yet.
@@ -401,6 +403,7 @@ impl Pane {
         self.ahead = Ahead::default();
         self.told = 0;
         self.files = None;
+        self.can_fit = false;
         self.helps = false;
         self.asks.clear();
         if self.upload.take().is_some() {
@@ -700,6 +703,9 @@ impl Pane {
         if controls {
             self.takes_files = view.files;
         }
+        if opens {
+            self.can_fit = view.can_fit;
+        }
         self.helps |= view.shell_help;
         if view.panes.is_some() && view.master_ended {
             self.read_only = true;
@@ -893,6 +899,24 @@ impl Pane {
         let response = touched.response;
         if response.clicked() {
             response.request_focus();
+            if self.can_fit
+                && !self.read_only
+                && self.history == 0
+                && self.handle.is_some()
+                && self.edit.is_none()
+            {
+                let grid = egui::UiBuilder::new().max_rect(touched.room);
+                let size = canvas::fit(&ui.new_child(grid), true);
+                let differs = self.screen.frame.as_ref().is_some_and(|frame| {
+                    let cols = frame.rows.first().map_or(0, Vec::len);
+                    cols != usize::from(size.0) || frame.rows.len() != usize::from(size.1)
+                });
+                if differs {
+                    self.size = Some(size);
+                    self.edit = Some(PairedTerminalRequest::Fit { size });
+                    ui.ctx().request_repaint();
+                }
+            }
         }
         // A keystroke can arrive while this pane is still settling. The
         // program sees no later size-only update, so measure it now too.

@@ -3465,6 +3465,10 @@ pub enum PairedTerminalRequest {
     Shell {
         ask: shell::Help,
     },
+    /// Fits the shared PTY to a paired computer's viewport when idle.
+    Fit {
+        size: (u16, u16),
+    },
     Close,
 }
 
@@ -3497,6 +3501,9 @@ pub struct PairedTerminalView {
     /// The other device takes files for its programs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// The other device accepts click-to-fit resize requests from a computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_fit: bool,
     /// This terminal is a shell, and the other device answers questions about
     /// its output and its port.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

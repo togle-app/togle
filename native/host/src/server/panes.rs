@@ -693,4 +693,45 @@ mod tests {
         assert!(refusal["error"].is_string());
         Ok(())
     }
+
+    #[test]
+    fn a_paired_computer_can_fit_an_idle_terminal_but_a_phone_cannot() -> Result<()> {
+        for kind in [DeviceKind::Computer, DeviceKind::Phone] {
+            let mut shell = Followed::paired(kind)?;
+            let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+            let _typed = state.process.draws_with(shows("\nready"));
+            state.process.resize(112, 36)?;
+            let lease = shell.follow(true)?;
+            let fit = LiveRequest {
+                id: "fitrequest000000000001".into(),
+                request: json!({"op": "fit", "lease": lease, "from": 0, "size": {"cols": 140, "rows": 42}}),
+            };
+            if kind == DeviceKind::Phone {
+                let err = shell.hands(&fit)?.context("Phone must be refused")?;
+                assert_eq!(err["code"], "no-access");
+                continue;
+            }
+            // Refused while a local client holds input.
+            shell.taken(Some(1));
+            let err = shell.hands(&fit)?.context("Held terminal must be refused")?;
+            assert_eq!(err["code"], "in-use");
+            // Allowed once idle.
+            shell.taken(None);
+            let accepted = shell.hands(&fit)?;
+            assert!(accepted.is_none() || accepted.as_ref().is_some_and(|v| v["error"].is_null()));
+            let state = &shell.host.sessions[&7];
+            assert!(!state.entry.hold().fits_here());
+            let mut ok = false;
+            for _ in 0..20 {
+                let snap = state.process.pictures().ask(None, 0).wait()?;
+                if let Some(frame) = snap.frame() {
+                    let _ = frame;
+                    ok = true;
+                    break;
+                }
+            }
+            assert!(ok);
+        }
+        Ok(())
+    }
 }

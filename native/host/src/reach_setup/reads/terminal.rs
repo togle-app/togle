@@ -56,6 +56,7 @@ pub(super) struct Response {
     pub input_refused: bool,
     pub added_pane: Option<String>,
     pub files: bool,
+    pub can_fit: bool,
     /// This is a shell, and the host answers questions about it.
     pub shell_help: bool,
     /// The host sends each new screen by itself.
@@ -90,6 +91,7 @@ impl Response {
             self.input_notice = self.input_notice.take().or(earlier.input_notice);
         }
         self.input_refused |= earlier.input_refused;
+        self.can_fit |= earlier.can_fit;
         self.added_pane = self.added_pane.take().or(earlier.added_pane);
         self.sequence = self.sequence.or(earlier.sequence);
         // The newest receipt can come without any pixels. The count for
@@ -118,6 +120,7 @@ impl Response {
             input_refused: self.input_refused,
             added_pane: self.added_pane,
             files: self.files,
+            can_fit: self.can_fit,
             shell_help: self.shell_help,
             live: self.live,
             taken: self.taken,
@@ -311,6 +314,15 @@ impl Reads {
                     note["size"] = json!({"cols": cols, "rows": rows});
                 }
                 note
+            }
+            PairedTerminalRequest::Fit { size: (cols, rows) } => {
+                lease.size = Some((cols, rows));
+                json!({
+                    "op": "fit",
+                    "lease": lease.remote,
+                    "from": lease.revision,
+                    "size": {"cols": cols, "rows": rows},
+                })
             }
             PairedTerminalRequest::Files { .. }
             | PairedTerminalRequest::Shell { .. }
@@ -604,6 +616,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
         screen,
         panes,
         files: frame["files"] == true,
+        can_fit: frame["canFit"] == true,
         shell_help: frame["shellHelp"] == true,
         live: frame["live"] == true,
         sequence: frame["sequence"].as_u64(),

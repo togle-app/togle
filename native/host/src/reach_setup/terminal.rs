@@ -422,12 +422,21 @@ impl Terminals {
     }
 
     /// Notes which of the followed terminals drew something. A program says it
-    /// only once, and its screen can have to wait for room after that.
+    /// only once, so sample each unique session once and fan out to all leases.
     pub(crate) fn notice(&mut self, sessions: &BTreeMap<u64, SessionState>, now: Instant) {
+        let session_ids: BTreeSet<u64> = self
+            .leases
+            .values()
+            .filter(|lease| lease.live.is_some())
+            .map(|lease| lease.session)
+            .collect();
+        let changed: BTreeSet<u64> = session_ids
+            .into_iter()
+            .filter(|id| sessions.get(id).is_none_or(|state| state.process.changed()))
+            .collect();
         for lease in self.leases.values_mut() {
-            let state = sessions.get(&lease.session);
             if let Some(live) = &mut lease.live
-                && state.is_none_or(|state| state.process.changed())
+                && changed.contains(&lease.session)
             {
                 live.changed(now);
             }
@@ -585,6 +594,8 @@ impl Terminals {
         if asked.is_none() && !looks {
             return Ok(None);
         }
+        let session_id = lease.session;
+        let mut saw_change = false;
         let mut shown = None;
         if let Some(coming) = coming {
             if live.after().is_none()
@@ -597,9 +608,10 @@ impl Terminals {
                 Ok((frame, picture)) => {
                     let new = picture.is_some();
                     live.drawn(frame["next"].as_u64().filter(|_| new), now);
-                    // The program said this only once.
+                    // The program said this only once; fan out to all viewers.
                     if state.process.changed() {
                         live.changed(now);
+                        saw_change = true;
                     }
                     shown = new.then_some((frame, picture));
                 }
@@ -619,6 +631,15 @@ impl Terminals {
         // The picture knows nothing of the keys that came after it.
         let taken = asked.filter(|_| says).map(|asked| live.tell(asked));
         let mut frame = lease.word(id, sent);
+        if saw_change {
+            for other in self.leases.values_mut() {
+                if other.session == session_id
+                    && let Some(other_live) = &mut other.live
+                {
+                    other_live.changed(now);
+                }
+            }
+        }
         let shot = shown.map(|shown| {
             let source = Source {
                 lease: id.to_owned(),
@@ -712,6 +733,7 @@ impl Terminals {
         if peer.pass.role == DeviceKind::Computer {
             // Files for this terminal can come here. Their paths go back.
             beside["files"] = json!(true);
+            beside["canFit"] = json!(true);
             if lease.session == lease.primary {
                 beside["desktopPanes"] = json!(panes(sessions, lease.primary));
             }
@@ -1090,6 +1112,43 @@ impl Terminals {
                     }
                 }
             }
+        } else if operation == "fit" {
+            ensure!(
+                peer.pass.role == DeviceKind::Computer,
+                Refusal::NoAccess("Only paired computers can resize this terminal.")
+            );
+            ensure!(!state.process.ended(), "This agent session ended");
+            let mut hold = state.entry.hold();
+            ensure!(hold.owner.is_none(), Refusal::InUse);
+            let (cols, rows) = preferred_size(peer.pass.role, request, None)
+                .context("Invalid terminal dimensions")?;
+            state.process.resize(cols, rows)?;
+            hold.paired_writer(&lease.here);
+            drop(hold);
+            lease.until = peer.now.saturating_add(LEASE);
+            lease.size = Some((cols, rows));
+            let session_id = lease.session;
+            let resized_at = Instant::now();
+            let live_sent = lease.live.as_mut().map(|live| {
+                live.confirmed(after);
+                live.sent()
+            });
+            let live_reply = live_sent.map(|sent| lease.word(id, sent));
+            for other in self.leases.values_mut() {
+                if other.session == session_id
+                    && let Some(other_live) = &mut other.live
+                {
+                    other_live.changed(resized_at);
+                }
+            }
+            if let Some(frame) = live_reply {
+                return Ok(Some((frame, None)));
+            }
+            let coming = state.process.pictures().ask(None, 0);
+            let id = id.to_owned();
+            let frame = json!({"lease": id});
+            let shown: Later = Box::new(move || screen(&id, coming.wait()?));
+            return Ok(Some((frame, Some(shown))));
         } else {
             ensure!(
                 matches!(operation, "watch" | "keep" | "read" | "yolo"),
@@ -2224,5 +2283,39 @@ mod tests {
         let a = pane_key().unwrap();
         assert_ne!(a, pane_key().unwrap());
         assert_eq!(a.len(), 27);
+    }
+
+    #[test]
+    fn two_paired_devices_watching_the_same_session_both_receive_live_updates() {
+        let now = Instant::now();
+        let mut terminals = Terminals::new(&Signal::default());
+        let make_lease = |device: &str, connection: &str| {
+            let mut lease = Lease::followed(
+                View {
+                    device: device.into(),
+                    connection: connection.into(),
+                },
+                7,
+                now,
+            );
+            lease.live = Some(live::Live::new(1, now));
+            lease
+        };
+        terminals
+            .leases
+            .insert("aaaaaaaaaaaaaaaaaaaaaa".into(), make_lease("phone", "c1"));
+        terminals
+            .leases
+            .insert("bbbbbbbbbbbbbbbbbbbbbb".into(), make_lease("desktop", "c2"));
+        // Even with a single session missing from the map (which counts as changed),
+        // both leases must be marked dirty by `notice`.
+        let sessions = BTreeMap::new();
+        terminals.notice(&sessions, now);
+        assert!(
+            terminals
+                .leases
+                .values()
+                .all(|lease| lease.due(now + live::STREAMING).is_some())
+        );
     }
 }
