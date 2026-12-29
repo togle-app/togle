@@ -58,7 +58,8 @@ impl Book {
                 && old.leader().map(|m| m.session) == team.leader().map(|m| m.session)
                 && old.members.iter().all(|a| {
                     let b = team.member(a.session).unwrap();
-                    a.role == b.role
+                    a.address == b.address
+                        && a.role == b.role
                         && a.prompt == b.prompt
                         && a.mode == b.mode
                         && old.members.iter().all(|c| {
@@ -66,7 +67,13 @@ impl Book {
                                 == team.downward(a.session, c.session)
                         })
                 });
-            if !same {
+            if same {
+                for g in &mut rights.goals {
+                    if g.team == old.id && g.revision == old.revision {
+                        g.revision = team.revision;
+                    }
+                }
+            } else {
                 for g in &mut rights.goals {
                     if g.team == old.id && g.stage.open() {
                         g.stage = Stage::Cancelled;

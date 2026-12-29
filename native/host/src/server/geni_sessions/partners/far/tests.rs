@@ -639,6 +639,7 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     }
     pair.here.host.leading.partners.far.seen.insert(slot, saved);
     let task = Call::AssignTask {
+        sample: None,
         goal: None,
         session: name(&key(laptop(), two)),
         text: "Do this".into(),
@@ -1673,6 +1674,7 @@ fn a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer() -> R
         assert_eq!(host.offer_goals(b)?[0].members[1].0, address);
         host.goal_status(b, "goal".into(), false, true)?;
         let assign = |id: &str, text: &str| Call::AssignTask {
+            sample: None,
             session: address.clone(),
             goal: Some("goal".into()),
             parent: None,
@@ -1750,6 +1752,8 @@ fn a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer() -> R
         *book = crate::geni::collab::Book::new(book.root());
         let done = report(b_call(&mut pair, first(Phase::Status, None)));
         assert_eq!(done.count, 1);
+        assert_eq!(pair.there.host.paired_results(b)?, ["goal"]);
+        assert!(pair.there.host.paired_notices()?.is_empty());
         assert_eq!(done.text.as_deref(), Some("Done"));
         pair.line = Line::Works;
         assert_eq!(

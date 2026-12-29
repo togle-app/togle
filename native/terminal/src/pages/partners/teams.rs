@@ -509,6 +509,10 @@ impl Editor {
                         for row in &g.activity {
                             ui.strong(format!("{}  /  {}", row.role, row.worker));
                             ui.label(&row.task);
+                            if let Some(diff) = &row.patch {
+                                ui.small("Proposed patch to the supplied sample");
+                                ui.monospace(diff);
+                            }
                             if let Some(result) = &row.result {
                                 ui.label(result);
                             } else if row.revoked || !g.stage.open() {
@@ -571,6 +575,12 @@ pub(super) fn show(ctx: &Context, session: u64, page: Panel<'_>) -> Vec<Press> {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
         if let Some(view) = page.view {
+            if view.setup.checking_paired {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Checking paired computers...");
+                });
+            }
             egui::ScrollArea::vertical()
                 .max_height((size.y - 148.0).max(120.0))
                 .show(ui, |ui| {

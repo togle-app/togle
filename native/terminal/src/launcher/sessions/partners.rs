@@ -191,6 +191,11 @@ impl Partners {
                     if page.problem.as_deref() == Some(UNAVAILABLE) {
                         page.problem = None;
                     }
+                    if view.setup.checking_paired {
+                        let delay = Duration::from_millis(400);
+                        self.next = Some(now + delay);
+                        ctx.request_repaint_after(delay);
+                    }
                     page.selection.searching = false;
                     page.view = Some(view);
                 }

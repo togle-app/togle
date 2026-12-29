@@ -60,15 +60,17 @@ impl Host {
         Ok(attempt)
     }
 
-    pub(in crate::server::geni_sessions::partners) fn refresh_workers(&mut self, me: u64) {
+    pub(in crate::server::geni_sessions::partners) fn refresh_workers(&mut self, me: u64) -> bool {
         let ticket = self.leading.partners.far.directory.remove(&me);
         let answer = match ticket {
             Some(ticket) => self.far_answer(me, &ticket),
-            None => self.list_partners(me),
+            None => self.directory_for(me, Duration::from_secs(2)),
         };
         if let Ok(Answer::Wait { ticket }) = answer {
             self.leading.partners.far.directory.insert(me, ticket);
+            return true;
         }
+        false
     }
 
     // Use a JSON-safe roster number tied to this exact paired launch.
@@ -572,6 +574,9 @@ impl Host {
         let (nonce, report) = match answer {
             Heard::Says(FarSays::TaskV1 { nonce, report }) => (nonce, report),
             Heard::Says(FarSays::Refused { text }) if [WRONG, EXPIRED].contains(&text.as_str()) => {
+                if text == EXPIRED && !row.leader {
+                    self.revoke_edge(work)?;
+                }
                 bail!("{text}")
             }
             _ => bail!(UNVERIFIED),

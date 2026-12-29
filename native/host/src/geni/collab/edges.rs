@@ -90,7 +90,7 @@ impl Book {
                 .find(|g| {
                     g.id == next.scope.goal
                         && g.team == next.scope.team
-                        && g.revision == next.scope.revision
+                        && (g.revision == next.scope.revision || next.stage == Stage::Revoked)
                         && g.stage == togle_session::teams::Stage::Confirmed
                 })
                 .ok_or_else(|| anyhow::anyhow!("Goal closed."))?;
@@ -107,6 +107,7 @@ impl Book {
                     task: next.assignment.clone().unwrap_or_default(),
                     result: None,
                     revoked: false,
+                    patch: None,
                 });
             }
             let row = goal

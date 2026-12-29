@@ -69,6 +69,45 @@ pub(crate) struct TaskBinding {
     pub automatic: bool,
 }
 
+/// A host action expires with the turn which confirmed the work.
+/// Personal messages and draft changes also invalidate the snapshot.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct EditTurn {
+    turn: (Option<u64>, bool),
+    personal: Option<String>,
+    draft: u64,
+}
+impl Journal {
+    pub(crate) fn edit_turn(&self) -> Option<EditTurn> {
+        let mut state = self.state.try_lock().ok()?;
+        if !self.can_read_mail(&mut state)
+            || state.requests.asks()
+            || state.shown.is_some()
+            || state.requests.yolo().enabled
+            || !state.archive.draft.text.is_empty()
+            || !state.archive.draft.images.is_empty()
+            || state.archive.draft.quote.is_some()
+        {
+            return None;
+        }
+        Some(EditTurn {
+            turn: state.turns.newest(),
+            personal: state
+                .archive
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.user && m.sender.is_none())
+                .map(|m| m.id.clone()),
+            draft: state.archive.draft.version,
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn simulate_task_stop(&self) {
+        self.state.lock().unwrap().hold.stops += 1;
+    }
+}
+
 impl TaskBinding {
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.launch.ptr_eq(&other.launch)

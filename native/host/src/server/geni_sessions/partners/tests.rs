@@ -22,6 +22,137 @@ const TEST: &str =
     "server::geni_sessions::partners::tests::workspace_messages_are_separate_from_private_progress";
 
 #[test]
+fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
+    rehearse(
+        "server::geni_sessions::partners::tests::automatic_sample_edits_are_scoped_to_one_confirmed_attempt",
+        |root| {
+            use togle_session::{
+                collab::Sample,
+                teams::{Member, Team as Roster},
+            };
+            crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+            let mut d = Desk::new(root)?;
+            let (lead, worker) = (agent(&mut d), agent(&mut d));
+            let mut team = Roster {
+                id: "inbox".into(),
+                revision: 0,
+                name: "Inbox".into(),
+                members: [lead, worker]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, session)| Member {
+                        session,
+                        level: i as u8,
+                        role: format!("Member {i}"),
+                        prompt: "Propose a change".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            };
+            d.host.save_local_team(team.clone(), false)?;
+            d.host
+                .start_local_goal("inbox".into(), 1, "copy".into(), "Improve Inbox".into())?;
+            d.host.offer_goals(lead)?;
+            d.host.goal_status(lead, "copy".into(), false, true)?;
+            let original = "const label = 'Inbox';\n";
+            let assign = |id: &str| Call::AssignTask {
+                session: name(&Key::here(worker)),
+                text: "Suggest clearer copy".into(),
+                goal: Some("copy".into()),
+                parent: None,
+                id: id.into(),
+                sample: Some(Sample {
+                    name: "inbox.js".into(),
+                    source: original.into(),
+                }),
+            };
+            let edit = |id: &str| Call::StageEdit {
+                message: id.into(),
+                find: "Inbox".into(),
+                replace: "Unread".into(),
+            };
+            assert!(matches!(
+                tool(&mut d, lead, assign("manual")),
+                Answer::Refused { .. }
+            ));
+            let j = &d.host.cli[&lead];
+            j.set_yolo(true, j.chat().yolo.version)?;
+            let id = gone(tool(&mut d, lead, assign("copy1"))).message;
+            assert!(matches!(
+                tool(&mut d, worker, edit(&id)),
+                Answer::Refused { .. }
+            ));
+            let delivered = mail(&mut d, worker).1.remove(0);
+            assert_eq!(
+                delivered.assignment.unwrap().sample.unwrap().source,
+                original
+            );
+            assert!(matches!(
+                tool(&mut d, lead, edit(&id)),
+                Answer::Refused { .. }
+            ));
+            let Answer::Task(task) = d.host.task_status(worker, &id, false)? else {
+                bail!("Missing task")
+            };
+            assert_eq!(task.automatic_action.as_deref(), Some("stage_edit"));
+            for _ in 0..2 {
+                assert!(matches!(
+                    tool(&mut d, worker, edit(&id)),
+                    Answer::Confirmed { .. }
+                ));
+            }
+            assert!(d.host.stage_edit(worker, &id, "Inbox", "Changed").is_err());
+            let g = d.host.setup(lead)?.goals.remove(0);
+            let patch = g.activity[0].patch.as_deref().context("No patch")?;
+            assert_eq!(
+                patch,
+                "--- a/inbox.js\n+++ b/inbox.js\n@@ -1,1 +1,1 @@\n-const label = 'Inbox';\n+const label = 'Unread';\n"
+            );
+            assert!(!d.host.cli[&worker].chat().yolo.enabled);
+            let stopped = gone(tool(&mut d, lead, assign("stop"))).message;
+            mail(&mut d, worker);
+            d.host.cli[&worker].simulate_task_stop();
+            assert!(matches!(
+                tool(&mut d, worker, edit(&stopped)),
+                Answer::Refused { .. }
+            ));
+            let role = gone(tool(&mut d, lead, assign("role"))).message;
+            let personal = gone(tool(&mut d, lead, assign("personal"))).message;
+            mail(&mut d, worker);
+            let question =
+                d.host.cli[&worker].asks_for("Bash", serde_json::json!({"command":"unrelated"}));
+            assert!(matches!(
+                tool(&mut d, worker, edit(&personal)),
+                Answer::Refused { .. }
+            ));
+            assert!(
+                d.host.cli[&worker]
+                    .pending()
+                    .iter()
+                    .any(|q| q.id == question)
+            );
+            d.host.cli[&worker].decide(question, false, false)?;
+            team.revision = 1;
+            team.members[1].role = "New role".into();
+            d.host.save_local_team(team, false)?;
+            assert!(matches!(
+                tool(&mut d, worker, edit(&role)),
+                Answer::Refused { .. }
+            ));
+            assert!(
+                d.host.leading.partners.book.goals()?[0]
+                    .activity
+                    .iter()
+                    .skip(1)
+                    .all(|r| r.patch.is_none())
+            );
+            fs::write(root.join("completed"), b"")?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn inbox_goal_one_answer() -> Result<()> {
     rehearse(
         "server::geni_sessions::partners::tests::inbox_goal_one_answer",
@@ -67,7 +198,8 @@ fn inbox_goal_one_answer() -> Result<()> {
                         "Review",
                         "peer",
                         None,
-                        Some("inbox".into())
+                        Some("inbox".into()),
+                        None
                     )
                     .is_err()
             );
@@ -84,6 +216,7 @@ fn inbox_goal_one_answer() -> Result<()> {
                     id,
                     None,
                     Some("inbox".into()),
+                    None,
                 )?;
                 let task = mail(&mut d, worker).1.remove(0);
                 for _ in 0..2 {
@@ -198,6 +331,7 @@ fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<(
             j.set_yolo(on, j.chat().yolo.version)
         };
         let assign = |to: u64, id: &str, parent: Option<&str>| Call::AssignTask {
+            sample: None,
             goal: parent.is_none().then(|| "goal1".into()),
             session: name(&Key::here(to)),
             id: id.into(),
@@ -298,6 +432,7 @@ fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<(
         team.members[2].level = 5;
         d.host.save_local_team(team.clone(), false)?;
         assert!(d.host.active_task(&bc)?);
+        d.host.goal_status(a, "goal1".into(), false, false)?;
         assert_eq!(sub.leader, assignment.leader);
         assert_eq!(sub.expires_at_ms, assignment.expires_at_ms);
         let blocked = gone(tool(

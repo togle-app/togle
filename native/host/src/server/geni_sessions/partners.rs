@@ -282,13 +282,19 @@ impl Host {
             } => self.goal_status(me, goal, recover, confirm),
             Call::CompleteTask { message, text } => self.complete_task(me, &message, &text),
             Call::FinishGoal { goal, summary } => self.finish_goal(me, goal, summary),
+            Call::StageEdit {
+                message,
+                find,
+                replace,
+            } => self.stage_edit(me, &message, &find, &replace),
             Call::AssignTask {
+                sample,
                 goal,
                 session,
                 text,
                 id,
                 parent,
-            } => self.assign_task(me, &session, &text, &id, parent, goal),
+            } => self.assign_task(me, &session, &text, &id, parent, goal, sample),
             Call::EscalateTask { message, text, id } => {
                 self.escalate_task(me, &message, &text, &id)
             }
@@ -1065,6 +1071,11 @@ impl Host {
             });
         }
         self.leading.partners.book.confirm_arrival(id)?;
+        // Exactly one host turn can own this attempt. Repeating a receipt
+        // cannot refresh the scope after a stop, personal turn or restart.
+        if let Some(scope) = self.leading.partners.tasks.get_mut(id) {
+            scope.turn = self.cli.get(&me).and_then(|j| j.edit_turn());
+        }
         Ok(Answer::Confirmed { message: id.into() })
     }
 

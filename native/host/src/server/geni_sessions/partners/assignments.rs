@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use togle_session::collab::Assignment;
 
 const EXPIRED: &str = "Assignment expired or revoked. Stop work and report to the leader.";
-const PAIRED: &str = "Assignments are local. A paired host cannot enforce live task revocation. Ask for information only.";
+const PAIRED: &str = "Only a confirmed team lead can assign to a paired worker.";
 const AUTOMATIC: &str = "The worker has session-wide automatic approval. Togle cannot scope it to this task. Handle the work at the leader.";
 const LIMIT: usize = 256;
 const TTL: Duration = Duration::from_secs(3600);
@@ -23,6 +23,60 @@ pub(super) struct Scope {
     task: Assignment,
     text: String,
     deadline: Instant,
+    staged: Option<[u8; 32]>,
+    pub(super) turn: Option<crate::cli::partner::EditTurn>,
+}
+
+fn validate_sample(sample: &togle_session::collab::Sample) -> Result<()> {
+    ensure!(
+        sample.name.len() <= 100
+            && !sample.name.is_empty()
+            && !sample.name.starts_with('.')
+            && sample
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+        "Use a filename without a path."
+    );
+    check(&sample.source).map_err(anyhow::Error::msg)?;
+    ensure!(!sample.source.contains('\r'), "Use LF line endings.");
+    Ok(())
+}
+
+// The patch is a proposal against supplied text only. No file access,
+// process, prompt answer or session-wide permission exists in this action.
+fn proposal(sample: &togle_session::collab::Sample, find: &str, replace: &str) -> Result<String> {
+    validate_sample(sample)?;
+    check(find).map_err(anyhow::Error::msg)?;
+    check(replace).map_err(anyhow::Error::msg)?;
+    let source = &sample.source;
+    ensure!(
+        find != replace
+            && !replace.contains('\r')
+            && source.find(find).is_some()
+            && source.find(find) == source.rfind(find),
+        "Choose one exact, unique change."
+    );
+    let revised = source.replacen(find, replace, 1);
+    check(&revised).map_err(anyhow::Error::msg)?;
+    let mut patch = format!(
+        "--- a/{}\n+++ b/{}\n@@ -1,{} +1,{} @@\n",
+        sample.name,
+        sample.name,
+        source.lines().count(),
+        revised.lines().count()
+    );
+    for (sign, body) in [('-', source), ('+', &revised)] {
+        for line in body.lines() {
+            patch.push(sign);
+            patch.push_str(line);
+            patch.push('\n');
+        }
+        if !body.ends_with('\n') {
+            patch.push_str("\\ No newline at end of file\n");
+        }
+    }
+    Ok(patch)
 }
 
 impl Scope {
@@ -138,6 +192,12 @@ impl Host {
                 .task
                 .active = false;
         }
+        if !task.active {
+            task.sample = None;
+        }
+        if task.active && task.sample.is_some() && self.edit_allowed(me, message).is_ok() {
+            task.automatic_action = Some("stage_edit".into());
+        }
         Ok(Answer::Task(task))
     }
 
@@ -165,6 +225,7 @@ impl Host {
         Ok((Some(task), text))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn assign_task(
         &mut self,
         me: u64,
@@ -173,11 +234,19 @@ impl Host {
         own: &str,
         parent: Option<String>,
         goal: Option<String>,
+        sample: Option<togle_session::collab::Sample>,
     ) -> Result<Answer> {
         ensure!(own_id(own), BAD_ID);
         let text = clean(text);
         check(&text).map_err(anyhow::Error::msg)?;
         let target = self.reach(me, session)?.party;
+        if let Some(src) = &sample {
+            ensure!(
+                parent.is_none() && target.key.host.is_none(),
+                "Samples require a local root assignment."
+            );
+            validate_sample(src)?;
+        }
         #[cfg(feature = "reach-setup")]
         if target.key.host.is_some()
             && parent.is_none()
@@ -187,7 +256,11 @@ impl Host {
         }
         ensure!(target.key.host.is_none(), PAIRED);
         let to = target.key.session;
-        let fingerprint = Sha256::digest(serde_json::to_vec(&(&text, &parent, &goal))?);
+        let fingerprint = if let Some(src) = &sample {
+            Sha256::digest(serde_json::to_vec(&(&text, &parent, &goal, src))?)
+        } else {
+            Sha256::digest(serde_json::to_vec(&(&text, &parent, &goal))?)
+        };
         let marker = format!(
             "Task reference {fingerprint:x}. Do not act without an active assignment from this host."
         );
@@ -290,8 +363,13 @@ impl Host {
             task: text.clone(),
             result: None,
             revoked: false,
+            patch: None,
         };
-        let task = Assignment {
+        ensure!(
+            sample.is_none() || leader_automatic,
+            "A sample edit needs Automatic at the lead."
+        );
+        let task = Assignment {sample,automatic_action:None,
             context:Some(context),
             message: id.clone(),
             leader: name(&Key::here(leader)),
@@ -335,9 +413,77 @@ impl Host {
                 task,
                 text,
                 deadline,
+                turn: None,
+                staged: None,
             },
         );
         Ok(answer)
+    }
+
+    fn edit_allowed(&mut self, me: u64, id: &str) -> Result<Scope> {
+        let scope = self
+            .leading
+            .partners
+            .tasks
+            .get(id)
+            .cloned()
+            .context(EXPIRED)?;
+        ensure!(
+            scope.to == me
+                && scope.task.leader_automatic
+                && scope.task.sample.is_some()
+                && scope.task.parent.is_none()
+                && scope.from == scope.leader
+                && scope.task.root == id
+                && scope.turn.is_some()
+                && scope.turn == self.cli.get(&me).and_then(|j| j.edit_turn()),
+            EXPIRED
+        );
+        let ctx = scope.task.context.as_ref().context(EXPIRED)?;
+        let current = self.edge(&ctx.goal, scope.from, scope.to, true)?;
+        ensure!(
+            &current == ctx
+                && self.roster(&ctx.team)?.revision == ctx.revision
+                && self.active_task(id)?
+                && self
+                    .leading
+                    .partners
+                    .book
+                    .letter(id)?
+                    .is_some_and(|k| k.offered && k.letter.receipt == Receipt::Received),
+            EXPIRED
+        );
+        Ok(scope)
+    }
+    pub(super) fn stage_edit(
+        &mut self,
+        me: u64,
+        id: &str,
+        find: &str,
+        replace: &str,
+    ) -> Result<Answer> {
+        let scope = self.edit_allowed(me, id)?;
+        let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&(find, replace))?).into();
+        if let Some(saved) = scope.staged {
+            ensure!(saved == digest, USED);
+        } else {
+            let patch = proposal(scope.task.sample.as_ref().context(EXPIRED)?, find, replace)?;
+            let goal = &scope.task.context.as_ref().context(EXPIRED)?.goal;
+            self.leading.partners.book.activity(goal, |rows| {
+                let row = rows
+                    .iter_mut()
+                    .find(|r| {
+                        r.message == id && !r.revoked && r.result.is_none() && r.patch.is_none()
+                    })
+                    .context(EXPIRED)?;
+                row.patch = Some(patch);
+                Ok(())
+            })?;
+            self.leading.partners.tasks.get_mut(id).unwrap().staged = Some(digest);
+        }
+        Ok(Answer::Confirmed {
+            message: id.to_owned(),
+        })
     }
 
     /// A confirmed assignment authorizes one host operation. The message ID

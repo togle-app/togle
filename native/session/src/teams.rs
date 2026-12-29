@@ -90,6 +90,8 @@ impl Stage {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
     pub message: String,
     pub role: String,
     pub worker: String,
@@ -125,6 +127,8 @@ pub struct GoalMail {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setup {
+    #[serde(default)]
+    pub checking_paired: bool,
     pub candidates: Vec<Candidate>,
     pub teams: Vec<Team>,
     pub goals: Vec<Goal>,

@@ -40,7 +40,7 @@ impl Host {
         }
         #[cfg(feature = "reach-setup")]
         {
-            self.refresh_workers(session);
+            setup.checking_paired = self.refresh_workers(session);
             for (candidate, _, _) in self.remote_workers(session)? {
                 if !setup
                     .candidates

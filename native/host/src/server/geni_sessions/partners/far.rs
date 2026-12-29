@@ -491,13 +491,16 @@ impl Host {
     }
 
     pub(super) fn list_partners(&mut self, me: u64) -> Result<Answer> {
+        self.directory_for(me, FRESH)
+    }
+    fn directory_for(&mut self, me: u64, fresh: Duration) -> Result<Answer> {
         let mut reads = Vec::new();
         let mut missing = Vec::new();
         for computer in self.computers() {
             self.meets(&computer.id, computer.joined, true)?;
             let seen = &self.leading.partners.far.seen;
             let seen = seen.get(&(me, computer.id.clone()));
-            if seen.is_some_and(|(at, _)| at.elapsed() < FRESH) {
+            if seen.is_some_and(|(at, _)| at.elapsed() < fresh) {
                 continue;
             }
             // A line that is busy now reads like a computer that is away.

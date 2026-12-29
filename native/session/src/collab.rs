@@ -71,6 +71,11 @@ impl Mailbox {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
+    StageEdit {
+        message: String,
+        find: String,
+        replace: String,
+    },
     ClaudeIdle {
         thread: String,
         ticket: Option<String>,
@@ -100,6 +105,8 @@ pub enum Call {
         summary: Option<String>,
     },
     AssignTask {
+        #[serde(default)]
+        sample: Option<Sample>,
         #[serde(default)]
         goal: Option<String>,
         session: String,
@@ -341,6 +348,10 @@ pub struct Sent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<Sample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::teams::Context>,
     pub root: String,
     pub leader: String,
@@ -352,6 +363,14 @@ pub struct Assignment {
     pub leader_automatic: bool,
     pub effective_automatic: bool,
     pub guidance: String,
+}
+
+/// A supplied, immutable text sample. The name is a display label only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    pub name: String,
+    pub source: String,
 }
 
 /// A message to the session that asks.
