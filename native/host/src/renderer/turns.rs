@@ -230,6 +230,12 @@ impl TurnInput {
     }
 }
 
+/// The main screen as everyone sees it. The colors count too, because some
+/// programs mark the chosen line of a menu only with them.
+fn main_picture(main: &mut Terminal) -> Option<Frame> {
+    main.frame().ok()
+}
+
 fn row_is_empty(row: &[Cell]) -> bool {
     row.iter().all(|cell| cell.text.trim().is_empty())
 }
@@ -507,6 +513,13 @@ pub(crate) struct Turns {
     pending_main_resize: Option<(u16, u16)>,
     disconnected: bool,
     pub(crate) stats: TurnStats,
+    /// The main screen after the last turn. The same picture needs no new turn.
+    seen: Option<Frame>,
+    /// No turn before this time. The program just ignored a size, or its turns
+    /// change the main screen by themselves.
+    not_before: Option<Instant>,
+    ignored: u32,
+    restless: u32,
 }
 
 impl Turns {
@@ -523,6 +536,10 @@ impl Turns {
         let mut raw = engine.raw_terminal(size.0, size.1)?;
         raw.enable_replies()?;
         Ok(Self {
+            seen: None,
+            not_before: None,
+            ignored: 0,
+            restless: 0,
             engine,
             raw,
             spare: None,
@@ -611,6 +628,10 @@ impl Turns {
     }
 
     pub(crate) fn set_other_sizes(&mut self, sizes: Vec<(u16, u16)>) {
+        if sizes.iter().any(|size| !self.other_sizes.contains(size)) {
+            // Someone who looks with a new size does not wait for a rest.
+            self.not_before = None;
+        }
         self.other_sizes = sizes;
         self.drawings.retain(|sz, _| self.other_sizes.contains(sz));
         self.last_tall_filled
@@ -766,7 +787,8 @@ impl Turns {
         }
         let silent_at = self.last_output + self.timings.silent;
         let untyped_at = self.turn_input.lock().unwrap().last_typed() + self.timings.untyped;
-        Some(silent_at.max(untyped_at))
+        let at = silent_at.max(untyped_at);
+        Some(self.not_before.map_or(at, |wait| at.max(wait)))
     }
 
     fn is_hurry(&self) -> bool {
@@ -1290,7 +1312,21 @@ impl Turns {
             return;
         }
         let now = Instant::now();
-        if now.saturating_duration_since(self.last_output) < self.timings.silent {
+        if now.saturating_duration_since(self.last_output) < self.timings.silent
+            || self.not_before.is_some_and(|wait| now < wait)
+        {
+            return;
+        }
+        if let Some(picture) = main_picture(ctx.main)
+            && self.seen.as_ref() == Some(&picture)
+            && self
+                .other_sizes
+                .iter()
+                .all(|size| self.drawings.contains_key(size))
+        {
+            for drawing in self.drawings.values_mut() {
+                drawing.main_revision = *ctx.revision;
+            }
             return;
         }
         if self
@@ -1307,6 +1343,7 @@ impl Turns {
         // see a consistent picture throughout the turn.
         let _ = ctx.live.current(ctx.main, *ctx.revision);
         let start_revision = *ctx.revision;
+        let before = main_picture(ctx.main);
         let state = self.current_state();
         let most = if self.saw_sync_output {
             DRAW_MAX_MS
@@ -1328,8 +1365,13 @@ impl Turns {
             let Some(tall) = self.draw_in((cols, tr), prev_need, most, ctx) else {
                 prior_held.extend(std::mem::take(&mut self.held));
                 prior_held.extend(std::mem::take(&mut self.pend));
-                self.mute = Some(state);
-                self.stats.muted = true;
+                if self.saw_sync_output {
+                    self.ignored = (self.ignored + 1).min(6);
+                    self.not_before = Some(Instant::now() + Duration::from_secs(2) * self.ignored);
+                } else {
+                    self.mute = Some(state);
+                    self.stats.muted = true;
+                }
                 muted_now = true;
                 break;
             };
@@ -1345,8 +1387,13 @@ impl Turns {
             let Some(_) = self.draw_in((cols, rows), 0, most, ctx) else {
                 prior_held.extend(std::mem::take(&mut self.held));
                 prior_held.extend(std::mem::take(&mut self.pend));
-                self.mute = Some(state);
-                self.stats.muted = true;
+                if self.saw_sync_output {
+                    self.ignored = (self.ignored + 1).min(6);
+                    self.not_before = Some(Instant::now() + Duration::from_secs(2) * self.ignored);
+                } else {
+                    self.mute = Some(state);
+                    self.stats.muted = true;
+                }
                 muted_now = true;
                 break;
             };
@@ -1378,6 +1425,28 @@ impl Turns {
             self.back(prior_held, ctx);
         } else {
             self.turn_input.lock().unwrap().finish_turn(ctx.input);
+        }
+        if !muted_now {
+            self.ignored = 0;
+            self.not_before = None;
+        }
+        // The turn itself changed the main screen, and nobody typed. After
+        // three in a row, rest longer and longer.
+        let after = main_picture(ctx.main);
+        if !self.is_hurry() && after != before {
+            self.restless = (self.restless + 1).min(8);
+            if self.restless >= 3 {
+                self.not_before =
+                    Some(Instant::now() + Duration::from_secs(10) * (self.restless - 2));
+            }
+        } else {
+            self.restless = 0;
+        }
+        self.seen = after;
+        for drawing in self.drawings.values_mut() {
+            if drawing.main_revision == start_revision {
+                drawing.main_revision = *ctx.revision;
+            }
         }
         if saved_any && *ctx.revision == start_revision {
             Gate::notify(ctx.on_change);
@@ -1611,6 +1680,165 @@ while True:
         assert!(stats.rounds >= 1);
         assert_eq!(stats.main_touched, 0, "main touched: {stats:?}");
         assert!(frame_text(&process).contains("HDR 190x45"));
+        let _ = process.stop();
+        Ok(())
+    }
+
+    /// A program that draws again for every size. `AFTER` runs after each
+    /// drawing, and `SKIPS` is how many sizes it ignores at first.
+    #[cfg(unix)]
+    const REDRAWS: &str = r#"
+import fcntl, os, select, signal, struct, sys, termios, time, tty
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+draws = 0
+skips = SKIPS
+mark = ""
+def size():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0"*8))
+    return c, r
+def say(words):
+    sys.stdout.write(words)
+    sys.stdout.flush()
+def draw():
+    global draws
+    draws += 1
+    c, r = size()
+    say(f"\x1b[?2026h\x1b[H\x1b[2JHDR {c}x{r}\r\n{mark}INPUT>\x1b[0m\x1b[?2026l")
+need = [False]
+def on_winch(sig, frm):
+    need[0] = True
+signal.signal(signal.SIGWINCH, on_winch)
+draw()
+while True:
+    if need[0]:
+        need[0] = False
+        if size() != (190, 45) and skips > 0:
+            skips -= 1
+        else:
+            draw()
+            if size() == (190, 45):
+                time.sleep(0.03)
+                AFTER
+    r, _, _ = select.select([fd], [], [], 0.01)
+    if r:
+        if not os.read(fd, 1024):
+            break
+        mark = "\x1b[7m"
+        draw()
+"#;
+
+    /// Starts it on a PC while a phone watches, and waits for the first screen.
+    #[cfg(unix)]
+    fn redraws(after: &str, skips: usize) -> Result<crate::process::Process> {
+        let script = REDRAWS
+            .replace("AFTER", after)
+            .replace("SKIPS", &skips.to_string());
+        let timings = TurnTimings {
+            silent: Duration::from_millis(80),
+            untyped: Duration::from_millis(80),
+        };
+        let process = spawn_python(&script, timings)?;
+        process.resize(190, 45)?;
+        let start = Instant::now();
+        while !frame_text(&process).contains("HDR 190x45") {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first screen");
+            thread::sleep(Duration::from_millis(15));
+        }
+        process.set_other_sizes(vec![(46, 28)]);
+        Ok(process)
+    }
+
+    #[cfg(unix)]
+    fn phone_draws(process: &crate::process::Process, limit: Duration) -> Result<bool> {
+        let start = Instant::now();
+        while start.elapsed() < limit {
+            if process.device_drawing((46, 28))?.is_some() {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(false)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_only_moves_its_cursor_after_a_turn_gets_no_other_turn() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        // Codex writes the same words once more after each new size.
+        let mut process = redraws(r#"say("\x1b[2;1HINPUT>\x1b[1;1H\x1b[2;7H")"#, 0)?;
+        assert!(phone_draws(&process, Duration::from_secs(5))?);
+        thread::sleep(Duration::from_secs(2));
+        let stats = process.turn_stats()?;
+        assert!((1..=2).contains(&stats.rounds), "{stats:?}");
+        // The phone still has its own picture, not a copy of the PC.
+        let reader = process.screen_read().expect("a reader");
+        let mut phone = reader.viewer_for(Some((46, 28)), None, 0, true)?;
+        let picture = phone.picture()?.expect("a picture");
+        assert!(plain_rows(&picture)[0].contains("HDR 46x28"));
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_changes_its_words_in_every_turn_rests_longer_and_longer() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let mut process = redraws(r#"say(f"\x1b[3;1Hdrawn {draws} times")"#, 0)?;
+        assert!(phone_draws(&process, Duration::from_secs(5))?);
+        thread::sleep(Duration::from_secs(4));
+        let stats = process.turn_stats()?;
+        assert!((1..=4).contains(&stats.rounds), "{stats:?}");
+        // Someone who turns the phone does not wait for the end of the rest.
+        process.set_other_sizes(vec![(100, 11)]);
+        let start = Instant::now();
+        while process.device_drawing((100, 11))?.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(4), "no new picture");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_that_only_changes_its_color_also_changes_on_the_phone() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let mut process = redraws("pass", 0)?;
+        assert!(phone_draws(&process, Duration::from_secs(5))?);
+        let marked = |process: &crate::process::Process| -> Result<bool> {
+            let drawing = process.device_drawing((46, 28))?;
+            Ok(drawing.is_some_and(|drawing| {
+                let first = &drawing.live_frame.rows[1][0];
+                first.style.has(CellStyle::INVERSE)
+            }))
+        };
+        assert!(!marked(&process)?);
+        process.send(b"x".to_vec())?;
+        let start = Instant::now();
+        while !marked(&process)? {
+            assert!(start.elapsed() < Duration::from_secs(5), "the old color");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ignored_one_size_is_asked_again() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let mut process = redraws("pass", 1)?;
+        assert!(phone_draws(&process, Duration::from_secs(12))?);
+        assert!(!process.turn_stats()?.muted);
         let _ = process.stop();
         Ok(())
     }
