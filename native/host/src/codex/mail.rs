@@ -244,8 +244,9 @@ impl Pickup {
 impl Ready {
     /// The durable attempt has already been recorded. Loss of this result
     /// is ambiguous. Never retry it, even if this write returns an error.
-    pub(crate) fn signal(mut self) -> Result<()> {
+    pub(crate) fn signal(mut self, attempted: &mut bool) -> Result<()> {
         ensure!(self.at.elapsed() < Duration::from_secs(2), "Probe expired");
+        *attempted = true;
         write(
             &mut self.wire,
             json!({"id":5,"method":"turn/start","params":{
@@ -310,7 +311,9 @@ fn offline_codex_pickup() -> Result<()> {
     loop {
         ensure!(Instant::now() < until, "No verified idle thread");
         if let Some(ready) = owner.poll(|| Ok(())) {
-            ready.signal()?;
+            let mut attempted = false;
+            ready.signal(&mut attempted)?;
+            assert!(attempted);
             break;
         }
         thread::sleep(Duration::from_millis(50));

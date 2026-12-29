@@ -1,5 +1,6 @@
 //! Which sessions work together, and what they wrote to each other, as this
 //! computer keeps it. The rules here need no running agent.
+mod teams;
 use super::storage::{Kind, Record};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,10 @@ pub(crate) struct Told {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Rights {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    teams: Vec<togle_session::teams::Team>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    goals: Vec<togle_session::teams::Goal>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     automatic: BTreeSet<u64>,
     format: u8,
@@ -482,9 +487,21 @@ impl Book {
         let is_gone = |key: &Key| key.host.is_none() && gone.contains(&key.session);
         let hit = |grant: &Grant| is_gone(&grant.from.key) || is_gone(&grant.to.key);
         let retired = |route: &ReplyRoute| is_gone(&route.from.key) || is_gone(&route.to.key);
-        if self.rights()?.grants.iter().any(hit) || !self.rights()?.automatic.is_disjoint(gone) {
+        if self.rights()?.grants.iter().any(hit)
+            || !self.rights()?.automatic.is_disjoint(gone)
+            || self
+                .teams()?
+                .iter()
+                .any(|t| t.members.iter().any(|m| gone.contains(&m.session)))
+        {
             let mut rights = self.rights()?.clone();
             rights.automatic.retain(|id| !gone.contains(id));
+            rights
+                .teams
+                .retain(|t| !t.members.iter().any(|m| gone.contains(&m.session)));
+            rights
+                .goals
+                .retain(|g| rights.teams.iter().any(|t| t.id == g.team));
             rights.grants.retain(|grant| !hit(grant));
             self.keep_rights(rights)?;
         } else if gone.is_empty() || !self.all()?.routes.iter().any(retired) {
@@ -823,6 +840,25 @@ impl Book {
         all.change = next;
         self.keep_letters(all)?;
         Ok(true)
+    }
+
+    // Only a synchronous refusal before the socket write may release an
+    // attempt. Never call this on a timeout or on restart.
+    pub fn unwritten_batch(&mut self, session: u64, ids: &BTreeSet<String>) -> Result<()> {
+        let mut all = self.all()?.clone();
+        for kept in &mut all.letters {
+            if ids.contains(&kept.letter.id) {
+                ensure!(
+                    kept.sent_to(session)
+                        && kept.signalled
+                        && !kept.offered
+                        && kept.letter.receipt == Receipt::Waiting,
+                    "Mailbox changed"
+                );
+                kept.signalled = false;
+            }
+        }
+        self.keep_letters(all)
     }
 
     pub fn signal_batch(&mut self, session: u64, ids: &BTreeSet<String>) -> Result<()> {

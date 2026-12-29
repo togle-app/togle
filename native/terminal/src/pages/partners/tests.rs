@@ -31,6 +31,7 @@ fn initial() -> View {
         session: 7,
         tools: true,
         no_tools: false,
+        setup: Default::default(),
         automatic: None,
         attached: false,
         mailbox: Default::default(),

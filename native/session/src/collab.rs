@@ -73,7 +73,19 @@ impl Mailbox {
 pub enum Call {
     /// Private bridge handshake. Never exposed as a callable MCP tool.
     MailboxReady {},
+    GoalStatus {
+        goal: String,
+        #[serde(default)]
+        recover: bool,
+        #[serde(default)]
+        confirm: bool,
+    },
+    FinishGoal {
+        goal: String,
+    },
     AssignTask {
+        #[serde(default)]
+        goal: Option<String>,
         session: String,
         text: String,
         id: String,
@@ -312,6 +324,8 @@ pub struct Sent {
 /// as a tool argument. This is task context, not an approval of a command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<crate::teams::Context>,
     pub root: String,
     pub leader: String,
     pub message: String,
@@ -353,6 +367,11 @@ pub struct Got {
 pub enum Answer {
     MailboxReady,
     Task(Assignment),
+    GoalState {
+        goal: String,
+        stage: crate::teams::Stage,
+        entry: Option<crate::teams::GoalMail>,
+    },
     WithMail {
         answer: Box<Answer>,
     },
@@ -365,6 +384,10 @@ pub enum Answer {
     Progress(Progress),
     Sent(Sent),
     Messages {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        goals: Vec<crate::teams::GoalMail>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unconfirmed_goals: Vec<String>,
         sent: Vec<Sent>,
         received: Vec<Got>,
         cursor: u64,
@@ -510,6 +533,8 @@ impl Browse {
 /// What a person sees about one session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
+    #[serde(default)]
+    pub setup: crate::teams::Setup,
     pub session: u64,
     /// The session has the tools. Without them it has to start again.
     pub tools: bool,
@@ -564,6 +589,19 @@ pub enum Request {
     Decide {
         message: String,
         send: bool,
+    },
+    SaveTeam {
+        team: crate::teams::Team,
+        automatic: bool,
+    },
+    StartGoal {
+        team: String,
+        revision: u64,
+        id: String,
+        text: String,
+    },
+    CancelGoal {
+        id: String,
     },
     Automatic {
         session: u64,

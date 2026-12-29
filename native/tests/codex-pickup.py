@@ -83,8 +83,10 @@ class Mock(http.server.BaseHTTPRequestHandler):
   def event(t,**args):
    self.wfile.write(('event: '+t+'\ndata: '+json.dumps(dict(type=t,**args))+'\n\n').encode())
   event("response.created",response={"id":"r1","status":"in_progress"})
-  if len(requests)==2:
-   event("response.output_item.done",item={"type":"function_call","name":"check_messages","namespace":"mcp__togle","arguments":"{}","call_id":"call_test","id":"fc_test"})
+  if 2 <= len(requests) <= 4:
+   index=len(requests)-2
+   name,args=[("check_messages",{}),("goal_status",{"goal":goal,"confirm":True}),("finish_goal",{"goal":goal})][index]
+   event("response.output_item.done",item={"type":"function_call","name":name,"namespace":"mcp__togle","arguments":json.dumps(args),"call_id":f"call_{index}","id":f"fc_{index}"})
   else:event("response.output_item.done",item={"type":"message","role":"assistant","id":"m1","content":[{"type":"output_text","text":"Synthetic response."}]})
   event("response.completed",response={"id":"r1","status":"completed","output":[]})
 m=http.server.ThreadingHTTPServer(('127.0.0.1',0),Mock)
@@ -103,6 +105,8 @@ trust_level = "trusted"
 """
 write(h/'config.toml',cfg)
 
+goal="goal-"+os.urandom(8).hex()
+write(w/"goal-id",goal)
 stub=r/'mail.py'
 write(stub,"""import sys,json
 for line in sys.stdin:
@@ -112,11 +116,20 @@ for line in sys.stdin:
  if method=='initialize':
   result={"protocolVersion":req["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"togle","version":"1"}}
  elif method=='tools/list':
-  result={"tools":[{"name":"check_messages","description":"Collect waiting mail","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":True}}]}
+  result={"tools":[{"name":name,"description":name,"inputSchema":{"type":"object","properties":props},"annotations":{"readOnlyHint":True}} for name,props in (
+      ("check_messages",{}),("goal_status",{"goal":{"type":"string"},"confirm":{"type":"boolean"}}),("finish_goal",{"goal":{"type":"string"}}))]}
  elif method=='tools/call':
-  assert req["params"]["name"]=="check_messages"
-  result={"content":[{"type":"text","text":"pending-alpha and pending-bravo"}]}
-  with open("collect.log","a",newline="") as f:f.write("check\\n")
+  name=req["params"]["name"]
+  with open("goal-id") as f:goal=f.read()
+  if name=="check_messages":
+   output={"received":["pending-alpha","pending-bravo"],"goals":[{"context":{"goal":goal,"member":{"role":"Coordinator"}},"text":"X"*3000}]}
+   with open("collect.log","a",newline="") as f:f.write("check\\n")
+  else:
+   assert req["params"]["arguments"]["goal"]==goal
+   if name=="goal_status":assert req["params"]["arguments"]["confirm"] is True
+   with open("actions.log","a",newline="") as f:f.write(name+" "+goal+"\\n")
+   output={"confirmed":goal}
+  result={"content":[{"type":"text","text":json.dumps(output)}]}
  else:result={}
  print(json.dumps(dict(jsonrpc="2.0",id=req["id"],result=result)),flush=True)
 """)
@@ -133,7 +146,7 @@ p=serve()
 try:
  s=con()
  result=rpc(s,2,'thread/start',dict(cwd=str(w)))
- if 'error' in result:print(result);exit()
+ assert 'error' not in result,result
  id=result['result']['thread']['id']
  def show():
   a=rpc(s,3,'thread/read',dict(threadId=id,includeTurns=False))
@@ -154,10 +167,11 @@ finally:
 assert len(requests)==1 and Path(saved["path"]).is_file()
 e.update(TOGLE_TEST_THREAD=id,TOGLE_TEST_ROLLOUT=saved["path"],TOGLE_TEST_CODEX=str(prog),TOGLE_PICKUP_FIXTURE=str(r))
 subprocess.run([host,'--ignored','--exact','codex::mail::offline_codex_pickup','--nocapture'],env=e,cwd=w,check=True,timeout=32)
-assert len(requests)==3
+assert len(requests)==5,len(requests)
 signal=requests[1]["input"][-1]
 assert signal["type"]=="function_call_output" and signal["name"]=="togle_mail"
 assert "check_messages" in signal["output"]
 assert all(signal["output"] not in str(i) for i in requests[1]["input"] if i.get("role")=="user")
-assert all(key in str(requests[-1]["input"][-1]) for key in ("pending-alpha","pending-bravo"))
-print("Saved thread resumed. One tool-result turn, one MCP collection, two messages.")
+assert all(key in str(requests[2]["input"][-1]) for key in ("pending-alpha","pending-bravo",goal,"Coordinator","X"*3000))
+assert (w/"actions.log").read_text().splitlines()==["goal_status "+goal,"finish_goal "+goal]
+print("Saved thread resumed. One tool-result turn, one MCP collection, two messages, one confirmed and finished fixture goal.")

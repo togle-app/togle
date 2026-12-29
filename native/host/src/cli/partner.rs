@@ -175,6 +175,12 @@ impl Journal {
         })
     }
 
+    pub(crate) fn mail_policy_blocked(&self) -> bool {
+        self.state
+            .try_lock()
+            .is_ok_and(|state| state.requests.yolo().enabled)
+    }
+
     fn mail_revision(&self) -> Option<u64> {
         if !self.accepts_agent_mail() || self.port.ended() {
             return None;
@@ -208,7 +214,11 @@ impl Journal {
             .poll(move || saved.verify(&session))
     }
 
-    pub(crate) fn signal_mail(&self, ready: crate::codex::mail::Ready) -> Result<()> {
+    pub(crate) fn signal_mail(
+        &self,
+        ready: crate::codex::mail::Ready,
+        attempted: &mut bool,
+    ) -> Result<()> {
         let revision = self
             .mail_revision()
             .ok_or_else(|| anyhow::anyhow!("The agent is busy"))?;
@@ -224,7 +234,8 @@ impl Journal {
                 && !state.was_stopped(&self.port),
             "The agent is busy"
         );
-        self.port.at_idle_prompt(revision, || ready.signal())
+        self.port
+            .at_idle_prompt(revision, || ready.signal(attempted))
     }
 
     /// Whether a key is the one that this very agent got.

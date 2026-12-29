@@ -33,6 +33,7 @@ fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<(
             j.set_yolo(on, j.chat().yolo.version)
         };
         let assign = |to: u64, id: &str, parent: Option<&str>| Call::AssignTask {
+            goal: parent.is_none().then(|| "goal1".into()),
             session: name(&Key::here(to)),
             id: id.into(),
             text: "Review this patch".into(),
@@ -42,6 +43,52 @@ fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<(
             message: id.into(),
             revoke,
         };
+        use togle_session::teams::{Member, Team as Roster};
+        let mut team = Roster {
+            id: "team1".into(),
+            name: "Example".into(),
+            revision: 0,
+            members: [a, b, c]
+                .into_iter()
+                .enumerate()
+                .map(|(i, session)| Member {
+                    session,
+                    role: format!("Role {i}"),
+                    prompt: "Coordinate this change".into(),
+                    level: i as u8,
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        assert!(matches!(
+            tool(&mut d, a, assign(b, "no-goal", None)),
+            Answer::Refused { .. }
+        ));
+        d.host.save_local_team(team.clone(), false)?;
+        team.revision = 1;
+        let mut duplicate = team.clone();
+        duplicate.id = "other".into();
+        duplicate.revision = 0;
+        duplicate.members.reverse();
+        assert!(d.host.save_local_team(duplicate, false).is_err());
+        let start = |d: &mut Desk| {
+            d.host
+                .start_local_goal("team1".into(), 1, "goal1".into(), "Review the patch".into())
+        };
+        start(&mut d)?;
+        assert!(d.host.offer_goals(b)?.is_empty());
+        assert_eq!(d.host.offer_goals(a)?.len(), 1);
+        start(&mut d)?;
+        assert!(d.host.offer_goals(a)?.is_empty());
+        assert!(d.host.finish_goal(b, "goal1".into()).is_err());
+        assert!(d.host.goal_status(b, "goal1".into(), true, false).is_err());
+        assert_eq!(d.host.unconfirmed_goals(a)?, ["goal1"]);
+        assert!(matches!(
+            d.host.goal_status(a, "goal1".into(), true, false)?,
+            Answer::GoalState { entry: Some(_), .. }
+        ));
+        d.host.goal_status(a, "goal1".into(), false, true)?;
+        assert!(d.host.goal_status(a, "goal1".into(), true, false).is_err());
         set(&d, b, true)?;
         assert!(no(tool(&mut d, a, assign(b, "reverse", None))).contains("automatic"));
         assert!(d.host.cli[&b].chat().yolo.enabled);
@@ -73,7 +120,15 @@ fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<(
             .assignment
             .as_ref()
             .unwrap();
+        assert_eq!(sub.context.as_ref().unwrap().member.role, "Role 2");
         assert_eq!(sub.root, ab);
+        assert!(matches!(
+            tool(&mut d, c, assign(b, "up", Some(&bc))),
+            Answer::Refused { .. }
+        ));
+        team.members[2].level = 5;
+        d.host.save_local_team(team.clone(), false)?;
+        assert!(d.host.active_task(&bc)?);
         assert_eq!(sub.leader, assignment.leader);
         assert_eq!(sub.expires_at_ms, assignment.expires_at_ms);
         let blocked = gone(tool(
@@ -116,6 +171,14 @@ fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<(
         assert!(!stale.assignment.as_ref().unwrap().active);
         assert!(!stale.text.contains("Review this patch"));
         let lost = gone(tool(&mut d, a, assign(b, "lost", None))).message;
+        team.revision = 2;
+        team.members[2].level = 1;
+        d.host.save_local_team(team.clone(), false)?;
+        assert!(!d.host.active_task(&lost)?);
+        team.revision = 3;
+        team.members[2].level = 2;
+        d.host.save_local_team(team, false)?;
+        assert!(!d.host.active_task(&lost)?);
         d.host.leading.partners.tasks.clear();
         let restarted = mail(&mut d, b).1;
         let reference = restarted.iter().find(|got| got.message == lost).unwrap();

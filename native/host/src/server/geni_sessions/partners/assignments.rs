@@ -56,13 +56,22 @@ impl Host {
 
     /// Walk the actual authenticated chain, including the original leader.
     /// A change of policy invalidates an edge even if the setting changed back.
-    fn active_task(&mut self, message: &str) -> Result<bool> {
+    pub(super) fn active_task(&mut self, message: &str) -> Result<bool> {
         let mut next = Some(message.to_owned());
         for _ in 0..=LIMIT {
             let Some(id) = next else { return Ok(true) };
             let Some(scope) = self.leading.partners.tasks.get(&id).cloned() else {
                 return Ok(false);
             };
+            let Some(ctx) = &scope.task.context else {
+                return Ok(false);
+            };
+            if self
+                .edge(&ctx.goal, scope.from, scope.to, scope.task.parent.is_none())
+                .is_err()
+            {
+                return Ok(false);
+            }
             if !scope.task.active
                 || Instant::now() >= scope.deadline
                 || now_millis() >= scope.task.expires_at_ms
@@ -143,6 +152,7 @@ impl Host {
         text: &str,
         own: &str,
         parent: Option<String>,
+        goal: Option<String>,
     ) -> Result<Answer> {
         ensure!(own_id(own), BAD_ID);
         let text = clean(text);
@@ -150,7 +160,7 @@ impl Host {
         let target = self.reach(me, session)?.party;
         ensure!(target.key.host.is_none(), PAIRED);
         let to = target.key.session;
-        let fingerprint = Sha256::digest(serde_json::to_vec(&(&text, &parent))?);
+        let fingerprint = Sha256::digest(serde_json::to_vec(&(&text, &parent, &goal))?);
         let marker = format!(
             "Task reference {fingerprint:x}. Do not act without an active assignment from this host."
         );
@@ -234,7 +244,20 @@ impl Host {
                     now.saturating_add(TTL.as_millis() as u64),
                 )
             };
+        let original = if let Some(previous) = &parent {
+            let ctx = self.leading.partners.tasks[previous]
+                .task
+                .context
+                .as_ref()
+                .context(EXPIRED)?;
+            ensure!(goal.as_ref().is_none_or(|id| id == &ctx.goal), EXPIRED);
+            ctx.goal.clone()
+        } else {
+            goal.context("Supply the goal ID from check_messages.")?
+        };
+        let context = self.edge(&original, me, to, parent.is_none())?;
         let task = Assignment {
+            context:Some(context),
             message: id.clone(),
             leader: name(&Key::here(leader)),
             root,

@@ -30,6 +30,8 @@ fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
     book.set_automatic(3, true)?;
     assert!(book.signal_batch(4, &ids).is_err());
     book.signal_batch(3, &ids)?;
+    book.unwritten_batch(3, &ids)?;
+    book.signal_batch(3, &ids)?;
     *book = Book::new(&book.root);
     assert!(book.automatic(3)?);
     assert!(book.signal_batch(3, &ids).is_err());
@@ -39,6 +41,7 @@ fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
             .all(|k| k.signalled && !k.offered && k.letter.receipt == Receipt::Waiting)
     );
     book.offer(3, &ids)?;
+    assert!(book.unwritten_batch(3, &ids).is_err());
     book.set_automatic(3, false)?;
     assert!(!book.automatic(3)?);
     assert!(book.signal_batch(3, &ids).is_err());
@@ -101,6 +104,7 @@ fn reply_routes_have_per_direction_and_total_limits() {
         offered: false,
         ready: false,
         membership: None,
+        origin: None,
         no_answer: None,
     };
     row.letter.receipt = Receipt::Received;
@@ -432,6 +436,7 @@ fn trimming_history_preserves_pending_replies_and_remembers_paired_ids() {
             ready: false,
             wake: Wake::Legacy,
             membership: None,
+            origin: None,
             no_answer: None,
         });
         kept.change = id;
@@ -616,6 +621,7 @@ fn a_continuous_reply_chain_can_outgrow_the_retained_history() {
             ready: false,
             wake: Wake::Legacy,
             membership: None,
+            origin: None,
             no_answer: None,
         });
         kept.change = id;

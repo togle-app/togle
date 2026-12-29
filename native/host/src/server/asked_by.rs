@@ -91,7 +91,7 @@ pub fn an_agent_may(action: &Action) -> bool {
         // An update. The host refuses it while something still runs.
         | Action::Shutdown => true,
         Action::Plans { .. } | Action::AccountPlan { .. } => action.only_looks(),
-        Action::SessionPartners { request } => !request.decides(),
+        Action::SessionPartners { request } => !request.decides() && !matches!(request,togle_session::collab::Request::Open{..}),
         Action::GeniRoom { request } => request.looks(),
         Action::GeniSessions { request } => matches!(
             request,

@@ -19,6 +19,8 @@ use togle_session::{
 };
 
 mod assignments;
+mod teams;
+use togle_session::teams::Stage;
 #[cfg(feature = "reach-setup")]
 mod far;
 #[cfg(feature = "reach-setup")]
@@ -108,6 +110,7 @@ fn sent(kept: &Kept, host: &Host) -> Sent {
         ),
         Receipt::Waiting if kept.letter.only_receipt => Some("Available through check_messages. This receipt does not wake the other session.".into()),
         Receipt::Waiting if kept.signalled => Some("Automatic pickup was attempted. Waiting for the agent to check messages. No automatic retry.".into()),
+        Receipt::Waiting if kept.letter.to.key.host.is_none() && host.cli.get(&kept.letter.to.key.session).is_some_and(|j|j.mail_policy_blocked())=>Some("Automatic command approval blocks automatic pickup. Check messages manually.".into()),
         Receipt::Waiting if kept.letter.to.key.host.is_none() && host.cli.get(&kept.letter.to.key.session).is_some_and(|j|j.has_pickup()) => Some("Queued for check_messages. Automatic pickup requires an idle prompt and enabled pickup.".into()),
         Receipt::Waiting if kept.mailbox_only => Some(QUIET.into()),
         Receipt::Waiting if kept.wake == Wake::Prompted => Some("The reminder reached the terminal. The receiving agent can call check_messages to read it.".into()),
@@ -248,12 +251,19 @@ impl Host {
     fn tool(&mut self, me: u64, call: Call) -> Result<Answer> {
         match call {
             Call::MailboxReady {} => Ok(Answer::MailboxReady),
+            Call::GoalStatus {
+                goal,
+                recover,
+                confirm,
+            } => self.goal_status(me, goal, recover, confirm),
+            Call::FinishGoal { goal } => self.finish_goal(me, goal),
             Call::AssignTask {
+                goal,
                 session,
                 text,
                 id,
                 parent,
-            } => self.assign_task(me, &session, &text, &id, parent),
+            } => self.assign_task(me, &session, &text, &id, parent, goal),
             Call::EscalateTask { message, text, id } => {
                 self.escalate_task(me, &message, &text, &id)
             }
@@ -880,6 +890,11 @@ impl Host {
                 uncertain.insert(session);
                 continue;
             }
+            if self.leading.partners.tasks.contains_key(&kept.letter.id)
+                && !self.active_task(&kept.letter.id)?
+            {
+                continue;
+            }
             if kept.can_signal()
                 && self.leading.partners.book.automatic(session)?
                 && self.can_collect(&kept)?
@@ -887,6 +902,15 @@ impl Host {
             {
                 pending.entry(session).or_default().insert(kept.letter.id);
             }
+        }
+        let mut goals: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for (session, goal) in self.goal_wakes()? {
+            if goal.stage == Stage::Signalled {
+                uncertain.insert(session);
+                continue;
+            }
+            pending.entry(session).or_default();
+            goals.entry(session).or_default().push(goal.id);
         }
         for (session, ids) in pending {
             if uncertain.contains(&session) || self.profile_hidden(session) {
@@ -897,9 +921,29 @@ impl Host {
             };
             // Fresh eligibility above, checked under the host lock. Persist
             // uncertainty first. A crash at either boundary cannot retry.
-            self.leading.partners.book.signal_batch(session, &ids)?;
+            if let Some(batch) = goals.get(&session) {
+                self.leading
+                    .partners
+                    .book
+                    .transition(batch, Stage::Signalled)?;
+            }
+            if !ids.is_empty() {
+                self.leading.partners.book.signal_batch(session, &ids)?;
+            }
+            let mut attempted = false;
             if !crate::server::staged() {
-                let _ = self.cli[&session].signal_mail(ready);
+                let _ = self.cli[&session].signal_mail(ready, &mut attempted);
+            }
+            if !attempted {
+                if !ids.is_empty() {
+                    self.leading.partners.book.unwritten_batch(session, &ids)?;
+                }
+                if let Some(batch) = goals.get(&session) {
+                    self.leading
+                        .partners
+                        .book
+                        .transition(batch, Stage::Pending)?;
+                }
             }
         }
         Ok(())
@@ -1101,6 +1145,8 @@ impl Host {
             .map(|(_, got)| got)
             .collect();
         Ok(Answer::Messages {
+            unconfirmed_goals: self.unconfirmed_goals(me)?,
+            goals: self.offer_goals(me)?,
             sent: sends,
             received,
             cursor: self.leading.partners.book.change()?,
@@ -1141,6 +1187,20 @@ impl Host {
                 Ok(Response::Done)
             }
             Request::Decide { message, send } => self.decide(&message, send),
+            Request::SaveTeam { team, automatic } => self.save_local_team(team, automatic),
+            Request::StartGoal {
+                team,
+                revision,
+                id,
+                text,
+            } => self.start_local_goal(team, revision, id, text),
+            Request::CancelGoal { id } => {
+                self.leading
+                    .partners
+                    .book
+                    .transition(&[id], Stage::Cancelled)?;
+                Ok(Response::Done)
+            }
             Request::Automatic { session, enabled } => {
                 let groups = self.groups.read()?.clone();
                 ensure!(
@@ -1307,9 +1367,11 @@ impl Host {
                 }
             }
         }
-        let journal = self.cli.get(&session);
         let cli = self.record(session).and_then(|(row, _)| row.cli);
+        let setup = self.setup(session)?;
+        let journal = self.cli.get(&session);
         Ok(View {
+            setup,
             session,
             automatic: if cli
                 .as_ref()

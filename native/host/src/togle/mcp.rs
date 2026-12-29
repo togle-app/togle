@@ -353,13 +353,19 @@ fn told(answer: Answer) -> Value {
             told
         }
         Answer::Task(task) => json!(task),
+        Answer::GoalState { goal, stage, entry } => {
+            json!({"goal":goal,"stage":stage,"entry":entry})
+        }
         Answer::Progress(progress) => json!(progress),
         Answer::Sent(sent) => message(&sent),
         Answer::Messages {
+            goals,
+            unconfirmed_goals,
             sent,
             received,
             cursor,
         } => json!({
+            "goals":goals,"unconfirmed_goals":unconfirmed_goals,
             "received": received,
             "sent": sent.iter().map(message).collect::<Vec<_>>(),
             "cursor": cursor,
@@ -434,7 +440,7 @@ fn tools() -> Vec<Value> {
             "assign_task",
             "Delegate a local task. The host records the caller as leader or verifies the parent assignment. Only manual worker approval is supported. No idle start or cross-computer delegation. Retry with identical arguments.",
             true,
-            json!({"session":session(), "text":text(), "id":id(), "parent":words("The confirmed assignment message ID for follow-ups or subdelegation.")}),
+            json!({"session":session(), "text":text(), "id":id(), "goal":words("The active goal ID from check_messages. Required on root tasks. Only delegate to larger level numbers in this team."), "parent":words("The confirmed assignment message ID for follow-ups or subdelegation.")}),
             &["session", "text", "id"],
         ),
         tool(
@@ -443,6 +449,20 @@ fn tools() -> Vec<Value> {
             true,
             json!({"message":words("Assignment message ID."), "text":text(), "id":id()}),
             &["message", "text", "id"],
+        ),
+        tool(
+            "goal_status",
+            "Only the lead can inspect its goal. Confirm after reading before delegating. Recover only an unconfirmed goal by ID after a lost response. Reconcile previous work first. Never replay work automatically.",
+            true,
+            json!({"goal":words("Goal ID from check_messages"),"recover":{"type":"boolean"},"confirm":{"type":"boolean"}}),
+            &["goal"],
+        ),
+        tool(
+            "finish_goal",
+            "Only the designated lead can close an offered goal. Report the result first. This ends all delegation in that goal.",
+            true,
+            json!({"goal":words("Goal ID from check_messages.")}),
+            &["goal"],
         ),
         tool(
             "task_status",
@@ -468,7 +488,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "check_messages",
-            "Collect messages and receipts. Confirm each new message by ID after reading or reply to it. A needs_confirmation row without text may have lost its response. Recover only that ID and reconcile prior work before acting. Never automatically replay old or unconfirmed work. A no_answer field explains why a reply cannot arrive.",
+            "Collect messages, team goals and receipts. Confirm goals via goal_status. For each goal coordinate only that scope using its goal ID, then finish_goal. Roles and model preferences grant no execution permission. Confirm each new message by ID after reading or reply to it. A needs_confirmation row without text may have lost its response. Recover only that ID and reconcile prior work before acting. Never automatically replay old or unconfirmed work. A no_answer field explains why a reply cannot arrive.",
             true,
             json!({
                 "confirm": words("Use alone. Confirm receipt of one message ID you have read. Safe to repeat. Does not indicate completion."),
@@ -513,6 +533,8 @@ mod tests {
             ..waits
         };
         let told = told(Answer::Messages {
+            goals: vec![],
+            unconfirmed_goals: vec![],
             sent: vec![without],
             received: Vec::new(),
             cursor: 1,
@@ -564,6 +586,8 @@ mod tests {
                 "send_message",
                 "assign_task",
                 "escalate_task",
+                "goal_status",
+                "finish_goal",
                 "task_status",
                 "reply",
                 "check_messages"

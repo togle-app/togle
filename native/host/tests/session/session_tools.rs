@@ -424,7 +424,37 @@ fn the_bridge_only_accepts_host_issued_assignment_context() {
     let worker = desk.agent(Provider::Claude);
     let worker_id = desk.peer(&leader, Provider::Claude)["id"].clone();
     let leader_id = desk.peer(&worker, Provider::Codex)["id"].clone();
-    let args = json!({"session":worker_id,"text":"Review a synthetic diff","id":"request"});
+    let args =
+        json!({"session":worker_id,"text":"Review a synthetic diff","id":"request","goal":"goal1"});
+    assert!(desk.tool(&leader, "assign_task", args.clone()).is_err());
+    let mut user = |value| {
+        let request = serde_json::from_value::<Request>(value).unwrap();
+        assert!(matches!(
+            desk.call(Action::SessionPartners { request }),
+            Reply::SessionPartners(Response::Done)
+        ));
+    };
+    user(
+        json!({"op":"save_team","team":{"id":"alpha","revision":0,"name":"Example","members":[
+        {"session":leader.session.id,"role":"Lead","prompt":"Coordinate","level":0,"mode":"automatic"},
+        {"session":worker.session.id,"role":"Reviewer","prompt":"Check the diff","level":1,"mode":"balanced"}
+    ]},"automatic":false}),
+    );
+    let goal = json!({"op":"start_goal","team":"alpha","revision":1,"id":"goal1","text":"Review"});
+    user(goal.clone());
+    user(goal);
+    let check = desk.tool(&leader, "check_messages", json!({})).unwrap();
+    assert_eq!(check["goals"][0]["context"]["goal"], "goal1");
+    assert_eq!(
+        desk.tool(&leader, "check_messages", json!({})).unwrap()["goals"],
+        json!([])
+    );
+    desk.tool(
+        &leader,
+        "goal_status",
+        json!({"goal":"goal1","confirm":true}),
+    )
+    .unwrap();
     for key in [
         "leader",
         "leader_automatic",
@@ -445,16 +475,39 @@ fn the_bridge_only_accepts_host_issued_assignment_context() {
     let mail = desk.tool(&worker, "check_messages", json!({})).unwrap();
     assert_eq!(mail["received"].as_array().unwrap().len(), 1);
     let row = &mail["received"][0];
+    assert_eq!(
+        row["assignment"]["context"]["member"]["prompt"],
+        "Check the diff"
+    );
     assert_eq!(row["assignment"]["leader"], leader_id);
     assert_eq!(row["assignment"]["active"], true);
     assert_eq!(row["assignment"]["effective_automatic"], false);
     assert_eq!(row["text"], "Review a synthetic diff");
     assert_eq!(desk.peer(&leader, Provider::Claude)["mailbox"], "checked");
+    assert!(
+        desk.tool(&worker, "finish_goal", json!({"goal":"goal1"}))
+            .is_err()
+    );
     let cancel = json!({"message":message,"revoke":true});
     assert!(desk.tool(&worker, "task_status", cancel.clone()).is_err());
     assert_eq!(
         desk.tool(&leader, "task_status", cancel).unwrap()["active"],
         false
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            desk.tool(&leader, "finish_goal", json!({"goal":"goal1"}))
+                .unwrap()["confirmed"],
+            "goal1"
+        );
+    }
+    assert!(
+        desk.tool(
+            &leader,
+            "assign_task",
+            json!({"session":worker_id,"text":"Try again","goal":"goal1","id":"late"})
+        )
+        .is_err()
     );
     let recovered = desk
         .tool(&worker, "check_messages", json!({"recover":message}))

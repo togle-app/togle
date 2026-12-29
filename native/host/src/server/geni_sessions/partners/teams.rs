@@ -1,0 +1,300 @@
+use super::*;
+use togle_session::teams::{Candidate, Context as TaskContext, Goal, GoalMail, Setup, Stage, Team};
+
+impl Host {
+    fn available_member(&mut self, session: u64) -> Result<bool> {
+        let groups = self.groups.read()?.clone();
+        Ok(self.stands(&groups, session)
+            && !self.profile_hidden(session)
+            && !crate::server::active_sessions(&self.jobs).contains(&session))
+    }
+
+    pub(super) fn setup(&mut self, session: u64) -> Result<Setup> {
+        let groups = self.groups.read()?.clone();
+        let mut setup = Setup::default();
+        let ids: std::collections::BTreeSet<_> = self
+            .cli
+            .keys()
+            .copied()
+            .chain(self.saved.iter().map(|row| row.id))
+            .collect();
+        for id in ids {
+            if !self.available_member(id)? {
+                continue;
+            }
+            let Some(known) = self.known_here(&groups, id) else {
+                continue;
+            };
+            let j = self.cli.get(&id);
+            setup.candidates.push(Candidate {
+                session: id,
+                title: known.agent.title,
+                account: known.agent.account,
+                provider: known.agent.provider,
+                running: known.running,
+                tools: j.is_some_and(|j| j.accepts_agent_mail()),
+                attached: j.is_some_and(|j| j.has_pickup()),
+                enabled: self.leading.partners.book.automatic(id)?,
+            });
+        }
+        let book = &mut self.leading.partners.book;
+        setup.teams = book
+            .teams()?
+            .iter()
+            .filter(|t| t.member(session).is_some())
+            .cloned()
+            .collect();
+        setup.goals = book
+            .goals()?
+            .iter()
+            .rev()
+            .filter(|g| setup.teams.iter().any(|t| t.id == g.team))
+            .take(64)
+            .cloned()
+            .collect();
+        Ok(setup)
+    }
+
+    pub(super) fn save_local_team(&mut self, team: Team, automatic: bool) -> Result<Response> {
+        let mut enable = Vec::new();
+        for m in &team.members {
+            ensure!(self.available_member(m.session)?, GONE);
+            if automatic
+                && self
+                    .record(m.session)
+                    .and_then(|(s, _)| s.cli)
+                    .is_some_and(|p| p.provider == togle_session::Provider::Codex)
+            {
+                enable.push(m.session);
+            }
+        }
+        self.leading.partners.book.save_team(team, &enable)?;
+        Ok(Response::Done)
+    }
+
+    pub(super) fn start_local_goal(
+        &mut self,
+        team: String,
+        revision: u64,
+        id: String,
+        text: String,
+    ) -> Result<Response> {
+        let roster = self.roster(&team)?;
+        for m in roster.members {
+            ensure!(self.available_member(m.session)?, GONE);
+        }
+        for g in self.leading.partners.book.goals()?.to_vec() {
+            if g.stage.open() && g.id != id {
+                ensure!(
+                    self.roster(&g.team)?.leader().map(|m| m.session)
+                        != self.roster(&team)?.leader().map(|m| m.session),
+                    "This lead already has an active goal."
+                );
+            }
+        }
+        self.leading.partners.book.start_goal(Goal {
+            id,
+            team,
+            revision,
+            text: clean(&text),
+            stage: Stage::Pending,
+        })?;
+        Ok(Response::Done)
+    }
+
+    fn roster(&mut self, id: &str) -> Result<Team> {
+        self.leading
+            .partners
+            .book
+            .teams()?
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .context("Unknown team.")
+    }
+
+    pub(super) fn goal_wakes(&mut self) -> Result<Vec<(u64, Goal)>> {
+        let mut pending = Vec::new();
+        for g in self.leading.partners.book.goals()?.to_vec() {
+            if !matches!(g.stage, Stage::Pending | Stage::Signalled) {
+                continue;
+            }
+            let team = self.roster(&g.team)?;
+            let lead = team.leader().context(GONE)?.session;
+            if self.available_member(lead)? && self.leading.partners.book.automatic(lead)? {
+                pending.push((lead, g));
+            }
+        }
+        Ok(pending)
+    }
+
+    pub(super) fn unconfirmed_goals(&mut self, me: u64) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        for g in self.leading.partners.book.goals()?.to_vec() {
+            if g.stage == Stage::Offered
+                && self
+                    .roster(&g.team)?
+                    .leader()
+                    .is_some_and(|m| m.session == me)
+            {
+                ids.push(g.id);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn goal_status(
+        &mut self,
+        me: u64,
+        goal: String,
+        recover: bool,
+        confirm: bool,
+    ) -> Result<Answer> {
+        ensure!(
+            !(recover && confirm)
+                && !self.leading.partners.book.off()?
+                && self.available_member(me)?,
+            UNKNOWN_MESSAGE
+        );
+        let g = self
+            .leading
+            .partners
+            .book
+            .goals()?
+            .iter()
+            .find(|g| g.id == goal)
+            .cloned()
+            .context(UNKNOWN_MESSAGE)?;
+        let t = self.roster(&g.team)?;
+        let lead = t
+            .leader()
+            .filter(|m| m.session == me)
+            .context(UNKNOWN_MESSAGE)?;
+        let entry = if recover {
+            ensure!(
+                g.stage == Stage::Offered && self.cli.get(&me).is_some_and(|j| j.agent_can_read()),
+                UNKNOWN_MESSAGE
+            );
+            Some(Self::goal_entry(&t, lead, g.clone()))
+        } else {
+            None
+        };
+        let stage = if confirm {
+            self.leading
+                .partners
+                .book
+                .transition(std::slice::from_ref(&goal), Stage::Confirmed)?;
+            Stage::Confirmed
+        } else {
+            g.stage
+        };
+        Ok(Answer::GoalState { goal, stage, entry })
+    }
+
+    fn goal_entry(t: &Team, lead: &togle_session::teams::Member, g: Goal) -> GoalMail {
+        GoalMail {
+            context: TaskContext {
+                team: g.team,
+                revision: g.revision,
+                goal: g.id,
+                member: lead.clone(),
+            },
+            text: g.text,
+            members: t
+                .members
+                .iter()
+                .map(|m| (name(&Key::here(m.session)), m.role.clone(), m.level))
+                .collect(),
+        }
+    }
+
+    pub(super) fn offer_goals(&mut self, me: u64) -> Result<Vec<GoalMail>> {
+        let mut rows = Vec::new();
+        if self.leading.partners.book.off()? || !self.available_member(me)? {
+            return Ok(rows);
+        }
+        for g in self.leading.partners.book.goals()?.to_vec() {
+            if !matches!(g.stage, Stage::Pending | Stage::Signalled) {
+                continue;
+            }
+            let t = self.roster(&g.team)?;
+            let lead = t.leader().context(GONE)?;
+            if lead.session != me {
+                continue;
+            }
+            if !self.cli.get(&me).is_some_and(|j| j.agent_can_read()) {
+                continue;
+            }
+            rows.push(Self::goal_entry(&t, lead, g));
+            break;
+        }
+        self.leading.partners.book.transition(
+            &rows
+                .iter()
+                .map(|g| g.context.goal.clone())
+                .collect::<Vec<_>>(),
+            Stage::Offered,
+        )?;
+        Ok(rows)
+    }
+
+    pub(super) fn finish_goal(&mut self, me: u64, id: String) -> Result<Answer> {
+        let g = self
+            .leading
+            .partners
+            .book
+            .goals()?
+            .iter()
+            .find(|g| g.id == id)
+            .cloned()
+            .context(UNKNOWN_MESSAGE)?;
+        ensure!(
+            self.roster(&g.team)?
+                .leader()
+                .is_some_and(|m| m.session == me)
+                && self.available_member(me)?,
+            UNKNOWN_MESSAGE
+        );
+        self.leading
+            .partners
+            .book
+            .transition(std::slice::from_ref(&id), Stage::Finished)?;
+        Ok(Answer::Confirmed { message: id })
+    }
+
+    pub(super) fn edge(&mut self, id: &str, from: u64, to: u64, root: bool) -> Result<TaskContext> {
+        let g = self
+            .leading
+            .partners
+            .book
+            .goals()?
+            .iter()
+            .find(|g| g.id == id && g.stage == Stage::Confirmed)
+            .cloned()
+            .context("Confirm the goal before delegating.")?;
+        let t = self.roster(&g.team)?;
+        ensure!(
+            !self.leading.partners.book.off()?
+                && self.available_member(from)?
+                && self.available_member(to)?,
+            GONE
+        );
+        ensure!(
+            !root
+                || t.member(from)
+                    .zip(t.leader())
+                    .is_some_and(|(a, b)| a.level == b.level),
+            "Only a lead can start a task."
+        );
+        ensure!(
+            t.downward(from, to),
+            "Delegate only to larger level numbers in this team. Peers can discuss."
+        );
+        Ok(TaskContext {
+            goal: g.id,
+            team: g.team,
+            revision: g.revision,
+            member: t.member(to).context(GONE)?.clone(),
+        })
+    }
+}
