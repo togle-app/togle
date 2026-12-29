@@ -17,6 +17,35 @@ impl Book {
 }
 
 #[test]
+fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
+    let mut desk = Desk::new();
+    let book = &mut desk.book;
+    let mut ids = BTreeSet::new();
+    for i in [1, 2] {
+        let mut mail = letter(i, i, 3, "Read", 0);
+        mail.receipt = Receipt::Waiting;
+        ids.insert(mail.id.clone());
+        book.add_for_tool(mail, "one", Wake::Quiet)?;
+    }
+    book.set_automatic(3, true)?;
+    assert!(book.signal_batch(4, &ids).is_err());
+    book.signal_batch(3, &ids)?;
+    *book = Book::new(&book.root);
+    assert!(book.automatic(3)?);
+    assert!(book.signal_batch(3, &ids).is_err());
+    assert!(
+        book.open()?
+            .iter()
+            .all(|k| k.signalled && !k.offered && k.letter.receipt == Receipt::Waiting)
+    );
+    book.offer(3, &ids)?;
+    book.set_automatic(3, false)?;
+    assert!(!book.automatic(3)?);
+    assert!(book.signal_batch(3, &ids).is_err());
+    Ok(())
+}
+
+#[test]
 fn reply_metadata_is_bounded_private_and_removed_with_its_endpoints() -> Result<()> {
     let mut desk = Desk::new();
     let book = &mut desk.book;
@@ -68,6 +97,7 @@ fn reply_routes_have_per_direction_and_total_limits() {
         change: 1,
         left: false,
         mailbox_only: false,
+        signalled: false,
         offered: false,
         ready: false,
         membership: None,
@@ -397,6 +427,7 @@ fn trimming_history_preserves_pending_replies_and_remembers_paired_ids() {
             change: id,
             left: false,
             mailbox_only: false,
+            signalled: false,
             offered: false,
             ready: false,
             wake: Wake::Legacy,
@@ -580,6 +611,7 @@ fn a_continuous_reply_chain_can_outgrow_the_retained_history() {
             change: id,
             left: false,
             mailbox_only: false,
+            signalled: false,
             offered: false,
             ready: false,
             wake: Wake::Legacy,

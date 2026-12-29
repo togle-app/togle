@@ -157,6 +157,76 @@ impl Journal {
             && state.waiting().all(|row| row.by_session())
     }
 
+    pub(crate) fn bridge_pid(&self) -> Option<u32> {
+        let pickup = self.tools.get()?.pickup.lock().unwrap();
+        match pickup.as_ref() {
+            Some(server) => server.pid(),
+            None => Some(self.session.pid),
+        }
+    }
+
+    pub(crate) fn has_pickup(&self) -> bool {
+        self.tools.get().is_some_and(|t| {
+            t.pickup
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|s| s.pid().is_some())
+        })
+    }
+
+    fn mail_revision(&self) -> Option<u64> {
+        if !self.accepts_agent_mail() || self.port.ended() {
+            return None;
+        }
+        let revision = self.check_update_idle().ok()?;
+        let state = self.state.try_lock().ok()?;
+        let usage = state.archive.progress.usage();
+        if state.was_stopped(&self.port)
+            || state.requests.asks()
+            || state.requests.yolo().enabled
+            || [usage.primary, usage.secondary]
+                .into_iter()
+                .flatten()
+                .any(|window| window.used_percent >= 100)
+        {
+            return None;
+        }
+        Some(revision)
+    }
+
+    pub(crate) fn ready_for_mail(&self) -> Option<crate::codex::mail::Ready> {
+        self.mail_revision()?;
+        let saved = self.state.try_lock().ok()?.archive.resume.clone()?;
+        let session = self.session.clone();
+        self.tools
+            .get()?
+            .pickup
+            .lock()
+            .unwrap()
+            .as_mut()?
+            .poll(move || saved.verify(&session))
+    }
+
+    pub(crate) fn signal_mail(&self, ready: crate::codex::mail::Ready) -> Result<()> {
+        let revision = self
+            .mail_revision()
+            .ok_or_else(|| anyhow::anyhow!("The agent is busy"))?;
+        let state = self
+            .state
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("The agent is busy"))?;
+        anyhow::ensure!(
+            state.archive.draft.text.is_empty()
+                && state.archive.draft.images.is_empty()
+                && state.archive.draft.quote.is_none()
+                && !state.requests.asks()
+                && !state.was_stopped(&self.port),
+            "The agent is busy"
+        );
+        self.port.at_idle_prompt(revision, || ready.signal())
+    }
+
     /// Whether a key is the one that this very agent got.
     pub(crate) fn holds(&self, key: &str) -> bool {
         !self.port.ended() && self.tools.get().is_some_and(|tools| tools.fits(key))

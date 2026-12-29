@@ -48,6 +48,8 @@ pub(crate) struct Told {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Rights {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    automatic: BTreeSet<u64>,
     format: u8,
     grants: Vec<Grant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -97,6 +99,9 @@ pub(crate) struct Kept {
     /// Persist this with the letter so that a restart cannot change the route.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mailbox_only: bool,
+    /// Written before the first provider request. Never cleared by restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signalled: bool,
     /// Included in a tool response that might never have reached the caller.
     /// Keep the letter open until explicit confirmation or a matching reply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -117,6 +122,16 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
+    pub fn can_signal(&self) -> bool {
+        (self.mailbox_only || self.wake == Wake::Quiet)
+            && !self.offered
+            && !self.signalled
+            && !self.left
+            && !self.letter.only_receipt
+            && self.letter.to.key.host.is_none()
+            && self.letter.receipt == Receipt::Waiting
+    }
+
     /// Its sender runs on this computer.
     pub fn sent_by(&self, session: u64) -> bool {
         self.letter.from.key == Key::here(session)
@@ -379,6 +394,19 @@ impl Book {
         Ok(self.rights()?.off)
     }
 
+    pub fn automatic(&mut self, session: u64) -> Result<bool> {
+        Ok(self.rights()?.automatic.contains(&session))
+    }
+    pub fn set_automatic(&mut self, session: u64, on: bool) -> Result<()> {
+        let mut rights = self.rights()?.clone();
+        if on {
+            rights.automatic.insert(session);
+        } else {
+            rights.automatic.remove(&session);
+        }
+        self.keep_rights(rights)
+    }
+
     pub fn turn(&mut self, on: bool) -> Result<()> {
         let rights = self.rights()?.clone();
         self.keep_rights(Rights { off: !on, ..rights })
@@ -445,8 +473,9 @@ impl Book {
         let is_gone = |key: &Key| key.host.is_none() && gone.contains(&key.session);
         let hit = |grant: &Grant| is_gone(&grant.from.key) || is_gone(&grant.to.key);
         let retired = |route: &ReplyRoute| is_gone(&route.from.key) || is_gone(&route.to.key);
-        if self.rights()?.grants.iter().any(hit) {
+        if self.rights()?.grants.iter().any(hit) || !self.rights()?.automatic.is_disjoint(gone) {
             let mut rights = self.rights()?.clone();
+            rights.automatic.retain(|id| !gone.contains(id));
             rights.grants.retain(|grant| !hit(grant));
             self.keep_rights(rights)?;
         } else if gone.is_empty() || !self.all()?.routes.iter().any(retired) {
@@ -717,6 +746,7 @@ impl Book {
             change: all.change,
             left: false,
             mailbox_only,
+            signalled: false,
             offered: false,
             wake,
             membership,
@@ -770,6 +800,24 @@ impl Book {
         all.change = next;
         self.keep_letters(all)?;
         Ok(true)
+    }
+
+    pub fn signal_batch(&mut self, session: u64, ids: &BTreeSet<String>) -> Result<()> {
+        ensure!(!ids.is_empty(), "No messages");
+        let mut all = self.all()?.clone();
+        let mut count = 0;
+        for kept in &mut all.letters {
+            if ids.contains(&kept.letter.id) {
+                ensure!(
+                    kept.can_signal() && kept.sent_to(session),
+                    "Mailbox changed before automatic pickup"
+                );
+                kept.signalled = true;
+                count += 1;
+            }
+        }
+        ensure!(count == ids.len(), "Missing message");
+        self.keep_letters(all)
     }
 
     /// Commit the whole response before handing it to the bridge. A failed

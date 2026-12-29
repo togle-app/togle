@@ -63,6 +63,8 @@ pub(crate) struct Tools {
     pub(super) connected: AtomicBool,
     #[cfg(feature = "geni-api")]
     pub(super) checked: AtomicBool,
+    #[cfg(feature = "geni-api")]
+    pub(super) pickup: Mutex<Option<crate::codex::mail::Pickup>>,
     digest: [u8; 32],
     #[cfg(feature = "geni-api")]
     pub(super) hinted: Mutex<Option<String>>,
@@ -144,6 +146,8 @@ impl Tools {
         };
         Ok(Some(Handed {
             tools: Self {
+                #[cfg(feature = "geni-api")]
+                pickup: Mutex::default(),
                 digest: digest(&key.0),
                 #[cfg(feature = "geni-api")]
                 connected: AtomicBool::new(false),
@@ -172,6 +176,8 @@ impl Tools {
 
     /// The agent has ended. A new start gets a file of its own.
     pub(super) fn clear(&self) {
+        #[cfg(feature = "geni-api")]
+        self.pickup.lock().unwrap().take();
         if let Some(file) = self.file.lock().unwrap().take() {
             let _ = fs::remove_file(file);
         }

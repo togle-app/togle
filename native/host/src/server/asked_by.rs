@@ -275,11 +275,13 @@ impl Line {
             let chain = program(stream).map(commands::above).unwrap_or_default();
             let allowed = host.lock().unwrap().cli.values().any(|journal| {
                 journal.holds(&ask.key.0)
-                    && bridge_of(
-                        &chain,
-                        journal.session.pid,
-                        journal.session.cli.as_ref().map(|p| p.provider),
-                    )
+                    && journal.bridge_pid().is_some_and(|root| {
+                        bridge_of(
+                            &chain,
+                            root,
+                            journal.session.cli.as_ref().map(|p| p.provider),
+                        )
+                    })
             });
             if !allowed {
                 return Err(Box::new(Reply::Error(togle_session::collab::NO_KEY.into())));

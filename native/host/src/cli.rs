@@ -1507,7 +1507,49 @@ impl Ready {
             .then(|| tools::Tools::open(root, provider))
             .flatten();
         if let Some(handed) = &handed {
-            tools::join(provider, &mut args, &handed.arguments);
+            // Remote mode changes the CLI transport. Only a person's explicit
+            // choice on an ordinary, verified Continue may select it.
+            #[cfg(feature = "geni-api")]
+            let remote = provider == Provider::Codex
+                && args.len() == 3
+                && args[0] == "--no-daemon"
+                && args[1] == "resume"
+                && record.session.imported.is_none()
+                && !record.session.account_agent
+                && record.session.background_job.is_none()
+                && record
+                    .resume
+                    .as_ref()
+                    .is_some_and(|r| !r.found && !r.account && r.original_header.is_none())
+                && crate::geni::collab::Book::new(root)
+                    .automatic(id)
+                    .unwrap_or(false);
+            #[cfg(not(feature = "geni-api"))]
+            let attached = false;
+            #[cfg(feature = "geni-api")]
+            let mut attached = false;
+            #[cfg(feature = "geni-api")]
+            if remote
+                && let Some(saved) = &record.resume
+                && let Ok(file) = saved.file()
+                && let Ok(server) = crate::codex::mail::Pickup::launch(
+                    &program,
+                    &account.home,
+                    &folder,
+                    &saved.thread,
+                    &file,
+                    &handed.arguments,
+                    &handed.key,
+                )
+            {
+                server.verify_profile(&account)?;
+                args.splice(0..1, ["--remote".to_owned(), server.address()]);
+                *handed.tools.pickup.lock().unwrap() = Some(server);
+                attached = true;
+            }
+            if !attached {
+                tools::join(provider, &mut args, &handed.arguments);
+            }
         }
         let hearing = if attaching || held {
             requests::Hearing::terminal_only(record.next_review)
@@ -1515,7 +1557,10 @@ impl Ready {
             requests::Hearing::open(root, provider, &folder, record.next_review)
         };
         args.extend(hearing.arguments());
-        let key = handed.as_ref().map(|handed| &handed.key);
+        let key = handed
+            .as_ref()
+            .filter(|_| args.first().is_none_or(|a| a != "--remote"))
+            .map(|handed| &handed.key);
         let mut process = Process::spawn_agent(id, program, args, folder, agent, key)?;
         process.session.imported = record.session.imported.clone();
         process.session.label = record

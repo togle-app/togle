@@ -258,6 +258,34 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
             };
             rows = rows.kid(small(p, note));
         }
+        if !sharing && view.tools {
+            let detail = match (view.automatic, view.attached) {
+                (Some(true), true) => {
+                    "Automatic pickup waits for a verified idle prompt. Stop, drafts and approvals take priority."
+                }
+                (Some(true), false) => {
+                    "Mailbox only. Continue a saved conversation with a supported Codex build to enable idle pickup."
+                }
+                _ => "Messages wait for the agent to check its mailbox. No reminders are typed.",
+            };
+            rows = rows.kid(small(p, detail));
+            if let Some(on) = view.automatic {
+                let label = if on {
+                    "Pause automatic pickup"
+                } else {
+                    "Enable automatic pickup"
+                };
+                rows = rows.kid(row().kid(btn(p, Look::Soft, label).on(Press::Request(
+                    Request::Automatic {
+                        session: view.session,
+                        enabled: !on,
+                    },
+                ))));
+                if !on {
+                    rows=rows.kid(small(p,"Applies on Continue with Codex 0.180.0. Automatic turns use account allowance."));
+                }
+            }
+        }
         if let Some(key) = selected {
             let paired = view
                 .partners

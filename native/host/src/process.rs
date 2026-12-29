@@ -435,6 +435,23 @@ impl Process {
 }
 
 impl AgentPort {
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn at_idle_prompt(
+        &self,
+        observed: u64,
+        send: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let output = self.transcript.lock().unwrap();
+        anyhow::ensure!(
+            output.still(observed)
+                && !output.chat_write
+                && !output.stopped
+                && output.exit_code.is_none(),
+            "The prompt changed"
+        );
+        send()
+    }
+
     pub(crate) fn reserve_chat(&self) -> Result<ChatWrite> {
         let mut output = self.transcript.lock().unwrap();
         anyhow::ensure!(

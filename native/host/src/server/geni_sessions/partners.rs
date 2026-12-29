@@ -107,6 +107,8 @@ fn sent(kept: &Kept, host: &Host) -> Sent {
             "Pickup was attempted. The recipient has not confirmed the response. Do not resend.".into(),
         ),
         Receipt::Waiting if kept.letter.only_receipt => Some("Available through check_messages. This receipt does not wake the other session.".into()),
+        Receipt::Waiting if kept.signalled => Some("Automatic pickup was attempted. Waiting for the agent to check messages. No automatic retry.".into()),
+        Receipt::Waiting if kept.letter.to.key.host.is_none() && host.cli.get(&kept.letter.to.key.session).is_some_and(|j|j.has_pickup()) => Some("Queued for check_messages. Automatic pickup requires an idle prompt and enabled pickup.".into()),
         Receipt::Waiting if kept.mailbox_only => Some(QUIET.into()),
         Receipt::Waiting if kept.wake == Wake::Prompted => Some("The reminder reached the terminal. The receiving agent can call check_messages to read it.".into()),
         Receipt::Waiting if kept.wake == Wake::Unconfirmed => Some("The reminder was not confirmed. The receiving agent can call check_messages without a resend.".into()),
@@ -832,6 +834,52 @@ impl Host {
         let _ = self.settle_letters();
         #[cfg(feature = "reach-setup")]
         let _ = self.tick_far();
+        let _ = self.pickup_waiting();
+    }
+
+    fn pickup_waiting(&mut self) -> Result<()> {
+        if crate::server::staged()
+            || self.control.rests().is_some()
+            || self.leading.partners.book.off()?
+        {
+            return Ok(());
+        }
+        let mut pending: BTreeMap<u64, std::collections::BTreeSet<String>> = BTreeMap::new();
+        let mut uncertain = std::collections::BTreeSet::new();
+        for kept in self.leading.partners.book.open()? {
+            let session = kept.letter.to.key.session;
+            if kept.letter.to.key.host.is_some()
+                || !self.cli.get(&session).is_some_and(|j| j.has_pickup())
+            {
+                continue;
+            }
+            if kept.offered || kept.signalled {
+                uncertain.insert(session);
+                continue;
+            }
+            if kept.can_signal()
+                && self.leading.partners.book.automatic(session)?
+                && self.can_collect(&kept)?
+                && self.writes_here(&kept.letter.from.key)? == Some(true)
+            {
+                pending.entry(session).or_default().insert(kept.letter.id);
+            }
+        }
+        for (session, ids) in pending {
+            if uncertain.contains(&session) || self.profile_hidden(session) {
+                continue;
+            }
+            let Some(ready) = self.cli.get(&session).and_then(|j| j.ready_for_mail()) else {
+                continue;
+            };
+            // Fresh eligibility above, checked under the host lock. Persist
+            // uncertainty first. A crash at either boundary cannot retry.
+            self.leading.partners.book.signal_batch(session, &ids)?;
+            if !crate::server::staged() {
+                let _ = self.cli[&session].signal_mail(ready);
+            }
+        }
+        Ok(())
     }
 
     fn can_collect(&mut self, kept: &Kept) -> Result<bool> {
@@ -1070,6 +1118,20 @@ impl Host {
                 Ok(Response::Done)
             }
             Request::Decide { message, send } => self.decide(&message, send),
+            Request::Automatic { session, enabled } => {
+                let groups = self.groups.read()?.clone();
+                ensure!(
+                    self.stands(&groups, session)
+                        && self.cli.get(&session).is_some_and(|j| j
+                            .session
+                            .cli
+                            .as_ref()
+                            .is_some_and(|p| p.provider == togle_session::Provider::Codex)),
+                    GONE
+                );
+                self.leading.partners.book.set_automatic(session, enabled)?;
+                Ok(Response::Done)
+            }
             Request::Tools { on } => {
                 let book = &mut self.leading.partners.book;
                 if let Some(on) = on {
@@ -1226,6 +1288,15 @@ impl Host {
         let cli = self.record(session).and_then(|(row, _)| row.cli);
         Ok(View {
             session,
+            automatic: if cli
+                .as_ref()
+                .is_some_and(|p| p.provider == togle_session::Provider::Codex)
+            {
+                Some(self.leading.partners.book.automatic(session)?)
+            } else {
+                None
+            },
+            attached: journal.is_some_and(|j| j.has_pickup()),
             mailbox: journal.map(|j| j.mailbox()).unwrap_or_default(),
             tools: journal.is_some_and(|j| j.accepts_agent_mail()),
             no_tools: cli.is_none_or(|cli| crate::cli::tools::adapter(cli.provider).is_none()),

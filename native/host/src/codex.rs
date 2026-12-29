@@ -1,5 +1,7 @@
 mod control_socket;
 mod conversation;
+#[cfg(feature = "geni-api")]
+pub(crate) mod mail;
 use control_socket::ControlSocket;
 #[cfg(feature = "reach-setup")]
 pub(crate) mod device_login;

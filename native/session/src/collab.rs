@@ -516,6 +516,11 @@ pub struct View {
     /// Its CLI takes no tools at all.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub no_tools: bool,
+    /// A local preference, distinct from an attached, live control socket.
+    #[serde(default)]
+    pub automatic: Option<bool>,
+    #[serde(default)]
+    pub attached: bool,
     #[serde(default)]
     pub mailbox: Mailbox,
     /// A Geni session. Its settings say which sessions it uses.
@@ -556,7 +561,14 @@ pub enum Request {
         right: Option<Right>,
     },
     /// Decides about a message that waits for a person.
-    Decide { message: String, send: bool },
+    Decide {
+        message: String,
+        send: bool,
+    },
+    Automatic {
+        session: u64,
+        enabled: bool,
+    },
     /// Whether new agents of this computer get the tools. Without `on` it only
     /// says how it is.
     Tools {
