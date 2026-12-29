@@ -58,6 +58,12 @@ fn interrupted_input() -> egui::Id {
     egui::Id::new("paired-terminal-interrupted-input")
 }
 
+/// Last known paired desktop pane dimensions so switching sessions opens at
+/// the final grid size immediately without a tiny-box flash or resize blink.
+fn paired_pane_size_id() -> egui::Id {
+    egui::Id::new("paired-desktop-pane-size")
+}
+
 pub(super) trait TerminalClient {
     fn generation(&self) -> u64;
     fn call(&mut self, action: Action) -> std::io::Result<Reply>;
@@ -133,6 +139,8 @@ struct Pane {
     earlier: bool,
     /// The columns and rows that fill the pane.
     size: Option<(u16, u16)>,
+    /// The initial size sent with `OpenPairedTerminal`, if any.
+    opening_size: Option<(u16, u16)>,
     /// The last pane size reported to the host via `Fit`.
     reported_size: Option<(u16, u16)>,
     /// Whether the currently in-flight ticket is a `Fit` report.
@@ -408,6 +416,7 @@ impl Pane {
         self.told = 0;
         self.files = None;
         self.can_fit = false;
+        self.opening_size = None;
         self.reported_size = None;
         self.editing_fit = false;
         self.helps = false;
@@ -577,11 +586,16 @@ impl Pane {
                 canvas::after(ctx, left);
                 return found;
             }
+            let open_size = self
+                .size
+                .or_else(|| ctx.data(|d| d.get_temp::<(u16, u16)>(paired_pane_size_id())));
+            self.opening_size = open_size;
             Action::OpenPairedTerminal {
                 device: session.device.to_owned(),
                 task: session.task.to_owned(),
                 pane: pane.map(str::to_owned),
                 live: true,
+                size: open_size,
             }
         } else {
             return found;
@@ -689,6 +703,7 @@ impl Pane {
             opens && self.screen.frame.is_some() && self.scroll.is_some_and(|rows| rows > 0);
         if opens {
             self.reopen = None;
+            self.reported_size = self.opening_size.take();
             self.live.on = view.live;
             self.ahead = Ahead::default();
             self.told = 0;
@@ -942,6 +957,8 @@ impl Pane {
             let grid = egui::UiBuilder::new().max_rect(touched.room);
             let size = canvas::fit(&ui.new_child(grid), true);
             self.size = Some(size);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(paired_pane_size_id(), size));
             if touched.rests
                 && self.can_fit
                 && !self.read_only

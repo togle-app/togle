@@ -155,6 +155,7 @@ impl Reads {
         task: String,
         pane: Option<String>,
         live: bool,
+        size: Option<(u16, u16)>,
     ) -> Result<Reply> {
         ensure!(
             (1..=200).contains(&task.len()) && !task.chars().any(char::is_control),
@@ -165,6 +166,9 @@ impl Reads {
         if live {
             // This computer puts each screen together from what changed.
             request["changes"] = json!(CHANGES);
+        }
+        if let Some((cols, rows)) = size {
+            request["size"] = json!({"cols": cols, "rows": rows});
         }
         if let Some(pane) = pane {
             ensure!(valid_pane(&pane), "Invalid split");

@@ -405,18 +405,11 @@ impl Live {
         } else {
             None
         };
-        if !self.sending() {
-            if self.input.is_some() {
-                self.outbox
-                    .hide(&mut self.input, self.session, false, |action| {
-                        self.client.call(action)
-                    })?;
-            }
-            if self.grid.take().is_some() {
-                let _ = self.client.call(Action::ClearGrid {
-                    session: self.session,
-                });
-            }
+        if !self.sending() && self.input.is_some() {
+            self.outbox
+                .hide(&mut self.input, self.session, false, |action| {
+                    self.client.call(action)
+                })?;
         }
         Ok(note)
     }

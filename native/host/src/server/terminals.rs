@@ -28,47 +28,35 @@ pub(crate) struct Hold {
     pub next_input: u64,
     /// Preferred grid of the local desktop window viewing this terminal.
     local_grid: Option<(u64, (u16, u16))>,
-    /// Preferred grids of active paired desktop viewers (`Weak` drops when closed).
-    paired_grids: Vec<(std::sync::Weak<()>, (u16, u16))>,
+    /// Sticky preferred grids of paired desktop devices, keyed by device id.
+    /// Kept across tab switches so reopening a session never flashes or blinks.
+    paired_grids: BTreeMap<String, (u16, u16)>,
 }
 
 impl Hold {
-    fn prune_paired(&mut self) {
-        self.paired_grids.retain(|(weak, _)| weak.strong_count() > 0);
-    }
-
     pub fn set_local_grid(&mut self, client: u64, size: (u16, u16)) -> (u16, u16) {
         self.local_grid = Some((client, size));
         self.target_size().unwrap_or(size)
     }
 
-    pub fn clear_local_grid(&mut self, client: u64) -> Option<(u16, u16)> {
+    pub fn clear_local_grid(&mut self, client: u64) {
         if self.local_grid.is_some_and(|(id, _)| id == client) {
             self.local_grid = None;
-            self.target_size()
-        } else {
-            None
         }
     }
 
     #[cfg(feature = "reach-setup")]
-    pub fn set_paired_grid(&mut self, lease: &Arc<()>, size: (u16, u16)) -> (u16, u16) {
-        self.prune_paired();
-        let ptr = Arc::as_ptr(lease);
-        if let Some((_, existing)) = self
-            .paired_grids
-            .iter_mut()
-            .find(|(weak, _)| weak.as_ptr() == ptr)
-        {
-            *existing = size;
-        } else {
-            self.paired_grids.push((Arc::downgrade(lease), size));
-        }
+    pub fn set_paired_grid(&mut self, device: &str, size: (u16, u16)) -> (u16, u16) {
+        self.paired_grids.insert(device.to_owned(), size);
         self.target_size().unwrap_or(size)
     }
 
-    pub fn target_size(&mut self) -> Option<(u16, u16)> {
-        self.prune_paired();
+    #[cfg(feature = "reach-setup")]
+    pub fn remove_paired_grid(&mut self, device: &str) {
+        self.paired_grids.remove(device);
+    }
+
+    pub fn target_size(&self) -> Option<(u16, u16)> {
         let mut max_cols = 0u16;
         let mut max_rows = 0u16;
         let mut any = false;
@@ -76,7 +64,7 @@ impl Hold {
             .local_grid
             .map(|(_, size)| size)
             .into_iter()
-            .chain(self.paired_grids.iter().map(|(_, size)| *size))
+            .chain(self.paired_grids.values().copied())
         {
             any = true;
             max_cols = max_cols.max(cols);
@@ -378,10 +366,7 @@ impl Terminals {
                     .map(|()| Reply::Ok)
             }
             Action::ClearGrid { .. } => {
-                let target = row.hold.lock().unwrap().clear_local_grid(client);
-                if let Some((cols, rows)) = target {
-                    let _ = row.line.resize(cols, rows);
-                }
+                row.hold.lock().unwrap().clear_local_grid(client);
                 Ok(Reply::Ok)
             }
             _ => return None,
@@ -780,17 +765,16 @@ mod tests {
         let terminals = Terminals::default();
         let process = terminal(7)?;
         let entry = terminals.enter(&process, None);
-        let paired_lease = Arc::new(());
         {
             let mut hold = entry.hold();
             assert_eq!(hold.set_local_grid(1, (105, 30)), (105, 30));
             #[cfg(feature = "reach-setup")]
             {
-                assert_eq!(hold.set_paired_grid(&paired_lease, (190, 45)), (190, 45));
-                // Smaller local update never shrinks below the active paired desktop.
+                assert_eq!(hold.set_paired_grid("win-pc", (190, 45)), (190, 45));
+                // Smaller local update never shrinks below the sticky paired desktop.
                 assert_eq!(hold.set_local_grid(1, (110, 32)), (190, 45));
-                // Dropping the paired lease settles back to the local desktop size.
-                drop(paired_lease);
+                // Revoking the paired device removes its sticky grid passively.
+                hold.remove_paired_grid("win-pc");
                 assert_eq!(hold.target_size(), Some((110, 32)));
             }
         }

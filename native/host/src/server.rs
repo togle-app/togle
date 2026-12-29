@@ -630,6 +630,7 @@ impl Host {
                     for device in changed {
                         self.device_control.clear(&device);
                         self.device_terminals.clear(&device);
+                        self.clear_paired_grids(&device);
                         self.paired_geni.revoke(&device);
                         #[cfg(feature = "geni-api")]
                         self.geni.revoke_goals(&device);
@@ -1804,10 +1805,7 @@ impl Host {
                 if let Some(state) = self.sessions.get(&session)
                     && !state.process.ended()
                 {
-                    let target = state.entry.hold().clear_local_grid(client);
-                    if let Some((cols, rows)) = target {
-                        let _ = state.process.resize(cols, rows);
-                    }
+                    state.entry.hold().clear_local_grid(client);
                 }
                 Ok(Reply::Ok)
             }
@@ -2032,6 +2030,7 @@ impl Host {
             }
             self.device_control.clear(&device);
             self.device_terminals.clear(&device);
+            self.clear_paired_grids(&device);
             self.device_access_changed(&device);
             self.device_setup()
         }
@@ -3689,18 +3688,11 @@ pub fn serve(path: &Path) -> io::Result<()> {
                     let _saves = save::Scope::open();
                     let mut state = host.lock().unwrap();
                     for session in state.sessions.values() {
-                        let target = {
-                            let mut hold = session.entry.hold();
-                            if hold.owner == Some(client) {
-                                hold.owner = None;
-                            }
-                            hold.clear_local_grid(client)
-                        };
-                        if !session.process.ended()
-                            && let Some((cols, rows)) = target
-                        {
-                            let _ = session.process.resize(cols, rows);
+                        let mut hold = session.entry.hold();
+                        if hold.owner == Some(client) {
+                            hold.owner = None;
                         }
+                        hold.clear_local_grid(client);
                     }
                     state.connected -= 1;
                     state.windows.disconnect(client);

@@ -26,11 +26,19 @@ impl Host {
         if standing.is_ok_and(|standing| !standing.has(device)) {
             self.device_control.clear(device);
             self.device_terminals.clear(device);
+            self.clear_paired_grids(device);
             self.paired_geni.revoke(device);
             #[cfg(feature = "geni-api")]
             self.geni.revoke_goals(device);
         }
         self.check_device_work();
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub(super) fn clear_paired_grids(&self, device: &str) {
+        for session in self.sessions.values() {
+            session.entry.hold().remove_paired_grid(device);
+        }
     }
 
     /// The clock asks this too, because a device also leaves the group

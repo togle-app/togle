@@ -253,6 +253,9 @@ pub enum Action {
         /// This window can follow a terminal that sends its screens.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         live: bool,
+        /// Initial desktop pane size so the PTY opens at the final grid with no flash.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<(u16, u16)>,
     },
     PairedTerminal {
         handle: u64,

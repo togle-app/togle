@@ -230,10 +230,12 @@ impl Host {
         for view in self.device_terminals.views() {
             let Some(pass) = book.trusted(&view.device, now) else {
                 self.device_terminals.left(&view);
+                self.clear_paired_grids(&view.device);
                 continue;
             };
             let Some(folder) = SharedFolder::for_peer(book, pass) else {
                 self.device_terminals.left(&view);
+                self.clear_paired_grids(&view.device);
                 continue;
             };
             let peer = Peer {

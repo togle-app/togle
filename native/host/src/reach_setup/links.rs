@@ -113,7 +113,8 @@ impl Links {
                 task,
                 pane,
                 live,
-            } => self.open_terminal(client, device, task, pane, live),
+                size,
+            } => self.open_terminal(client, device, task, pane, live, size),
             Action::PairedTerminal { handle, request } => self.terminal(client, handle, request),
             _ => anyhow::bail!("This request is not for a paired device"),
         }
@@ -365,10 +366,11 @@ impl Links {
         task: String,
         pane: Option<String>,
         live: bool,
+        size: Option<(u16, u16)>,
     ) -> Result<Reply> {
         let binding = self.paired_peer(&device)?;
         self.reads()
-            .open_terminal(client, binding, task, pane, live)
+            .open_terminal(client, binding, task, pane, live, size)
     }
 
     fn edit_draft(&self, client: u64, request: PairedDraftRequest) -> Result<Reply> {
