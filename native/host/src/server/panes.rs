@@ -594,12 +594,13 @@ mod tests {
             };
             assert!(active.shows(&shell.host.sessions[&7].process));
             shell.taken(Some(1));
-            let local_size = || Action::Resize {
+            let local_size = |force| Action::Resize {
                 session: 7,
                 cols: 95,
                 rows: 24,
+                force,
             };
-            shell.host.request(1, local_size())?;
+            shell.host.request(1, local_size(false))?;
             assert!(active.shows(&shell.host.sessions[&7].process));
             for (sequence, input) in ["\x1b[A", "z"].into_iter().enumerate() {
                 shell.host.request(
@@ -611,7 +612,7 @@ mod tests {
                     },
                 )?;
                 assert_eq!(typed.try_recv()?, input.as_bytes());
-                shell.host.request(1, local_size())?;
+                shell.host.request(1, local_size(false))?;
                 let expected = if sequence == 0 { active } else { &local };
                 assert!(expected.shows(&shell.host.sessions[&7].process));
             }
@@ -623,6 +624,15 @@ mod tests {
             assert_eq!(shell.hands(&types(&mut viewer, "b")?)?, None);
             assert_eq!(typed.try_recv()?, b"b");
             assert!(active.shows(&shell.host.sessions[&7].process));
+            if kind == DeviceKind::Computer {
+                // Explicit local click-to-fit overrides the paired computer's grid.
+                shell.taken(Some(1));
+                shell.host.request(1, local_size(false))?;
+                assert!(active.shows(&shell.host.sessions[&7].process));
+                shell.host.request(1, local_size(true))?;
+                assert!(local.shows(&shell.host.sessions[&7].process));
+                assert!(shell.host.sessions[&7].entry.hold().fits_here());
+            }
         }
         Ok(())
     }

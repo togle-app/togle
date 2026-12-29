@@ -4,7 +4,7 @@
 use super::{Frame, Selection, row_text};
 use crate::{Cell, Rgb};
 use std::iter::successors;
-use togle_session::CellStyle;
+use togle_session::{CellStyle, TerminalLink, TerminalMarks};
 use unicode_width::UnicodeWidthChar;
 
 /// What programs draw as wide as their own window.
@@ -17,6 +17,8 @@ pub struct Reflow {
     pub frame: Frame,
     /// Where each row comes from.
     pub(super) parts: Vec<Part>,
+    /// The source row index that produced each reflowed row.
+    source_rows: Vec<u16>,
 }
 
 /// One row of a line.
@@ -194,6 +196,7 @@ impl Reflow {
                 cursor: None,
             },
             parts: Vec::new(),
+            source_rows: Vec::new(),
         }
     }
 
@@ -232,6 +235,7 @@ impl Reflow {
                 let cells = part.cells(line, columns, background);
                 view.frame.rows.push(cells);
                 view.parts.push(part);
+                view.source_rows.push(y as u16);
             }
             if content.end != 0 {
                 used = view.parts.len();
@@ -239,7 +243,68 @@ impl Reflow {
         }
         view.frame.rows.truncate(used);
         view.parts.truncate(used);
+        view.source_rows.truncate(used);
         view
+    }
+
+    /// Remaps wrapped rows and link spans from the source grid onto this reflowed grid.
+    pub fn marks(&self, source: &TerminalMarks) -> TerminalMarks {
+        let mut marks = TerminalMarks::default();
+        for (ry, (part, &sy)) in self.parts.iter().zip(&self.source_rows).enumerate() {
+            if part.continued || source.wrapped.contains(&sy) {
+                marks.wrapped.push(ry as u16);
+            }
+            let part_end = part.start + part.shown;
+            for link in source.links.iter().filter(|link| link.row == sy) {
+                let start = usize::from(link.from).max(part.start);
+                let end = usize::from(link.to).min(part_end);
+                if start < end {
+                    marks.links.push(TerminalLink {
+                        row: ry as u16,
+                        from: (start - part.start) as u16,
+                        to: (end - part.start) as u16,
+                        url: link.url.clone(),
+                    });
+                }
+            }
+        }
+        marks
+    }
+
+    /// Maps a reflowed cell back to its original source grid coordinate.
+    /// Returns `None` for trailing padding cells inserted by wrapping.
+    pub fn source_cell(&self, x: usize, y: usize) -> Option<(u16, u16)> {
+        let part = self.parts.get(y)?;
+        let sy = *self.source_rows.get(y)?;
+        if x >= part.shown {
+            return None;
+        }
+        Some(((part.start + x) as u16, sy))
+    }
+
+    /// Maps a source grid coordinate to its reflowed `(x, y)` cell.
+    pub fn cell_of(&self, source_x: u16, source_y: u16) -> Option<(u16, u16)> {
+        let sx = usize::from(source_x);
+        let mut matched = None;
+        for (ry, (part, &sy)) in self.parts.iter().zip(&self.source_rows).enumerate() {
+            if sy != source_y {
+                continue;
+            }
+            if sx >= part.start && sx < part.start + part.shown.max(1) {
+                return Some(((sx - part.start) as u16, ry as u16));
+            }
+            if sx >= part.start {
+                matched = Some(((sx - part.start) as u16, ry as u16));
+            }
+        }
+        matched
+    }
+
+    /// Returns the first reflowed row produced by `source_y`.
+    pub fn row_of_source(&self, source_y: usize) -> Option<usize> {
+        self.source_rows
+            .iter()
+            .position(|&sy| usize::from(sy) == source_y)
     }
 
     /// The marked words as the program printed them, without the breaks that
@@ -529,5 +594,54 @@ mod tests {
         let view = Reflow::fit(&grid, 7);
         assert_eq!(shown(&view)[9..], ["one", "two"]);
         assert_eq!(view.frame.rows[10][3].background, Rgb(1, 2, 3));
+    }
+
+    #[test]
+    fn remaps_marks_links_and_coordinates_between_source_and_reflowed_grids() {
+        let mut grid = sample();
+        grid.rows = vec![line("alpha beta gamma delta", 40)];
+        grid.cursor = Some((17, 0));
+        let view = Reflow::fit(&grid, 12);
+        assert_eq!(shown(&view), ["alpha beta", "gamma delta"]);
+        let source_marks = TerminalMarks {
+            links: vec![TerminalLink {
+                row: 0,
+                from: 6,
+                to: 16,
+                url: "https://example.org".into(),
+            }],
+            wrapped: vec![0],
+        };
+        let marks = view.marks(&source_marks);
+        assert_eq!(marks.wrapped, vec![0, 1]);
+        assert_eq!(
+            marks.links,
+            vec![
+                TerminalLink {
+                    row: 0,
+                    from: 6,
+                    to: 11,
+                    url: "https://example.org".into(),
+                },
+                TerminalLink {
+                    row: 1,
+                    from: 0,
+                    to: 5,
+                    url: "https://example.org".into(),
+                },
+            ]
+        );
+        // Valid cells map back; trailing padding returns None.
+        assert_eq!(view.source_cell(0, 0), Some((0, 0)));
+        assert_eq!(view.source_cell(10, 0), Some((10, 0)));
+        assert_eq!(view.source_cell(11, 0), None);
+        assert_eq!(view.source_cell(0, 1), Some((11, 0)));
+        assert_eq!(view.source_cell(10, 1), Some((21, 0)));
+        assert_eq!(view.source_cell(11, 1), None);
+        // Forward coordinate mapping and first-row lookup.
+        assert_eq!(view.cell_of(6, 0), Some((6, 0)));
+        assert_eq!(view.cell_of(17, 0), Some((6, 1)));
+        assert_eq!(view.row_of_source(0), Some(0));
+        assert_eq!(view.row_of_source(1), None);
     }
 }

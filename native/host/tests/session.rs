@@ -311,7 +311,8 @@ fn provider_clis_open_in_real_terminals_and_keep_profiles_separate() -> anyhow::
             client.call(Action::Resize {
                 session: id,
                 cols: 96,
-                rows: 32
+                rows: 32,
+                force: false,
             })?,
             Reply::Ok
         ));
@@ -1373,7 +1374,8 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
             .call(Action::Resize {
                 session: id,
                 cols: 90,
-                rows: 24
+                rows: 24,
+                force: false,
             })
             .unwrap(),
         Reply::Ok

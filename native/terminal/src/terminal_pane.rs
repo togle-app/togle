@@ -498,6 +498,17 @@ impl Pane {
         let response = touched.response;
         if response.clicked() {
             response.request_focus();
+            if look.fit
+                && running
+                && self
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| live.history_rows == 0 && !live.handed_back)
+            {
+                let room = self.screen.program_room(touched.room);
+                let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                self.resize_with(&mut grid, true);
+            }
         }
         if touched.scroll != 0
             && let Some(live) = &mut self.live
@@ -547,6 +558,7 @@ impl Pane {
             return;
         }
         live.history(0);
+        self.screen.jump_to_latest();
         let sequence = live.queue_serial();
         let sent = live.send(ctx, words);
         let queued = sent.is_ok().then_some(sequence);
@@ -565,9 +577,18 @@ impl Pane {
 
     /// The program gets the size of its pane.
     fn resize(&mut self, ui: &mut Ui) {
+        self.resize_with(ui, false);
+    }
+
+    fn resize_with(&mut self, ui: &mut Ui, force: bool) {
         if let Some(live) = &mut self.live {
             let (cols, rows) = canvas::fit(ui, live.large());
-            match live.resize(cols, rows, ui.ctx()) {
+            let result = if force {
+                live.fit(cols, rows, ui.ctx())
+            } else {
+                live.resize(cols, rows, ui.ctx())
+            };
+            match result {
                 Ok(true) => {
                     self.preview.cancel();
                     ui.ctx().request_repaint();
@@ -625,11 +646,13 @@ impl Pane {
             ui.ctx().request_repaint();
         }
         let id = ui.id().with("terminal-latest");
-        if self.live.as_ref().is_some_and(|live| live.history_rows > 0)
-            && latest(ui, pane, id)
-            && let Some(live) = &mut self.live
-        {
-            live.history(0);
+        let away = self.live.as_ref().is_some_and(|live| live.history_rows > 0)
+            || self.screen.scrolled_away();
+        if away && latest(ui, pane, id) {
+            if let Some(live) = &mut self.live {
+                live.history(0);
+            }
+            self.screen.jump_to_latest();
             self.keep_place(ui.ctx());
             self.screen.take_keyboard(ui.ctx());
             ui.ctx().request_repaint();
@@ -639,6 +662,7 @@ impl Pane {
 
     /// Goes on to the newest lines.
     pub(crate) fn go_to_end(&mut self, ctx: &egui::Context) {
+        self.screen.jump_to_latest();
         if let Some(live) = self.live.as_mut().filter(|live| live.history_rows > 0) {
             live.history(0);
             self.keep_place(ctx);

@@ -41,6 +41,10 @@ impl Hold {
         self.paired_grid.strong_count() == 0
     }
 
+    pub(super) fn clear_paired_writer(&mut self) {
+        self.paired_grid = std::sync::Weak::new();
+    }
+
     /// Only one window at a time holds the keys.
     pub fn take(&mut self, client: u64) -> Result<u64> {
         ensure!(
@@ -320,12 +324,17 @@ impl Terminals {
                     Reply::Ok
                 })
             }
-            Action::Resize { cols, rows, .. } => {
-                let hold = row.hold.lock().unwrap();
+            Action::Resize {
+                cols, rows, force, ..
+            } => {
+                let mut hold = row.hold.lock().unwrap();
                 check_size(*cols, *rows)
                     .and_then(|()| hold.check(client))
                     .and_then(|()| {
-                        if hold.fits_here() {
+                        if *force {
+                            hold.clear_paired_writer();
+                        }
+                        if *force || hold.fits_here() {
                             row.line.resize(*cols, *rows)
                         } else {
                             Ok(())
@@ -434,6 +443,7 @@ mod tests {
             session,
             cols,
             rows: 30,
+            force: false,
         };
         refused(ask(&terminals, 2, resize(90)), "Acquire terminal input");
         refused(ask(&terminals, 1, resize(0)), "dimensions");
@@ -701,6 +711,7 @@ mod tests {
                         session: 7,
                         cols: 80,
                         rows: 24,
+                        force: false,
                     };
                     assert!(matches!(ask(resize)?, Reply::Ok));
                     if std::env::var_os("TOGLE_GHOSTTY_VT").is_some() {

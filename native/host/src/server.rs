@@ -1792,11 +1792,15 @@ impl Host {
                 session,
                 cols,
                 rows,
+                force,
             } => {
                 terminals::check_size(cols, rows)?;
                 let state = self.writer(session, client)?;
-                let hold = state.entry.hold();
-                if hold.fits_here() {
+                let mut hold = state.entry.hold();
+                if force {
+                    hold.clear_paired_writer();
+                }
+                if force || hold.fits_here() {
                     state.process.resize(cols, rows)?;
                 }
                 Ok(Reply::Ok)

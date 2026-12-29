@@ -141,7 +141,8 @@ fn view(client: &mut Client, session: u64, mut sequence: u64) -> Result<()> {
                     checked(client.call(Action::Resize {
                         session,
                         cols,
-                        rows
+                        rows,
+                        force: false,
                     })?)?,
                     Reply::Ok
                 ),

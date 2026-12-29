@@ -620,22 +620,39 @@ impl Live {
         Ok(note.map(|message| InputNotice { message, denied }))
     }
 
+    /// Explicitly fits the shared PTY to this local pane, clearing any paired
+    /// desktop grid preference.
+    pub(super) fn fit(&mut self, cols: u16, rows: u16, ctx: &egui::Context) -> Result<bool> {
+        self.resize_inner(cols, rows, true, ctx)
+    }
+
     /// Asks once for each size. Another window can choose its own afterwards,
     /// until someone types here again.
     pub(super) fn resize(&mut self, cols: u16, rows: u16, ctx: &egui::Context) -> Result<bool> {
-        if self.writer_busy() {
+        self.resize_inner(cols, rows, false, ctx)
+    }
+
+    fn resize_inner(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        force: bool,
+        ctx: &egui::Context,
+    ) -> Result<bool> {
+        if self.writer_busy() || (force && self.ended) {
             return Ok(false);
         }
         let size = (cols, rows);
         if self.resize_retry.is_some_and(|retry| retry.size != size) {
             self.resize_retry = None;
         }
-        if self.handed_back || self.grid == Some(size) {
+        if self.handed_back || (!force && self.grid == Some(size)) {
             return Ok(false);
         }
-        if let Some(wait) = self
-            .resize_retry
-            .and_then(|retry| retry.at.checked_duration_since(Instant::now()))
+        if !force
+            && let Some(wait) = self
+                .resize_retry
+                .and_then(|retry| retry.at.checked_duration_since(Instant::now()))
         {
             after(ctx, wait);
             return Ok(false);
@@ -660,6 +677,7 @@ impl Live {
             session: self.session,
             cols,
             rows,
+            force,
         })? {
             Reply::Ok => {
                 self.change_view();

@@ -283,10 +283,11 @@ impl Terminals {
     pub(in crate::devices) fn go_to_end(&mut self) {
         let front = self.front();
         let mut panes = self.panes.values_mut();
-        if let Some(pane) = panes.find(|pane| pane.view_id() == front)
-            && pane.position() > 0
-        {
-            pane.seek(0);
+        if let Some(pane) = panes.find(|pane| pane.view_id() == front) {
+            pane.screen.jump_to_latest();
+            if pane.position() > 0 {
+                pane.seek(0);
+            }
         }
     }
 

@@ -182,7 +182,7 @@ impl Pane {
     /// Without it, the wheel would wait for the other device at every page.
     pub(super) fn further(&mut self) -> Option<u32> {
         let rows = self.screen.frame.as_ref()?.rows.len() as u32;
-        let above = u32::try_from(self.above.min(super::BACK)).ok()?;
+        let above = u32::try_from(self.above.unwrap_or(0).min(super::BACK)).ok()?;
         let above = above.saturating_sub(self.since());
         let top = self.reach();
         let next = top.saturating_add(rows).min(above);
@@ -197,7 +197,7 @@ impl Pane {
     pub(super) fn show_known(&mut self, back: u32) {
         if back > 0
             && back != self.history
-            && u64::from(back) <= self.above
+            && self.above.is_none_or(|above| u64::from(back) <= above)
             && let Some((frame, marks)) = (self.live.pages).page(back.saturating_add(self.since()))
         {
             let view = ScreenView {
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn reverse_scrolling_uses_real_rows_and_remaps_links_without_a_round_trip() {
         let mut pane = Pane {
-            above: 100,
+            above: Some(100),
             ..Pane::default()
         };
         pane.live.on = true;

@@ -3,7 +3,6 @@
 //! selections, mouse reports, search and IME all use its original coordinates.
 use super::{Frame, Rect, TRACK, Vec2, vec2};
 
-#[derive(Default)]
 pub(super) struct Viewport {
     pub left: u32,
     pub top: u32,
@@ -11,7 +10,23 @@ pub(super) struct Viewport {
     pub bottom: u32,
     pub horizontal_grip: Option<f32>,
     target: Option<(u32, u32, bool)>,
+    pinned: bool,
     pan: f32,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+            horizontal_grip: None,
+            target: None,
+            pinned: true,
+            pan: 0.,
+        }
+    }
 }
 
 impl Viewport {
@@ -46,6 +61,7 @@ impl Viewport {
         self.left = self.left.min(right);
         self.top = self.top.min(bottom);
         if right == 0 && bottom == 0 {
+            self.pinned = true;
             self.target = None;
             self.pan = 0.;
             return bar;
@@ -67,10 +83,12 @@ impl Viewport {
             });
             Some((u32::from(x), u32::from(y), false))
         };
-        // A heartbeat or repaint must not undo a deliberate pan. A new cursor
-        // position, search match or resize brings the target back into view.
+        // A heartbeat or repaint must not undo a deliberate pan or scrollback.
+        // Only reveal a new cursor/output target when pinned, covered by a
+        // question card, or jumping to a search match.
         if let Some((x, y, search)) = target
             && (changed || self.target != target)
+            && (search || covered || self.pinned)
         {
             let reveal = |start: u32, count: u32, goal: u32| {
                 start.min(goal).max(goal.saturating_sub(count - 1))
@@ -85,10 +103,15 @@ impl Viewport {
                 y.saturating_sub(down / 2)
             } else if covered {
                 y.min(bottom)
+            } else if frame.cursor.is_none() && y >= down {
+                reveal(self.top, down, y.max(rows.saturating_sub(1)))
             } else {
                 reveal(self.top, down, y)
             }
             .min(bottom);
+            if search && self.top < bottom {
+                self.pinned = false;
+            }
         }
         self.target = target;
         bar
@@ -98,7 +121,22 @@ impl Viewport {
         cell * vec2(self.left as f32, self.top as f32)
     }
 
+    pub fn scrolled_away(&self) -> bool {
+        self.bottom > 0 && self.top < self.bottom
+    }
+
+    pub fn set_pinned(&mut self, pinned: bool) {
+        self.pinned = pinned;
+    }
+
+    pub fn jump_to_latest(&mut self) {
+        self.top = self.bottom;
+        self.pinned = true;
+        self.target = None;
+    }
+
     pub fn follow_cursor(&mut self) {
+        self.pinned = true;
         self.target = None;
     }
 
@@ -118,16 +156,43 @@ impl Viewport {
         self.left != before
     }
 
-    /// Consume visible rows first. Only the part beyond the grid goes on
-    /// to normal terminal scrollback or the program's own wheel handler.
-    pub fn vertical(&mut self, steps: i32, back: u32) -> i32 {
-        if self.bottom == 0 || (back > 0 && steps < 0) {
+    /// Consume visible viewport rows when appropriate and return any remaining
+    /// steps for terminal scrollback or the program's wheel handler.
+    pub fn vertical(&mut self, steps: i32, back: u32, program: bool) -> i32 {
+        if self.bottom == 0 || steps == 0 {
             return steps;
         }
+        if steps > 0 {
+            // For mouse-wheel apps at the bottom of the live viewport, forward
+            // upward wheel turns directly so the prompt stays visible.
+            if program && self.top >= self.bottom {
+                return steps;
+            }
+            let move_up = steps.unsigned_abs().min(self.top);
+            self.top -= move_up;
+            if self.top < self.bottom {
+                self.pinned = false;
+            }
+            return steps - move_up as i32;
+        }
+        let down = steps.unsigned_abs();
+        let from_history = down.min(back);
+        let after_history = down - from_history;
         let before = self.top;
-        self.top = before
-            .saturating_add_signed(steps.saturating_neg())
-            .min(self.bottom);
-        steps + (self.top as i32 - before as i32)
+        if after_history > 0 {
+            self.top = self.top.saturating_add(after_history).min(self.bottom);
+        }
+        let moved_view = self.top - before;
+        let leftover = after_history - moved_view;
+        if back.saturating_sub(from_history) == 0 && self.top >= self.bottom {
+            self.pinned = true;
+        } else if self.top < self.bottom {
+            self.pinned = false;
+        }
+        if program {
+            -((from_history + leftover) as i32)
+        } else {
+            -(from_history as i32)
+        }
     }
 }

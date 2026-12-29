@@ -37,7 +37,7 @@ use togle_native_terminal::{
         typing::{Takes, takes},
     },
 };
-use togle_session::{ScreenView, Wheel};
+use togle_session::{ScreenView, TerminalMarks, Wheel};
 
 /// How long a note stays, unless someone puts it away.
 const NOTE: Duration = Duration::from_secs(15);
@@ -105,6 +105,9 @@ pub(crate) struct Screen {
     turning: Turning,
     fitting: Fitting,
     viewport: viewport::Viewport,
+    frame_seq: u64,
+    /// Last displayed reflowed grid `(cols, frame_seq, frame, wrapped_rows)`.
+    displayed: Option<(usize, u64, Frame, Vec<u16>)>,
     /// Where someone holds the handle beside the screen, from its top.
     grip: Option<f32>,
     /// The keyboard was here with the last frame.
@@ -239,13 +242,24 @@ impl Screen {
         if self.view.wheel != view.wheel {
             self.turning = Turning::default();
         }
-        if let Some(before) = &self.frame {
+        if self.displayed.is_none()
+            && let Some(before) = &self.frame
+        {
             let marks = &self.view.marks;
             self.selection
                 .follow(before, &frame, |row| marks.wrapped.contains(&(row as u16)));
         }
+        self.frame_seq = self.frame_seq.wrapping_add(1);
         self.frame = Some(frame);
         self.view = view;
+    }
+
+    pub fn scrolled_away(&self) -> bool {
+        self.viewport.scrolled_away()
+    }
+
+    pub fn jump_to_latest(&mut self) {
+        self.viewport.jump_to_latest();
     }
 
     pub fn note(&mut self, title: &str, text: impl Into<String>) {
@@ -490,23 +504,86 @@ impl Screen {
         let whole = shared || (self.find.is_some() && look.fit && self.fits(ui, all));
         let mut horizontal = None;
         let mut place = room;
+        let mut reflowed: Option<(canvas::Reflow, TerminalMarks)> = None;
+        let mut displayed_dims: Option<(u32, u32)> = None;
         if shared && let Some(frame) = &self.frame {
             let cell = canvas::desktop_cell(ui);
+            let across = ((room.width() / cell.x).floor() as usize).max(1);
+            let source_cols = frame.rows.first().map_or(0, Vec::len);
             let found = self
                 .find
                 .as_ref()
                 .and_then(|find| find.at(frame, &self.view, look.shown));
-            horizontal = self.viewport.arrange(
-                &mut room,
-                cell,
-                frame,
-                found,
-                look.shown > 0,
-                self.question_height > 0.,
-            );
+            if source_cols > across {
+                let source = match &self.find {
+                    Some(find) => find.marked(frame, &self.view, look.shown),
+                    None => std::borrow::Cow::Borrowed(frame),
+                };
+                let reflow = canvas::Reflow::fit(&source, across);
+                let remapped_marks = reflow.marks(&self.view.marks);
+                match &self.displayed {
+                    Some((prev_cols, prev_seq, prev_frame, prev_wrapped))
+                        if *prev_cols == across =>
+                    {
+                        if *prev_seq != self.frame_seq {
+                            self.selection.follow(prev_frame, &reflow.frame, |row| {
+                                prev_wrapped.contains(&(row as u16))
+                            });
+                            self.displayed = Some((
+                                across,
+                                self.frame_seq,
+                                reflow.frame.clone(),
+                                remapped_marks.wrapped.clone(),
+                            ));
+                        }
+                    }
+                    _ => {
+                        if !self.selection.is_empty() {
+                            self.selection.clear();
+                        }
+                        self.displayed = Some((
+                            across,
+                            self.frame_seq,
+                            reflow.frame.clone(),
+                            remapped_marks.wrapped.clone(),
+                        ));
+                    }
+                }
+                let mapped_found = found.and_then(|at| {
+                    let (sx, sy) = ((at % source_cols) as u16, (at / source_cols) as u16);
+                    let (rx, ry) = reflow.cell_of(sx, sy)?;
+                    Some(usize::from(ry) * across + usize::from(rx))
+                });
+                horizontal = self.viewport.arrange(
+                    &mut room,
+                    cell,
+                    &reflow.frame,
+                    mapped_found,
+                    look.shown > 0,
+                    self.question_height > 0.,
+                );
+                displayed_dims = Some((across as u32, reflow.frame.rows.len() as u32));
+                reflowed = Some((reflow, remapped_marks));
+            } else {
+                if self.displayed.take().is_some() {
+                    self.selection.clear();
+                }
+                horizontal = self.viewport.arrange(
+                    &mut room,
+                    cell,
+                    frame,
+                    found,
+                    look.shown > 0,
+                    self.question_height > 0.,
+                );
+                displayed_dims = Some((source_cols as u32, frame.rows.len() as u32));
+            }
             place = room.translate(-self.viewport.offset(cell));
             track.max.y = track.bottom().min(room.bottom() + pad.y);
         } else if whole && let Some(frame) = &self.frame {
+            if self.displayed.take().is_some() {
+                self.selection.clear();
+            }
             let mut up = if self.question_height > 0. {
                 canvas::below_question(ui, frame, room.height())
             } else {
@@ -517,6 +594,8 @@ impl Screen {
                 up = canvas::reveal(ui, up, row, room.height());
             }
             place = place.translate(vec2(0., -up));
+        } else if self.displayed.take().is_some() {
+            self.selection.clear();
         }
         if !shared {
             self.viewport = viewport::Viewport::default();
@@ -529,7 +608,14 @@ impl Screen {
                 .clicked_by(egui::PointerButton::Primary);
         let mut screen = ui.new_child(UiBuilder::new().max_rect(place));
         screen.set_clip_rect(room.intersect(ui.clip_rect()));
-        let mut touched = self.grid(&mut screen, room, look, whole, preview);
+        let mut touched = self.grid(
+            &mut screen,
+            room,
+            look,
+            whole,
+            preview,
+            reflowed.as_ref(),
+        );
         if !touched.words.is_empty() {
             self.viewport.follow_cursor();
         }
@@ -564,9 +650,9 @@ impl Screen {
         // Someone can change the letters while this frame is drawn.
         touched.rests = rests && TerminalLook::of(ui.ctx()) == letters;
         if look.fit {
-            self.bar(ui, track, look, &mut touched, false);
+            self.bar(ui, track, look, &mut touched, false, displayed_dims);
             if let Some(track) = horizontal {
-                self.bar(ui, track, look, &mut touched, true);
+                self.bar(ui, track, look, &mut touched, true, displayed_dims);
             }
         }
         self.grid = Some(touched.response.id);
@@ -673,6 +759,7 @@ impl Screen {
         look: &Look<'_>,
         whole: bool,
         preview: Option<usize>,
+        reflowed: Option<&(canvas::Reflow, TerminalMarks)>,
     ) -> Touched {
         let blank = Frame {
             rows: Vec::new(),
@@ -680,13 +767,24 @@ impl Screen {
             cursor: None,
         };
         let frame = self.frame.as_ref().unwrap_or(&blank);
-        let shown = match &self.find {
-            Some(find) => find.marked(frame, &self.view, look.shown),
-            None => std::borrow::Cow::Borrowed(frame),
-        };
+        let reflow = reflowed.map(|(reflow, _)| reflow);
+        let (shown, marks, preview): (std::borrow::Cow<'_, Frame>, &TerminalMarks, Option<usize>) =
+            if let Some((reflow, marks)) = reflowed {
+                (
+                    std::borrow::Cow::Borrowed(&reflow.frame),
+                    marks,
+                    preview.and_then(|row| reflow.row_of_source(row)),
+                )
+            } else {
+                let shown = match &self.find {
+                    Some(find) => find.marked(frame, &self.view, look.shown),
+                    None => std::borrow::Cow::Borrowed(frame),
+                };
+                (shown, &self.view.marks, preview)
+            };
         let grid = Grid {
             frame: &shown,
-            marks: &self.view.marks,
+            marks,
             room: (look.fit && !whole).then(|| ui.available_size()),
             title: look.title,
             typing: look.writable,
@@ -728,6 +826,8 @@ impl Screen {
             })
             .inner
         };
+        drop(grid);
+        drop(shown);
         if let Some(link) = link {
             if look.away && answers_there(&link) {
                 self.note(
@@ -762,12 +862,18 @@ impl Screen {
             response,
         };
         let swipe = if look.fit {
-            self.gestures
-                .update(ui, &mut touched, cell, self.frame.as_ref(), mouse)
+            self.gestures.update(
+                ui,
+                &mut touched,
+                cell,
+                reflow.map(|r| &r.frame).or(self.frame.as_ref()),
+                reflow,
+                mouse,
+            )
         } else {
             0.
         };
-        self.turned(ui, look, cell, swipe, &mut touched);
+        self.turned(ui, look, cell, swipe, reflow, &mut touched);
         paste |= self.follow_paste(ui.input(|input| input.time), look, &mut touched);
         if ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(room) {
             self.rest.ends();
@@ -794,7 +900,7 @@ impl Screen {
         } else {
             self.composing = false;
         }
-        self.compose(ui, look, fits, typing, &touched.response);
+        self.compose(ui, look, reflowed, fits, typing, &touched.response);
         if touched.response.has_focus() {
             // What is left of these keys would change the size of the window.
             ui.input_mut(|input| input.events.retain(|event| !zooms(event)));
@@ -811,6 +917,7 @@ impl Screen {
         &mut self,
         ui: &Ui,
         look: &Look<'_>,
+        reflowed: Option<&(canvas::Reflow, TerminalMarks)>,
         fits: Option<Vec2>,
         typing: bool,
         response: &egui::Response,
@@ -820,12 +927,16 @@ impl Screen {
         if !typing || !takes || older || self.rest.why().is_some() {
             self.composed.ends();
         }
-        let Some(frame) = self.frame.as_ref().filter(|_| takes) else {
+        let Some((frame, marks)) = reflowed
+            .map(|(reflow, marks)| (&reflow.frame, marks))
+            .or_else(|| self.frame.as_ref().map(|frame| (frame, &self.view.marks)))
+            .filter(|_| takes)
+        else {
             return;
         };
         let grid = Grid {
             frame,
-            marks: &self.view.marks,
+            marks,
             room: fits,
             title: look.title,
             typing: true,
@@ -866,6 +977,7 @@ impl Screen {
         look: &Look<'_>,
         cell: Vec2,
         swipe: f32,
+        reflow: Option<&canvas::Reflow>,
         touched: &mut Touched,
     ) {
         if look.quiet {
@@ -904,15 +1016,21 @@ impl Screen {
                 }
                 .unwrap_or(room.center());
                 let at = (at - touched.response.rect.min) / cell;
-                let rows = self.frame.as_ref().map_or(&[][..], |frame| &frame.rows);
+                let rows = reflow
+                    .map(|r| r.frame.rows.as_slice())
+                    .or_else(|| self.frame.as_ref().map(|frame| frame.rows.as_slice()))
+                    .unwrap_or(&[][..]);
                 let last = (rows.first().map_or(0, Vec::len), rows.len());
                 let place = |at: f32, count: usize| at.clamp(0., count.max(1) as f32 - 1.) as u16;
                 let at = (place(at.x, last.0), place(at.y, last.1));
+                let at = reflow
+                    .and_then(|r| r.source_cell(usize::from(at.0), usize::from(at.1)))
+                    .unwrap_or(at);
                 // Lines that someone looks back at are not the program's.
                 let own = self.wheel(look);
                 for (wheel, rows) in [(Wheel::History, turned.saved), (own, turned.rows)] {
                     let steps = self.turning.rows(wheel, rows);
-                    let rest = self.viewport.vertical(steps, look.back);
+                    let rest = self.viewport.vertical(steps, look.back, !wheel.is_history());
                     if rest != steps {
                         ui.ctx().request_repaint();
                     }
@@ -940,7 +1058,7 @@ impl Screen {
                     let Some(amount) = motion::history_key(event, page) else {
                         return true;
                     };
-                    let remaining = self.viewport.vertical(amount, look.back);
+                    let remaining = self.viewport.vertical(amount, look.back, false);
                     moved |= remaining != amount;
                     touched.scroll = touched.scroll.saturating_add(remaining);
                     false
@@ -1011,13 +1129,20 @@ impl Screen {
         look: &Look<'_>,
         touched: &mut Touched,
         across: bool,
+        displayed_dims: Option<(u32, u32)>,
     ) {
         let history = look.above.unwrap_or_default().min(HISTORY.into()) as u32;
         let view = &mut self.viewport;
         let rows = self.frame.as_ref().map_or(&[][..], |frame| &frame.rows);
-        let (count, above, mut back, grip, id, label) = if across {
+        let (disp_cols, disp_rows) = displayed_dims.unwrap_or_else(|| {
             (
                 rows.first().map_or(0, Vec::len) as u32,
+                rows.len() as u32,
+            )
+        });
+        let (count, above, mut back, grip, id, label) = if across {
+            (
+                disp_cols,
                 view.right,
                 view.right - view.left,
                 &mut view.horizontal_grip,
@@ -1026,7 +1151,7 @@ impl Screen {
             )
         } else {
             (
-                rows.len() as u32,
+                disp_rows,
                 history + view.bottom,
                 look.back.saturating_add_signed(touched.scroll) + view.bottom - view.top,
                 &mut self.grip,
@@ -1070,6 +1195,7 @@ impl Screen {
                     view.left = view.right.saturating_sub(wanted);
                 } else {
                     view.top = view.bottom.saturating_sub(wanted);
+                    view.set_pinned(wanted == 0);
                     touched.scroll =
                         wanted.saturating_sub(view.bottom).cast_signed() - look.back.cast_signed();
                 }
@@ -2158,51 +2284,80 @@ mod tests {
             let shown = stage.frame(&look, vec![]);
             let grid = shown.response.rect;
             let cell = vec2(8., 15.);
-            assert_eq!(grid.size(), vec2(205., 52.) * cell);
             assert_eq!(stage.letters(), letters);
             assert_eq!(stage.ctx.zoom_factor(), zoom);
-            let cursor = grid.max - cell * 0.5;
-            assert!(shown.response.interact_rect.contains(cursor));
-            assert_eq!(
-                pointer::hit(&frame, shown.room, grid, cell, cursor)
-                    .unwrap()
-                    .0,
-                (204, 51)
-            );
+            if !away {
+                assert_eq!(grid.size(), vec2(205., 52.) * cell);
+                let cursor = grid.max - cell * 0.5;
+                assert!(shown.response.interact_rect.contains(cursor));
+                assert_eq!(
+                    pointer::hit(&frame, shown.room, grid, cell, cursor)
+                        .unwrap()
+                        .0,
+                    (204, 51)
+                );
+            } else {
+                // The narrower desktop reflows lines to its own column width
+                // with no horizontal scrollbar.
+                assert_eq!(stage.screen.viewport.right, 0);
+                assert!(grid.width() <= shown.room.width() + cell.x);
+                assert!(stage.screen.viewport.bottom > 0);
+                assert!(stage.screen.displayed.is_some());
+            }
         }
         assert_eq!((mac.screen.viewport.left, mac.screen.viewport.top), (0, 0));
-        assert!(pc.screen.viewport.left > 0 && pc.screen.viewport.top > 0);
-        let top = pc.screen.viewport.top;
+        assert_eq!(pc.screen.viewport.left, 0);
+        assert!(pc.screen.viewport.top > 0);
+        let bottom = pc.screen.viewport.bottom;
         let page = pc.frame(&LOOK, vec![key(egui::Key::PageUp, Modifiers::SHIFT)]);
-        assert!(pc.screen.viewport.top < top);
+        assert!(pc.screen.viewport.top < bottom);
+        assert!(pc.screen.scrolled_away());
         assert_eq!(page.scroll, 0);
         assert!(page.words.is_empty() && page.turns.is_empty());
-        // A read-only viewer can drag to either edge without sending
-        // mouse input to a full-screen program or changing any other view.
-        let look = Look {
+        // A cursor update or redraw must NOT snap a scrolled-back viewport down.
+        let scrolled_top = pc.screen.viewport.top;
+        frame.cursor = Some((203, 50));
+        pc.shows(frame.clone());
+        pc.frame(&LOOK, vec![]);
+        assert_eq!(pc.screen.viewport.top, scrolled_top);
+        assert!(pc.screen.scrolled_away());
+        // Jump to latest returns cleanly to the bottom.
+        pc.screen.jump_to_latest();
+        let at_bottom = pc.frame(&LOOK, vec![]);
+        assert!(!pc.screen.scrolled_away());
+        assert_eq!(pc.screen.viewport.top, pc.screen.viewport.bottom);
+        let cell = vec2(8., 15.);
+        assert!(
+            at_bottom
+                .response
+                .interact_rect
+                .contains(at_bottom.response.rect.max - cell * 0.5)
+        );
+        // Reflowed clicks map back to the exact original PTY coordinate.
+        let mut click_frame = pc.screen.frame.clone().unwrap();
+        click_frame.rows = vec![vec![click_frame.rows[0][0].clone(); 205]; 52];
+        for (i, ch) in "ABCDEFGHIJ".chars().enumerate() {
+            click_frame.rows[51][i].text = ch.into();
+        }
+        click_frame.rows[51][195].text = "Z".into();
+        click_frame.cursor = Some((195, 51));
+        pc.shows(click_frame);
+        let pc_look = Look {
             away: true,
-            writable: false,
+            writable: true,
             ..LOOK
         };
-        let room = pc.frame(&look, vec![]).room;
-        for at in [
-            room.left_bottom() + vec2(2., -TRACK * 0.5),
-            room.right_top() + vec2(TRACK * 0.5, 2.),
-        ] {
-            let down = pc.frame(&look, vec![Event::PointerMoved(at), button(at, true)]);
-            let up = pc.frame(&look, vec![button(at, false)]);
-            assert!(down.turns.is_empty() && up.turns.is_empty());
-            assert_eq!((down.scroll, up.scroll), (0, 0));
-        }
-        pc.time += 3.;
-        let shown = pc.frame(&look, vec![]);
-        assert_eq!(shown.response.rect.min, room.min);
-        assert_eq!((pc.screen.viewport.left, pc.screen.viewport.top), (0, 0));
-        // A changed cursor brings the typing position back into view.
-        frame.cursor = Some((203, 50));
-        pc.shows(frame);
-        let next = pc.frame(&look, vec![]).response;
-        assert!(next.interact_rect.contains(next.rect.max - vec2(12., 22.5)));
+        pc.screen.pointer = true;
+        pc.screen.jump_to_latest();
+        pc.frame(&pc_look, vec![]);
+        let cell = vec2(8., 15.);
+        let reflow = canvas::Reflow::fit(pc.screen.frame.as_ref().unwrap(), pc.screen.displayed.as_ref().unwrap().0);
+        let (rx, ry) = reflow.cell_of(195, 51).unwrap();
+        let shown = pc.frame(&pc_look, vec![]).response;
+        let at = shown.rect.min + vec2(f32::from(rx) + 0.5, f32::from(ry) + 0.5) * cell;
+        pc.frame(&pc_look, vec![Event::PointerMoved(at), button(at, true)]);
+        let up = pc.frame(&pc_look, vec![button(at, false)]);
+        assert_eq!(up.turns, "\x1b[<0;196;52M\x1b[<0;196;52m");
         assert_eq!((mac.screen.viewport.left, mac.screen.viewport.top), (0, 0));
     }
 
@@ -2228,12 +2383,14 @@ mod tests {
         for _ in 0..20 {
             pc.frame(&look, vec![]);
         }
-        let shown = pc.frame(&look, vec![]).response;
-        let cell = shown.rect.size() / vec2(121., 39.);
-        for x in [113., 118.] {
-            let at = shown.rect.min + vec2(x + 0.5, 37.5) * cell;
-            assert!(shown.interact_rect.contains(at));
-        }
+        let shown = pc.frame(&look, vec![]);
+        let cell = vec2(8., 15.);
+        let cols = pc.screen.displayed.as_ref().unwrap().0;
+        let reflow = canvas::Reflow::fit(pc.screen.frame.as_ref().unwrap(), cols);
+        let (rx, ry) = reflow.cell_of(113, 37).unwrap();
+        let at = shown.response.rect.min + vec2(f32::from(rx) + 0.5, f32::from(ry) + 0.5) * cell;
+        assert!(shown.room.contains(at), "{at:?} not in {:?}", shown.room);
+        assert_eq!(pc.screen.viewport.right, 0);
         assert_eq!(pc.told, before);
     }
 
@@ -3348,5 +3505,112 @@ mod tests {
         assert!(screen.note.is_none());
         screen.told("Update Togle.");
         assert_eq!(screen.note.unwrap().title, "Update Togle.");
+    }
+
+    #[test]
+    fn scrolling_down_from_history_into_oversized_viewport_is_continuous_without_jumping() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.window = vec2(520., 340.);
+        let mut frame = stage.screen.frame.take().unwrap();
+        frame.rows = vec![vec![frame.rows[0][0].clone(); 60]; 50];
+        frame.cursor = Some((0, 49));
+        stage.shows(frame);
+        let at_history = Look {
+            back: 5,
+            shown: 5,
+            above: Some(200),
+            ..LOOK
+        };
+        stage.frame(&at_history, vec![]);
+        // While looking back at history, viewport.top starts at 0.
+        let saved_top = stage.screen.viewport.top;
+        assert_eq!(saved_top, 0);
+        assert!(stage.screen.viewport.bottom > 3);
+        // Scroll down 8 rows: 5 exit history and 3 advance the viewport smoothly.
+        let wheel_down = Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0., -8. / 3.),
+            modifiers: Modifiers::NONE,
+        };
+        let moved = stage.frame(&at_history, vec![wheel_down]);
+        assert_eq!(moved.scroll, -5);
+        assert_eq!(stage.screen.viewport.top, 3);
+        // Transitioning back to history == 0 must keep viewport.top instead of
+        // teleporting to the bottom.
+        let live = Look {
+            back: 0,
+            shown: 0,
+            above: Some(200),
+            ..LOOK
+        };
+        stage.frame(&live, vec![]);
+        assert_eq!(stage.screen.viewport.top, 3);
+        assert!(stage.screen.scrolled_away());
+    }
+
+    #[test]
+    fn mouse_wheel_program_scrolls_directly_when_at_bottom_of_oversized_viewport() {
+        for wheel in [Wheel::Codex, Wheel::Mouse] {
+            let mut stage = Stage::new(wheel);
+            stage.window = vec2(520., 340.);
+            let mut frame = stage.screen.frame.take().unwrap();
+            frame.rows = vec![vec![frame.rows[0][0].clone(); 50]; 50];
+            frame.cursor = Some((0, 49));
+            stage.shows(frame);
+            stage.frame(&LOOK, vec![]);
+            assert!(stage.screen.viewport.bottom > 0);
+            let bottom = stage.screen.viewport.bottom;
+            assert_eq!(stage.screen.viewport.top, bottom);
+            // Scrolling up forwards directly to the program while keeping the prompt visible.
+            let up = Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0., 1.),
+                modifiers: Modifiers::NONE,
+            };
+            let out = stage.frame(&LOOK, vec![up]);
+            assert!(!out.turns.is_empty());
+            assert_eq!(stage.screen.viewport.top, bottom);
+            assert!(!stage.screen.scrolled_away());
+            // Shift+wheel still pans the local viewport independently.
+            let shift_up = Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0., 1.),
+                modifiers: Modifiers::SHIFT,
+            };
+            let shifted = stage.frame(&LOOK, vec![shift_up]);
+            assert!(shifted.turns.is_empty());
+            assert!(stage.screen.viewport.top < bottom);
+            assert!(stage.screen.scrolled_away());
+        }
+    }
+
+    #[test]
+    fn copy_from_reflowed_desktop_screen_unwraps_soft_wrapped_lines() {
+        let mut pc = Stage::new(Wheel::History);
+        pc.window = vec2(260., 220.);
+        let text = "alpha beta gamma delta epsilon zeta";
+        let blank = Cell {
+            text: " ".into(),
+            foreground: Rgb(250, 250, 250),
+            background: Rgb(20, 20, 20),
+            selected: false,
+            style: Default::default(),
+        };
+        let mut row = vec![blank; 80];
+        for (i, ch) in text.chars().enumerate() {
+            row[i].text = ch.into();
+        }
+        let frame = Frame {
+            rows: vec![row],
+            background: Rgb(20, 20, 20),
+            cursor: Some((0, 0)),
+        };
+        pc.shows(frame);
+        let look = Look { away: true, ..LOOK };
+        pc.frame(&look, vec![]);
+        assert!(pc.screen.displayed.is_some());
+        pc.frame(&look, vec![key(Key::A, Modifiers::MAC_CMD)]);
+        pc.frame(&look, vec![Event::Copy]);
+        assert_eq!(pc.copied.last().map(String::as_str), Some(text));
     }
 }

@@ -950,6 +950,9 @@ pub enum Action {
         session: u64,
         cols: u16,
         rows: u16,
+        /// Explicit local click-to-fit overrides a paired desktop's grid preference.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     Stop {
         session: u64,

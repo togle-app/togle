@@ -132,6 +132,7 @@ impl Gestures {
         touched: &mut Touched,
         cell: Vec2,
         frame: Option<&Frame>,
+        reflow: Option<&togle_native_terminal::canvas::Reflow>,
         mouse: Option<Wheel>,
     ) -> f32 {
         let response = &touched.response;
@@ -166,7 +167,10 @@ impl Gestures {
                 // A small mouse movement can cross a character boundary.
                 // Keep the original target. Touch taps still require the same cell.
                 && (end == target || (!self.touch && press.origin.distance(at) <= cell.min_elem() / 2.))
-                && let Some(report) = press.mode.click(target)
+                && let Some(source) = reflow
+                    .map(|r| r.source_cell(usize::from(target.0), usize::from(target.1)))
+                    .unwrap_or(Some(target))
+                && let Some(report) = press.mode.click(source)
             {
                 if clicked {
                     touched.turns.push_str(&report);

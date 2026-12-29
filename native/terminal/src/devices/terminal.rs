@@ -139,8 +139,8 @@ struct Pane {
     printed: u64,
     /// The rows of the last request, counted at that time.
     asked_rows: u32,
-    /// How many rows above the live screen can be read.
-    above: u64,
+    /// How many rows above the live screen can be read, where the host says so.
+    above: Option<u64>,
     /// The position requested by the outstanding history ticket, relative
     /// to the screen the user is still reading.
     seeking: Option<u32>,
@@ -773,7 +773,9 @@ impl Pane {
                 // Someone reads further back. The rows there stay in place.
                 let size = (usize::from(screen.cols), usize::from(screen.rows));
                 self.live.pages.pushed(size, screen.scrolled);
-                self.above = screen.kept.unwrap_or(screen.scrolled);
+                self.above = screen
+                    .kept
+                    .or_else(|| (screen.scrolled > 0).then_some(screen.scrolled));
                 self.live.stale = true;
             } else if !returns {
                 let more = screen.scrolled.saturating_sub(self.printed);
@@ -837,7 +839,9 @@ impl Pane {
         self.earlier = false;
         self.history = screen.history;
         self.printed = screen.scrolled;
-        self.above = screen.kept.unwrap_or(screen.scrolled);
+        self.above = screen
+                    .kept
+                    .or_else(|| (screen.scrolled > 0).then_some(screen.scrolled));
         self.real(screen.taken);
         self.foresee();
     }
@@ -875,7 +879,7 @@ impl Pane {
             writable: !self.read_only && (self.handle.is_some() || self.returns()),
             back: self.position(),
             shown: self.history,
-            above: Some(self.above).filter(|rows| *rows > 0),
+            above: self.above,
             focus: std::mem::take(&mut self.focus),
             quiet,
             keys_taken: *keys_taken,
@@ -952,8 +956,9 @@ impl Pane {
         }
         self.screen.notes(ui, pane, None);
         let id = ui.id().with("terminal-latest");
-        if self.position() > 0 && latest(ui, pane, id) {
+        if (self.position() > 0 || self.screen.scrolled_away()) && latest(ui, pane, id) {
             self.seek(0);
+            self.screen.jump_to_latest();
             response.request_focus();
             ui.ctx().request_repaint();
         }
@@ -1059,6 +1064,7 @@ impl Pane {
         if self.input.len() + words.len() <= PASTE {
             self.input.push_str(words);
             self.seek(0);
+            self.screen.jump_to_latest();
             self.foresee();
             ctx.request_repaint();
         } else if words.len() > PASTE {
@@ -1544,7 +1550,7 @@ mod tests {
         let mut page = Page::new();
         page.ready();
         let pane = page.pane(false);
-        (pane.history, pane.above) = (5, 5);
+        (pane.history, pane.above) = (5, Some(5));
         page.presses("Jump to latest");
         page.types("ls");
         assert_eq!(page.input(), ["ls", ""]);
