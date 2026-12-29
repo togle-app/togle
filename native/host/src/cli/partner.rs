@@ -87,9 +87,7 @@ impl Journal {
 
     fn can_read_mail(&self, state: &super::State) -> bool {
         !self.port.ended()
-            && !state.hold.paused()
-            && !state.was_stopped()
-            && !self.interrupted(state)
+            && !state.was_stopped(&self.port)
             && state.waiting().all(|row| row.by_session())
     }
 
@@ -163,7 +161,8 @@ impl Journal {
 
     /// Explicit pickup by the recipient requires no terminal input. Claim
     /// exactly one pending message while holding the same lock as release.
-    /// A stopped queue, a person going first, and a revoked device still win.
+    /// A restored or failed keyboard queue can yield its fixed reminder
+    /// without resuming other work. A person's stop and revocation still win.
     pub(crate) fn take_for_agent(&self, origin: &PairedReply) -> bool {
         let Ok(mut state) = self.state.try_lock() else {
             return false;
@@ -175,6 +174,7 @@ impl Journal {
             return false;
         };
         if !row.by_session()
+            || state.hold.paused() && !super::queue::reminder(row)
             || row.paired_reply.as_ref() != Some(origin)
             || !self.have_access(std::slice::from_ref(row))
         {
@@ -191,7 +191,8 @@ impl Journal {
         if crate::save::now(|| state.replace(next)).is_err() {
             return false;
         }
-        state.hold.reset_timer();
+        let empty = state.waiting().next().is_none();
+        state.hold.collected(empty);
         true
     }
 
@@ -309,14 +310,270 @@ mod tests {
     }
 
     fn put(cli: &Cli, id: &str) -> bool {
+        put_words(cli, id, format!("Check {id}"))
+    }
+
+    fn put_words(cli: &Cli, id: &str, words: String) -> bool {
         cli.journal
-            .take_from_session(
-                Vec::new(),
-                format!("Check {id}"),
-                origin(id),
-                letter("Reviewer").from,
-            )
+            .take_from_session(Vec::new(), words, origin(id), letter("Reviewer").from)
             .unwrap()
+    }
+
+    #[test]
+    fn resumed_codex_idle_is_not_a_stop_and_fresh_mail_can_be_collected() {
+        let cli = Cli::new(Mode::Idle);
+        cli.journal
+            .state
+            .lock()
+            .unwrap()
+            .archive
+            .session
+            .cli
+            .as_mut()
+            .unwrap()
+            .provider = Provider::Codex;
+        let cli = cli.restarted();
+        let journal = &cli.journal;
+        {
+            let mut state = journal.state.lock().unwrap();
+            let archive = state.archive.clone();
+            state.evidence.age(std::time::Duration::from_secs(5));
+            state
+                .evidence
+                .look(&archive, Some((togle_session::AgentStatus::Idle, true, 9)));
+            assert_eq!(
+                state.evidence.report(None).unwrap().event,
+                crate::cli::status::Event::Interrupted
+            );
+        }
+        assert!(put_words(&cli, "fresh", WAKE.into()));
+        assert!(!journal.chat().queue.paused);
+        assert!(journal.agent_can_read());
+        assert!(journal.take_for_agent(&origin("fresh")));
+        assert!(!journal.take_for_agent(&origin("fresh")));
+        assert!(cli.sent().is_empty());
+    }
+
+    #[test]
+    fn an_unsent_reminder_survives_resume_without_replaying_any_work() {
+        let cli = Cli::new(Mode::Working);
+        assert!(put_words(&cli, "wake", WAKE.into()));
+        let cli = cli.restarted();
+        let journal = &cli.journal;
+        journal.confirm_reminder(&origin("another"));
+        assert!(journal.chat().queue.paused);
+        journal.confirm_reminder(&origin("wake"));
+        assert!(!journal.chat().queue.paused);
+        assert!(journal.take_for_agent(&origin("wake")));
+        assert_eq!(journal.place(&origin("wake")), Place::Received);
+        assert!(!put_words(&cli, "wake", WAKE.into()));
+        assert!(put(&cli, "next"));
+        cli.later(3);
+        cli.until(|s| s.sent == ["Check next"]);
+        assert_eq!(cli.sent(), ["Check next"]);
+    }
+
+    #[test]
+    fn a_restored_keyboard_queue_does_not_lock_the_mailbox_or_replay_old_input() {
+        let cli = Cli::new(Mode::Working);
+        assert!(put_words(&cli, "wake", WAKE.into()));
+        assert!(put(&cli, "old"));
+        let cli = cli.restarted();
+        let journal = &cli.journal;
+        journal.confirm_reminder(&origin("wake"));
+        assert!(journal.chat().queue.paused);
+        assert!(journal.agent_can_read());
+        assert!(journal.take_for_agent(&origin("wake")));
+        assert!(!journal.take_for_agent(&origin("old")));
+        assert!(
+            journal
+                .wait_reason(&origin("old"))
+                .unwrap()
+                .contains("restored")
+        );
+        cli.later(5);
+        assert!(cli.sent().is_empty());
+        assert_eq!(cli.queued(), ["Check old"]);
+    }
+
+    #[test]
+    fn a_new_stop_or_revocation_wins_over_confirmation_of_a_restored_reminder() {
+        for stop in [true, false] {
+            let cli = Cli::new(Mode::Working);
+            assert!(put_words(&cli, "one", WAKE.into()));
+            let cli = cli.restarted();
+            if stop {
+                cli.escape_in_terminal();
+            } else {
+                cli.journal.keep_back(&origin("one"));
+            }
+            cli.journal.confirm_reminder(&origin("one"));
+            cli.later(4);
+            assert!(cli.journal.chat().queue.paused);
+            assert!(!cli.journal.take_for_agent(&origin("one")));
+            assert!(cli.sent().is_empty());
+        }
+    }
+
+    #[test]
+    fn explicit_pickup_of_a_failed_reminder_cannot_send_it_or_hold_future_mail() {
+        let cli = Cli::new(Mode::Idle);
+        let journal = &cli.journal;
+        assert!(put_words(&cli, "one", WAKE.into()));
+        journal
+            .state
+            .lock()
+            .unwrap()
+            .hold
+            .fail(&anyhow::anyhow!("private error"));
+        assert!(
+            journal
+                .wait_reason(&origin("one"))
+                .unwrap()
+                .contains("Delivery failed")
+        );
+        assert!(journal.take_for_agent(&origin("one")));
+        assert!(put(&cli, "two"));
+        cli.later(2);
+        cli.until(|s| s.sent == ["Check two"]);
+        assert_eq!(cli.sent(), ["Check two"]);
+    }
+
+    #[test]
+    fn concurrent_pickup_claims_a_reserved_reminder_exactly_once() {
+        let cli = Cli::new(Mode::Idle);
+        let journal = &cli.journal;
+        assert!(put_words(&cli, "one", WAKE.into()));
+        let reserved = journal.due_after(2).unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let claim = || {
+                start.wait();
+                journal.take_for_agent(&origin("one"))
+            };
+            let a = scope.spawn(claim);
+            let b = scope.spawn(claim);
+            assert_ne!(a.join().unwrap(), b.join().unwrap());
+        });
+        reserved.release();
+        assert!(cli.sent().is_empty());
+        let cli = cli.restarted();
+        assert_eq!(cli.journal.place(&origin("one")), Place::Received);
+        assert!(!put_words(&cli, "one", WAKE.into()));
+        assert!(cli.queued().is_empty());
+    }
+
+    #[test]
+    fn a_person_stopping_an_active_turn_before_new_mail_holds_it_until_they_continue() {
+        for terminal in [true, false] {
+            let cli = Cli::new(Mode::Working);
+            let journal = &cli.journal;
+            if terminal {
+                cli.escape_in_terminal();
+                cli.act(|s| s.mode = Mode::Idle);
+            } else {
+                journal.control(TurnControl::Stop).unwrap();
+                cli.until(|s| s.mode == Mode::Idle);
+            }
+            assert!(put(&cli, "new"));
+            cli.later(5);
+            assert!(cli.sent().is_empty() && journal.chat().queue.paused);
+            assert!(!journal.take_for_agent(&origin("new")));
+            assert!(
+                journal
+                    .wait_reason(&origin("new"))
+                    .unwrap()
+                    .contains("stopped")
+            );
+            journal.control(TurnControl::Send).unwrap();
+            cli.until(|s| s.sent == ["Check new"]);
+        }
+    }
+
+    fn follow_up() -> togle_session::Frame {
+        use crate::cli::scripted::screen;
+        use togle_session::CellStyle;
+        let mut follow_up = screen(
+            "● Done.\n──────────────────\n❯ Continue now\n──────────────────\n  ? for shortcuts",
+        );
+        follow_up.cursor = Some((2, 2));
+        for cell in &mut follow_up.rows[2][2..] {
+            cell.style.flags = CellStyle::FAINT;
+        }
+        follow_up
+    }
+
+    fn after_first() -> Cli {
+        let cli = Cli::new(Mode::Idle);
+        assert!(put(&cli, "first"));
+        cli.later(2);
+        cli.until(|s| s.sent == ["Check first"]);
+        cli.program.act(|s| s.mode = Mode::Idle);
+        cli
+    }
+
+    #[test]
+    fn a_second_claude_wake_replaces_a_faint_follow_up_only_at_a_clear_prompt() {
+        let cli = after_first();
+        *cli.program.hold() = follow_up();
+        cli.stays();
+        assert!(put(&cli, "second"));
+        cli.later(2);
+        assert_eq!(cli.journal.place(&origin("second")), Place::Received);
+        cli.until(|s| s.sent.len() == 2);
+        assert_eq!(cli.sent(), ["Check first", "Check second"]);
+    }
+
+    #[test]
+    fn a_previous_wake_does_not_authorize_writing_into_an_ambiguous_editor() {
+        use crate::cli::scripted::screen;
+        for case in [
+            "draft",
+            "partly dim",
+            "missing cursor",
+            "wrong column",
+            "Home",
+            "approval",
+            "password",
+            "merged",
+        ] {
+            let cli = after_first();
+            let mut frame = follow_up();
+            match case {
+                "draft" => frame.rows[2].iter_mut().for_each(|c| c.style.flags = 0),
+                "partly dim" => frame.rows[2][3].style.flags = 0,
+                "missing cursor" => frame.cursor = None,
+                "wrong column" => frame.cursor = Some((4, 2)),
+                "Home" => {
+                    let port = &cli.journal.port;
+                    assert!(
+                        port.paste_if_current(port.activity().0, b"\x1b[H".to_vec())
+                            .unwrap()
+                    );
+                    cli.program.until(|s| !s.typed.is_empty());
+                    cli.program.act(|s| s.typed.clear());
+                }
+                "approval" => frame.rows[4] = screen("Enter to confirm").rows.remove(0),
+                "password" => frame.rows[0] = screen("Password:").rows.remove(0),
+                // The CLI inserted a suggestion into the incoming paste.
+                // Even after a safe first key this must never get Enter.
+                "merged" => cli.program.act(|s| s.typed = "Continue now".into()),
+                _ => unreachable!(),
+            }
+            *cli.program.hold() = frame;
+            cli.stays();
+            assert!(put(&cli, "second"));
+            cli.later(3);
+            cli.later(3);
+            assert_eq!(cli.sent(), ["Check first"], "{case}");
+            if case == "merged" {
+                assert_eq!(cli.journal.place(&origin("second")), Place::Unknown);
+                assert!(!cli.journal.take_for_agent(&origin("second")));
+            } else {
+                assert!(cli.see(|s| s.typed.is_empty()), "{case}");
+                assert!(cli.journal.take_for_agent(&origin("second")), "{case}");
+            }
+        }
     }
 
     #[test]

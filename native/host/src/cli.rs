@@ -589,10 +589,9 @@ impl State {
         self.status.rests() && self.stopped.left(agent)
     }
 
-    /// Someone ended the last turn. An agent does not start the next one.
-    fn was_stopped(&self) -> bool {
-        let report = self.evidence.report(self.archive.progress.report());
-        report.is_some_and(|report| report.event == status::Event::Interrupted)
+    /// A stop in this run prevents another agent from starting a turn.
+    fn was_stopped(&self, port: &AgentPort) -> bool {
+        self.hold.stopped_here(port) || self.evidence.stopped(self.archive.progress.report())
     }
 
     fn can_resume(&self) -> bool {
@@ -709,6 +708,18 @@ impl State {
             return false;
         };
         self.see(&frame, editing, provider);
+        // Claude suggests arbitrary next steps after an answer. Only the
+        // current frame can confirm that suggestion; a recalled line, Home
+        // or another key invalidates this extra evidence of an empty box.
+        if provider == Some(Provider::Claude)
+            && self.screen == prompt::Prompt::Unknown
+            && self.open
+            && self.last_sent.is_some()
+            && port.last_input_was_host_enter()
+            && prompt::claude_suggestion(&frame)
+        {
+            self.screen = prompt::Prompt::Ready;
+        }
         self.observed = Some(revision);
         true
     }

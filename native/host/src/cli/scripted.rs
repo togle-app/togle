@@ -97,6 +97,14 @@ impl Program {
 }
 
 impl Journal {
+    /// Restore the saved keyboard queue while keeping a test PTY attached.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn restore_test_queue(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.hold = super::queue::Hold::kept(&state.archive);
+        assert!(state.hold.paused());
+    }
+
     /// The program goes on like this for some seconds.
     pub(crate) fn stays(&self) {
         self.chat();

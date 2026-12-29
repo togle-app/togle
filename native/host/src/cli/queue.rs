@@ -39,11 +39,46 @@ impl Refused {
 
 const RESTS: &str = "Nothing is running in this session.";
 const UNCHECKED: &str = "Togle can’t check now whether the device that wrote this still has access. The message goes in after that check.";
-const PAUSED: &str = "Delivery is paused. Resume it in this session when ready.";
 const DRAFT: &str = "Waiting for the draft to be sent or cleared.";
-const EDITOR: &str = "Waiting for a confirmed empty terminal prompt.";
+const EDITOR: &str = "Waiting for a confirmed empty terminal prompt. Open Terminal or call check_messages in the receiving session.";
 const OTHER_TURN: &str = "Waiting for the current turn to finish.";
 const QUESTION: &str = "Waiting for a question or approval to be resolved.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pause {
+    Stopped,
+    Restored,
+    #[cfg(feature = "geni-api")]
+    PendingMail,
+    Failed,
+}
+
+impl Pause {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Stopped => "The turn was stopped. Resume the queue in the receiving session.",
+            Self::Restored => {
+                "Earlier input was restored. Review the queue in the receiving session."
+            }
+            #[cfg(feature = "geni-api")]
+            Self::PendingMail => {
+                "Verifying a restored reminder. Call check_messages in the receiving session."
+            }
+            Self::Failed => "Delivery failed. Check the queue in the receiving session.",
+        }
+    }
+}
+
+/// A saved reminder carries no task. Never rearm a person's words, a legacy
+/// message, an unconfirmed write or an attachment after a restart.
+#[cfg(feature = "geni-api")]
+pub(super) fn reminder(row: &QueuedMessage) -> bool {
+    row.waits()
+        && row.by_session()
+        && row.sender.is_some()
+        && row.images.is_empty()
+        && row.text == super::partner::WAKE
+}
 
 #[derive(Default)]
 pub(super) struct Hold {
@@ -57,8 +92,10 @@ pub(super) struct Hold {
     pub(super) stops: u64,
     /// The turn it was pressed for still runs.
     stopping: bool,
-    /// A person decides when it goes in: the turn was stopped, or it failed.
-    paused: bool,
+    /// Why the keyboard queue needs a person.
+    pause: Option<Pause>,
+    /// A Chat stop can precede the first incoming message.
+    stopped_at_entry: Option<u64>,
     note: Option<String>,
     /// This message goes in first and alone. It interrupted the agent.
     first: Option<u64>,
@@ -70,21 +107,36 @@ pub(super) struct Hold {
 
 impl Hold {
     #[cfg(feature = "geni-api")]
-    pub(super) fn reset_timer(&mut self) {
+    pub(super) fn collected(&mut self, empty: bool) {
         self.since = None;
+        // Collection retires only the reminder. Never release a restored
+        // batch, but don't leave a failed reminder's hold on an empty queue.
+        if empty && self.pause != Some(Pause::Stopped) {
+            self.pause = None;
+            self.note = None;
+        }
     }
 
-    /// What a restarted host finds in the queue waits for a person.
+    /// Wait for the mailbox to verify a single unsent reminder by its ID.
+    /// Earlier work and mixed queues still require the person's decision.
     pub(super) fn kept(archive: &Archive) -> Self {
+        let mut waiting = archive.queue.iter().filter(|row| row.waits());
+        let pause = match waiting.next() {
+            None => None,
+            #[cfg(feature = "geni-api")]
+            Some(row) if reminder(row) && waiting.next().is_none() => Some(Pause::PendingMail),
+            _ => Some(Pause::Restored),
+        };
         Self {
-            paused: archive.queue.iter().any(QueuedMessage::waits),
+            pause,
             ..Self::default()
         }
     }
 
     /// New words from a person let the queue go on.
     pub(super) fn resume(&mut self, interrupts: u64) {
-        self.paused = false;
+        self.pause = None;
+        self.stopped_at_entry = None;
         self.note = None;
         self.interrupts = interrupts;
     }
@@ -95,11 +147,17 @@ impl Hold {
         allow(dead_code)
     )]
     pub(super) fn wait_for_person(&mut self) {
-        self.paused = true;
+        self.pause = Some(Pause::Stopped);
+    }
+
+    pub(super) fn stopped_here(&self, port: &AgentPort) -> bool {
+        self.pause == Some(Pause::Stopped)
+            || self.stopped_at_entry.is_some_and(|at| at == port.entered())
+            || port.stopped_since(self.interrupts)
     }
 
     pub(super) fn paused(&self) -> bool {
-        self.paused
+        self.pause.is_some()
     }
 
     pub(super) fn go_first(&mut self, message: u64) {
@@ -108,7 +166,7 @@ impl Hold {
     }
 
     pub(super) fn fail(&mut self, error: &anyhow::Error) {
-        self.paused = true;
+        self.pause = Some(Pause::Failed);
         self.urgent = false;
         self.note = Some(error.to_string());
     }
@@ -189,8 +247,8 @@ impl State {
     fn queue_note(&self) -> Option<String> {
         self.hold.note.clone().or_else(|| {
             self.waiting().next().filter(|row| row.by_session())?;
-            if self.hold.paused {
-                Some(PAUSED.into())
+            if let Some(pause) = self.hold.pause {
+                Some(pause.reason().into())
             } else {
                 self.partner_block().map(str::to_owned)
             }
@@ -215,7 +273,7 @@ impl State {
             accepts: open && self.waiting().count() < MOST,
             holds: open && !self.listens(),
             stopping: chat.can_interrupt && self.hold.stopping && self.hold.pressed(STOPS),
-            paused: self.hold.paused,
+            paused: self.hold.paused(),
             note: self.queue_note(),
             taken: taken
                 .map(|row| Taken {
@@ -305,7 +363,7 @@ impl Journal {
     /// A successful read still has to pass the full settling interval.
     fn probe_partner(&self, state: &mut State) -> bool {
         if self.port.ended()
-            || state.hold.paused
+            || state.hold.paused()
             || !state
                 .waiting()
                 .next()
@@ -346,6 +404,38 @@ impl Journal {
         self.port.interrupts() != state.hold.interrupts
     }
 
+    /// The mailbox just confirmed this exact wake still belongs to this
+    /// session and has not been delivered or revoked. The normal prompt,
+    /// access and interruption checks still apply before any input.
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn confirm_reminder(&self, origin: &PairedReply) {
+        let Ok(mut state) = self.state.try_lock() else {
+            return;
+        };
+        if state.hold.pause != Some(Pause::PendingMail) || self.port.ended() {
+            return;
+        }
+        if self.interrupted(&state) || state.was_stopped(&self.port) {
+            state.hold.wait_for_person();
+            return;
+        }
+        {
+            let mut waiting = state.waiting();
+            let Some(row) = waiting.next() else {
+                return;
+            };
+            if waiting.next().is_some()
+                || !reminder(row)
+                || row.paired_reply.as_ref() != Some(origin)
+                || !self.have_access(std::slice::from_ref(row))
+            {
+                return;
+            }
+        }
+        state.hold.pause = None;
+        state.hold.since = None;
+    }
+
     #[cfg(feature = "geni-api")]
     pub(crate) fn wait_reason(&self, origin: &PairedReply) -> Option<&'static str> {
         let Ok(state) = self.state.try_lock() else {
@@ -365,8 +455,11 @@ impl Journal {
         if self.port.ended() {
             return Some("The session is stopped.");
         }
-        if state.hold.paused || self.interrupted(&state) {
-            return Some(PAUSED);
+        if let Some(pause) = state.hold.pause {
+            return Some(pause.reason());
+        }
+        if self.interrupted(&state) {
+            return Some(Pause::Stopped.reason());
         }
         if state.hold.note.is_some() {
             return Some("Waiting for a delivery check.");
@@ -388,14 +481,14 @@ impl Journal {
         if asks && !self.port.ended() {
             state.status(&self.port);
         }
-        if self.port.ended() || state.hold.paused || state.waiting().next().is_none() {
+        if self.port.ended() || state.hold.paused() || state.waiting().next().is_none() {
             state.hold.since = None;
             return false;
         }
         // Someone who stops the agent in the terminal also stops the queue.
         // It would start the agent again.
         if self.interrupted(state) {
-            state.hold.paused = true;
+            state.hold.wait_for_person();
             state.hold.since = None;
             return false;
         }
@@ -429,7 +522,7 @@ impl Journal {
             "{status:?}, screen {:?}, editing {editing:?}, paused {}, note {:?}, \
              keys {} and {}, observed {:?} of {revision}, sent {:?}, {last:?}",
             state.screen,
-            state.hold.paused,
+            state.hold.paused(),
             state.hold.note,
             state.hold.interrupts,
             self.port.interrupts(),
@@ -491,10 +584,13 @@ impl Journal {
             }
             state.replace(next)?;
             // The host started again since then, so a person sends it.
-            state.hold.paused |= back;
+            if back {
+                state.hold.pause.get_or_insert(Pause::Restored);
+            }
             if state.waiting().next().is_none() {
                 state.hold = Hold {
                     stopped: state.hold.stopped,
+                    stopped_at_entry: state.hold.stopped_at_entry,
                     stops: state.hold.stops,
                     stopping: state.hold.stopping,
                     ..Hold::default()
@@ -603,7 +699,8 @@ impl Journal {
                 self.stop(state)?;
                 // Otherwise the queue would start the agent again.
                 let waits = state.waiting().next().is_some();
-                state.hold.paused = waits;
+                state.hold.pause = waits.then_some(Pause::Stopped);
+                state.hold.stopped_at_entry = Some(self.port.entered());
                 state.hold.urgent = false;
                 state.hold.note = None;
             }
@@ -648,6 +745,7 @@ impl Journal {
         if state.waiting().next().is_none() {
             state.hold = Hold {
                 stopped: state.hold.stopped,
+                stopped_at_entry: state.hold.stopped_at_entry,
                 stopping: state.hold.stopping,
                 ..Hold::default()
             };

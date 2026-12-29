@@ -59,6 +59,17 @@ pub(super) fn inspect(frame: &Frame, provider: Provider, editing: bool) -> Promp
         // The cursor can be on the blank first row of a wrapped draft.
         // The rest of the editor takes precedence over that one row.
         Some(words) if !words.is_empty() => Prompt::Typed,
+        // An arbitrary dimmed follow-up has no reliable placeholder text.
+        // A parked or hidden cursor alone cannot distinguish a recalled draft.
+        Some(_)
+            if provider == Provider::Claude
+                && editor::claude_line(&lines).is_some_and(|row| {
+                    let line = lines[row].trim_start_matches('❯').trim();
+                    !line.is_empty() && !placeholder(line)
+                }) =>
+        {
+            prompt
+        }
         // Claude can park its hardware cursor at column zero while drawing
         // the real caret itself. Require the complete, empty input box.
         Some(_)
@@ -78,6 +89,25 @@ pub(super) fn inspect(frame: &Frame, provider: Provider, editing: bool) -> Promp
 /// It stays there while the agent works.
 pub(super) fn open(frame: &Frame, provider: Provider) -> bool {
     draft(frame, provider).is_some_and(|text| text.is_empty())
+}
+
+/// Only for an already recognized empty Claude box. The caret is at the
+/// very first character of a fully dimmed, single-line suggestion.
+pub(super) fn claude_suggestion(frame: &Frame) -> bool {
+    let Some((2, row)) = frame.cursor else {
+        return false;
+    };
+    let Some([mark, space, hint @ ..]) = frame.rows.get(usize::from(row)).map(Vec::as_slice) else {
+        return false;
+    };
+    mark.text == "❯"
+        && space.text.trim().is_empty()
+        && hint
+            .first()
+            .is_some_and(|cell| !cell.text.trim().is_empty())
+        && hint.iter().all(|cell| {
+            cell.text.trim().is_empty() || cell.style.has(togle_session::CellStyle::FAINT)
+        })
 }
 
 /// A plain CLI can show just the empty marker without any suggestion or

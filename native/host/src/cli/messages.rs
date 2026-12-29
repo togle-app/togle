@@ -401,9 +401,11 @@ impl Journal {
         self.compose(&next, &text, &images)?;
         next.next = next.next.checked_add(1).context("Message limit reached")?;
         let id = next.next;
+        // A new incoming message never resumes a keyboard queue. Remember
+        // the interrupt counter before saving so a concurrent Stop still wins.
+        let interrupts = self.port.interrupts();
         let stopped = by_session
-            && (state.hold.paused()
-                || state.was_stopped()
+            && (state.was_stopped(&self.port)
                 || state.waiting().next().is_some() && self.interrupted(state));
         let goes = match when {
             _ if by_session => false,
@@ -466,8 +468,8 @@ impl Journal {
         }
         if stopped {
             state.hold.wait_for_person();
-        } else {
-            state.hold.resume(self.port.interrupts());
+        } else if !by_session || !state.hold.paused() {
+            state.hold.resume(interrupts);
         }
         Ok(Some(id))
     }

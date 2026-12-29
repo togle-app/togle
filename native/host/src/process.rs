@@ -42,10 +42,15 @@ struct Transcript {
     /// Hold manual input for this PTY only, without advancing its sequence.
     chat_write: bool,
     manual_edit: bool,
+    /// The last input was an Enter from the host. Any subsequent key,
+    /// including history navigation or Home, invalidates this evidence.
+    host_enter: bool,
     /// How often Enter went to the program.
     entered: u64,
     /// How often a person pressed Escape or Ctrl+C.
     interrupts: u64,
+    /// A stop before any mail arrived still applies until the next Enter.
+    interrupted_at_entry: Option<u64>,
     interrupted: Option<std::time::SystemTime>,
     /// Someone typed, or the agent got a message.
     used: bool,
@@ -114,6 +119,7 @@ impl Transcript {
     fn takes(&mut self) {
         self.used = true;
         self.pending_input = true;
+        self.host_enter = false;
         self.typed += 1;
         if let Some((_, picture)) = &mut self.looked {
             *picture = None;
@@ -480,9 +486,18 @@ impl AgentPort {
         self.transcript.lock().unwrap().interrupts
     }
 
+    pub(crate) fn stopped_since(&self, acknowledged: u64) -> bool {
+        let output = self.transcript.lock().unwrap();
+        output.interrupts != acknowledged && output.interrupted_at_entry == Some(output.entered)
+    }
+
     /// How often Enter went to the program, by hand or with a message.
     pub(crate) fn entered(&self) -> u64 {
         self.transcript.lock().unwrap().entered
+    }
+
+    pub(crate) fn last_input_was_host_enter(&self) -> bool {
+        self.transcript.lock().unwrap().host_enter
     }
 
     /// Does this while Togle still holds the program. Its number belongs to no
@@ -544,6 +559,7 @@ impl AgentPort {
         })?;
         output.entered = output.entered.wrapping_add(enters.into());
         output.takes();
+        output.host_enter = enters;
         Ok(true)
     }
 }
@@ -652,7 +668,9 @@ impl Stage {
 
     /// A person pressed Escape in the terminal.
     pub(crate) fn interrupted(&self) {
-        self.transcript.lock().unwrap().interrupts += 1;
+        let mut output = self.transcript.lock().unwrap();
+        output.interrupts += 1;
+        output.interrupted_at_entry = Some(output.entered);
     }
 
     pub(crate) fn end(&self) {
@@ -1662,6 +1680,7 @@ impl Line {
         output.entered = output.entered.wrapping_add(enters.into());
         if interrupts {
             output.interrupts = output.interrupts.wrapping_add(1);
+            output.interrupted_at_entry = Some(output.entered);
             output.interrupted = Some(std::time::SystemTime::now());
         }
         if let Some(editing) = editing {

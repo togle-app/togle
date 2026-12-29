@@ -99,8 +99,8 @@ fn sent(kept: &Kept, host: &Host) -> Sent {
         Receipt::Held { why } => Some(why.for_agent().to_owned()),
         Receipt::Waiting if kept.letter.only_receipt => Some("Available through check_messages. This receipt does not wake the other session.".into()),
         Receipt::Waiting if kept.mailbox_only => Some("Waiting for the receiving agent to check its messages.".into()),
-        Receipt::Waiting if kept.wake == Wake::Prompted => Some("The reminder reached the terminal. The agent has not checked its messages yet.".into()),
-        Receipt::Waiting if kept.wake == Wake::Unconfirmed => Some("The reminder was not confirmed. The message is safe in the agent’s mailbox.".into()),
+        Receipt::Waiting if kept.wake == Wake::Prompted => Some("The reminder reached the terminal. The receiving agent can call check_messages to read it.".into()),
+        Receipt::Waiting if kept.wake == Wake::Unconfirmed => Some("The reminder was not confirmed. The receiving agent can call check_messages without a resend.".into()),
         Receipt::Waiting if kept.wake == Wake::Follows => Some("Waiting with earlier messages in the same mailbox.".into()),
         Receipt::Waiting if kept.letter.to.key.host.is_none() => host.cli
             .get(&kept.letter.to.key.session)
@@ -745,7 +745,12 @@ impl Host {
             let allowed = allowed && !journal.keeps_back(&origin);
             let receipt = match journal.place(&origin) {
                 Place::Busy => continue,
-                Place::Waits if allowed => Receipt::Waiting,
+                Place::Waits if allowed => {
+                    if kept.wake == Wake::Queued && kept.letter.receipt == Receipt::Waiting {
+                        journal.confirm_reminder(&origin);
+                    }
+                    Receipt::Waiting
+                }
                 // What was kept back once stays out, also when the access is
                 // there again.
                 Place::Waits | Place::Withheld if journal.take_back(&origin) => Receipt::Withdrawn,

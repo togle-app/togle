@@ -504,6 +504,9 @@ fn one_wake_serves_multiple_senders(desk: &mut Desk, one: u64, two: u64) {
     let other = agent(desk);
     let before = everything(desk, two).matches(WAKE).count();
     let first = gone(send(desk, one, two, "First task", "queued-a"));
+    // The restored reminder must be matched to this authorized mailbox
+    // before the normal queue can wake the running PTY.
+    desk.host.cli[&two].restore_test_queue();
     let second = gone(send(desk, other, two, "Second task", "queued-b"));
     let third = gone(send(desk, one, two, "Third task", "queued-c"));
     assert!(second.note.as_deref().unwrap().contains("earlier"));

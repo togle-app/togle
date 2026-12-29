@@ -145,6 +145,15 @@ impl Evidence {
             .or(current)
     }
 
+    /// The status badge tolerates a small clock overlap on resume and uses
+    /// Interrupted for a structured "idle" signal. Neither is a Stop from
+    /// this run. Real keyboard and Chat stops are tracked independently.
+    pub(super) fn stopped(&self, transcript: Option<Report>) -> bool {
+        self.report(transcript).is_some_and(|row| {
+            row.event == Event::Interrupted && row.at != 0 && row.at >= self.since
+        })
+    }
+
     /// Reads what the program says.
     pub(super) fn look(
         &mut self,
@@ -1073,6 +1082,26 @@ mod tests {
         assert_eq!(said(json!({"status": "waiting"})), Some(Said::Asks));
         assert_eq!(said(json!({"status": "new"})), None);
         assert_eq!(said(json!({"pid": 1})), None);
+    }
+
+    #[test]
+    fn a_status_from_before_resume_is_history_even_inside_the_display_tolerance() {
+        let evidence = Evidence {
+            since: 100_000,
+            ..Evidence::default()
+        };
+        let ended = |at| {
+            Some(Report {
+                event: Event::Interrupted,
+                at,
+                position: 1,
+            })
+        };
+        for at in [0, 99_999] {
+            assert_eq!(evidence.report(ended(at)), ended(at));
+            assert!(!evidence.stopped(ended(at)));
+        }
+        assert!(evidence.stopped(ended(100_001)));
     }
 
     #[test]
