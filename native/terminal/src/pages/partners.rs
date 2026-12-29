@@ -289,7 +289,7 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
                     },
                 ))));
                 if !on {
-                    rows=rows.kid(small(p,"Applies on Continue with Codex 0.180.0 or Windows Claude Code 2.1.358. Claude waits up to 28 seconds after startup or a turn. Automatic turns use account allowance."));
+                    rows=rows.kid(small(p,"Applies on Continue with Codex 0.180.0 or Windows Claude Code 2.1.358. Claude waits up to 10 minutes after startup or a turn. Automatic turns use account allowance."));
                 }
             }
         }

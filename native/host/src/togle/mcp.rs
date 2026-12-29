@@ -71,7 +71,7 @@ pub(super) fn idle(endpoint: &Path) -> u8 {
     }
     let start = Instant::now();
     let mut ticket = None;
-    while start.elapsed() < Duration::from_secs(28) {
+    while start.elapsed() < Duration::from_secs(600) {
         let call = Call::ClaudeIdle {
             thread: id.to_owned(),
             ticket: ticket.clone(),
@@ -88,12 +88,16 @@ pub(super) fn idle(endpoint: &Path) -> u8 {
         }
         if signal {
             eprintln!(
-                "Togle agent mail is waiting. Call check_messages once. Confirm new work. Never repeat earlier work."
+                "Togle agent mail is waiting. Use ToolSearch if needed. Call check_messages once. Confirm new work. Never repeat earlier work."
             );
             return 2;
         }
         ticket = Some(next);
-        thread::sleep(Duration::from_millis(950));
+        thread::sleep(if start.elapsed() < Duration::from_secs(28) {
+            Duration::from_millis(950)
+        } else {
+            Duration::from_secs(4)
+        });
     }
     0
 }

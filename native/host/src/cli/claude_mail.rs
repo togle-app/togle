@@ -11,6 +11,7 @@ use std::{
 pub(super) struct Listener {
     pub enabled: bool,
     waiting: Option<(String, Instant)>,
+    heartbeat: Option<Instant>,
 }
 
 impl Listener {
@@ -22,32 +23,39 @@ impl Listener {
         ensure!(
             self.waiting
                 .as_ref()
-                .is_some_and(|(id, at)| id == ticket && at.elapsed() < Duration::from_secs(30)),
+                .is_some_and(|(id, at)| id == ticket && at.elapsed() < Duration::from_secs(602)),
             "Hook expired."
         );
+        self.heartbeat = Some(Instant::now());
         Ok(())
     }
     pub fn listening(&self) -> bool {
-        self.waiting
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(30))
+        self.heartbeat
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(12))
+            && self
+                .waiting
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(602))
     }
 }
 
 impl Journal {
     pub(crate) fn claude_listener(&self, thread: &str, ticket: &str, first: bool) -> Result<()> {
         let tools = self.tools.get().context("No messaging bridge")?;
-        let state = self.state.try_lock().ok().context("Busy")?;
-        let saved = state.archive.resume.as_ref().context("No saved session")?;
-        ensure!(
-            saved.thread == thread && !self.port.ended(),
-            "Session changed."
-        );
+        if first {
+            let state = self.state.try_lock().ok().context("Busy")?;
+            let saved = state.archive.resume.as_ref().context("No saved session")?;
+            ensure!(
+                saved.thread == thread && !self.port.ended(),
+                "Session changed."
+            );
+        }
         tools.claude.lock().unwrap().arm(ticket, first)
     }
-    pub(crate) fn claude_signal(&self, attempted: &mut bool) -> Result<()> {
+    pub(crate) fn claude_signal(&self, thread: &str, attempted: &mut bool) -> Result<()> {
         let state = self.state.try_lock().ok().context("Busy")?;
         let saved = state.archive.resume.as_ref().context("No saved session")?;
+        ensure!(saved.thread == thread, "Session changed.");
         saved.verify(&self.session)?;
         drop(state);
         let mut listener = self.tools.get().context("No tools")?.claude.lock().unwrap();
@@ -141,7 +149,13 @@ mod tests {
         l.arm("b", true).unwrap();
         assert!(l.arm("a", false).is_err());
         l.arm("b", false).unwrap();
-        l.waiting.as_mut().unwrap().1 -= Duration::from_secs(31);
+        l.waiting.as_mut().unwrap().1 -= Duration::from_secs(90);
+        l.arm("b", false).unwrap();
+        assert!(l.listening());
+        l.heartbeat = Some(Instant::now() - Duration::from_secs(13));
+        assert!(!l.listening());
+        l.arm("b", false).unwrap();
+        l.waiting.as_mut().unwrap().1 -= Duration::from_secs(513);
         assert!(!l.listening());
         assert!(l.arm("b", false).is_err());
         assert!(!supported(Path::new("claude.exe")));

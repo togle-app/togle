@@ -271,7 +271,7 @@ impl Host {
                     None => new_id()?,
                 };
                 self.cli[&me].claude_listener(&thread, &ticket, first)?;
-                let signal = self.pickup_waiting(Some(me))?;
+                let signal = self.pickup_waiting(Some((me, &thread)))?;
                 Ok(Answer::ClaudeIdle { ticket, signal })
             }
             Call::MailboxReady {} => Ok(Answer::MailboxReady),
@@ -901,7 +901,7 @@ impl Host {
         let _ = self.pickup_waiting(None);
     }
 
-    fn pickup_waiting(&mut self, hook: Option<u64>) -> Result<bool> {
+    fn pickup_waiting(&mut self, hook: Option<(u64, &str)>) -> Result<bool> {
         if crate::server::staged()
             || self.control.rests().is_some()
             || self.leading.partners.book.off()?
@@ -958,7 +958,7 @@ impl Host {
             if uncertain.contains(&session) || self.profile_hidden(session) {
                 continue;
             }
-            let ready = if let Some(me) = hook {
+            let ready = if let Some((me, _)) = hook {
                 if me != session || !self.cli[&session].has_pickup() {
                     continue;
                 }
@@ -987,7 +987,12 @@ impl Host {
             if !crate::server::staged() {
                 if let Some(ready) = ready {
                     let _ = self.cli[&session].signal_mail(ready, &mut attempted);
-                } else if self.cli[&session].claude_signal(&mut attempted).is_ok() && attempted {
+                } else if let Some((_, thread)) = hook
+                    && self.cli[&session]
+                        .claude_signal(thread, &mut attempted)
+                        .is_ok()
+                    && attempted
+                {
                     return Ok(true);
                 }
             }

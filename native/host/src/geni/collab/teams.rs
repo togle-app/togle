@@ -146,7 +146,7 @@ impl Book {
         if let Some(answer) = &summary {
             check(answer).map_err(anyhow::Error::msg)?;
         }
-        // Older bridges sent only an ID. Do not synthesize a user answer.
+        ensure!(summary.is_some(), "Include a final summary for the person.");
         g.summary = summary;
         g.stage = Stage::Finished;
         self.keep_rights(rights)

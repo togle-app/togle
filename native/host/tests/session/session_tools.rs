@@ -529,6 +529,10 @@ fn the_bridge_only_accepts_host_issued_assignment_context() {
         desk.tool(&leader, "task_status", cancel).unwrap()["active"],
         false
     );
+    assert!(
+        desk.tool(&leader, "finish_goal", json!({"goal":"goal1"}))
+            .is_err()
+    );
     for _ in 0..2 {
         assert_eq!(
             desk.tool(

@@ -102,7 +102,7 @@ impl Address {
     pub(in crate::cli) fn attach_mail(&self, program: &str, endpoint: &str) -> Result<()> {
         ensure!(Path::new(program).is_absolute(), "Absolute helper required");
         let mut settings: Value = serde_json::from_slice(&fs::read(&self.settings)?)?;
-        let wake = json!([{"hooks":[{"type":"command","command":program,"args":[endpoint,"togle","claude-mail"],"asyncRewake":true,"timeout":33}]}]);
+        let wake = json!([{"hooks":[{"type":"command","command":program,"args":[endpoint,"togle","claude-mail"],"asyncRewake":true,"timeout":610}]}]);
         settings["hooks"]["SessionStart"] = wake.clone();
         settings["hooks"]["Stop"] = wake;
         let mut file =
@@ -341,7 +341,7 @@ pub(in crate::cli) mod tests {
                 let h = &after["hooks"][event][0]["hooks"][0];
                 assert_eq!(h["asyncRewake"], true);
                 assert_eq!(h["args"], json!(["fixture", "togle", "claude-mail"]));
-                assert_eq!(h["timeout"], 33);
+                assert_eq!(h["timeout"], 610);
                 assert_eq!(h["command"], json!(program));
             }
         }
