@@ -1,0 +1,2063 @@
+//! Step 3: give every viewing device with a different size a turn to be drawn
+//! by the program itself, into a transient spare terminal, without disturbing
+//! the main terminal or delivering keys at a non-main size.
+
+use super::{ChangeNotify, Gate, Picture, Render, filled_rows};
+use crate::shell;
+use anyhow::Result;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use togle_native_ghostty::{Engine, MAX_SPARE_ROWS, Terminal};
+use togle_session::{Cell, Frame, LARGE_TERMINAL_CELLS, Rgb, ScreenView, TerminalMarks, Wheel};
+
+pub(crate) type PtyResize = Arc<dyn Fn(u16, u16) -> Result<()> + Send + Sync>;
+pub(crate) type HeldNotify = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
+const MAX_DEFERRED_KEYS: usize = 32;
+const DEFAULT_SILENT: Duration = Duration::from_millis(1000);
+const DEFAULT_UNTYPED: Duration = Duration::from_millis(1500);
+const DRAW_QUIET: Duration = Duration::from_millis(30);
+const DRAW_CLOSE_WAIT: Duration = Duration::from_millis(120);
+const DRAW_OPEN_WAIT: Duration = Duration::from_millis(100);
+const DRAW_MAX_MS: u64 = 1500;
+const DRAW_PLAIN_MS: u64 = 400;
+const DRAW_MIN_FILL_MS: u64 = 1200;
+const WHEEL_MAX_WAIT_MS: u64 = 400;
+const WHEEL_MIN_WAIT_MS: u64 = 60;
+const WHEEL_QUIET_MS: u64 = 35;
+const WHEEL_MAX_NOTCHES: usize = 3000;
+const MAX_STRING_ESC: usize = 64 * 1024;
+
+/// Tall spare height for a given column count, capped at 1,650 rows and 80,000 cells.
+pub(crate) fn tall_rows(cols: u16, normal_rows: u16) -> u16 {
+    ((LARGE_TERMINAL_CELLS / u32::from(cols.max(1))).min(u32::from(MAX_SPARE_ROWS)) as u16)
+        .max(normal_rows)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TurnTimings {
+    pub silent: Duration,
+    pub untyped: Duration,
+}
+
+impl Default for TurnTimings {
+    fn default() -> Self {
+        Self {
+            silent: DEFAULT_SILENT,
+            untyped: DEFAULT_UNTYPED,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TurnStats {
+    pub rounds: usize,
+    pub main_touched: usize,
+    pub wheeled: usize,
+    pub muted: bool,
+    pub switching: bool,
+}
+
+/// Complete styled drawing captured from a tall spare terminal (scrollback + live rows).
+#[derive(Clone, Debug)]
+pub(crate) struct TallDrawing {
+    pub rows: Vec<Vec<Cell>>,
+    pub marks: TerminalMarks,
+    pub background: Rgb,
+    pub cursor: Option<(u16, u16)>,
+    pub filled: usize,
+}
+
+/// A device's own drawings captured by letting the program draw for its size.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub(crate) struct DeviceDrawing {
+    pub size: (u16, u16),
+    pub revision: u64,
+    pub main_revision: u64,
+    pub live_frame: Arc<Frame>,
+    pub live_view: ScreenView,
+    pub tall: Arc<TallDrawing>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeferError {
+    Full,
+    Disconnected,
+}
+
+/// Leaf lock shared between keyboard admission and the renderer thread.
+/// Never acquires any other lock while held.
+pub(crate) struct TurnInput {
+    switching: bool,
+    hurry: bool,
+    deferred: VecDeque<Vec<u8>>,
+    last_typed: Instant,
+    chat_writing: bool,
+}
+
+impl Default for TurnInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TurnInput {
+    pub(crate) fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            switching: false,
+            hurry: false,
+            deferred: VecDeque::new(),
+            last_typed: now
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or(now),
+            chat_writing: false,
+        }
+    }
+
+    pub(crate) fn is_switching(&self) -> bool {
+        self.switching
+    }
+
+    pub(crate) fn is_hurry(&self) -> bool {
+        self.hurry || self.chat_writing
+    }
+
+    pub(crate) fn last_typed(&self) -> Instant {
+        self.last_typed
+    }
+
+    /// Sends immediately at main size, or queues FIFO and flags `hurry` while a turn runs.
+    /// Returns `Ok(true)` if the caller should wake the renderer with `Render::Hurry`.
+    pub(crate) fn record_typed_or_defer(
+        &mut self,
+        bytes: Vec<u8>,
+        pty: &SyncSender<Vec<u8>>,
+    ) -> Result<bool, DeferError> {
+        if !self.switching && self.deferred.is_empty() {
+            return match pty.try_send(bytes) {
+                Ok(()) => {
+                    self.last_typed = Instant::now();
+                    Ok(false)
+                }
+                Err(TrySendError::Full(_)) => Err(DeferError::Full),
+                Err(TrySendError::Disconnected(_)) => Err(DeferError::Disconnected),
+            };
+        }
+        if self.deferred.len() >= MAX_DEFERRED_KEYS {
+            return Err(DeferError::Full);
+        }
+        self.deferred.push_back(bytes);
+        self.last_typed = Instant::now();
+        self.hurry = true;
+        Ok(true)
+    }
+
+    /// Marks whether Chat is performing a paste/echo/Enter transaction.
+    /// Returns `true` if a turn is running and should be hurried back to main size.
+    pub(crate) fn set_chat_writing(&mut self, active: bool) -> bool {
+        self.chat_writing = active;
+        if active && self.switching {
+            self.hurry = true;
+            return true;
+        }
+        false
+    }
+
+    /// Marks a Chat paste sent directly at main size.
+    pub(crate) fn record_chat_sent(&mut self) {
+        self.last_typed = Instant::now();
+    }
+
+    /// Requests hurry if a turn is currently running (e.g. from `paste_if_current`).
+    pub(crate) fn request_hurry(&mut self) -> bool {
+        if self.switching {
+            self.hurry = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn try_begin_turn(&mut self, now: Instant, untyped_wait: Duration) -> Result<(), Instant> {
+        if self.chat_writing || !self.deferred.is_empty() {
+            return Err(now + Duration::from_millis(50));
+        }
+        let elapsed = now.saturating_duration_since(self.last_typed);
+        if elapsed < untyped_wait {
+            return Err(self.last_typed + untyped_wait);
+        }
+        self.switching = true;
+        self.hurry = false;
+        Ok(())
+    }
+
+    pub(crate) fn finish_turn(&mut self, pty: &SyncSender<Vec<u8>>) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while let Some(bytes) = self.deferred.pop_front() {
+            let mut pending = bytes;
+            loop {
+                match pty.try_send(pending) {
+                    Ok(()) => {
+                        self.last_typed = Instant::now();
+                        break;
+                    }
+                    Err(TrySendError::Full(returned)) => {
+                        if Instant::now() >= deadline {
+                            self.deferred.clear();
+                            self.switching = false;
+                            self.hurry = false;
+                            return;
+                        }
+                        pending = returned;
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
+                        self.deferred.clear();
+                        self.switching = false;
+                        self.hurry = false;
+                        return;
+                    }
+                }
+            }
+        }
+        self.switching = false;
+        self.hurry = false;
+    }
+}
+
+fn row_is_empty(row: &[Cell]) -> bool {
+    row.iter().all(|cell| cell.text.trim().is_empty())
+}
+
+fn count_filled_rows(rows: &[Vec<Cell>]) -> usize {
+    rows.iter().filter(|row| !row_is_empty(row)).count()
+}
+
+fn plain_row(row: &[Cell]) -> String {
+    row.iter()
+        .map(|cell| {
+            if cell.text.is_empty() {
+                " "
+            } else {
+                cell.text.as_str()
+            }
+        })
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+fn plain_rows(frame: &Frame) -> Vec<String> {
+    frame.rows.iter().map(|row| plain_row(row)).collect()
+}
+
+fn plain_tall(tall: &TallDrawing) -> Vec<String> {
+    tall.rows.iter().map(|row| plain_row(row)).collect()
+}
+
+/// Remove trailing blank rows and collapse the largest empty gap (above the input box)
+/// while keeping enough rows for `height` and remapping marks and cursor positions.
+pub(crate) fn close_gap(tall: &mut TallDrawing, height: usize) {
+    while tall.rows.last().is_some_and(|row| row_is_empty(row)) {
+        tall.rows.pop();
+    }
+    let len_after_trim = tall.rows.len();
+    tall.marks
+        .wrapped
+        .retain(|&y| usize::from(y) < len_after_trim);
+    tall.marks
+        .links
+        .retain(|link| usize::from(link.row) < len_after_trim);
+    if let Some((_, cy)) = tall.cursor
+        && usize::from(cy) >= len_after_trim
+    {
+        tall.cursor = None;
+    }
+
+    let mut best = (0usize, 0usize);
+    let mut at = 0usize;
+    while at < tall.rows.len() {
+        let count = tall.rows[at..]
+            .iter()
+            .take_while(|row| row_is_empty(row))
+            .count();
+        if count > best.1 {
+            best = (at, count);
+        }
+        at += count.max(1);
+    }
+
+    if best.1 > 8 {
+        let spare = tall
+            .rows
+            .len()
+            .saturating_sub(height)
+            .min(best.1.saturating_sub(1));
+        if spare > 0 {
+            let cut_start = best.0;
+            let cut_end = cut_start + spare;
+            tall.rows.drain(cut_start..cut_end);
+
+            let remap_y = |y: u16| -> Option<u16> {
+                let yi = usize::from(y);
+                if yi < cut_start {
+                    Some(y)
+                } else if yi >= cut_end {
+                    u16::try_from(yi - spare).ok()
+                } else {
+                    None
+                }
+            };
+
+            tall.marks.wrapped = tall
+                .marks
+                .wrapped
+                .iter()
+                .filter_map(|&y| remap_y(y))
+                .collect();
+            tall.marks.links = tall
+                .marks
+                .links
+                .iter()
+                .filter_map(|link| {
+                    let mut next = link.clone();
+                    next.row = remap_y(link.row)?;
+                    Some(next)
+                })
+                .collect();
+            if let Some((cx, cy)) = tall.cursor {
+                tall.cursor = remap_y(cy).map(|ny| (cx, ny));
+            }
+        }
+    }
+
+    tall.filled = count_filled_rows(&tall.rows);
+}
+
+fn read_tall(terminal: &mut Terminal) -> Result<TallDrawing> {
+    let kept = terminal.kept().unwrap_or(0) as usize;
+    let mut rows: Vec<Vec<Cell>> = Vec::new();
+    let mut marks = TerminalMarks::default();
+    let mut offset = 0usize;
+
+    let mut at = 0usize;
+    while at < kept {
+        let ask = (kept - at) as u32;
+        let (frame, _actual, view) = terminal.history(ask)?;
+        let take = frame.rows.len().min(kept - at);
+        for &y in &view.marks.wrapped {
+            let yi = usize::from(y);
+            if yi < take
+                && let Ok(mapped) = u16::try_from(offset + yi)
+            {
+                marks.wrapped.push(mapped);
+            }
+        }
+        for link in view.marks.links {
+            let yi = usize::from(link.row);
+            if yi < take
+                && let Ok(mapped) = u16::try_from(offset + yi)
+            {
+                let mut shifted = link;
+                shifted.row = mapped;
+                marks.links.push(shifted);
+            }
+        }
+        rows.extend(frame.rows.into_iter().take(take));
+        offset += take;
+        if take == 0 {
+            break;
+        }
+        at += take;
+    }
+
+    let (live_frame, live_view) = terminal.screen()?;
+    for &y in &live_view.marks.wrapped {
+        if let Ok(mapped) = u16::try_from(offset + usize::from(y)) {
+            marks.wrapped.push(mapped);
+        }
+    }
+    for link in live_view.marks.links {
+        if let Ok(mapped) = u16::try_from(offset + usize::from(link.row)) {
+            let mut shifted = link;
+            shifted.row = mapped;
+            marks.links.push(shifted);
+        }
+    }
+    let cursor = live_frame
+        .cursor
+        .and_then(|(x, y)| u16::try_from(offset + usize::from(y)).ok().map(|ny| (x, ny)));
+    let background = live_frame.background;
+    rows.extend(live_frame.rows);
+    let filled = count_filled_rows(&rows);
+    Ok(TallDrawing {
+        rows,
+        marks,
+        background,
+        cursor,
+        filled,
+    })
+}
+
+/// Length of the escape sequence starting at `bytes[0] == 0x1b`, or `None` if incomplete.
+fn command_len(bytes: &[u8]) -> Option<usize> {
+    let second = *bytes.get(1)?;
+    match second {
+        b'[' => bytes[2..]
+            .iter()
+            .position(|&c| (0x40..=0x7e).contains(&c))
+            .map(|n| n + 3),
+        b']' | b'P' | b'_' | b'^' | b'X' => {
+            let mut i = 2;
+            while i < bytes.len() {
+                if bytes[i] == 0x07 {
+                    return Some(i + 1);
+                }
+                if bytes[i] == 0x1b {
+                    if i + 1 >= bytes.len() {
+                        return None;
+                    }
+                    if bytes[i + 1] == b'\\' {
+                        return Some(i + 2);
+                    }
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+            }
+            if bytes.len() > MAX_STRING_ESC {
+                Some(bytes.len())
+            } else {
+                None
+            }
+        }
+        b'(' | b')' | b'#' | b'%' => (bytes.len() >= 3).then_some(3),
+        _ => Some(2),
+    }
+}
+
+/// Detects DEC synchronized output mode 2026 open (`Some(true)`) / close (`Some(false)`).
+fn sync_command(cmd: &[u8]) -> Option<bool> {
+    if cmd.len() < 5 || !cmd.starts_with(b"\x1b[?") {
+        return None;
+    }
+    let last = *cmd.last()?;
+    if last != b'h' && last != b'l' {
+        return None;
+    }
+    let params = &cmd[3..cmd.len() - 1];
+    if params.split(|&b| b == b';').any(|p| p == b"2026") {
+        Some(last == b'h')
+    } else {
+        None
+    }
+}
+
+fn is_draw_start(cmd: &[u8]) -> bool {
+    matches!(cmd, b"\x1b[H" | b"\x1b[1;1H" | b"\x1b[2J" | b"\x1bc")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum To {
+    Main,
+    Nobody,
+    Spare,
+}
+
+pub(super) struct TurnContext<'a> {
+    pub main: &'a mut Terminal,
+    pub revision: &'a mut u64,
+    pub live: &'a mut Picture,
+    pub gate: &'a mut Gate,
+    pub queue: &'a Receiver<Render>,
+    pub input: &'a SyncSender<Vec<u8>>,
+    pub on_change: Option<&'a ChangeNotify>,
+}
+
+pub(crate) struct Turns {
+    engine: Engine,
+    raw: Terminal,
+    spare: Option<Terminal>,
+    pty_resize: Option<PtyResize>,
+    on_held_output: Option<HeldNotify>,
+    on_main_changed: Option<ChangeNotify>,
+    turn_input: Arc<Mutex<TurnInput>>,
+    timings: TurnTimings,
+    main_size: (u16, u16),
+    pty_size: (u16, u16),
+    other_sizes: Vec<(u16, u16)>,
+    drawings: BTreeMap<(u16, u16), DeviceDrawing>,
+    last_tall_filled: BTreeMap<(u16, u16), usize>,
+    drawing_revision: u64,
+    to: To,
+    turn_sync_open: bool,
+    saw_sync_output: bool,
+    begun: bool,
+    pend: Vec<u8>,
+    block: Vec<u8>,
+    held: Vec<u8>,
+    last_output: Instant,
+    has_output: bool,
+    mute: Option<(bool, bool)>,
+    pending_main_resize: Option<(u16, u16)>,
+    disconnected: bool,
+    pub(crate) stats: TurnStats,
+}
+
+impl Turns {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        engine: Engine,
+        size: (u16, u16),
+        pty_resize: Option<PtyResize>,
+        on_held_output: Option<HeldNotify>,
+        on_main_changed: Option<ChangeNotify>,
+        turn_input: Arc<Mutex<TurnInput>>,
+        timings: TurnTimings,
+    ) -> Result<Self> {
+        let mut raw = engine.raw_terminal(size.0, size.1)?;
+        raw.enable_replies()?;
+        Ok(Self {
+            engine,
+            raw,
+            spare: None,
+            pty_resize,
+            on_held_output,
+            on_main_changed,
+            turn_input,
+            timings,
+            main_size: size,
+            pty_size: size,
+            other_sizes: Vec::new(),
+            drawings: BTreeMap::new(),
+            last_tall_filled: BTreeMap::new(),
+            drawing_revision: 0,
+            to: To::Main,
+            turn_sync_open: false,
+            saw_sync_output: false,
+            begun: false,
+            pend: Vec::new(),
+            block: Vec::new(),
+            held: Vec::new(),
+            last_output: Instant::now(),
+            has_output: false,
+            mute: None,
+            pending_main_resize: None,
+            disconnected: false,
+            stats: TurnStats::default(),
+        })
+    }
+
+    pub(crate) fn is_disconnected(&self) -> bool {
+        self.disconnected
+    }
+
+    pub(crate) fn observe_main_data(&mut self, bytes: &[u8], now: Instant, input: &SyncSender<Vec<u8>>) {
+        self.has_output = true;
+        self.last_output = now;
+        self.raw.write(bytes);
+        let replies = self.raw.take_replies();
+        if !replies.is_empty() {
+            let _ = input.try_send(replies);
+        }
+        // Track synchronized output mode even during normal operation.
+        let mut data = std::mem::take(&mut self.pend);
+        data.extend_from_slice(bytes);
+        let mut i = 0;
+        while i < data.len() {
+            if data[i] != 0x1b {
+                i += 1;
+                continue;
+            }
+            let Some(len) = command_len(&data[i..]) else {
+                break;
+            };
+            if let Some(open) = sync_command(&data[i..i + len]) {
+                self.turn_sync_open = open;
+                if open {
+                    self.saw_sync_output = true;
+                }
+            }
+            i += len;
+        }
+        self.pend = data[i..].to_vec();
+    }
+
+    pub(super) fn resize_main(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        ctx: &mut TurnContext<'_>,
+        apply_pty: bool,
+    ) -> Result<()> {
+        let result = if apply_pty && let Some(resize) = &self.pty_resize {
+            resize(cols, rows)
+        } else {
+            Ok(())
+        };
+        if result.is_ok() {
+            ctx.gate
+                .resize(cols, rows, Instant::now(), ctx.main, *ctx.revision, ctx.live);
+            let _ = self.raw.resize(cols, rows);
+            self.main_size = (cols, rows);
+            self.pty_size = (cols, rows);
+            self.pending_main_resize = None;
+        }
+        result
+    }
+
+    pub(crate) fn set_other_sizes(&mut self, sizes: Vec<(u16, u16)>) {
+        self.other_sizes = sizes;
+        self.drawings.retain(|sz, _| self.other_sizes.contains(sz));
+        self.last_tall_filled
+            .retain(|sz, _| self.other_sizes.contains(sz));
+    }
+
+    pub(crate) fn device_drawing(&self, size: (u16, u16)) -> Option<DeviceDrawing> {
+        self.drawings.get(&size).cloned()
+    }
+
+    fn current_state(&self) -> (bool, bool) {
+        (
+            self.raw.full_screen().unwrap_or(false),
+            self.saw_sync_output,
+        )
+    }
+
+    fn needs_turn(&self, revision: u64) -> bool {
+        if self.pty_resize.is_none() || self.other_sizes.is_empty() || !self.has_output {
+            return false;
+        }
+        if self.mute == Some(self.current_state()) {
+            return false;
+        }
+        self.other_sizes.iter().any(|sz| {
+            self.drawings
+                .get(sz)
+                .is_none_or(|drawing| drawing.main_revision != revision)
+        })
+    }
+
+    /// Earliest time to wake for a Step 3 turn, or `None` if no turn is needed.
+    pub(crate) fn deadline(&self, revision: u64, gate_holding: bool) -> Option<Instant> {
+        if gate_holding || !self.needs_turn(revision) {
+            return None;
+        }
+        let silent_at = self.last_output + self.timings.silent;
+        let untyped_at = self.turn_input.lock().unwrap().last_typed() + self.timings.untyped;
+        Some(silent_at.max(untyped_at))
+    }
+
+    fn is_hurry(&self) -> bool {
+        self.turn_input.lock().unwrap().is_hurry() || self.pending_main_resize.is_some()
+    }
+
+    fn give(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        match self.to {
+            To::Main => {}
+            To::Spare => {
+                if let Some(spare) = self.spare.as_mut() {
+                    spare.write(bytes);
+                }
+            }
+            To::Nobody => {
+                self.held.extend_from_slice(bytes);
+                if self.turn_sync_open {
+                    self.block.extend_from_slice(bytes);
+                }
+            }
+        }
+    }
+
+    fn handle_turn_data(&mut self, bytes: &[u8], input: &SyncSender<Vec<u8>>) {
+        self.last_output = Instant::now();
+        self.has_output = true;
+        self.raw.write(bytes);
+        let replies = self.raw.take_replies();
+        if !replies.is_empty() {
+            let _ = input.try_send(replies);
+        }
+
+        let mut all = std::mem::take(&mut self.pend);
+        all.extend_from_slice(bytes);
+        let (mut i, mut from) = (0usize, 0usize);
+        while i < all.len() {
+            if all[i] != 0x1b {
+                i += 1;
+                continue;
+            }
+            let Some(len) = command_len(&all[i..]) else {
+                break;
+            };
+            let cmd = &all[i..i + len];
+            if let Some(open) = sync_command(cmd) {
+                if open {
+                    if i > from {
+                        self.give(&all[from..i]);
+                    }
+                    from = i;
+                    self.turn_sync_open = true;
+                    self.saw_sync_output = true;
+                    self.block.clear();
+                } else {
+                    i += len;
+                    self.give(&all[from..i]);
+                    from = i;
+                    self.turn_sync_open = false;
+                    self.block.clear();
+                    continue;
+                }
+            } else if self.to == To::Nobody && is_draw_start(cmd) {
+                if i > from {
+                    self.give(&all[from..i]);
+                }
+                from = i;
+                if let Ok(spare) = self.engine.spare_terminal(self.pty_size.0, self.pty_size.1) {
+                    self.spare = Some(spare);
+                    self.to = To::Spare;
+                    self.begun = true;
+                    let block = std::mem::take(&mut self.block);
+                    if !block.is_empty()
+                        && let Some(s) = self.spare.as_mut()
+                    {
+                        s.write(&block);
+                    }
+                }
+            }
+            i += len;
+        }
+        if i > from {
+            self.give(&all[from..i]);
+        }
+        self.pend = all[i..].to_vec();
+    }
+
+    fn answer_non_data(&mut self, request: Render, ctx: &mut TurnContext<'_>) {
+        match request {
+            Render::Data(bytes) => self.handle_turn_data(&bytes, ctx.input),
+            Render::Resize(cols, rows) => {
+                // Keep the PTY owned by the active turn; apply on return in back().
+                self.main_size = (cols, rows);
+                self.pending_main_resize = Some((cols, rows));
+            }
+            Render::OtherSizes(sizes) => self.set_other_sizes(sizes),
+            Render::Hurry => {
+                let mut ti = self.turn_input.lock().unwrap();
+                ti.hurry = true;
+            }
+            #[cfg(test)]
+            Render::DeviceDrawing(size, reply) => {
+                let _ = reply.send(self.device_drawing(size));
+            }
+            #[cfg(test)]
+            Render::TurnStats(reply) => {
+                let mut stats = self.stats;
+                stats.switching = self.turn_input.lock().unwrap().is_switching();
+                let _ = reply.send(stats);
+            }
+            // All readers continue reading strictly from `main`.
+            Render::Inspect(inspect) => {
+                let frame = if ctx.live.0.is_some() {
+                    ctx.live.0.as_ref().map(|p| p.frame.as_ref())
+                } else {
+                    ctx.live
+                        .current(ctx.main, *ctx.revision)
+                        .ok()
+                        .map(|p| p.frame.as_ref())
+                };
+                inspect(frame);
+            }
+            Render::Begin => {
+                let frame = if ctx.live.0.is_some() {
+                    ctx.live.0.as_ref().map(|p| Arc::clone(&p.frame))
+                } else {
+                    ctx.live
+                        .current(ctx.main, *ctx.revision)
+                        .ok()
+                        .map(|p| Arc::clone(&p.frame))
+                };
+                if let Some(frame) = frame {
+                    let _ = shell::begin(ctx.main, &frame);
+                }
+            }
+            Render::CancelLine => {
+                let _ = ctx.main.cancel_line();
+            }
+            Render::Printed(reply) => {
+                let _ = reply.send(shell::read(ctx.main));
+            }
+            Render::Snapshot(seen, history_rows, viewer, reply) => {
+                let snapshot = if history_rows == 0
+                    && let Some(visible) = ctx.live.0.as_ref()
+                {
+                    if seen == Some(visible.revision) {
+                        Ok(super::Snapshot::owned(togle_session::Screen {
+                            revision: visible.revision,
+                            history_rows: 0,
+                            frame: None,
+                            view: None,
+                            kept: visible.kept,
+                            exit_code: None,
+                        }))
+                    } else {
+                        Ok(visible.render(seen, viewer))
+                    }
+                } else {
+                    ctx.live
+                        .snapshot(ctx.main, *ctx.revision, seen, history_rows, viewer)
+                };
+                let _ = reply.send(snapshot);
+            }
+        }
+    }
+
+    fn poll_queue(&mut self, wait: Duration, ctx: &mut TurnContext<'_>) -> bool {
+        let mut saw_data = false;
+        match ctx.queue.recv_timeout(wait) {
+            Ok(request) => {
+                if matches!(request, Render::Data(_)) {
+                    saw_data = true;
+                }
+                self.answer_non_data(request, ctx);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                self.disconnected = true;
+                return false;
+            }
+        }
+        // Drain all already-queued messages so PTY output never backs up.
+        while let Ok(request) = ctx.queue.try_recv() {
+            if matches!(request, Render::Data(_)) {
+                saw_data = true;
+            }
+            self.answer_non_data(request, ctx);
+        }
+        saw_data
+    }
+
+    fn set_pty_size(&mut self, size: (u16, u16)) -> Result<()> {
+        let _ = self.raw.resize(size.0, size.1);
+        if let Some(resize) = &self.pty_resize {
+            resize(size.0, size.1)?;
+        }
+        self.pty_size = size;
+        Ok(())
+    }
+
+    /// Shows the program `size` and waits until its drawing is finished.
+    /// Returns `None` if it drew nothing (plain text program).
+    fn draw_in(
+        &mut self,
+        size: (u16, u16),
+        need: usize,
+        most_ms: u64,
+        ctx: &mut TurnContext<'_>,
+    ) -> Option<TallDrawing> {
+        let open_wait = Instant::now();
+        while self.turn_sync_open
+            && !self.disconnected
+            && open_wait.elapsed() < DRAW_OPEN_WAIT
+        {
+            self.poll_queue(Duration::from_millis(2), ctx);
+        }
+        self.to = To::Nobody;
+        self.begun = false;
+        self.block.clear();
+        self.held.clear();
+        self.pend.clear();
+        self.turn_sync_open = false;
+        if self.set_pty_size(size).is_err() {
+            return None;
+        }
+        let started = Instant::now();
+        let mut closed: Option<Instant> = None;
+        while !self.disconnected && started.elapsed() < Duration::from_millis(most_ms) {
+            self.poll_queue(Duration::from_millis(2), ctx);
+            if !self.begun || self.turn_sync_open {
+                closed = None;
+                continue;
+            }
+            let since = *closed.get_or_insert_with(Instant::now);
+            if !self.is_hurry()
+                && self.last_output.elapsed() < DRAW_QUIET
+                && since.elapsed() < DRAW_CLOSE_WAIT
+            {
+                continue;
+            }
+            if let Some(spare) = self.spare.as_mut()
+                && let Ok(now) = read_tall(spare)
+            {
+                if now.filled * 2 >= need.min(usize::from(size.1))
+                    || started.elapsed() > Duration::from_millis(DRAW_MIN_FILL_MS)
+                {
+                    return Some(now);
+                }
+            }
+        }
+        if self.begun
+            && let Some(spare) = self.spare.as_mut()
+        {
+            return read_tall(spare).ok();
+        }
+        None
+    }
+
+    fn send_wheel(&mut self, bytes: Vec<u8>, input: &SyncSender<Vec<u8>>) -> bool {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut pending = bytes;
+        loop {
+            match input.try_send(pending) {
+                Ok(()) => return true,
+                Err(TrySendError::Full(returned)) => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    pending = returned;
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    self.disconnected = true;
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Walks up with mouse wheel when a full-screen program tracks mouse wheel
+    /// (so older pages above the tall screen are captured). ALWAYS wheels back down.
+    fn older(
+        &mut self,
+        size: (u16, u16),
+        seen: TallDrawing,
+        ctx: &mut TurnContext<'_>,
+    ) -> TallDrawing {
+        if self.is_hurry()
+            || !self.raw.full_screen().unwrap_or(false)
+            || !matches!(self.raw.wheel(), Ok(Wheel::Mouse))
+        {
+            return seen;
+        }
+        let col = (size.0 / 2).max(1);
+        let row = (size.1 / 2).max(1);
+        let up = format!("\x1b[<64;{col};{row}M");
+        let down = format!("\x1b[<65;{col};{row}M");
+
+        let mut old_plain = plain_tall(&seen);
+        let mut top = seen;
+        let mut total_up = 0usize;
+        let mut step = 1usize;
+        let mut interrupted = false;
+
+        loop {
+            if self.is_hurry() || self.disconnected {
+                interrupted = true;
+                break;
+            }
+            let batch = up.repeat(step).into_bytes();
+            if !self.send_wheel(batch, ctx.input) {
+                interrupted = true;
+                break;
+            }
+            total_up += step;
+            let at = Instant::now();
+            self.last_output = at;
+            while !self.disconnected
+                && at.elapsed() < Duration::from_millis(WHEEL_MAX_WAIT_MS)
+                && (at.elapsed() < Duration::from_millis(WHEEL_MIN_WAIT_MS)
+                    || self.last_output.elapsed() < Duration::from_millis(WHEEL_QUIET_MS)
+                    || self.turn_sync_open)
+            {
+                self.poll_queue(Duration::from_millis(2), ctx);
+            }
+            let Some(now) = self.spare.as_mut().and_then(|s| read_tall(s).ok()) else {
+                break;
+            };
+            let now_plain = plain_tall(&now);
+            if now_plain == old_plain || total_up > WHEEL_MAX_NOTCHES {
+                top = now;
+                break;
+            }
+            old_plain = now_plain;
+            top = now;
+            step = 40;
+        }
+
+        // Always turn the wheel back down, even when nothing moved or hurry interrupted.
+        let mut down_plain = plain_tall(&top);
+        let mut down_total = 0usize;
+        let mut down_step = 1usize;
+        loop {
+            if self.disconnected {
+                break;
+            }
+            let batch = down.repeat(down_step).into_bytes();
+            if !self.send_wheel(batch, ctx.input) {
+                break;
+            }
+            down_total += down_step;
+            let at = Instant::now();
+            self.last_output = at;
+            while !self.disconnected
+                && at.elapsed() < Duration::from_millis(WHEEL_MAX_WAIT_MS)
+                && (at.elapsed() < Duration::from_millis(WHEEL_MIN_WAIT_MS)
+                    || self.last_output.elapsed() < Duration::from_millis(WHEEL_QUIET_MS)
+                    || self.turn_sync_open)
+            {
+                self.poll_queue(Duration::from_millis(2), ctx);
+            }
+            let Some(now) = self.spare.as_mut().and_then(|s| read_tall(s).ok()) else {
+                break;
+            };
+            let now_plain = plain_tall(&now);
+            if now_plain == down_plain || down_total > WHEEL_MAX_NOTCHES {
+                break;
+            }
+            down_plain = now_plain;
+            down_step = 40;
+        }
+
+        if total_up > 1 && !interrupted {
+            self.stats.wheeled += 1;
+        }
+        top
+    }
+
+    fn back(&mut self, mut prior_held: Vec<u8>, ctx: &mut TurnContext<'_>) {
+        if let Some((cols, rows)) = self.pending_main_resize.take() {
+            let _ = self.resize_main(cols, rows, ctx, true);
+            self.to = To::Main;
+            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            return;
+        }
+
+        let old = ctx.main.frame().ok();
+        let need = old.as_ref().map_or(0, filled_rows);
+        let most = if self.saw_sync_output {
+            DRAW_MAX_MS
+        } else {
+            DRAW_PLAIN_MS
+        };
+        let target = self.main_size;
+        let mut new = self.draw_in(target, need, most, ctx);
+        if new.is_none() && self.saw_sync_output && target.1 > 1 && !self.disconnected {
+            let _ = self.draw_in((target.0, target.1 - 1), 0, DRAW_MAX_MS, ctx);
+            new = self.draw_in(target, need, DRAW_MAX_MS, ctx);
+        }
+
+        self.to = To::Main;
+
+        if let Some((cols, rows)) = self.pending_main_resize.take() {
+            let _ = self.resize_main(cols, rows, ctx, true);
+            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            return;
+        }
+
+        if new.is_none() {
+            if !self.pend.is_empty() {
+                let tail = std::mem::take(&mut self.pend);
+                self.held.extend_from_slice(&tail);
+            }
+            let current_held = std::mem::take(&mut self.held);
+            prior_held.extend_from_slice(&current_held);
+            if !self.raw.full_screen().unwrap_or(false) && !prior_held.is_empty() {
+                let notify = ctx
+                    .gate
+                    .feed(&prior_held, Instant::now(), ctx.main, ctx.revision, ctx.live);
+                if notify {
+                    Gate::notify(ctx.on_change);
+                }
+                if let Some(callback) = &self.on_held_output {
+                    callback(&prior_held);
+                }
+            }
+            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            return;
+        }
+
+        let Some(spare) = self.spare.as_mut() else {
+            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            return;
+        };
+        let Ok(now_frame) = spare.frame() else {
+            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            return;
+        };
+        if let Some(old_frame) = &old
+            && plain_rows(&now_frame) == plain_rows(old_frame)
+            && now_frame.cursor == old_frame.cursor
+        {
+            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            return;
+        }
+
+        let full_screen = self.raw.full_screen().unwrap_or(false);
+        let above = if full_screen {
+            0
+        } else if let Some(old_frame) = &old {
+            let a = plain_rows(old_frame);
+            let b = plain_rows(&now_frame);
+            let limit = a.len().min(b.len());
+            let same = |k: usize| {
+                (0..limit - k)
+                    .filter(|&y| !b[y].trim().is_empty() && a[y + k] == b[y])
+                    .count()
+            };
+            (0..limit)
+                .max_by_key(|&k| (same(k), limit - k))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let restored = if above == 0
+            && ctx.main.kept().unwrap_or(0) == 0
+            && let Ok(picture) = spare.save()
+        {
+            ctx.main.restore(&picture).is_ok()
+        } else {
+            false
+        };
+
+        if !restored {
+            let styled = crate::terminal_ansi::rows(&now_frame).unwrap_or_else(|_| plain_rows(&now_frame));
+            let mut seq = b"\x1b[?2026h\x1b[999;1H".to_vec();
+            seq.resize(seq.len() + above, b'\n');
+            for (y, line) in styled.iter().enumerate() {
+                seq.extend_from_slice(format!("\x1b[{};1H\x1b[0m\x1b[2K{line}", y + 1).as_bytes());
+            }
+            if let Some((cx, cy)) = now_frame.cursor {
+                seq.extend_from_slice(format!("\x1b[{};{}H", cy + 1, cx + 1).as_bytes());
+            }
+            seq.extend_from_slice(b"\x1b[?2026l");
+            ctx.main.write(&seq);
+        }
+
+        *ctx.revision = ctx.revision.wrapping_add(1);
+        let _ = ctx.live.current(ctx.main, *ctx.revision);
+        Gate::notify(ctx.on_change);
+        if let Some(callback) = &self.on_main_changed {
+            callback();
+        }
+        self.stats.main_touched += 1;
+        self.turn_input.lock().unwrap().finish_turn(ctx.input);
+    }
+
+    /// Runs one turn over every other active device size if preconditions hold.
+    pub(super) fn maybe_run_turn(&mut self, ctx: &mut TurnContext<'_>) {
+        if ctx.gate.holding() || !self.needs_turn(*ctx.revision) {
+            return;
+        }
+        let now = Instant::now();
+        if now.saturating_duration_since(self.last_output) < self.timings.silent {
+            return;
+        }
+        if self
+            .turn_input
+            .lock()
+            .unwrap()
+            .try_begin_turn(now, self.timings.untyped)
+            .is_err()
+        {
+            return;
+        }
+
+        // Snapshot current live frame on `main` before switching away so readers
+        // see a consistent picture throughout the turn.
+        let _ = ctx.live.current(ctx.main, *ctx.revision);
+        let start_revision = *ctx.revision;
+        let state = self.current_state();
+        let most = if self.saw_sync_output {
+            DRAW_MAX_MS
+        } else {
+            DRAW_PLAIN_MS
+        };
+        let sizes = self.other_sizes.clone();
+        let mut muted_now = false;
+        let mut prior_held = Vec::new();
+
+        for size in sizes {
+            if self.is_hurry() || self.disconnected {
+                break;
+            }
+            let (cols, rows) = size;
+            let tr = tall_rows(cols, rows);
+            let prev_need = self.last_tall_filled.get(&size).copied().unwrap_or(0);
+            let Some(tall) = self.draw_in((cols, tr), prev_need, most, ctx) else {
+                prior_held.extend(std::mem::take(&mut self.held));
+                prior_held.extend(std::mem::take(&mut self.pend));
+                self.mute = Some(state);
+                self.stats.muted = true;
+                muted_now = true;
+                break;
+            };
+            if self.is_hurry() || self.disconnected {
+                break;
+            }
+            let mut tall = self.older((cols, tr), tall, ctx);
+            self.last_tall_filled.insert(size, tall.filled);
+            close_gap(&mut tall, usize::from(rows));
+            if self.is_hurry() || self.disconnected {
+                break;
+            }
+            let Some(_) = self.draw_in((cols, rows), 0, most, ctx) else {
+                prior_held.extend(std::mem::take(&mut self.held));
+                prior_held.extend(std::mem::take(&mut self.pend));
+                self.mute = Some(state);
+                self.stats.muted = true;
+                muted_now = true;
+                break;
+            };
+            let live_pair = self.spare.as_mut().and_then(|s| s.screen().ok());
+            if let Some((live_frame, live_view)) = live_pair {
+                self.drawing_revision = self.drawing_revision.wrapping_add(1);
+                self.drawings.insert(
+                    size,
+                    DeviceDrawing {
+                        size,
+                        revision: self.drawing_revision,
+                        main_revision: start_revision,
+                        live_frame: Arc::new(live_frame),
+                        live_view,
+                        tall: Arc::new(tall),
+                    },
+                );
+            }
+        }
+
+        if !muted_now && self.mute != Some(state) {
+            self.stats.muted = false;
+        }
+        self.stats.rounds += 1;
+
+        if self.pty_size != self.main_size || self.to != To::Main {
+            self.back(prior_held, ctx);
+        } else {
+            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use togle_session::{CellStyle, TerminalLink};
+
+    fn cell(ch: &str) -> Cell {
+        Cell {
+            text: ch.into(),
+            style: CellStyle::default(),
+            foreground: Rgb::default(),
+            background: Rgb::default(),
+            selected: false,
+        }
+    }
+
+    fn row(text: &str) -> Vec<Cell> {
+        text.chars().map(|c| cell(&c.to_string())).collect()
+    }
+
+    #[test]
+    fn tall_rows_respects_max_and_cell_budget() {
+        assert_eq!(tall_rows(46, 28), 1650);
+        assert_eq!(tall_rows(105, 30), 761);
+        assert_eq!(tall_rows(190, 45), 421);
+        assert_eq!(tall_rows(500, 200), 200);
+        for (c, r) in [(46, 28), (105, 30), (190, 45), (500, 200)] {
+            let tr = tall_rows(c, r);
+            assert!(tr <= MAX_SPARE_ROWS);
+            assert!(u32::from(c) * u32::from(tr) <= LARGE_TERMINAL_CELLS || tr == r);
+        }
+    }
+
+    #[test]
+    fn close_gap_trims_trailing_collapses_gap_and_remaps_marks_and_cursor() {
+        let mut rows = vec![row("header"), row("line 1")];
+        rows.extend(std::iter::repeat_with(|| row("")).take(20));
+        rows.push(row("input"));
+        rows.push(row(""));
+        rows.push(row(""));
+        let mut tall = TallDrawing {
+            rows,
+            marks: TerminalMarks {
+                wrapped: vec![1, 22, 23],
+                links: vec![
+                    TerminalLink {
+                        row: 0,
+                        from: 0,
+                        to: 6,
+                        url: "https://top.test".into(),
+                    },
+                    TerminalLink {
+                        row: 10,
+                        from: 0,
+                        to: 1,
+                        url: "https://dropped.test".into(),
+                    },
+                    TerminalLink {
+                        row: 22,
+                        from: 0,
+                        to: 5,
+                        url: "https://bottom.test".into(),
+                    },
+                ],
+            },
+            background: Rgb::default(),
+            cursor: Some((3, 22)),
+            filled: 3,
+        };
+        close_gap(&mut tall, 6);
+        assert_eq!(tall.rows.len(), 6);
+        assert_eq!(plain_row(&tall.rows[0]), "header");
+        assert_eq!(plain_row(&tall.rows[1]), "line 1");
+        assert_eq!(plain_row(&tall.rows[5]), "input");
+        assert_eq!(tall.cursor, Some((3, 5)));
+        assert_eq!(tall.marks.wrapped, vec![1, 5]);
+        assert_eq!(tall.marks.links.len(), 2);
+        assert_eq!(tall.marks.links[0].row, 0);
+        assert_eq!(tall.marks.links[1].row, 5);
+        assert_eq!(tall.filled, 3);
+    }
+
+    #[test]
+    fn sync_command_and_command_len_handle_split_and_multi_params() {
+        assert_eq!(command_len(b"\x1b["), None);
+        assert_eq!(command_len(b"\x1b[?2026hrest"), Some(8));
+        assert_eq!(sync_command(b"\x1b[?2026h"), Some(true));
+        assert_eq!(sync_command(b"\x1b[?1;2026;25l"), Some(false));
+        assert_eq!(sync_command(b"\x1b[?25h"), None);
+        assert_eq!(command_len(b"\x1b]0;title\x07after"), Some(10));
+        assert_eq!(command_len(b"\x1b]0;title\x1b\\after"), Some(11));
+        assert_eq!(command_len(b"\x1b(B"), Some(3));
+        assert_eq!(command_len(b"\x1b="), Some(2));
+    }
+
+    #[test]
+    fn turn_input_defers_keys_during_switch_and_drains_in_fifo_order() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let mut ti = TurnInput::new();
+        assert_eq!(ti.record_typed_or_defer(b"a".to_vec(), &tx), Ok(false));
+        assert_eq!(rx.try_recv().unwrap(), b"a");
+        assert!(ti.try_begin_turn(Instant::now(), Duration::from_secs(1)).is_err());
+        assert!(ti.try_begin_turn(Instant::now() + Duration::from_secs(2), Duration::from_secs(1)).is_ok());
+        assert!(ti.is_switching());
+        assert_eq!(ti.record_typed_or_defer(b"b".to_vec(), &tx), Ok(true));
+        assert_eq!(ti.record_typed_or_defer(b"c".to_vec(), &tx), Ok(true));
+        assert!(ti.is_hurry());
+        assert!(rx.try_recv().is_err());
+        ti.finish_turn(&tx);
+        assert!(!ti.is_switching());
+        assert!(!ti.is_hurry());
+        assert_eq!(rx.try_recv().unwrap(), b"b");
+        assert_eq!(rx.try_recv().unwrap(), b"c");
+    }
+
+    #[cfg(unix)]
+    fn spawn_python(script: &str, timings: TurnTimings) -> Result<crate::process::Process> {
+        crate::process::Line::spawn_for_turn_test(
+            99,
+            std::path::PathBuf::from("/usr/bin/python3"),
+            vec!["-u".into(), "-c".into(), script.into()],
+            std::env::temp_dir(),
+            timings,
+        )
+    }
+
+    #[cfg(unix)]
+    fn frame_text(process: &crate::process::Process) -> String {
+        process
+            .screen(None, 0)
+            .ok()
+            .flatten()
+            .and_then(|s| s.frame)
+            .map(|f| plain_rows(&f).join("\n"))
+            .unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scripted_sync_program_turns_keep_main_untouched_and_capture_tall_and_live() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let script = r#"
+import fcntl, os, select, signal, struct, sys, termios, tty
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
+def size():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0"*8))
+    return c, r
+def draw():
+    c, r = size()
+    out = ["\x1b[?2026h\x1b[H\x1b[2J"]
+    out.append(f"HDR {c}x{r}\r\n")
+    for i in range(1, min(r - 2, 60) + 1):
+        out.append(f"LINE {i:03d} AT {c}x{r}\r\n")
+    out.append(f"\x1b[{r};1HINPUT>")
+    out.append("\x1b[?2026l")
+    sys.stdout.write("".join(out))
+    sys.stdout.flush()
+need = [False]
+def on_winch(sig, frm):
+    need[0] = True
+signal.signal(signal.SIGWINCH, on_winch)
+sys.stdout.write("\x1b[?1049h")
+draw()
+while True:
+    if need[0]:
+        need[0] = False
+        draw()
+    r, _, _ = select.select([fd], [], [], 0.05)
+    if r:
+        data = os.read(fd, 1024)
+        if not data or b"\x04" in data:
+            break
+"#;
+        let timings = TurnTimings {
+            silent: Duration::from_millis(80),
+            untyped: Duration::from_millis(80),
+        };
+        let mut process = spawn_python(script, timings)?;
+        process.resize(190, 45)?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if frame_text(&process).contains("HDR 190x45") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(frame_text(&process).contains("HDR 190x45"));
+
+        // Single-device: no other sizes means zero turns ever run.
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(process.turn_stats()?.rounds, 0);
+
+        // Two other devices: Mac (105x30) and Phone (46x28).
+        process.set_other_sizes(vec![(105, 30), (46, 28)]);
+        let wait = Instant::now();
+        while wait.elapsed() < Duration::from_secs(5) {
+            if process.device_drawing((105, 30))?.is_some()
+                && process.device_drawing((46, 28))?.is_some()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mac = process
+            .device_drawing((105, 30))?
+            .expect("mac drawing captured");
+        let phone = process
+            .device_drawing((46, 28))?
+            .expect("phone drawing captured");
+        assert_eq!(mac.live_frame.rows.len(), 30);
+        assert!(plain_rows(&mac.live_frame)[0].contains("HDR 105x30"));
+        let mac_tall = plain_tall(&mac.tall).join("\n");
+        assert!(mac_tall.contains("LINE 060 AT 105x761"), "{mac_tall}");
+        assert_eq!(phone.live_frame.rows.len(), 28);
+        assert!(plain_rows(&phone.live_frame)[0].contains("HDR 46x28"));
+        let phone_tall = plain_tall(&phone.tall).join("\n");
+        assert!(phone_tall.contains("LINE 060 AT 46x1650"), "{phone_tall}");
+
+        // Main screen was never touched and stays 190x45.
+        let stats = process.turn_stats()?;
+        assert!(stats.rounds >= 1);
+        assert_eq!(stats.main_touched, 0, "main touched: {stats:?}");
+        assert!(frame_text(&process).contains("HDR 190x45"));
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scripted_sync_program_mid_turn_keys_arrive_at_main_size_in_order() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let script = r#"
+import fcntl, os, select, signal, struct, sys, termios, time, tty
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+def size():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0"*8))
+    return c, r
+seen = []
+def draw():
+    c, r = size()
+    tag = ",".join(seen)
+    out = f"\x1b[?2026h\x1b[H\x1b[2JSIZE {c}x{r}\r\nKEYS:{tag}\x1b[?2026l"
+    sys.stdout.write(out)
+    sys.stdout.flush()
+need = [False]
+def on_winch(sig, frm):
+    need[0] = True
+signal.signal(signal.SIGWINCH, on_winch)
+sys.stdout.write("\x1b[?1049h")
+draw()
+while True:
+    if need[0]:
+        need[0] = False
+        time.sleep(0.08)
+        draw()
+    r, _, _ = select.select([fd], [], [], 0.01)
+    if r:
+        data = os.read(fd, 1024)
+        if not data:
+            break
+        c, rr = size()
+        for ch in data.decode("ascii", "ignore"):
+            seen.append(f"{ch}@{c}x{rr}")
+        draw()
+"#;
+        let timings = TurnTimings {
+            silent: Duration::from_millis(60),
+            untyped: Duration::from_millis(60),
+        };
+        let mut process = spawn_python(script, timings)?;
+        process.resize(120, 32)?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if frame_text(&process).contains("SIZE 120x32") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        process.set_other_sizes(vec![(46, 28)]);
+        // Send keys across the turn window. Every key must land at 120x32 in order.
+        thread::sleep(Duration::from_millis(110));
+        process.send(b"a".to_vec())?;
+        process.send(b"b".to_vec())?;
+        process.send(b"c".to_vec())?;
+        let wait = Instant::now();
+        while wait.elapsed() < Duration::from_secs(5) {
+            if frame_text(&process).contains("KEYS:a@120x32,b@120x32,c@120x32") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let text = frame_text(&process);
+        assert!(
+            text.contains("KEYS:a@120x32,b@120x32,c@120x32"),
+            "unexpected keys/size: {text}"
+        );
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scripted_wheel_program_captures_older_and_always_wheels_back_down() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let script = r#"
+import fcntl, os, re, select, signal, struct, sys, tty
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+def size():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0"*8))
+    return c, r
+import termios
+pos = 1  # 1 = bottom, 0 = top
+def draw():
+    c, r = size()
+    tag = "TOP_OLDER_LINE" if pos == 0 else "BOTTOM_LATEST_LINE"
+    sys.stdout.write(f"\x1b[?2026h\x1b[H\x1b[2JPOS={pos} {tag} {c}x{r}\x1b[?2026l")
+    sys.stdout.flush()
+need = [False]
+def on_winch(sig, frm):
+    need[0] = True
+signal.signal(signal.SIGWINCH, on_winch)
+sys.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h")
+draw()
+buf = b""
+while True:
+    if need[0]:
+        need[0] = False
+        draw()
+    r, _, _ = select.select([fd], [], [], 0.02)
+    if r:
+        data = os.read(fd, 4096)
+        if not data:
+            break
+        buf += data
+        changed = False
+        while True:
+            m = re.search(rb"\x1b\[<(64|65);\d+;\d+M", buf)
+            if not m:
+                break
+            code = m.group(1)
+            buf = buf[m.end():]
+            if code == b"64" and pos != 0:
+                pos = 0
+                changed = True
+            elif code == b"65" and pos != 1:
+                pos = 1
+                changed = True
+        if changed:
+            draw()
+"#;
+        let timings = TurnTimings {
+            silent: Duration::from_millis(80),
+            untyped: Duration::from_millis(80),
+        };
+        let mut process = spawn_python(script, timings)?;
+        process.resize(120, 32)?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if frame_text(&process).contains("BOTTOM_LATEST_LINE") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        process.set_other_sizes(vec![(46, 28)]);
+        let wait = Instant::now();
+        while wait.elapsed() < Duration::from_secs(5) {
+            if process.device_drawing((46, 28))?.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let phone = process
+            .device_drawing((46, 28))?
+            .expect("phone drawing captured");
+        let tall_text = plain_tall(&phone.tall).join("\n");
+        assert!(tall_text.contains("TOP_OLDER_LINE"), "{tall_text}");
+        let main_text = frame_text(&process);
+        assert!(
+            main_text.contains("BOTTOM_LATEST_LINE"),
+            "main did not return to bottom: {main_text}"
+        );
+        assert!(process.turn_stats()?.wheeled >= 1);
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plain_program_mutes_after_timeout_and_unmutes_on_alt_screen_switch() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let script = r#"
+import fcntl, os, select, signal, struct, sys, termios, tty
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+alt = [False]
+def size():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0"*8))
+    return c, r
+def on_winch(sig, frm):
+    if alt[0]:
+        c, r = size()
+        sys.stdout.write(f"\x1b[?2026h\x1b[H\x1b[2JALT {c}x{r}\x1b[?2026l")
+        sys.stdout.flush()
+    else:
+        sys.stdout.write("PLAIN_HELD\r\n")
+        sys.stdout.flush()
+signal.signal(signal.SIGWINCH, on_winch)
+sys.stdout.write("SHELL_READY\r\n")
+sys.stdout.flush()
+while True:
+    r, _, _ = select.select([fd], [], [], 0.05)
+    if r:
+        data = os.read(fd, 1024)
+        if b"A" in data:
+            alt[0] = True
+            c, r = size()
+            sys.stdout.write(f"\x1b[?1049h\x1b[?2026h\x1b[H\x1b[2JALT {c}x{r}\x1b[?2026l")
+            sys.stdout.flush()
+"#;
+        let timings = TurnTimings {
+            silent: Duration::from_millis(80),
+            untyped: Duration::from_millis(80),
+        };
+        let mut process = spawn_python(script, timings)?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if frame_text(&process).contains("SHELL_READY") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        process.set_other_sizes(vec![(46, 28)]);
+        let wait = Instant::now();
+        while wait.elapsed() < Duration::from_secs(5) {
+            let stats = process.turn_stats()?;
+            if stats.muted && !stats.switching {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let stats = process.turn_stats()?;
+        assert!(stats.muted && !stats.switching, "stats={stats:?}");
+        let plain = frame_text(&process);
+        let raw_out = process
+            .read(0)
+            .map(|o| String::from_utf8_lossy(&o.bytes).into_owned())
+            .unwrap_or_default();
+        assert!(
+            plain.contains("PLAIN_HELD"),
+            "missing PLAIN_HELD in frame={plain:?}, raw={raw_out:?}, stats={:?}",
+            process.turn_stats()
+        );
+
+        // Switching to alt-screen unmutes and succeeds.
+        process.send(b"A".to_vec())?;
+        let wait = Instant::now();
+        while wait.elapsed() < Duration::from_secs(5) {
+            if process.device_drawing((46, 28))?.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(process.device_drawing((46, 28))?.is_some());
+        assert!(!process.turn_stats()?.muted);
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chat_write_blocks_turns_until_released() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let script = r#"
+import fcntl, signal, struct, sys, time, tty
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+def draw():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0"*8))
+    sys.stdout.write(f"\x1b[?2026h\x1b[H\x1b[2JCHAT {c}x{r}\x1b[?2026l")
+    sys.stdout.flush()
+import termios
+signal.signal(signal.SIGWINCH, lambda s, f: draw())
+sys.stdout.write("\x1b[?1049h")
+draw()
+time.sleep(10)
+"#;
+        let timings = TurnTimings {
+            silent: Duration::from_millis(60),
+            untyped: Duration::from_millis(60),
+        };
+        let mut process = spawn_python(script, timings)?;
+        let port = process.agent_port()?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if frame_text(&process).contains("CHAT 80x24") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        let lease = port.reserve_chat()?;
+        process.set_other_sizes(vec![(46, 28)]);
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(process.turn_stats()?.rounds, 0);
+        drop(lease);
+        let wait = Instant::now();
+        while wait.elapsed() < Duration::from_secs(4) {
+            if process.device_drawing((46, 28))?.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(process.device_drawing((46, 28))?.is_some());
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "Spawns real empty-profile claude/codex/agy/grok against vtlab/stub.py for 30 turns"]
+    fn real_agents_survive_thirty_turns_with_complete_tall_and_no_lost_keys() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let lab = std::path::Path::new("/Users/lume/agent/terminal-lab/vtlab");
+        if !lab.join("stub.py").is_file() {
+            eprintln!("vtlab/stub.py missing, skipping");
+            return Ok(());
+        }
+        let home = std::env::var("HOME")?;
+        let grok = std::fs::canonicalize(format!("{home}/.grok/bin/grok"))?;
+        let bin = std::path::PathBuf::from(format!("{home}/.local/bin"));
+        let agents: Vec<(&str, std::path::PathBuf, Vec<String>, Vec<(&str, String)>)> = vec![
+            (
+                "claude",
+                bin.join("claude"),
+                vec![
+                    "--".into(),
+                    "Why is the total wrong when a customer uses a coupon on a cart that already has a discounted line in it, and what would you change first?".into(),
+                ],
+                vec![
+                    ("CLAUDE_CODE_NO_FLICKER", "1".into()),
+                    ("DISABLE_AUTOUPDATER", "1".into()),
+                    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+                    ("ANTHROPIC_AUTH_TOKEN", "fake".into()),
+                ],
+            ),
+            (
+                "codex",
+                bin.join("codex"),
+                vec![
+                    "--no-daemon".into(),
+                    "Why is the total wrong when a customer uses a coupon on a cart that already has a discounted line in it, and what would you change first?".into(),
+                ],
+                vec![],
+            ),
+            (
+                "grok",
+                grok,
+                vec![
+                    "--fullscreen".into(),
+                    "Why is the total wrong when a customer uses a coupon on a cart that already has a discounted line in it, and what would you change first?".into(),
+                ],
+                vec![],
+            ),
+            (
+                "agy",
+                bin.join("agy"),
+                vec![
+                    "--no-server".into(),
+                    "-i".into(),
+                    "Why is the total wrong when a customer uses a coupon on a cart that already has a discounted line in it, and what would you change first?".into(),
+                ],
+                vec![
+                    ("GEMINI_API_KEY", "fake".into()),
+                    ("AGY_CLI_DISABLE_AUTO_UPDATE", "1".into()),
+                ],
+            ),
+        ];
+
+        let mut failures: Vec<String> = Vec::new();
+        for (name, program, args, extra_env) in agents {
+            if !program.is_file() {
+                eprintln!("{name}: binary missing at {}, skipping", program.display());
+                continue;
+            }
+            let tmp = tempfile::tempdir()?;
+            let work = tmp.path().join("work");
+            std::fs::create_dir_all(&work)?;
+            let work = std::fs::canonicalize(&work)?;
+            let prof = tmp.path().join("prof");
+            std::fs::create_dir_all(prof.join(".codex"))?;
+            std::fs::create_dir_all(prof.join("claude"))?;
+            std::fs::create_dir_all(prof.join(".grok"))?;
+            std::fs::create_dir_all(prof.join(".gemini/antigravity-cli"))?;
+            let prof = std::fs::canonicalize(&prof)?;
+            let port_file = tmp.path().join("port");
+            let mut stub = std::process::Command::new("/usr/bin/python3")
+                .arg(lab.join("stub.py"))
+                .arg(&port_file)
+                .env("DRIP", "0.03")
+                .env("STALL", "0:0")
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+            let wait_port = Instant::now();
+            while wait_port.elapsed() < Duration::from_secs(5) {
+                if std::fs::read_to_string(&port_file)
+                    .is_ok_and(|s| !s.trim().is_empty())
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let port = std::fs::read_to_string(&port_file)?.trim().to_owned();
+            let url = format!("http://127.0.0.1:{port}");
+            let work_s = work.display();
+            std::fs::write(
+                prof.join(".codex/config.toml"),
+                format!(
+                    "model = \"fixture\"\nmodel_provider = \"fake\"\ncheck_for_update_on_startup = false\napproval_policy = \"on-request\"\nsandbox_mode = \"read-only\"\nanalytics.enabled = false\nprojects.\"{work_s}\".trust_level = \"trusted\"\n[features]\nplugins = false\n[model_providers.fake]\nname = \"Fake\"\nbase_url = \"{url}/v1\"\nwire_api = \"responses\"\nsupports_websockets = false\nrequest_max_retries = 0\nstream_max_retries = 0\n"
+                ),
+            )?;
+            std::fs::write(
+                prof.join("claude/.claude.json"),
+                format!(
+                    "{{\"theme\":\"dark\",\"hasCompletedOnboarding\":true,\"projects\":{{\"{work_s}\":{{\"hasTrustDialogAccepted\":true}}}}}}"
+                ),
+            )?;
+            std::fs::write(
+                prof.join(".grok/config.toml"),
+                format!(
+                    "[models]\ndefault = \"fixture\"\n[model.fixture]\nmodel = \"fixture\"\nbase_url = \"{url}/v1\"\nname = \"Fixture\"\napi_key = \"fake\"\napi_backend = \"messages\"\ncontext_window = 200000\n"
+                ),
+            )?;
+            std::fs::write(
+                prof.join(".gemini/antigravity-cli/settings.json"),
+                format!(
+                    "{{\"modelProvider\":\"gemini\",\"colorScheme\":\"dark\",\"trustedWorkspaces\":[\"{work_s}\"],\"onboardingComplete\":true,\"altScreenMode\":\"always\"}}"
+                ),
+            )?;
+
+            // Build env-clean command via /usr/bin/env -i so real HOME/credentials never leak.
+            let mut env_args = vec![
+                "-i".into(),
+                "PATH=/usr/bin:/bin:/usr/sbin:/sbin".into(),
+                "LANG=en_US.UTF-8".into(),
+                "TERM=xterm-256color".into(),
+                "COLORTERM=truecolor".into(),
+                format!("HOME={}", prof.display()),
+            ];
+            match name {
+                "claude" => {
+                    env_args.push(format!("CLAUDE_CONFIG_DIR={}", prof.join("claude").display()));
+                    env_args.push(format!("ANTHROPIC_BASE_URL={url}"));
+                }
+                "codex" => env_args.push(format!("CODEX_HOME={}", prof.join(".codex").display())),
+                "grok" => env_args.push(format!("GROK_HOME={}", prof.join(".grok").display())),
+                "agy" => env_args.push(format!("GOOGLE_GEMINI_BASE_URL={url}")),
+                _ => {}
+            }
+            for (k, v) in extra_env {
+                env_args.push(format!("{k}={v}"));
+            }
+            env_args.push(program.display().to_string());
+            env_args.extend(args);
+
+            let mut process = crate::process::Line::spawn_for_turn_test(
+                100,
+                std::path::PathBuf::from("/usr/bin/env"),
+                env_args,
+                work,
+                TurnTimings {
+                    silent: Duration::from_millis(150),
+                    untyped: Duration::from_millis(150),
+                },
+            )?;
+            process.resize(190, 45)?;
+            let want = "until you approve the second step";
+            let wait = Instant::now();
+            while wait.elapsed() < Duration::from_secs(30) {
+                let text = frame_text(&process);
+                let letters: String = text.chars().filter(|c| c.is_alphabetic()).collect();
+                let target: String = want.chars().filter(|c| c.is_alphabetic()).collect();
+                if letters.contains(&target) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+            let base_screen = frame_text(&process);
+            let base_letters: String = base_screen
+                .chars()
+                .filter(|c| c.is_alphabetic())
+                .collect();
+            let target_letters: String = want.chars().filter(|c| c.is_alphabetic()).collect();
+            if !base_letters.contains(&target_letters) {
+                failures.push(format!("{name}: never reached expected reply; screen:\n{base_screen}"));
+                let _ = process.stop();
+                let _ = stub.kill();
+                let _ = stub.wait();
+                continue;
+            }
+
+            // Force 30 turns by toggling other_sizes and waiting for each round.
+            let mut mac_first = None;
+            let mut phone_first = None;
+            let mut main_changed = 0usize;
+            for round in 0..30 {
+                process.set_other_sizes(if round % 2 == 0 {
+                    vec![(105, 30), (46, 28)]
+                } else {
+                    vec![(46, 28), (105, 30)]
+                });
+                let before = process.turn_stats()?.rounds;
+                let t = Instant::now();
+                while t.elapsed() < Duration::from_secs(15) {
+                    let stats = process.turn_stats()?;
+                    if stats.rounds > before && !stats.switching {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                let now_letters: String = frame_text(&process)
+                    .chars()
+                    .filter(|c| c.is_alphabetic())
+                    .collect();
+                if !now_letters.contains(&target_letters) {
+                    main_changed += 1;
+                }
+                if mac_first.is_none() {
+                    mac_first = process
+                        .device_drawing((105, 30))?
+                        .map(|d| plain_tall(&d.tall).join("\n"));
+                }
+                if phone_first.is_none() {
+                    phone_first = process
+                        .device_drawing((46, 28))?
+                        .map(|d| plain_tall(&d.tall).join("\n"));
+                }
+                process.set_other_sizes(vec![]);
+                let _ = process.turn_stats()?;
+                thread::sleep(Duration::from_millis(50));
+            }
+            let stats = process.turn_stats()?;
+            // Test mid-turn key delivery: trigger a turn, send 'q' then 'z', verify "qz" appears, backspace.
+            process.set_other_sizes(vec![(105, 30), (46, 28)]);
+            let key_wait = Instant::now();
+            while key_wait.elapsed() < Duration::from_secs(2) {
+                if process.turn_stats()?.switching {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            process.send(b"q".to_vec())?;
+            process.send(b"z".to_vec())?;
+            let mut key_seen = false;
+            let seen_wait = Instant::now();
+            while seen_wait.elapsed() < Duration::from_secs(4) {
+                if frame_text(&process).contains("qz") {
+                    key_seen = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            let _ = process.send(b"\x7f\x7f".to_vec());
+            eprintln!(
+                "{name}: rounds={} main_touched={} main_lost_target={} wheeled={} muted={} key_seen={}",
+                stats.rounds, stats.main_touched, main_changed, stats.wheeled, stats.muted, key_seen
+            );
+            if stats.rounds < 30 {
+                failures.push(format!("{name}: only ran {} rounds", stats.rounds));
+            }
+            if main_changed != 0 {
+                failures.push(format!("{name}: main conversation changed {main_changed}x"));
+            }
+            if !key_seen {
+                failures.push(format!("{name}: mid-turn keys 'qz' did not appear"));
+            }
+            match &mac_first {
+                Some(m) => {
+                    let l: String = m.chars().filter(|c| c.is_alphabetic()).collect();
+                    if !l.contains(&target_letters) {
+                        failures.push(format!("{name}: mac tall missing reply"));
+                    }
+                }
+                None => failures.push(format!("{name}: mac drawing was never captured")),
+            }
+            match &phone_first {
+                Some(p) => {
+                    let l: String = p.chars().filter(|c| c.is_alphabetic()).collect();
+                    if !l.contains(&target_letters) {
+                        failures.push(format!("{name}: phone tall missing reply"));
+                    }
+                }
+                None => failures.push(format!("{name}: phone drawing was never captured")),
+            }
+            let _ = process.stop();
+            let _ = stub.kill();
+            let _ = stub.wait();
+        }
+        assert!(failures.is_empty(), "real-agent failures:\n{}", failures.join("\n---\n"));
+        Ok(())
+    }
+}

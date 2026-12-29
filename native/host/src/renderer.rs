@@ -1,17 +1,33 @@
+pub(crate) mod turns;
 use crate::shell::{self, Printed};
 use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use togle_native_ghostty::Terminal;
 use togle_session::{Frame, PackedFrame, Screen, ScreenView};
+#[cfg(test)]
+pub(crate) use turns::DeviceDrawing;
+pub(crate) use turns::{DeferError, HeldNotify, PtyResize, TurnInput, TurnTimings};
 
 const MAX_HOLD: Duration = Duration::from_secs(1);
 const RESIZE_QUIET: Duration = Duration::from_millis(30);
+const QUEUE_CAPACITY: usize = 128;
 
 type ChangeNotify = Arc<dyn Fn() + Send + Sync>;
+
+pub(crate) struct RendererConfig {
+    pub library: PathBuf,
+    pub input: SyncSender<Vec<u8>>,
+    pub on_change: Option<ChangeNotify>,
+    pub pty_resize: Option<PtyResize>,
+    pub on_held_output: Option<HeldNotify>,
+    pub on_main_changed: Option<ChangeNotify>,
+    pub turn_input: Arc<Mutex<TurnInput>>,
+    pub timings: TurnTimings,
+}
 
 pub fn check_library(path: &std::path::Path) -> Result<()> {
     let mut terminal = unsafe { Terminal::load(path, 40, 8) }?;
@@ -51,9 +67,15 @@ pub(crate) fn with_patience<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
 
 type Inspection = Box<dyn FnOnce(Option<&Frame>) + Send>;
 
-enum Render {
+pub(crate) enum Render {
     Data(Vec<u8>),
     Resize(u16, u16),
+    OtherSizes(Vec<(u16, u16)>),
+    Hurry,
+    #[cfg(test)]
+    DeviceDrawing((u16, u16), SyncSender<Option<DeviceDrawing>>),
+    #[cfg(test)]
+    TurnStats(SyncSender<turns::TurnStats>),
     Snapshot(Option<u64>, u32, bool, SyncSender<Result<Snapshot>>),
     Inspect(Inspection),
     /// Someone begins to type at the prompt.
@@ -406,18 +428,52 @@ impl Renderer {
         input: SyncSender<Vec<u8>>,
         on_change: Option<ChangeNotify>,
     ) -> Result<Self> {
-        let (requests, queue) = mpsc::sync_channel(32);
+        Self::start_configured(RendererConfig {
+            library,
+            input,
+            on_change,
+            pty_resize: None,
+            on_held_output: None,
+            on_main_changed: None,
+            turn_input: Arc::new(Mutex::new(TurnInput::new())),
+            timings: TurnTimings::default(),
+        })
+    }
+
+    pub(crate) fn start_configured(config: RendererConfig) -> Result<Self> {
+        let (requests, queue) = mpsc::sync_channel(QUEUE_CAPACITY);
         let (initialized, ready) = mpsc::sync_channel(1);
         thread::spawn(move || {
+            let RendererConfig {
+                library,
+                input,
+                on_change,
+                pty_resize,
+                on_held_output,
+                on_main_changed,
+                turn_input,
+                timings,
+            } = config;
             // The engine stays on this thread. Only Rust values cross the channel.
-            let terminal = unsafe { Terminal::load(&library, 80, 24) }.and_then(|mut terminal| {
-                terminal.enable_replies()?;
-                Ok(terminal)
+            // `raw` (inside `Turns`) alone enables PTY replies so queries are
+            // answered strictly for the exact current PTY size.
+            let startup = unsafe { Terminal::load(&library, 80, 24) }.and_then(|terminal| {
+                let engine = terminal.engine();
+                let turns = turns::Turns::new(
+                    engine,
+                    (80, 24),
+                    pty_resize,
+                    on_held_output,
+                    on_main_changed,
+                    turn_input,
+                    timings,
+                )?;
+                Ok((terminal, turns))
             });
-            let mut terminal = match terminal {
-                Ok(terminal) => {
+            let (mut terminal, mut turns) = match startup {
+                Ok(pair) => {
                     let _ = initialized.send(Ok(()));
-                    terminal
+                    pair
                 }
                 Err(error) => {
                     let _ = initialized.send(Err(error));
@@ -428,7 +484,13 @@ impl Renderer {
             let mut live = Picture::default();
             let mut gate = Gate::default();
             loop {
-                let request = match gate.deadline() {
+                let gate_deadline = gate.deadline();
+                let turn_deadline = turns.deadline(revision, gate.holding());
+                let deadline = match (gate_deadline, turn_deadline) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                let request = match deadline {
                     None => match queue.recv() {
                         Ok(request) => request,
                         Err(_) => break,
@@ -438,13 +500,29 @@ impl Renderer {
                         match queue.recv_timeout(wait) {
                             Ok(request) => request,
                             Err(RecvTimeoutError::Timeout) => {
+                                let now = Instant::now();
                                 gate.settle(
-                                    Instant::now(),
+                                    now,
                                     &mut terminal,
                                     &mut revision,
                                     &mut live,
                                     on_change.as_ref(),
                                 );
+                                if !gate.holding() {
+                                    let mut ctx = turns::TurnContext {
+                                        main: &mut terminal,
+                                        revision: &mut revision,
+                                        live: &mut live,
+                                        gate: &mut gate,
+                                        queue: &queue,
+                                        input: &input,
+                                        on_change: on_change.as_ref(),
+                                    };
+                                    turns.maybe_run_turn(&mut ctx);
+                                    if turns.is_disconnected() {
+                                        break;
+                                    }
+                                }
                                 continue;
                             }
                             Err(RecvTimeoutError::Disconnected) => break,
@@ -454,13 +532,9 @@ impl Renderer {
                 match request {
                     Render::Data(bytes) => {
                         let now = Instant::now();
+                        turns.observe_main_data(&bytes, now, &input);
                         let should_notify =
                             gate.feed(&bytes, now, &mut terminal, &mut revision, &mut live);
-                        let replies = terminal.take_replies();
-                        if !replies.is_empty() {
-                            // Use the same writer as human input, with a bounded queue.
-                            let _ = input.try_send(replies);
-                        }
                         if should_notify {
                             Gate::notify(on_change.as_ref());
                         }
@@ -473,7 +547,28 @@ impl Renderer {
                         );
                     }
                     Render::Resize(cols, rows) => {
-                        gate.resize(cols, rows, Instant::now(), &mut terminal, revision, &mut live);
+                        let mut ctx = turns::TurnContext {
+                            main: &mut terminal,
+                            revision: &mut revision,
+                            live: &mut live,
+                            gate: &mut gate,
+                            queue: &queue,
+                            input: &input,
+                            on_change: on_change.as_ref(),
+                        };
+                        let _ = turns.resize_main(cols, rows, &mut ctx, false);
+                    }
+                    Render::OtherSizes(sizes) => {
+                        turns.set_other_sizes(sizes);
+                    }
+                    Render::Hurry => {}
+                    #[cfg(test)]
+                    Render::DeviceDrawing(size, reply) => {
+                        let _ = reply.send(turns.device_drawing(size));
+                    }
+                    #[cfg(test)]
+                    Render::TurnStats(reply) => {
+                        let _ = reply.send(turns.stats);
                     }
                     Render::Inspect(inspect) => {
                         gate.settle(
@@ -560,7 +655,7 @@ impl Renderer {
     /// Shows the frame that a test keeps here.
     #[cfg(test)]
     pub fn drawn(screen: std::sync::Arc<std::sync::Mutex<Frame>>) -> Self {
-        let (requests, queue) = mpsc::sync_channel(32);
+        let (requests, queue) = mpsc::sync_channel(QUEUE_CAPACITY);
         thread::spawn(move || {
             for request in queue {
                 match request {
@@ -578,8 +673,18 @@ impl Renderer {
                     Render::Printed(reply) => {
                         let _ = reply.send(Ok(Printed::default()));
                     }
-                    Render::Data(_) | Render::Resize(_, _) | Render::Begin | Render::CancelLine => {
+                    Render::DeviceDrawing(_, reply) => {
+                        let _ = reply.send(None);
                     }
+                    Render::TurnStats(reply) => {
+                        let _ = reply.send(turns::TurnStats::default());
+                    }
+                    Render::Data(_)
+                    | Render::Resize(_, _)
+                    | Render::OtherSizes(_)
+                    | Render::Hurry
+                    | Render::Begin
+                    | Render::CancelLine => {}
                 }
             }
         });
@@ -589,18 +694,27 @@ impl Renderer {
     /// Its screen is always the one that the asking one has.
     #[cfg(all(test, feature = "reach-setup"))]
     pub fn unchanged() -> Self {
-        let (requests, queue) = mpsc::sync_channel(32);
+        let (requests, queue) = mpsc::sync_channel(QUEUE_CAPACITY);
         thread::spawn(move || {
             for request in queue {
-                if let Render::Snapshot(revision, _, _, reply) = request {
-                    let _ = reply.send(Ok(Snapshot::owned(Screen {
-                        revision: revision.unwrap_or_default(),
-                        frame: None,
-                        exit_code: None,
-                        history_rows: 0,
-                        kept: Some(0),
-                        view: None,
-                    })));
+                match request {
+                    Render::Snapshot(revision, _, _, reply) => {
+                        let _ = reply.send(Ok(Snapshot::owned(Screen {
+                            revision: revision.unwrap_or_default(),
+                            frame: None,
+                            exit_code: None,
+                            history_rows: 0,
+                            kept: Some(0),
+                            view: None,
+                        })));
+                    }
+                    Render::DeviceDrawing(_, reply) => {
+                        let _ = reply.send(None);
+                    }
+                    Render::TurnStats(reply) => {
+                        let _ = reply.send(turns::TurnStats::default());
+                    }
+                    _ => {}
                 }
             }
         });
@@ -611,22 +725,31 @@ impl Renderer {
     /// that the test sends.
     #[cfg(test)]
     pub fn held() -> (Self, mpsc::Receiver<()>, mpsc::Sender<Frame>) {
-        let (requests, queue) = mpsc::sync_channel(32);
+        let (requests, queue) = mpsc::sync_channel(QUEUE_CAPACITY);
         let (ask, asked) = mpsc::channel();
         let (show, shown) = mpsc::channel();
         thread::spawn(move || {
             for request in queue {
-                if let Render::Snapshot(_, _, _, reply) = request {
-                    let _ = ask.send(());
-                    let Ok(frame) = shown.recv() else { return };
-                    let _ = reply.send(Ok(Snapshot::owned(Screen {
-                        revision: 0,
-                        frame: Some(frame),
-                        exit_code: None,
-                        history_rows: 0,
-                        kept: Some(0),
-                        view: None,
-                    })));
+                match request {
+                    Render::Snapshot(_, _, _, reply) => {
+                        let _ = ask.send(());
+                        let Ok(frame) = shown.recv() else { return };
+                        let _ = reply.send(Ok(Snapshot::owned(Screen {
+                            revision: 0,
+                            frame: Some(frame),
+                            exit_code: None,
+                            history_rows: 0,
+                            kept: Some(0),
+                            view: None,
+                        })));
+                    }
+                    Render::DeviceDrawing(_, reply) => {
+                        let _ = reply.send(None);
+                    }
+                    Render::TurnStats(reply) => {
+                        let _ = reply.send(turns::TurnStats::default());
+                    }
+                    _ => {}
                 }
             }
         });
@@ -650,6 +773,39 @@ impl Renderer {
         self.0
             .try_send(Render::Resize(cols, rows))
             .map_err(|_| anyhow!("Ghostty renderer is busy"))
+    }
+
+    pub(crate) fn set_other_sizes(&self, sizes: Vec<(u16, u16)>) {
+        let _ = self.0.try_send(Render::OtherSizes(sizes));
+    }
+
+    pub(crate) fn hurry(&self) {
+        let _ = self.0.try_send(Render::Hurry);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device_drawing(&self, size: (u16, u16)) -> Result<Option<DeviceDrawing>> {
+        let (reply, read) = mpsc::sync_channel(1);
+        self.0
+            .try_send(Render::DeviceDrawing(size, reply))
+            .map_err(|_| anyhow!("Ghostty renderer is busy"))?;
+        read.recv_timeout(Duration::from_secs(2))
+            .context("Ghostty renderer did not answer")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn turn_stats(&self) -> Result<turns::TurnStats> {
+        let (reply, read) = mpsc::sync_channel(1);
+        self.0
+            .try_send(Render::TurnStats(reply))
+            .map_err(|_| anyhow!("Ghostty renderer is busy"))?;
+        read.recv_timeout(Duration::from_secs(2))
+            .context("Ghostty renderer did not answer")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_fill_queue_for_test(&self) -> bool {
+        self.0.try_send(Render::Resize(80, 24)).is_err()
     }
 
     /// Inspect the cached live frame without cloning it. The callback runs

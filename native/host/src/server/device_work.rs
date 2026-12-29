@@ -36,8 +36,14 @@ impl Host {
 
     #[cfg(feature = "reach-setup")]
     pub(super) fn clear_paired_grids(&self, device: &str) {
+        let now = std::time::Instant::now();
         for session in self.sessions.values() {
-            session.entry.hold().remove_paired_grid(device);
+            let others = {
+                let mut hold = session.entry.hold();
+                hold.remove_paired_grid(device);
+                hold.other_sizes_at(now)
+            };
+            session.process.set_other_sizes(others);
         }
     }
 

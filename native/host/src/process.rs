@@ -4,7 +4,7 @@ mod attached;
 pub(crate) mod picture;
 mod shell;
 mod status;
-use crate::renderer::{Renderer, Snapshot, patience};
+use crate::renderer::{DeferError, Renderer, RendererConfig, Snapshot, TurnInput, TurnTimings, patience};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 pub(crate) use shell::ShellRead;
@@ -74,7 +74,12 @@ impl Transcript {
 
     /// Only the PTY reader calls this. Keep byte order and bounded backpressure
     /// while leaving keyboard admission available during a long redraw.
-    fn output(shared: &Mutex<Self>, bytes: &[u8], renderer: Option<&Renderer>) {
+    fn output(
+        shared: &Mutex<Self>,
+        turn_input: Option<&Mutex<TurnInput>>,
+        bytes: &[u8],
+        renderer: Option<&Renderer>,
+    ) {
         let mut output = shared.lock().unwrap();
         if let Some(renderer) = renderer
             && let Err(data) = renderer.try_feed(bytes)
@@ -88,9 +93,11 @@ impl Transcript {
             output = shared.lock().unwrap();
             output.feeding = false;
             let later_input = output.pending_input;
-            output.append(bytes);
-            output.pending_input = later_input;
-        } else {
+            if !turn_input.is_some_and(|ti| ti.lock().unwrap().is_switching()) {
+                output.append(bytes);
+                output.pending_input = later_input;
+            }
+        } else if !turn_input.is_some_and(|ti| ti.lock().unwrap().is_switching()) {
             output.append(bytes);
         }
     }
@@ -183,6 +190,8 @@ pub struct Line {
     live: Arc<Mutex<Option<LiveProcess>>>,
     input: Mutex<Option<mpsc::SyncSender<Vec<u8>>>>,
     renderer: Option<Renderer>,
+    turn_input: Arc<Mutex<TurnInput>>,
+    other_sizes: Mutex<Vec<(u16, u16)>>,
     /// The columns and rows that the program has.
     size: Mutex<(u16, u16)>,
     /// When a person last had its screen in a window or on a device.
@@ -269,9 +278,13 @@ pub(crate) struct AgentPort {
     transcript: Arc<Mutex<Transcript>>,
     live: std::sync::Weak<dyn Program>,
     renderer: Option<Renderer>,
+    turn_input: Arc<Mutex<TurnInput>>,
 }
 
-pub(crate) struct ChatWrite(Arc<Mutex<Transcript>>);
+pub(crate) struct ChatWrite {
+    transcript: Arc<Mutex<Transcript>>,
+    turn_input: Arc<Mutex<TurnInput>>,
+}
 
 /// Only a refusal before PTY admission is retryable. A retained remote
 /// burst must still belong to the same instance and unchanged prompt.
@@ -396,7 +409,8 @@ fn a_deferred_enter_can_only_reach_the_original_unmodified_terminal() {
 
 impl Drop for ChatWrite {
     fn drop(&mut self) {
-        self.0.lock().unwrap().chat_write = false;
+        self.transcript.lock().unwrap().chat_write = false;
+        self.turn_input.lock().unwrap().set_chat_writing(false);
     }
 }
 
@@ -430,6 +444,7 @@ impl Process {
             transcript: self.transcript.clone(),
             live: Arc::downgrade(&self.live) as _,
             renderer: self.renderer.clone(),
+            turn_input: self.turn_input.clone(),
         })
     }
 }
@@ -446,7 +461,16 @@ impl AgentPort {
             "Session ended"
         );
         output.chat_write = true;
-        Ok(ChatWrite(self.transcript.clone()))
+        drop(output);
+        if self.turn_input.lock().unwrap().set_chat_writing(true)
+            && let Some(renderer) = &self.renderer
+        {
+            renderer.hurry();
+        }
+        Ok(ChatWrite {
+            transcript: self.transcript.clone(),
+            turn_input: self.turn_input.clone(),
+        })
     }
 
     pub(crate) fn exit(&self) -> Option<togle_session::ProgramExit> {
@@ -561,13 +585,25 @@ impl AgentPort {
         if output.revision != observed || output.pending_input || output.feeding || output.stopped {
             return Ok(false);
         }
-        let enters = enters(&bytes);
-        self.input.try_send(bytes).map_err(|_| {
-            anyhow::anyhow!("Terminal input is busy. Check the session and try again.")
-        })?;
-        output.entered = output.entered.wrapping_add(enters.into());
-        output.takes();
-        output.host_enter = enters;
+        {
+            let mut turn_input = self.turn_input.lock().unwrap();
+            if turn_input.request_hurry() {
+                drop(turn_input);
+                drop(output);
+                if let Some(renderer) = &self.renderer {
+                    renderer.hurry();
+                }
+                return Ok(false);
+            }
+            let enters = enters(&bytes);
+            self.input.try_send(bytes).map_err(|_| {
+                anyhow::anyhow!("Terminal input is busy. Check the session and try again.")
+            })?;
+            turn_input.record_chat_sent();
+            output.entered = output.entered.wrapping_add(enters.into());
+            output.takes();
+            output.host_enter = enters;
+        }
         Ok(true)
     }
 }
@@ -654,6 +690,7 @@ impl Stage {
             transcript: transcript.clone(),
             live: Arc::downgrade(&live) as _,
             renderer: Some(Renderer::drawn(screen.clone())),
+            turn_input: Arc::new(Mutex::new(TurnInput::new())),
         };
         let stage = Self {
             screen,
@@ -1145,6 +1182,29 @@ impl Process {
         monitor: Option<status::Monitor>,
         key: Option<&togle_session::SecretText>,
     ) -> Result<Self> {
+        Self::spawn_with_timings(
+            id,
+            program,
+            args,
+            folder,
+            profile,
+            monitor,
+            key,
+            TurnTimings::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_with_timings(
+        id: u64,
+        program: PathBuf,
+        args: Vec<String>,
+        folder: PathBuf,
+        profile: Option<(Provider, &std::path::Path)>,
+        monitor: Option<status::Monitor>,
+        key: Option<&togle_session::SecretText>,
+        timings: TurnTimings,
+    ) -> Result<Self> {
         anyhow::ensure!(
             program.is_absolute() && program.is_file(),
             "Choose an absolute executable path"
@@ -1155,12 +1215,49 @@ impl Process {
         );
         let (input, queued) = mpsc::sync_channel::<Vec<u8>>(32);
         let watch = Arc::<Watch>::default();
+        let live: Arc<Mutex<Option<LiveProcess>>> = Arc::new(Mutex::new(None));
+        let transcript = Arc::new(Mutex::new(Transcript {
+            monitor,
+            updated: Some(std::time::SystemTime::now()),
+            ..Transcript::default()
+        }));
+        let turn_input = Arc::new(Mutex::new(TurnInput::new()));
         let renderer = std::env::var_os("TOGLE_GHOSTTY_VT")
             .map(PathBuf::from)
             .map(|path| {
                 let watched = watch.clone();
                 let notify = Arc::new(move || watched.changed());
-                Renderer::start_with_notify(path, input.clone(), Some(notify))
+                let pty_live = Arc::downgrade(&live);
+                let pty_resize: crate::renderer::PtyResize = Arc::new(move |cols, rows| {
+                    let live = pty_live.upgrade().context("Session ended")?;
+                    let guard = live.lock().unwrap();
+                    let live = guard.as_ref().context("Session ended")?;
+                    live.master.resize(grid(cols, rows))
+                });
+                let held_tx = Arc::downgrade(&transcript);
+                let on_held_output: crate::renderer::HeldNotify = Arc::new(move |bytes| {
+                    if let Some(tx) = held_tx.upgrade() {
+                        tx.lock().unwrap().append(bytes);
+                    }
+                });
+                let main_tx = Arc::downgrade(&transcript);
+                let on_main_changed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    if let Some(tx) = main_tx.upgrade() {
+                        let mut output = tx.lock().unwrap();
+                        output.revision = output.revision.wrapping_add(1);
+                        output.updated = Some(std::time::SystemTime::now());
+                    }
+                });
+                Renderer::start_configured(RendererConfig {
+                    library: path,
+                    input: input.clone(),
+                    on_change: Some(notify),
+                    pty_resize: Some(pty_resize),
+                    on_held_output: Some(on_held_output),
+                    on_main_changed: Some(on_main_changed),
+                    turn_input: turn_input.clone(),
+                    timings,
+                })
             })
             .transpose()?;
         let pair = native_pty_system().openpty(grid(SIZE.0, SIZE.1))?;
@@ -1188,7 +1285,7 @@ impl Process {
             command.env(crate::cli::tools::KEY, &key.0);
         }
         show_colors(&mut command);
-        if let Some(monitor) = &monitor {
+        if let Some(monitor) = &transcript.lock().unwrap().monitor {
             monitor.environment(&mut command);
         }
         let mut child = pair.slave.spawn_command(command)?;
@@ -1216,7 +1313,7 @@ impl Process {
             }
         };
         let end = End::of(&*child);
-        let live = LiveProcess {
+        let live_process = LiveProcess {
             master: pair.master,
             child,
             #[cfg(windows)]
@@ -1226,13 +1323,9 @@ impl Process {
             #[cfg(test)]
             also: None,
         };
-        let live = Arc::new(Mutex::new(Some(live)));
-        let transcript = Arc::new(Mutex::new(Transcript {
-            monitor,
-            updated: Some(std::time::SystemTime::now()),
-            ..Transcript::default()
-        }));
+        *live.lock().unwrap() = Some(live_process);
         let output = Arc::clone(&transcript);
+        let ti = Arc::clone(&turn_input);
         let screen = renderer.clone();
         let watched = watch.clone();
         #[cfg(windows)]
@@ -1247,7 +1340,7 @@ impl Process {
                 let reply = prefix == b"\x1b[6n";
                 let _ = cursor_request.send(reply);
                 if !reply {
-                    Transcript::output(&output, &prefix, screen.as_ref());
+                    Transcript::output(&output, Some(&ti), &prefix, screen.as_ref());
                 }
             }
             let mut bytes = [0u8; 4096];
@@ -1255,7 +1348,7 @@ impl Process {
                 match reader.read(&mut bytes) {
                     Ok(0) => break,
                     Ok(count) => {
-                        Transcript::output(&output, &bytes[..count], screen.as_ref());
+                        Transcript::output(&output, Some(&ti), &bytes[..count], screen.as_ref());
                         if screen.is_none() {
                             watched.changed();
                         }
@@ -1362,6 +1455,8 @@ impl Process {
                 live,
                 input: Mutex::new(Some(input)),
                 renderer,
+                turn_input,
+                other_sizes: Mutex::new(Vec::new()),
                 size: Mutex::new(SIZE),
                 seen: Mutex::new(Instant::now()),
                 watch,
@@ -1386,6 +1481,8 @@ impl Process {
                 live: Arc::default(),
                 input: Mutex::new(None),
                 renderer: None,
+                turn_input: Arc::new(Mutex::new(TurnInput::new())),
+                other_sizes: Mutex::new(Vec::new()),
                 size: Mutex::new(SIZE),
                 seen: Mutex::new(Instant::now()),
                 watch: Arc::default(),
@@ -1400,6 +1497,7 @@ impl Process {
         let line = Arc::get_mut(&mut process.line).unwrap();
         line.transcript = port.transcript.clone();
         line.renderer = port.renderer.clone();
+        line.turn_input = port.turn_input.clone();
         line.input = Mutex::new(Some(port.input.clone()));
         process
     }
@@ -1438,6 +1536,8 @@ impl Process {
             live: self.live.clone(),
             input: Mutex::new(Some(input)),
             renderer: Some(renderer),
+            turn_input: Arc::new(Mutex::new(TurnInput::new())),
+            other_sizes: Mutex::new(Vec::new()),
             size: Mutex::new(SIZE),
             seen: Mutex::new(Instant::now()),
             watch: Arc::default(),
@@ -1583,7 +1683,7 @@ impl Line {
     /// The program draws something.
     #[cfg(test)]
     pub(crate) fn prints(&self, bytes: &[u8]) {
-        Transcript::output(&self.transcript, bytes, None);
+        Transcript::output(&self.transcript, None, bytes, None);
         self.watch.changed();
     }
 
@@ -1702,16 +1802,19 @@ impl Line {
             .monitor
             .as_ref()
             .and_then(|monitor| monitor.after_keys(&bytes));
-        self.sender()?
-            .try_send(bytes)
+        let sender = self.sender()?;
+        let deferred = self
+            .turn_input
+            .lock()
+            .unwrap()
+            .record_typed_or_defer(bytes, &sender)
             .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => {
-                    anyhow::Error::new(InputFull::new(&self.transcript, output))
-                }
-                mpsc::TrySendError::Disconnected(_) => {
-                    anyhow::anyhow!("Terminal stopped accepting input")
-                }
+                DeferError::Full => anyhow::Error::new(InputFull::new(&self.transcript, output)),
+                DeferError::Disconnected => anyhow::anyhow!("Terminal stopped accepting input"),
             })?;
+        if deferred && let Some(renderer) = &self.renderer {
+            renderer.hurry();
+        }
         output.revision = output.revision.wrapping_add(1);
         output.takes();
         if let (Some(monitor), Some(turn)) = (&mut output.monitor, next) {
@@ -1742,7 +1845,7 @@ impl Line {
             // A program draws everything again when it gets a size.
             return Ok(false);
         }
-        if let Some(renderer) = &self.renderer {
+        let switching = if let Some(renderer) = &self.renderer {
             anyhow::ensure!(
                 u32::from(cols) * u32::from(rows) <= togle_session::LARGE_TERMINAL_CELLS,
                 "Terminal grid is too large"
@@ -1751,13 +1854,61 @@ impl Line {
             anyhow::ensure!(!output.feeding, "Ghostty renderer is busy");
             renderer.resize(cols, rows)?;
             output.revision = output.revision.wrapping_add(1);
+            drop(output);
+            self.turn_input.lock().unwrap().request_hurry()
+        } else {
+            false
+        };
+        if !switching {
+            live.master.resize(grid(cols, rows))?;
         }
-        live.master.resize(grid(cols, rows))?;
         *size = (cols, rows);
         if self.renderer.is_none() {
             self.watch.changed();
         }
         Ok(true)
+    }
+
+    pub(crate) fn set_other_sizes(&self, sizes: Vec<(u16, u16)>) {
+        let mut current = self.other_sizes.lock().unwrap();
+        if *current == sizes {
+            return;
+        }
+        *current = sizes.clone();
+        drop(current);
+        if let Some(renderer) = &self.renderer {
+            renderer.set_other_sizes(sizes);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device_drawing(
+        &self,
+        size: (u16, u16),
+    ) -> Result<Option<crate::renderer::DeviceDrawing>> {
+        self.renderer
+            .as_ref()
+            .context("No renderer")?
+            .device_drawing(size)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn turn_stats(&self) -> Result<crate::renderer::turns::TurnStats> {
+        self.renderer
+            .as_ref()
+            .context("No renderer")?
+            .turn_stats()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_for_turn_test(
+        id: u64,
+        program: PathBuf,
+        args: Vec<String>,
+        folder: PathBuf,
+        timings: TurnTimings,
+    ) -> Result<Process> {
+        Process::spawn_with_timings(id, program, args, folder, None, None, None, timings)
     }
 }
 

@@ -36,6 +36,14 @@ const MAX_REPLY_BYTES: usize = 16 * 1024;
 const LINES: usize = 5_000;
 /// Enough for so many lines of a very wide terminal.
 const LINE_BYTES: usize = 24 * 1024 * 1024;
+/// Tallest spare terminal allowed for Step 3 turns (still bounded by LARGE_TERMINAL_CELLS).
+pub const MAX_SPARE_ROWS: u16 = 1650;
+/// Lean scrollback for the transient spare terminal used during turns.
+const SPARE_LINES: usize = 2_000;
+const SPARE_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Minimal scrollback for the raw query-answering terminal.
+const RAW_LINES: usize = 64;
+const RAW_LINE_BYTES: usize = 256 * 1024;
 
 const STATE_COLS: c_int = 1;
 const STATE_ROWS: c_int = 2;
@@ -74,6 +82,11 @@ ghostty_api! {
     ghostty_build_info: unsafe extern "C" fn(c_int, Raw) -> c_int,
     ghostty_terminal_new: unsafe extern "C" fn(*const c_void, *mut Raw, u16, u16) -> c_int,
     ghostty_terminal_free: Free,
+    ghostty_snapshot_encode_buf: unsafe extern "C" fn(Raw, *mut u8, usize, *mut usize) -> c_int,
+    ghostty_snapshot_decoder_new_buf:
+        unsafe extern "C" fn(*const c_void, *mut Raw, *const u8, usize) -> c_int,
+    ghostty_snapshot_decoder_decode: unsafe extern "C" fn(Raw, *mut Raw) -> c_int,
+    ghostty_snapshot_decoder_free: Free,
     ghostty_terminal_vt_write: unsafe extern "C" fn(Raw, *const u8, usize),
     ghostty_terminal_set: unsafe extern "C" fn(Raw, c_int, *const c_void) -> c_int,
     ghostty_terminal_get: Get,
@@ -134,6 +147,32 @@ pub struct Engine(Arc<Api>);
 impl Engine {
     pub fn terminal(&self, cols: u16, rows: u16) -> Result<Terminal> {
         Terminal::from_api(self.0.clone(), cols, rows)
+    }
+
+    /// A transient terminal allowed up to 1,650 rows (still under LARGE_TERMINAL_CELLS)
+    /// with lean scrollback for per-device tall turn captures.
+    pub fn spare_terminal(&self, cols: u16, rows: u16) -> Result<Terminal> {
+        Terminal::from_api_limited(
+            self.0.clone(),
+            cols,
+            rows,
+            MAX_SPARE_ROWS,
+            SPARE_LINES,
+            SPARE_LINE_BYTES,
+        )
+    }
+
+    /// A minimal terminal that only tracks modes/cursor to answer program queries
+    /// for the exact current PTY size.
+    pub fn raw_terminal(&self, cols: u16, rows: u16) -> Result<Terminal> {
+        Terminal::from_api_limited(
+            self.0.clone(),
+            cols,
+            rows,
+            MAX_SPARE_ROWS,
+            RAW_LINES,
+            RAW_LINE_BYTES,
+        )
     }
 }
 
@@ -230,16 +269,30 @@ impl Terminal {
     }
 
     fn from_api(api: Arc<Api>, cols: u16, rows: u16) -> Result<Self> {
+        Self::from_api_limited(api, cols, rows, 500, LINES, LINE_BYTES)
+    }
+
+    fn from_api_limited(
+        api: Arc<Api>,
+        cols: u16,
+        rows: u16,
+        max_rows: u16,
+        scrollback_lines: usize,
+        scrollback_bytes: usize,
+    ) -> Result<Self> {
         ensure!(
-            (1..=500).contains(&cols) && (1..=500).contains(&rows),
+            (1..=500).contains(&cols)
+                && (1..=max_rows).contains(&rows)
+                && (max_rows <= 500
+                    || u32::from(cols) * u32::from(rows) <= togle_session::LARGE_TERMINAL_CELLS),
             "Invalid viewport"
         );
         let mut raw = ptr::null_mut();
         check(unsafe { (api.ghostty_terminal_new)(ptr::null(), &mut raw, cols, rows) })?;
         let terminal = Handle(raw, api.ghostty_terminal_free);
         for (option, most) in [
-            (OPT_SCROLLBACK_BYTES, LINE_BYTES),
-            (OPT_SCROLLBACK_LINES, LINES),
+            (OPT_SCROLLBACK_BYTES, scrollback_bytes),
+            (OPT_SCROLLBACK_LINES, scrollback_lines),
         ] {
             check(unsafe {
                 (api.ghostty_terminal_set)(terminal.0, option, (&raw const most).cast())
@@ -281,6 +334,65 @@ impl Terminal {
                     receive_reply as *const c_void,
                 )
             })?;
+        }
+        Ok(())
+    }
+
+    pub fn save(&self) -> Result<Vec<u8>> {
+        let mut size = 0usize;
+        let query = unsafe {
+            (self.api.ghostty_snapshot_encode_buf)(self.terminal.0, ptr::null_mut(), 0, &mut size)
+        };
+        ensure!(
+            query == OK || query == OUT_OF_SPACE,
+            "Ghostty snapshot size query returned {query}"
+        );
+        let mut bytes = vec![0u8; size.max(1)];
+        check(unsafe {
+            (self.api.ghostty_snapshot_encode_buf)(
+                self.terminal.0,
+                bytes.as_mut_ptr(),
+                bytes.len(),
+                &mut size,
+            )
+        })?;
+        bytes.truncate(size);
+        Ok(bytes)
+    }
+
+    pub fn restore(&mut self, bytes: &[u8]) -> Result<()> {
+        let (mut decoder, mut raw): (Raw, Raw) = (ptr::null_mut(), ptr::null_mut());
+        check(unsafe {
+            (self.api.ghostty_snapshot_decoder_new_buf)(
+                ptr::null(),
+                &mut decoder,
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        })?;
+        let done = check(unsafe { (self.api.ghostty_snapshot_decoder_decode)(decoder, &mut raw) });
+        unsafe { (self.api.ghostty_snapshot_decoder_free)(decoder) };
+        done?;
+        let terminal = Handle(raw, self.api.ghostty_terminal_free);
+        let set = self.api.ghostty_terminal_set;
+        for (option, most) in [
+            (OPT_SCROLLBACK_BYTES, LINE_BYTES),
+            (OPT_SCROLLBACK_LINES, LINES),
+        ] {
+            check(unsafe { set(terminal.0, option, (&raw const most).cast()) })?;
+        }
+        let state = Handle::new(
+            self.api.ghostty_render_state_new,
+            self.api.ghostty_render_state_free,
+        )?;
+        let had_replies = self.replies.is_some();
+        self.state = state;
+        self.passed = Default::default();
+        self.begun = Default::default();
+        self.terminal = terminal;
+        self.replies = None;
+        if had_replies {
+            self.enable_replies()?;
         }
         Ok(())
     }
@@ -467,4 +579,51 @@ fn read_text(get: Get, cells: Raw) -> Result<String> {
 fn check(code: c_int) -> Result<()> {
     ensure!(code == OK, "Ghostty returned {code}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spare_terminal_bounds_full_screen_and_snapshot_roundtrip() -> Result<()> {
+        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let mut first = unsafe { Terminal::load(Path::new(&library), 80, 24) }?;
+        let engine = first.engine();
+
+        // Standard terminal keeps 500-row cap.
+        assert!(engine.terminal(46, 501).is_err());
+
+        // Spare terminal allows up to 1,650 rows within LARGE_TERMINAL_CELLS (80,000).
+        let mut tall = engine.spare_terminal(46, 1650)?;
+        assert_eq!(tall.frame()?.rows.len(), 1650);
+        let mac_tall = engine.spare_terminal(105, 761)?;
+        drop(mac_tall);
+        assert!(engine.spare_terminal(105, 1650).is_err());
+        assert!(engine.spare_terminal(10, 1651).is_err());
+
+        // Full-screen mode detection.
+        assert!(!first.full_screen()?);
+        first.write(b"\x1b[?1049h");
+        assert!(first.full_screen()?);
+        first.write(b"\x1b[?1049l");
+        assert!(!first.full_screen()?);
+
+        // Save/restore round-trip preserves screen text and cursor.
+        let mut src = engine.spare_terminal(40, 12)?;
+        src.write(b"\x1b[2;5HSNAPSHOT OK\x1b[4;10H");
+        let saved = src.save()?;
+        let mut dst = engine.terminal(40, 12)?;
+        dst.restore(&saved)?;
+        let frame = dst.frame()?;
+        assert_eq!(frame.cursor, Some((9, 3)));
+        let line: String = frame.rows[1]
+            .iter()
+            .map(|c| if c.text.is_empty() { " " } else { &c.text })
+            .collect();
+        assert!(line.contains("SNAPSHOT OK"), "{line:?}");
+        Ok(())
+    }
 }

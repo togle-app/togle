@@ -283,16 +283,24 @@ impl Lease {
             match state.process.send_by(words, Some(guard), look.as_ref()) {
                 Ok(notice) => {
                     self.sequence += burst.count;
+                    let now_inst = Instant::now();
                     let target = (notice.is_none()
                         && !Wheel::navigation_only(&burst.words)
                         && !state.process.ended())
                     .then_some(burst.size)
                     .flatten()
                     .map(|size| {
-                        hold.set_paired_grid(&self.view.device, size, role == DeviceKind::Phone)
+                        let target = hold.set_paired_grid_at(
+                            &self.view.device,
+                            size,
+                            role == DeviceKind::Phone,
+                            now_inst,
+                        );
+                        (target, hold.other_sizes_at(now_inst))
                     });
                     drop(hold);
-                    if let Some((cols, rows)) = target {
+                    if let Some(((cols, rows), others)) = target {
+                        state.process.set_other_sizes(others);
                         let _ = state.process.resize_changed(cols, rows);
                     }
                     let live = self.live.as_mut().expect("live input");
@@ -807,7 +815,13 @@ impl Terminals {
                     other.session == session_id && other.view.device == peer.pass.keys.device
                 });
                 if !still_open && let Some(state) = sessions.get(&session_id) {
-                    state.entry.hold().leave_paired_grid(&peer.pass.keys.device);
+                    let now = Instant::now();
+                    let others = {
+                        let mut hold = state.entry.hold();
+                        hold.leave_paired_grid_at(&peer.pass.keys.device, now);
+                        hold.other_sizes_at(now)
+                    };
+                    state.process.set_other_sizes(others);
                 }
             }
             if operation == "close" && peer.pass.role == DeviceKind::Computer {
@@ -911,11 +925,20 @@ impl Terminals {
         if let Some((cols, rows)) = size
             && !state.process.ended()
         {
-            let (target_cols, target_rows) = state.entry.hold().set_paired_grid(
-                &peer.pass.keys.device,
-                (cols, rows),
-                peer.pass.role == DeviceKind::Phone,
-            );
+            let now = Instant::now();
+            let ((target_cols, target_rows), others) = {
+                let mut hold = state.entry.hold();
+                (
+                    hold.set_paired_grid_at(
+                        &peer.pass.keys.device,
+                        (cols, rows),
+                        peer.pass.role == DeviceKind::Phone,
+                        now,
+                    ),
+                    hold.other_sizes_at(now),
+                )
+            };
+            state.process.set_other_sizes(others);
             let _ = state.process.resize_changed(target_cols, target_rows);
         }
         let follows = request["live"] == true;
@@ -1133,14 +1156,17 @@ impl Terminals {
                         .then_some(size)
                         .flatten()
                         .map(|size| {
-                            hold.set_paired_grid(
+                            let target = hold.set_paired_grid_at(
                                 &peer.pass.keys.device,
                                 size,
                                 peer.pass.role == DeviceKind::Phone,
-                            )
+                                now,
+                            );
+                            (target, hold.other_sizes_at(now))
                         });
                         drop(hold);
-                        if let Some((cols, rows)) = target {
+                        if let Some(((cols, rows), others)) = target {
+                            state.process.set_other_sizes(others);
                             let _ = state.process.resize_changed(cols, rows);
                         }
                         if let Some(live) = &mut lease.live {
@@ -1166,11 +1192,20 @@ impl Terminals {
             );
             ensure!(!state.process.ended(), "This agent session ended");
             let (cols, rows) = preferred_size(request, None).context("Invalid terminal dimensions")?;
-            let (target_cols, target_rows) =
-                state
-                    .entry
-                    .hold()
-                    .set_paired_grid(&peer.pass.keys.device, (cols, rows), false);
+            let now = Instant::now();
+            let ((target_cols, target_rows), others) = {
+                let mut hold = state.entry.hold();
+                (
+                    hold.set_paired_grid_at(
+                        &peer.pass.keys.device,
+                        (cols, rows),
+                        false,
+                        now,
+                    ),
+                    hold.other_sizes_at(now),
+                )
+            };
+            state.process.set_other_sizes(others);
             let changed = state.process.resize_changed(target_cols, target_rows)?;
             lease.until = peer.now.saturating_add(LEASE);
             lease.size = Some((cols, rows));
@@ -1207,11 +1242,20 @@ impl Terminals {
                 && let Some((cols, rows)) = size
                 && !state.process.ended()
             {
-                let (target_cols, target_rows) = state.entry.hold().set_paired_grid(
-                    &peer.pass.keys.device,
-                    (cols, rows),
-                    peer.pass.role == DeviceKind::Phone,
-                );
+                let now = Instant::now();
+                let ((target_cols, target_rows), others) = {
+                    let mut hold = state.entry.hold();
+                    (
+                        hold.set_paired_grid_at(
+                            &peer.pass.keys.device,
+                            (cols, rows),
+                            peer.pass.role == DeviceKind::Phone,
+                            now,
+                        ),
+                        hold.other_sizes_at(now),
+                    )
+                };
+                state.process.set_other_sizes(others);
                 let _ = state.process.resize_changed(target_cols, target_rows);
             }
         }

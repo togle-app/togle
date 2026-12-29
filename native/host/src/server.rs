@@ -1807,7 +1807,15 @@ impl Host {
             } => {
                 terminals::check_size(cols, rows)?;
                 let state = self.writer(session, client)?;
-                let (cols, rows) = state.entry.hold().set_local_grid(client, (cols, rows));
+                let now = Instant::now();
+                let ((cols, rows), others) = {
+                    let mut hold = state.entry.hold();
+                    (
+                        hold.set_local_grid_at(client, (cols, rows), now),
+                        hold.other_sizes_at(now),
+                    )
+                };
+                state.process.set_other_sizes(others);
                 state.process.resize(cols, rows)?;
                 Ok(Reply::Ok)
             }
@@ -1815,7 +1823,13 @@ impl Host {
                 if let Some(state) = self.sessions.get(&session)
                     && !state.process.ended()
                 {
-                    state.entry.hold().leave_local_grid(client);
+                    let now = Instant::now();
+                    let others = {
+                        let mut hold = state.entry.hold();
+                        hold.leave_local_grid_at(client, now);
+                        hold.other_sizes_at(now)
+                    };
+                    state.process.set_other_sizes(others);
                 }
                 Ok(Reply::Ok)
             }
@@ -1851,15 +1865,17 @@ impl Host {
             if state.process.ended() {
                 continue;
             }
-            let target = {
+            let (target, others) = {
                 let mut hold = state.entry.hold();
                 #[cfg(feature = "reach-setup")]
                 hold.reconcile_paired(&self.device_terminals.active_devices(id), now);
                 #[cfg(not(feature = "reach-setup"))]
                 let _ = id;
                 let pruned = hold.prune_at(now);
-                pruned.then(|| hold.target_size_at(now)).flatten()
+                let target = pruned.then(|| hold.target_size_at(now)).flatten();
+                (target, hold.other_sizes_at(now))
             };
+            state.process.set_other_sizes(others);
             if let Some((cols, rows)) = target {
                 let _ = state.process.resize_changed(cols, rows);
             }
@@ -3736,12 +3752,17 @@ pub fn serve(path: &Path) -> io::Result<()> {
                     let _doing = doing("disconnect");
                     let _saves = save::Scope::open();
                     let mut state = host.lock().unwrap();
+                    let now = Instant::now();
                     for session in state.sessions.values() {
-                        let mut hold = session.entry.hold();
-                        if hold.owner == Some(client) {
-                            hold.owner = None;
-                        }
-                        hold.leave_local_grid(client);
+                        let others = {
+                            let mut hold = session.entry.hold();
+                            if hold.owner == Some(client) {
+                                hold.owner = None;
+                            }
+                            hold.leave_local_grid_at(client, now);
+                            hold.other_sizes_at(now)
+                        };
+                        session.process.set_other_sizes(others);
                     }
                     state.connected -= 1;
                     state.windows.disconnect(client);

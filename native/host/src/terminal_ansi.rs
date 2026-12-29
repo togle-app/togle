@@ -43,7 +43,6 @@ fn attributes(text: &mut String, cell: &Cell) -> std::fmt::Result {
 
 /// The text of each row. It begins and ends without a style. So it looks the
 /// same after any other row, and a new one never colors the row below it.
-#[cfg(feature = "reach-setup")]
 pub(crate) fn rows(frame: &Frame) -> Result<Vec<String>> {
     frame.rows.iter().map(|cells| row(cells)).collect()
 }

@@ -181,8 +181,7 @@ impl Hold {
         chosen.map(clamp_size)
     }
 
-    /// Active viewer sizes that differ from the main size, kept for Step 3.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Active viewer sizes that differ from the main size, used by Step 3 turns.
     pub fn other_sizes_at(&self, now: Instant) -> Vec<(u16, u16)> {
         let main = self.target_size_at(now);
         let mut sizes = Vec::new();
@@ -474,17 +473,30 @@ impl Terminals {
             }
             Action::Resize { cols, rows, .. } => {
                 let target = {
+                    let now = Instant::now();
                     let mut hold = row.hold.lock().unwrap();
                     check_size(*cols, *rows)
                         .and_then(|()| hold.check(client))
-                        .map(|()| hold.set_local_grid(client, (*cols, *rows)))
+                        .map(|()| {
+                            let target = hold.set_local_grid_at(client, (*cols, *rows), now);
+                            (target, hold.other_sizes_at(now))
+                        })
                 };
                 target
-                    .and_then(|(cols, rows)| row.line.resize(cols, rows))
+                    .and_then(|((cols, rows), others)| {
+                        row.line.set_other_sizes(others);
+                        row.line.resize(cols, rows)
+                    })
                     .map(|()| Reply::Ok)
             }
             Action::ClearGrid { .. } => {
-                row.hold.lock().unwrap().leave_local_grid(client);
+                let now = Instant::now();
+                let others = {
+                    let mut hold = row.hold.lock().unwrap();
+                    hold.leave_local_grid_at(client, now);
+                    hold.other_sizes_at(now)
+                };
+                row.line.set_other_sizes(others);
                 Ok(Reply::Ok)
             }
             _ => return None,

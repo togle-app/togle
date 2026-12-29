@@ -73,6 +73,11 @@ impl Terminal {
         Ok(mode.value)
     }
 
+    /// The program draws on the alternate screen, which has no history.
+    pub fn full_screen(&self) -> Result<bool> {
+        Ok(self.mode(1049)? || self.mode(1047)? || self.mode(47)?)
+    }
+
     /// The program takes a paste as one piece.
     pub fn pastes(&self) -> Result<bool> {
         self.mode(BRACKETED_PASTE)

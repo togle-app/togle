@@ -797,11 +797,11 @@ fn waiting_for_renderer_space_does_not_hold_keyboard_admission() {
         let _ = held.recv_timeout(Duration::from_secs(5));
     });
     running.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!((0..64).any(|_| renderer.resize(80, 24).is_err()));
+    assert!((0..200).any(|_| renderer.try_fill_queue_for_test()));
     let owner = port.transcript.clone();
     let blocked = renderer.clone();
     let writer = std::thread::spawn(move || {
-        Transcript::output(&owner, b"before", Some(&blocked));
+        Transcript::output(&owner, None, b"before", Some(&blocked));
     });
     let start = Instant::now();
     while !port
@@ -825,6 +825,8 @@ fn waiting_for_renderer_space_does_not_hold_keyboard_admission() {
             live: Arc::default(),
             input: Mutex::new(Some(port.input.clone())),
             renderer: Some(renderer.clone()),
+            turn_input: Arc::new(Mutex::new(crate::renderer::TurnInput::new())),
+            other_sizes: Mutex::new(Vec::new()),
             size: Mutex::new(super::super::SIZE),
             seen: Mutex::new(Instant::now()),
             watch: Arc::default(),
@@ -841,7 +843,7 @@ fn waiting_for_renderer_space_does_not_hold_keyboard_admission() {
     assert_eq!(process.read(0).unwrap().bytes, b"before");
     // The delayed output was already in flight when the key was pressed.
     assert!(port.transcript.lock().unwrap().pending_input);
-    Transcript::output(&port.transcript, b"x", Some(renderer));
+    Transcript::output(&port.transcript, None, b"x", Some(renderer));
     assert!(!port.transcript.lock().unwrap().pending_input);
     assert_eq!(process.read(0).unwrap().bytes, b"beforex");
 }
@@ -856,7 +858,7 @@ fn a_full_renderer_queue_allows_retry_on_the_same_quiet_frame() {
         let _ = held.recv_timeout(Duration::from_secs(5));
     });
     running.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!((0..64).any(|_| renderer.resize(80, 24).is_err()));
+    assert!((0..200).any(|_| renderer.try_fill_queue_for_test()));
     let transcript = Arc::new(Mutex::new(Transcript {
         monitor: Some(Monitor::new("agy", false)),
         ..Transcript::default()
