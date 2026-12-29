@@ -22,6 +22,81 @@ const TEST: &str =
     "server::geni_sessions::partners::tests::workspace_messages_are_separate_from_private_progress";
 
 #[test]
+fn one_designated_lead_with_two_level_zero_peers() -> Result<()> {
+    let test =
+        "server::geni_sessions::partners::tests::one_designated_lead_with_two_level_zero_peers";
+    rehearse(test, |root| {
+        use togle_session::teams::{Member, Stage, Team as Roster};
+        crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+        let mut desk = Desk::new(root)?;
+        let (lead, peer, worker) = (agent(&mut desk), agent(&mut desk), agent(&mut desk));
+        let mut team = Roster {
+            id: "review".into(),
+            name: "Review".into(),
+            revision: 0,
+            members: [(lead, 0), (peer, 0), (worker, 2)]
+                .into_iter()
+                .map(|(session, level)| Member {
+                    session,
+                    level,
+                    role: "Review".into(),
+                    prompt: format!("Instructions for {session}"),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let host = &mut desk.host;
+        host.save_local_team(team.clone(), true)?;
+        assert!(host.save_local_team(team.clone(), false).is_err());
+        let text = "review ".repeat(428) + "done";
+        assert_eq!(text.len(), 3000);
+        let start = |host: &mut Host| {
+            host.start_local_goal("review".into(), 1, "unique".into(), text.clone())
+        };
+        start(host)?;
+        start(host)?;
+        assert!(host.offer_goals(peer)?.is_empty());
+        let goals = host.offer_goals(lead)?;
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].text, text);
+        assert_eq!(goals[0].context.member.session, lead);
+        let book = &mut host.leading.partners.book;
+        *book = Book::new(book.root());
+        start(host)?;
+        assert!(host.offer_goals(lead)?.is_empty());
+        assert_eq!(host.unconfirmed_goals(lead)?, ["unique"]);
+        assert!(
+            host.goal_status(peer, "unique".into(), true, false)
+                .is_err()
+        );
+        assert!(host.edge("unique", lead, worker, true).is_err());
+        host.goal_status(lead, "unique".into(), false, true)?;
+        host.goal_status(lead, "unique".into(), false, true)?;
+        assert!(host.edge("unique", lead, peer, true).is_err());
+        assert!(host.edge("unique", peer, lead, true).is_err());
+        assert!(host.edge("unique", worker, lead, false).is_err());
+        host.edge("unique", lead, worker, true)?;
+        host.edge("unique", peer, worker, true)?;
+        assert!(host.finish_goal(peer, "unique".into()).is_err());
+        host.finish_goal(lead, "unique".into())?;
+        start(host)?;
+        assert_eq!(
+            host.leading.partners.book.goals()?[0].stage,
+            Stage::Finished
+        );
+        assert!(host.edge("unique", lead, worker, true).is_err());
+        team.members.swap(0, 1);
+        team.revision = 1;
+        host.save_local_team(team, false)?;
+        host.start_local_goal("review".into(), 2, "next".into(), "New review".into())?;
+        assert!(host.offer_goals(lead)?.is_empty());
+        assert_eq!(host.offer_goals(peer)?.len(), 1);
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
+}
+
+#[test]
 fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<()> {
     let test = "server::geni_sessions::partners::tests::assignments_keep_the_leader_and_never_switch_worker_permissions";
     rehearse(test, |root| {

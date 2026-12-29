@@ -222,6 +222,44 @@ impl Editor {
             revision: 0,
         })
     }
+    fn plan(&mut self, choices: &[Candidate]) {
+        let (members, issues) = suggest(&self.brief, choices);
+        if !members.is_empty() {
+            self.team.members = members
+        }
+        self.unresolved = issues;
+        if let Some(goal) = self
+            .brief
+            .trim()
+            .split('.')
+            .next()
+            .and_then(|s| s.strip_prefix("Create a team to "))
+            .filter(|g| !g.is_empty())
+        {
+            if self.goal.is_empty() {
+                self.goal = format!("{goal}.")
+            }
+            if self.team.name == "New team" {
+                self.team.name = goal.into();
+            }
+        }
+    }
+
+    fn resolve(&mut self, choice: &Candidate, issue: usize) {
+        if self.team.members.len() >= 6 || self.team.member(choice.session).is_some() {
+            return;
+        }
+        let (members, _) = suggest(&self.brief, std::slice::from_ref(choice));
+        if let Some(m) = members.into_iter().find(|m| m.session == choice.session) {
+            if m.role == "Lead" {
+                self.team.members.insert(0, m)
+            } else {
+                self.team.members.push(m)
+            }
+            self.unresolved.remove(issue);
+        }
+    }
+
     fn sheet(&mut self, ui: &mut Ui, session: u64, setup: &Setup) -> Option<Request> {
         if self.team.id.is_empty() {
             self.new_team(session)
@@ -258,11 +296,7 @@ impl Editor {
                     .hint_text("Who leads, reviews and implements?"),
             );
             if ui.button("Suggest members").clicked() {
-                let (members, issues) = suggest(&self.brief, &setup.candidates);
-                self.unresolved = issues;
-                if !members.is_empty() {
-                    self.team.members = members
-                }
+                self.plan(&setup.candidates);
             }
             if !self.unresolved.is_empty() {
                 ui.colored_label(
@@ -272,7 +306,31 @@ impl Editor {
                         self.unresolved.join(", ")
                     ),
                 );
-                if ui.button("Review selections manually").clicked() {
+                let mut selected = None;
+                for (i, issue) in self.unresolved.iter().enumerate() {
+                    if let Some(alias) = issue.strip_suffix(" (ambiguous)") {
+                        for c in &setup.candidates {
+                            if self.team.member(c.session).is_none()
+                                && format!(" {} ", words(&c.title))
+                                    .contains(&format!(" {} ", words(alias)))
+                                && ui
+                                    .button(format!(
+                                        "Use {}  /  {}  /  #{}",
+                                        c.title,
+                                        c.account.as_deref().unwrap_or("Account unavailable"),
+                                        c.session
+                                    ))
+                                    .clicked()
+                            {
+                                selected = Some((i, c));
+                            }
+                        }
+                    }
+                }
+                if let Some((i, c)) = selected {
+                    self.resolve(c, i)
+                }
+                if ui.button("Continue with selected members only").clicked() {
                     self.unresolved.clear()
                 }
             }
@@ -312,15 +370,14 @@ impl Editor {
                         remove = Some(i)
                     }
                 });
-                ui.collapsing(
-                    format!(
-                        "{}   /   Level {}   /   {}",
-                        m.role,
-                        m.level,
-                        mode_name(&m.mode)
-                    ),
-                    |ui| edit_member(ui, m),
-                );
+                egui::CollapsingHeader::new(format!(
+                    "{}   /   Level {}   /   {}",
+                    m.role,
+                    m.level,
+                    mode_name(&m.mode)
+                ))
+                .id_salt("role")
+                .show(ui, |ui| edit_member(ui, m));
             });
         }
         if let Some(i) = remove {
@@ -383,6 +440,13 @@ impl Editor {
             && self.team.member(session).is_some();
         if self.team.member(session).is_none() {
             ui.label("Include the current session to manage this team here.");
+        }
+        if let Some(lead) = self
+            .team
+            .leader()
+            .and_then(|m| setup.candidates.iter().find(|c| c.session == m.session))
+        {
+            ui.label(format!("Send goal to {}  /  #{}", lead.title, lead.session));
         }
         if changed || self.automatic {
             if self.team.revision != 0 {
@@ -532,6 +596,19 @@ mod tests {
         let (members, issues) = suggest(brief, &choices);
         assert_eq!(members.len(), 3);
         assert_eq!(issues, ["Stu (ambiguous)"]);
+        choices[3].account = Some("Personal".into());
+        choices[4].account = Some("Work".into());
+        let mut editor = Editor::default();
+        editor.new_team(10);
+        editor.brief = brief.into();
+        editor.plan(&choices);
+        assert_eq!(editor.team.members.len(), 3);
+        assert_eq!(editor.goal, "improve Togle.");
+        editor.resolve(&choices[4], 0);
+        assert_eq!(editor.team.leader().unwrap().session, 10);
+        assert!(editor.unresolved.is_empty());
+        assert!(editor.team.member(13).is_none());
+        assert_eq!(editor.team.member(30).unwrap().role, "Backend");
         choices.truncate(2);
         assert_eq!(suggest(brief, &choices).1.len(), 2);
     }
