@@ -8,6 +8,7 @@ pub(in crate::process) struct Editor {
     pub prompt: String,
     faint: bool,
     pub idle: bool,
+    pub message: bool,
     pub highlighted: Option<String>,
 }
 
@@ -20,6 +21,7 @@ impl Editor {
     /// so that no key leaves the agent by mistake.
     pub fn outdated(mut self) -> Self {
         self.faint = true;
+        self.message = false;
         self
     }
 
@@ -53,9 +55,11 @@ impl Editor {
             .skip(1)
             .find(|cell| !cell.text.trim().is_empty())
             .is_some_and(|cell| cell.style.has(togle_session::CellStyle::FAINT));
+        let (idle, message) = prompt::keyboard_editor(frame, provider);
         Self {
             faint,
-            idle: prompt::idle(frame, provider),
+            idle,
+            message: message && !faint,
             prompt: prompt.to_owned(),
             highlighted,
         }

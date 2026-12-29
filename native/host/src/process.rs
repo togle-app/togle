@@ -49,8 +49,9 @@ struct Transcript {
     entered: u64,
     /// How often a person pressed Escape or Ctrl+C.
     interrupts: u64,
-    /// A stop before any mail arrived still applies until the next Enter.
-    interrupted_at_entry: Option<u64>,
+    /// Only a person's message submitted in an attached editor ends a stop.
+    /// An Enter in an approval, a paste or a host write doesn't count.
+    terminal_message: Option<u64>,
     interrupted: Option<std::time::SystemTime>,
     /// Someone typed, or the agent got a message.
     used: bool,
@@ -488,7 +489,14 @@ impl AgentPort {
 
     pub(crate) fn stopped_since(&self, acknowledged: u64) -> bool {
         let output = self.transcript.lock().unwrap();
-        output.interrupts != acknowledged && output.interrupted_at_entry == Some(output.entered)
+        output.interrupts != acknowledged && output.terminal_message.is_none()
+    }
+
+    /// Interrupts accounted for by a later terminal message. A new Escape
+    /// clears the marker under the same lock, before any other key can win.
+    pub(crate) fn continued_after(&self, entry: u64) -> Option<u64> {
+        let output = self.transcript.lock().unwrap();
+        (output.terminal_message? > entry).then_some(output.interrupts)
     }
 
     /// How often Enter went to the program, by hand or with a message.
@@ -670,7 +678,7 @@ impl Stage {
     pub(crate) fn interrupted(&self) {
         let mut output = self.transcript.lock().unwrap();
         output.interrupts += 1;
-        output.interrupted_at_entry = Some(output.entered);
+        output.terminal_message = None;
     }
 
     pub(crate) fn end(&self) {
@@ -1385,7 +1393,19 @@ impl Process {
         let line = Arc::get_mut(&mut process.line).unwrap();
         line.transcript = port.transcript.clone();
         line.renderer = port.renderer.clone();
+        line.input = Mutex::new(Some(port.input.clone()));
         process
+    }
+
+    /// Same keyboard, editor and input queue as a person uses. A scripted
+    /// agent has a test channel in place of a live OS process.
+    #[cfg(all(test, feature = "geni-api"))]
+    pub(crate) fn scripted_keys(&self, keys: &[u8]) {
+        let provider = self.session.cli.as_ref().unwrap().provider;
+        let look = self.line.look(provider, None);
+        self.line
+            .send_open(Some(provider), keys.to_vec(), None, Some(&look))
+            .unwrap();
     }
 
     /// Makes an agent of it that draws with `renderer`. What is typed into it
@@ -1588,6 +1608,16 @@ impl Line {
         look: Option<&Look>,
     ) -> Result<Option<String>> {
         anyhow::ensure!(self.live.lock().unwrap().is_some(), "Session ended");
+        self.send_open(agent, bytes, retry, look)
+    }
+
+    fn send_open(
+        &self,
+        agent: Option<Provider>,
+        bytes: Vec<u8>,
+        retry: Option<&InputFull>,
+        look: Option<&Look>,
+    ) -> Result<Option<String>> {
         // The owner retries a full queue on the same input sequence. Do
         // not even update its key filter while Chat is checking an echo.
         self.check_input(&self.transcript.lock().unwrap(), retry)?;
@@ -1612,6 +1642,9 @@ impl Line {
             // full queue the same sequence can safely be tried again.
             if !filtered.bytes.is_empty() {
                 self.enqueue_checked(&mut output, filtered.bytes, filtered.editing, retry)?;
+                if filtered.message {
+                    output.terminal_message = Some(output.entered);
+                }
             }
             *keys = next;
             return Ok(filtered.notice);
@@ -1680,7 +1713,7 @@ impl Line {
         output.entered = output.entered.wrapping_add(enters.into());
         if interrupts {
             output.interrupts = output.interrupts.wrapping_add(1);
-            output.interrupted_at_entry = Some(output.entered);
+            output.terminal_message = None;
             output.interrupted = Some(std::time::SystemTime::now());
         }
         if let Some(editing) = editing {

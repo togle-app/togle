@@ -403,6 +403,10 @@ impl Journal {
         let id = next.next;
         // A new incoming message never resumes a keyboard queue. Remember
         // the interrupt counter before saving so a concurrent Stop still wins.
+        if by_session {
+            state.terminal_message(&self.port);
+        }
+        let entry = self.port.entered();
         let interrupts = self.port.interrupts();
         let stopped = by_session
             && (state.was_stopped(&self.port)
@@ -451,7 +455,14 @@ impl Journal {
                 when == When::Possible || question.is_some(),
                 question,
             ) {
-                Ok(()) => return Ok(None),
+                Ok(()) => {
+                    // A direct Chat message also continues after a stop.
+                    // An answer to a pending question is not a new turn.
+                    if question.is_none() && state.waiting().next().is_none() {
+                        state.hold.resume(interrupts);
+                    }
+                    return Ok(None);
+                }
                 // Nothing was typed. A message that can wait does so.
                 Err(error) if when == When::Possible && error.is::<Changed>() => {}
                 Err(error) => {
@@ -467,7 +478,7 @@ impl Journal {
             state.replace(next)?;
         }
         if stopped {
-            state.hold.wait_for_person();
+            state.hold.wait_for_person(entry);
         } else if !by_session || !state.hold.paused() {
             state.hold.resume(interrupts);
         }

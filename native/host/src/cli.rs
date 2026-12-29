@@ -607,6 +607,7 @@ impl State {
 
     /// What the agent does now, and which screen Togle looked at.
     fn status(&mut self, port: &AgentPort) -> (u64, prompt::Prompt) {
+        self.terminal_message(port);
         let (revision, _) = port.activity();
         self.follow(port, revision);
         if self.last_sent == Some(revision) {

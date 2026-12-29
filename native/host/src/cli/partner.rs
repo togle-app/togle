@@ -82,10 +82,11 @@ impl Journal {
     pub(crate) fn agent_can_read(&self) -> bool {
         self.state
             .try_lock()
-            .is_ok_and(|state| self.can_read_mail(&state))
+            .is_ok_and(|mut state| self.can_read_mail(&mut state))
     }
 
-    fn can_read_mail(&self, state: &super::State) -> bool {
+    fn can_read_mail(&self, state: &mut super::State) -> bool {
+        state.terminal_message(&self.port);
         !self.port.ended()
             && !state.was_stopped(&self.port)
             && state.waiting().all(|row| row.by_session())
@@ -167,7 +168,7 @@ impl Journal {
         let Ok(mut state) = self.state.try_lock() else {
             return false;
         };
-        if !self.can_read_mail(&state) {
+        if !self.can_read_mail(&mut state) {
             return false;
         }
         let Some(row) = state.waiting().next() else {
@@ -490,6 +491,169 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_new_terminal_message_resumes_mail_after_escape() {
+        let cli = Cli::new(Mode::Working);
+        cli.journal
+            .keep_tools(Some(crate::cli::tools::Tools::scripted(
+                cli.program.root.path(),
+            )));
+        let terminal = cli.terminal();
+        assert!(put_words(&cli, "wake", WAKE.into()));
+        cli.escape_in_terminal();
+        cli.act(|s| s.mode = Mode::Idle);
+        cli.later(3);
+        assert!(cli.journal.chat().queue.paused);
+        terminal.scripted_keys(b"Review the fix");
+        cli.until(|s| s.typed == "Review the fix");
+        cli.later(3);
+        assert!(!cli.journal.take_for_agent(&origin("wake")));
+        terminal.scripted_keys(b"\r");
+        cli.until(|s| s.mode == Mode::Working);
+        assert!(cli.journal.port.continued_after(0).is_some());
+        cli.later(3);
+        assert_eq!(cli.sent(), ["Review the fix"]);
+        cli.act(|s| s.mode = Mode::Idle);
+        cli.later(3);
+        let chat = cli.journal.chat();
+        assert!(
+            !chat.queue.paused,
+            "{:?} {}",
+            chat.queue.note,
+            cli.journal.why_it_waits()
+        );
+        cli.until(|s| s.sent.len() == 2);
+        assert_eq!(cli.sent(), ["Review the fix", WAKE]);
+    }
+
+    #[test]
+    fn answering_a_question_or_pressing_empty_enter_does_not_continue_stopped_mail() {
+        for stop_in_chat in [false, true] {
+            let cli = Cli::new(Mode::Working);
+            let terminal = cli.terminal();
+            let journal = &cli.journal;
+            assert!(put_words(&cli, "wake", WAKE.into()));
+            if stop_in_chat {
+                journal.control(TurnControl::Stop).unwrap();
+                cli.until(|s| s.mode == Mode::Idle);
+            } else {
+                cli.escape_in_terminal();
+                cli.act(|s| s.mode = Mode::Idle);
+            }
+            cli.later(3);
+            // Wait for the fixture to process the blank Enter before
+            // replacing its prompt with a question.
+            let revision = journal.port.activity().0;
+            terminal.scripted_keys(b"\r");
+            cli.until(|_| journal.port.activity().0 >= revision + 2);
+            assert!(!journal.agent_can_read());
+            cli.act(|s| s.mode = Mode::Asking);
+            cli.later(5);
+            assert!(cli.sent().is_empty());
+            terminal.scripted_keys(b"\r");
+            cli.until(|s| s.sent == ["an answer"]);
+            cli.act(|s| s.mode = Mode::Idle);
+            cli.later(4);
+            assert!(journal.chat().queue.paused);
+            assert!(!journal.take_for_agent(&origin("wake")));
+            terminal.scripted_keys(b"Run the tests");
+            cli.until(|s| s.typed == "Run the tests");
+            terminal.scripted_keys(b"\r");
+            cli.program.until(|s| s.mode == Mode::Working);
+            // No queue worker or viewer needs to run first.
+            assert!(journal.take_for_agent(&origin("wake")));
+            assert!(!journal.take_for_agent(&origin("wake")));
+            cli.act(|s| s.mode = Mode::Idle);
+            cli.later(4);
+            assert_eq!(cli.sent(), ["an answer", "Run the tests"]);
+        }
+    }
+
+    #[test]
+    fn a_later_escape_still_wins_and_continue_is_not_forgotten() {
+        let cli = Cli::new(Mode::Working);
+        cli.journal
+            .keep_tools(Some(crate::cli::tools::Tools::scripted(
+                cli.program.root.path(),
+            )));
+        let terminal = cli.terminal();
+        let journal = &cli.journal;
+        assert!(put_words(&cli, "first", WAKE.into()));
+        cli.escape_in_terminal();
+        cli.act(|s| s.mode = Mode::Idle);
+        cli.later(3);
+        terminal.scripted_keys(b"Check the branch");
+        cli.until(|s| s.typed == "Check the branch");
+        terminal.scripted_keys(b"\r");
+        cli.program.until(|s| s.mode == Mode::Working);
+        cli.escape_in_terminal();
+        cli.act(|s| s.mode = Mode::Idle);
+        cli.later(3);
+        assert!(!journal.take_for_agent(&origin("first")));
+        assert_eq!(cli.sent(), ["Check the branch"]);
+        journal.control(TurnControl::Send).unwrap();
+        cli.until(|s| s.sent.len() == 2);
+        assert!(put_words(&cli, "next", WAKE.into()));
+        assert!(journal.take_for_agent(&origin("next")));
+    }
+
+    #[test]
+    fn chat_or_terminal_resumes_future_mail_even_if_nothing_was_queued() {
+        for in_terminal in [false, true] {
+            let cli = Cli::new(Mode::Working);
+            let journal = &cli.journal;
+            cli.escape_in_terminal();
+            cli.act(|s| s.mode = Mode::Idle);
+            assert!(!journal.agent_can_read());
+            if in_terminal {
+                let terminal = cli.terminal();
+                terminal.scripted_keys(b"Start again");
+                cli.until(|s| s.typed == "Start again");
+                assert!(!journal.agent_can_read());
+                terminal.scripted_keys(b"\r");
+            } else {
+                journal.send("Start again".into(), None, None).unwrap();
+            }
+            cli.until(|s| s.sent == ["Start again"]);
+            cli.act(|s| s.mode = Mode::Idle);
+            assert!(journal.agent_can_read());
+            assert!(put_words(&cli, "next", WAKE.into()));
+            assert!(journal.take_for_agent(&origin("next")));
+        }
+    }
+
+    #[test]
+    fn a_terminal_message_does_not_replay_human_work_or_an_unverified_reminder() {
+        for restored in [false, true] {
+            let cli = Cli::new(Mode::Working);
+            assert!(put_words(&cli, "wake", WAKE.into()));
+            let cli = if restored {
+                cli.restarted()
+            } else {
+                cli.journal
+                    .send_or_wait("Hold this".into(), None, None, false)
+                    .unwrap();
+                cli
+            };
+            let terminal = cli.terminal();
+            cli.escape_in_terminal();
+            cli.act(|s| s.mode = Mode::Idle);
+            cli.later(3);
+            terminal.scripted_keys(b"A different task");
+            cli.until(|s| s.typed == "A different task");
+            terminal.scripted_keys(b"\r");
+            cli.until(|s| s.mode == Mode::Working);
+            cli.act(|s| s.mode = Mode::Idle);
+            cli.later(5);
+            assert!(cli.journal.chat().queue.paused);
+            assert_eq!(cli.sent(), ["A different task"]);
+            if !restored {
+                assert_eq!(cli.queued(), ["Hold this", WAKE]);
+                assert!(!cli.journal.take_for_agent(&origin("wake")));
+            }
+        }
+    }
+
     fn follow_up() -> togle_session::Frame {
         use crate::cli::scripted::screen;
         use togle_session::CellStyle;
@@ -756,7 +920,12 @@ mod tests {
                 "submit" => journal
                     .send_or_wait("Me first".into(), None, None, false)
                     .unwrap(),
-                "stop" => journal.state.lock().unwrap().hold.wait_for_person(),
+                "stop" => journal
+                    .state
+                    .lock()
+                    .unwrap()
+                    .hold
+                    .wait_for_person(journal.port.entered()),
                 "cancel" => assert!(journal.take_back(&origin("a"))),
                 "revoke" => journal.keep_back(&origin("a")),
                 _ => unreachable!(),

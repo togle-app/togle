@@ -75,6 +75,20 @@ fn digest(key: &str) -> [u8; 32] {
 }
 
 impl Tools {
+    /// Attach tools to the scripted Claude without changing the process-wide
+    /// settings used by other tests.
+    #[cfg(all(test, feature = "geni-api"))]
+    pub(super) fn scripted(root: &Path) -> Self {
+        let place = Place {
+            program: "fixture".into(),
+            endpoint: "fixture".into(),
+        };
+        Self::at(&place, root, Provider::Claude)
+            .unwrap()
+            .unwrap()
+            .tools
+    }
+
     /// Nothing for a CLI that takes no tools for one start.
     pub(super) fn open(root: &Path, provider: Provider) -> Option<Handed> {
         if OFF.load(Ordering::Relaxed) {

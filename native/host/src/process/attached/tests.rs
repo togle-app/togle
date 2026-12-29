@@ -44,6 +44,61 @@ fn enter(provider: Provider, rows: &[&str]) -> Filtered {
 }
 
 #[test]
+fn only_submitting_a_real_cli_message_can_end_a_stop() {
+    for (provider, mark) in [(Claude, "❯"), (Codex, "›")] {
+        let editor = |words: &str| {
+            let mut screen = frame(&["────────────", &format!("{mark} {words}"), "────────────"]);
+            screen.cursor = Some((2 + words.len() as u16, 1));
+            screen
+        };
+        let submitted = |bytes: &[u8], screen| {
+            Keys::default()
+                .filter(provider, bytes, || Some(screen))
+                .message
+        };
+        for key in ["\r", "\x1b[13u", "\x1b[27;1;13~"] {
+            assert!(
+                submitted(key.as_bytes(), editor("My request")),
+                "{provider:?} {key:?}"
+            );
+        }
+        for key in [
+            "\n",
+            "\x1b[13;2u",
+            "\x1b[13;1:3u",
+            "\x1b[A",
+            "\x7f",
+            "\x1b[200~first\rsecond\x1b[201~",
+            "\x1b[H",
+            "\x15\r",
+        ] {
+            assert!(!submitted(key.as_bytes(), editor("draft")), "{key:?}");
+        }
+        assert!(!submitted(b"\r", editor("")));
+        assert!(!submitted(b"\r", editor("/model")));
+        let mut keys = Keys::default();
+        keys.filter(provider, b"x\x7f", || None);
+        assert!(!keys.filter(provider, b"\r", || Some(editor("x"))).message);
+        let mut hidden = editor("draft");
+        hidden.cursor = None;
+        assert!(!submitted(b"\r", hidden));
+        let mut faint = editor("Try this");
+        for cell in &mut faint.rows[1][2..] {
+            cell.style.flags = togle_session::CellStyle::FAINT;
+        }
+        assert!(!submitted(b"\r", faint));
+        for label in ["Password:", "Enter to confirm", "Enter to submit answer"] {
+            let mut screen = frame(&[label, &format!("{mark} Yes")]);
+            screen.cursor = Some((5, 1));
+            assert!(!submitted(b"\r", screen), "{label}");
+        }
+        let old = Editor::read(&editor("words"), provider).outdated();
+        let input = Keys::default().filter_at(Instant::now(), provider, b"\r", || Some(old));
+        assert!(!input.message);
+    }
+}
+
+#[test]
 fn exact_names_match_the_attached_cli() {
     for (provider, names) in [
         (Codex, "agent agents new clear worktree subagents side btw"),

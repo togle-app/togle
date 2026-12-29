@@ -146,13 +146,18 @@ impl Hold {
         not(any(feature = "geni-api", feature = "reach-setup")),
         allow(dead_code)
     )]
-    pub(super) fn wait_for_person(&mut self) {
-        self.pause = Some(Pause::Stopped);
+    pub(super) fn wait_for_person(&mut self, entry: u64) {
+        // Stop cannot turn a failed or unverified restored batch into
+        // something that can continue after a terminal message.
+        self.pause.get_or_insert(Pause::Stopped);
+        self.stopped_at_entry.get_or_insert(entry);
     }
 
     pub(super) fn stopped_here(&self, port: &AgentPort) -> bool {
         self.pause == Some(Pause::Stopped)
-            || self.stopped_at_entry.is_some_and(|at| at == port.entered())
+            || self
+                .stopped_at_entry
+                .is_some_and(|at| port.continued_after(at).is_none())
             || port.stopped_since(self.interrupts)
     }
 
@@ -188,6 +193,21 @@ impl Hold {
 }
 
 impl State {
+    /// A person's own new terminal message, like a new Chat message, ends
+    /// a Stop for the mailbox. No other pause or saved user input is released.
+    /// The original prompt, turn, access and settling checks still apply.
+    pub(super) fn terminal_message(&mut self, port: &AgentPort) {
+        if matches!(self.hold.pause, None | Some(Pause::Stopped))
+            && !self.archive.queue.is_empty()
+            && let Some(ack) = port.continued_after(self.hold.stopped_at_entry.unwrap_or(0))
+            && (self.hold.stopped_at_entry.is_some() || ack != self.hold.interrupts)
+            && self.waiting().all(QueuedMessage::by_session)
+        {
+            self.hold.resume(ack);
+            self.hold.since = None;
+        }
+    }
+
     pub(super) fn waiting(&self) -> impl Iterator<Item = &QueuedMessage> {
         self.archive.queue.iter().filter(|row| row.waits())
     }
@@ -416,7 +436,7 @@ impl Journal {
             return;
         }
         if self.interrupted(&state) || state.was_stopped(&self.port) {
-            state.hold.wait_for_person();
+            state.hold.wait_for_person(self.port.entered());
             return;
         }
         {
@@ -476,6 +496,7 @@ impl Journal {
 
     fn due(&self, state: &mut State) -> bool {
         self.settle_queue(state);
+        state.terminal_message(&self.port);
         // Someone may have answered it in the terminal.
         let asks = state.requests.asks() || state.requests.yolo().enabled;
         if asks && !self.port.ended() {
@@ -488,7 +509,7 @@ impl Journal {
         // Someone who stops the agent in the terminal also stops the queue.
         // It would start the agent again.
         if self.interrupted(state) {
-            state.hold.wait_for_person();
+            state.hold.wait_for_person(self.port.entered());
             state.hold.since = None;
             return false;
         }
@@ -591,6 +612,7 @@ impl Journal {
                 state.hold = Hold {
                     stopped: state.hold.stopped,
                     stopped_at_entry: state.hold.stopped_at_entry,
+                    interrupts: state.hold.interrupts,
                     stops: state.hold.stops,
                     stopping: state.hold.stopping,
                     ..Hold::default()
@@ -657,7 +679,8 @@ impl Journal {
                 state.hold = Hold {
                     stopped: state.hold.stopped,
                     stops: state.hold.stops,
-                    interrupts: self.port.interrupts(),
+                    // An Escape after delivery belongs to the new turn.
+                    interrupts: state.hold.interrupts,
                     ..Hold::default()
                 }
             }
@@ -699,7 +722,9 @@ impl Journal {
                 self.stop(state)?;
                 // Otherwise the queue would start the agent again.
                 let waits = state.waiting().next().is_some();
-                state.hold.pause = waits.then_some(Pause::Stopped);
+                if waits {
+                    state.hold.pause.get_or_insert(Pause::Stopped);
+                }
                 state.hold.stopped_at_entry = Some(self.port.entered());
                 state.hold.urgent = false;
                 state.hold.note = None;
@@ -746,6 +771,7 @@ impl Journal {
             state.hold = Hold {
                 stopped: state.hold.stopped,
                 stopped_at_entry: state.hold.stopped_at_entry,
+                interrupts: state.hold.interrupts,
                 stopping: state.hold.stopping,
                 ..Hold::default()
             };

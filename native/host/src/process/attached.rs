@@ -92,6 +92,7 @@ pub(super) struct Filtered {
     pub bytes: Vec<u8>,
     pub notice: Option<String>,
     pub editing: Option<bool>,
+    pub message: bool,
 }
 
 impl Keys {
@@ -107,6 +108,7 @@ impl Keys {
             bytes: Vec::with_capacity(bytes.len()),
             notice: None,
             editing: None,
+            message: false,
         };
         let mut prefix = std::mem::take(&mut self.partial);
         let mut escaped = self.escaped.take();
@@ -190,6 +192,8 @@ impl Keys {
                     ]
                     .into_iter()
                     .find_map(|line| blocked(provider, line));
+                    // A redraw can lag behind Backspace or Ctrl+U.
+                    let message = !self.cleared && view.message;
                     self.line = Line::default();
                     self.cleared = true;
                     output.editing = Some(false);
@@ -204,6 +208,10 @@ impl Keys {
                         output.notice = Some(note);
                         break;
                     }
+                    // A pasted line break, Shift+Enter, history navigation,
+                    // editing key or a stale screen cannot resume agent mail.
+                    output.message =
+                        key == b"\r" && message && output.bytes.is_empty() && rest.is_empty();
                     line_start = output.bytes.len() + forward.len();
                     fresh = true;
                 }

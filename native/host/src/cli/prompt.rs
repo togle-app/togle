@@ -28,8 +28,15 @@ impl Prompt {
     }
 }
 
-pub(crate) fn idle(frame: &Frame, provider: Provider) -> bool {
-    inspect(frame, provider, false) == Prompt::Ready
+/// What a person's Enter at this editor means. A command, suggestion, choice
+/// or a password field must never count as a new message after Stop.
+pub(crate) fn keyboard_editor(frame: &Frame, provider: Provider) -> (bool, bool) {
+    let prompt = inspect(frame, provider, false);
+    let message = prompt == Prompt::Typed
+        && frame.cursor.is_some()
+        && matches!(provider, Provider::Claude | Provider::Codex)
+        && draft(frame, provider).is_some_and(|text| !text.is_empty() && !text.starts_with('/'));
+    (prompt == Prompt::Ready, message)
 }
 
 pub(super) fn inspect(frame: &Frame, provider: Provider, editing: bool) -> Prompt {
