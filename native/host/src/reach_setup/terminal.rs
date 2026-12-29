@@ -949,7 +949,7 @@ impl Terminals {
             if follows {
                 state.process.watch(&self.tell);
             }
-            self.needs = Some(state.process.pictures().ask(None, 0));
+            self.needs = Some(state.process.pictures().ask_for(size, None, 0));
             anyhow::bail!(LookFirst);
         };
         let (mut frame, picture) = screen(&id, came.wait()?)?;
@@ -1107,11 +1107,12 @@ impl Terminals {
                 .context("Invalid terminal history position")?;
             lease.until = peer.now.saturating_add(LEASE);
             let printed = request["printed"].as_u64();
-            let (id, pictures) = (id.to_owned(), state.process.pictures());
+            let (id, pictures, viewer_size) =
+                (id.to_owned(), state.process.pictures(), lease.size);
             let frame = json!({"lease": id});
             let shown: Later = Box::new(move || {
                 page(rows as u32, printed, |rows| {
-                    let shown = screen(&id, pictures.ask(None, rows).wait()?)?;
+                    let shown = screen(&id, pictures.ask_for(viewer_size, None, rows).wait()?)?;
                     Ok((shown.0["scrolled"].as_u64().unwrap_or_default(), shown))
                 })
             });
@@ -1228,7 +1229,7 @@ impl Terminals {
             if let Some(frame) = live_reply {
                 return Ok(Some((frame, None)));
             }
-            let coming = state.process.pictures().ask(None, 0);
+            let coming = state.process.pictures().ask_for(Some((cols, rows)), None, 0);
             let id = id.to_owned();
             let frame = json!({"lease": id});
             let shown: Later = Box::new(move || screen(&id, coming.wait()?));
@@ -1274,7 +1275,7 @@ impl Terminals {
             return Ok((operation != "sync").then(|| (lease.word(id, sent), None)));
         }
         // The host asks after the keys went in, and nobody else waits with it.
-        let coming = state.process.pictures().ask(Some(after), 0);
+        let coming = state.process.pictures().ask_for(lease.size, Some(after), 0);
         let id = id.to_owned();
         let mut frame = json!({"lease": id});
         if let Some(note) = notice {

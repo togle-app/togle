@@ -150,20 +150,23 @@ pub(super) fn control(
 
 pub(super) fn screen(
     host: &Mutex<Host>,
+    client: u64,
     session: u64,
     revision: Option<u64>,
     history_rows: u32,
     packed: bool,
 ) -> Result<Reply> {
-    let reader = {
+    let (reader, viewer_size) = {
         let mut host = host.lock().unwrap();
         host.admit(false)?;
-        host.session(session)?.process.screen_read()
+        let state = host.session(session)?;
+        let size = state.entry.hold().local_grid(client);
+        (state.process.screen_read(), size)
     };
     let Some(reader) = reader else {
         return Ok(Reply::ScreenUnavailable);
     };
-    let screen = reader.viewer(revision, history_rows, packed)?;
+    let screen = reader.viewer_for(viewer_size, revision, history_rows, packed)?;
     // A resumed terminal can reuse the same logical ID and even a PID.
     // Do not deliver its predecessor's pixels.
     let mut host = host.lock().unwrap();

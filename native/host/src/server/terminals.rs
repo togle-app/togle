@@ -160,6 +160,14 @@ impl Hold {
         self.grids.len() != before
     }
 
+    /// The active local viewer's preferred size, if it has registered one.
+    pub fn local_grid(&self, client: u64) -> Option<(u16, u16)> {
+        self.grids
+            .get(&ViewerKey::Local(client))
+            .filter(|grid| grid.left_at.is_none())
+            .map(|grid| clamp_size(grid.size))
+    }
+
     pub fn target_size(&self) -> Option<(u16, u16)> {
         self.target_size_at(Instant::now())
     }
@@ -403,7 +411,7 @@ impl Terminals {
                 revision,
                 history_rows,
                 packed,
-            } => interactive::screen(host, session, revision, history_rows, packed),
+            } => interactive::screen(host, client, session, revision, history_rows, packed),
             action => host.lock().unwrap().request(client, action),
         }
     }
@@ -446,9 +454,10 @@ impl Terminals {
                 let Some(reader) = row.line.screen_read(row.program) else {
                     return Some(Ok(Reply::ScreenUnavailable));
                 };
+                let viewer_size = row.hold.lock().unwrap().local_grid(client);
                 drop(rows);
                 reader
-                    .viewer(*revision, *history_rows, *packed)
+                    .viewer_for(viewer_size, *revision, *history_rows, *packed)
                     .and_then(|screen| {
                         let rows = self.rows.read().unwrap();
                         let now = rows.rows.get(&session).context("Unknown session")?;

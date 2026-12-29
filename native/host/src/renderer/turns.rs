@@ -472,6 +472,7 @@ enum To {
 pub(super) struct TurnContext<'a> {
     pub main: &'a mut Terminal,
     pub revision: &'a mut u64,
+    pub next_rev: &'a mut u64,
     pub live: &'a mut Picture,
     pub gate: &'a mut Gate,
     pub queue: &'a Receiver<Render>,
@@ -493,7 +494,6 @@ pub(crate) struct Turns {
     other_sizes: Vec<(u16, u16)>,
     drawings: BTreeMap<(u16, u16), DeviceDrawing>,
     last_tall_filled: BTreeMap<(u16, u16), usize>,
-    drawing_revision: u64,
     to: To,
     turn_sync_open: bool,
     saw_sync_output: bool,
@@ -536,7 +536,6 @@ impl Turns {
             other_sizes: Vec::new(),
             drawings: BTreeMap::new(),
             last_tall_filled: BTreeMap::new(),
-            drawing_revision: 0,
             to: To::Main,
             turn_sync_open: false,
             saw_sync_output: false,
@@ -620,6 +619,123 @@ impl Turns {
 
     pub(crate) fn device_drawing(&self, size: (u16, u16)) -> Option<DeviceDrawing> {
         self.drawings.get(&size).cloned()
+    }
+
+    pub(crate) fn main_size(&self) -> (u16, u16) {
+        self.main_size
+    }
+
+    /// Serves a non-main viewer's own live drawing or paginated tall scrollback
+    /// when a fresh drawing exists for `size`. Returns `None` to fall back to `main`.
+    pub(super) fn viewer_snapshot(
+        &self,
+        size: Option<(u16, u16)>,
+        seen: Option<u64>,
+        history_rows: u32,
+        viewer: bool,
+        main_revision: u64,
+        live: &Picture,
+    ) -> Option<Result<super::Snapshot>> {
+        if !viewer {
+            return None;
+        }
+        let sz = size?;
+        if sz == self.main_size {
+            return None;
+        }
+        let drawing = self.drawings.get(&sz)?;
+        let page_h = usize::from(drawing.size.1).min(500).max(1);
+        let total = drawing.tall.rows.len();
+        let max_back = total.saturating_sub(page_h) as u64;
+
+        if history_rows == 0 {
+            let fresh = drawing.main_revision == main_revision
+                || live
+                    .0
+                    .as_ref()
+                    .is_some_and(|v| (v.since..=v.revision).contains(&drawing.main_revision));
+            if !fresh {
+                return None;
+            }
+            if seen == Some(drawing.revision) {
+                return Some(Ok(super::Snapshot::owned(togle_session::Screen {
+                    revision: drawing.revision,
+                    history_rows: 0,
+                    frame: None,
+                    view: None,
+                    kept: Some(max_back),
+                    exit_code: None,
+                })));
+            }
+            let view = ScreenView {
+                wheel: Wheel::History,
+                scrolled: max_back,
+                ..drawing.live_view.clone()
+            };
+            return Some(Ok(super::Snapshot {
+                live: Some(Arc::clone(&drawing.live_frame)),
+                screen: togle_session::Screen {
+                    revision: drawing.revision,
+                    history_rows: 0,
+                    frame: None,
+                    view: Some(view),
+                    kept: Some(max_back),
+                    exit_code: None,
+                },
+            }));
+        }
+
+        if total == 0 {
+            return None;
+        }
+        let h = page_h.min(total);
+        let max_back_usize = total.saturating_sub(h);
+        let actual = (history_rows as usize).min(max_back_usize);
+        let start = max_back_usize - actual;
+        let end = start + h;
+        let cursor = (actual == 0)
+            .then_some(drawing.tall.cursor)
+            .flatten()
+            .and_then(|(x, y)| {
+                let dy = usize::from(y).checked_sub(start)?;
+                (dy < h).then_some((x, dy as u16))
+            });
+        let mut marks = TerminalMarks::default();
+        for &y in &drawing.tall.marks.wrapped {
+            let yi = usize::from(y);
+            if (start..end).contains(&yi) {
+                marks.wrapped.push((yi - start) as u16);
+            }
+        }
+        for link in &drawing.tall.marks.links {
+            let yi = usize::from(link.row);
+            if (start..end).contains(&yi) {
+                let mut shifted = link.clone();
+                shifted.row = (yi - start) as u16;
+                marks.links.push(shifted);
+            }
+        }
+        let frame = Frame {
+            rows: drawing.tall.rows[start..end].to_vec(),
+            background: drawing.tall.background,
+            cursor,
+        };
+        let view = ScreenView {
+            pastes: drawing.live_view.pastes,
+            scrolled: max_back_usize as u64,
+            wheel: Wheel::History,
+            cursor: drawing.live_view.cursor,
+            marks,
+            packed: None,
+        };
+        Some(Ok(super::Snapshot::owned(togle_session::Screen {
+            revision: drawing.revision,
+            history_rows: actual as u32,
+            frame: Some(frame),
+            view: Some(view),
+            kept: Some(max_back_usize as u64),
+            exit_code: None,
+        })))
     }
 
     fn current_state(&self) -> (bool, bool) {
@@ -794,26 +910,37 @@ impl Turns {
             Render::Printed(reply) => {
                 let _ = reply.send(shell::read(ctx.main));
             }
-            Render::Snapshot(seen, history_rows, viewer, reply) => {
-                let snapshot = if history_rows == 0
-                    && let Some(visible) = ctx.live.0.as_ref()
-                {
-                    if seen == Some(visible.revision) {
-                        Ok(super::Snapshot::owned(togle_session::Screen {
-                            revision: visible.revision,
-                            history_rows: 0,
-                            frame: None,
-                            view: None,
-                            kept: visible.kept,
-                            exit_code: None,
-                        }))
-                    } else {
-                        Ok(visible.render(seen, viewer))
-                    }
-                } else {
-                    ctx.live
-                        .snapshot(ctx.main, *ctx.revision, seen, history_rows, viewer)
-                };
+            Render::Snapshot(seen, history_rows, viewer, viewer_size, reply) => {
+                let snapshot = self
+                    .viewer_snapshot(
+                        viewer_size,
+                        seen,
+                        history_rows,
+                        viewer,
+                        *ctx.revision,
+                        ctx.live,
+                    )
+                    .unwrap_or_else(|| {
+                        if history_rows == 0
+                            && let Some(visible) = ctx.live.0.as_ref()
+                        {
+                            if seen == Some(visible.revision) {
+                                Ok(super::Snapshot::owned(togle_session::Screen {
+                                    revision: visible.revision,
+                                    history_rows: 0,
+                                    frame: None,
+                                    view: None,
+                                    kept: visible.kept,
+                                    exit_code: None,
+                                }))
+                            } else {
+                                Ok(visible.render(seen, viewer))
+                            }
+                        } else {
+                            ctx.live
+                                .snapshot(ctx.main, *ctx.revision, seen, history_rows, viewer)
+                        }
+                    });
                 let _ = reply.send(snapshot);
             }
         }
@@ -1069,9 +1196,14 @@ impl Turns {
             let current_held = std::mem::take(&mut self.held);
             prior_held.extend_from_slice(&current_held);
             if !self.raw.full_screen().unwrap_or(false) && !prior_held.is_empty() {
-                let notify = ctx
-                    .gate
-                    .feed(&prior_held, Instant::now(), ctx.main, ctx.revision, ctx.live);
+                let notify = ctx.gate.feed(
+                    &prior_held,
+                    Instant::now(),
+                    ctx.main,
+                    ctx.revision,
+                    ctx.next_rev,
+                    ctx.live,
+                );
                 if notify {
                     Gate::notify(ctx.on_change);
                 }
@@ -1141,7 +1273,8 @@ impl Turns {
             ctx.main.write(&seq);
         }
 
-        *ctx.revision = ctx.revision.wrapping_add(1);
+        *ctx.next_rev = ctx.next_rev.wrapping_add(1);
+        *ctx.revision = *ctx.next_rev;
         let _ = ctx.live.current(ctx.main, *ctx.revision);
         Gate::notify(ctx.on_change);
         if let Some(callback) = &self.on_main_changed {
@@ -1182,6 +1315,7 @@ impl Turns {
         };
         let sizes = self.other_sizes.clone();
         let mut muted_now = false;
+        let mut saved_any = false;
         let mut prior_held = Vec::new();
 
         for size in sizes {
@@ -1218,12 +1352,14 @@ impl Turns {
             };
             let live_pair = self.spare.as_mut().and_then(|s| s.screen().ok());
             if let Some((live_frame, live_view)) = live_pair {
-                self.drawing_revision = self.drawing_revision.wrapping_add(1);
+                *ctx.next_rev = ctx.next_rev.wrapping_add(1);
+                let drawing_rev = *ctx.next_rev;
+                saved_any = true;
                 self.drawings.insert(
                     size,
                     DeviceDrawing {
                         size,
-                        revision: self.drawing_revision,
+                        revision: drawing_rev,
                         main_revision: start_revision,
                         live_frame: Arc::new(live_frame),
                         live_view,
@@ -1242,6 +1378,9 @@ impl Turns {
             self.back(prior_held, ctx);
         } else {
             self.turn_input.lock().unwrap().finish_turn(ctx.input);
+        }
+        if saved_any && *ctx.revision == start_revision {
+            Gate::notify(ctx.on_change);
         }
     }
 }
@@ -2058,6 +2197,168 @@ time.sleep(10)
             let _ = stub.wait();
         }
         assert!(failures.is_empty(), "real-agent failures:\n{}", failures.join("\n---\n"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn three_devices_view_native_live_and_paginated_tall_and_fallback_while_writing() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let script = r#"
+import fcntl, os, select, signal, struct, sys, termios, tty
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+ver = [1]
+def size():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0"*8))
+    return c, r
+def draw():
+    c, r = size()
+    out = ["\x1b[?2026h\x1b[H\x1b[2J"]
+    out.append(f"V{ver[0]} HDR {c}x{r}\r\n")
+    rows = min(r - 2, 120)
+    for i in range(1, rows + 1):
+        out.append(f"V{ver[0]} ITEM {i:03d} AT {c}x{r}\r\n")
+    out.append(f"\x1b[{r};1HV{ver[0]} INPUT>")
+    out.append("\x1b[?2026l")
+    sys.stdout.write("".join(out))
+    sys.stdout.flush()
+need = [False]
+signal.signal(signal.SIGWINCH, lambda s, f: need.__setitem__(0, True))
+sys.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h")
+draw()
+while True:
+    if need[0]:
+        need[0] = False
+        draw()
+    r, _, _ = select.select([fd], [], [], 0.03)
+    if r:
+        data = os.read(fd, 1024)
+        if b"N" in data:
+            ver[0] += 1
+            draw()
+"#;
+        let timings = TurnTimings {
+            silent: Duration::from_millis(80),
+            untyped: Duration::from_millis(80),
+        };
+        let mut process = spawn_python(script, timings)?;
+        process.resize(190, 45)?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if frame_text(&process).contains("V1 HDR 190x45") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        process.set_other_sizes(vec![(105, 30), (46, 28)]);
+        let wait = Instant::now();
+        while wait.elapsed() < Duration::from_secs(5) {
+            if process.device_drawing((105, 30))?.is_some()
+                && process.device_drawing((46, 28))?.is_some()
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let reader = process.screen_read().expect("screen_read");
+        // PC (main, 190x45) gets main live (packed so it is not cropped to 150x32).
+        let mut pc = reader.viewer_for(None, None, 0, true)?;
+        let pc_frame = pc.picture()?.expect("pc frame");
+        assert_eq!((pc_frame.rows[0].len(), pc_frame.rows.len()), (190, 45));
+        assert!(plain_rows(&pc_frame)[0].contains("V1 HDR 190x45"));
+
+        // Mac (105x30) gets its own live drawing with Wheel::History and paginated tall scrollback.
+        let mut mac_live = reader.viewer_for(Some((105, 30)), None, 0, true)?;
+        assert_eq!(mac_live.view.as_ref().unwrap().wheel, Wheel::History);
+        let mac_kept = mac_live.kept.unwrap_or(0);
+        let mac_rev = mac_live.revision;
+        let mac_frame = mac_live.picture()?.expect("mac frame");
+        assert_eq!((mac_frame.rows[0].len(), mac_frame.rows.len()), (105, 30));
+        assert!(plain_rows(&mac_frame)[0].contains("V1 HDR 105x30"));
+        // Unchanged revision returns empty delta.
+        let mut mac_same = reader.viewer_for(Some((105, 30)), Some(mac_rev), 0, true)?;
+        assert!(mac_same.picture()?.is_none());
+        assert!(mac_kept >= 60, "mac kept={mac_kept}");
+        let mut mac_page = reader.viewer_for(Some((105, 30)), None, mac_kept as u32, true)?;
+        let mac_page_frame = mac_page.picture()?.expect("mac tall page");
+        let mac_top = plain_rows(&mac_page_frame).join("\n");
+        assert!(mac_top.contains("V1 HDR 105x761"), "{mac_top}");
+        let mac_ansi = crate::terminal_ansi::ansi(&mac_page_frame)?;
+        assert!(mac_ansi.len() < 48_000, "mac page ansi too big: {}", mac_ansi.len());
+
+        // Phone (46x28) simultaneously gets its own live drawing and independent scroll position.
+        let mut phone_live = reader.viewer_for(Some((46, 28)), None, 0, true)?;
+        assert_eq!(phone_live.view.as_ref().unwrap().wheel, Wheel::History);
+        let phone_kept = phone_live.kept.unwrap_or(0);
+        let phone_rev = phone_live.revision;
+        let phone_frame = phone_live.picture()?.expect("phone frame");
+        assert_eq!((phone_frame.rows[0].len(), phone_frame.rows.len()), (46, 28));
+        assert!(plain_rows(&phone_frame)[0].contains("V1 HDR 46x28"));
+        assert!(phone_kept >= 60, "phone kept={phone_kept}");
+        let mut phone_page = reader.viewer_for(Some((46, 28)), None, 40, true)?;
+        let phone_page_frame = phone_page.picture()?.expect("phone tall page");
+        let phone_mid = plain_rows(&phone_page_frame).join("\n");
+        assert!(phone_mid.contains("AT 46x1650"), "{phone_mid}");
+        let phone_ansi = crate::terminal_ansi::ansi(&phone_page_frame)?;
+        assert!(phone_ansi.len() < 48_000, "phone page ansi too big: {}", phone_ansi.len());
+
+        // Legacy unpacked viewer (None size) still sees main (cropped to 150x32).
+        let legacy = reader.viewer(None, 0, false)?;
+        let legacy_text = plain_rows(legacy.frame.as_ref().unwrap()).join("\n");
+        assert!(legacy_text.contains("V1 ITEM 043 AT 190x45"), "{legacy_text}");
+
+        // When program writes new output (V2), non-main live falls back to main (190x45)
+        // immediately, then upgrades to fresh V2 native drawings after the next silent turn.
+        process.send(b"N".to_vec())?;
+        let saw_v2_main = Instant::now();
+        while saw_v2_main.elapsed() < Duration::from_secs(3) {
+            if frame_text(&process).contains("V2 HDR 190x45") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut pc_v2 = reader.viewer_for(None, None, 0, true)?;
+        let pc_v2_rev = pc_v2.revision;
+        let pc_v2_frame = pc_v2.picture()?.expect("pc v2 frame");
+        assert!(
+            plain_rows(&pc_v2_frame)[0].contains("V2 HDR 190x45"),
+            "pc did not advance to V2"
+        );
+        assert!(
+            pc_v2_rev > phone_rev.max(mac_rev),
+            "shared revision must advance monotonically: pc_v2={pc_v2_rev} mac={mac_rev} phone={phone_rev}"
+        );
+        let mut phone_fallback = reader.viewer_for(Some((46, 28)), Some(phone_rev), 0, true)?;
+        if let Some(fb_frame) = phone_fallback.picture()? {
+            let hdr = &plain_rows(&fb_frame)[0];
+            assert!(
+                hdr.contains("V2 HDR 190x45") || hdr.contains("V2 HDR 46x28"),
+                "unexpected fallback header: {hdr}"
+            );
+        }
+        let wait_v2 = Instant::now();
+        let mut phone_v2_rev = None;
+        while wait_v2.elapsed() < Duration::from_secs(5) {
+            let mut p = reader.viewer_for(Some((46, 28)), None, 0, true)?;
+            let rev = p.revision;
+            if p.picture()?
+                .is_some_and(|f| plain_rows(&f)[0].contains("V2 HDR 46x28"))
+            {
+                phone_v2_rev = Some(rev);
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let phone_v2_rev = phone_v2_rev.expect("phone did not upgrade to V2 native drawing");
+        assert!(
+            phone_v2_rev > pc_v2_rev,
+            "phone V2 drawing revision must be strictly greater than pc_v2: phone={phone_v2_rev} pc={pc_v2_rev}"
+        );
+        let _ = process.stop();
         Ok(())
     }
 }

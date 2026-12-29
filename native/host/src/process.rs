@@ -226,7 +226,17 @@ impl ScreenRead {
         history_rows: u32,
         packed: bool,
     ) -> Result<Screen> {
-        self.read(revision, history_rows, Some(packed))
+        self.viewer_for(None, revision, history_rows, packed)
+    }
+
+    pub(crate) fn viewer_for(
+        &self,
+        viewer_size: Option<(u16, u16)>,
+        revision: Option<u64>,
+        history_rows: u32,
+        packed: bool,
+    ) -> Result<Screen> {
+        self.read_for(viewer_size, revision, history_rows, Some(packed))
     }
 
     fn read(
@@ -235,8 +245,22 @@ impl ScreenRead {
         history_rows: u32,
         viewer_packed: Option<bool>,
     ) -> Result<Screen> {
-        let (snapshot, exit_code) =
-            self.snapshot(revision, history_rows, viewer_packed.is_some())?;
+        self.read_for(None, revision, history_rows, viewer_packed)
+    }
+
+    fn read_for(
+        &self,
+        viewer_size: Option<(u16, u16)>,
+        revision: Option<u64>,
+        history_rows: u32,
+        viewer_packed: Option<bool>,
+    ) -> Result<Screen> {
+        let (snapshot, exit_code) = self.snapshot_for(
+            viewer_size,
+            revision,
+            history_rows,
+            viewer_packed.is_some(),
+        )?;
         let mut screen = match viewer_packed {
             Some(packed) => snapshot.sent(packed),
             None => snapshot.raw(),
@@ -246,8 +270,9 @@ impl ScreenRead {
     }
 
     /// Nothing of the picture is copied yet. The exit code comes with it.
-    fn snapshot(
+    fn snapshot_for(
         &self,
+        viewer_size: Option<(u16, u16)>,
         revision: Option<u64>,
         history_rows: u32,
         viewer: bool,
@@ -256,8 +281,12 @@ impl ScreenRead {
             let output = self.transcript.lock().unwrap();
             (output.exit_code, output.revision)
         };
-        let snapshot = self.renderer.read(revision, history_rows, viewer)?;
-        self.inspect(history_rows, observed, &snapshot);
+        let snapshot = self
+            .renderer
+            .read_for(viewer_size, revision, history_rows, viewer)?;
+        if viewer_size.is_none() {
+            self.inspect(history_rows, observed, &snapshot);
+        }
         Ok((snapshot, exit_code))
     }
 

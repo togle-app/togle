@@ -23,6 +23,7 @@ pub(crate) struct Pictures {
 /// A picture that the renderer was asked for.
 pub(crate) struct Coming {
     of: Pictures,
+    viewer_size: Option<(u16, u16)>,
     after: Option<u64>,
     rows_back: u32,
     /// The picture shows at least what the program had drawn then.
@@ -48,6 +49,15 @@ impl Process {
 
 impl Pictures {
     pub(crate) fn ask(&self, after: Option<u64>, rows_back: u32) -> Coming {
+        self.ask_for(None, after, rows_back)
+    }
+
+    pub(crate) fn ask_for(
+        &self,
+        viewer_size: Option<(u16, u16)>,
+        after: Option<u64>,
+        rows_back: u32,
+    ) -> Coming {
         self.line.looked();
         // A new size goes to the renderer under this lock too, so the picture
         // has this one.
@@ -58,13 +68,16 @@ impl Pictures {
         let asked = Instant::now();
         let renderer = self.line.renderer.as_ref();
         let renderer = renderer.context("This terminal has no screen");
-        let picture = renderer.and_then(|renderer| renderer.ask(after, rows_back, false));
+        let picture = renderer.and_then(|renderer| {
+            renderer.ask_for(viewer_size, after, rows_back, viewer_size.is_some())
+        });
         let (picture, came) = match picture {
             Ok(picture) => (picture, None),
             Err(error) => (mpsc::channel().1, Some(Err(error))),
         };
         Coming {
             of: self.clone(),
+            viewer_size,
             after,
             rows_back,
             asked,
@@ -128,11 +141,12 @@ impl Coming {
                 *self = Self {
                     until: self.until,
                     tries: self.tries,
-                    ..self.of.ask(self.after, self.rows_back)
+                    ..self.of.ask_for(self.viewer_size, self.after, self.rows_back)
                 };
                 continue;
             }
             if let Ok(picture) = &came
+                && self.viewer_size.is_none()
                 && let Some(read) = self.of.line.screen_read(self.of.program)
             {
                 read.inspect(self.rows_back, self.observed.0, picture);

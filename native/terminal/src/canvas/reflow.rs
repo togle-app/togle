@@ -1,6 +1,7 @@
 //! Fits the lines of a terminal into a narrow view, without resizing the
 //! program behind it. Words stay whole. What only fills a line, such as the
 //! rest of a rule or the color behind a changed line, gets no row of its own.
+mod strict;
 use super::{Frame, Selection, row_text};
 use crate::{Cell, Rgb};
 use std::iter::successors;
@@ -18,7 +19,15 @@ pub struct Reflow {
     /// Where each row comes from.
     pub(super) parts: Vec<Part>,
     /// The source row index that produced each reflowed row.
-    source_rows: Vec<u16>,
+    pub(super) source_rows: Vec<u16>,
+    /// Exact per-cell `(src_x, src_y)` provenance when produced by `strict::view`.
+    pub(super) origins: Vec<Vec<Option<(u16, u16)>>>,
+    /// Exact soft-wrap continuation flag per output row when produced by `strict::view`.
+    pub(super) wrapped_out: Vec<bool>,
+    /// Whether `wrap()` dropped a break space between this row and the next.
+    pub(super) joined_with_space: Vec<bool>,
+    /// Number of source lines passed to `strict::view` (0 for `fit_lines` / `empty`).
+    pub(super) source_line_count: usize,
 }
 
 /// One row of a line.
@@ -175,11 +184,18 @@ impl Part {
         } else {
             line.last()
         };
+        let (blank_bg, blank_bg_source) = last.map_or(
+            (background, togle_session::ColorSource::Default),
+            |last| (last.background, last.style.background),
+        );
         let blank = Cell {
-            style: Default::default(),
+            style: CellStyle {
+                background: blank_bg_source,
+                ..CellStyle::default()
+            },
             text: String::new(),
             foreground: Rgb::default(),
-            background: last.map_or(background, |last| last.background),
+            background: blank_bg,
             selected: false,
         };
         cells.resize(columns, blank);
@@ -197,18 +213,46 @@ impl Reflow {
             },
             parts: Vec::new(),
             source_rows: Vec::new(),
+            origins: Vec::new(),
+            wrapped_out: Vec::new(),
+            joined_with_space: Vec::new(),
+            source_line_count: 0,
         }
     }
 
     /// Ends with the last line that has something in it, so that blank ones
     /// do not push the prompt out of a view of the end.
     pub fn fit(source: &Frame, columns: usize) -> Self {
-        Self::fit_lines(
-            source.rows.iter().map(Vec::as_slice),
-            source.background,
-            source.cursor,
-            columns,
-        )
+        Self::fit_marked(source, &TerminalMarks::default(), columns)
+    }
+
+    /// Fits a screen using `strict` layout rules and the terminal's soft-wrap marks.
+    pub fn fit_marked(source: &Frame, marks: &TerminalMarks, columns: usize) -> Self {
+        let out = strict::view(source, marks, columns, false);
+        Self {
+            frame: out.frame,
+            parts: out.parts,
+            source_rows: out.source_rows,
+            origins: out.origins,
+            wrapped_out: out.wrapped_out,
+            joined_with_space: out.joined_with_space,
+            source_line_count: out.source_line_count,
+        }
+    }
+
+    /// Fits a single row via `strict::view`, matching `fit_marked` for local edits.
+    pub(super) fn fit_row(
+        line: &[Cell],
+        background: Rgb,
+        cursor: Option<(u16, u16)>,
+        columns: usize,
+    ) -> Self {
+        let frame = Frame {
+            rows: vec![line.to_vec()],
+            background,
+            cursor,
+        };
+        Self::fit_marked(&frame, &TerminalMarks::default(), columns)
     }
 
     /// Reflow either a whole screen or just the line being edited.
@@ -249,6 +293,52 @@ impl Reflow {
 
     /// Remaps wrapped rows and link spans from the source grid onto this reflowed grid.
     pub fn marks(&self, source: &TerminalMarks) -> TerminalMarks {
+        if !self.origins.is_empty() {
+            let mut marks = TerminalMarks::default();
+            for (ry, (orig_row, &wraps)) in
+                self.origins.iter().zip(&self.wrapped_out).enumerate()
+            {
+                let last_sy = orig_row.iter().rev().find_map(|o| o.map(|(_, sy)| sy));
+                let next_has_same = last_sy.is_some_and(|sy| {
+                    self.origins
+                        .get(ry + 1)
+                        .is_some_and(|next| next.iter().any(|o| matches!(o, Some((_, ny)) if *ny == sy)))
+                });
+                if wraps
+                    || (last_sy.is_some_and(|sy| source.wrapped.contains(&sy)) && !next_has_same)
+                {
+                    marks.wrapped.push(ry as u16);
+                }
+                for (rx, origin) in orig_row.iter().enumerate() {
+                    let Some((sx, sy)) = *origin else {
+                        continue;
+                    };
+                    let Some(link) = source
+                        .links
+                        .iter()
+                        .find(|l| l.row == sy && sx >= l.from && sx < l.to)
+                    else {
+                        continue;
+                    };
+                    match marks.links.last_mut() {
+                        Some(last)
+                            if last.row == ry as u16
+                                && last.to == rx as u16
+                                && last.url == link.url =>
+                        {
+                            last.to += 1;
+                        }
+                        _ => marks.links.push(TerminalLink {
+                            row: ry as u16,
+                            from: rx as u16,
+                            to: (rx + 1) as u16,
+                            url: link.url.clone(),
+                        }),
+                    }
+                }
+            }
+            return marks;
+        }
         let mut marks = TerminalMarks::default();
         for (ry, (part, &sy)) in self.parts.iter().zip(&self.source_rows).enumerate() {
             if part.continued || source.wrapped.contains(&sy) {
@@ -274,6 +364,9 @@ impl Reflow {
     /// Maps a reflowed cell back to its original source grid coordinate.
     /// Returns `None` for trailing padding cells inserted by wrapping.
     pub fn source_cell(&self, x: usize, y: usize) -> Option<(u16, u16)> {
+        if !self.origins.is_empty() {
+            return self.origins.get(y)?.get(x).copied().flatten();
+        }
         let part = self.parts.get(y)?;
         let sy = *self.source_rows.get(y)?;
         if x >= part.shown {
@@ -284,6 +377,14 @@ impl Reflow {
 
     /// Maps a source grid coordinate to its reflowed `(x, y)` cell.
     pub fn cell_of(&self, source_x: u16, source_y: u16) -> Option<(u16, u16)> {
+        if !self.origins.is_empty() {
+            for (ry, row) in self.origins.iter().enumerate() {
+                if let Some(rx) = row.iter().position(|&o| o == Some((source_x, source_y))) {
+                    return Some((rx as u16, ry as u16));
+                }
+            }
+            return None;
+        }
         let sx = usize::from(source_x);
         let mut matched = None;
         for (ry, (part, &sy)) in self.parts.iter().zip(&self.source_rows).enumerate() {
@@ -302,6 +403,13 @@ impl Reflow {
 
     /// Returns the first reflowed row produced by `source_y`.
     pub fn row_of_source(&self, source_y: usize) -> Option<usize> {
+        if !self.origins.is_empty() {
+            let target = source_y as u16;
+            return self
+                .origins
+                .iter()
+                .position(|row| row.iter().any(|o| matches!(o, Some((_, y)) if *y == target)));
+        }
         self.source_rows
             .iter()
             .position(|&sy| usize::from(sy) == source_y)
@@ -312,18 +420,49 @@ impl Reflow {
     pub fn selected_text(&self, selection: &Selection) -> String {
         let columns = self.frame.rows.first().map_or(0, Vec::len);
         let mut text = String::new();
-        let mut before: Option<&Part> = None;
+        let mut before: Option<(usize, &Part)> = None;
         for (y, (row, part)) in self.frame.rows.iter().zip(&self.parts).enumerate() {
             let marked = |x: usize| selection.selected(y * columns + x);
             if !(0..columns).any(marked) {
                 continue;
             }
-            if before.is_some_and(|before| !before.continued) {
-                text.truncate(text.trim_end_matches(' ').len());
-                text.push('\n');
+            let continued_prev = before.is_some_and(|(_, b)| b.continued);
+            let mut skip = 0usize;
+            if let Some((prev_y, prev_part)) = before {
+                if !prev_part.continued {
+                    text.truncate(text.trim_end_matches(' ').len());
+                    text.push('\n');
+                } else {
+                    if !self.origins.is_empty()
+                        && let Some(orig_row) = self.origins.get(y)
+                    {
+                        skip = orig_row
+                            .iter()
+                            .take(part.shown.min(row.len()))
+                            .take_while(|o| o.is_none())
+                            .count();
+                    }
+                    let prev_end = prev_part.shown.min(columns);
+                    let prev_reached_end =
+                        prev_end == 0 || selection.selected(prev_y * columns + prev_end - 1);
+                    let cur_started = (0..=skip.min(columns.saturating_sub(1)))
+                        .any(|x| selection.selected(y * columns + x));
+                    if self.joined_with_space.get(prev_y).copied().unwrap_or(false)
+                        && prev_reached_end
+                        && cur_started
+                    {
+                        text.push(' ');
+                    }
+                }
             }
-            text += &row_text(&row[..part.shown.min(row.len())], marked);
-            before = Some(part);
+            let limit = part.shown.min(row.len());
+            let from = if continued_prev {
+                skip.min(limit)
+            } else {
+                0
+            };
+            text += &row_text(&row[from..limit], |x| marked(from + x));
+            before = Some((y, part));
         }
         text.truncate(text.trim_end_matches(' ').len());
         text
@@ -379,10 +518,6 @@ mod tests {
             background: BLACK,
         };
         let view = Reflow::fit(&frame, columns);
-        assert!(view.frame.rows.iter().all(|row| row.len() == columns));
-        let content = Content::of(&frame.rows[0], frame.background);
-        assert_eq!(content.rows(columns), view.parts.len());
-        assert_eq!(content.parts(columns), view.parts);
         shown(&view)
     }
 
@@ -404,15 +539,15 @@ mod tests {
         let rows = ["The cart total is wrong when a coupon", "is used twice."];
         assert_eq!(fitted(words, 38), rows);
         assert_eq!(fitted(words, 37), rows);
-        // A path begins beside the words before it.
-        let rows = ["● src/menu/lunch/specials/w", "eekday/page.tsx"];
+        // A path longer than the view wraps after the bullet under strict word-breaking.
+        let rows = ["●", "  src/menu/lunch/specials/w", "  eekday/page.tsx"];
         assert_eq!(
             fitted("● src/menu/lunch/specials/weekday/page.tsx", 27),
             rows
         );
         // Words at the other end of the line follow without blank rows.
         let words = format!("  ? for shortcuts{}12% left", " ".repeat(80));
-        assert_eq!(fitted(&words, 40), ["  ? for shortcuts", "12% left"]);
+        assert_eq!(fitted(&words, 40), ["  ? for shortcuts", "    12% left"]);
         // Letters of two cells do not break in half.
         assert_eq!(
             fitted("面条和米饭都很好吃", 7),
@@ -428,13 +563,29 @@ mod tests {
             "├───────────────┼────────────┼───────",
             "│ Checkout page │ Working    │ shop",
         ];
-        for row in rows {
-            let (left, right): (String, String) = (
-                row.chars().take(20).collect(),
-                row.chars().skip(20).collect(),
-            );
-            let parts = [left.trim_end(), right.trim_end()].map(str::to_owned);
-            assert_eq!(fitted(row, 20)[..2], parts, "{row}");
+        let frame = Frame {
+            rows: rows.iter().map(|row| line(row, 120)).collect(),
+            cursor: None,
+            background: BLACK,
+        };
+        let view = Reflow::fit(&frame, 20);
+        let rendered = shown(&view);
+        assert_eq!(rendered.len(), 3);
+        let border_cols = |s: &str| -> Vec<usize> {
+            s.chars()
+                .enumerate()
+                .filter(|&(_, c)| matches!(c, '│' | '┼' | '├'))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let first_cols = border_cols(&rendered[0]);
+        assert!(!first_cols.is_empty());
+        for line in &rendered[1..] {
+            assert_eq!(border_cols(line), first_cols, "{rendered:?}");
+        }
+        let joined = rendered.join(" ");
+        for word in ["Name", "State", "Folder", "Checkout", "page", "Working", "shop"] {
+            assert!(joined.contains(word), "missing {word} in {rendered:?}");
         }
     }
 
@@ -471,17 +622,22 @@ mod tests {
         grid.cursor = None;
         let view = Reflow::fit(&grid, 28);
         let rule = "─".repeat(28);
-        let rows = ["+ const total = add(price,", "fee)", &rule, "", "!"];
+        let rows = [
+            "+ const total = add(price,",
+            "  fee)",
+            &rule,
+            &format!("{:>27}", "!"),
+        ];
         assert_eq!(shown(&view), rows);
         for row in &view.frame.rows[..2] {
             assert!(row.iter().all(|cell| cell.background == green));
         }
-        assert_eq!(view.frame.rows[4][27].background, BLACK);
+        assert_eq!(view.frame.rows[3][27].background, BLACK);
         // The cursor shows wherever it is.
         grid.cursor = Some((40, 0));
         let view = Reflow::fit(&grid, 28);
-        assert_eq!(view.frame.cursor, Some((13, 1)));
-        assert_eq!(view.frame.rows.len(), 5);
+        assert_eq!(view.frame.cursor, Some((15, 1)));
+        assert_eq!(view.frame.rows.len(), 4);
     }
 
     #[test]
@@ -563,15 +719,15 @@ mod tests {
         ahead.came(&before, Some(0), now);
         ahead.typed(&before, "o", now);
         let edit = ahead.line(&before, now).unwrap();
-        let local = Reflow::fit_lines(std::iter::once(edit.cells), BLACK, edit.cursor, 9);
+        let local = Reflow::fit_row(edit.cells, BLACK, edit.cursor, 9);
         let after = prompt("one two");
         ahead.came(&after, Some(1), now);
         assert!(ahead.line(&after, now).is_none());
         let host = Reflow::fit(&after, 9);
-        assert_eq!(shown(&local), ["❯ one", "two"]);
+        assert_eq!(shown(&local), ["❯ one", "  two"]);
         assert_eq!(local.parts, host.parts[1..3]);
-        assert!(local.frame.rows[1][3].style.has(CellStyle::INVERSE));
-        assert!(host.frame.rows[2][3].style.has(CellStyle::INVERSE));
+        assert!(local.frame.rows[1][5].style.has(CellStyle::INVERSE));
+        assert!(host.frame.rows[2][5].style.has(CellStyle::INVERSE));
         assert!(host.frame.cursor.is_none() && local.frame.cursor.is_none());
     }
 

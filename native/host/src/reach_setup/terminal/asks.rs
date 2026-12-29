@@ -34,7 +34,7 @@ impl Terminals {
                 }
                 // What it draws after this is for the next picture.
                 process.watch(&tell);
-                process.pictures().ask(live.after(), 0)
+                process.pictures().ask_for(lease.size, live.after(), 0)
             });
             if new || coming.here(now) {
                 return Some((id.to_owned(), coming));

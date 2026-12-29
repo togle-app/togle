@@ -529,18 +529,19 @@ impl Screen {
                     Some(find) => find.marked(frame, &self.view, look.shown),
                     None => std::borrow::Cow::Borrowed(frame),
                 };
-                let reflow = canvas::Reflow::fit(&source, across);
+                let reflow = canvas::Reflow::fit_marked(&source, &self.view.marks, across);
                 let remapped_marks = reflow.marks(&self.view.marks);
+                let reflow_cols = reflow.frame.rows.first().map_or(across, Vec::len);
                 match &self.displayed {
                     Some((prev_cols, prev_seq, prev_frame, prev_wrapped))
-                        if *prev_cols == across =>
+                        if *prev_cols == reflow_cols =>
                     {
                         if *prev_seq != self.frame_seq {
                             self.selection.follow(prev_frame, &reflow.frame, |row| {
                                 prev_wrapped.contains(&(row as u16))
                             });
                             self.displayed = Some((
-                                across,
+                                reflow_cols,
                                 self.frame_seq,
                                 reflow.frame.clone(),
                                 remapped_marks.wrapped.clone(),
@@ -552,7 +553,7 @@ impl Screen {
                             self.selection.clear();
                         }
                         self.displayed = Some((
-                            across,
+                            reflow_cols,
                             self.frame_seq,
                             reflow.frame.clone(),
                             remapped_marks.wrapped.clone(),
@@ -562,7 +563,7 @@ impl Screen {
                 let mapped_found = found.and_then(|at| {
                     let (sx, sy) = ((at % source_cols) as u16, (at / source_cols) as u16);
                     let (rx, ry) = reflow.cell_of(sx, sy)?;
-                    Some(usize::from(ry) * across + usize::from(rx))
+                    Some(usize::from(ry) * reflow_cols + usize::from(rx))
                 });
                 horizontal = self.viewport.arrange(
                     &mut room,
@@ -572,7 +573,7 @@ impl Screen {
                     look.shown > 0,
                     self.question_height > 0.,
                 );
-                displayed_dims = Some((across as u32, reflow.frame.rows.len() as u32));
+                displayed_dims = Some((reflow_cols as u32, reflow.frame.rows.len() as u32));
                 reflowed = Some((reflow, remapped_marks));
             } else {
                 if self.displayed.take().is_some() {
