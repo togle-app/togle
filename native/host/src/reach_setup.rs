@@ -303,6 +303,23 @@ impl Setup {
         self.links.reads()
     }
 
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn mail_origin(&self) -> Result<String> {
+        let (identity, group, now) = self.membership()?;
+        let device = identity.public_keys().device;
+        let local = group
+            .roster
+            .trusted(&device, now)
+            .context("No active local pairing")?;
+        crate::geni::account::digest((
+            "agent-mail",
+            group.relay_pass.account_id(),
+            &group.roster.owner().device,
+            &device,
+            local.membership(),
+        ))
+    }
+
     fn membership(&self) -> Result<(Identity, JoinedDevice, u64)> {
         self.links.membership()
     }

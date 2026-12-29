@@ -122,6 +122,7 @@ fn sent(kept: &Kept, host: &Host) -> Sent {
         Receipt::Waiting if host.far_state(kept.letter.from.key.session, &kept.letter.to.key).1.accepts() => {
             Some(QUIET.into())
         }
+        Receipt::Withdrawn if kept.letter.to.key.host.is_some()=>Some("Delivery stopped because the session or pairing changed. The original text is saved here.".into()),
         Receipt::Sending if !kept.ready => {
             Some("Delivery is uncertain. Waiting for the paired computer to reconcile this ID. Do not resend.".into())
         }
@@ -460,22 +461,36 @@ impl Host {
     /// checked on both hosts. An old progress grant or an arbitrarily long
     /// reply chain has no bearing on whether a message can still arrive.
     fn still_allowed(&mut self, letter: &Letter) -> Result<bool> {
-        let was = self
+        let kept = self
             .leading
             .partners
             .book
             .letter(&letter.id)?
-            .and_then(|kept| kept.membership);
-        self.endpoints_allowed(&letter.from.key, &letter.to.key, was)
+            .context(UNKNOWN_MESSAGE)?;
+        let (joined, origin) = (kept.membership, kept.origin.clone());
+        self.endpoints_allowed(&letter.from.key, &letter.to.key, joined, origin.as_deref())
     }
 
-    fn endpoints_allowed(&mut self, from: &Key, to: &Key, was: Option<u64>) -> Result<bool> {
+    fn endpoints_allowed(
+        &mut self,
+        from: &Key,
+        to: &Key,
+        was: Option<u64>,
+        _origin: Option<&str>,
+    ) -> Result<bool> {
         let groups = self.groups.read()?.clone();
         for key in [from, to] {
             if let Some(device) = &key.host {
                 let book = &mut self.leading.partners.book;
                 let joined = book.joined(device)?;
-                if joined.is_none() || was.is_some() && was != joined {
+                #[cfg(feature = "reach-setup")]
+                if _origin.is_none()
+                    || book.origin(device)?.as_deref() != _origin
+                    || _origin != Some(self.reach_setup.mail_origin()?.as_str())
+                {
+                    return Ok(false);
+                }
+                if joined.is_none() || was != joined {
                     return Ok(false);
                 }
             } else if !self.stands(&groups, key.session) {
@@ -614,8 +629,12 @@ impl Host {
         };
         check(&text).map_err(anyhow::Error::msg)?;
         ensure!(
-            self.endpoints_allowed(&first.from.key, &first.to.key, first.membership)?
-                && self.member_now(&first.from.key)?,
+            self.endpoints_allowed(
+                &first.from.key,
+                &first.to.key,
+                first.membership,
+                first.origin.as_deref()
+            )? && self.member_now(&first.from.key)?,
             UNKNOWN_MESSAGE
         );
         // A legacy agent can have the message ID in its authenticated
@@ -658,6 +677,10 @@ impl Host {
     fn post(&mut self, mut letter: Letter, own: &str) -> Result<Answer> {
         let from = letter.from.key.clone();
         ensure!(from != letter.to.key, SELF);
+        #[cfg(feature = "reach-setup")]
+        if letter.to.key.host.is_some() {
+            ensure!(self.member_now(&letter.to.key)?, UNKNOWN);
+        }
         let book = &mut self.leading.partners.book;
         (letter.step, letter.since) = book.next_step(&from, &letter.to.key)?;
         self.takes_letter(&letter)?;

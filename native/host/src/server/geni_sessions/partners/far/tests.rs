@@ -53,6 +53,51 @@ fn surroundings(child: &mut Command, root: &Path) {
 }
 
 #[test]
+fn rejoining_locally_cannot_rebind_an_unsent_outbox() -> Result<()> {
+    let test = "server::geni_sessions::partners::far::tests::rejoining_locally_cannot_rebind_an_unsent_outbox";
+    rehearse_with(test, surroundings, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-paired-mail-test"))?;
+        let mut pair = Pair::new(root)?;
+        let one = Pair::agent(&mut pair.here);
+        let two = Pair::agent(&mut pair.there);
+        assert_eq!(pair.list(one), (1, Vec::new()));
+        let stale = gone(pair.send(one, two, "Keep this text", "old-outbox"));
+        let book = &mut pair.here.host.leading.partners.book;
+        let enrollment = book.joined(laptop())?.unwrap();
+        assert!(book.letter(&stale.message)?.unwrap().ready);
+        // Simulate the durable outbox belonging to another local enrollment.
+        // The destination ID and its membership stay exactly the same.
+        book.edit(&stale.message, |k| {
+            k.origin = Some("old-local-enrollment".into())
+        })?;
+        book.join_from(laptop(), enrollment, "old-local-enrollment")?;
+        *book = crate::geni::collab::Book::new(book.root());
+        pair.here.host.tick_partners();
+        let row = pair
+            .here
+            .host
+            .leading
+            .partners
+            .book
+            .letter(&stale.message)?
+            .unwrap();
+        assert_eq!(row.letter.text, "Keep this text");
+        assert_eq!(row.letter.receipt, Receipt::Withdrawn);
+        assert_eq!(pair.list(one), (1, Vec::new()));
+        let fresh = gone(pair.send(one, two, "After pairing", "new-outbox"));
+        pair.until("fresh delivery", |pair| {
+            pair.hurry();
+            receipt(&mut pair.here, one, &fresh.message) == Receipt::Waiting
+        });
+        let picked = mail(&mut pair.there, two).1;
+        assert!(picked.iter().any(|row| row.message == fresh.message));
+        assert!(!picked.iter().any(|row| row.message == stale.message));
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
+}
+
+#[test]
 fn a_paired_answer_survives_both_histories_but_not_a_new_pairing() -> Result<()> {
     let test = "server::geni_sessions::partners::far::tests::a_paired_answer_survives_both_histories_but_not_a_new_pairing";
     rehearse_with(test, surroundings, |root| {
@@ -594,6 +639,7 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     }
     pair.here.host.leading.partners.far.seen.insert(slot, saved);
     let task = Call::AssignTask {
+        goal: None,
         session: name(&key(laptop(), two)),
         text: "Do this".into(),
         id: "workspace".into(),

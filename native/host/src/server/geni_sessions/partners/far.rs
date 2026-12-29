@@ -266,13 +266,17 @@ impl Host {
     /// A computer with the same id can be another one: it was removed and
     /// paired again. `keeps` says that something here will depend on it.
     fn meets(&mut self, device: &str, joined: u64, keeps: bool) -> Result<()> {
+        let origin = self.reach_setup.mail_origin()?;
         let known = self.leading.partners.book.joined(device)?;
-        if known.is_some_and(|known| known != joined) {
+        if known.is_some()
+            && (known != Some(joined)
+                || self.leading.partners.book.origin(device)?.as_ref() != Some(&origin))
+        {
             self.partner_computer_left(device)?;
         }
         let book = &mut self.leading.partners.book;
         if keeps || book.knows(device)? {
-            book.join(device, joined)?;
+            book.join_from(device, joined, &origin)?;
         }
         Ok(())
     }
@@ -303,7 +307,10 @@ impl Host {
         };
         let joined = self.leading.partners.book.joined(device)?;
         let standing = self.reach_setup.standing().context(CANNOT_TELL)?;
-        Ok(standing.agent_computer(device, joined))
+        Ok(joined.is_some()
+            && standing.agent_computer(device, joined)
+            && self.leading.partners.book.origin(device)?.as_ref()
+                == Some(&self.reach_setup.mail_origin()?))
     }
 
     pub(super) fn no_answer_from(&mut self, party: &Party) -> Result<Option<String>> {
@@ -747,6 +754,7 @@ impl Host {
         wanted: &Wanted,
     ) -> Result<Option<(Work, Ask)>> {
         let there = |to: &Key| to.host.as_deref() == Some(computer.id.as_str());
+        let origin = self.reach_setup.mail_origin()?;
         let partners = &mut self.leading.partners;
         let told = partners.book.told()?;
         // An end goes first.
@@ -847,6 +855,7 @@ impl Host {
             .filter(|kept| {
                 let letter = &kept.letter;
                 there(&letter.to.key)
+                    && kept.origin.as_ref() == Some(&origin)
                     && kept.membership == Some(computer.joined)
                     && (letter.receipt == Receipt::Waiting
                         || letter.receipt == Receipt::Sending && !kept.ready
@@ -861,7 +870,11 @@ impl Host {
                 .book
                 .old_routes()?
                 .iter()
-                .filter(|route| there(&route.to.key) && route.membership == Some(computer.joined))
+                .filter(|route| {
+                    there(&route.to.key)
+                        && route.origin.as_ref() == Some(&origin)
+                        && route.membership == Some(computer.joined)
+                })
                 .map(|route| (&route.id, route.at)),
         );
         let messages: Vec<_> = follow_page(inquiries, queue.follow_offset)
@@ -877,7 +890,9 @@ impl Host {
             .filter(|kept| known.get(&kept.letter.id) != Some(&kept.letter.receipt))
             // Pending replies may be acknowledged well after the recent
             // conversation window, especially after a reconnect.
-            .filter(|kept| kept.membership == Some(computer.joined))
+            .filter(|kept| {
+                kept.origin.as_ref() == Some(&origin) && kept.membership == Some(computer.joined)
+            })
             .map(|kept| (kept.letter.id.clone(), kept.letter.receipt.clone()))
             .take(FOLLOWED)
             .collect();
@@ -1008,7 +1023,8 @@ impl Host {
                 && prior.text == letter.text
                 && previous.membership
                     == book.joined(letter.from.key.host.as_deref().context(UNKNOWN)?)?
-                && previous.membership.is_some(),
+                && previous.membership.is_some()
+                && previous.origin.as_ref() == Some(&self.reach_setup.mail_origin()?),
             UNKNOWN
         );
         Ok(Some(prior.receipt.clone()))
@@ -1049,7 +1065,12 @@ impl Host {
         if !self.still_allowed(&letter)? || !self.member_now(&letter.from.key)? {
             return Ok(unknown());
         }
-        if !self.endpoints_allowed(&first.from.key, &first.to.key, first.membership)? {
+        if !self.endpoints_allowed(
+            &first.from.key,
+            &first.to.key,
+            first.membership,
+            first.origin.as_deref(),
+        )? {
             return Ok(unknown());
         }
         self.leading.partners.book.confirm_arrival(&first.id)?;
@@ -1289,12 +1310,14 @@ impl Host {
         );
         self.settle_letters()?;
         let device = Some(visitor.device.as_str());
+        let origin = self.reach_setup.mail_origin()?;
         for (id, receipt) in known {
             let book = &mut self.leading.partners.book;
             let kept = book.letter(&id)?;
             let theirs = kept.is_some_and(|kept| {
                 let letter = &kept.letter;
                 letter.to.key.host.as_deref() == device
+                    && kept.origin.as_ref() == Some(&origin)
                     && kept.membership == Some(visitor.joined)
                     && letter.answers.is_some()
                     && matches!(letter.receipt, Receipt::Sending | Receipt::Waiting)
@@ -1319,7 +1342,12 @@ impl Host {
             } else if let Some(route) = self.leading.partners.book.old_route(id)?.cloned()
                 && route.from.key.host.as_deref() == device
                 && route.membership == Some(visitor.joined)
-                && self.endpoints_allowed(&route.from.key, &route.to.key, route.membership)?
+                && self.endpoints_allowed(
+                    &route.from.key,
+                    &route.to.key,
+                    route.membership,
+                    route.origin.as_deref(),
+                )?
             {
                 receipts.push((
                     id.clone(),

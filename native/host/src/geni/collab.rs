@@ -61,6 +61,8 @@ struct Rights {
     /// and paired again joined at another time.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     joined: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    origins: BTreeMap<String, String>,
 }
 
 /// A wake-up only asks the recipient to check its mailbox. It is independent
@@ -116,6 +118,9 @@ pub(crate) struct Kept {
     /// Zero and absent values are distinct for older books.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub membership: Option<u64>,
+    /// Local device, its enrollment, account and group when first queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// Why no answer to it can come in now, for the agent that asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_answer: Option<String>,
@@ -151,6 +156,9 @@ pub(crate) struct ReplyRoute {
     pub to: Party,
     pub own: String,
     pub membership: Option<u64>,
+    /// Local device, its enrollment, account and group when first queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub at: u64,
     pub received: bool,
 }
@@ -163,6 +171,7 @@ impl From<&Kept> for ReplyRoute {
             to: kept.letter.to.clone(),
             own: kept.own.clone(),
             membership: kept.membership,
+            origin: kept.origin.clone(),
             at: kept.letter.at,
             received: kept.letter.receipt == Receipt::Received,
         }
@@ -499,8 +508,15 @@ impl Book {
         Ok(self.rights()?.joined.clone().into_iter().collect())
     }
 
+    #[cfg(test)]
     pub fn join(&mut self, host: &str, at: u64) -> Result<()> {
-        if self.joined(host)? == Some(at) {
+        self.join_from(host, at, "fixture")
+    }
+    pub fn origin(&mut self, host: &str) -> Result<Option<String>> {
+        Ok(self.rights()?.origins.get(host).cloned())
+    }
+    pub fn join_from(&mut self, host: &str, at: u64, origin: &str) -> Result<()> {
+        if self.joined(host)? == Some(at) && self.origin(host)?.as_deref() == Some(origin) {
             return Ok(());
         }
         if self.all()?.change == 0 && self.rights()?.joined.is_empty() {
@@ -509,6 +525,7 @@ impl Book {
         }
         let mut rights = self.rights()?.clone();
         rights.joined.insert(host.to_owned(), at);
+        rights.origins.insert(host.to_owned(), origin.into());
         self.keep_rights(rights)
     }
 
@@ -534,6 +551,7 @@ impl Book {
                 .retain(|grant| !there(&grant.from.key) && !there(&grant.to.key));
             rights.told.retain(|told| !there(&told.to));
             rights.joined.remove(host);
+            rights.origins.remove(host);
             self.keep_rights(rights)?;
         }
         self.recount(|all| {
@@ -730,6 +748,10 @@ impl Book {
             .host
             .as_deref()
             .or(letter.to.key.host.as_deref());
+        let origin = match remote {
+            Some(host) => self.origin(host)?,
+            None => None,
+        };
         let membership = match remote {
             Some(device) => self.joined(device)?,
             None => None,
@@ -750,6 +772,7 @@ impl Book {
             offered: false,
             wake,
             membership,
+            origin,
             no_answer: None,
         });
         while all.letters.len() > LETTERS {
