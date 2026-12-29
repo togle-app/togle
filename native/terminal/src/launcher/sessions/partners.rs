@@ -112,6 +112,10 @@ impl Partners {
         self.held.iter().map(|letter| (shows(letter), letter))
     }
 
+    pub(in crate::launcher) fn pending_mail(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
+        self.unread.iter().copied()
+    }
+
     pub(in crate::launcher) fn unread(&self, session: u64) -> usize {
         self.unread
             .iter()

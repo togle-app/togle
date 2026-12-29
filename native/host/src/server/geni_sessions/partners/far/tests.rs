@@ -670,6 +670,25 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     (one, two)
 }
 
+#[test]
+fn every_pending_request_and_reply_gets_a_turn() {
+    for pending in [0, 1, 16, 32, 64] {
+        for recent in [1, 32, 97] {
+            let total = pending + recent;
+            let mut seen = vec![false; total];
+            let mut offset = 0;
+            for _ in 0..total.div_ceil(FOLLOWED) {
+                let page = follow_page((0..total).collect(), offset).collect::<Vec<_>>();
+                offset += page.len();
+                for id in page {
+                    seen[id] = true;
+                }
+            }
+            assert!(seen.into_iter().all(|visited| visited));
+        }
+    }
+}
+
 fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
     // The request itself is lost.
     pair.line = Line::LosesRequests;
@@ -683,6 +702,53 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
         Receipt::Sending
     );
     assert!(!everything(&mut pair.there, two).contains("Lost on the way"));
+
+    // A weekend offline does not expire the ID. Restart with an uncertain
+    // send. A missing status in an older peer's response is not permission.
+    let book = &mut pair.here.host.leading.partners.book;
+    book.edit(&first.message, |kept| kept.letter.at = 1)
+        .unwrap();
+    *book = crate::geni::collab::Book::new(book.root());
+    assert!(!book.letter(&first.message).unwrap().unwrap().ready);
+    let follow = Work::Follow {
+        messages: vec![first.message.clone()],
+        answers: vec![],
+    };
+    let omitted = FarSays::Followed {
+        receipts: vec![],
+        absent: vec![],
+        answers: vec![],
+    };
+    pair.here
+        .host
+        .worked(laptop(), follow, Heard::Says(omitted))
+        .unwrap();
+    assert!(
+        !pair
+            .here
+            .host
+            .leading
+            .partners
+            .book
+            .letter(&first.message)
+            .unwrap()
+            .unwrap()
+            .ready
+    );
+    // Only an explicit negative from the same receiver can rearm the ID.
+    pair.line = Line::Works;
+    pair.until("receiver checked its ID ledger", |pair| {
+        pair.hurry();
+        pair.here
+            .host
+            .leading
+            .partners
+            .book
+            .letter(&first.message)
+            .unwrap()
+            .unwrap()
+            .ready
+    });
 
     // The other computer took it, and nobody here knows that.
     pair.line = Line::LosesAnswers;
@@ -700,6 +766,9 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
         receipt(&mut pair.here, one, &first.message),
         Receipt::Sending
     );
+    let book = &mut pair.here.host.leading.partners.book;
+    *book = crate::geni::collab::Book::new(book.root());
+    assert!(!book.letter(&first.message).unwrap().unwrap().ready);
     let wait = pair.here.host.leading.partners.far.queues[laptop()].next;
     assert!(wait.unwrap() > Instant::now() + Duration::from_secs(4));
     pair.hurry();
@@ -727,6 +796,25 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
 
 fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     let asked = gone(pair.send(one, two, "Which tests failed?", "ask-1"));
+    pair.until("waiting before disconnection", |pair| {
+        pair.hurry();
+        receipt(&mut pair.here, one, &asked.message) == Receipt::Waiting
+    });
+    pair.here
+        .host
+        .leading
+        .partners
+        .book
+        .edit(&asked.message, |kept| kept.letter.at = 1)
+        .unwrap();
+    pair.line = Line::LosesRequests;
+    pair.hurry();
+    pair.turn();
+    assert_eq!(
+        receipt(&mut pair.here, one, &asked.message),
+        Receipt::Waiting
+    );
+    pair.line = Line::Works;
     pair.until("the question", |pair| {
         pair.hurry();
         check_when_waiting(&mut pair.there, two, &asked.message);
@@ -752,8 +840,10 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
         &shared.as_ref().unwrap().join("elsewhere"),
     ));
     let restricted = pair.there.host.serve_partner(&pair.visitor, read());
-    assert!(matches!(restricted, FarSays::Followed { receipts, answers }
-        if receipts.len() == 1 && answers.len() == 1));
+    assert!(
+        matches!(restricted, FarSays::Followed { receipts, answers, .. }
+        if receipts.len() == 1 && answers.len() == 1)
+    );
     pair.visitor.folder = shared;
     pair.visitor.terminal = false;
     let restricted = pair.there.host.serve_partner(&pair.visitor, read());
@@ -1026,7 +1116,7 @@ fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64
     assert!(!everything(&mut pair.there, two).contains("Push it to main"));
 
     // The other computer notes a message before its agent gets a word.
-    let lost = unsaved(&mut pair.there, |there| {
+    let request = {
         let party = |key, title: &str| Party {
             key,
             title: title.into(),
@@ -1045,12 +1135,89 @@ fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64
             only_receipt: false,
             receipt: Receipt::Sending,
         };
-        let letter = Box::new(letter);
-        there
+        letter
+    };
+    let deliver = |there: &mut Desk, letter: Letter| {
+        there.host.serve_partner(
+            &pair.visitor,
+            Ask::Deliver {
+                letter: Box::new(letter),
+            },
+        )
+    };
+    let lost = unsaved(&mut pair.there, |there| deliver(there, request.clone()));
+    assert_eq!(
+        lost,
+        FarSays::Receipt {
+            receipt: Receipt::Sending
+        }
+    );
+    assert!(
+        pair.there
             .host
-            .serve_partner(&pair.visitor, Ask::Deliver { letter })
-    });
-    assert!(matches!(lost, FarSays::Refused { .. }), "{lost:?}");
+            .leading
+            .partners
+            .book
+            .letter(&request.id)
+            .unwrap()
+            .is_none()
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            deliver(&mut pair.there, request.clone()),
+            FarSays::Receipt {
+                receipt: Receipt::Waiting
+            }
+        );
+    }
+    let mut redirected = request.clone();
+    redirected.to.key.session += 1;
+    let mut rewritten = request.clone();
+    rewritten.text = "Different work".to_owned();
+    for changed in [redirected, rewritten] {
+        assert!(matches!(
+            deliver(&mut pair.there, changed),
+            FarSays::Refused { .. }
+        ));
+    }
+    let Answer::Messages {
+        received, cursor, ..
+    } = pair.there.host.check_mail(two, None).unwrap()
+    else {
+        panic!("Missing first offer")
+    };
+    assert_eq!(
+        received
+            .iter()
+            .filter(|got| got.new && got.message == request.id)
+            .count(),
+        1
+    );
+    assert_eq!(
+        deliver(&mut pair.there, request.clone()),
+        FarSays::Receipt {
+            receipt: Receipt::Waiting
+        }
+    );
+    let Answer::Messages { received, .. } = pair.there.host.check_mail(two, Some(cursor)).unwrap()
+    else {
+        panic!("Missing pending offer")
+    };
+    assert!(
+        received
+            .iter()
+            .any(|got| got.message == request.id && got.text.is_empty() && !got.new)
+    );
+    pair.there
+        .host
+        .resolve_mail(two, &request.id, false)
+        .unwrap();
+    assert_eq!(
+        deliver(&mut pair.there, request),
+        FarSays::Receipt {
+            receipt: Receipt::Received
+        }
+    );
     assert!(!everything(&mut pair.there, two).contains("Nobody noted this"));
 }
 

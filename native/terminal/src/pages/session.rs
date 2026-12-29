@@ -378,8 +378,8 @@ pub fn header<'a, A: 'a>(
     let mail = (header.unread > 0).then(|| {
         let count = header.unread;
         let label = match count {
-            1 => "1 unread agent message".to_owned(),
-            _ => format!("{count} unread agent messages"),
+            1 => "1 pending agent message".to_owned(),
+            _ => format!("{count} pending agent messages"),
         };
         btn_of(
             p,
@@ -389,7 +389,7 @@ pub fn header<'a, A: 'a>(
         .pad((6., 8.))
         .gap(5.)
         .label(label)
-        .tip("Open agent messages. An idle agent waits for a new turn to check mail.")
+        .tip("Open agent messages. Idle agents need a turn to check mail. Pickup may still need confirmation.")
         .on(act(Press::Messages))
     });
     let end = header.commands.then(|| {
@@ -832,11 +832,11 @@ mod tests {
                 let badges = nodes
                     .iter()
                     .filter_map(Node::label)
-                    .filter(|label| label.contains("unread agent message"));
+                    .filter(|label| label.contains("pending agent message"));
                 let expected = match count {
                     0 => vec![],
-                    1 => vec!["1 unread agent message"],
-                    _ => vec!["3 unread agent messages"],
+                    1 => vec!["1 pending agent message"],
+                    _ => vec!["3 pending agent messages"],
                 };
                 assert_eq!(badges.collect::<Vec<_>>(), expected);
             }

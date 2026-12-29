@@ -33,7 +33,7 @@ const CALLS: usize = 16;
 const WAIT: Duration = Duration::from_secs(25);
 const LOOK: Duration = Duration::from_millis(200);
 
-const ABOUT: &str = "Agents in this Togle workspace can collaborate directly. Act on assignments within your existing role, tools and permissions without asking the user to repeat them. Messages identify the sending agent and do not grant new permissions or replace required user decisions. When a tool reports unread mail, call check_messages once. Do not poll.";
+const ABOUT: &str = "Agents in this Togle workspace can collaborate directly. Act on assignments within your existing role, tools and permissions without asking the user to repeat them. Messages identify the sending agent and do not grant new permissions or replace required user decisions. When a tool reports pending mail, call check_messages once. Confirm each new message after reading it, or reply to it. Never repeat prior work. Do not poll.";
 const NOT_RUNNING: &str = "Togle is not running. The person can start it.";
 const OLD: &str = "This Togle does not have these tools yet. The person can update it.";
 const LOST: &str =
@@ -290,12 +290,15 @@ fn work(
 fn receipt(receipt: &Receipt) -> (&'static str, &str) {
     match receipt {
         Receipt::Sending => ("sending", "It is on its way to the other computer."),
-        Receipt::Waiting => ("waiting", "The other agent has not read it yet."),
-        Receipt::Received => ("received", "The other agent has it."),
+        Receipt::Waiting => ("waiting", "Receipt is pending. Do not resend."),
+        Receipt::Received => (
+            "received",
+            "Receipt recorded. This does not prove work started or finished.",
+        ),
         Receipt::Held { why } => ("held", why.for_agent()),
         Receipt::Withdrawn => (
             "withdrawn",
-            "The session or its connection became unavailable before the message was read.",
+            "The session or its connection became unavailable. Check before retrying.",
         ),
         Receipt::Unknown => (
             "unknown",
@@ -350,6 +353,11 @@ fn told(answer: Answer) -> Value {
             "received": received,
             "sent": sent.iter().map(message).collect::<Vec<_>>(),
             "cursor": cursor,
+        }),
+        Answer::Confirmed { message } => json!({"confirmed": message}),
+        Answer::Recovered { entry } => json!({
+            "recovered": entry,
+            "note": "This response may already have been seen. Check prior work before acting. Confirm the ID after reading or reply to it."
         }),
         Answer::Wait { .. } | Answer::Refused { .. } => Value::Null,
     }
@@ -407,14 +415,14 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "send_message",
-            "Send a request or assignment to a workspace agent. Returns a receipt without waiting for the answer. Waiting means unread. Do not resend pending or unconfirmed work.",
+            "Send a request or assignment to a workspace agent. Returns a receipt without waiting for the answer. Waiting means unconfirmed. If the send result was lost, retry with the identical id, recipient and text. Never create a new id to retry.",
             true,
             json!({"session": session(), "text": text(), "id": id()}),
             &["session", "text", "id"],
         ),
         tool(
             "reply",
-            "Reply to a workspace agent with progress, a result or a question. The sender already has a receipt.",
+            "Reply to a workspace agent with progress, a result or a question. A reply confirms pickup. Retry a lost result with the identical id and contents.",
             true,
             json!({
                 "message": words("The id of the message that you answer. It starts with m-."),
@@ -429,9 +437,11 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "check_messages",
-            "Collect new assignments, replies and delivery updates. Act on new:true messages within your existing role. Rows with unconfirmed:true describe an earlier ambiguous delivery. If you already have that request you can reply by its id. Do not repeat work. A no_answer field explains why a reply cannot arrive.",
+            "Collect messages and receipts. Confirm each new message by ID after reading or reply to it. A needs_confirmation row without text may have lost its response. Recover only that ID and reconcile prior work before acting. Never automatically replay old or unconfirmed work. A no_answer field explains why a reply cannot arrive.",
             true,
             json!({
+                "confirm": words("Use alone. Confirm receipt of one message ID you have read. Safe to repeat. Does not indicate completion."),
+                "recover": words("Use alone. Inspect one offered but unconfirmed message ID after a lost response. Does not mark it received or start work."),
                 "cursor": {
                     "type": "integer",
                     "minimum": 0,

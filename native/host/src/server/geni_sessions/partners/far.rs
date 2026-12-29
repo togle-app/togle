@@ -3,8 +3,8 @@
 //! record, whatever the asking computer says.
 //!
 //! The connection also carries terminals and lists. So one computer gets one
-//! request at a time and a second between two of them. A message that got no
-//! answer goes out again with the same id, and its computer takes it once.
+//! request at a time and a second between two of them. Reconcile an uncertain
+//! send by its durable ID before authorizing another attempt.
 #[cfg(test)]
 use super::wire;
 use super::{
@@ -32,10 +32,6 @@ const KEPT: Duration = Duration::from_secs(60);
 const OPEN: usize = 8;
 /// How long the last list of a computer still counts.
 const FRESH: Duration = Duration::from_secs(10);
-/// A message that nobody confirmed in this time has an unknown end.
-const GIVES_UP: u64 = 24 * 60 * 60 * 1_000;
-/// How long the answers to a message are looked for.
-const ANSWERS_COME: u64 = 6 * 60 * 60 * 1_000;
 /// Messages that one request asks about.
 const FOLLOWED: usize = 32;
 /// The bytes of the answers in one reply. A relay takes 256 KiB, and the
@@ -109,6 +105,14 @@ enum Work {
         messages: Vec<String>,
         answers: Vec<(String, Receipt)>,
     },
+}
+
+fn follow_page<T>(mut ids: Vec<T>, offset: usize) -> impl Iterator<Item = T> {
+    if !ids.is_empty() {
+        let start = offset % ids.len();
+        ids.rotate_left(start);
+    }
+    ids.into_iter().take(FOLLOWED)
 }
 
 /// The one request that a computer has open, and when the next one may go.
@@ -234,6 +238,7 @@ impl Host {
                 let receipt = match kept.letter.receipt {
                     // It may still go in there, and nobody will say so.
                     Receipt::Waiting => Receipt::Unknown,
+                    Receipt::Sending if !kept.ready => Receipt::Unknown,
                     _ => Receipt::Withdrawn,
                 };
                 book.settle(&kept.letter.id, receipt)?;
@@ -316,7 +321,6 @@ impl Host {
     /// Tells the sessions here when no answer to their messages can come in
     /// any more, and when one can again.
     pub(super) fn check_answers(&mut self) -> Result<()> {
-        let now = now_millis();
         let letters = self.leading.partners.book.letters()?.clone();
         let mut computers = BTreeMap::new();
         for kept in &letters {
@@ -325,8 +329,7 @@ impl Host {
                 continue;
             };
             let waits = !letter.only_receipt
-                && (letter.receipt.open() || letter.receipt == Receipt::Received)
-                && now.saturating_sub(letter.at) < ANSWERS_COME;
+                && (letter.receipt.open() || letter.receipt == Receipt::Received);
             let answered = |other: &Kept| {
                 let came = other.letter.receipt.open() || other.letter.receipt == Receipt::Received;
                 came && other.letter.answers.as_ref() == Some(&letter.id)
@@ -623,14 +626,13 @@ impl Host {
         let far_letters = book.letters()?.iter().any(|kept| {
             kept.letter.to.key.host.is_some() && kept.letter.receipt != Receipt::Withdrawn
         });
-        let now = now_millis();
-        let awaiting_reply = book.old_routes()?.iter().any(|route| {
-            route.to.key.host.is_some() && now.saturating_sub(route.at) < ANSWERS_COME
-        });
+        let awaiting_reply = book
+            .old_routes()?
+            .iter()
+            .any(|route| route.to.key.host.is_some());
         if wanted.is_empty() && !far_letters && !awaiting_reply && book.told()?.is_empty() {
             return Ok(());
         }
-        self.end_old()?;
         let computers = self.computers();
         // A person at the other computer can allow it alone. Its answer comes
         // in only from the computer that joined before the question went out.
@@ -708,7 +710,18 @@ impl Host {
                 queue.deliveries = 0;
                 queue.follow_offset = queue.follow_offset.wrapping_add(messages.len());
             }
-            Work::Deliver { .. } => queue.deliveries = queue.deliveries.saturating_add(1),
+            Work::Deliver { letter, .. } => {
+                // Record the attempt before transport. A crash or a silent
+                // peer can only lead to an ID inquiry, never a blind resend.
+                ensure!(
+                    self.leading
+                        .partners
+                        .book
+                        .edit(letter, |kept| kept.ready = false)?,
+                    "Message is no longer ready."
+                );
+                queue.deliveries = queue.deliveries.saturating_add(1);
+            }
             Work::Allow { .. } => {}
         }
         match self.ask_far(computer, ask) {
@@ -786,6 +799,7 @@ impl Host {
         for kept in &letters {
             let letter = &kept.letter;
             if letter.receipt != Receipt::Sending
+                || !kept.ready
                 || !there(&letter.to.key)
                 || queue.full_until.contains_key(&letter.to.key.session)
             {
@@ -817,48 +831,32 @@ impl Host {
         // What waits there, and what may still be answered.
         let now = now_millis();
         let mut newest = 0;
-        let (pending, recent): (Vec<_>, Vec<_>) = letters
+        // Rotate a single ring of unresolved sends, waiting receipts and
+        // retained reply routes. A full pending page cannot starve replies.
+        let mut inquiries: Vec<_> = letters
             .iter()
             .rev()
             .filter(|kept| {
-                there(&kept.letter.to.key)
-                    && kept.membership.is_none_or(|was| was == computer.joined)
+                let letter = &kept.letter;
+                there(&letter.to.key)
+                    && kept.membership == Some(computer.joined)
+                    && (letter.receipt == Receipt::Waiting
+                        || letter.receipt == Receipt::Sending && !kept.ready
+                        || matches!(letter.receipt, Receipt::Received | Receipt::Unknown)
+                            && !letter.only_receipt)
             })
-            .map(|kept| &kept.letter)
-            .filter(|letter| {
-                letter.receipt == Receipt::Waiting
-                    || (matches!(letter.receipt, Receipt::Received | Receipt::Unknown)
-                        && !letter.only_receipt
-                        && now.saturating_sub(letter.at) < ANSWERS_COME)
-            })
-            .partition(|letter| letter.receipt == Receipt::Waiting);
-        // One-way connections rely on the original sender polling for replies.
-        // A busy conversation must not end that poll for an unrelated request.
-        let mut pending: Vec<_> = pending.into_iter().map(|row| (&row.id, row.at)).collect();
-        let mut recent: Vec<_> = recent.into_iter().map(|row| (&row.id, row.at)).collect();
-        recent.extend(
+            .map(|kept| (&kept.letter.id, kept.letter.at))
+            .collect();
+        inquiries.extend(
             self.leading
                 .partners
                 .book
                 .old_routes()?
                 .iter()
-                .filter(|route| {
-                    there(&route.to.key)
-                        && route.membership == Some(computer.joined)
-                        && now.saturating_sub(route.at) < ANSWERS_COME
-                })
+                .filter(|route| there(&route.to.key) && route.membership == Some(computer.joined))
                 .map(|route| (&route.id, route.at)),
         );
-        for rows in [&mut pending, &mut recent] {
-            if !rows.is_empty() {
-                let start = queue.follow_offset % rows.len();
-                rows.rotate_left(start);
-            }
-        }
-        let messages: Vec<_> = pending
-            .into_iter()
-            .chain(recent)
-            .take(FOLLOWED)
+        let messages: Vec<_> = follow_page(inquiries, queue.follow_offset)
             .map(|(id, at)| {
                 newest = newest.max(at);
                 id.clone()
@@ -869,7 +867,9 @@ impl Host {
             .iter()
             .filter(|kept| there(&kept.letter.from.key) && kept.letter.answers.is_some())
             .filter(|kept| known.get(&kept.letter.id) != Some(&kept.letter.receipt))
-            .filter(|kept| now.saturating_sub(kept.letter.at) < ANSWERS_COME)
+            // Pending replies may be acknowledged well after the recent
+            // conversation window, especially after a reconnect.
+            .filter(|kept| kept.membership == Some(computer.joined))
             .map(|kept| (kept.letter.id.clone(), kept.letter.receipt.clone()))
             .take(FOLLOWED)
             .collect();
@@ -894,8 +894,7 @@ impl Host {
         )))
     }
 
-    /// Takes the answer to a background request. No answer never counts as
-    /// one: the same request goes out again.
+    /// A lost response leaves the durable send pending for reconciliation.
     fn worked(&mut self, host: &str, work: Work, heard: Heard) -> Result<()> {
         let partners = &mut self.leading.partners;
         match (work, heard) {
@@ -915,7 +914,14 @@ impl Host {
                 }
             }
             (Work::Deliver { letter, .. }, Heard::Says(FarSays::Receipt { receipt })) => {
-                if receipt != Receipt::Sending {
+                if receipt == Receipt::Sending {
+                    // The receiver explicitly declined admission for now.
+                    partners.book.edit(&letter, |kept| {
+                        if kept.letter.receipt == Receipt::Sending {
+                            kept.ready = true;
+                        }
+                    })?;
+                } else {
                     partners.book.settle(&letter, receipt)?;
                 }
             }
@@ -932,6 +938,7 @@ impl Host {
                 Work::Follow { messages, answers },
                 Heard::Says(FarSays::Followed {
                     receipts,
+                    absent,
                     answers: came,
                 }),
             ) => {
@@ -941,7 +948,20 @@ impl Host {
                     let receipt = match known {
                         Some((_, Receipt::Sending | Receipt::Held { .. })) => continue,
                         Some((_, receipt)) => receipt.clone(),
-                        None => Receipt::Unknown,
+                        None => {
+                            // Silence, omitted rows and an expired dedup window
+                            // prove nothing. Only an intact ledger can rearm.
+                            if absent.contains(id) {
+                                partners.book.edit(id, |kept| {
+                                    if kept.letter.receipt == Receipt::Sending
+                                        && kept.letter.to.key.host.as_deref() == Some(host)
+                                    {
+                                        kept.ready = true;
+                                    }
+                                })?;
+                            }
+                            continue;
+                        }
                     };
                     if receipt == Receipt::Received {
                         partners.book.confirm_arrival(id)?;
@@ -964,6 +984,28 @@ impl Host {
         Ok(())
     }
 
+    /// A retry must be the same immutable envelope in the same enrollment.
+    /// Locally resolved titles, clocks and current receipt may differ.
+    fn prior_delivery(&mut self, letter: &Letter) -> Result<Option<Receipt>> {
+        let book = &mut self.leading.partners.book;
+        let Some(previous) = book.letter(&letter.id)?.cloned() else {
+            return Ok(None);
+        };
+        let prior = &previous.letter;
+        ensure!(
+            prior.from.key == letter.from.key
+                && prior.to.key == letter.to.key
+                && prior.answers == letter.answers
+                && prior.only_receipt == letter.only_receipt
+                && prior.text == letter.text
+                && previous.membership
+                    == book.joined(letter.from.key.host.as_deref().context(UNKNOWN)?)?
+                && previous.membership.is_some(),
+            UNKNOWN
+        );
+        Ok(Some(prior.receipt.clone()))
+    }
+
     /// An answer that another computer kept for a session here.
     fn take_answer(
         &mut self,
@@ -971,19 +1013,12 @@ impl Host {
         mut letter: Letter,
         terminal: Option<bool>,
     ) -> Result<Receipt> {
-        let book = &mut self.leading.partners.book;
         letter.from.key.host = Some(host.to_owned());
         letter.to.key.host = None;
-        if let Some(kept) = book.letter(&letter.id)? {
-            // The sender of the known one is the same computer, or nobody
-            // learns anything.
-            let same = kept.letter.from.key == letter.from.key;
-            return Ok(if same {
-                kept.letter.receipt.clone()
-            } else {
-                Receipt::Unknown
-            });
+        if let Some(receipt) = self.prior_delivery(&letter)? {
+            return Ok(receipt);
         }
+        let book = &mut self.leading.partners.book;
         let id = letter.answers.as_deref().unwrap_or_default();
         let first = if let Some(kept) = book.letter(id)? {
             let eligible = !kept.letter.only_receipt
@@ -1054,42 +1089,23 @@ impl Host {
             });
         }
         letter.at = now_millis();
-        if !can_type || letter.only_receipt {
-            // No write access? The agent can still read this through its
-            // authenticated tool. Never forward these words to a terminal.
-            letter.receipt = Receipt::Waiting;
-            self.leading.partners.book.add_to_inbox(letter, "")?;
-            return Ok(Receipt::Waiting);
-        }
-        if self.leading.partners.book.full(&letter.to.key)? {
-            // The originating computer already accepted this message.
-            // Leave it there and let that computer retry this exact ID.
-            return Ok(Receipt::Sending);
-        }
         letter.receipt = Receipt::Waiting;
-        self.leading
-            .partners
-            .book
-            .add_for_tool(letter, "", super::Wake::Quiet)?;
-        Ok(Receipt::Waiting)
-    }
-
-    /// Nobody confirmed these for a day.
-    fn end_old(&mut self) -> Result<()> {
-        let now = now_millis();
-        let letters = self.leading.partners.book.letters()?.iter();
-        let old: Vec<String> = letters
-            .filter(|kept| {
-                kept.letter.to.key.host.is_some()
-                    && matches!(kept.letter.receipt, Receipt::Sending | Receipt::Waiting)
-                    && now.saturating_sub(kept.letter.at) > GIVES_UP
-            })
-            .map(|kept| kept.letter.id.clone())
-            .collect();
-        for id in old {
-            self.leading.partners.book.settle(&id, Receipt::Unknown)?;
-        }
-        Ok(())
+        let book = &mut self.leading.partners.book;
+        let stored = if !can_type || letter.only_receipt {
+            book.add_to_inbox(letter, "")
+        } else {
+            if book.full(&letter.to.key)? {
+                return Ok(Receipt::Sending);
+            }
+            book.add_for_tool(letter, "", super::Wake::Quiet)
+        };
+        // Until the receiver commits, the sender still owns the durable
+        // copy. Back off and retry the same ID, just as for a full mailbox.
+        Ok(if stored.is_ok() {
+            Receipt::Waiting
+        } else {
+            Receipt::Sending
+        })
     }
 
     /// Whether a paired computer may know about a session here.
@@ -1236,9 +1252,8 @@ impl Host {
             return says(self.take_answer(&visitor.device, letter, Some(can_type))?);
         }
         let to = letter.to.key.session;
-        if let Some(kept) = self.leading.partners.book.letter(&letter.id)? {
-            ensure!(kept.letter.from.key == letter.from.key, UNKNOWN);
-            return says(kept.letter.receipt.clone());
+        if let Some(receipt) = self.prior_delivery(&letter)? {
+            return says(receipt);
         }
         let groups = self.groups.read()?.clone();
         ensure!(
@@ -1268,6 +1283,7 @@ impl Host {
             let theirs = kept.is_some_and(|kept| {
                 let letter = &kept.letter;
                 letter.to.key.host.as_deref() == device
+                    && kept.membership == Some(visitor.joined)
                     && letter.answers.is_some()
                     && matches!(letter.receipt, Receipt::Sending | Receipt::Waiting)
             });
@@ -1277,6 +1293,7 @@ impl Host {
         }
         let letters = self.leading.partners.book.letters()?.clone();
         let mut receipts = Vec::new();
+        let mut absent = Vec::new();
         let mut answers = Vec::new();
         let mut size = 0;
         for id in messages {
@@ -1300,6 +1317,8 @@ impl Host {
                         Receipt::Unknown
                     },
                 ));
+            } else if self.leading.partners.book.definitely_absent(id)? {
+                absent.push(id.clone());
             }
         }
         for kept in &letters {
@@ -1322,7 +1341,11 @@ impl Host {
             going.to.key.host = None;
             answers.push(going);
         }
-        Ok(FarSays::Followed { receipts, answers })
+        Ok(FarSays::Followed {
+            receipts,
+            absent,
+            answers,
+        })
     }
 }
 

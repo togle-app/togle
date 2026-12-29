@@ -75,6 +75,11 @@ pub enum Call {
     CheckMessages {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u64>,
+        /// Explicit, single-message operations never collect unrelated work.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recover: Option<String>,
     },
     /// Asks again for an answer that another computer still has to give.
     Wait {
@@ -178,7 +183,7 @@ pub enum Receipt {
     Sending,
     /// It waits until the other session can read it.
     Waiting,
-    /// It stands in the history of the other session, or a tool showed it.
+    /// Confirmed by the recipient. Older hosts also used this for tool pickup.
     Received,
     /// A person has to let it go on.
     Held { why: Hold },
@@ -200,10 +205,10 @@ impl Receipt {
     pub fn words(&self) -> &str {
         match self {
             Self::Sending => "On its way",
-            Self::Waiting => "Waits to be read",
+            Self::Waiting => "Awaiting confirmation",
             Self::Received => "Received",
             Self::Held { .. } => "Waits for you",
-            Self::Withdrawn => "Withdrawn before it was read",
+            Self::Withdrawn => "Withdrawn",
             Self::Unknown => "Unknown. Check that session",
             Self::Refused { .. } => "Not sent",
         }
@@ -277,6 +282,9 @@ pub struct Got {
     pub only_receipt: bool,
     /// It has not come into the chat, and it will not come there any more.
     pub new: bool,
+    /// The response was prepared but the recipient has not acknowledged it.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub needs_confirmation: bool,
     /// An older host cannot tell if the prompt took this message. The entry
     /// contains metadata only and must not start a turn.
     #[serde(default, skip_serializing_if = "crate::is_false")]
@@ -301,6 +309,12 @@ pub enum Answer {
         sent: Vec<Sent>,
         received: Vec<Got>,
         cursor: u64,
+    },
+    Confirmed {
+        message: String,
+    },
+    Recovered {
+        entry: Got,
     },
     /// Another computer has to answer first.
     Wait {
@@ -585,6 +599,10 @@ pub enum FarSays {
     },
     Followed {
         receipts: Vec<(String, Receipt)>,
+        /// Only an explicit negative result from an intact ID ledger may
+        /// authorize a previously attempted send. Older peers omit this.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        absent: Vec<String>,
         answers: Vec<Letter>,
     },
     Done,
@@ -611,8 +629,14 @@ impl FarSays {
             Self::Receipt { receipt: known } => {
                 !matches!(known, Receipt::Held { .. }) && receipt(known)
             }
-            Self::Followed { receipts, answers } => {
-                receipts.len() <= 64
+            Self::Followed {
+                receipts,
+                absent,
+                answers,
+            } => {
+                absent.len() <= 64
+                    && absent.iter().all(|id| message_id(id))
+                    && receipts.len() <= 64
                     && receipts
                         .iter()
                         .all(|(id, known)| message_id(id) && receipt(known))

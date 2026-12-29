@@ -97,6 +97,7 @@ fn workspace_messages_are_separate_from_private_progress() -> Result<()> {
         geni_links_manage_work_and_progress_only(&mut desk, one);
         a_coordinator_link_and_an_independent_reverse_grant(&mut desk);
         long_exchanges_have_no_turn_limit(&mut desk, one, two);
+        lost_tool_responses_are_recoverable(&mut desk, one, two)?;
         new_agents_start_without_the_tools(&mut desk, one, two);
         a_deleted_session_is_like_none(&mut desk, one, two)?;
         a_new_host_knows_what_was_sent(desk, root)?;
@@ -153,8 +154,22 @@ pub(super) fn gone(answer: Answer) -> Sent {
 }
 
 pub(super) fn mail(desk: &mut Desk, me: u64) -> (Vec<Sent>, Vec<Got>) {
-    match tool(desk, me, Call::CheckMessages { cursor: None }) {
-        Answer::Messages { sent, received, .. } => (sent, received),
+    // Simulate a client that actually received the response. Tests for
+    // dropped responses call check_mail directly and skip this step.
+    let check = Call::CheckMessages {
+        cursor: None,
+        confirm: None,
+        recover: None,
+    };
+    match tool(desk, me, check) {
+        Answer::Messages { sent, received, .. } => {
+            for got in received.iter().filter(|got| got.new) {
+                assert!(got.needs_confirmation);
+                let answer = desk.host.resolve_mail(me, &got.message, false).unwrap();
+                assert!(matches!(answer, Answer::Confirmed { message } if message == got.message));
+            }
+            (sent, received)
+        }
         other => panic!("Expected messages, got {other:?}"),
     }
 }
@@ -479,6 +494,8 @@ fn ambiguous_delivery_can_be_answered_only_by_the_recipient(desk: &mut Desk, one
         .find(|row| row.message == sent.message)
         .unwrap();
     assert!(!ambiguous.new && ambiguous.unconfirmed && ambiguous.text.is_empty());
+    assert!(desk.host.resolve_mail(two, &sent.message, true).is_err());
+    assert!(desk.host.resolve_mail(two, &sent.message, false).is_err());
     let other = agent(desk);
     assert_eq!(
         no(reply(
@@ -567,6 +584,67 @@ fn nothing_is_typed_that_is_not_noted(desk: &mut Desk, one: u64, two: u64) {
         .next_step(&Key::here(one), &Key::here(two))
         .unwrap();
     assert_eq!(saved.0, before + 1);
+}
+
+fn lost_tool_responses_are_recoverable(desk: &mut Desk, one: u64, two: u64) -> Result<()> {
+    let first = gone(send(desk, one, two, "One request", "lost-response"));
+    let second = gone(send(desk, one, two, "Independent", "second-response"));
+    let ids = [&first.message, &second.message];
+    assert!(desk.host.resolve_mail(two, ids[0], false).is_err());
+    assert!(unsaved(desk, |desk| desk.host.check_mail(two, None)).is_err());
+    for id in ids {
+        let kept = desk.host.leading.partners.book.letter(id)?.unwrap();
+        assert!(!kept.offered && kept.letter.receipt == Receipt::Waiting);
+    }
+    // Drop a successful response before the CLI sees it. Reopen the on-disk
+    // record with no in-memory knowledge of which letters were offered.
+    let Answer::Messages {
+        received, cursor, ..
+    } = desk.host.check_mail(two, None)?
+    else {
+        bail!("No offers")
+    };
+    assert_eq!(received.iter().filter(|row| row.new).count(), 2);
+    let root = desk.host.leading.partners.book.root().to_owned();
+    desk.host.leading.partners.book = Book::new(&root);
+    for id in ids {
+        assert_eq!(receipt(desk, one, id), Receipt::Waiting);
+        assert!(desk.host.resolve_mail(one, id, true).is_err());
+        assert!(desk.host.resolve_mail(one, id, false).is_err());
+    }
+    let Answer::Messages { received, .. } = desk.host.check_mail(two, Some(cursor))? else {
+        bail!("Lost pending IDs")
+    };
+    assert_eq!(received.len(), 2);
+    assert!(
+        received.iter().all(|row| !row.new
+            && row.needs_confirmation
+            && row.unconfirmed
+            && row.text.is_empty())
+    );
+    for _ in 0..2 {
+        let Answer::Recovered { entry } = desk.host.resolve_mail(two, ids[0], true)? else {
+            bail!("Missing recovery")
+        };
+        assert!(!entry.new && entry.needs_confirmation && entry.text == "One request");
+    }
+    assert!(unsaved(desk, |desk| desk.host.resolve_mail(two, ids[0], false)).is_err());
+    assert_eq!(receipt(desk, one, ids[0]), Receipt::Waiting);
+    desk.host.resolve_mail(two, ids[0], false)?;
+    desk.host.leading.partners.book = Book::new(&root);
+    desk.host.resolve_mail(two, ids[0], false)?;
+    assert!(desk.host.resolve_mail(two, ids[0], true).is_err());
+    assert_eq!(receipt(desk, one, ids[0]), Receipt::Received);
+    assert_eq!(receipt(desk, one, ids[1]), Receipt::Waiting);
+    // A reply proves pickup. Losing its return value must not create another reply.
+    let answer = gone(reply(desk, two, ids[1], "Done once", "ack-by-reply"));
+    desk.host.leading.partners.book = Book::new(&root);
+    let retry = gone(reply(desk, two, ids[1], "Done once", "ack-by-reply"));
+    assert_eq!(answer.message, retry.message);
+    assert!(desk.host.resolve_mail(two, ids[1], true).is_err());
+    assert_eq!(receipt(desk, one, ids[1]), Receipt::Received);
+    assert_eq!(receipt(desk, two, &answer.message), Receipt::Received);
+    Ok(())
 }
 
 fn ending_progress_keeps_the_conversation(desk: &mut Desk, one: u64, two: u64) {
@@ -1083,6 +1161,9 @@ fn two_codex_starts_survive_stop_shutdown_and_another_update() -> Result<()> {
             assert_eq!(received.len(), 1);
             assert_eq!(received[0].text, format!("Private work {at}"));
             assert_eq!(received[0].new, new);
+            if new {
+                host.resolve_mail(id, &received[0].message, false)?;
+            }
         }
         assert!(host.cli[&id].chat().queued.is_empty());
         assert!(cli.program.sent().is_empty());
@@ -1267,6 +1348,7 @@ fn archived_codex(
     };
     assert_eq!(received.len(), 1);
     assert!(received[0].new && received[0].text == "Work 6");
+    host.resolve_mail(session, &sent.message, false)?;
     assert_eq!(
         host.leading
             .partners

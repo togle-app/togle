@@ -480,7 +480,26 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     let more = desk
         .tool(&codex, "check_messages", json!({"cursor": first["cursor"]}))
         .unwrap();
-    assert_eq!(more["received"], json!([]));
+    // Lose the first result. Even a later cursor must expose the unsettled
+    // ID without suggesting that this is new work.
+    let pending = &more["received"][0];
+    assert_eq!(pending["message"], asked);
+    assert_eq!(pending["new"], false);
+    assert_eq!(pending["needs_confirmation"], true);
+    assert_eq!(pending["text"], "");
+    let recover = json!({"recover": asked});
+    assert!(
+        desk.tool(&claude, "check_messages", recover.clone())
+            .is_err()
+    );
+    let found = desk.tool(&codex, "check_messages", recover).unwrap();
+    assert_eq!(found["recovered"]["text"], "Is the export ready?");
+    assert_eq!(found["recovered"]["new"], false);
+    assert!(
+        desk.letters(&claude)
+            .iter()
+            .any(|letter| { letter.id == asked && letter.receipt == Receipt::Waiting })
+    );
     let answer = json!({"message": asked, "text": "Yes, on the main branch.", "id": "r1"});
     desk.tool(&codex, "reply", answer).unwrap();
     assert_eq!(claude.reminders(), 0);
@@ -490,6 +509,17 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     assert_eq!(mail["received"][0]["answers"], "one");
     assert_eq!(mail["received"][0]["text"], "Yes, on the main branch.");
     assert_eq!(mail["received"][0]["new"], true);
+    assert!(
+        desk.tool(&codex, "check_messages", json!({"recover": asked}))
+            .is_err()
+    );
+    let id = &mail["received"][0]["message"];
+    for _ in 0..2 {
+        let ack = desk
+            .tool(&claude, "check_messages", json!({"confirm": id}))
+            .unwrap();
+        assert_eq!(ack["confirmed"], *id);
+    }
     let from = mail["received"][0]["from"].as_str().unwrap();
     assert!(from.contains("Codex on "), "{from}");
     let progress = json!({"session": codex_name});
@@ -519,6 +549,12 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     assert_eq!(next["received"][0]["message"], sent["message"]);
     assert_eq!(next["received"][0]["text"], "I start the release.");
     assert_eq!(next["received"][0]["new"], true);
+    desk.tool(
+        &claude,
+        "check_messages",
+        json!({"confirm": sent["message"]}),
+    )
+    .unwrap();
 
     archiving_cancels_a_message_but_ending_progress_does_not(&mut desk, &claude, &codex);
     agents_can_continue_beyond_the_old_turn_limit(&mut desk, &codex, &claude);
@@ -898,6 +934,8 @@ fn agents_can_continue_beyond_the_old_turn_limit(desk: &mut Desk, codex: &Agent,
         assert_eq!(got["text"], text);
         assert_ne!(got["unconfirmed"], true);
         assert!(fresh.next().is_none());
+        desk.tool(reader, "check_messages", json!({"confirm": got["message"]}))
+            .unwrap();
         *cursor = mail["cursor"].clone();
         previous = Some(sent["message"].clone());
     }

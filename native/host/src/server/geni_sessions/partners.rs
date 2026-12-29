@@ -100,6 +100,9 @@ fn line(text: &str) -> String {
 fn sent(kept: &Kept, host: &Host) -> Sent {
     let note = match &kept.letter.receipt {
         Receipt::Held { why } => Some(why.for_agent().to_owned()),
+        Receipt::Waiting if kept.offered => Some(
+            "Pickup was attempted. The recipient has not confirmed the response. Do not resend.".into(),
+        ),
         Receipt::Waiting if kept.letter.only_receipt => Some("Available through check_messages. This receipt does not wake the other session.".into()),
         Receipt::Waiting if kept.mailbox_only => Some(QUIET.into()),
         Receipt::Waiting if kept.wake == Wake::Prompted => Some("The reminder reached the terminal. The receiving agent can call check_messages to read it.".into()),
@@ -114,8 +117,11 @@ fn sent(kept: &Kept, host: &Host) -> Sent {
         Receipt::Waiting if host.far_state(kept.letter.from.key.session, &kept.letter.to.key).2 => {
             Some(QUIET.into())
         }
+        Receipt::Sending if !kept.ready => {
+            Some("Delivery is uncertain. Waiting for the paired computer to reconcile this ID. Do not resend.".into())
+        }
         Receipt::Sending => {
-            Some("Its computer has not answered yet. Call check_messages later.".into())
+            Some("Saved here. Waiting for the paired computer. Do not resend.".into())
         }
         Receipt::Unknown => {
             Some("Nobody can say whether it arrived. Togle does not send it again.".into())
@@ -240,7 +246,16 @@ impl Host {
                 id,
                 only_receipt,
             } => self.reply_message(me, &message, &text, &id, only_receipt),
-            Call::CheckMessages { cursor } => self.check_mail(me, cursor),
+            Call::CheckMessages {
+                cursor,
+                confirm,
+                recover,
+            } => match (cursor, confirm, recover) {
+                (cursor, None, None) => self.check_mail(me, cursor),
+                (None, Some(id), None) => self.resolve_mail(me, &id, false),
+                (None, None, Some(id)) => self.resolve_mail(me, &id, true),
+                _ => bail!("Use confirm or recover alone with one message ID."),
+            },
             Call::Wait { ticket } => self.far_answer(me, &ticket),
         }
     }
@@ -527,15 +542,21 @@ impl Host {
         let text = clean(text);
         self.settle_letters()?;
         let book = &mut self.leading.partners.book;
+        let only_receipt = only_receipt || only_confirms(&text);
         match book.earlier(me, own, None, Some(message), &text)? {
-            Earlier::Same(kept) => return Ok(Answer::Sent(sent(&kept, self))),
+            Earlier::Same(kept) => {
+                ensure!(kept.letter.only_receipt == only_receipt, USED);
+                return Ok(Answer::Sent(sent(&kept, self)));
+            }
             Earlier::Other => bail!(USED),
             Earlier::New => {}
         }
         let first = if let Some(kept) = book.letter(message)? {
+            let offered = kept.offered && kept.letter.receipt == Receipt::Waiting;
             ensure!(
                 kept.sent_to(me)
-                    && matches!(kept.letter.receipt, Receipt::Received | Receipt::Unknown),
+                    && (offered
+                        || matches!(kept.letter.receipt, Receipt::Received | Receipt::Unknown)),
                 UNKNOWN_MESSAGE
             );
             ensure!(!kept.letter.only_receipt, NO_ANSWER);
@@ -556,13 +577,18 @@ impl Host {
         // terminal even though the write receipt was lost. Its answer is
         // evidence of delivery. Never replay the original prompt.
         if !first.received {
+            if let Some(kept) = self.leading.partners.book.letter(message)?.cloned()
+                && kept.offered
+            {
+                ensure!(self.can_collect(&kept)?, UNKNOWN_MESSAGE);
+            }
             self.leading.partners.book.confirm_arrival(message)?;
         }
         let letter = Letter {
             id: new_id()?,
             from: self.own_party(me)?,
             to: first.from,
-            only_receipt: only_receipt || only_confirms(&text),
+            only_receipt,
             text,
             at: now_millis(),
             answers: Some(message.to_owned()),
@@ -591,6 +617,9 @@ impl Host {
         (letter.step, letter.since) = book.next_step(&from, &letter.to.key)?;
         self.takes_letter(&letter)?;
         let wake = Self::wake_for(&letter);
+        if letter.to.key.host.is_none() {
+            letter.receipt = Receipt::Waiting;
+        }
         if wake == Wake::Legacy {
             self.leading.partners.book.add(letter.clone(), own)?;
         } else {
@@ -599,7 +628,9 @@ impl Host {
                 .book
                 .add_for_tool(letter.clone(), own, wake)?;
         }
-        self.send_letter(&letter)?;
+        if letter.to.key.host.is_some() {
+            self.send_letter(&letter)?;
+        }
         let kept = self.leading.partners.book.letter(&letter.id)?.cloned();
         Ok(Answer::Sent(sent(&kept.context(UNKNOWN_MESSAGE)?, self)))
     }
@@ -779,10 +810,82 @@ impl Host {
                 && matches!(kept.letter.receipt, Receipt::Waiting | Receipt::Sending)
                 && self.can_collect(&kept).unwrap_or(false)
             {
-                mail.push((to.session, kept.letter.id));
+                mail.push((kept.offered, to.session, kept.letter.id));
             }
         }
-        Ok(mail)
+        // Prefer fresh mail over a previous unconfirmed attempt. After a
+        // restart the latter still deserves a hint on the next real tool call.
+        mail.sort_by_key(|(offered, _, _)| *offered);
+        Ok(mail
+            .into_iter()
+            .map(|(_, session, id)| (session, id))
+            .collect())
+    }
+
+    /// Confirmation and recovery address one prior offer. Neither operation
+    /// fetches another assignment or advances the caller's mailbox cursor.
+    fn resolve_mail(&mut self, me: u64, id: &str, recover: bool) -> Result<Answer> {
+        self.settle_letters()?;
+        let kept = self
+            .leading
+            .partners
+            .book
+            .letter(id)?
+            .cloned()
+            .context(UNKNOWN_MESSAGE)?;
+        ensure!(
+            kept.sent_to(me) && kept.offered && !kept.left,
+            UNKNOWN_MESSAGE
+        );
+        ensure!(self.can_collect(&kept)?, UNKNOWN_MESSAGE);
+        if !recover && kept.letter.receipt == Receipt::Received {
+            return Ok(Answer::Confirmed { message: id.into() });
+        }
+        ensure!(kept.letter.receipt == Receipt::Waiting, UNKNOWN_MESSAGE);
+        ensure!(
+            self.cli.get(&me).is_some_and(|j| j.agent_can_read()),
+            STOPPED
+        );
+        if recover {
+            return Ok(Answer::Recovered {
+                entry: self.mail_entry(me, &kept, false, false)?,
+            });
+        }
+        self.leading.partners.book.confirm_arrival(id)?;
+        Ok(Answer::Confirmed { message: id.into() })
+    }
+
+    fn mail_entry(&mut self, me: u64, kept: &Kept, new: bool, pending: bool) -> Result<Got> {
+        let answers = if let Some(answered) = &kept.letter.answers {
+            let book = &mut self.leading.partners.book;
+            if let Some(first) = book.letter(answered)? {
+                (first.sent_by(me) && first.letter.to.key == kept.letter.from.key)
+                    .then(|| first.own.clone())
+            } else {
+                book.old_route(answered)?
+                    .filter(|route| {
+                        route.from.key == Key::here(me) && route.to.key == kept.letter.from.key
+                    })
+                    .map(|route| route.own.clone())
+            }
+        } else {
+            None
+        };
+        let hidden = pending || kept.letter.receipt == Receipt::Unknown;
+        Ok(Got {
+            message: kept.letter.id.clone(),
+            from: kept.letter.from.place(),
+            text: if hidden {
+                String::new()
+            } else {
+                kept.letter.text.clone()
+            },
+            unconfirmed: hidden,
+            needs_confirmation: new || kept.offered && kept.letter.receipt == Receipt::Waiting,
+            answers,
+            only_receipt: kept.letter.only_receipt,
+            new,
+        })
     }
 
     /// The receipts of a session's messages, and what others wrote to it.
@@ -802,8 +905,14 @@ impl Host {
         for kept in mine.iter().filter(|kept| kept.sent_to(me)) {
             let id = &kept.letter.id;
             let new = match kept.letter.receipt {
-                // It is read here and now, so it does not come into the chat
-                // a second time.
+                // The previous tool response might have been lost. Always
+                // surface its ID, even past the cursor, without replaying work.
+                Receipt::Waiting if kept.offered => {
+                    if !self.can_collect(kept)? {
+                        continue;
+                    }
+                    false
+                }
                 Receipt::Waiting | Receipt::Sending => {
                     // The first pass skips a busy queue. Check access again
                     // before removing a letter for display through the tool.
@@ -831,44 +940,23 @@ impl Host {
                         blocked = true;
                         continue;
                     }
-                    let book = &mut self.leading.partners.book;
-                    book.settle(id, Receipt::Received)?;
                     true
                 }
+                // Acknowledgement advances the sender's state. Do not echo
+                // the body to the recipient again on the next cursor.
+                Receipt::Received if kept.offered && cursor.is_some() => continue,
                 Receipt::Received | Receipt::Unknown if kept.change > after => false,
                 _ => continue,
             };
-            let answers = if let Some(answered) = &kept.letter.answers {
-                let book = &mut self.leading.partners.book;
-                if let Some(first) = book.letter(answered)? {
-                    (first.sent_by(me) && first.letter.to.key == kept.letter.from.key)
-                        .then(|| first.own.clone())
-                } else {
-                    book.old_route(answered)?
-                        .filter(|route| {
-                            route.from.key == Key::here(me) && route.to.key == kept.letter.from.key
-                        })
-                        .map(|route| route.own.clone())
-                }
-            } else {
-                None
-            };
-            received.push(Got {
-                message: id.clone(),
-                from: kept.letter.from.place(),
-                // A lost legacy write receipt is not an invitation to
-                // execute the task again. Only expose its metadata.
-                text: if kept.letter.receipt == Receipt::Unknown {
-                    String::new()
-                } else {
-                    kept.letter.text.clone()
-                },
-                unconfirmed: kept.letter.receipt == Receipt::Unknown,
-                answers,
-                only_receipt: kept.letter.only_receipt,
-                new,
-            });
+            let pending = kept.offered && kept.letter.receipt == Receipt::Waiting;
+            received.push(self.mail_entry(me, kept, new, pending)?);
         }
+        let ids = received
+            .iter()
+            .filter(|got| got.new)
+            .map(|got| got.message.clone())
+            .collect();
+        self.leading.partners.book.offer(me, &ids)?;
         let mut sends: Vec<Sent> = mine
             .iter()
             .filter(|kept| kept.sent_by(me) && kept.change > after)

@@ -28,7 +28,7 @@ const LETTERS: usize = 300;
 const REPLY_ROUTES: usize = 512;
 const PER_DIRECTION: usize = 32;
 /// Ids of messages that are gone. None of them can go out a second time.
-const USED: usize = 4_000;
+const OLD_WINDOW: usize = 4_000;
 
 /// A person allowed one session to use one other session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,9 +72,9 @@ pub(crate) enum Wake {
     Queued,
     Prompted,
     Unconfirmed,
-    /// Tool-only mail. Older books used the same representation when
+    /// Tool-only mail. Older books recorded this as follows when
     /// another reminder was already pending for this recipient.
-    #[serde(rename = "follows")]
+    #[serde(alias = "follows")]
     Quiet,
 }
 
@@ -97,6 +97,14 @@ pub(crate) struct Kept {
     /// Persist this with the letter so that a restart cannot change the route.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mailbox_only: bool,
+    /// Included in a tool response that might never have reached the caller.
+    /// Keep the letter open until explicit confirmation or a matching reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offered: bool,
+    /// A remote send is armed only before its first attempt or after an
+    /// explicit negative receipt. Missing on older, possibly attempted sends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ready: bool,
     #[serde(default)]
     pub wake: Wake,
     /// The paired computer's enrollment when the message was accepted.
@@ -167,6 +175,10 @@ struct Letters {
     counts: Vec<Count>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     used: VecDeque<String>,
+    /// Older hosts discarded tombstones past the rolling window. Absence
+    /// from such a ledger cannot authorize another delivery.
+    #[serde(default)]
+    complete_ids: Option<bool>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     routes: VecDeque<ReplyRoute>,
 }
@@ -332,23 +344,32 @@ impl Book {
         if self.letters.is_none() {
             let check = |kept: &Letters| {
                 ensure!(
-                    kept.format == 1 && kept.routes.len() <= REPLY_ROUTES,
+                    matches!(kept.format, 1 | 2) && kept.routes.len() <= REPLY_ROUTES,
                     "Invalid messages"
                 );
                 Ok(())
             };
             let kept = Record::new(&self.root, Kind::Letters, "").read(check)?;
-            self.letters = Some(kept.unwrap_or(Letters {
-                format: 1,
+            // A missing book on an already paired computer is not proof
+            // that an old send never arrived.
+            let missing = kept.is_none() && !self.rights()?.joined.is_empty();
+            let mut all = kept.unwrap_or(Letters {
+                format: 2,
                 ..Letters::default()
-            }));
+            });
+            all.complete_ids
+                .get_or_insert(!missing && all.used.len() < OLD_WINDOW);
+            self.letters = Some(all);
         }
         self.letters
             .as_ref()
             .context("Could not read the messages between sessions.")
     }
 
-    fn keep_letters(&mut self, letters: Letters) -> Result<()> {
+    fn keep_letters(&mut self, mut letters: Letters) -> Result<()> {
+        // Older hosts would ignore pending offers, rearm ambiguous sends
+        // and promote old reminders. They must refuse this book on rollback.
+        letters.format = 2;
         Record::new(&self.root, Kind::Letters, "").write(&letters)?;
         self.letters = Some(letters);
         Ok(())
@@ -452,6 +473,10 @@ impl Book {
     pub fn join(&mut self, host: &str, at: u64) -> Result<()> {
         if self.joined(host)? == Some(at) {
             return Ok(());
+        }
+        if self.all()?.change == 0 && self.rights()?.joined.is_empty() {
+            let initial = self.all()?.clone();
+            self.keep_letters(initial)?;
         }
         let mut rights = self.rights()?.clone();
         rights.joined.insert(host.to_owned(), at);
@@ -608,6 +633,13 @@ impl Book {
         Ok(self.all()?.used.iter().any(|known| known == id) || self.old_route(id)?.is_some())
     }
 
+    #[cfg(feature = "reach-setup")]
+    pub fn definitely_absent(&mut self, id: &str) -> Result<bool> {
+        Ok(self.all()?.complete_ids == Some(true)
+            && self.letter(id)?.is_none()
+            && !self.received_before(id)?)
+    }
+
     /// The number of the last change of any message.
     pub fn change(&mut self) -> Result<u64> {
         Ok(self.all()?.change)
@@ -679,11 +711,13 @@ impl Book {
             all.count(&letter);
         }
         all.letters.push_back(Kept {
+            ready: letter.to.key.host.is_some() && letter.receipt == Receipt::Sending,
             letter,
             own: own.to_owned(),
             change: all.change,
             left: false,
             mailbox_only,
+            offered: false,
             wake,
             membership,
             no_answer: None,
@@ -715,9 +749,8 @@ impl Book {
                 all.used.push_back(old.letter.id);
             }
         }
-        while all.used.len() > USED {
-            all.used.pop_front();
-        }
+        // Never discard an id to make room. The encrypted record size limit
+        // fails a new admission safely instead of permitting a duplicate.
         self.keep_letters(all)
     }
 
@@ -739,6 +772,35 @@ impl Book {
         Ok(true)
     }
 
+    /// Commit the whole response before handing it to the bridge. A failed
+    /// save exposes no bodies. A lost response leaves every ID recoverable.
+    pub fn offer(&mut self, session: u64, ids: &BTreeSet<String>) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut all = self.all()?.clone();
+        let mut count = 0;
+        all.change += 1;
+        for kept in &mut all.letters {
+            if ids.contains(&kept.letter.id) {
+                ensure!(
+                    kept.sent_to(session)
+                        && !kept.offered
+                        && matches!(kept.letter.receipt, Receipt::Waiting | Receipt::Sending),
+                    "Mailbox changed during pickup."
+                );
+                kept.offered = true;
+                kept.change = all.change;
+                kept.letter.receipt = Receipt::Waiting;
+                // A recovered reminder has already been retired from the journal.
+                kept.wake = Wake::Quiet;
+                count += 1;
+            }
+        }
+        ensure!(count == ids.len(), "Missing message during pickup.");
+        self.keep_letters(all)
+    }
+
     /// What became of a message. Something settled stays as it is.
     pub fn settle(&mut self, id: &str, receipt: Receipt) -> Result<bool> {
         self.edit(id, |kept| {
@@ -752,7 +814,10 @@ impl Book {
     /// even after the message body has been discarded. Never enqueue it again.
     pub fn confirm_arrival(&mut self, id: &str) -> Result<()> {
         if let Some(kept) = self.letter(id)? {
-            if kept.letter.receipt == Receipt::Unknown || kept.letter.receipt.open() {
+            if matches!(
+                kept.letter.receipt,
+                Receipt::Unknown | Receipt::Waiting | Receipt::Sending
+            ) {
                 self.edit(id, |kept| kept.letter.receipt = Receipt::Received)?;
             }
         } else if self.old_route(id)?.is_some_and(|route| !route.received) {
@@ -799,7 +864,10 @@ impl Book {
         (going.step, going.since) = self.next_step(&going.from.key, &going.to.key)?;
         going.receipt = Receipt::Sending;
         self.recount(|all| all.count(&going))?;
-        self.edit(id, |kept| kept.letter = going)?;
+        self.edit(id, |kept| {
+            kept.ready = going.to.key.host.is_some();
+            kept.letter = going;
+        })?;
         Ok(self.letter(id)?.cloned())
     }
 

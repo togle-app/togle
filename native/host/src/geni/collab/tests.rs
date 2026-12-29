@@ -68,6 +68,8 @@ fn reply_routes_have_per_direction_and_total_limits() {
         change: 1,
         left: false,
         mailbox_only: false,
+        offered: false,
+        ready: false,
         membership: None,
         no_answer: None,
     };
@@ -395,6 +397,8 @@ fn trimming_history_preserves_pending_replies_and_remembers_paired_ids() {
             change: id,
             left: false,
             mailbox_only: false,
+            offered: false,
+            ready: false,
             wake: Wake::Legacy,
             membership: None,
             no_answer: None,
@@ -420,6 +424,45 @@ fn trimming_history_preserves_pending_replies_and_remembers_paired_ids() {
     assert_eq!(again.receipt(1), Receipt::Sending);
     assert!(again.book.letter(incoming).unwrap().is_none());
     assert!(again.book.received_before(incoming).unwrap());
+}
+
+#[cfg(feature = "reach-setup")]
+#[test]
+fn expired_legacy_dedup_history_never_proves_absence() {
+    let mut desk = Desk::new();
+    let id = "m-0000000000000001";
+    let mut all = desk.book.all().unwrap().clone();
+    all.complete_ids = None;
+    all.used = (0..OLD_WINDOW)
+        .map(|n| format!("m-{:016x}", n + 2))
+        .collect();
+    desk.book.keep_letters(all).unwrap();
+    let mut desk = desk.restarted();
+    assert!(!desk.book.definitely_absent(id).unwrap());
+    assert!(!desk.book.definitely_absent("m-0000000000000002").unwrap());
+}
+
+#[test]
+fn old_mail_is_read_but_older_hosts_cannot_replay_an_offer() -> Result<()> {
+    let mut desk = Desk::new();
+    desk.sends(1, 1, 2, 0);
+    let mut legacy = serde_json::to_value(desk.book.all()?)?;
+    legacy["format"] = 1.into();
+    legacy["letters"][0]["wake"] = "follows".into();
+    legacy["letters"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("ready");
+    Record::new(desk.book.root(), Kind::Letters, "").write(&legacy)?;
+    let mut desk = desk.restarted();
+    let id = "m-0000000000000001";
+    assert_eq!(desk.book.letter(id)?.unwrap().wake, Wake::Quiet);
+    desk.book.offer(2, &BTreeSet::from([id.to_owned()]))?;
+    let mut desk = desk.restarted();
+    assert_eq!(desk.book.all()?.format, 2);
+    let kept = desk.book.letter(id)?.unwrap();
+    assert!(kept.offered && !kept.ready && kept.letter.receipt == Receipt::Waiting);
+    Ok(())
 }
 
 #[test]
@@ -483,6 +526,8 @@ fn an_old_hold_is_visible_and_only_released_once_after_an_upgrade() {
     assert_eq!(desk.book.held(1).unwrap(), 3);
     for id in 1..=3 {
         let name = format!("m-{id:016x}");
+        desk.book.confirm_arrival(&name).unwrap();
+        assert!(matches!(desk.receipt(id), Receipt::Held { .. }));
         let kept = desk.book.let_go(&name, 500).unwrap().unwrap();
         assert_eq!(kept.letter.receipt, Receipt::Sending);
         assert_eq!(kept.letter.text, "Read this first");
@@ -535,6 +580,8 @@ fn a_continuous_reply_chain_can_outgrow_the_retained_history() {
             change: id,
             left: false,
             mailbox_only: false,
+            offered: false,
+            ready: false,
             wake: Wake::Legacy,
             membership: None,
             no_answer: None,
