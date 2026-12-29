@@ -17,66 +17,184 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, RwLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use togle_session::{Action, INPUT_BYTES, Provider};
+
+/// How long a departed viewer's size remains the main size before falling back.
+pub(crate) const DEPARTURE_GRACE: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ViewerKey {
+    Local(u64),
+    #[cfg(feature = "reach-setup")]
+    Paired(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewerGrid {
+    size: (u16, u16),
+    is_phone: bool,
+    left_at: Option<Instant>,
+}
+
+fn clamp_size((cols, mut rows): (u16, u16)) -> (u16, u16) {
+    if u32::from(cols) * u32::from(rows) > togle_session::LARGE_TERMINAL_CELLS {
+        rows = (togle_session::LARGE_TERMINAL_CELLS / u32::from(cols)).max(1) as u16;
+    }
+    (cols, rows)
+}
+
+fn rank((cols, rows): (u16, u16)) -> (u32, u16, u16) {
+    (u32::from(cols) * u32::from(rows), cols, rows)
+}
+
+fn is_expired(grid: &ViewerGrid, now: Instant) -> bool {
+    grid.left_at
+        .is_some_and(|at| now.saturating_duration_since(at) >= DEPARTURE_GRACE)
+}
 
 /// Who types into a terminal, and the number of its next keys.
 #[derive(Default)]
 pub(crate) struct Hold {
     pub owner: Option<u64>,
     pub next_input: u64,
-    /// Preferred grid of the local desktop window viewing this terminal.
-    local_grid: Option<(u64, (u16, u16))>,
-    /// Sticky preferred grids of paired desktop devices, keyed by device id.
-    /// Kept across tab switches so reopening a session never flashes or blinks.
-    paired_grids: BTreeMap<String, (u16, u16)>,
+    /// Preferred grids of viewing devices, keyed by viewer identity.
+    /// The main size is always one device's exact `(cols, rows)`.
+    grids: BTreeMap<ViewerKey, ViewerGrid>,
 }
 
 impl Hold {
     pub fn set_local_grid(&mut self, client: u64, size: (u16, u16)) -> (u16, u16) {
-        self.local_grid = Some((client, size));
-        self.target_size().unwrap_or(size)
+        self.set_local_grid_at(client, size, Instant::now())
     }
 
-    pub fn clear_local_grid(&mut self, client: u64) {
-        if self.local_grid.is_some_and(|(id, _)| id == client) {
-            self.local_grid = None;
+    pub fn set_local_grid_at(&mut self, client: u64, size: (u16, u16), now: Instant) -> (u16, u16) {
+        self.grids.insert(
+            ViewerKey::Local(client),
+            ViewerGrid {
+                size,
+                is_phone: false,
+                left_at: None,
+            },
+        );
+        self.prune_at(now);
+        self.target_size_at(now).unwrap_or_else(|| clamp_size(size))
+    }
+
+    pub fn leave_local_grid(&mut self, client: u64) {
+        self.leave_local_grid_at(client, Instant::now());
+    }
+
+    pub fn leave_local_grid_at(&mut self, client: u64, now: Instant) {
+        if let Some(grid) = self.grids.get_mut(&ViewerKey::Local(client))
+            && grid.left_at.is_none()
+        {
+            grid.left_at = Some(now);
         }
     }
 
     #[cfg(feature = "reach-setup")]
-    pub fn set_paired_grid(&mut self, device: &str, size: (u16, u16)) -> (u16, u16) {
-        self.paired_grids.insert(device.to_owned(), size);
-        self.target_size().unwrap_or(size)
+    pub fn set_paired_grid(&mut self, device: &str, size: (u16, u16), is_phone: bool) -> (u16, u16) {
+        self.set_paired_grid_at(device, size, is_phone, Instant::now())
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub fn set_paired_grid_at(
+        &mut self,
+        device: &str,
+        size: (u16, u16),
+        is_phone: bool,
+        now: Instant,
+    ) -> (u16, u16) {
+        self.grids.insert(
+            ViewerKey::Paired(device.to_owned()),
+            ViewerGrid {
+                size,
+                is_phone,
+                left_at: None,
+            },
+        );
+        self.prune_at(now);
+        self.target_size_at(now).unwrap_or_else(|| clamp_size(size))
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub fn leave_paired_grid(&mut self, device: &str) {
+        self.leave_paired_grid_at(device, Instant::now());
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub fn leave_paired_grid_at(&mut self, device: &str, now: Instant) {
+        if let Some(grid) = self.grids.get_mut(&ViewerKey::Paired(device.to_owned()))
+            && grid.left_at.is_none()
+        {
+            grid.left_at = Some(now);
+        }
     }
 
     #[cfg(feature = "reach-setup")]
     pub fn remove_paired_grid(&mut self, device: &str) {
-        self.paired_grids.remove(device);
+        self.grids.remove(&ViewerKey::Paired(device.to_owned()));
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub fn reconcile_paired(
+        &mut self,
+        active_devices: &std::collections::BTreeSet<&str>,
+        now: Instant,
+    ) {
+        for (key, grid) in &mut self.grids {
+            if let ViewerKey::Paired(device) = key
+                && grid.left_at.is_none()
+                && !active_devices.contains(device.as_str())
+            {
+                grid.left_at = Some(now);
+            }
+        }
+    }
+
+    pub fn prune_at(&mut self, now: Instant) -> bool {
+        let before = self.grids.len();
+        self.grids.retain(|_, grid| !is_expired(grid, now));
+        self.grids.len() != before
     }
 
     pub fn target_size(&self) -> Option<(u16, u16)> {
-        let mut max_cols = 0u16;
-        let mut max_rows = 0u16;
-        let mut any = false;
-        for (cols, rows) in self
-            .local_grid
-            .map(|(_, size)| size)
-            .into_iter()
-            .chain(self.paired_grids.values().copied())
-        {
-            any = true;
-            max_cols = max_cols.max(cols);
-            max_rows = max_rows.max(rows);
+        self.target_size_at(Instant::now())
+    }
+
+    pub fn target_size_at(&self, now: Instant) -> Option<(u16, u16)> {
+        let live_computers = self
+            .grids
+            .values()
+            .filter(|grid| !is_expired(grid, now) && !grid.is_phone)
+            .map(|grid| grid.size)
+            .max_by_key(|&size| rank(size));
+        let chosen = live_computers.or_else(|| {
+            self.grids
+                .values()
+                .filter(|grid| !is_expired(grid, now) && grid.is_phone)
+                .map(|grid| grid.size)
+                .max_by_key(|&size| rank(size))
+        });
+        chosen.map(clamp_size)
+    }
+
+    /// Active viewer sizes that differ from the main size, kept for Step 3.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn other_sizes_at(&self, now: Instant) -> Vec<(u16, u16)> {
+        let main = self.target_size_at(now);
+        let mut sizes = Vec::new();
+        for grid in self.grids.values() {
+            if grid.left_at.is_none() {
+                let size = clamp_size(grid.size);
+                if Some(size) != main && !sizes.contains(&size) {
+                    sizes.push(size);
+                }
+            }
         }
-        if !any {
-            return None;
-        }
-        if u32::from(max_cols) * u32::from(max_rows) > togle_session::LARGE_TERMINAL_CELLS {
-            max_rows = (togle_session::LARGE_TERMINAL_CELLS / u32::from(max_cols)).max(1) as u16;
-        }
-        Some((max_cols, max_rows))
+        sizes
     }
 
     /// Only one window at a time holds the keys.
@@ -366,7 +484,7 @@ impl Terminals {
                     .map(|()| Reply::Ok)
             }
             Action::ClearGrid { .. } => {
-                row.hold.lock().unwrap().clear_local_grid(client);
+                row.hold.lock().unwrap().leave_local_grid(client);
                 Ok(Reply::Ok)
             }
             _ => return None,
@@ -761,29 +879,98 @@ mod tests {
     }
 
     #[test]
-    fn hold_uses_max_grid_consensus_and_settles_on_clear_grid() -> Result<()> {
+    fn hold_picks_one_main_device_with_departure_grace_and_phone_fallback() -> Result<()> {
+        let t0 = Instant::now();
         let terminals = Terminals::default();
         let process = terminal(7)?;
         let entry = terminals.enter(&process, None);
         {
             let mut hold = entry.hold();
-            assert_eq!(hold.set_local_grid(1, (105, 30)), (105, 30));
+            // Two computers: picks the single device with the largest area, never mixing cols/rows.
+            assert_eq!(hold.set_local_grid_at(1, (120, 48), t0), (120, 48));
             #[cfg(feature = "reach-setup")]
             {
-                assert_eq!(hold.set_paired_grid("win-pc", (190, 45)), (190, 45));
-                // Smaller local update never shrinks below the sticky paired desktop.
-                assert_eq!(hold.set_local_grid(1, (110, 32)), (190, 45));
-                // Revoking the paired device removes its sticky grid passively.
-                hold.remove_paired_grid("win-pc");
-                assert_eq!(hold.target_size(), Some((110, 32)));
+                assert_eq!(
+                    hold.set_paired_grid_at("pc-b", (140, 42), false, t0),
+                    (140, 42)
+                );
+                assert_eq!(hold.target_size_at(t0), Some((140, 42)));
+                assert_eq!(hold.other_sizes_at(t0), vec![(120, 48)]);
+
+                // Smaller computer and phone never change the main size, and are kept for Step 3.
+                assert_eq!(
+                    hold.set_paired_grid_at("mac-small", (105, 30), false, t0),
+                    (140, 42)
+                );
+                assert_eq!(
+                    hold.set_paired_grid_at("phone", (46, 28), true, t0),
+                    (140, 42)
+                );
+                assert_eq!(
+                    hold.other_sizes_at(t0),
+                    vec![(120, 48), (105, 30), (46, 28)]
+                );
+
+                // Departed largest computer keeps its size for 2 minutes.
+                hold.leave_paired_grid_at("pc-b", t0);
+                let almost = t0 + DEPARTURE_GRACE - Duration::from_secs(1);
+                assert!(!hold.prune_at(almost));
+                assert_eq!(hold.target_size_at(almost), Some((140, 42)));
+                assert_eq!(hold.other_sizes_at(almost), vec![(120, 48), (105, 30), (46, 28)]);
+
+                // Rejoining within 2 minutes clears the grace timer.
+                let rejoin = t0 + Duration::from_secs(60);
+                assert_eq!(
+                    hold.set_paired_grid_at("pc-b", (140, 42), false, rejoin),
+                    (140, 42)
+                );
+                assert!(!hold.prune_at(t0 + Duration::from_secs(180)));
+                assert_eq!(hold.target_size_at(t0 + Duration::from_secs(180)), Some((140, 42)));
+
+                // Leaving again and waiting the full 2 minutes falls back to the next computer.
+                hold.leave_paired_grid_at("pc-b", rejoin);
+                let after = rejoin + DEPARTURE_GRACE;
+                assert!(hold.prune_at(after));
+                assert_eq!(hold.target_size_at(after), Some((120, 48)));
+
+                // Revocation removes immediately.
+                hold.remove_paired_grid("mac-small");
+                assert_eq!(hold.other_sizes_at(after), vec![(46, 28)]);
+
+                // Once the last computer expires, a phone alone uses its own size.
+                hold.leave_local_grid_at(1, after);
+                assert!(hold.prune_at(after + DEPARTURE_GRACE));
+                assert_eq!(hold.target_size_at(after + DEPARTURE_GRACE), Some((46, 28)));
+                assert!(hold.other_sizes_at(after + DEPARTURE_GRACE).is_empty());
+
+                // A computer joining takes main over the phone immediately.
+                assert_eq!(
+                    hold.set_paired_grid_at("mac", (105, 30), false, after + DEPARTURE_GRACE),
+                    (105, 30)
+                );
+                assert_eq!(hold.other_sizes_at(after + DEPARTURE_GRACE), vec![(46, 28)]);
+            }
+            #[cfg(not(feature = "reach-setup"))]
+            {
+                assert_eq!(hold.set_local_grid_at(2, (140, 42), t0), (140, 42));
+                assert_eq!(hold.other_sizes_at(t0), vec![(120, 48)]);
+                hold.leave_local_grid_at(2, t0);
+                assert!(!hold.prune_at(t0 + DEPARTURE_GRACE - Duration::from_secs(1)));
+                assert_eq!(
+                    hold.target_size_at(t0 + DEPARTURE_GRACE - Duration::from_secs(1)),
+                    Some((140, 42))
+                );
+                assert!(hold.prune_at(t0 + DEPARTURE_GRACE));
+                assert_eq!(hold.target_size_at(t0 + DEPARTURE_GRACE), Some((120, 48)));
             }
         }
-        // ClearGrid removes the local registration without requiring input ownership.
+        // ClearGrid marks the local viewer as departed instead of shrinking immediately.
         assert!(matches!(
             ask(&terminals, 1, Action::ClearGrid { session: 7 })?,
             Reply::Ok
         ));
-        assert_eq!(entry.hold().target_size(), None);
+        #[cfg(not(feature = "reach-setup"))]
+        assert!(entry.hold().target_size().is_some());
         Ok(())
     }
 }

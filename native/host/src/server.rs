@@ -1815,7 +1815,7 @@ impl Host {
                 if let Some(state) = self.sessions.get(&session)
                     && !state.process.ended()
                 {
-                    state.entry.hold().clear_local_grid(client);
+                    state.entry.hold().leave_local_grid(client);
                 }
                 Ok(Reply::Ok)
             }
@@ -1841,6 +1841,27 @@ impl Host {
                 self.cli.clear();
                 self.profiles.stop_all();
                 Ok(Reply::Ok)
+            }
+        }
+    }
+
+    pub(super) fn settle_terminal_sizes(&mut self) {
+        let now = Instant::now();
+        for (&id, state) in &self.sessions {
+            if state.process.ended() {
+                continue;
+            }
+            let target = {
+                let mut hold = state.entry.hold();
+                #[cfg(feature = "reach-setup")]
+                hold.reconcile_paired(&self.device_terminals.active_devices(id), now);
+                #[cfg(not(feature = "reach-setup"))]
+                let _ = id;
+                let pruned = hold.prune_at(now);
+                pruned.then(|| hold.target_size_at(now)).flatten()
+            };
+            if let Some((cols, rows)) = target {
+                let _ = state.process.resize_changed(cols, rows);
             }
         }
     }
@@ -3663,6 +3684,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                 timed("tick_jobs", || ahead::only(|| host.tick_jobs()));
                 timed("tick_plans", || host.tick_plans());
                 timed("end_unused", || ahead::only(|| host.end_unused()));
+                timed("settle_sizes", || host.settle_terminal_sizes());
                 timed("take_older", || host.take_older());
                 let Host {
                     checklist,
@@ -3719,7 +3741,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                         if hold.owner == Some(client) {
                             hold.owner = None;
                         }
-                        hold.clear_local_grid(client);
+                        hold.leave_local_grid(client);
                     }
                     state.connected -= 1;
                     state.windows.disconnect(client);

@@ -284,12 +284,13 @@ impl Lease {
                 Ok(notice) => {
                     self.sequence += burst.count;
                     let target = (notice.is_none()
-                        && role == DeviceKind::Computer
                         && !Wheel::navigation_only(&burst.words)
                         && !state.process.ended())
                     .then_some(burst.size)
                     .flatten()
-                    .map(|size| hold.set_paired_grid(&self.view.device, size));
+                    .map(|size| {
+                        hold.set_paired_grid(&self.view.device, size, role == DeviceKind::Phone)
+                    });
                     drop(hold);
                     if let Some((cols, rows)) = target {
                         let _ = state.process.resize_changed(cols, rows);
@@ -377,6 +378,14 @@ impl Terminals {
         self.leases.values().any(|lease| {
             lease.until > now && (lease.session == session || lease.primary == session)
         })
+    }
+
+    pub(crate) fn active_devices(&self, session: u64) -> BTreeSet<&str> {
+        self.leases
+            .values()
+            .filter(|lease| lease.session == session)
+            .map(|lease| lease.view.device.as_str())
+            .collect()
     }
 
     pub fn clear(&mut self, device: &str) {
@@ -790,9 +799,16 @@ impl Terminals {
         if let "close" | "receipt" = operation {
             if operation == "close"
                 && let Some(id) = request["lease"].as_str()
-                && self.leases.get(id).is_some_and(|lease| owns(lease, peer))
+                && let Some(lease) = self.leases.get(id).filter(|lease| owns(lease, peer))
             {
+                let session_id = lease.session;
                 self.close(id);
+                let still_open = self.leases.values().any(|other| {
+                    other.session == session_id && other.view.device == peer.pass.keys.device
+                });
+                if !still_open && let Some(state) = sessions.get(&session_id) {
+                    state.entry.hold().leave_paired_grid(&peer.pass.keys.device);
+                }
             }
             if operation == "close" && peer.pass.role == DeviceKind::Computer {
                 return Ok(json!({"kind": "terminal-response", "id": id, "closed": true}).into());
@@ -891,15 +907,15 @@ impl Terminals {
             .map_err(|_| anyhow::anyhow!("Could not open terminal lease"))?;
         let id = URL_SAFE_NO_PAD.encode(random);
         let compressed = request["screenCompression"] == true;
-        let size = preferred_size(peer.pass.role, request, None);
-        if peer.pass.role == DeviceKind::Computer
-            && let Some((cols, rows)) = size
+        let size = preferred_size(request, None);
+        if let Some((cols, rows)) = size
             && !state.process.ended()
         {
-            let (target_cols, target_rows) = state
-                .entry
-                .hold()
-                .set_paired_grid(&peer.pass.keys.device, (cols, rows));
+            let (target_cols, target_rows) = state.entry.hold().set_paired_grid(
+                &peer.pass.keys.device,
+                (cols, rows),
+                peer.pass.role == DeviceKind::Phone,
+            );
             let _ = state.process.resize_changed(target_cols, target_rows);
         }
         let follows = request["live"] == true;
@@ -1082,7 +1098,7 @@ impl Terminals {
             .as_u64()
             .context("Invalid terminal position")?;
         let mut notice = None;
-        let size = preferred_size(peer.pass.role, request, lease.size);
+        let size = preferred_size(request, lease.size);
         if operation == "sync" {
             let input = request["input"]
                 .as_str()
@@ -1112,12 +1128,17 @@ impl Terminals {
                         notice = sent;
                         lease.sequence = next;
                         let target = (notice.is_none()
-                            && peer.pass.role == DeviceKind::Computer
                             && !Wheel::navigation_only(input)
                             && !state.process.ended())
                         .then_some(size)
                         .flatten()
-                        .map(|size| hold.set_paired_grid(&peer.pass.keys.device, size));
+                        .map(|size| {
+                            hold.set_paired_grid(
+                                &peer.pass.keys.device,
+                                size,
+                                peer.pass.role == DeviceKind::Phone,
+                            )
+                        });
                         drop(hold);
                         if let Some((cols, rows)) = target {
                             let _ = state.process.resize_changed(cols, rows);
@@ -1144,12 +1165,12 @@ impl Terminals {
                 Refusal::NoAccess("Only paired computers can resize this terminal.")
             );
             ensure!(!state.process.ended(), "This agent session ended");
-            let (cols, rows) = preferred_size(peer.pass.role, request, None)
-                .context("Invalid terminal dimensions")?;
-            let (target_cols, target_rows) = state
-                .entry
-                .hold()
-                .set_paired_grid(&peer.pass.keys.device, (cols, rows));
+            let (cols, rows) = preferred_size(request, None).context("Invalid terminal dimensions")?;
+            let (target_cols, target_rows) =
+                state
+                    .entry
+                    .hold()
+                    .set_paired_grid(&peer.pass.keys.device, (cols, rows), false);
             let changed = state.process.resize_changed(target_cols, target_rows)?;
             lease.until = peer.now.saturating_add(LEASE);
             lease.size = Some((cols, rows));
@@ -1182,6 +1203,17 @@ impl Terminals {
                 matches!(operation, "watch" | "keep" | "read" | "yolo"),
                 "Unknown terminal operation"
             );
+            if size != lease.size
+                && let Some((cols, rows)) = size
+                && !state.process.ended()
+            {
+                let (target_cols, target_rows) = state.entry.hold().set_paired_grid(
+                    &peer.pass.keys.device,
+                    (cols, rows),
+                    peer.pass.role == DeviceKind::Phone,
+                );
+                let _ = state.process.resize_changed(target_cols, target_rows);
+            }
         }
         lease.until = peer.now.saturating_add(LEASE);
         lease.size = size;
@@ -1308,15 +1340,10 @@ fn scoped<'a>(
     Ok(pane)
 }
 
-/// Merely viewing the program must never resize its shared terminal.
-fn preferred_size(
-    role: DeviceKind,
-    request: &Value,
-    previous: Option<(u16, u16)>,
-) -> Option<(u16, u16)> {
-    if role != DeviceKind::Computer {
-        return None;
-    }
+/// Merely viewing the program must never resize its shared terminal when a
+/// larger device is already viewing it. Each viewer's own size is stored on
+/// `Hold` so the main size picks one device and other sizes stay available.
+fn preferred_size(request: &Value, previous: Option<(u16, u16)>) -> Option<(u16, u16)> {
     if request.get("size").is_none() {
         return previous;
     }

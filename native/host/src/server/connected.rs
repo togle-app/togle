@@ -178,7 +178,9 @@ impl Service for Paired {
 
     fn left(&self, view: &View) {
         if let Some(host) = self.0.upgrade() {
-            host.lock().unwrap().device_terminals.left(view);
+            let mut host = host.lock().unwrap();
+            host.device_terminals.left(view);
+            host.settle_terminal_sizes();
         }
     }
 }
@@ -193,6 +195,7 @@ impl Host {
         if self.device_terminals.holds(lease, from) {
             if note.ends() {
                 self.device_terminals.close(lease);
+                self.settle_terminal_sizes();
             }
             return note.notes();
         }
@@ -231,11 +234,13 @@ impl Host {
             let Some(pass) = book.trusted(&view.device, now) else {
                 self.device_terminals.left(&view);
                 self.clear_paired_grids(&view.device);
+                self.settle_terminal_sizes();
                 continue;
             };
             let Some(folder) = SharedFolder::for_peer(book, pass) else {
                 self.device_terminals.left(&view);
                 self.clear_paired_grids(&view.device);
+                self.settle_terminal_sizes();
                 continue;
             };
             let peer = Peer {

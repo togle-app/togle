@@ -550,6 +550,7 @@ mod tests {
             process.resize(145, 50)?;
             let remote = process.pictures().ask(None, 0);
             process.resize(95, 24)?;
+            state.entry.hold().set_local_grid(1, (95, 24));
             let local = process.pictures().ask(None, 0);
             let first = process.pictures().ask(None, 0);
             shell.host.device_terminals.ready(Some(first));
@@ -756,7 +757,7 @@ mod tests {
             let accepted = shell.hands(&fit)?;
             assert!(accepted.is_none() || accepted.as_ref().is_some_and(|v| v["error"].is_null()));
             let state = &shell.host.sessions[&7];
-            assert_eq!(state.entry.hold().target_size(), Some((140, 48)));
+            assert_eq!(state.entry.hold().target_size(), Some((140, 42)));
             shell.taken(None);
             let mut ok = false;
             for _ in 0..20 {
@@ -769,6 +770,80 @@ mod tests {
             }
             assert!(ok);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn phone_alone_uses_its_own_size_and_smaller_devices_never_change_main_size() -> Result<()> {
+        // Phone alone sets the main size to its own exact (cols, rows).
+        let mut phone_only = Followed::paired(DeviceKind::Phone)?;
+        let state = phone_only.host.sessions.get_mut(&7).context("No shell")?;
+        let _typed = state.process.draws_with(shows("\nready"));
+        let first = state.process.pictures().ask(None, 0);
+        phone_only.host.device_terminals.ready(Some(first));
+        let open_phone = LiveRequest {
+            id: "p".repeat(22),
+            request: json!({"op":"open","live":true,"attempts":true,"task":"7",
+                "size":{"cols":46,"rows":28}}),
+        };
+        let opened = match phone_only.hands(&open_phone)? {
+            Some(reply) if reply["frame"]["lease"].is_string() => reply,
+            Some(_) => {
+                let sized = phone_only.host.sessions[&7].process.pictures().ask(None, 0);
+                phone_only.host.device_terminals.ready(Some(sized));
+                phone_only.hands(&open_phone)?.context("Phone open")?
+            }
+            None => anyhow::bail!("Expected open reply"),
+        };
+        let phone_lease = opened["frame"]["lease"].as_str().context("Lease")?;
+        assert_eq!(
+            phone_only.host.sessions[&7].entry.hold().target_size(),
+            Some((46, 28))
+        );
+
+        // Local computer joining takes over main size; phone typing never shrinks it back.
+        let local_resize = togle_session::Action::Resize {
+            session: 7,
+            cols: 190,
+            rows: 45,
+            force: false,
+        };
+        phone_only
+            .host
+            .request(1, togle_session::Action::Acquire { session: 7 })?;
+        phone_only.host.request(1, local_resize)?;
+        assert_eq!(
+            phone_only.host.sessions[&7].entry.hold().target_size(),
+            Some((190, 45))
+        );
+        phone_only
+            .host
+            .request(1, togle_session::Action::Release { session: 7 })?;
+        let mut phone_viewer = LiveTerminal::new(phone_lease.to_owned(), 0, true, Instant::now());
+        let mut keys = types(&mut phone_viewer, "a")?;
+        keys.request["size"] = json!({"cols":46,"rows":28});
+        let _ = phone_only.hands(&keys)?;
+        assert_eq!(
+            phone_only.host.sessions[&7].entry.hold().target_size(),
+            Some((190, 45))
+        );
+        assert_eq!(
+            phone_only.host.sessions[&7]
+                .entry
+                .hold()
+                .other_sizes_at(Instant::now()),
+            vec![(46, 28)]
+        );
+        // Closing phone leaves main size unchanged at 190x45.
+        let close = LiveRequest {
+            id: "c".repeat(22),
+            request: json!({"op":"close","lease":phone_lease}),
+        };
+        let _ = phone_only.hands(&close)?;
+        assert_eq!(
+            phone_only.host.sessions[&7].entry.hold().target_size(),
+            Some((190, 45))
+        );
         Ok(())
     }
 }
