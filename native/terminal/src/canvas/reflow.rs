@@ -4,7 +4,7 @@
 use super::{Frame, Selection, row_text};
 use crate::{Cell, Rgb};
 use std::iter::successors;
-use togle_session::{CellStyle, ColorSource, TerminalLink, TerminalMarks};
+use togle_session::{CellStyle, TerminalLink, TerminalMarks};
 use unicode_width::UnicodeWidthChar;
 
 /// What programs draw as wide as their own window.
@@ -47,11 +47,11 @@ fn blank(cell: &Cell) -> bool {
 
 /// An inverse space can be the program's own cursor. Its paper comes from
 /// the foreground, even when the underlying background is the default.
-fn paper(cell: &Cell) -> (ColorSource, Rgb, bool) {
+fn paper(cell: &Cell) -> (Rgb, bool) {
     if cell.style.has(CellStyle::INVERSE) {
-        (cell.style.foreground, cell.foreground, true)
+        (cell.foreground, true)
     } else {
-        (cell.style.background, cell.background, false)
+        (cell.background, false)
     }
 }
 
@@ -63,11 +63,9 @@ fn wide(cell: &Cell) -> bool {
 
 impl Content {
     pub fn of(line: &[Cell], background: Rgb) -> Self {
-        let last = line.iter().rposition(|cell| {
-            cell.selected
-                || paper(cell) != (ColorSource::Default, background, false)
-                || !blank(cell)
-        });
+        let last = line
+            .iter()
+            .rposition(|cell| cell.selected || paper(cell) != (background, false) || !blank(cell));
         let Some(last) = last else {
             return Self::default();
         };
@@ -141,8 +139,7 @@ fn words(line: &[Cell], background: Rgb) -> Vec<(u16, u16)> {
     let mut x = 0;
     while let Some(cell) = line.get(x) {
         let before = words.last().map(|word| paper(&line[word.1 - 1]));
-        let plain =
-            paper(cell) == (ColorSource::Default, background, false) || Some(paper(cell)) == before;
+        let plain = paper(cell) == (background, false) || Some(paper(cell)) == before;
         if plain && !cell.selected && blank(cell) {
             open = false;
             x += 1;
@@ -178,36 +175,12 @@ impl Part {
         } else {
             line.last()
         };
-        let blank = match last {
-            Some(last) if last.style.has(CellStyle::INVERSE) => Cell {
-                style: CellStyle {
-                    foreground: last.style.foreground,
-                    background: last.style.background,
-                    flags: CellStyle::INVERSE,
-                },
-                text: String::new(),
-                foreground: last.foreground,
-                background: last.background,
-                selected: false,
-            },
-            Some(last) => Cell {
-                style: CellStyle {
-                    foreground: ColorSource::Default,
-                    background: last.style.background,
-                    flags: 0,
-                },
-                text: String::new(),
-                foreground: Rgb::default(),
-                background: last.background,
-                selected: false,
-            },
-            None => Cell {
-                style: Default::default(),
-                text: String::new(),
-                foreground: Rgb::default(),
-                background,
-                selected: false,
-            },
+        let blank = Cell {
+            style: Default::default(),
+            text: String::new(),
+            foreground: Rgb::default(),
+            background: last.map_or(background, |last| last.background),
+            selected: false,
         };
         cells.resize(columns, blank);
         cells
@@ -670,50 +643,5 @@ mod tests {
         assert_eq!(view.cell_of(17, 0), Some((6, 1)));
         assert_eq!(view.row_of_source(0), Some(0));
         assert_eq!(view.row_of_source(1), None);
-    }
-
-    #[test]
-    fn preserves_direct_background_color_source_on_wrapped_rows() {
-        let dark = Rgb(18, 18, 18);
-        let mut grid = sample();
-        grid.cursor = None;
-        grid.rows = vec![line("What do you want next for architecture or dev?", 80)];
-        for cell in &mut grid.rows[0] {
-            cell.background = dark;
-            cell.style.background = ColorSource::Direct;
-        }
-        let view = Reflow::fit(&grid, 24);
-        assert_eq!(view.frame.rows.len(), 2);
-        for row in &view.frame.rows {
-            assert!(row.iter().all(|cell| {
-                cell.background == dark && cell.style.background == ColorSource::Direct
-            }));
-        }
-
-        // Explicit direct black on a black host also survives wrapping without
-        // reverting to ColorSource::Default (which light themes paint yellow).
-        grid.rows = vec![line("alpha beta gamma delta", 80)];
-        for cell in &mut grid.rows[0] {
-            cell.background = BLACK;
-            cell.style.background = ColorSource::Direct;
-        }
-        let view = Reflow::fit(&grid, 12);
-        assert_eq!(view.frame.rows.len(), 2);
-        for row in &view.frame.rows {
-            assert!(row.iter().all(|cell| {
-                cell.background == BLACK && cell.style.background == ColorSource::Direct
-            }));
-        }
-
-        // Plain default-background lines keep ColorSource::Default on padded cells.
-        grid.rows = vec![line("alpha beta gamma delta", 80)];
-        let view = Reflow::fit(&grid, 12);
-        assert_eq!(view.frame.rows.len(), 2);
-        for row in &view.frame.rows {
-            assert!(
-                row.iter()
-                    .all(|cell| cell.style.background == ColorSource::Default)
-            );
-        }
     }
 }

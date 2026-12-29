@@ -78,13 +78,6 @@ impl Terminal {
         self.mode(BRACKETED_PASTE)
     }
 
-    /// Whether the program is currently drawing on the VT100 alternate screen.
-    pub fn alt_screen(&self) -> Result<bool> {
-        let get = self.api.ghostty_terminal_get;
-        let screen = unsafe { read::<c_int>(get, self.terminal.0, DATA_ACTIVE_SCREEN, None)? };
-        Ok(screen == ALTERNATE_SCREEN)
-    }
-
     /// Who takes the wheel: the program, or the lines above it.
     pub fn wheel(&self) -> Result<Wheel> {
         let get = self.api.ghostty_terminal_get;
@@ -191,7 +184,6 @@ impl Terminal {
             pastes: self.pastes()?,
             scrolled: self.passed()?,
             wheel: self.wheel()?,
-            alt_screen: self.alt_screen()?,
             cursor: self.cursor_shape()?,
             marks,
             packed: None,
@@ -223,23 +215,6 @@ mod tests {
             assert_eq!(link.url, "https://public.test");
             assert_eq!((link.row, link.from, link.to), (0, x, x + 1));
         }
-        Ok(())
-    }
-
-    #[test]
-    fn alt_screen_reports_vt100_alternate_screen_transitions() -> Result<()> {
-        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
-            return Ok(());
-        };
-        let mut terminal = unsafe { Terminal::load(Path::new(&library), 30, 4) }?;
-        let (_, view) = terminal.screen()?;
-        assert!(!view.alt_screen);
-        terminal.write(b"\x1b[?1049hhello alt");
-        let (_, view) = terminal.screen()?;
-        assert!(view.alt_screen);
-        terminal.write(b"\x1b[?1049l");
-        let (_, view) = terminal.screen()?;
-        assert!(!view.alt_screen);
         Ok(())
     }
 }

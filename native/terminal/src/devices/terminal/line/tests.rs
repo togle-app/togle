@@ -34,7 +34,6 @@ fn screen(cli: &Cli, (cols, rows): (u16, u16), history: u32, whole: bool) -> Pai
         scrolled: above as u64,
         kept: Some(above as u64),
         wheel: Wheel::History,
-        alt_screen: false,
         ansi,
         marks: Default::default(),
     }

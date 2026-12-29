@@ -484,7 +484,6 @@ mod tests {
                 scrolled,
                 kept: Some(scrolled),
                 wheel: Default::default(),
-                alt_screen: false,
                 ansi: words.into(),
                 marks: Default::default(),
             }),

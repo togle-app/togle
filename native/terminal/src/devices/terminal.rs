@@ -859,7 +859,6 @@ impl Pane {
             } else {
                 Wheel::History
             },
-            alt_screen: screen.history == 0 && screen.alt_screen,
             marks: screen.marks.clone(),
             ..ScreenView::default()
         };
@@ -908,10 +907,6 @@ impl Pane {
             return false;
         }
         if self.screen.frame.is_none() {
-            let size = self.screen.measure(ui, pane);
-            self.size = Some(size);
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(paired_pane_size_id(), size));
             let colors = togle_native_terminal::theme::palette(ui.visuals());
             let words = match self.screen.waiting() {
                 Some(waits) => format!("Opening the screen… {waits}"),
@@ -2094,7 +2089,6 @@ mod tests {
                 scrolled,
                 kept,
                 wheel,
-                alt_screen: false,
                 ansi: "one".into(),
                 marks: Default::default(),
             };
@@ -2135,7 +2129,6 @@ mod tests {
                 scrolled,
                 kept: None,
                 wheel: Default::default(),
-                alt_screen: false,
                 ansi: "one\r\ntwo\x1b[?2004h".into(),
                 marks: Default::default(),
             }),

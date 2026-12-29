@@ -6,14 +6,17 @@ use egui::Color32;
 use std::collections::HashMap;
 use togle_session::{CellStyle, ColorSource};
 
-/// Detect a full-screen program painting its own solid direct-colored canvas
-/// across the entire border of the terminal grid.
-pub fn has_solid_canvas(frame: &crate::Frame) -> Option<Color32> {
-    let [first, middle @ .., last] = &frame.rows[..] else {
-        return None;
+/// Extend a full-screen program's own solid ground through the gutters.
+/// A colored prompt, selection, or status bar alone leaves the theme intact.
+pub fn pane_background(frame: Option<&crate::Frame>, fallback: Color32) -> Color32 {
+    let Some(crate::Frame { rows, .. }) = frame else {
+        return fallback;
+    };
+    let [first, middle @ .., last] = &rows[..] else {
+        return fallback;
     };
     if first.len() < 3 {
-        return None;
+        return fallback;
     }
     let rgb = first[0].background;
     let same = |cell: &Cell| {
@@ -21,18 +24,16 @@ pub fn has_solid_canvas(frame: &crate::Frame) -> Option<Color32> {
             && !cell.style.has(CellStyle::INVERSE)
             && cell.background == rgb
     };
-    (first.len() == last.len()
+    if first.len() == last.len()
         && first.iter().chain(last).all(same)
         && middle
             .iter()
-            .all(|row| row.len() == first.len() && same(&row[0]) && same(&row[row.len() - 1])))
-    .then(|| Color32::from_rgb(rgb.0, rgb.1, rgb.2))
-}
-
-/// Extend a full-screen program's own solid ground through the gutters.
-/// A colored prompt, selection, or status bar alone leaves the theme intact.
-pub fn pane_background(frame: Option<&crate::Frame>, fallback: Color32) -> Color32 {
-    frame.and_then(has_solid_canvas).unwrap_or(fallback)
+            .all(|row| row.len() == first.len() && same(&row[0]) && same(&row[row.len() - 1]))
+    {
+        Color32::from_rgb(rgb.0, rgb.1, rgb.2)
+    } else {
+        fallback
+    }
 }
 
 /// How far faint words go toward what is behind them.

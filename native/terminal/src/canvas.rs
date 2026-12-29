@@ -12,7 +12,7 @@ mod shapes;
 #[cfg(test)]
 use crate::Rgb;
 use crate::{Frame, terminal_look::TerminalLook, ui::Density};
-pub use colors::{has_solid_canvas, pane_background};
+pub use colors::pane_background;
 pub(crate) use colors::readable;
 pub use composed::{draw_composed, words_at};
 use egui::{FontId, Pos2, Vec2};
