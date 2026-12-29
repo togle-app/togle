@@ -16,6 +16,42 @@ impl Book {
     }
 }
 
+// This half of the paired outbox regression also runs on builders with
+// no renderer or terminal fixture. The far-host rehearsal covers dispatch.
+#[test]
+fn an_outbox_retry_keeps_its_original_source_after_local_reenrollment() -> Result<()> {
+    let mut desk = Desk::new();
+    let mut old = letter(1, 10, 20, "Only for the original pairing", 1);
+    old.to = party(Some("remote"), 20);
+    desk.book.join_from("remote", 101, "original")?;
+    desk.book.add(old.clone(), "old")?;
+    let mut desk = desk.restarted();
+    let book = &mut desk.book;
+    assert_eq!(book.origin("remote")?.as_deref(), Some("original"));
+    book.join_from("remote", 101, "replacement")?;
+    let mut desk = desk.restarted();
+    let book = &mut desk.book;
+    let Earlier::Same(kept) = book.earlier(10, "old", Some(&old.to.key), None, &old.text)? else {
+        panic!("Retry lost its original identity");
+    };
+    assert_eq!(kept.letter.id, old.id);
+    assert_eq!(kept.letter.text, old.text);
+    assert_eq!(kept.membership, book.joined("remote")?);
+    assert_eq!(kept.origin.as_deref(), Some("original"));
+    assert_ne!(kept.origin, book.origin("remote")?);
+    let route = ReplyRoute::from(kept.as_ref());
+    assert_eq!(route.origin, kept.origin);
+    book.settle(&old.id, Receipt::Withdrawn)?;
+    let mut fresh = letter(2, 10, 20, "After pairing", 2);
+    fresh.to = old.to;
+    book.add(fresh.clone(), "new")?;
+    let row = book.letter(&fresh.id)?.unwrap();
+    assert_eq!(row.origin.as_deref(), Some("replacement"));
+    assert_eq!(row.membership, Some(101));
+    assert_eq!(book.open()?.len(), 1);
+    Ok(())
+}
+
 #[test]
 fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
     let mut desk = Desk::new();
