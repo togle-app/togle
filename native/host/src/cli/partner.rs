@@ -4,11 +4,11 @@ use super::Journal;
 use anyhow::Result;
 use togle_session::{
     ChatDelivery, ChatMessage, Delivery, PairedReply, TurnControl,
-    collab::{Line, Progress, Speaker, Writer, visible},
+    collab::{Line, Mailbox, Progress, Speaker, Writer, visible},
 };
 
-/// No part of this line is supplied by a session or by a person.
-pub(crate) const WAKE: &str = "Togle: new agent messages. Read them with check_messages.";
+#[cfg(test)]
+pub(crate) use togle_session::collab::LEGACY_REMINDER as WAKE;
 
 /// Where a message to this session is now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,22 +59,126 @@ fn line(row: &ChatMessage) -> Line {
     }
 }
 
+/// Revoked by a change of launch, an interrupt, or a change of the
+/// session-wide Togle permission policy, even if it is switched back.
+#[derive(Clone)]
+pub(crate) struct TaskBinding {
+    launch: std::sync::Weak<super::BoundJournal>,
+    stops: u64,
+    policy: u64,
+    pub automatic: bool,
+}
+
+/// A host action expires with the turn which confirmed the work.
+/// Personal messages and draft changes also invalidate the snapshot.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct EditTurn {
+    turn: (Option<u64>, bool),
+    personal: Option<String>,
+    draft: u64,
+}
 impl Journal {
-    /// Whether its agent runs and has the tools to work with other sessions.
-    pub(crate) fn has_tools(&self) -> bool {
-        self.tools.get().is_some() && !self.port.ended()
+    pub(crate) fn edit_turn(&self) -> Option<EditTurn> {
+        let mut state = self.state.try_lock().ok()?;
+        if !self.can_read_mail(&mut state)
+            || state.requests.asks()
+            || state.shown.is_some()
+            || state.requests.yolo().enabled
+            || !state.archive.draft.text.is_empty()
+            || !state.archive.draft.images.is_empty()
+            || state.archive.draft.quote.is_some()
+        {
+            return None;
+        }
+        Some(EditTurn {
+            turn: state.turns.newest(),
+            personal: state
+                .archive
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.user && m.sender.is_none())
+                .map(|m| m.id.clone()),
+            draft: state.archive.draft.version,
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn simulate_task_stop(&self) {
+        self.state.lock().unwrap().hold.stops += 1;
+    }
+}
+
+impl TaskBinding {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.launch.ptr_eq(&other.launch)
+            && self.stops == other.stops
+            && self.policy == other.policy
+            && self.automatic == other.automatic
+    }
+}
+
+impl Journal {
+    pub(crate) fn task_binding(&self) -> Result<Option<TaskBinding>> {
+        let mut state = self
+            .state
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Session busy. Retry this check before acting."))?;
+        state.terminal_message(&self.port);
+        if !self.accepts_agent_mail() || state.was_stopped(&self.port) {
+            return Ok(None);
+        }
+        let policy = self.requests.yolo();
+        Ok(Some(TaskBinding {
+            launch: std::sync::Arc::downgrade(&self.bound),
+            stops: self.port.interrupts().wrapping_add(state.hold.stops),
+            policy: policy.version,
+            automatic: policy.enabled,
+        }))
     }
 
-    /// The native tools carry the request. A ready editor only gets a
-    /// fixed reminder, even if its current screen is unfamiliar or busy.
-    pub(crate) fn accepts_message_wake(&self) -> bool {
-        self.has_tools()
-            && self.session.cli.as_ref().is_some_and(|cli| {
-                matches!(
-                    cli.provider,
-                    togle_session::Provider::Codex | togle_session::Provider::Claude
-                )
-            })
+    pub(crate) fn mailbox(&self) -> Mailbox {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(tools) = self.tools.get().filter(|_| !self.port.ended()) else {
+            return Mailbox::Unavailable;
+        };
+        if tools.checked.load(Relaxed) {
+            Mailbox::Checked
+        } else if tools.connected.load(Relaxed) {
+            Mailbox::Connected
+        } else {
+            Mailbox::Registered
+        }
+    }
+
+    pub(crate) fn authenticated(&self, checked: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(tools) = self.tools.get() {
+            tools.connected.store(true, Relaxed);
+            if checked {
+                tools.checked.store(true, Relaxed);
+            }
+        }
+    }
+
+    /// Notify once for a pending batch on this launch. Never claim a letter.
+    pub(crate) fn hint_mail(&self, first: &str) -> bool {
+        let Some(tools) = self.tools.get() else {
+            return false;
+        };
+        if !self.agent_can_read() {
+            return false;
+        }
+        let mut hinted = tools.hinted.lock().unwrap();
+        if hinted.as_deref() == Some(first) {
+            return false;
+        }
+        *hinted = Some(first.to_owned());
+        true
+    }
+
+    /// Only supported agents with authenticated mailbox tools can receive mail.
+    pub(crate) fn accepts_agent_mail(&self) -> bool {
+        self.mailbox().accepts()
     }
 
     /// An authenticated agent may fetch mail during its own turn. Never
@@ -90,6 +194,90 @@ impl Journal {
         !self.port.ended()
             && !state.was_stopped(&self.port)
             && state.waiting().all(|row| row.by_session())
+    }
+
+    pub(crate) fn bridge_pid(&self) -> Option<u32> {
+        let pickup = self.tools.get()?.pickup.lock().unwrap();
+        match pickup.as_ref() {
+            Some(server) => server.pid(),
+            None => Some(self.session.pid),
+        }
+    }
+
+    pub(crate) fn has_pickup(&self) -> bool {
+        self.tools.get().is_some_and(|t| {
+            t.claude.lock().unwrap().listening()
+                || t.pickup
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|s| s.pid().is_some())
+        })
+    }
+
+    pub(crate) fn mail_policy_blocked(&self) -> bool {
+        self.state
+            .try_lock()
+            .is_ok_and(|state| state.requests.yolo().enabled)
+    }
+
+    fn mail_revision(&self) -> Option<u64> {
+        if !self.accepts_agent_mail() || self.port.ended() {
+            return None;
+        }
+        let revision = self.check_update_idle().ok()?;
+        let state = self.state.try_lock().ok()?;
+        let usage = state.archive.progress.usage();
+        if state.was_stopped(&self.port)
+            || state.requests.asks()
+            || state.requests.yolo().enabled
+            || [usage.primary, usage.secondary]
+                .into_iter()
+                .flatten()
+                .any(|window| window.used_percent >= 100)
+        {
+            return None;
+        }
+        Some(revision)
+    }
+
+    pub(crate) fn ready_for_mail(&self) -> Option<crate::codex::mail::Ready> {
+        self.mail_revision()?;
+        let saved = self.state.try_lock().ok()?.archive.resume.clone()?;
+        let session = self.session.clone();
+        self.tools
+            .get()?
+            .pickup
+            .lock()
+            .unwrap()
+            .as_mut()?
+            .poll(move || saved.verify(&session))
+    }
+
+    pub(crate) fn signal_mail(
+        &self,
+        ready: crate::codex::mail::Ready,
+        attempted: &mut bool,
+    ) -> Result<()> {
+        self.at_mail_prompt(|| ready.signal(attempted))
+    }
+    pub(super) fn at_mail_prompt(&self, signal: impl FnOnce() -> Result<()>) -> Result<()> {
+        let revision = self
+            .mail_revision()
+            .ok_or_else(|| anyhow::anyhow!("The agent is busy"))?;
+        let state = self
+            .state
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("The agent is busy"))?;
+        anyhow::ensure!(
+            state.archive.draft.text.is_empty()
+                && state.archive.draft.images.is_empty()
+                && state.archive.draft.quote.is_none()
+                && !state.requests.asks()
+                && !state.was_stopped(&self.port),
+            "The agent is busy"
+        );
+        self.port.at_idle_prompt(revision, signal)
     }
 
     /// Whether a key is the one that this very agent got.
@@ -164,7 +352,16 @@ impl Journal {
     /// exactly one pending message while holding the same lock as release.
     /// A restored or failed keyboard queue can yield its fixed reminder
     /// without resuming other work. A person's stop and revocation still win.
-    pub(crate) fn take_for_agent(&self, origin: &PairedReply) -> bool {
+    #[cfg(test)]
+    fn take_for_agent(&self, origin: &PairedReply) -> bool {
+        self.take_from(origin, None)
+    }
+
+    pub(crate) fn take_from(
+        &self,
+        origin: &PairedReply,
+        sender: Option<&togle_session::team::Key>,
+    ) -> bool {
         let Ok(mut state) = self.state.try_lock() else {
             return false;
         };
@@ -175,6 +372,10 @@ impl Journal {
             return false;
         };
         if !row.by_session()
+            || sender.is_some_and(|key| {
+                !super::queue::reminder(row)
+                    || row.sender.as_ref().is_none_or(|party| &party.key != key)
+            })
             || state.hold.paused() && !super::queue::reminder(row)
             || row.paired_reply.as_ref() != Some(origin)
             || !self.have_access(std::slice::from_ref(row))
@@ -356,11 +557,19 @@ mod tests {
     }
 
     #[test]
+    fn a_person_can_still_send_the_same_literal_words() {
+        let cli = Cli::new(Mode::Idle);
+        cli.journal.send(WAKE.to_owned(), None, None).unwrap();
+        cli.until(|s| s.sent == [WAKE]);
+    }
+
+    #[test]
     fn an_unsent_reminder_survives_resume_without_replaying_any_work() {
         let cli = Cli::new(Mode::Working);
         assert!(put_words(&cli, "wake", WAKE.into()));
         let cli = cli.restarted();
         let journal = &cli.journal;
+        assert!(!journal.take_from(&origin("wake"), Some(&Key::here(99))));
         journal.confirm_reminder(&origin("wake"), &Key::here(99));
         assert!(journal.chat().queue.paused);
         journal.confirm_reminder(&origin("another"), &Key::here(5));
@@ -443,11 +652,11 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_pickup_claims_a_reserved_reminder_exactly_once() {
+    fn concurrent_pickup_claims_a_quiet_reminder_exactly_once() {
         let cli = Cli::new(Mode::Idle);
         let journal = &cli.journal;
         assert!(put_words(&cli, "one", WAKE.into()));
-        let reserved = journal.due_after(2).unwrap();
+        assert!(journal.due_after(2).is_none());
         let start = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             let claim = || {
@@ -458,7 +667,6 @@ mod tests {
             let b = scope.spawn(claim);
             assert_ne!(a.join().unwrap(), b.join().unwrap());
         });
-        reserved.release();
         assert!(cli.sent().is_empty());
         let cli = cli.restarted();
         assert_eq!(cli.journal.place(&origin("one")), Place::Received);
@@ -524,8 +732,8 @@ mod tests {
             chat.queue.note,
             cli.journal.why_it_waits()
         );
-        cli.until(|s| s.sent.len() == 2);
-        assert_eq!(cli.sent(), ["Review the fix", WAKE]);
+        assert!(cli.journal.take_for_agent(&origin("wake")));
+        assert_eq!(cli.sent(), ["Review the fix"]);
     }
 
     #[test]
@@ -593,8 +801,15 @@ mod tests {
         cli.later(3);
         assert!(!journal.take_for_agent(&origin("first")));
         assert_eq!(cli.sent(), ["Check the branch"]);
-        journal.control(TurnControl::Send).unwrap();
-        cli.until(|s| s.sent.len() == 2);
+        for control in [TurnControl::Send, TurnControl::StopAndSend] {
+            assert!(journal.control(control).is_err());
+            assert!(!journal.take_for_agent(&origin("first")));
+        }
+        terminal.scripted_keys(b"Continue review");
+        cli.until(|s| s.typed == "Continue review");
+        terminal.scripted_keys(b"\r");
+        cli.until(|s| s.sent == ["Check the branch", "Continue review"]);
+        assert!(journal.take_for_agent(&origin("first")));
         assert!(put_words(&cli, "next", WAKE.into()));
         assert!(journal.take_for_agent(&origin("next")));
     }

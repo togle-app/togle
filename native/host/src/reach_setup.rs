@@ -303,6 +303,23 @@ impl Setup {
         self.links.reads()
     }
 
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn mail_origin(&self) -> Result<String> {
+        let (identity, group, now) = self.membership()?;
+        let device = identity.public_keys().device;
+        let local = group
+            .roster
+            .trusted(&device, now)
+            .context("No active local pairing")?;
+        crate::geni::account::digest((
+            "agent-mail",
+            group.relay_pass.account_id(),
+            &group.roster.owner().device,
+            &device,
+            local.membership(),
+        ))
+    }
+
     fn membership(&self) -> Result<(Identity, JoinedDevice, u64)> {
         self.links.membership()
     }
@@ -325,6 +342,9 @@ impl Setup {
                 }
                 Err(TryRecvError::Empty) => {}
             }
+        }
+        if self.worker.is_none() {
+            self.access.replacing(false);
         }
         self.worker.is_some() || self.manager.lock().unwrap().applying()
     }
@@ -970,6 +990,7 @@ impl Setup {
             .context("This build of Togle can’t sign in or connect devices")?;
         let root = self.root.clone();
         let signal = self.signal.clone();
+        let replacing = matches!(&operation, Operation::Join { replace: true, .. });
         let (tx, rx) = sync_channel(1);
         std::thread::Builder::new()
             .name("togle-device-setup".into())
@@ -977,6 +998,7 @@ impl Setup {
                 let result = execute(&root, connection, operation, &signal);
                 let _ = tx.send(result);
             })?;
+        self.access.replacing(replacing);
         self.worker = Some(rx);
         self.notice = None;
         Ok(())
@@ -1158,10 +1180,13 @@ fn join(
     if kind == DeviceKind::Server {
         vault.clear(Record::ServerRegistration)?;
     }
-    vault.save(
-        Record::Membership,
-        &joined.store_payload(&identity, &connection.scope(), now()?)?,
-    )?;
+    let payload = joined.store_payload(&identity, &connection.scope(), now()?)?;
+    if replace {
+        // Only after verification and before publishing the new identity.
+        // Reconnects and failed invitations never reach this boundary.
+        access::Access::retire_chat(vault)?;
+    }
+    vault.save(Record::Membership, &payload)?;
     room.say(&joined.acknowledgement).map_err(|_| {
         anyhow!("Pairing was saved. The invitation closed before the receipt was confirmed.")
     })?;

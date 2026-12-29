@@ -132,9 +132,10 @@ impl Dock<'_> {
             .filter(|row| row.waits() && row.legacy_receipt.is_none());
         let agents = rows.clone().any(|row| row.by_session());
         let person = rows.clone().any(|row| !row.by_session());
-        // The reminder belongs to Agent messages. Show it here only if
-        // the person needs to resume a stopped queue. It is never a draft.
+        // Saved reminders are collected through Agent messages. Never
+        // offer Send now or Interrupt for a mailbox notification.
         let waits = rows
+            .filter(|row| !row.agent_reminder())
             .filter(|row| !row.by_session() || !person && view.queue.paused)
             .map(|row| Waiting {
                 id: row.id,
@@ -494,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_reminders_stay_out_of_my_drafts_and_can_resume_after_a_stop() {
+    fn automatic_reminders_offer_no_edit_or_send_even_after_a_stop() {
         let mut desk = Desk::new(Prompt::Command {
             command: "cargo test".into(),
             folder: "/work/project".into(),
@@ -503,18 +504,20 @@ mod tests {
             details: Default::default(),
         });
         let reminder = serde_json::json!({
-            "id": 9, "state": "queued", "text": "Fixed wake",
+            "id": 9, "state": "queued", "text": togle_session::collab::LEGACY_REMINDER,
             "paired_reply": {
                 "device": togle_session::collab::SENDER, "membership": 0, "request": "a"
             }
         });
         desk.view.queued = vec![serde_json::from_value(reminder).unwrap()];
         let normal = desk.look();
-        assert!(!normal.has("Fixed wake") && !normal.has("Agent reminder"));
+        assert!(
+            !normal.has(togle_session::collab::LEGACY_REMINDER) && !normal.has("Agent reminder")
+        );
         assert!(!normal.has("Edit queued message 1"));
         desk.view.queue.paused = true;
         let stopped = desk.look();
-        assert!(stopped.has("Agent reminder") && stopped.has("Send now"));
+        assert!(!stopped.has("Agent reminder") && !stopped.has("Send now"));
         assert!(!stopped.has("Edit queued message 1"));
         assert!(!stopped.has("Remove queued message 1"));
         let mine = serde_json::json!({"id": 10, "state": "queued", "text": "My own draft"});

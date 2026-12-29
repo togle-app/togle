@@ -31,6 +31,10 @@ fn initial() -> View {
         session: 7,
         tools: true,
         no_tools: false,
+        setup: Default::default(),
+        automatic: None,
+        attached: false,
+        mailbox: Default::default(),
         leads: false,
         read_only: false,
         partners: vec![],
@@ -91,6 +95,21 @@ impl Form {
             self.selection.choose(event.clone());
         }
         events
+    }
+}
+
+#[test]
+fn teams_open_from_an_ordinary_or_geni_session_without_sending() {
+    for leads in [false, true] {
+        let mut screen = Probe::new(Density::Desktop);
+        let mut view = initial();
+        view.leads = leads;
+        let mut page = Form::default();
+        assert_eq!(page.act(&mut screen, &view, Some("Teams")), [Press::Teams]);
+        assert!(page.act(&mut screen, &view, None).is_empty());
+        assert!(page.selection.teams);
+        page.selection.choose(Press::Back);
+        assert!(!page.selection.teams);
     }
 }
 

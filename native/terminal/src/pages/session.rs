@@ -15,6 +15,7 @@ use taffy::prelude::{Dimension, JustifyContent};
 /// What someone pressed in the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
+    Messages,
     /// Opens its only task.
     Task,
     LinkTask,
@@ -86,6 +87,7 @@ pub struct Header<'a> {
     pub state: Option<(State, f32)>,
     /// The words of a state that has a name of its own here.
     pub state_name: Option<String>,
+    pub unread: usize,
     pub leads: Option<Leads>,
     /// It can lead other sessions.
     pub makes: bool,
@@ -341,6 +343,7 @@ pub fn header<'a, A: 'a>(
             about: header.about,
             leads: header.leads,
             focus: header.focus,
+            unread: header.unread,
             ..Header::default()
         }
     } else {
@@ -372,6 +375,23 @@ pub fn header<'a, A: 'a>(
         .state
         .filter(|_| !folds)
         .map(|state| shown(p, state, header.state_name.as_deref(), width));
+    let mail = (header.unread > 0).then(|| {
+        let count = header.unread;
+        let label = match count {
+            1 => "1 pending agent message".to_owned(),
+            _ => format!("{count} pending agent messages"),
+        };
+        btn_of(
+            p,
+            Look::Soft,
+            [icon(Symbol::Mail, 16.), text(count.to_string())],
+        )
+        .pad((6., 8.))
+        .gap(5.)
+        .label(label)
+        .tip("Open agent messages. Idle agents need a turn to check mail. Pickup may still need confirmation.")
+        .on(act(Press::Messages))
+    });
     let end = header.commands.then(|| {
         let words = if width <= 790. {
             "End command"
@@ -482,6 +502,7 @@ pub fn header<'a, A: 'a>(
         .kid(name(p, place, width, alone).tip(about))
         .maybe(geni)
         .maybe(state)
+        .maybe(mail)
         .maybe(end)
         .maybe(control);
     let controls = leads.filter(|_| !alone);
@@ -763,6 +784,10 @@ mod tests {
     /// Everything that a phone of this width has over a session. `focus` says
     /// whether the terminal has the page for itself.
     fn drawn(width: f32, leads: bool, focus: bool) -> Vec<Node> {
+        with_mail(width, leads, focus, 0)
+    }
+
+    fn with_mail(width: f32, leads: bool, focus: bool, unread: usize) -> Vec<Node> {
         let ctx = Context::default();
         ctx.enable_accesskit();
         crate::theme::register_fonts(&ctx);
@@ -774,6 +799,7 @@ mod tests {
             CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
                 let header = Header {
                     back: Some("list".to_owned()),
+                    unread,
                     geni: true,
                     title: TITLE.to_owned(),
                     server: true,
@@ -796,6 +822,25 @@ mod tests {
         });
         let update = output.platform_output.accesskit_update.expect("a tree");
         update.nodes.into_iter().map(|(_, node)| node).collect()
+    }
+
+    #[test]
+    fn one_mail_button_per_session_even_in_focus_mode() {
+        for focus in [false, true] {
+            for count in [0, 1, 3] {
+                let nodes = with_mail(900., false, focus, count);
+                let badges = nodes
+                    .iter()
+                    .filter_map(Node::label)
+                    .filter(|label| label.contains("pending agent message"));
+                let expected = match count {
+                    0 => vec![],
+                    1 => vec!["1 pending agent message"],
+                    _ => vec!["3 pending agent messages"],
+                };
+                assert_eq!(badges.collect::<Vec<_>>(), expected);
+            }
+        }
     }
 
     #[test]

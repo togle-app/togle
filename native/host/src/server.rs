@@ -850,7 +850,9 @@ impl Host {
             Action::SessionTool { ask } => {
                 #[cfg(feature = "geni-api")]
                 {
-                    Ok(Reply::SessionTool(self.session_tool(&ask.key, ask.call)))
+                    Ok(Reply::SessionTool(
+                        self.session_tool(&ask.key, ask.call, ask.hints),
+                    ))
                 }
                 #[cfg(not(feature = "geni-api"))]
                 {

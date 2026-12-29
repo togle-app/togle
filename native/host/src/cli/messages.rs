@@ -521,6 +521,15 @@ impl Journal {
         join: bool,
         question: Option<u64>,
     ) -> Result<()> {
+        // Even an explicit release of a pre-upgrade batch must never type
+        // an agent reminder. Identical words from the person are their own.
+        ensure!(
+            !from
+                .queue
+                .iter()
+                .any(|row| rows.contains(&row.id) && row.agent_reminder()),
+            "Agent mail waits for check_messages."
+        );
         let mut next = from.clone();
         for row in &mut next.queue {
             if rows.contains(&row.id) {
@@ -550,13 +559,6 @@ impl Journal {
         }
         let (observed, status) = state.status(&self.port);
         let partner = sending.iter().any(QueuedMessage::by_session);
-        #[cfg(feature = "geni-api")]
-        if partner && text == super::partner::WAKE {
-            ensure!(
-                self.accepts_message_wake(),
-                "This session needs messaging tools to read its messages."
-            );
-        }
         if partner
             && (self.interrupted(state)
                 || state.hold.paused()

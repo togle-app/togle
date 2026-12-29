@@ -45,6 +45,8 @@ mod task_account;
 pub use task_account::TaskAccount;
 pub mod task_launch;
 pub mod team;
+pub mod teams;
+pub mod paired_task;
 pub mod transcripts;
 pub mod voice;
 pub mod whole;
@@ -2584,6 +2586,12 @@ impl QueuedMessage {
     pub fn by_session(&self) -> bool {
         let origin = self.paired_reply.as_ref();
         origin.is_some_and(|origin| origin.device == collab::SENDER)
+    }
+
+    /// Match the agent origin as well as the text. A person can send the
+    /// same words without changing their meaning.
+    pub fn agent_reminder(&self) -> bool {
+        self.by_session() && self.text == collab::LEGACY_REMINDER
     }
 }
 

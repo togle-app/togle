@@ -29,6 +29,7 @@ pub(in crate::launcher) struct Partners {
     last_message: Option<String>,
     /// Messages that wait for a person, the newest first.
     held: Vec<Letter>,
+    unread: Vec<(u64, usize)>,
 }
 
 struct Notice {
@@ -111,6 +112,17 @@ impl Partners {
         self.held.iter().map(|letter| (shows(letter), letter))
     }
 
+    pub(in crate::launcher) fn pending_mail(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
+        self.unread.iter().copied()
+    }
+
+    pub(in crate::launcher) fn unread(&self, session: u64) -> usize {
+        self.unread
+            .iter()
+            .find(|(id, _)| *id == session)
+            .map_or(0, |(_, count)| *count)
+    }
+
     fn notice(&mut self, letters: Vec<Letter>) {
         self.held = letters;
         let letters = &self.held;
@@ -179,6 +191,11 @@ impl Partners {
                     if page.problem.as_deref() == Some(UNAVAILABLE) {
                         page.problem = None;
                     }
+                    if view.setup.checking_paired {
+                        let delay = Duration::from_millis(400);
+                        self.next = Some(now + delay);
+                        ctx.request_repaint_after(delay);
+                    }
                     page.selection.searching = false;
                     page.view = Some(view);
                 }
@@ -191,7 +208,8 @@ impl Partners {
                     page.view = None;
                 }
             }
-        } else if let Reply::SessionPartners(Response::Held { letters }) = reply {
+        } else if let Reply::SessionPartners(Response::Held { letters, unread }) = reply {
+            self.unread = unread;
             self.notice(letters);
         }
     }

@@ -96,6 +96,15 @@ fn main() -> io::Result<()> {
         return batch(&account, &args, &log, record);
     }
     assert!(io::stdout().is_terminal());
+    // In-process unit rehearsals have no IPC server. Their test desk
+    // simulates discovery. Integration tests run the actual bridge.
+    if env::var_os("TOGLE_TEST_TEAM_CHILD").is_none()
+        && let Some(tools) = &mut tools {
+        tools.connect()?;
+        if let Some((server, _)) = &tools.running {
+            writeln!(record, "server {}", server.id())?;
+        }
+    }
     let marker = match *name {
         "CODEX_HOME" => {
             // An account terminal states its limits.
@@ -286,11 +295,7 @@ fn main() -> io::Result<()> {
         }
         if let Some(call) = value.strip_prefix("tool ") {
             let tools = tools.as_mut().expect("The tools");
-            let starts = tools.running.is_none();
             let answer = tools.line(call)?;
-            if starts && let Some((server, _)) = &tools.running {
-                writeln!(agent.record, "server {}", server.id())?;
-            }
             writeln!(agent.record, "answer {answer}")?;
             println!("\rTool answered");
             continue;
@@ -467,8 +472,7 @@ impl Tools {
         }))
     }
 
-    /// `<tool> <arguments>`
-    fn line(&mut self, line: &str) -> io::Result<String> {
+    fn connect(&mut self) -> io::Result<()> {
         if self.running.is_none() {
             let mut child = self.server.spawn()?;
             let output = BufReader::new(child.stdout.take().expect("Its answers"));
@@ -480,6 +484,11 @@ impl Tools {
             let listed = self.ask("tools/list", "{}")?;
             assert!(listed.contains("inputSchema"), "{listed}");
         }
+        Ok(())
+    }
+
+    /// `<tool> <arguments>`
+    fn line(&mut self, line: &str) -> io::Result<String> {
         let (name, words) = line.split_once(' ').unwrap_or((line, "{}"));
         self.ask(
             "tools/call",

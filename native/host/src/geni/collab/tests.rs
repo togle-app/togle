@@ -16,6 +16,74 @@ impl Book {
     }
 }
 
+// This half of the paired outbox regression also runs on builders with
+// no renderer or terminal fixture. The far-host rehearsal covers dispatch.
+#[test]
+fn an_outbox_retry_keeps_its_original_source_after_local_reenrollment() -> Result<()> {
+    let mut desk = Desk::new();
+    let mut old = letter(1, 10, 20, "Only for the original pairing", 1);
+    old.to = party(Some("remote"), 20);
+    desk.book.join_from("remote", 101, "original")?;
+    desk.book.add(old.clone(), "old")?;
+    let mut desk = desk.restarted();
+    let book = &mut desk.book;
+    assert_eq!(book.origin("remote")?.as_deref(), Some("original"));
+    book.join_from("remote", 101, "replacement")?;
+    let mut desk = desk.restarted();
+    let book = &mut desk.book;
+    let Earlier::Same(kept) = book.earlier(10, "old", Some(&old.to.key), None, &old.text)? else {
+        panic!("Retry lost its original identity");
+    };
+    assert_eq!(kept.letter.id, old.id);
+    assert_eq!(kept.letter.text, old.text);
+    assert_eq!(kept.membership, book.joined("remote")?);
+    assert_eq!(kept.origin.as_deref(), Some("original"));
+    assert_ne!(kept.origin, book.origin("remote")?);
+    let route = ReplyRoute::from(kept.as_ref());
+    assert_eq!(route.origin, kept.origin);
+    book.settle(&old.id, Receipt::Withdrawn)?;
+    let mut fresh = letter(2, 10, 20, "After pairing", 2);
+    fresh.to = old.to;
+    book.add(fresh.clone(), "new")?;
+    let row = book.letter(&fresh.id)?.unwrap();
+    assert_eq!(row.origin.as_deref(), Some("replacement"));
+    assert_eq!(row.membership, Some(101));
+    assert_eq!(book.open()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
+    let mut desk = Desk::new();
+    let book = &mut desk.book;
+    let mut ids = BTreeSet::new();
+    for i in [1, 2] {
+        let mut mail = letter(i, i, 3, "Read", 0);
+        mail.receipt = Receipt::Waiting;
+        ids.insert(mail.id.clone());
+        book.add_for_tool(mail, "one", Wake::Quiet)?;
+    }
+    book.set_automatic(3, true)?;
+    assert!(book.signal_batch(4, &ids).is_err());
+    book.signal_batch(3, &ids)?;
+    book.unwritten_batch(3, &ids)?;
+    book.signal_batch(3, &ids)?;
+    *book = Book::new(&book.root);
+    assert!(book.automatic(3)?);
+    assert!(book.signal_batch(3, &ids).is_err());
+    assert!(
+        book.open()?
+            .iter()
+            .all(|k| k.signalled && !k.offered && k.letter.receipt == Receipt::Waiting)
+    );
+    book.offer(3, &ids)?;
+    assert!(book.unwritten_batch(3, &ids).is_err());
+    book.set_automatic(3, false)?;
+    assert!(!book.automatic(3)?);
+    assert!(book.signal_batch(3, &ids).is_err());
+    Ok(())
+}
+
 #[test]
 fn reply_metadata_is_bounded_private_and_removed_with_its_endpoints() -> Result<()> {
     let mut desk = Desk::new();
@@ -68,7 +136,11 @@ fn reply_routes_have_per_direction_and_total_limits() {
         change: 1,
         left: false,
         mailbox_only: false,
+        signalled: false,
+        offered: false,
+        ready: false,
         membership: None,
+        origin: None,
         no_answer: None,
     };
     row.letter.receipt = Receipt::Received;
@@ -395,8 +467,12 @@ fn trimming_history_preserves_pending_replies_and_remembers_paired_ids() {
             change: id,
             left: false,
             mailbox_only: false,
+            signalled: false,
+            offered: false,
+            ready: false,
             wake: Wake::Legacy,
             membership: None,
+            origin: None,
             no_answer: None,
         });
         kept.change = id;
@@ -420,6 +496,45 @@ fn trimming_history_preserves_pending_replies_and_remembers_paired_ids() {
     assert_eq!(again.receipt(1), Receipt::Sending);
     assert!(again.book.letter(incoming).unwrap().is_none());
     assert!(again.book.received_before(incoming).unwrap());
+}
+
+#[cfg(feature = "reach-setup")]
+#[test]
+fn expired_legacy_dedup_history_never_proves_absence() {
+    let mut desk = Desk::new();
+    let id = "m-0000000000000001";
+    let mut all = desk.book.all().unwrap().clone();
+    all.complete_ids = None;
+    all.used = (0..OLD_WINDOW)
+        .map(|n| format!("m-{:016x}", n + 2))
+        .collect();
+    desk.book.keep_letters(all).unwrap();
+    let mut desk = desk.restarted();
+    assert!(!desk.book.definitely_absent(id).unwrap());
+    assert!(!desk.book.definitely_absent("m-0000000000000002").unwrap());
+}
+
+#[test]
+fn old_mail_is_read_but_older_hosts_cannot_replay_an_offer() -> Result<()> {
+    let mut desk = Desk::new();
+    desk.sends(1, 1, 2, 0);
+    let mut legacy = serde_json::to_value(desk.book.all()?)?;
+    legacy["format"] = 1.into();
+    legacy["letters"][0]["wake"] = "follows".into();
+    legacy["letters"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("ready");
+    Record::new(desk.book.root(), Kind::Letters, "").write(&legacy)?;
+    let mut desk = desk.restarted();
+    let id = "m-0000000000000001";
+    assert_eq!(desk.book.letter(id)?.unwrap().wake, Wake::Quiet);
+    desk.book.offer(2, &BTreeSet::from([id.to_owned()]))?;
+    let mut desk = desk.restarted();
+    assert_eq!(desk.book.all()?.format, 2);
+    let kept = desk.book.letter(id)?.unwrap();
+    assert!(kept.offered && !kept.ready && kept.letter.receipt == Receipt::Waiting);
+    Ok(())
 }
 
 #[test]
@@ -483,6 +598,8 @@ fn an_old_hold_is_visible_and_only_released_once_after_an_upgrade() {
     assert_eq!(desk.book.held(1).unwrap(), 3);
     for id in 1..=3 {
         let name = format!("m-{id:016x}");
+        desk.book.confirm_arrival(&name).unwrap();
+        assert!(matches!(desk.receipt(id), Receipt::Held { .. }));
         let kept = desk.book.let_go(&name, 500).unwrap().unwrap();
         assert_eq!(kept.letter.receipt, Receipt::Sending);
         assert_eq!(kept.letter.text, "Read this first");
@@ -535,8 +652,12 @@ fn a_continuous_reply_chain_can_outgrow_the_retained_history() {
             change: id,
             left: false,
             mailbox_only: false,
+            signalled: false,
+            offered: false,
+            ready: false,
             wake: Wake::Legacy,
             membership: None,
+            origin: None,
             no_answer: None,
         });
         kept.change = id;
@@ -564,12 +685,7 @@ fn a_continuous_reply_chain_can_outgrow_the_retained_history() {
 fn a_wake_is_saved_with_the_original_membership_and_never_changes_on_repairing() {
     let mut desk = Desk::new();
     desk.book.join("laptop", 9).unwrap();
-    let states = [
-        Wake::Queued,
-        Wake::Prompted,
-        Wake::Unconfirmed,
-        Wake::Follows,
-    ];
+    let states = [Wake::Queued, Wake::Prompted, Wake::Unconfirmed, Wake::Quiet];
     for (index, wake) in states.into_iter().enumerate() {
         let mut row = letter(index as u64, 1, 2, "Please review this", 11);
         row.receipt = Receipt::Waiting;

@@ -2,6 +2,7 @@
 //! and lives on a separate page. Opening either page changes nothing.
 #[cfg(test)]
 mod tests;
+mod teams;
 
 use super::tree::form::Fields;
 use crate::{ui::Symbol, view::*};
@@ -13,6 +14,7 @@ use togle_session::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Press {
+    Teams,
     Sharing,
     Previous,
     Next,
@@ -25,6 +27,8 @@ pub enum Press {
 
 #[derive(Default)]
 pub struct Selection {
+    teams: bool,
+    editor: teams::Editor,
     pub sharing: bool,
     pub session: Option<Key>,
     pub filter: String,
@@ -43,6 +47,8 @@ impl Selection {
 
     pub fn choose(&mut self, press: Press) {
         match press {
+            Press::Teams => self.teams = true,
+            Press::Back if self.teams => self.teams = false,
             Press::Sharing => self.sharing = true,
             Press::Previous => self.page = self.page.saturating_sub(1),
             Press::Next => self.page = self.page.saturating_add(1),
@@ -242,6 +248,7 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
     if sharing {
         footer.push(btn(p, Look::Plain, "Back").on(Press::Back));
     } else if page.view.is_some() {
+        rows = rows.kid(row().kid(btn(p, Look::Soft, "Teams").on(Press::Teams)));
         footer.push(btn(p, Look::Plain, "Progress sharing").on(Press::Sharing));
     }
     footer.push(btn(p, Look::Outline, "Done").on(Press::Close));
@@ -250,9 +257,41 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
             let note = if view.no_tools {
                 "This agent can’t use Togle’s messaging tools."
             } else {
+                if view.mailbox == togle_session::collab::Mailbox::Registered {
+                    "Messaging tools were registered. Waiting for the agent to connect."
+                } else {
                 "This session started without messaging tools. Check Agent messaging in Settings under Tasks & terminal, then reopen the agent."
+                }
             };
             rows = rows.kid(small(p, note));
+        }
+        if !sharing && view.tools {
+            let detail = match (view.automatic, view.attached) {
+                (Some(true), true) => {
+                    "Automatic pickup waits for a verified idle prompt. Stop, drafts and approvals take priority."
+                }
+                (Some(true), false) => {
+                    "Mailbox only. Continue a saved conversation with a supported Codex or Claude Code build to enable idle pickup."
+                }
+                _ => "Messages wait for the agent to check its mailbox. No reminders are typed.",
+            };
+            rows = rows.kid(small(p, detail));
+            if let Some(on) = view.automatic {
+                let label = if on {
+                    "Pause automatic pickup"
+                } else {
+                    "Enable automatic pickup"
+                };
+                rows = rows.kid(row().kid(btn(p, Look::Soft, label).on(Press::Request(
+                    Request::Automatic {
+                        session: view.session,
+                        enabled: !on,
+                    },
+                ))));
+                if !on {
+                    rows=rows.kid(small(p,"Applies on Continue with Codex 0.180.0 or Windows Claude Code 2.1.358. Claude waits up to 10 minutes after startup or a turn. Automatic turns use account allowance."));
+                }
+            }
         }
         if let Some(key) = selected {
             let paired = view
@@ -368,6 +407,9 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
 }
 
 pub fn show(ctx: &Context, session: u64, page: Panel<'_>) -> Vec<Press> {
+    if page.selection.teams {
+        return teams::show(ctx, session, page);
+    }
     let form = Fields::new(ctx);
     let id = Id::new((
         "session-partners",

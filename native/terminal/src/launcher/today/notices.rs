@@ -227,6 +227,28 @@ impl Launcher {
             });
         }
 
+        // Keep idle mail visible even when the receiving terminal is closed.
+        // Opening the history does not acknowledge or retry anything.
+        for (session, count) in self.partners.pending_mail() {
+            if places.iter().zip(&works).any(|(place, work)| {
+                matches!(place, Place::Local(id) if *id == session) && work.working
+            }) {
+                continue;
+            }
+            let Some(row) = self.sessions.iter().find(|row| row.id == session) else {
+                continue;
+            };
+            let title = self.agents.title(row);
+            decisions.push(Notice {
+                key: format!("agent-mail:{session}"),
+                symbol: Symbol::Send,
+                title: format!("{title} has pending agent mail ({count})"),
+                detail: "An idle agent will not wake automatically. Ask it to check messages and confirm receipt.".into(),
+                action: "Review",
+                goes: Goes::Partners(session),
+            });
+        }
+
         for (session, letter) in self.partners.held() {
             let Receipt::Held { why } = letter.receipt else {
                 continue;

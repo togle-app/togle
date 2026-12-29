@@ -76,6 +76,7 @@ pub(crate) fn ended(commands: usize) -> String {
 
 pub(crate) struct Heading {
     pub archived: Option<bool>,
+    pub unread: usize,
     title: String,
     /// The computer that runs it.
     pub computer: String,
@@ -133,6 +134,7 @@ impl Heading {
         };
         Self {
             archived: None,
+            unread: 0,
             title,
             computer: "This computer".to_owned(),
             server: false,
@@ -166,6 +168,7 @@ impl Heading {
         Self {
             title: names.display(&row.key, &row.title).to_owned(),
             archived: None,
+            unread: 0,
             computer: device.name.clone(),
             server: device.server,
             location: row.folder.clone(),
@@ -251,6 +254,7 @@ impl Heading {
             },
             more: self.archived.is_some() || stop || hands,
             commands: self.commands,
+            unread: self.unread,
             control: controls.permission.map(|draw| (PERMISSION, draw)),
             focus: around.focus,
         };

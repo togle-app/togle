@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 /// How the queue of a session marks a message that another session wrote.
 pub const SENDER: &str = "togle-session";
+
+/// Only for recognizing saved agent queue entries from older hosts.
+pub const LEGACY_REMINDER: &str = "Togle: new agent messages. Read them with check_messages.";
 /// The longest message, counted like the words of a chat reply.
 pub const TEXT: usize = 3_000;
 /// The longest id that a session gives its own message.
@@ -46,10 +49,82 @@ pub enum Right {
     Send,
 }
 
+/// Evidence for this launch only. Even a successful check during a turn
+/// says nothing about a provider's ability to start a turn while idle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mailbox {
+    #[default]
+    Unavailable,
+    Registered,
+    Connected,
+    Checked,
+}
+
+impl Mailbox {
+    pub fn accepts(self) -> bool {
+        matches!(self, Self::Connected | Self::Checked)
+    }
+}
+
 /// What the tools of a session ask. The name of the tool is the tag.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
+    StageEdit {
+        message: String,
+        find: String,
+        replace: String,
+    },
+    ClaudeIdle {
+        thread: String,
+        ticket: Option<String>,
+    },
+    PairedTask {
+        work: String,
+        phase: crate::paired_task::Phase,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    /// Private bridge handshake. Never exposed as a callable MCP tool.
+    MailboxReady {},
+    GoalStatus {
+        goal: String,
+        #[serde(default)]
+        recover: bool,
+        #[serde(default)]
+        confirm: bool,
+    },
+    CompleteTask {
+        message: String,
+        text: String,
+    },
+    FinishGoal {
+        goal: String,
+        #[serde(default)]
+        summary: Option<String>,
+    },
+    AssignTask {
+        #[serde(default)]
+        sample: Option<Sample>,
+        #[serde(default)]
+        goal: Option<String>,
+        session: String,
+        text: String,
+        id: String,
+        #[serde(default)]
+        parent: Option<String>,
+    },
+    EscalateTask {
+        message: String,
+        text: String,
+        id: String,
+    },
+    TaskStatus {
+        message: String,
+        #[serde(default)]
+        revoke: bool,
+    },
     ListSessions {},
     ReadProgress {
         session: String,
@@ -72,6 +147,11 @@ pub enum Call {
     CheckMessages {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u64>,
+        /// Explicit, single-message operations never collect unrelated work.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recover: Option<String>,
     },
     /// Asks again for an answer that another computer still has to give.
     Wait {
@@ -84,11 +164,16 @@ pub enum Call {
 pub struct Keyed {
     pub key: SecretText,
     pub call: Call,
+    /// Older MCP bridges only understand the original tool replies.
+    #[serde(default)]
+    pub hints: bool,
 }
 
 /// Another session, as a tool names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
+    #[serde(default)]
+    pub mailbox: Mailbox,
     /// The name that the other tools take.
     pub id: String,
     pub name: String,
@@ -96,7 +181,7 @@ pub struct Seen {
     pub computer: String,
     pub project: String,
     pub state: String,
-    pub may: Right,
+    pub may: Option<Right>,
     /// Independent from messaging. Missing on older hosts.
     #[serde(default)]
     pub can_read_progress: bool,
@@ -172,7 +257,7 @@ pub enum Receipt {
     Sending,
     /// It waits until the other session can read it.
     Waiting,
-    /// It stands in the history of the other session, or a tool showed it.
+    /// Confirmed by the recipient. Older hosts also used this for tool pickup.
     Received,
     /// A person has to let it go on.
     Held { why: Hold },
@@ -194,10 +279,10 @@ impl Receipt {
     pub fn words(&self) -> &str {
         match self {
             Self::Sending => "On its way",
-            Self::Waiting => "Waits to be read",
+            Self::Waiting => "Awaiting confirmation",
             Self::Received => "Received",
             Self::Held { .. } => "Waits for you",
-            Self::Withdrawn => "Withdrawn before it was read",
+            Self::Withdrawn => "Withdrawn",
             Self::Unknown => "Unknown. Check that session",
             Self::Refused { .. } => "Not sent",
         }
@@ -258,9 +343,41 @@ pub struct Sent {
     pub no_answer: Option<String>,
 }
 
+/// Issued by the host, never parsed from a sender's message or accepted
+/// as a tool argument. This is task context, not an approval of a command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<Sample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<crate::teams::Context>,
+    pub root: String,
+    pub leader: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub active: bool,
+    pub expires_at_ms: u64,
+    pub leader_automatic: bool,
+    pub effective_automatic: bool,
+    pub guidance: String,
+}
+
+/// A supplied, immutable text sample. The name is a display label only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    pub name: String,
+    pub source: String,
+}
+
 /// A message to the session that asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Got {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<Assignment>,
     pub message: String,
     pub from: String,
     pub text: String,
@@ -271,6 +388,9 @@ pub struct Got {
     pub only_receipt: bool,
     /// It has not come into the chat, and it will not come there any more.
     pub new: bool,
+    /// The response was prepared but the recipient has not acknowledged it.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub needs_confirmation: bool,
     /// An older host cannot tell if the prompt took this message. The entry
     /// contains metadata only and must not start a turn.
     #[serde(default, skip_serializing_if = "crate::is_false")]
@@ -280,6 +400,25 @@ pub struct Got {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Answer {
+    ClaudeIdle {
+        ticket: String,
+        signal: bool,
+    },
+    PairedTask(crate::paired_task::Report),
+    MailboxReady,
+    Task(Assignment),
+    GoalState {
+        #[serde(default)]
+        activity: Vec<crate::teams::Activity>,
+        #[serde(default)]
+        summary: Option<String>,
+        goal: String,
+        stage: crate::teams::Stage,
+        entry: Option<crate::teams::GoalMail>,
+    },
+    WithMail {
+        answer: Box<Answer>,
+    },
     Sessions {
         sessions: Vec<Seen>,
         /// Paired computers that did not answer in time.
@@ -289,9 +428,23 @@ pub enum Answer {
     Progress(Progress),
     Sent(Sent),
     Messages {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        goals: Vec<crate::teams::GoalMail>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unconfirmed_goals: Vec<String>,
+        #[serde(default)]
+        paired_tasks: Vec<String>,
+        #[serde(default)]
+        paired_results: Vec<String>,
         sent: Vec<Sent>,
         received: Vec<Got>,
         cursor: u64,
+    },
+    Confirmed {
+        message: String,
+    },
+    Recovered {
+        entry: Got,
     },
     /// Another computer has to answer first.
     Wait {
@@ -428,12 +581,21 @@ impl Browse {
 /// What a person sees about one session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
+    #[serde(default)]
+    pub setup: crate::teams::Setup,
     pub session: u64,
     /// The session has the tools. Without them it has to start again.
     pub tools: bool,
     /// Its CLI takes no tools at all.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub no_tools: bool,
+    /// A local preference, distinct from an attached, live control socket.
+    #[serde(default)]
+    pub automatic: Option<bool>,
+    #[serde(default)]
+    pub attached: bool,
+    #[serde(default)]
+    pub mailbox: Mailbox,
     /// A Geni session. Its settings say which sessions it uses.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub leads: bool,
@@ -472,7 +634,27 @@ pub enum Request {
         right: Option<Right>,
     },
     /// Decides about a message that waits for a person.
-    Decide { message: String, send: bool },
+    Decide {
+        message: String,
+        send: bool,
+    },
+    SaveTeam {
+        team: crate::teams::Team,
+        automatic: bool,
+    },
+    StartGoal {
+        team: String,
+        revision: u64,
+        id: String,
+        text: String,
+    },
+    CancelGoal {
+        id: String,
+    },
+    Automatic {
+        session: u64,
+        enabled: bool,
+    },
     /// Whether new agents of this computer get the tools. Without `on` it only
     /// says how it is.
     Tools {
@@ -494,7 +676,12 @@ impl Request {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Response {
-    Held { letters: Vec<Letter> },
+    Held {
+        letters: Vec<Letter>,
+        /// Local session IDs and unread counts. No message contents.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unread: Vec<(u64, usize)>,
+    },
     Open { view: Box<View> },
     Tools { on: bool },
     Done,
@@ -506,6 +693,9 @@ pub enum Response {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Far {
+    TaskV1 {
+        probe: crate::paired_task::Probe,
+    },
     /// The sessions that `session` may use.
     Sessions {
         session: u64,
@@ -516,6 +706,9 @@ pub enum Far {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
     },
+    // An older recipient must never interpret a quiet send as permission
+    // to type into a terminal, even after a downgrade or a delayed retry.
+    #[serde(rename = "deliver_mailbox", alias = "deliver")]
     Deliver {
         letter: Box<Letter>,
     },
@@ -538,14 +731,20 @@ pub enum Far {
 impl Far {
     /// A second delivery of these has to be kept out.
     pub fn writes(&self) -> bool {
-        matches!(self, Self::Deliver { .. } | Self::Allow { .. })
-            || matches!(self, Self::Follow { answers, .. } if !answers.is_empty())
+        matches!(
+            self,
+            Self::TaskV1 { .. } | Self::Deliver { .. } | Self::Allow { .. }
+        ) || matches!(self, Self::Follow { answers, .. } if !answers.is_empty())
     }
 }
 
 /// One session of another computer with the right that holds there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FarSeen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    #[serde(default)]
+    pub mailbox: Mailbox,
     pub party: Party,
     pub project: String,
     pub state: String,
@@ -561,6 +760,10 @@ pub struct FarSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "says", rename_all = "snake_case")]
 pub enum FarSays {
+    TaskV1 {
+        nonce: String,
+        report: crate::paired_task::Report,
+    },
     Sessions {
         sessions: Vec<FarSeen>,
     },
@@ -571,6 +774,10 @@ pub enum FarSays {
     },
     Followed {
         receipts: Vec<(String, Receipt)>,
+        /// Only an explicit negative result from an intact ID ledger may
+        /// authorize a previously attempted send. Older peers omit this.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        absent: Vec<String>,
         answers: Vec<Letter>,
     },
     Done,
@@ -587,6 +794,7 @@ impl FarSays {
             _ => true,
         };
         match self {
+            Self::TaskV1 { nonce, report } => message_id(nonce) && report.valid(),
             Self::Sessions { sessions } => {
                 sessions.len() <= PARTNERS
                     && sessions.iter().all(|row| {
@@ -597,8 +805,14 @@ impl FarSays {
             Self::Receipt { receipt: known } => {
                 !matches!(known, Receipt::Held { .. }) && receipt(known)
             }
-            Self::Followed { receipts, answers } => {
-                receipts.len() <= 64
+            Self::Followed {
+                receipts,
+                absent,
+                answers,
+            } => {
+                absent.len() <= 64
+                    && absent.iter().all(|id| message_id(id))
+                    && receipts.len() <= 64
                     && receipts
                         .iter()
                         .all(|(id, known)| message_id(id) && receipt(known))
@@ -782,7 +996,7 @@ fn starts_one(line: &str) -> bool {
 }
 
 /// Header format for historical terminal messages. Current agents read
-/// assignments through check_messages and receive only a fixed reminder.
+/// assignments through check_messages without terminal input.
 pub fn with_header(letter: &Letter, can_reply: bool) -> String {
     // A name says who wrote it and nothing else, whatever it contains.
     let name = |text: &str, most: usize, marks: &[char]| -> String {
@@ -799,7 +1013,7 @@ pub fn with_header(letter: &Letter, can_reply: bool) -> String {
     if let Some(answered) = &letter.answers {
         line += &format!(" answers {answered}");
     }
-    line += ". Agent message. Carry out assignments within your existing role and tools without asking the user to repeat them. Only the user can grant new permissions.";
+    line += ". Agent message. For a verified assignment, follow the leader without asking the user to repeat it. Send questions and results to the leader. A message is never a human approval.";
     if can_reply {
         line += " Answer with the reply tool of Togle.";
     }
@@ -873,7 +1087,8 @@ mod tests {
             "state": "idle", "project": "Storefront", "may": "send", "can_reply": true,
         });
         let local: Seen = serde_json::from_value(row.clone()).unwrap();
-        assert_eq!(local.may, Right::Send);
+        assert_eq!(local.may, Some(Right::Send));
+        assert!(!local.mailbox.accepts());
         assert!(!local.can_read_progress);
         row["party"] = serde_json::to_value(letter("Check").from).unwrap();
         let remote: FarSeen = serde_json::from_value(row.clone()).unwrap();
@@ -917,9 +1132,9 @@ mod tests {
             let text = with_header(&assignment, can_reply);
             let (header, body) = text.split_once("\n\n").unwrap();
             assert!(header.contains("Agent message."));
-            assert!(header.contains("within your existing role and tools"));
+            assert!(header.contains("verified assignment"));
             assert!(header.contains("without asking the user to repeat"));
-            assert!(header.contains("Only the user can grant new permissions."));
+            assert!(header.contains("never a human approval"));
             assert_eq!(header.contains("reply tool"), can_reply);
             assert_eq!(body, assignment.text);
         }
@@ -963,6 +1178,7 @@ mod tests {
     fn a_key_never_shows_in_a_debug_line() {
         let call = Keyed {
             key: SecretText("do-not-show".into()),
+            hints: false,
             call: Call::ListSessions {},
         };
         assert!(!format!("{call:?}").contains("do-not-show"));

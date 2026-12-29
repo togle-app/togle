@@ -166,6 +166,23 @@ impl Desk {
         let home = self.root().join(provider.key()).join(&profile.id);
         let agent = Agent { session, home };
         self.rests(&agent);
+        // A ready prompt is independent from MCP registration.
+        if matches!(provider, Provider::Claude | Provider::Codex)
+            && matches!(
+                self.call(Action::SessionPartners {
+                    request: Request::Tools { on: None }
+                }),
+                Reply::SessionPartners(Response::Tools { on: true })
+            )
+        {
+            until(|| {
+                agent
+                    .log()
+                    .lines()
+                    .any(|line| line.starts_with("server "))
+                    .then_some(())
+            });
+        }
         agent
     }
 
@@ -193,7 +210,6 @@ impl Desk {
         };
         let bytes = format!("{line}\r").into_bytes();
         // As in the desktop writer, only retry a known pre-admission refusal.
-        // A CLI can log the wake before the host finishes checking its echo.
         until(|| {
             let input = Action::Input {
                 session,
@@ -293,7 +309,7 @@ impl Desk {
     fn held(&mut self) -> Vec<Letter> {
         let request = Request::Held;
         match self.call(Action::SessionPartners { request }) {
-            Reply::SessionPartners(Response::Held { letters }) => letters,
+            Reply::SessionPartners(Response::Held { letters, .. }) => letters,
             other => panic!("Expected what waits, got {other:?}"),
         }
     }
@@ -399,6 +415,168 @@ fn files_with(folder: &Path, words: &str, found: &mut Vec<PathBuf>) {
 }
 
 #[test]
+fn the_bridge_only_accepts_host_issued_assignment_context() {
+    if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+        return;
+    }
+    let mut desk = Desk::new();
+    let leader = desk.agent(Provider::Codex);
+    let worker = desk.agent(Provider::Claude);
+    let worker_id = desk.peer(&leader, Provider::Claude)["id"].clone();
+    let leader_id = desk.peer(&worker, Provider::Codex)["id"].clone();
+    let args =
+        json!({"session":worker_id,"text":"Review a synthetic diff","id":"request","goal":"goal1"});
+    assert!(desk.tool(&leader, "assign_task", args.clone()).is_err());
+    let mut user = |value| {
+        let request = serde_json::from_value::<Request>(value).unwrap();
+        assert!(matches!(
+            desk.call(Action::SessionPartners { request }),
+            Reply::SessionPartners(Response::Done)
+        ));
+    };
+    user(
+        json!({"op":"save_team","team":{"id":"alpha","revision":0,"name":"Example","members":[
+        {"session":leader.session.id,"role":"Lead","prompt":"Coordinate","level":0,"mode":"automatic"},
+        {"session":worker.session.id,"role":"Reviewer","prompt":"Check the diff","level":1,"mode":"balanced"}
+    ]},"automatic":false}),
+    );
+    let goal = json!({"op":"start_goal","team":"alpha","revision":1,"id":"goal1","text":"Review"});
+    user(goal.clone());
+    user(goal);
+    let check = desk.tool(&leader, "check_messages", json!({})).unwrap();
+    assert_eq!(check["goals"][0]["context"]["goal"], "goal1");
+    assert_eq!(
+        desk.tool(&leader, "check_messages", json!({})).unwrap()["goals"],
+        json!([])
+    );
+    desk.tool(
+        &leader,
+        "goal_status",
+        json!({"goal":"goal1","confirm":true}),
+    )
+    .unwrap();
+    for key in [
+        "leader",
+        "leader_automatic",
+        "effective_automatic",
+        "active",
+        "permission",
+    ] {
+        let mut forged = args.clone();
+        forged[key] = json!(true);
+        assert!(desk.tool(&leader, "assign_task", forged).is_err());
+    }
+    let first = desk.tool(&leader, "assign_task", args.clone()).unwrap();
+    let message = first["message"].clone();
+    assert!(message.is_string());
+    let again = desk.tool(&leader, "assign_task", args).unwrap();
+    assert_eq!(again["message"], message);
+    assert_eq!(again["about"], first["about"]);
+    let mail = desk.tool(&worker, "check_messages", json!({})).unwrap();
+    assert_eq!(mail["received"].as_array().unwrap().len(), 1);
+    let row = &mail["received"][0];
+    assert_eq!(
+        row["assignment"]["context"]["member"]["prompt"],
+        "Check the diff"
+    );
+    assert_eq!(row["assignment"]["leader"], leader_id);
+    assert_eq!(row["assignment"]["active"], true);
+    assert_eq!(row["assignment"]["effective_automatic"], false);
+    assert_eq!(row["text"], "Review a synthetic diff");
+    assert_eq!(desk.peer(&leader, Provider::Claude)["mailbox"], "checked");
+    assert!(
+        desk.tool(&worker, "finish_goal", json!({"goal":"goal1"}))
+            .is_err()
+    );
+    let result = json!({"message":message,"text":"Review passed."});
+    assert!(desk.tool(&worker, "complete_task", result.clone()).is_err());
+    desk.tool(&worker, "check_messages", json!({"confirm":message}))
+        .unwrap();
+    assert!(desk.tool(&leader, "complete_task", result.clone()).is_err());
+    for _ in 0..2 {
+        assert_eq!(
+            desk.tool(&worker, "complete_task", result.clone()).unwrap()["confirmed"],
+            message
+        );
+    }
+    assert!(
+        desk.tool(
+            &worker,
+            "complete_task",
+            json!({"message":message,"text":"Other"})
+        )
+        .is_err()
+    );
+    let status = desk
+        .tool(&leader, "goal_status", json!({"goal":"goal1"}))
+        .unwrap();
+    assert_eq!(status["activity"].as_array().unwrap().len(), 1);
+    assert_eq!(status["activity"][0]["result"], "Review passed.");
+    let retry = desk.tool(&leader,"assign_task",json!({"session":worker_id,"text":"Review a synthetic diff again","id":"second","goal":"goal1"})).unwrap();
+    let pending = &retry["message"];
+    desk.tool(&worker, "check_messages", json!({})).unwrap();
+    assert!(
+        desk.tool(
+            &leader,
+            "finish_goal",
+            json!({"goal":"goal1","summary":"Too early"})
+        )
+        .is_err()
+    );
+    let cancel = json!({"message":pending,"revoke":true});
+    assert!(desk.tool(&worker, "task_status", cancel.clone()).is_err());
+    assert_eq!(
+        desk.tool(&leader, "task_status", cancel).unwrap()["active"],
+        false
+    );
+    assert!(
+        desk.tool(&leader, "finish_goal", json!({"goal":"goal1"}))
+            .is_err()
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            desk.tool(
+                &leader,
+                "finish_goal",
+                json!({"goal":"goal1","summary":"One review passed."})
+            )
+            .unwrap()["confirmed"],
+            "goal1"
+        );
+    }
+    assert!(
+        desk.tool(
+            &leader,
+            "assign_task",
+            json!({"session":worker_id,"text":"Try again","goal":"goal1","id":"late"})
+        )
+        .is_err()
+    );
+    let final_state = desk
+        .tool(&leader, "goal_status", json!({"goal":"goal1"}))
+        .unwrap();
+    assert_eq!(final_state["summary"], "One review passed.");
+    let recovered = desk
+        .tool(&worker, "check_messages", json!({"recover":pending}))
+        .unwrap();
+    assert_eq!(recovered["recovered"]["assignment"]["active"], false);
+    assert!(!recovered.to_string().contains("Review a synthetic diff"));
+    assert!(
+        desk.tool(
+            &leader,
+            "finish_goal",
+            json!({"goal":"goal1","summary":"Different"})
+        )
+        .is_err()
+    );
+    assert!(
+        desk.tool(&worker, "check_messages", json!({"recover":message}))
+            .is_err()
+    );
+    assert_eq!(leader.reminders() + worker.reminders(), 0);
+}
+
+#[test]
 fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
         eprintln!("Set TOGLE_GHOSTTY_VT to run the session tools");
@@ -419,6 +597,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     assert_eq!(row["may"], "send");
     assert_eq!(row["can_read_progress"], false);
     assert_eq!(row["can_reply"], true);
+    assert_eq!(row["mailbox"], "connected");
     let target = json!({"session": row["id"]});
     assert_eq!(
         desk.tool(&codex, "read_progress", target).unwrap_err(),
@@ -426,6 +605,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     );
     let hermes_row = desk.peer(&codex, Provider::Hermes);
     assert_eq!(hermes_row["can_reply"], false);
+    assert!(hermes_row["may"].is_null());
     let unsupported =
         json!({"session": hermes_row["id"], "text": "Never type this", "id": "unsupported"});
     assert!(desk.tool(&codex, "send_message", unsupported).is_err());
@@ -440,6 +620,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     let row = desk.peer(&claude, Provider::Codex);
     assert_eq!(row["may"], "send");
     assert_eq!(row["can_read_progress"], false);
+    assert_eq!(row["mailbox_only"], true);
     let codex_name = row["id"].clone();
     let words = |text: &str, id: &str| json!({"session": codex_name, "text": text, "id": id});
     let asked = desk.tool(
@@ -447,8 +628,16 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
         "send_message",
         words("Is the export ready?", "one"),
     );
-    let asked = asked.unwrap()["message"].as_str().unwrap().to_owned();
-    until(|| (codex.reminders() == 1).then_some(()));
+    let asked = asked.unwrap();
+    assert_eq!(asked["receipt"], "waiting");
+    assert!(asked["about"].as_str().unwrap().contains("idle"));
+    let asked = asked["message"].as_str().unwrap().to_owned();
+    assert_eq!(codex.reminders(), 0);
+    let hint = desk.tool(&codex, "list_sessions", json!({})).unwrap();
+    assert!(hint["unread_agent_mail"].is_string());
+    assert!(!hint.to_string().contains("Is the export ready?"));
+    let again = desk.tool(&codex, "list_sessions", json!({})).unwrap();
+    assert!(again.get("unread_agent_mail").is_none());
     assert!(!codex.log().contains("Is the export ready?"));
     assert!(!codex.log().contains(&asked));
     assert!(
@@ -468,20 +657,50 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     assert_eq!(got["message"], asked.as_str());
     assert_eq!(got["new"], true);
     assert_eq!(got["text"], "Is the export ready?");
-    assert_eq!(codex.reminders(), 1);
+    assert_eq!(codex.reminders(), 0);
     let more = desk
         .tool(&codex, "check_messages", json!({"cursor": first["cursor"]}))
         .unwrap();
-    assert_eq!(more["received"], json!([]));
+    // Lose the first result. Even a later cursor must expose the unsettled
+    // ID without suggesting that this is new work.
+    let pending = &more["received"][0];
+    assert_eq!(pending["message"], asked);
+    assert_eq!(pending["new"], false);
+    assert_eq!(pending["needs_confirmation"], true);
+    assert_eq!(pending["text"], "");
+    let recover = json!({"recover": asked});
+    assert!(
+        desk.tool(&claude, "check_messages", recover.clone())
+            .is_err()
+    );
+    let found = desk.tool(&codex, "check_messages", recover).unwrap();
+    assert_eq!(found["recovered"]["text"], "Is the export ready?");
+    assert_eq!(found["recovered"]["new"], false);
+    assert!(
+        desk.letters(&claude)
+            .iter()
+            .any(|letter| { letter.id == asked && letter.receipt == Receipt::Waiting })
+    );
     let answer = json!({"message": asked, "text": "Yes, on the main branch.", "id": "r1"});
     desk.tool(&codex, "reply", answer).unwrap();
-    until(|| (claude.reminders() == 1).then_some(()));
+    assert_eq!(claude.reminders(), 0);
     assert!(!claude.log().contains("Yes, on the main branch."));
     let mail = desk.tool(&claude, "check_messages", json!({})).unwrap();
     assert_eq!(mail["sent"][0]["receipt"], "received");
     assert_eq!(mail["received"][0]["answers"], "one");
     assert_eq!(mail["received"][0]["text"], "Yes, on the main branch.");
     assert_eq!(mail["received"][0]["new"], true);
+    assert!(
+        desk.tool(&codex, "check_messages", json!({"recover": asked}))
+            .is_err()
+    );
+    let id = &mail["received"][0]["message"];
+    for _ in 0..2 {
+        let ack = desk
+            .tool(&claude, "check_messages", json!({"confirm": id}))
+            .unwrap();
+        assert_eq!(ack["confirmed"], *id);
+    }
     let from = mail["received"][0]["from"].as_str().unwrap();
     assert!(from.contains("Codex on "), "{from}");
     let progress = json!({"session": codex_name});
@@ -503,7 +722,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     let claude_name = row["id"].clone();
     let hello = json!({"session": claude_name, "text": "I start the release.", "id": "two"});
     let sent = desk.tool(&codex, "send_message", hello).unwrap();
-    until(|| (claude.reminders() == 2).then_some(()));
+    assert_eq!(claude.reminders(), 0);
     assert!(!claude.log().contains("I start the release."));
     let next = desk
         .tool(&claude, "check_messages", json!({"cursor": mail["cursor"]}))
@@ -511,6 +730,12 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     assert_eq!(next["received"][0]["message"], sent["message"]);
     assert_eq!(next["received"][0]["text"], "I start the release.");
     assert_eq!(next["received"][0]["new"], true);
+    desk.tool(
+        &claude,
+        "check_messages",
+        json!({"confirm": sent["message"]}),
+    )
+    .unwrap();
 
     archiving_cancels_a_message_but_ending_progress_does_not(&mut desk, &claude, &codex);
     agents_can_continue_beyond_the_old_turn_limit(&mut desk, &codex, &claude);
@@ -546,7 +771,7 @@ fn the_tools_leave_nothing_behind(desk: &mut Desk) {
         let server = server.unwrap();
         assert!(runs(server));
         let key = desk.key_of(&agent);
-        desk.stranger(Some(&key)).unwrap();
+        assert_eq!(desk.stranger(Some(&key)).unwrap_err(), NO_KEY);
         if stops {
             let session = agent.session.id;
             desk.call(Action::Stop { session });
@@ -890,6 +1115,8 @@ fn agents_can_continue_beyond_the_old_turn_limit(desk: &mut Desk, codex: &Agent,
         assert_eq!(got["text"], text);
         assert_ne!(got["unconfirmed"], true);
         assert!(fresh.next().is_none());
+        desk.tool(reader, "check_messages", json!({"confirm": got["message"]}))
+            .unwrap();
         *cursor = mail["cursor"].clone();
         previous = Some(sent["message"].clone());
     }
@@ -913,14 +1140,8 @@ fn keys_open_nothing_else(desk: &mut Desk, codex: &Agent, claude: &Agent) {
     assert_eq!(by_hand, NO_KEY);
     assert_eq!(desk.stranger(Some(&"0".repeat(64))).unwrap_err(), NO_KEY);
     let key = desk.key_of(codex);
-    let seen = desk.stranger(Some(&key)).unwrap();
-    assert!(
-        seen["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["cli"] == "Claude Code")
-    );
+    // A copied key outside the CLI's process tree is useless.
+    assert_eq!(desk.stranger(Some(&key)).unwrap_err(), NO_KEY);
     let mut found = Vec::new();
     files_with(&desk.root(), &key, &mut found);
     assert!(found.is_empty(), "The key is in {found:?}");

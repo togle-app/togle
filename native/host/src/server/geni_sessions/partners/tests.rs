@@ -13,13 +13,559 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_session::{
-    Action, GroupChange, Reply,
+    Action, GroupChange, Provider, Reply,
     collab::{EMPTY, TOO_LONG},
     team::{Child, Link, Request as Team, Response as Told, Settings},
 };
 
 const TEST: &str =
     "server::geni_sessions::partners::tests::workspace_messages_are_separate_from_private_progress";
+
+#[test]
+fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
+    rehearse(
+        "server::geni_sessions::partners::tests::automatic_sample_edits_are_scoped_to_one_confirmed_attempt",
+        |root| {
+            use togle_session::{
+                collab::Sample,
+                teams::{Member, Team as Roster},
+            };
+            crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+            let mut d = Desk::new(root)?;
+            let (lead, worker, other) = (agent(&mut d), agent(&mut d), agent(&mut d));
+            let mut team = Roster {
+                id: "inbox".into(),
+                revision: 0,
+                name: "Inbox".into(),
+                members: [lead, worker, other]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, session)| Member {
+                        session,
+                        level: i as u8,
+                        role: format!("Member {i}"),
+                        prompt: "Propose a change".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            };
+            d.host.save_local_team(team.clone(), false)?;
+            d.host
+                .start_local_goal("inbox".into(), 1, "copy".into(), "Improve Inbox".into())?;
+            d.host.offer_goals(lead)?;
+            d.host.goal_status(lead, "copy".into(), false, true)?;
+            let original = "const label = 'Inbox';\n";
+            let sample = |id: &str, goal: &str, worker: u64| Call::AssignTask {
+                session: name(&Key::here(worker)),
+                text: "Suggest clearer copy".into(),
+                goal: Some(goal.into()),
+                parent: None,
+                id: id.into(),
+                sample: Some(Sample {
+                    name: "inbox.js".into(),
+                    source: original.into(),
+                }),
+            };
+            let edit = |id: &str| Call::StageEdit {
+                message: id.into(),
+                find: "Inbox".into(),
+                replace: "Unread".into(),
+            };
+            assert!(!d.host.cli[&lead].chat().yolo.enabled);
+            assert!(!d.host.cli[&worker].chat().yolo.enabled);
+            let id = gone(tool(&mut d, lead, sample("copy1", "copy", worker))).message;
+            let second = gone(tool(&mut d, lead, sample("copy2", "copy", other))).message;
+            mail(&mut d, other);
+            assert!(matches!(
+                tool(&mut d, other, edit(&id)),
+                Answer::Refused { .. }
+            ));
+            assert!(matches!(
+                tool(&mut d, worker, edit(&second)),
+                Answer::Refused { .. }
+            ));
+            assert!(matches!(
+                tool(&mut d, worker, edit(&id)),
+                Answer::Refused { .. }
+            ));
+            let delivered = mail(&mut d, worker).1.remove(0);
+            assert_eq!(
+                delivered.assignment.unwrap().sample.unwrap().source,
+                original
+            );
+            assert!(matches!(
+                tool(&mut d, lead, edit(&id)),
+                Answer::Refused { .. }
+            ));
+            let Answer::Task(task) = d.host.task_status(worker, &id, false)? else {
+                bail!("Missing task")
+            };
+            assert_eq!(task.automatic_action.as_deref(), Some("stage_edit"));
+            assert!(!task.leader_automatic && !task.effective_automatic);
+            assert!(
+                d.host
+                    .stage_edit(worker, &id, "Missing", "Invalid")
+                    .is_err()
+            );
+            for _ in 0..2 {
+                assert!(matches!(
+                    tool(&mut d, worker, edit(&id)),
+                    Answer::Confirmed { .. }
+                ));
+            }
+            assert!(d.host.stage_edit(worker, &id, "Inbox", "Changed").is_err());
+            let g = d.host.setup(lead)?.goals.remove(0);
+            let patch = g.activity[0].patch.as_deref().context("No patch")?;
+            assert_eq!(
+                patch,
+                "--- a/inbox.js\n+++ b/inbox.js\n@@ -1,1 +1,1 @@\n-const label = 'Inbox';\n+const label = 'Unread';\n"
+            );
+            assert!(!d.host.cli[&worker].chat().yolo.enabled);
+            // Repeating the human goal cannot reset its one-proposal limit.
+            d.host
+                .start_local_goal("inbox".into(), 1, "copy".into(), "Improve Inbox".into())?;
+            assert_eq!(
+                no(tool(&mut d, other, edit(&second))),
+                "This goal already has a proposal."
+            );
+            let Answer::Task(next) = d.host.task_status(other, &second, false)? else {
+                bail!("Missing second task")
+            };
+            assert!(next.automatic_action.is_none());
+            d.host.complete_task(other, &second, "Reviewed")?;
+            d.host.complete_task(worker, &id, "Proposed")?;
+            d.host
+                .finish_goal(lead, "copy".into(), Some("One proposal".into()))?;
+            let Answer::GoalState { activity, .. } =
+                d.host.goal_status(lead, "copy".into(), false, false)?
+            else {
+                bail!("Missing goal")
+            };
+            assert_eq!(activity[0].patch.as_deref(), Some(patch));
+            assert!(activity[1].patch.is_none());
+            assert!(
+                d.host.leading.partners.book.goals()?[0]
+                    .activity
+                    .iter()
+                    .all(|r| r.patch.is_none())
+            );
+            assert!(!d.host.cli[&lead].chat().yolo.enabled);
+            d.host
+                .start_local_goal("inbox".into(), 1, "guard".into(), "Check scope".into())?;
+            d.host.offer_goals(lead)?;
+            d.host.goal_status(lead, "guard".into(), false, true)?;
+            let assign = |id: &str| sample(id, "guard", worker);
+            let private = gone(tool(&mut d, lead, assign("private"))).message;
+            mail(&mut d, worker);
+            let journal = &d.host.cli[&worker];
+            let draft =
+                journal.draft("Personal draft".into(), None, journal.chat().draft.version)?;
+            assert!(matches!(
+                tool(&mut d, worker, edit(&private)),
+                Answer::Refused { .. }
+            ));
+            d.host.cli[&worker].draft(String::new(), None, draft.version)?;
+            d.host.resolve_mail(worker, &private, false)?;
+            assert!(matches!(
+                tool(&mut d, worker, edit(&private)),
+                Answer::Refused { .. }
+            ));
+            let stopped = gone(tool(&mut d, lead, assign("stop"))).message;
+            mail(&mut d, worker);
+            d.host.cli[&worker].simulate_task_stop();
+            assert!(matches!(
+                tool(&mut d, worker, edit(&stopped)),
+                Answer::Refused { .. }
+            ));
+            let role = gone(tool(&mut d, lead, assign("role"))).message;
+            let personal = gone(tool(&mut d, lead, assign("personal"))).message;
+            mail(&mut d, worker);
+            let question =
+                d.host.cli[&worker].asks_for("Bash", serde_json::json!({"command":"unrelated"}));
+            assert!(matches!(
+                tool(&mut d, worker, edit(&personal)),
+                Answer::Refused { .. }
+            ));
+            assert!(
+                d.host.cli[&worker]
+                    .pending()
+                    .iter()
+                    .any(|q| q.id == question)
+            );
+            d.host.cli[&worker].decide(question, false, false)?;
+            team.revision = 1;
+            team.members[1].role = "New role".into();
+            d.host.save_local_team(team, false)?;
+            assert!(matches!(
+                tool(&mut d, worker, edit(&role)),
+                Answer::Refused { .. }
+            ));
+            assert!(
+                d.host.leading.partners.book.goals()?[1]
+                    .activity
+                    .iter()
+                    .all(|r| r.patch.is_none())
+            );
+            // Simulate a fresh host. An identical old StartGoal cannot grant
+            // a second proposal after the volatile state has disappeared.
+            d.host.leading.partners.proposals.clear();
+            d.host
+                .start_local_goal("inbox".into(), 2, "restart".into(), "Restart".into())?;
+            d.host.leading.partners.proposals.clear();
+            d.host
+                .start_local_goal("inbox".into(), 2, "restart".into(), "Restart".into())?;
+            d.host.offer_goals(lead)?;
+            d.host.goal_status(lead, "restart".into(), false, true)?;
+            assert!(matches!(
+                tool(&mut d, lead, sample("retry", "restart", worker)),
+                Answer::Refused { .. }
+            ));
+            fs::write(root.join("completed"), b"")?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn inbox_goal_one_answer() -> Result<()> {
+    rehearse(
+        "server::geni_sessions::partners::tests::inbox_goal_one_answer",
+        |root| {
+            use togle_session::teams::{Member, Team as Roster};
+            crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+            let mut d = Desk::new(root)?;
+            let (lead, review, app, backend) =
+                (agent(&mut d), agent(&mut d), agent(&mut d), agent(&mut d));
+            let goal = "Improve the Inbox experience, discuss it with Design Reviewer, implement it with Opensource and Stu, and test everything.";
+            d.host.save_local_team(
+                Roster {
+                    id: "desk".into(),
+                    revision: 0,
+                    name: "Inbox".into(),
+                    members: [
+                        (lead, 0, "Lead"),
+                        (review, 0, "Design Reviewer"),
+                        (app, 1, "Opensource"),
+                        (backend, 1, "Stu"),
+                    ]
+                    .into_iter()
+                    .map(|(session, level, role)| Member {
+                        session,
+                        level,
+                        role: role.into(),
+                        prompt: "Synthetic only".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                },
+                false,
+            )?;
+            d.host
+                .start_local_goal("desk".into(), 1, "inbox".into(), goal.into())?;
+            assert_eq!(d.host.offer_goals(lead)?[0].text, goal);
+            d.host.goal_status(lead, "inbox".into(), false, true)?;
+            assert!(
+                d.host
+                    .assign_task(
+                        lead,
+                        &name(&Key::here(review)),
+                        "Review",
+                        "peer",
+                        None,
+                        Some("inbox".into()),
+                        None
+                    )
+                    .is_err()
+            );
+            send(&mut d, lead, review, "Discuss Inbox", "discuss");
+            let note = mail(&mut d, review).1.remove(0);
+            d.host
+                .reply_message(review, &note.message, "Show unread", "review", false)?;
+            assert_eq!(mail(&mut d, lead).1[0].text, "Show unread");
+            for (worker, id) in [(app, "app"), (backend, "backend")] {
+                d.host.assign_task(
+                    lead,
+                    &name(&Key::here(worker)),
+                    "Implement and test unread",
+                    id,
+                    None,
+                    Some("inbox".into()),
+                    None,
+                )?;
+                let task = mail(&mut d, worker).1.remove(0);
+                for _ in 0..2 {
+                    d.host.complete_task(worker, &task.message, id)?;
+                }
+                assert_eq!(
+                    mail(&mut d, lead).1.iter().filter(|g| g.text == id).count(),
+                    1
+                );
+            }
+            d.host
+                .finish_goal(lead, "inbox".into(), Some("Both tested".into()))?;
+            let book = &mut d.host.leading.partners.book;
+            *book = Book::new(book.root());
+            let g = &d.host.setup(lead)?.goals[0];
+            assert_eq!(g.activity.len(), 2);
+            assert!(g.activity.iter().all(|r| r.result.is_some()));
+            assert_eq!(g.summary.as_deref(), Some("Both tested"));
+            fs::write(root.join("completed"), b"")?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn one_designated_lead_with_two_level_zero_peers() -> Result<()> {
+    let test =
+        "server::geni_sessions::partners::tests::one_designated_lead_with_two_level_zero_peers";
+    rehearse(test, |root| {
+        use togle_session::teams::{Member, Stage, Team as Roster};
+        crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+        let mut desk = Desk::new(root)?;
+        let (lead, peer, worker) = (agent(&mut desk), agent(&mut desk), agent(&mut desk));
+        let mut team = Roster {
+            id: "review".into(),
+            name: "Review".into(),
+            revision: 0,
+            members: [(lead, 0), (peer, 0), (worker, 2)]
+                .into_iter()
+                .map(|(session, level)| Member {
+                    session,
+                    level,
+                    role: "Review".into(),
+                    prompt: format!("Instructions for {session}"),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let host = &mut desk.host;
+        host.save_local_team(team.clone(), true)?;
+        assert!(host.save_local_team(team.clone(), false).is_err());
+        let text = "review ".repeat(428) + "done";
+        assert_eq!(text.len(), 3000);
+        let start = |host: &mut Host| {
+            host.start_local_goal("review".into(), 1, "unique".into(), text.clone())
+        };
+        start(host)?;
+        start(host)?;
+        assert!(host.offer_goals(peer)?.is_empty());
+        let goals = host.offer_goals(lead)?;
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].text, text);
+        assert_eq!(goals[0].context.member.session, lead);
+        let book = &mut host.leading.partners.book;
+        *book = Book::new(book.root());
+        start(host)?;
+        assert!(host.offer_goals(lead)?.is_empty());
+        assert_eq!(host.unconfirmed_goals(lead)?, ["unique"]);
+        assert!(
+            host.goal_status(peer, "unique".into(), true, false)
+                .is_err()
+        );
+        assert!(host.edge("unique", lead, worker, true).is_err());
+        host.goal_status(lead, "unique".into(), false, true)?;
+        host.goal_status(lead, "unique".into(), false, true)?;
+        assert!(host.edge("unique", lead, peer, true).is_err());
+        assert!(host.edge("unique", peer, lead, true).is_err());
+        assert!(host.edge("unique", worker, lead, false).is_err());
+        host.edge("unique", lead, worker, true)?;
+        host.edge("unique", peer, worker, true)?;
+        assert!(
+            host.finish_goal(peer, "unique".into(), Some("Summary".into()))
+                .is_err()
+        );
+        host.finish_goal(lead, "unique".into(), Some("Summary".into()))?;
+        start(host)?;
+        assert_eq!(
+            host.leading.partners.book.goals()?[0].stage,
+            Stage::Finished
+        );
+        assert!(host.edge("unique", lead, worker, true).is_err());
+        team.members.swap(0, 1);
+        team.revision = 1;
+        host.save_local_team(team, false)?;
+        host.start_local_goal("review".into(), 2, "next".into(), "New review".into())?;
+        assert!(host.offer_goals(lead)?.is_empty());
+        assert_eq!(host.offer_goals(peer)?.len(), 1);
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
+}
+
+#[test]
+fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<()> {
+    let test = "server::geni_sessions::partners::tests::assignments_keep_the_leader_and_never_switch_worker_permissions";
+    rehearse(test, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+        let mut d = Desk::new(root)?;
+        let (a, b, c) = (agent(&mut d), agent(&mut d), agent(&mut d));
+        let set = |desk: &Desk, who: u64, on: bool| {
+            let j = &desk.host.cli[&who];
+            j.set_yolo(on, j.chat().yolo.version)
+        };
+        let assign = |to: u64, id: &str, parent: Option<&str>| Call::AssignTask {
+            sample: None,
+            goal: parent.is_none().then(|| "goal1".into()),
+            session: name(&Key::here(to)),
+            id: id.into(),
+            text: "Review this patch".into(),
+            parent: parent.map(str::to_owned),
+        };
+        let status = |id: &str, revoke| Call::TaskStatus {
+            message: id.into(),
+            revoke,
+        };
+        use togle_session::teams::{Member, Team as Roster};
+        let mut team = Roster {
+            id: "team1".into(),
+            name: "Example".into(),
+            revision: 0,
+            members: [a, b, c]
+                .into_iter()
+                .enumerate()
+                .map(|(i, session)| Member {
+                    session,
+                    role: format!("Role {i}"),
+                    prompt: "Coordinate this change".into(),
+                    level: i as u8,
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        assert!(matches!(
+            tool(&mut d, a, assign(b, "no-goal", None)),
+            Answer::Refused { .. }
+        ));
+        d.host.save_local_team(team.clone(), false)?;
+        team.revision = 1;
+        let mut duplicate = team.clone();
+        duplicate.id = "other".into();
+        duplicate.revision = 0;
+        duplicate.members.reverse();
+        assert!(d.host.save_local_team(duplicate, false).is_err());
+        let start = |d: &mut Desk| {
+            d.host
+                .start_local_goal("team1".into(), 1, "goal1".into(), "Review the patch".into())
+        };
+        start(&mut d)?;
+        assert!(d.host.offer_goals(b)?.is_empty());
+        assert_eq!(d.host.offer_goals(a)?.len(), 1);
+        start(&mut d)?;
+        assert!(d.host.offer_goals(a)?.is_empty());
+        assert!(
+            d.host
+                .finish_goal(b, "goal1".into(), Some("Summary".into()))
+                .is_err()
+        );
+        assert!(d.host.goal_status(b, "goal1".into(), true, false).is_err());
+        assert_eq!(d.host.unconfirmed_goals(a)?, ["goal1"]);
+        assert!(matches!(
+            d.host.goal_status(a, "goal1".into(), true, false)?,
+            Answer::GoalState { entry: Some(_), .. }
+        ));
+        d.host.goal_status(a, "goal1".into(), false, true)?;
+        assert!(d.host.goal_status(a, "goal1".into(), true, false).is_err());
+        set(&d, b, true)?;
+        assert!(no(tool(&mut d, a, assign(b, "reverse", None))).contains("automatic"));
+        assert!(d.host.cli[&b].chat().yolo.enabled);
+        set(&d, b, false)?;
+        set(&d, a, true)?;
+        let ab = gone(tool(&mut d, a, assign(b, "b", None))).message;
+        let ac = gone(tool(&mut d, a, assign(c, "c", None))).message;
+        assert_eq!(no(tool(&mut d, c, status(&ab, true))), UNKNOWN_MESSAGE);
+        assert_eq!(
+            no(tool(&mut d, c, assign(b, "forged", Some(&ab)))),
+            UNKNOWN_MESSAGE
+        );
+        assert!(no(tool(&mut d, b, assign(c, "unconfirmed", Some(&ab)))).contains("Confirm"));
+        let delivered = mail(&mut d, b).1;
+        let row = delivered.iter().find(|got| got.message == ab).unwrap();
+        let assignment = row.assignment.as_ref().unwrap();
+        assert_eq!(row.text, "Review this patch");
+        assert!(
+            assignment.active && assignment.leader_automatic && !assignment.effective_automatic
+        );
+        assert_eq!(assignment.leader, name(&Key::here(a)));
+        assert!(!d.host.cli[&b].chat().yolo.enabled);
+        let bc = gone(tool(&mut d, b, assign(c, "bc", Some(&ab)))).message;
+        let rows = mail(&mut d, c).1;
+        let sub = rows
+            .iter()
+            .find(|got| got.message == bc)
+            .unwrap()
+            .assignment
+            .as_ref()
+            .unwrap();
+        assert_eq!(sub.context.as_ref().unwrap().member.role, "Role 2");
+        assert_eq!(sub.root, ab);
+        assert!(matches!(
+            tool(&mut d, c, assign(b, "up", Some(&bc))),
+            Answer::Refused { .. }
+        ));
+        team.members[2].level = 5;
+        d.host.save_local_team(team.clone(), false)?;
+        assert!(d.host.active_task(&bc)?);
+        d.host.goal_status(a, "goal1".into(), false, false)?;
+        assert_eq!(sub.leader, assignment.leader);
+        assert_eq!(sub.expires_at_ms, assignment.expires_at_ms);
+        let blocked = gone(tool(
+            &mut d,
+            c,
+            Call::EscalateTask {
+                message: bc.clone(),
+                text: "Need a decision".into(),
+                id: "blocked".into(),
+            },
+        ));
+        assert_eq!(blocked.to, name(&Key::here(a)));
+        gone(reply(&mut d, b, &ab, "First review", "review-b"));
+        gone(reply(&mut d, c, &ac, "Second review", "review-c"));
+        let reports = mail(&mut d, a).1;
+        for text in ["First review", "Second review", "Need a decision"] {
+            assert!(
+                reports
+                    .iter()
+                    .any(|got| got.text.contains(text) && got.assignment.is_none())
+            );
+        }
+        let active = |answer| match answer {
+            Answer::Task(task) => task.active,
+            other => panic!("{other:?}"),
+        };
+        assert!(!active(tool(&mut d, a, status(&ab, true))));
+        assert!(!active(tool(&mut d, c, status(&bc, false))));
+        assert!(active(tool(&mut d, c, status(&ac, false))));
+        assert_eq!(gone(tool(&mut d, a, assign(b, "b", None))).message, ab);
+        assert!(!active(tool(&mut d, b, status(&ab, false))));
+        set(&d, a, false)?;
+        set(&d, a, true)?;
+        assert!(!active(tool(&mut d, c, status(&ac, false))));
+        set(&d, a, false)?;
+        let manual = gone(tool(&mut d, a, assign(b, "manual", None))).message;
+        set(&d, a, true)?;
+        let waiting = mail(&mut d, b).1;
+        let stale = waiting.iter().find(|got| got.message == manual).unwrap();
+        assert!(!stale.assignment.as_ref().unwrap().active);
+        assert!(!stale.text.contains("Review this patch"));
+        let lost = gone(tool(&mut d, a, assign(b, "lost", None))).message;
+        team.revision = 2;
+        team.members[2].level = 1;
+        d.host.save_local_team(team.clone(), false)?;
+        assert!(!d.host.active_task(&lost)?);
+        team.revision = 3;
+        team.members[2].level = 2;
+        d.host.save_local_team(team, false)?;
+        assert!(!d.host.active_task(&lost)?);
+        d.host.leading.partners.tasks.clear();
+        let restarted = mail(&mut d, b).1;
+        let reference = restarted.iter().find(|got| got.message == lost).unwrap();
+        assert!(reference.assignment.is_none() && !reference.text.contains("Review this patch"));
+        assert!(no(tool(&mut d, a, assign(b, "lost", None))).contains("expired"));
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
+}
 
 #[test]
 fn only_the_recipient_can_answer_after_history_rolls_over() -> Result<()> {
@@ -91,12 +637,13 @@ fn workspace_messages_are_separate_from_private_progress() -> Result<()> {
         nothing_is_typed_that_is_not_noted(&mut desk, one, two);
         an_answer_goes_back_and_nowhere_else(&mut desk, one, two);
         ambiguous_delivery_can_be_answered_only_by_the_recipient(&mut desk, one, two);
-        one_wake_serves_multiple_senders(&mut desk, one, two);
+        one_badge_counts_multiple_senders(&mut desk, one, two);
         ending_progress_keeps_the_conversation(&mut desk, one, two);
         worker_settings_do_not_block_agent_messages(&mut desk, one, two);
         geni_links_manage_work_and_progress_only(&mut desk, one);
         a_coordinator_link_and_an_independent_reverse_grant(&mut desk);
         long_exchanges_have_no_turn_limit(&mut desk, one, two);
+        lost_tool_responses_are_recoverable(&mut desk, one, two)?;
         new_agents_start_without_the_tools(&mut desk, one, two);
         a_deleted_session_is_like_none(&mut desk, one, two)?;
         a_new_host_knows_what_was_sent(desk, root)?;
@@ -153,8 +700,22 @@ pub(super) fn gone(answer: Answer) -> Sent {
 }
 
 pub(super) fn mail(desk: &mut Desk, me: u64) -> (Vec<Sent>, Vec<Got>) {
-    match tool(desk, me, Call::CheckMessages { cursor: None }) {
-        Answer::Messages { sent, received, .. } => (sent, received),
+    // Simulate a client that actually received the response. Tests for
+    // dropped responses call check_mail directly and skip this step.
+    let check = Call::CheckMessages {
+        cursor: None,
+        confirm: None,
+        recover: None,
+    };
+    match tool(desk, me, check) {
+        Answer::Messages { sent, received, .. } => {
+            for got in received.iter().filter(|got| got.new) {
+                assert!(got.needs_confirmation);
+                let answer = desk.host.resolve_mail(me, &got.message, false).unwrap();
+                assert!(matches!(answer, Answer::Confirmed { message } if message == got.message));
+            }
+            (sent, received)
+        }
         other => panic!("Expected messages, got {other:?}"),
     }
 }
@@ -192,14 +753,14 @@ fn until_received(desk: &mut Desk, me: u64, message: &str) {
             .to
             .key
             .session;
-        check_when_prompted(desk, target, message);
+        check_when_waiting(desk, target, message);
         thread::sleep(Duration::from_millis(40));
     }
 }
 
 /// A fake CLI cannot execute an MCP call. Make the same authenticated
-/// pickup a real agent makes only after seeing the fixed prompt.
-pub(super) fn check_when_prompted(desk: &mut Desk, to: u64, id: &str) -> bool {
+/// pickup a real agent makes when it checks the mailbox.
+pub(super) fn check_when_waiting(desk: &mut Desk, to: u64, id: &str) -> bool {
     desk.host.settle_letters().unwrap();
     let item = desk.host.leading.partners.book.letter(id).unwrap().cloned();
     let Some(item) = item else {
@@ -208,7 +769,7 @@ pub(super) fn check_when_prompted(desk: &mut Desk, to: u64, id: &str) -> bool {
     if item.letter.receipt == Receipt::Received {
         return true;
     }
-    if item.wake != Wake::Prompted {
+    if !matches!(item.wake, Wake::Quiet | Wake::Prompted) {
         return false;
     }
     assert_eq!(item.letter.receipt, Receipt::Waiting);
@@ -304,12 +865,12 @@ fn agent(desk: &mut Desk) -> u64 {
 
 fn discovery_does_not_expose_private_progress(desk: &mut Desk) {
     let (one, two) = (agent(desk), agent(desk));
-    assert!(desk.host.cli[&one].has_tools());
+    assert!(desk.host.cli[&one].accepts_agent_mail());
     let peers = seen(desk, one);
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0].id, name(&Key::here(two)));
     assert!(!peers[0].can_read_progress);
-    assert_eq!(peers[0].may, Right::Send);
+    assert_eq!(peers[0].may, Some(Right::Send));
     assert_eq!(no(send(desk, one, 9_999, "Hello", "a")), UNKNOWN);
     let progress = |to: u64| Call::ReadProgress {
         session: name(&Key::here(to)),
@@ -330,7 +891,7 @@ fn discovery_does_not_expose_private_progress(desk: &mut Desk) {
     // A key that no running agent has opens nothing.
     let answer = desk
         .host
-        .session_tool(&SecretText("0".repeat(64)), Call::ListSessions {});
+        .session_tool(&SecretText("0".repeat(64)), Call::ListSessions {}, true);
     assert_eq!(no(answer), NO_KEY);
     // An agent of another account is no different. The person sees whose it is.
     let personal = desk.personal.clone();
@@ -363,9 +924,9 @@ fn progress_is_shared_separately(desk: &mut Desk) -> (u64, u64) {
     assert_eq!(sessions[0].id, name(&Key::here(two)));
     assert_eq!(
         (sessions[0].may, sessions[0].can_reply),
-        (Right::Send, true)
+        (Some(Right::Send), true)
     );
-    assert!(sessions[0].can_read_progress);
+    assert!(sessions[0].can_read_progress && sessions[0].mailbox_only);
     assert!(
         !seen(desk, two)[0].can_read_progress,
         "Progress is directional."
@@ -380,7 +941,7 @@ fn progress_is_shared_separately(desk: &mut Desk) -> (u64, u64) {
     let asked = gone(send(desk, one, two, "Hello", "a"));
     until_received(desk, one, &asked.message);
     assert_eq!(allow(desk, one, two, Some(Right::Send)), Response::Done);
-    assert_eq!(seen(desk, one)[0].may, Right::Send);
+    assert_eq!(seen(desk, one)[0].may, Some(Right::Send));
     let view = open(desk, two);
     assert_eq!(view.partners.len(), 1);
     assert_eq!(view.partners[0].lets, Some(Right::Send));
@@ -400,7 +961,7 @@ fn a_message_arrives_once(desk: &mut Desk, one: u64, two: u64) {
     assert_eq!(no(send(desk, one, two, "  ", "b")), EMPTY);
     assert_eq!(no(send(desk, one, two, &"a".repeat(3_001), "b")), TOO_LONG);
     let text = everything(desk, two);
-    assert!(text.contains(WAKE), "{text}");
+    assert!(!text.contains(WAKE), "{text}");
     assert!(
         !text.contains("Is the export ready?") && !text.contains(&first.message),
         "{text}"
@@ -479,6 +1040,8 @@ fn ambiguous_delivery_can_be_answered_only_by_the_recipient(desk: &mut Desk, one
         .find(|row| row.message == sent.message)
         .unwrap();
     assert!(!ambiguous.new && ambiguous.unconfirmed && ambiguous.text.is_empty());
+    assert!(desk.host.resolve_mail(two, &sent.message, true).is_err());
+    assert!(desk.host.resolve_mail(two, &sent.message, false).is_err());
     let other = agent(desk);
     assert_eq!(
         no(reply(
@@ -500,21 +1063,27 @@ fn ambiguous_delivery_can_be_answered_only_by_the_recipient(desk: &mut Desk, one
     desk.host.cli.remove(&other);
 }
 
-fn one_wake_serves_multiple_senders(desk: &mut Desk, one: u64, two: u64) {
+fn one_badge_counts_multiple_senders(desk: &mut Desk, one: u64, two: u64) {
     let other = agent(desk);
     let before = everything(desk, two).matches(WAKE).count();
     let first = gone(send(desk, one, two, "First task", "queued-a"));
-    // The restored reminder must be matched to this authorized mailbox
-    // before the normal queue can wake the running PTY.
-    desk.host.cli[&two].restore_test_queue();
+    assert!(desk.host.cli[&two].chat().queued.is_empty());
     let second = gone(send(desk, other, two, "Second task", "queued-b"));
     let third = gone(send(desk, one, two, "Third task", "queued-c"));
-    assert!(second.note.as_deref().unwrap().contains("earlier"));
+    assert!(second.note.as_deref().unwrap().contains("check_messages"));
+    for _ in 0..2 {
+        let Response::Held { unread, .. } = desk.host.session_partners(Request::Held) else {
+            panic!("Missing unread counts")
+        };
+        assert_eq!(unread, [(two, 3)]);
+        assert_eq!(receipt(desk, one, &first.message), Receipt::Waiting);
+    }
     until_received(desk, one, &first.message);
     assert_eq!(receipt(desk, other, &second.message), Receipt::Received);
     assert_eq!(receipt(desk, one, &third.message), Receipt::Received);
     let text = everything(desk, two);
-    assert_eq!(text.matches(WAKE).count(), before + 1);
+    assert_eq!(text.matches(WAKE).count(), before);
+    assert!(desk.host.unread_mail(Some(two)).unwrap().is_empty());
     assert!(
         !text.contains("First task")
             && !text.contains("Second task")
@@ -561,6 +1130,67 @@ fn nothing_is_typed_that_is_not_noted(desk: &mut Desk, one: u64, two: u64) {
         .next_step(&Key::here(one), &Key::here(two))
         .unwrap();
     assert_eq!(saved.0, before + 1);
+}
+
+fn lost_tool_responses_are_recoverable(desk: &mut Desk, one: u64, two: u64) -> Result<()> {
+    let first = gone(send(desk, one, two, "One request", "lost-response"));
+    let second = gone(send(desk, one, two, "Independent", "second-response"));
+    let ids = [&first.message, &second.message];
+    assert!(desk.host.resolve_mail(two, ids[0], false).is_err());
+    assert!(unsaved(desk, |desk| desk.host.check_mail(two, None)).is_err());
+    for id in ids {
+        let kept = desk.host.leading.partners.book.letter(id)?.unwrap();
+        assert!(!kept.offered && kept.letter.receipt == Receipt::Waiting);
+    }
+    // Drop a successful response before the CLI sees it. Reopen the on-disk
+    // record with no in-memory knowledge of which letters were offered.
+    let Answer::Messages {
+        received, cursor, ..
+    } = desk.host.check_mail(two, None)?
+    else {
+        bail!("No offers")
+    };
+    assert_eq!(received.iter().filter(|row| row.new).count(), 2);
+    let root = desk.host.leading.partners.book.root().to_owned();
+    desk.host.leading.partners.book = Book::new(&root);
+    for id in ids {
+        assert_eq!(receipt(desk, one, id), Receipt::Waiting);
+        assert!(desk.host.resolve_mail(one, id, true).is_err());
+        assert!(desk.host.resolve_mail(one, id, false).is_err());
+    }
+    let Answer::Messages { received, .. } = desk.host.check_mail(two, Some(cursor))? else {
+        bail!("Lost pending IDs")
+    };
+    assert_eq!(received.len(), 2);
+    assert!(
+        received.iter().all(|row| !row.new
+            && row.needs_confirmation
+            && row.unconfirmed
+            && row.text.is_empty())
+    );
+    for _ in 0..2 {
+        let Answer::Recovered { entry } = desk.host.resolve_mail(two, ids[0], true)? else {
+            bail!("Missing recovery")
+        };
+        assert!(!entry.new && entry.needs_confirmation && entry.text == "One request");
+    }
+    assert!(unsaved(desk, |desk| desk.host.resolve_mail(two, ids[0], false)).is_err());
+    assert_eq!(receipt(desk, one, ids[0]), Receipt::Waiting);
+    desk.host.resolve_mail(two, ids[0], false)?;
+    desk.host.leading.partners.book = Book::new(&root);
+    desk.host.resolve_mail(two, ids[0], false)?;
+    assert!(desk.host.resolve_mail(two, ids[0], true).is_err());
+    assert_eq!(receipt(desk, one, ids[0]), Receipt::Received);
+    assert_eq!(receipt(desk, one, ids[1]), Receipt::Waiting);
+    // A reply proves pickup. Losing its return value must not create another reply.
+    let answer = gone(reply(desk, two, ids[1], "Done once", "ack-by-reply"));
+    desk.host.leading.partners.book = Book::new(&root);
+    let retry = gone(reply(desk, two, ids[1], "Done once", "ack-by-reply"));
+    assert_eq!(answer.message, retry.message);
+    assert!(desk.host.resolve_mail(two, ids[1], true).is_err());
+    assert_eq!(receipt(desk, one, ids[1]), Receipt::Received);
+    assert_eq!(receipt(desk, two, &answer.message), Receipt::Received);
+    Ok(())
 }
 
 fn ending_progress_keeps_the_conversation(desk: &mut Desk, one: u64, two: u64) {
@@ -610,7 +1240,7 @@ fn worker_settings_do_not_block_agent_messages(desk: &mut Desk, one: u64, two: u
     let next = gone(send(desk, one, two, "Hello", "ro-1"));
     assert!(mail(desk, two).1.last().unwrap().new);
     assert_eq!(receipt(desk, one, &next.message), Receipt::Received);
-    assert_eq!(seen(desk, one)[0].may, Right::Send);
+    assert_eq!(seen(desk, one)[0].may, Some(Right::Send));
     assert!(!open(desk, one).read_only);
     workers(desk, false);
     desk.types(two, "yes");
@@ -637,7 +1267,7 @@ fn geni_links_manage_work_and_progress_only(desk: &mut Desk, one: u64) {
             .iter()
             .find(|r| r.id == name(&Key::here(id)))
             .unwrap();
-        assert_eq!(row.may, Right::Send);
+        assert_eq!(row.may, Some(Right::Send));
         assert_eq!(row.can_read_progress, id != one);
     }
     let check = gone(send(desk, lead, reads, "How is the review?", "g-0"));
@@ -655,7 +1285,8 @@ fn geni_links_manage_work_and_progress_only(desk: &mut Desk, one: u64) {
     let request = gone(send(desk, lead, writes, "Run the checks", "g-1"));
     until_received(desk, lead, &request.message);
     let response = desk.host.session_partners(Request::Held);
-    assert_eq!(response, Response::Held { letters: vec![] });
+    assert!(matches!(response, Response::Held { letters, unread }
+        if letters.is_empty() && unread.is_empty()));
     let answer = gone(reply(desk, writes, &request.message, "All passed.", "g-3"));
     until_received(desk, writes, &answer.message);
     let follow = gone(reply(
@@ -729,7 +1360,7 @@ fn a_coordinator_link_and_an_independent_reverse_grant(desk: &mut Desk) {
         .iter()
         .find(|r| r.id == name(&Key::here(child)))
         .unwrap();
-    assert_eq!(child.may, Right::Send);
+    assert_eq!(child.may, Some(Right::Send));
     assert!(child.can_read_progress);
 }
 
@@ -790,7 +1421,7 @@ fn new_agents_start_without_the_tools(desk: &mut Desk, one: u64, two: u64) {
     assert_eq!(tools(desk, Some(false)), Response::Tools { on: false });
     assert_eq!(tools(desk, None), Response::Tools { on: false });
     let late = agent(desk);
-    assert!(!desk.host.cli[&late].has_tools());
+    assert!(!desk.host.cli[&late].accepts_agent_mail());
     assert!(!open(desk, late).tools);
     assert_eq!(
         no(send(desk, one, late, "Do not type this", "no-tool")),
@@ -851,6 +1482,15 @@ fn a_new_host_knows_what_was_sent(mut desk: Desk, root: &Path) -> Result<()> {
     };
     assert_eq!(kept(&read.message), Receipt::Received);
     assert_eq!(kept(&waits.message), Receipt::Waiting);
+    assert_eq!(host.unread_mail(Some(two))?, [(two, waits.message.clone())]);
+    // A crash after writing the letter, before returning its receipt.
+    host.leading.partners.book.edit(&waits.message, |kept| {
+        kept.letter.receipt = Receipt::Sending;
+    })?;
+    drop(host);
+    let mut host = Host::new(Workspace::open(root)?, root.to_owned())?;
+    host.settle_letters()?;
+    assert_eq!(host.unread_mail(Some(two))?, [(two, waits.message.clone())]);
     // The same id does not send it a second time.
     let call = |id: &str| Call::SendMessage {
         session: name(&Key::here(two)),
@@ -858,7 +1498,9 @@ fn a_new_host_knows_what_was_sent(mut desk: Desk, root: &Path) -> Result<()> {
         id: id.into(),
     };
     let again = host.tool(one, call("old-2"))?;
-    assert_eq!(gone(again).message, waits.message);
+    let again = gone(again);
+    assert_eq!(again.message, waits.message);
+    assert_eq!(again.receipt, Receipt::Waiting);
     let error = host.tool(one, call("new-1")).unwrap_err();
     assert_eq!(error.to_string(), STOPPED);
     Ok(())
@@ -1055,11 +1697,9 @@ fn two_codex_starts_survive_stop_shutdown_and_another_update() -> Result<()> {
         journal.later(3);
         if at == 0 {
             assert_eq!(journal.chat().draft.text, "private draft");
-            assert!(cli.program.sent().is_empty());
-        } else {
-            cli.program.until(|s| !s.sent.is_empty());
-            assert_eq!(cli.program.sent(), [WAKE]);
         }
+        assert!(cli.program.sent().is_empty());
+        assert_eq!(host.unread_mail(Some(id))?.len(), 1);
         for new in [true, false] {
             let Answer::Messages { received, .. } = host.check_mail(id, None)? else {
                 bail!("No mailbox")
@@ -1067,9 +1707,13 @@ fn two_codex_starts_survive_stop_shutdown_and_another_update() -> Result<()> {
             assert_eq!(received.len(), 1);
             assert_eq!(received[0].text, format!("Private work {at}"));
             assert_eq!(received[0].new, new);
+            if new {
+                host.resolve_mail(id, &received[0].message, false)?;
+            }
         }
         assert!(host.cli[&id].chat().queued.is_empty());
-        assert_eq!(cli.program.sent().len(), at);
+        assert!(cli.program.sent().is_empty());
+        assert!(host.unread_mail(Some(id))?.is_empty());
     }
     drop(host);
 
@@ -1193,7 +1837,7 @@ fn archived_codex(
     };
     let mut host = open()?;
     for n in 1..=5 {
-        let wake = if n == 1 { Wake::Queued } else { Wake::Follows };
+        let wake = if n == 1 { Wake::Queued } else { Wake::Quiet };
         host.leading
             .partners
             .book
@@ -1244,13 +1888,13 @@ fn archived_codex(
     };
     assert_eq!(sent.receipt, Receipt::Waiting);
     host.cli[&session].later(3);
-    cli.program.until(|s| !s.sent.is_empty());
-    assert_eq!(cli.program.sent(), [WAKE]);
+    assert!(cli.program.sent().is_empty());
     let Answer::Messages { received, .. } = host.check_mail(session, None)? else {
         bail!("Missing new letter")
     };
     assert_eq!(received.len(), 1);
     assert!(received[0].new && received[0].text == "Work 6");
+    host.resolve_mail(session, &sent.message, false)?;
     assert_eq!(
         host.leading
             .partners

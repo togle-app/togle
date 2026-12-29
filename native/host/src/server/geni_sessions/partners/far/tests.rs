@@ -6,7 +6,7 @@ use super::{
         super::tests::{Desk, rehearse_with},
         NOT_SENT, WAKE, name,
         tests::{
-            check_when_prompted, everything, gone, log, mail, no, queues_go_on, receipt, reply,
+            check_when_waiting, everything, gone, log, mail, no, queues_go_on, receipt, reply,
             seen, send, tool, unsaved,
         },
         wire::Wire,
@@ -14,7 +14,6 @@ use super::{
     *,
 };
 use crate::{
-    cli::Outgoing,
     geni::team::Linked,
     reach_setup::{
         Permission,
@@ -51,6 +50,51 @@ fn surroundings(child: &mut Command, root: &Path) {
     let shared = root.join("storefront");
     fs::create_dir(&shared).unwrap();
     fixture::surroundings(child, &shared);
+}
+
+#[test]
+fn rejoining_locally_cannot_rebind_an_unsent_outbox() -> Result<()> {
+    let test = "server::geni_sessions::partners::far::tests::rejoining_locally_cannot_rebind_an_unsent_outbox";
+    rehearse_with(test, surroundings, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-paired-mail-test"))?;
+        let mut pair = Pair::new(root)?;
+        let one = Pair::agent(&mut pair.here);
+        let two = Pair::agent(&mut pair.there);
+        assert_eq!(pair.list(one), (1, Vec::new()));
+        let stale = gone(pair.send(one, two, "Keep this text", "old-outbox"));
+        let book = &mut pair.here.host.leading.partners.book;
+        let enrollment = book.joined(laptop())?.unwrap();
+        assert!(book.letter(&stale.message)?.unwrap().ready);
+        // Simulate the durable outbox belonging to another local enrollment.
+        // The destination ID and its membership stay exactly the same.
+        book.edit(&stale.message, |k| {
+            k.origin = Some("old-local-enrollment".into())
+        })?;
+        book.join_from(laptop(), enrollment, "old-local-enrollment")?;
+        *book = crate::geni::collab::Book::new(book.root());
+        pair.here.host.tick_partners();
+        let row = pair
+            .here
+            .host
+            .leading
+            .partners
+            .book
+            .letter(&stale.message)?
+            .unwrap();
+        assert_eq!(row.letter.text, "Keep this text");
+        assert_eq!(row.letter.receipt, Receipt::Withdrawn);
+        assert_eq!(pair.list(one), (1, Vec::new()));
+        let fresh = gone(pair.send(one, two, "After pairing", "new-outbox"));
+        pair.until("fresh delivery", |pair| {
+            pair.hurry();
+            receipt(&mut pair.here, one, &fresh.message) == Receipt::Waiting
+        });
+        let picked = mail(&mut pair.there, two).1;
+        assert!(picked.iter().any(|row| row.message == fresh.message));
+        assert!(!picked.iter().any(|row| row.message == stale.message));
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
 }
 
 #[test]
@@ -515,7 +559,13 @@ impl Pair {
     }
 
     fn list(&mut self, me: u64) -> (usize, Vec<String>) {
-        self.here.host.leading.partners.far.seen.clear();
+        self.here
+            .host
+            .leading
+            .partners
+            .far
+            .seen
+            .retain(|(id, _), _| *id != me);
         match self.tool(me, Call::ListSessions {}) {
             Answer::Sessions { sessions, missing } => (sessions.len(), missing),
             other => panic!("Expected sessions, got {other:?}"),
@@ -565,6 +615,38 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     assert_eq!(pair.list(one), (1, Vec::new()));
     let list = seen(&mut pair.here, one);
     assert!(list[0].can_reply && list[0].mailbox_only && !list[0].can_read_progress);
+    // A legacy directory may say "send" even when no authenticated
+    // mailbox exists. Never let that authorize terminal input.
+    let slot = (one, laptop().to_owned());
+    let saved = pair.here.host.leading.partners.far.seen[&slot].clone();
+    for legacy in [true, false] {
+        let mut old = saved.clone();
+        if legacy {
+            old.1[0].mailbox = Default::default();
+        } else {
+            old.1[0].mailbox_only = false;
+        }
+        pair.here
+            .host
+            .leading
+            .partners
+            .far
+            .seen
+            .insert(slot.clone(), old);
+        let peer = &seen(&mut pair.here, one)[0];
+        assert!(!peer.can_reply && peer.may.is_none());
+        assert!(no(pair.send(one, two, "Review these tests", "workspace")).contains("mailbox"));
+    }
+    pair.here.host.leading.partners.far.seen.insert(slot, saved);
+    let task = Call::AssignTask {
+        sample: None,
+        goal: None,
+        session: name(&key(laptop(), two)),
+        text: "Do this".into(),
+        id: "workspace".into(),
+        parent: None,
+    };
+    assert!(no(pair.tool(one, task)).contains("paired"));
     let request = gone(pair.send(one, two, "Review these tests", "workspace"));
     pair.until("workspace mailbox", |pair| {
         pair.hurry();
@@ -640,7 +722,7 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     });
     assert_eq!(pair.list(one), (1, Vec::new()));
     let sessions = seen(&mut pair.here, one);
-    assert_eq!(sessions[0].may, Right::Send);
+    assert_eq!(sessions[0].may, Some(Right::Send));
     assert_ne!(sessions[0].state, "offline");
     let read = Call::ReadProgress {
         session: name(&key(laptop(), two)),
@@ -671,6 +753,25 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     (one, two)
 }
 
+#[test]
+fn every_pending_request_and_reply_gets_a_turn() {
+    for pending in [0, 1, 16, 32, 64] {
+        for recent in [1, 32, 97] {
+            let total = pending + recent;
+            let mut seen = vec![false; total];
+            let mut offset = 0;
+            for _ in 0..total.div_ceil(FOLLOWED) {
+                let page = follow_page((0..total).collect(), offset).collect::<Vec<_>>();
+                offset += page.len();
+                for id in page {
+                    seen[id] = true;
+                }
+            }
+            assert!(seen.into_iter().all(|visited| visited));
+        }
+    }
+}
+
 fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
     // The request itself is lost.
     pair.line = Line::LosesRequests;
@@ -685,6 +786,53 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
     );
     assert!(!everything(&mut pair.there, two).contains("Lost on the way"));
 
+    // A weekend offline does not expire the ID. Restart with an uncertain
+    // send. A missing status in an older peer's response is not permission.
+    let book = &mut pair.here.host.leading.partners.book;
+    book.edit(&first.message, |kept| kept.letter.at = 1)
+        .unwrap();
+    *book = crate::geni::collab::Book::new(book.root());
+    assert!(!book.letter(&first.message).unwrap().unwrap().ready);
+    let follow = Work::Follow {
+        messages: vec![first.message.clone()],
+        answers: vec![],
+    };
+    let omitted = FarSays::Followed {
+        receipts: vec![],
+        absent: vec![],
+        answers: vec![],
+    };
+    pair.here
+        .host
+        .worked(laptop(), follow, Heard::Says(omitted))
+        .unwrap();
+    assert!(
+        !pair
+            .here
+            .host
+            .leading
+            .partners
+            .book
+            .letter(&first.message)
+            .unwrap()
+            .unwrap()
+            .ready
+    );
+    // Only an explicit negative from the same receiver can rearm the ID.
+    pair.line = Line::Works;
+    pair.until("receiver checked its ID ledger", |pair| {
+        pair.hurry();
+        pair.here
+            .host
+            .leading
+            .partners
+            .book
+            .letter(&first.message)
+            .unwrap()
+            .unwrap()
+            .ready
+    });
+
     // The other computer took it, and nobody here knows that.
     pair.line = Line::LosesAnswers;
     pair.hurry();
@@ -695,12 +843,15 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
         pair.here.host.leading.partners.far.queues[laptop()]
             .open
             .is_none()
-            && check_when_prompted(&mut pair.there, two, &first.message)
+            && check_when_waiting(&mut pair.there, two, &first.message)
     });
     assert_eq!(
         receipt(&mut pair.here, one, &first.message),
         Receipt::Sending
     );
+    let book = &mut pair.here.host.leading.partners.book;
+    *book = crate::geni::collab::Book::new(book.root());
+    assert!(!book.letter(&first.message).unwrap().unwrap().ready);
     let wait = pair.here.host.leading.partners.far.queues[laptop()].next;
     assert!(wait.unwrap() > Instant::now() + Duration::from_secs(4));
     pair.hurry();
@@ -713,7 +864,7 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
     });
     let text = everything(&mut pair.there, two);
     assert!(!text.contains("Lost on the way"), "{text}");
-    assert_eq!(text.matches(WAKE).count(), 1, "{text}");
+    assert_eq!(text.matches(WAKE).count(), 0, "{text}");
     let got = mail(&mut pair.there, two).1;
     assert_eq!(
         got.iter()
@@ -728,9 +879,28 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
 
 fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     let asked = gone(pair.send(one, two, "Which tests failed?", "ask-1"));
+    pair.until("waiting before disconnection", |pair| {
+        pair.hurry();
+        receipt(&mut pair.here, one, &asked.message) == Receipt::Waiting
+    });
+    pair.here
+        .host
+        .leading
+        .partners
+        .book
+        .edit(&asked.message, |kept| kept.letter.at = 1)
+        .unwrap();
+    pair.line = Line::LosesRequests;
+    pair.hurry();
+    pair.turn();
+    assert_eq!(
+        receipt(&mut pair.here, one, &asked.message),
+        Receipt::Waiting
+    );
+    pair.line = Line::Works;
     pair.until("the question", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.there, two, &asked.message);
+        check_when_waiting(&mut pair.there, two, &asked.message);
         receipt(&mut pair.here, one, &asked.message) == Receipt::Received
     });
     pair.there.rests(two);
@@ -753,8 +923,10 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
         &shared.as_ref().unwrap().join("elsewhere"),
     ));
     let restricted = pair.there.host.serve_partner(&pair.visitor, read());
-    assert!(matches!(restricted, FarSays::Followed { receipts, answers }
-        if receipts.len() == 1 && answers.len() == 1));
+    assert!(
+        matches!(restricted, FarSays::Followed { receipts, answers, .. }
+        if receipts.len() == 1 && answers.len() == 1)
+    );
     pair.visitor.folder = shared;
     pair.visitor.terminal = false;
     let restricted = pair.there.host.serve_partner(&pair.visitor, read());
@@ -767,7 +939,7 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     pair.line = Line::Works;
     pair.until("the answer", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.here, one, &answer.message)
+        check_when_waiting(&mut pair.here, one, &answer.message)
     });
     pair.until("its receipt", |pair| {
         pair.hurry();
@@ -867,7 +1039,7 @@ fn agent_mail_works_without_terminal_input(pair: &mut Pair, one: u64, two: u64) 
     assert_eq!(asked.no_answer, None);
     pair.until("the question", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.there, two, &asked.message);
+        check_when_waiting(&mut pair.there, two, &asked.message);
         receipt(&mut pair.here, one, &asked.message) == Receipt::Received
     });
     let words = "The export tests.";
@@ -946,6 +1118,7 @@ fn progress_visibility_ends_on_either_side(pair: &mut Pair, one: u64, two: u64) 
         let book = pair.here.host.leading.partners.book.told().unwrap();
         book.iter().any(|told| told.right == Right::Send)
     });
+    assert_eq!(pair.list(one).0, 1);
     let ended = pair.there.host.session_partners(Request::Allow {
         from: from.clone(),
         to: Key::here(two),
@@ -955,7 +1128,7 @@ fn progress_visibility_ends_on_either_side(pair: &mut Pair, one: u64, two: u64) 
     let sent = gone(pair.send(one, two, "After the end", "end-3"));
     pair.until("a message without progress", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.there, two, &sent.message);
+        check_when_waiting(&mut pair.there, two, &sent.message);
         receipt(&mut pair.here, one, &sent.message) == Receipt::Received
     });
     assert!(!log(&pair.there, two).contains("After the end"));
@@ -979,6 +1152,7 @@ fn may_send(pair: &mut Pair, one: u64, two: u64) {
         let book = pair.here.host.leading.partners.book.told().unwrap();
         book.iter().any(|told| told.right == Right::Send)
     });
+    assert!(pair.list(one).0 >= 1);
 }
 
 /// A message that waits in the queue on the other computer.
@@ -1016,8 +1190,10 @@ fn may_write(pair: &mut Pair, enabled: bool) {
 fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64, two: u64) {
     may_send(pair, one, two);
     waits_there(pair, one, two, "Push it to main", "mute-1");
-    assert_eq!(queued(&pair.there, two), 1);
+    assert_eq!(queued(&pair.there, two), 0);
+    assert_eq!(pair.there.host.unread_mail(Some(two)).unwrap().len(), 1);
     may_write(pair, false);
+    assert!(pair.there.host.unread_mail(Some(two)).unwrap().is_empty());
     assert_eq!(queued(&pair.there, two), 0);
     // The right comes back, and the words do not.
     may_write(pair, true);
@@ -1025,7 +1201,7 @@ fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64
     assert!(!everything(&mut pair.there, two).contains("Push it to main"));
 
     // The other computer notes a message before its agent gets a word.
-    let lost = unsaved(&mut pair.there, |there| {
+    let request = {
         let party = |key, title: &str| Party {
             key,
             title: title.into(),
@@ -1044,33 +1220,93 @@ fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64
             only_receipt: false,
             receipt: Receipt::Sending,
         };
-        let letter = Box::new(letter);
-        there
+        letter
+    };
+    let deliver = |there: &mut Desk, letter: Letter| {
+        there.host.serve_partner(
+            &pair.visitor,
+            Ask::Deliver {
+                letter: Box::new(letter),
+            },
+        )
+    };
+    let lost = unsaved(&mut pair.there, |there| deliver(there, request.clone()));
+    assert_eq!(
+        lost,
+        FarSays::Receipt {
+            receipt: Receipt::Sending
+        }
+    );
+    assert!(
+        pair.there
             .host
-            .serve_partner(&pair.visitor, Ask::Deliver { letter })
-    });
-    assert!(matches!(lost, FarSays::Refused { .. }), "{lost:?}");
+            .leading
+            .partners
+            .book
+            .letter(&request.id)
+            .unwrap()
+            .is_none()
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            deliver(&mut pair.there, request.clone()),
+            FarSays::Receipt {
+                receipt: Receipt::Waiting
+            }
+        );
+    }
+    let mut redirected = request.clone();
+    redirected.to.key.session += 1;
+    let mut rewritten = request.clone();
+    rewritten.text = "Different work".to_owned();
+    for changed in [redirected, rewritten] {
+        assert!(matches!(
+            deliver(&mut pair.there, changed),
+            FarSays::Refused { .. }
+        ));
+    }
+    let Answer::Messages {
+        received, cursor, ..
+    } = pair.there.host.check_mail(two, None).unwrap()
+    else {
+        panic!("Missing first offer")
+    };
+    assert_eq!(
+        received
+            .iter()
+            .filter(|got| got.new && got.message == request.id)
+            .count(),
+        1
+    );
+    assert_eq!(
+        deliver(&mut pair.there, request.clone()),
+        FarSays::Receipt {
+            receipt: Receipt::Waiting
+        }
+    );
+    let Answer::Messages { received, .. } = pair.there.host.check_mail(two, Some(cursor)).unwrap()
+    else {
+        panic!("Missing pending offer")
+    };
+    assert!(
+        received
+            .iter()
+            .any(|got| got.message == request.id && got.text.is_empty() && !got.new)
+    );
+    pair.there
+        .host
+        .resolve_mail(two, &request.id, false)
+        .unwrap();
+    assert_eq!(
+        deliver(&mut pair.there, request),
+        FarSays::Receipt {
+            receipt: Receipt::Received
+        }
+    );
     assert!(!everything(&mut pair.there, two).contains("Nobody noted this"));
 }
 
-/// Waits until the host is about to type what waits for this agent.
-fn due(desk: &Desk, id: u64) -> Outgoing {
-    let started = Instant::now();
-    loop {
-        if let Some(due) = desk.host.cli[&id].advance() {
-            return due;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "Never due: {}",
-            desk.host.cli[&id].why_it_waits()
-        );
-        thread::sleep(Duration::from_millis(40));
-    }
-}
-
-/// The host types on a thread of its own. A right that ends before the first
-/// key keeps the words here, also when this host has not heard of it.
+/// Recheck permission at pickup, even after the mailbox accepted a letter.
 fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     let ended = |pair: &mut Pair, message: &str| {
         let book = &mut pair.there.host.leading.partners.book;
@@ -1081,9 +1317,8 @@ fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     // The person takes the right back at that moment.
     let waits = waits_there(pair, one, two, "Delete the old export", "last-1");
     pair.there.types(two, "yes");
-    let typing = due(&pair.there, two);
+    assert_eq!(queued(&pair.there, two), 0);
     may_write(pair, false);
-    typing.release();
     ended(pair, &waits);
     may_write(pair, true);
     assert!(!everything(&mut pair.there, two).contains("Delete the old export"));
@@ -1095,10 +1330,10 @@ fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     // With the right it goes in.
     let waits = waits_there(pair, one, two, "Read the old export", "last-2");
     pair.there.types(two, "yes");
-    due(&pair.there, two).release();
+    assert_eq!(queued(&pair.there, two), 0);
     pair.until("its receipt", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.there, two, &waits);
+        check_when_waiting(&mut pair.there, two, &waits);
         receipt(&mut pair.here, one, &waits) == Receipt::Received
     });
 
@@ -1113,10 +1348,9 @@ fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     pair.there.rests(two);
     let waits = waits_there(pair, one, two, "Delete the new export", "last-3");
     pair.there.types(two, "yes");
-    let typing = due(&pair.there, two);
+    assert_eq!(queued(&pair.there, two), 0);
     pair.at_there.remove().unwrap();
-    typing.release();
-    assert_eq!(queued(&pair.there, two), 1, "The host did not hear of it.");
+    assert!(pair.there.host.unread_mail(Some(two)).unwrap().is_empty());
     // It is back before the host looks. That is another membership.
     pair.join();
     pair.let_write();
@@ -1254,6 +1488,7 @@ fn requests_are_paced_and_small(pair: &mut Pair, one: u64, two: u64) {
             .unwrap()
             .is_empty()
     });
+    assert!(pair.list(one).0 >= 1);
     pair.there.types(two, "trust");
     pair.there.asks(two);
     let long = "Ω".repeat(3_000);
@@ -1350,4 +1585,212 @@ fn made_up_sessions_leave_room_for_the_others(pair: &mut Pair, two: u64) {
     }
     let says = host.serve_partner(&pair.visitor, asks(1_000, two, read));
     assert_eq!(says, FarSays::Done);
+}
+
+#[test]
+fn a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer() -> Result<()> {
+    use togle_session::paired_task::{Phase, Stage};
+    let test = "server::geni_sessions::partners::far::tests::a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer";
+    rehearse_with(test, surroundings, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-edge-test"))?;
+        let mut pair = Pair::new(root)?;
+
+        let a = Pair::agent(&mut pair.here);
+        let b = Pair::agent(&mut pair.there);
+        assert_eq!(a, b);
+        let reverse = Wire {
+            others: vec![(studio().into(), "Studio PC".into())],
+            joined: pair.at_there.joined()?,
+            ..Default::default()
+        };
+        pair.there.host.leading.partners.far.wire = Some(reverse.clone());
+        let b_call = |pair: &mut Pair, call| -> Answer {
+            let mut answer = tool(&mut pair.there, b, call);
+            while let Answer::Wait { ticket } = answer {
+                let asks: Vec<_> = reverse.asked.lock().unwrap().drain(..).collect();
+                assert!(!asks.is_empty());
+                for ask in asks {
+                    assert_eq!(ask.to, studio());
+                    let visitor = Visitor {
+                        device: laptop().into(),
+                        joined: pair.at_here.joined().unwrap(),
+                        name: "Laptop".into(),
+                        folder: Some(crate::reach_setup::SharedFolder::test(Path::new(
+                            &pair.here.folder,
+                        ))),
+                        terminal: false,
+                    };
+                    let says = pair
+                        .here
+                        .host
+                        .serve_partner(&visitor, serde_json::from_str(&ask.words).unwrap());
+                    ask.read.give(Heard::Says(says));
+                }
+                answer = tool(&mut pair.there, b, Call::Wait { ticket });
+            }
+            answer
+        };
+        assert_eq!(pair.list(a), (1, Vec::new()));
+        assert!(matches!(
+            b_call(&mut pair, Call::ListSessions {}),
+            Answer::Sessions { .. }
+        ));
+        use togle_session::teams::{Member, Team};
+        let address = name(&key(studio(), a));
+        let host = &mut pair.there.host;
+        let setup = host.setup(b)?;
+        let remote = setup
+            .candidates
+            .iter()
+            .find(|c| c.address.as_ref() == Some(&address))
+            .context("Missing worker")?
+            .session;
+        assert_ne!(remote, b);
+        host.save_local_team(
+            Team {
+                id: "team".into(),
+                revision: 0,
+                name: "Review".into(),
+                members: vec![
+                    Member {
+                        session: b,
+                        level: 0,
+                        role: "Lead".into(),
+                        prompt: "Coordinate".into(),
+                        ..Default::default()
+                    },
+                    Member {
+                        session: remote,
+                        level: 1,
+                        role: "Backend".into(),
+                        prompt: "Test".into(),
+                        ..Default::default()
+                    },
+                ],
+            },
+            false,
+        )?;
+        host.start_local_goal("team".into(), 1, "goal".into(), "Review".into())?;
+        assert_eq!(host.offer_goals(b)?[0].members[1].0, address);
+        host.goal_status(b, "goal".into(), false, true)?;
+        let assign = |id: &str, text: &str| Call::AssignTask {
+            sample: None,
+            session: address.clone(),
+            goal: Some("goal".into()),
+            parent: None,
+            id: id.into(),
+            text: text.into(),
+        };
+        let op = |work: &str, phase, text: Option<&str>| Call::PairedTask {
+            work: work.into(),
+            phase,
+            text: text.map(str::to_owned),
+        };
+        let report = |answer| match answer {
+            Answer::PairedTask(r) => r,
+            other => panic!("{other:?}"),
+        };
+        let offered = report(b_call(&mut pair, assign("w", "Review")));
+        let w = offered.work.clone();
+        let first = |phase, text| op(&w, phase, text);
+        assert_eq!(offered.stage, Stage::Offered);
+        assert_eq!(pair.here.host.paired_task_ids(a)?, [w.clone()]);
+        assert_eq!(report(b_call(&mut pair, assign("w", "Review"))), offered);
+        assert!(matches!(
+            b_call(&mut pair, assign("w", "Changed")),
+            Answer::Refused { .. }
+        ));
+        pair.line = Line::Older;
+        assert!(matches!(
+            pair.tool(a, first(Phase::Pickup, None)),
+            Answer::Refused { .. }
+        ));
+        pair.line = Line::LosesAnswers;
+        assert!(matches!(
+            pair.tool(a, first(Phase::Pickup, None)),
+            Answer::Refused { .. }
+        ));
+        assert!(matches!(
+            pair.tool(a, first(Phase::Recover, None)),
+            Answer::Refused { .. }
+        ));
+        pair.line = Line::Works;
+        assert!(
+            report(pair.tool(a, first(Phase::Pickup, None)))
+                .text
+                .is_none()
+        );
+        assert_eq!(
+            report(pair.tool(a, first(Phase::Recover, None)))
+                .text
+                .as_deref(),
+            Some("Review")
+        );
+        assert!(matches!(
+            pair.tool(a, first(Phase::Complete, Some("Early"))),
+            Answer::Refused { .. }
+        ));
+        assert_eq!(
+            report(pair.tool(a, first(Phase::Confirm, None))).stage,
+            Stage::Confirmed
+        );
+        pair.line = Line::LosesRequests;
+        assert!(matches!(
+            pair.tool(a, first(Phase::Complete, Some("Done"))),
+            Answer::Refused { .. }
+        ));
+        assert_eq!(
+            report(b_call(&mut pair, first(Phase::Status, None))).count,
+            0
+        );
+        pair.line = Line::LosesAnswers;
+        assert!(matches!(
+            pair.tool(a, first(Phase::Complete, Some("Done"))),
+            Answer::Refused { .. }
+        ));
+        let book = &mut pair.there.host.leading.partners.book;
+        *book = crate::geni::collab::Book::new(book.root());
+        let done = report(b_call(&mut pair, first(Phase::Status, None)));
+        assert_eq!(done.count, 1);
+        assert_eq!(pair.there.host.paired_results(b)?, ["goal"]);
+        assert!(pair.there.host.paired_notices()?.is_empty());
+        assert_eq!(done.text.as_deref(), Some("Done"));
+        pair.line = Line::Works;
+        assert_eq!(
+            report(pair.tool(a, first(Phase::Status, None))).stage,
+            Stage::Completed
+        );
+        assert_eq!(
+            report(pair.tool(a, first(Phase::Complete, Some("Done")))).count,
+            1
+        );
+        assert!(matches!(
+            pair.tool(a, first(Phase::Complete, Some("Changed"))),
+            Answer::Refused { .. }
+        ));
+        let cancel = report(b_call(&mut pair, assign("cancel", "Review"))).work;
+        let repair = report(b_call(&mut pair, assign("repair", "Review"))).work;
+        pair.there.host.revoke_edge(&cancel)?;
+        assert!(matches!(
+            pair.tool(a, op(&cancel, Phase::Pickup, None)),
+            Answer::Refused { .. }
+        ));
+        pair.join();
+        pair.let_write();
+        assert!(matches!(
+            pair.tool(a, op(&repair, Phase::Pickup, None)),
+            Answer::Refused { .. }
+        ));
+        let host = &mut pair.there.host;
+        host.leading.partners.far.edges.clear();
+        let book = &mut host.leading.partners.book;
+        *book = crate::geni::collab::Book::new(book.root());
+        assert_eq!(book.edge_row(&cancel)?.unwrap().stage, Stage::Revoked);
+        assert_eq!(book.edge_row(&w)?.unwrap().result.as_deref(), Some("Done"));
+        assert_eq!(book.goals()?[0].activity[0].result.as_deref(), Some("Done"));
+        host.revoke_edge(&repair)?;
+        host.finish_goal(b, "goal".into(), Some("Reviewed".into()))?;
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
 }
