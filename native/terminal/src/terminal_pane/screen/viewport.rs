@@ -87,7 +87,9 @@ impl Viewport {
         // Only reveal a new cursor/output target when pinned, covered by a
         // question card, or jumping to a search match.
         if let Some((x, y, search)) = target
-            && (changed || self.target != target)
+            && (changed
+                || self.target != target
+                || (!search && !covered && self.pinned && y >= bottom && self.top < bottom))
             && (search || covered || self.pinned)
         {
             let reveal = |start: u32, count: u32, goal: u32| {
@@ -103,8 +105,8 @@ impl Viewport {
                 y.saturating_sub(down / 2)
             } else if covered {
                 y.min(bottom)
-            } else if frame.cursor.is_none() && y >= down {
-                reveal(self.top, down, y.max(rows.saturating_sub(1)))
+            } else if y >= bottom {
+                bottom
             } else {
                 reveal(self.top, down, y)
             }
@@ -122,7 +124,7 @@ impl Viewport {
     }
 
     pub fn scrolled_away(&self) -> bool {
-        self.bottom > 0 && self.top < self.bottom
+        !self.pinned && self.bottom > 0 && self.top < self.bottom
     }
 
     pub fn set_pinned(&mut self, pinned: bool) {

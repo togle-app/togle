@@ -3613,4 +3613,53 @@ mod tests {
         pc.frame(&look, vec![Event::Copy]);
         assert_eq!(pc.copied.last().map(String::as_str), Some(text));
     }
+
+    #[test]
+    fn pinned_viewport_shows_footer_rows_below_cursor_without_jump_to_latest() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.window = vec2(520., 340.);
+        let cell = stage.screen.frame.as_ref().unwrap().rows[0][0].clone();
+        let make = |rows, cursor_y| Frame {
+            rows: vec![vec![cell.clone(); 50]; rows],
+            background: Rgb(20, 20, 20),
+            cursor: Some((2, cursor_y)),
+        };
+        // Prompt sits 2 rows above footer lines (like AGY / Codex / Claude).
+        stage.shows(make(40, 37));
+        stage.frame(&LOOK, vec![]);
+        assert!(stage.screen.viewport.bottom > 0);
+        assert_eq!(stage.screen.viewport.top, stage.screen.viewport.bottom);
+        assert!(!stage.screen.scrolled_away());
+        // Growing the screen keeps the viewport pinned to the bottom footer.
+        stage.shows(make(42, 39));
+        stage.frame(&LOOK, vec![]);
+        assert_eq!(stage.screen.viewport.top, stage.screen.viewport.bottom);
+        assert!(!stage.screen.scrolled_away());
+        // Scrolling up 3 lines unpins, shows Jump to latest, and stays put on redraws.
+        let bottom = stage.screen.viewport.bottom;
+        let up = Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0., 1.),
+            modifiers: Modifiers::NONE,
+        };
+        stage.frame(&LOOK, vec![up]);
+        assert_eq!(stage.screen.viewport.top, bottom - 3);
+        assert!(stage.screen.scrolled_away());
+        stage.shows(make(42, 38));
+        stage.frame(&LOOK, vec![]);
+        assert_eq!(stage.screen.viewport.top, bottom - 3);
+        assert!(stage.screen.scrolled_away());
+        // Jump to latest restores pinning at the very bottom.
+        stage.screen.jump_to_latest();
+        stage.frame(&LOOK, vec![]);
+        assert_eq!(stage.screen.viewport.top, stage.screen.viewport.bottom);
+        assert!(!stage.screen.scrolled_away());
+        // A fresh shell with cursor at row 0 stays at top 0 without Jump to latest.
+        let mut fresh = Stage::new(Wheel::History);
+        fresh.window = vec2(520., 340.);
+        fresh.shows(make(40, 0));
+        fresh.frame(&LOOK, vec![]);
+        assert_eq!(fresh.screen.viewport.top, 0);
+        assert!(!fresh.screen.scrolled_away());
+    }
 }
