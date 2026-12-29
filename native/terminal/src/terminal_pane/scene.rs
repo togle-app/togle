@@ -526,35 +526,25 @@ fn keys_after_a_long_idle_arrive_at_once_and_in_order() {
 
 /// Another window can hold the keys. This one takes them once they are free,
 /// and never sends what was refused.
+/// Nobody owns the keys of a terminal. Another window can type there too.
 #[test]
-fn a_refused_key_is_told_and_never_comes_later() {
+fn keys_arrive_once_while_another_window_has_the_terminal_too() {
     let Some(mut scene) = Scene::open(&[CODEX]) else {
         return;
     };
     let session = scene.programs[0].session.id;
     let mut other = Client::connect(&scene.endpoint).unwrap();
-    let mut taken = false;
-    let late = Instant::now() + Duration::from_secs(20);
-    while !taken && Instant::now() < late {
-        // This window gives them back after it was idle.
-        taken = matches!(
-            other.call(Action::Acquire { session }),
-            Ok(Reply::Acquired { .. })
-        );
-        scene.rest(Duration::from_millis(50));
-    }
-    assert!(taken, "the keys never got free");
+    let taken = other.call(Action::Acquire { session }).unwrap();
+    assert!(matches!(taken, Reply::Acquired { .. }), "{taken:?}");
     scene.write("x");
-    scene.until("the reason", |scene| {
-        let mut words = scene.painted.iter();
-        words.any(|(text, _)| text.contains("typing here"))
-    });
+    scene.until("the first key", |scene| scene.got(0) == "x");
+    let mut words = scene.painted.iter();
+    assert!(!words.any(|(text, _)| text.contains("typing here")));
     other.call(Action::Release { session }).unwrap();
-    scene.rest(Duration::from_millis(200));
     scene.write("yes");
-    scene.until("the next keys", |scene| scene.got(0) == "yes");
+    scene.until("the next keys", |scene| scene.got(0) == "xyes");
     scene.rest(Duration::from_millis(300));
-    assert_eq!(scene.got(0), "yes");
+    assert_eq!(scene.got(0), "xyes");
 }
 
 #[test]
