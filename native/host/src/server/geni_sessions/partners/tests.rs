@@ -22,6 +22,93 @@ const TEST: &str =
     "server::geni_sessions::partners::tests::workspace_messages_are_separate_from_private_progress";
 
 #[test]
+fn inbox_goal_one_answer() -> Result<()> {
+    rehearse(
+        "server::geni_sessions::partners::tests::inbox_goal_one_answer",
+        |root| {
+            use togle_session::teams::{Member, Team as Roster};
+            crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+            let mut d = Desk::new(root)?;
+            let (lead, review, app, backend) =
+                (agent(&mut d), agent(&mut d), agent(&mut d), agent(&mut d));
+            let goal = "Improve the Inbox experience, discuss it with Design Reviewer, implement it with Opensource and Stu, and test everything.";
+            d.host.save_local_team(
+                Roster {
+                    id: "desk".into(),
+                    revision: 0,
+                    name: "Inbox".into(),
+                    members: [
+                        (lead, 0, "Lead"),
+                        (review, 0, "Design Reviewer"),
+                        (app, 1, "Opensource"),
+                        (backend, 1, "Stu"),
+                    ]
+                    .into_iter()
+                    .map(|(session, level, role)| Member {
+                        session,
+                        level,
+                        role: role.into(),
+                        prompt: "Synthetic only".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                },
+                false,
+            )?;
+            d.host
+                .start_local_goal("desk".into(), 1, "inbox".into(), goal.into())?;
+            assert_eq!(d.host.offer_goals(lead)?[0].text, goal);
+            d.host.goal_status(lead, "inbox".into(), false, true)?;
+            assert!(
+                d.host
+                    .assign_task(
+                        lead,
+                        &name(&Key::here(review)),
+                        "Review",
+                        "peer",
+                        None,
+                        Some("inbox".into())
+                    )
+                    .is_err()
+            );
+            send(&mut d, lead, review, "Discuss Inbox", "discuss");
+            let note = mail(&mut d, review).1.remove(0);
+            d.host
+                .reply_message(review, &note.message, "Show unread", "review", false)?;
+            assert_eq!(mail(&mut d, lead).1[0].text, "Show unread");
+            for (worker, id) in [(app, "app"), (backend, "backend")] {
+                d.host.assign_task(
+                    lead,
+                    &name(&Key::here(worker)),
+                    "Implement and test unread",
+                    id,
+                    None,
+                    Some("inbox".into()),
+                )?;
+                let task = mail(&mut d, worker).1.remove(0);
+                for _ in 0..2 {
+                    d.host.complete_task(worker, &task.message, id)?;
+                }
+                assert_eq!(
+                    mail(&mut d, lead).1.iter().filter(|g| g.text == id).count(),
+                    1
+                );
+            }
+            d.host
+                .finish_goal(lead, "inbox".into(), Some("Both tested".into()))?;
+            let book = &mut d.host.leading.partners.book;
+            *book = Book::new(book.root());
+            let g = &d.host.setup(lead)?.goals[0];
+            assert_eq!(g.activity.len(), 2);
+            assert!(g.activity.iter().all(|r| r.result.is_some()));
+            assert_eq!(g.summary.as_deref(), Some("Both tested"));
+            fs::write(root.join("completed"), b"")?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn one_designated_lead_with_two_level_zero_peers() -> Result<()> {
     let test =
         "server::geni_sessions::partners::tests::one_designated_lead_with_two_level_zero_peers";
@@ -77,8 +164,11 @@ fn one_designated_lead_with_two_level_zero_peers() -> Result<()> {
         assert!(host.edge("unique", worker, lead, false).is_err());
         host.edge("unique", lead, worker, true)?;
         host.edge("unique", peer, worker, true)?;
-        assert!(host.finish_goal(peer, "unique".into()).is_err());
-        host.finish_goal(lead, "unique".into())?;
+        assert!(
+            host.finish_goal(peer, "unique".into(), Some("Summary".into()))
+                .is_err()
+        );
+        host.finish_goal(lead, "unique".into(), Some("Summary".into()))?;
         start(host)?;
         assert_eq!(
             host.leading.partners.book.goals()?[0].stage,
@@ -155,7 +245,11 @@ fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<(
         assert_eq!(d.host.offer_goals(a)?.len(), 1);
         start(&mut d)?;
         assert!(d.host.offer_goals(a)?.is_empty());
-        assert!(d.host.finish_goal(b, "goal1".into()).is_err());
+        assert!(
+            d.host
+                .finish_goal(b, "goal1".into(), Some("Summary".into()))
+                .is_err()
+        );
         assert!(d.host.goal_status(b, "goal1".into(), true, false).is_err());
         assert_eq!(d.host.unconfirmed_goals(a)?, ["goal1"]);
         assert!(matches!(

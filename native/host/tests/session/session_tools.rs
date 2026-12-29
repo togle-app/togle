@@ -488,7 +488,42 @@ fn the_bridge_only_accepts_host_issued_assignment_context() {
         desk.tool(&worker, "finish_goal", json!({"goal":"goal1"}))
             .is_err()
     );
-    let cancel = json!({"message":message,"revoke":true});
+    let result = json!({"message":message,"text":"Review passed."});
+    assert!(desk.tool(&worker, "complete_task", result.clone()).is_err());
+    desk.tool(&worker, "check_messages", json!({"confirm":message}))
+        .unwrap();
+    assert!(desk.tool(&leader, "complete_task", result.clone()).is_err());
+    for _ in 0..2 {
+        assert_eq!(
+            desk.tool(&worker, "complete_task", result.clone()).unwrap()["confirmed"],
+            message
+        );
+    }
+    assert!(
+        desk.tool(
+            &worker,
+            "complete_task",
+            json!({"message":message,"text":"Other"})
+        )
+        .is_err()
+    );
+    let status = desk
+        .tool(&leader, "goal_status", json!({"goal":"goal1"}))
+        .unwrap();
+    assert_eq!(status["activity"].as_array().unwrap().len(), 1);
+    assert_eq!(status["activity"][0]["result"], "Review passed.");
+    let retry = desk.tool(&leader,"assign_task",json!({"session":worker_id,"text":"Review a synthetic diff again","id":"second","goal":"goal1"})).unwrap();
+    let pending = &retry["message"];
+    desk.tool(&worker, "check_messages", json!({})).unwrap();
+    assert!(
+        desk.tool(
+            &leader,
+            "finish_goal",
+            json!({"goal":"goal1","summary":"Too early"})
+        )
+        .is_err()
+    );
+    let cancel = json!({"message":pending,"revoke":true});
     assert!(desk.tool(&worker, "task_status", cancel.clone()).is_err());
     assert_eq!(
         desk.tool(&leader, "task_status", cancel).unwrap()["active"],
@@ -496,8 +531,12 @@ fn the_bridge_only_accepts_host_issued_assignment_context() {
     );
     for _ in 0..2 {
         assert_eq!(
-            desk.tool(&leader, "finish_goal", json!({"goal":"goal1"}))
-                .unwrap()["confirmed"],
+            desk.tool(
+                &leader,
+                "finish_goal",
+                json!({"goal":"goal1","summary":"One review passed."})
+            )
+            .unwrap()["confirmed"],
             "goal1"
         );
     }
@@ -509,11 +548,27 @@ fn the_bridge_only_accepts_host_issued_assignment_context() {
         )
         .is_err()
     );
+    let final_state = desk
+        .tool(&leader, "goal_status", json!({"goal":"goal1"}))
+        .unwrap();
+    assert_eq!(final_state["summary"], "One review passed.");
     let recovered = desk
-        .tool(&worker, "check_messages", json!({"recover":message}))
+        .tool(&worker, "check_messages", json!({"recover":pending}))
         .unwrap();
     assert_eq!(recovered["recovered"]["assignment"]["active"], false);
     assert!(!recovered.to_string().contains("Review a synthetic diff"));
+    assert!(
+        desk.tool(
+            &leader,
+            "finish_goal",
+            json!({"goal":"goal1","summary":"Different"})
+        )
+        .is_err()
+    );
+    assert!(
+        desk.tool(&worker, "check_messages", json!({"recover":message}))
+            .is_err()
+    );
     assert_eq!(leader.reminders() + worker.reminders(), 0);
 }
 

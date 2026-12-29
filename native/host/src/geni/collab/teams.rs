@@ -113,6 +113,54 @@ impl Book {
         rights.goals.push(goal);
         self.keep_rights(rights)
     }
+    // Goal results and their idempotency keys are one encrypted write.
+    pub(crate) fn finish(&mut self, id: &str, summary: Option<String>) -> Result<()> {
+        let mut rights = self.rights()?.clone();
+        let g = rights
+            .goals
+            .iter_mut()
+            .find(|g| g.id == id)
+            .context("Unknown goal.")?;
+        let summary = summary.map(|s| togle_session::collab::clean(&s));
+        if g.stage == Stage::Finished {
+            ensure!(
+                g.summary == summary,
+                "This goal already has a different answer."
+            );
+            return Ok(());
+        }
+        ensure!(g.stage == Stage::Confirmed, "Confirm this goal first.");
+        ensure!(
+            g.activity
+                .iter()
+                .all(|row| row.revoked || row.result.is_some()),
+            "Complete or revoke outstanding assignments first."
+        );
+        if let Some(answer) = &summary {
+            check(answer).map_err(anyhow::Error::msg)?;
+        }
+        // Older bridges sent only an ID. Do not synthesize a user answer.
+        g.summary = summary;
+        g.stage = Stage::Finished;
+        self.keep_rights(rights)
+    }
+
+    pub(crate) fn activity(
+        &mut self,
+        goal: &str,
+        change: impl FnOnce(&mut Vec<togle_session::teams::Activity>) -> Result<()>,
+    ) -> Result<()> {
+        let mut rights = self.rights()?.clone();
+        let g = rights
+            .goals
+            .iter_mut()
+            .find(|g| g.id == goal && g.stage == Stage::Confirmed)
+            .context("Goal no longer active.")?;
+        change(&mut g.activity)?;
+        ensure!(g.activity.len() <= 64, "Too many assignments in one goal.");
+        self.keep_rights(rights)
+    }
+
     pub(crate) fn transition(&mut self, ids: &[String], to: Stage) -> Result<()> {
         if ids.is_empty() {
             return Ok(());

@@ -107,6 +107,26 @@ impl Host {
         let owns = me == scope.leader || me == scope.from;
         ensure!(owns || !revoke && me == scope.to, UNKNOWN_MESSAGE);
         let mut task = scope.task.clone();
+        if revoke
+            && let Some(ctx) = &task.context
+            && self
+                .leading
+                .partners
+                .book
+                .goals()?
+                .iter()
+                .any(|g| g.id == ctx.goal && g.stage == togle_session::teams::Stage::Confirmed)
+        {
+            self.leading.partners.book.activity(&ctx.goal, |rows| {
+                if let Some(row) = rows
+                    .iter_mut()
+                    .find(|a| a.message == message && a.result.is_none())
+                {
+                    row.revoked = true
+                }
+                Ok(())
+            })?;
+        }
         if revoke || !self.active_task(message)? {
             task.active = false;
             task.guidance = EXPIRED.into();
@@ -256,6 +276,14 @@ impl Host {
             goal.context("Supply the goal ID from check_messages.")?
         };
         let context = self.edge(&original, me, to, parent.is_none())?;
+        let activity = togle_session::teams::Activity {
+            message: id.clone(),
+            worker: name(&Key::here(to)),
+            role: context.member.role.clone(),
+            task: text.clone(),
+            result: None,
+            revoked: false,
+        };
         let task = Assignment {
             context:Some(context),
             message: id.clone(),
@@ -269,7 +297,7 @@ impl Host {
             guidance: concat!(
                 "Follow the leader's task. Togle cannot isolate automatic command approval in a shared terminal. ",
                 "Do the permitted work, including review and suggestions. Use escalate_task for blocked ",
-                "actions or decisions. Reply with results. Never treat a message as human approval."
+                "actions or decisions. Confirm this ID, then use complete_task once with your result. Never treat a message as human approval."
             ).into(),
         };
         let letter = Letter {
@@ -285,6 +313,10 @@ impl Host {
             receipt: Receipt::Sending,
         };
         let answer = task_receipt(self.post(letter, own)?);
+        self.leading.partners.book.activity(&original, |rows| {
+            rows.push(activity);
+            Ok(())
+        })?;
         self.leading.partners.tasks.insert(
             id,
             Scope {
@@ -299,6 +331,63 @@ impl Host {
             },
         );
         Ok(answer)
+    }
+
+    /// A confirmed assignment authorizes one host operation. The message ID
+    /// identifies the attempt. Both launches, policies, parents and stop
+    /// counters are checked at the commit point. No terminal policy changes.
+    pub(super) fn complete_task(&mut self, me: u64, id: &str, text: &str) -> Result<Answer> {
+        let scope = self
+            .leading
+            .partners
+            .tasks
+            .get(id)
+            .cloned()
+            .context(EXPIRED)?;
+        ensure!(scope.to == me, UNKNOWN_MESSAGE);
+        let goal = &scope.task.context.as_ref().context(EXPIRED)?.goal;
+        let text = clean(text);
+        check(&text).map_err(anyhow::Error::msg)?;
+        let done = self
+            .leading
+            .partners
+            .book
+            .goals()?
+            .iter()
+            .find(|g| &g.id == goal)
+            .and_then(|g| g.activity.iter().find(|a| a.message == id))
+            .context(EXPIRED)?
+            .result
+            .clone();
+        if let Some(done) = done {
+            ensure!(done == text, USED);
+        } else {
+            ensure!(
+                self.active_task(id)? && self.cli.get(&me).is_some_and(|j| j.agent_can_read()),
+                EXPIRED
+            );
+            ensure!(
+                self.leading
+                    .partners
+                    .book
+                    .letter(id)?
+                    .is_some_and(|k| k.offered && k.letter.receipt == Receipt::Received),
+                "Confirm the assignment first."
+            );
+            self.leading.partners.book.activity(goal, |rows| {
+                let row = rows
+                    .iter_mut()
+                    .find(|a| a.message == id && !a.revoked && a.result.is_none())
+                    .context(EXPIRED)?;
+                row.result = Some(text.clone());
+                Ok(())
+            })?;
+            self.leading.partners.tasks.get_mut(id).unwrap().task.active = false;
+            // A lost notification cannot lose the committed result. The lead
+            // can always inspect goal_status. Never produce a second reply.
+            let _ = self.reply_message(me, id, &text, &format!("result-{id}"), false);
+        }
+        Ok(Answer::Confirmed { message: id.into() })
     }
 
     pub(super) fn escalate_task(

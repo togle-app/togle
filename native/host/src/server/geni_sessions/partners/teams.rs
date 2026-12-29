@@ -48,7 +48,12 @@ impl Host {
             .goals()?
             .iter()
             .rev()
-            .filter(|g| setup.teams.iter().any(|t| t.id == g.team))
+            .filter(|g| {
+                setup
+                    .teams
+                    .iter()
+                    .any(|t| t.id == g.team && t.revision == g.revision)
+            })
             .take(64)
             .cloned()
             .collect();
@@ -98,6 +103,8 @@ impl Host {
             revision,
             text: clean(&text),
             stage: Stage::Pending,
+            summary: None,
+            activity: Vec::new(),
         })?;
         Ok(Response::Done)
     }
@@ -166,6 +173,7 @@ impl Host {
             .cloned()
             .context(UNKNOWN_MESSAGE)?;
         let t = self.roster(&g.team)?;
+        ensure!(t.revision == g.revision, UNKNOWN_MESSAGE);
         let lead = t
             .leader()
             .filter(|m| m.session == me)
@@ -188,7 +196,13 @@ impl Host {
         } else {
             g.stage
         };
-        Ok(Answer::GoalState { goal, stage, entry })
+        Ok(Answer::GoalState {
+            goal,
+            stage,
+            entry,
+            summary: g.summary,
+            activity: g.activity,
+        })
     }
 
     fn goal_entry(t: &Team, lead: &togle_session::teams::Member, g: Goal) -> GoalMail {
@@ -238,7 +252,12 @@ impl Host {
         Ok(rows)
     }
 
-    pub(super) fn finish_goal(&mut self, me: u64, id: String) -> Result<Answer> {
+    pub(super) fn finish_goal(
+        &mut self,
+        me: u64,
+        id: String,
+        summary: Option<String>,
+    ) -> Result<Answer> {
         let g = self
             .leading
             .partners
@@ -249,16 +268,20 @@ impl Host {
             .cloned()
             .context(UNKNOWN_MESSAGE)?;
         ensure!(
-            self.roster(&g.team)?
-                .leader()
-                .is_some_and(|m| m.session == me)
+            self.roster(&g.team)?.revision == g.revision
+                && self
+                    .roster(&g.team)?
+                    .leader()
+                    .is_some_and(|m| m.session == me)
                 && self.available_member(me)?,
             UNKNOWN_MESSAGE
         );
-        self.leading
-            .partners
-            .book
-            .transition(std::slice::from_ref(&id), Stage::Finished)?;
+        ensure!(
+            !self.leading.partners.book.off()?
+                && self.cli.get(&me).is_some_and(|j| j.agent_can_read()),
+            GONE
+        );
+        self.leading.partners.book.finish(&id, summary)?;
         Ok(Answer::Confirmed { message: id })
     }
 

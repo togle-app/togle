@@ -85,7 +85,21 @@ impl Stage {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub message: String,
+    pub role: String,
+    pub worker: String,
+    pub task: String,
+    pub result: Option<String>,
+    #[serde(default)]
+    pub revoked: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Goal {
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub activity: Vec<Activity>,
     pub id: String,
     pub team: String,
     pub revision: u64,

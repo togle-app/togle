@@ -487,6 +487,27 @@ impl Editor {
                 Stage::Cancelled => "Cancelled",
             };
             ui.label(&g.text);
+            if let Some(summary) = &g.summary {
+                ui.strong("Lead answer");
+                ui.label(summary);
+            }
+            if !g.activity.is_empty() {
+                egui::CollapsingHeader::new(format!("Team activity ({})", g.activity.len()))
+                    .id_salt(("goal-activity", &g.id))
+                    .show(ui, |ui| {
+                        for row in &g.activity {
+                            ui.strong(format!("{}  /  {}", row.role, row.worker));
+                            ui.label(&row.task);
+                            if let Some(result) = &row.result {
+                                ui.label(result);
+                            } else if row.revoked || !g.stage.open() {
+                                ui.small("Closed without a result");
+                            } else {
+                                ui.small("Waiting for a result");
+                            }
+                        }
+                    });
+            }
             ui.small(format!("{status}  /  {}", g.id));
             if g.stage.open() && ui.button("Cancel goal").clicked() {
                 return Some(Request::CancelGoal { id: g.id.clone() });

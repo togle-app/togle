@@ -353,8 +353,14 @@ fn told(answer: Answer) -> Value {
             told
         }
         Answer::Task(task) => json!(task),
-        Answer::GoalState { goal, stage, entry } => {
-            json!({"goal":goal,"stage":stage,"entry":entry})
+        Answer::GoalState {
+            goal,
+            stage,
+            entry,
+            summary,
+            activity,
+        } => {
+            json!({"goal":goal,"stage":stage,"entry":entry,"summary":summary,"activity":activity})
         }
         Answer::Progress(progress) => json!(progress),
         Answer::Sent(sent) => message(&sent),
@@ -458,11 +464,18 @@ fn tools() -> Vec<Value> {
             &["goal"],
         ),
         tool(
-            "finish_goal",
-            "Only the designated lead can close an offered goal. Report the result first. This ends all delegation in that goal.",
+            "complete_task",
+            "Record one final result on a confirmed assignment and notify its sender. Retry only with identical text. This never changes command approval.",
             true,
-            json!({"goal":words("Goal ID from check_messages.")}),
-            &["goal"],
+            json!({"message":words("The confirmed assignment ID."),"text":text()}),
+            &["message", "text"],
+        ),
+        tool(
+            "finish_goal",
+            "Only the designated lead can close a confirmed goal. Read goal_status for results. Give the person one final summary. This ends delegation.",
+            true,
+            json!({"goal":words("Goal ID from check_messages."),"summary":text()}),
+            &["goal", "summary"],
         ),
         tool(
             "task_status",
@@ -587,6 +600,7 @@ mod tests {
                 "assign_task",
                 "escalate_task",
                 "goal_status",
+                "complete_task",
                 "finish_goal",
                 "task_status",
                 "reply",

@@ -256,7 +256,8 @@ impl Host {
                 recover,
                 confirm,
             } => self.goal_status(me, goal, recover, confirm),
-            Call::FinishGoal { goal } => self.finish_goal(me, goal),
+            Call::CompleteTask { message, text } => self.complete_task(me, &message, &text),
+            Call::FinishGoal { goal, summary } => self.finish_goal(me, goal, summary),
             Call::AssignTask {
                 goal,
                 session,

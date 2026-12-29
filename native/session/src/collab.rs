@@ -80,8 +80,14 @@ pub enum Call {
         #[serde(default)]
         confirm: bool,
     },
+    CompleteTask {
+        message: String,
+        text: String,
+    },
     FinishGoal {
         goal: String,
+        #[serde(default)]
+        summary: Option<String>,
     },
     AssignTask {
         #[serde(default)]
@@ -368,6 +374,10 @@ pub enum Answer {
     MailboxReady,
     Task(Assignment),
     GoalState {
+        #[serde(default)]
+        activity: Vec<crate::teams::Activity>,
+        #[serde(default)]
+        summary: Option<String>,
         goal: String,
         stage: crate::teams::Stage,
         entry: Option<crate::teams::GoalMail>,
