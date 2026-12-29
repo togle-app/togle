@@ -15,7 +15,7 @@ use anyhow::Result;
 use eframe::egui::{self, Rect, Ui, vec2};
 pub(crate) use live::{Live, Order, connection_lost, host_changing};
 use preview::Preview;
-pub(crate) use screen::{Files, Look, Screen, bar, latest};
+pub(crate) use screen::{Files, Look, Screen, bar, latest, latest_above};
 use std::path::Path;
 use togle_native_terminal::{
     Frame, Terminal, canvas,
@@ -648,7 +648,7 @@ impl Pane {
         let id = ui.id().with("terminal-latest");
         let away = self.live.as_ref().is_some_and(|live| live.history_rows > 0)
             || self.screen.scrolled_away();
-        if away && latest(ui, pane, id) {
+        if away && latest_above(ui, pane, id, self.screen.dock_height()) {
             if let Some(live) = &mut self.live {
                 live.history(0);
             }

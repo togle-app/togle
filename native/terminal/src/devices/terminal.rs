@@ -1,6 +1,6 @@
 use crate::shell_help::ShellHelp;
 use crate::terminal_layout::PaneId;
-use crate::terminal_pane::{Files, Look, Screen, connection_lost, latest, piece};
+use crate::terminal_pane::{Files, Look, Screen, connection_lost, latest_above, piece};
 use eframe::egui;
 use std::{
     collections::BTreeMap,
@@ -956,7 +956,9 @@ impl Pane {
         }
         self.screen.notes(ui, pane, None);
         let id = ui.id().with("terminal-latest");
-        if (self.position() > 0 || self.screen.scrolled_away()) && latest(ui, pane, id) {
+        if (self.position() > 0 || self.screen.scrolled_away())
+            && latest_above(ui, pane, id, self.screen.dock_height())
+        {
             self.seek(0);
             self.screen.jump_to_latest();
             response.request_focus();
