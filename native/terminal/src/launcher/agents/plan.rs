@@ -184,6 +184,11 @@ pub(in crate::launcher) fn row_key(place: &Place) -> String {
     }
 }
 
+/// Check the current groups for both the displayed row and a delayed click.
+pub(in crate::launcher) fn queued_start(row: &Session, groups: &AgentGroups) -> bool {
+    row.queued_start && row.ended && row.can_resume && !groups.archived.contains(&row.id)
+}
+
 fn computer_key(device: Option<&str>) -> String {
     match device {
         None => "here".into(),
@@ -704,9 +709,10 @@ impl<'a> Maker<'a> {
             many => Some(format!("{many} more terminals")),
         };
         let fresh = row.new_turn.is_some() && agent.state == State::Idle;
+        let queued_start = queued_start(row, facts.groups);
         let notes = [
-            if row.queued_start {
-                Some("Continue to review queued agent mail".to_owned())
+            if queued_start {
+                Some("Continue this session".to_owned())
             } else {
                 fresh.then(|| "New answer".to_owned())
             },
@@ -725,7 +731,7 @@ impl<'a> Maker<'a> {
             kind,
             status,
             fresh,
-            row.queued_start,
+            queued_start,
             notes,
             around,
         )

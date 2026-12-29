@@ -77,6 +77,8 @@ impl LocalDraft {
 
 #[derive(Default)]
 pub struct ChatPanel {
+    /// A saved first reminder can outlive its withdrawn letters on disk.
+    pub(crate) archived_start: bool,
     #[cfg(windows)]
     pub(crate) console: crate::local_console::LocalConsole,
     view: Option<Chat>,
@@ -577,7 +579,19 @@ impl ChatPanel {
         let pressed = lend::part(
             self,
             |chat| &mut chat.view,
-            |chat, view| Some(chat.draw(ui, client, original, view.as_ref()?)),
+            |chat, view| {
+                let view = view.as_ref()?;
+                if chat.archived_start && view.disconnected {
+                    // Only the display changes. Restore can use the same snapshot.
+                    let mut history = view.clone();
+                    history.can_resume = false;
+                    history.queued.clear();
+                    history.queue = Default::default();
+                    history.notice = Some("Restore this session to continue.".into());
+                    return Some(chat.draw(ui, client, original, &history));
+                }
+                Some(chat.draw(ui, client, original, view))
+            },
         );
         self.began = None;
         let Some(mut pressed) = pressed else {
@@ -715,19 +729,26 @@ impl ChatPanel {
 
     /// What stands in the pane of its terminal while Togle does not run it.
     pub fn vacancy(&self, client: &Client, original: &Session) -> Vacancy {
-        self.banner(client, original, self.continues(original))
-            .vacancy()
+        let mut vacancy = self
+            .banner(client, original, self.continues(original))
+            .vacancy();
+        if self.archived_start {
+            vacancy.text = "Restore this session to continue.".into();
+        }
+        vacancy
     }
 
     /// Whether the agent can go on with this conversation.
     pub fn continues(&self, original: &Session) -> bool {
         let view = self.view.as_ref();
-        view.map_or(original.can_resume, |view| view.can_resume)
+        !self.archived_start && view.map_or(original.can_resume, |view| view.can_resume)
     }
 
     /// Opens the agent of a saved conversation again.
     pub fn resume(&mut self, ctx: &egui::Context, client: &Client, original: &Session) {
-        self.open_here(ctx, client, original, false);
+        if !self.archived_start {
+            self.open_here(ctx, client, original, false);
+        }
     }
 
     fn open_here(&mut self, ctx: &egui::Context, client: &Client, original: &Session, take: bool) {

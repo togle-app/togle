@@ -12,7 +12,7 @@ use super::{
     agents::{
         Destination, Spot, View,
         menu::About,
-        plan::{Plan, Target, Which},
+        plan::{Plan, Target, Which, queued_start},
     },
     computers::Place,
 };
@@ -202,7 +202,7 @@ impl Launcher {
                     && self
                         .sessions
                         .iter()
-                        .any(|row| row.id == id && row.ended && row.queued_start && row.can_resume)
+                        .any(|row| row.id == id && queued_start(row, &self.agents.groups))
                 {
                     self.show_place(ctx, Place::Local(id));
                     if self.error.is_none()

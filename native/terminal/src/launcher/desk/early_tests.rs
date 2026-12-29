@@ -383,6 +383,20 @@ fn a_saved_conversation_replaces_reconnect_after_a_host_restart() {
     assert!(!office.words.contains("Reconnect"));
     assert!(office.got(AGENT).is_empty());
 
+    // Archived history is still readable, even with a delayed Continue click.
+    let mut groups = togle_session::AgentGroups::default();
+    groups.archived.insert(AGENT);
+    office.window().follow_archive(&groups);
+    office.window().start(&ctx, crate::chat::Go::Here);
+    office.frame(Vec::new());
+    assert!(office.words.contains("Read the conversation"));
+    assert!(office.words.contains("Restore this session"));
+    assert!(!office.words.contains("Continue"));
+    groups.archived.remove(&AGENT);
+    office.window().follow_archive(&groups);
+    office.frame(Vec::new());
+    assert!(office.words.contains("Continue"));
+
     // Only Continue starts a new process. No old keys go to it.
     assert!(office.sessions()[0].ended);
     office.shows(AGENT, codex_box());

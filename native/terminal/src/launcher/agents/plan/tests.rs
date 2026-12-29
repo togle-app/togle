@@ -910,6 +910,7 @@ fn queued_starts_stay_in_their_project_and_continuable_by_search() {
     for item in &mut rows {
         item.ended = true;
         item.can_resume = true;
+        item.cli.as_mut().unwrap().provider = Provider::Codex;
         item.queued_start = item.id != 3;
         item.updated_at = 1;
     }
@@ -919,6 +920,12 @@ fn queued_starts_stay_in_their_project_and_continuable_by_search() {
         ..Fixture::default()
     };
     fixture.groups.archived.insert(4);
+    fixture.folds.archived = true;
+    let expanded = fixture.full();
+    let archived = row(&expanded, "here/session/4");
+    assert!(!archived.queued_start && !archived.tip.contains("Continue"));
+    assert!(!queued_start(&fixture.rows[3], &fixture.groups));
+    fixture.folds.archived = false;
     for plan in [
         fixture.full(),
         fixture.plan(Which::All, "continue", Filter::All),
@@ -937,4 +944,8 @@ fn queued_starts_stay_in_their_project_and_continuable_by_search() {
                 .any(|s| s.contains("Work 3") || s.contains("Work 4"))
         );
     }
+    fixture.groups.archived.remove(&4);
+    let restored = fixture.full();
+    assert!(row(&restored, "here/session/4").queued_start);
+    assert!(queued_start(&fixture.rows[3], &fixture.groups));
 }

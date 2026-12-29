@@ -15,6 +15,18 @@ use togle_native_terminal::{
     view,
 };
 
+impl crate::Window {
+    /// Refresh cached windows on selection as well as while they are visible.
+    pub(super) fn follow_archive(&mut self, groups: &togle_session::AgentGroups) {
+        if let Some(workspace) = &mut self.workspace
+            && let Some(chat) = &mut workspace.codex
+        {
+            let row = &workspace.master;
+            chat.archived_start = row.queued_start && groups.archived.contains(&row.id);
+        }
+    }
+}
+
 impl Launcher {
     pub(super) fn show_agent(&mut self, ctx: &egui::Context) {
         self.read_agent(ctx);
@@ -78,6 +90,7 @@ impl Launcher {
             let Some((_, window)) = &mut self.desk.active else {
                 return (false, None);
             };
+            window.follow_archive(&self.agents.groups);
             let Some(workspace) = &mut window.workspace else {
                 return (false, None);
             };

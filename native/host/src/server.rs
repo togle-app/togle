@@ -3372,7 +3372,17 @@ impl Host {
         let (process, journal) =
             crate::cli::Journal::resume(&root, id, flags, |home, profile, thread| match thread {
                 Some(thread) => self.ensure_thread_free(home, profile, thread),
-                None => self.ensure_sign_in_idle(home),
+                None => {
+                    // Another window may have archived this session since
+                    // the click. Recheck before starting an empty Codex CLI.
+                    if profile.provider == Provider::Codex {
+                        anyhow::ensure!(
+                            !self.groups.read()?.archived.contains(&id),
+                            "Restore the archived session before continuing."
+                        );
+                    }
+                    self.ensure_sign_in_idle(home)
+                }
             })?;
         self.keep_journal(id, journal);
         let started = self.insert(process)?;

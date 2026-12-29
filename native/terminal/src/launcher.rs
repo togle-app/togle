@@ -409,7 +409,9 @@ impl Launcher {
         crate::pane_sync::requested_pane(&self.sessions, requested)?;
         self.leave_over();
         self.paired.show_local();
-        self.desk.open(&self.sessions, requested)
+        let window = self.desk.open(&self.sessions, requested)?;
+        window.follow_archive(&self.agents.groups);
+        Ok(window)
     }
 
     /// Someone chose this agent. Its terminal opens and takes the keyboard.

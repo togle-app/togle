@@ -1073,6 +1073,8 @@ fn two_codex_starts_survive_stop_shutdown_and_another_update() -> Result<()> {
     }
     drop(host);
 
+    archived_codex(root, original[1].clone(), party(ids[0]), party(ids[1] + 1))?;
+
     // Real history never falls back to the welcome screen. Neither does
     // missing identity, an ambiguous delivery or a different sign-in.
     let id = ids[0];
@@ -1150,5 +1152,115 @@ fn two_codex_starts_survive_stop_shutdown_and_another_update() -> Result<()> {
     fs::remove_file(file(id))?;
     assert!(cli::saved_chat(root, id).is_err());
     fs::write(root.join("done"), b"")?;
+    Ok(())
+}
+
+/// A stopped journal still has its queued reminder after the mailbox
+/// withdraws its letters. Restoring the session doesn't restore those rights.
+fn archived_codex(
+    root: &Path,
+    mut record: serde_json::Value,
+    from: Party,
+    to: Party,
+) -> Result<()> {
+    use crate::cli::scripted::Cli;
+    let session = to.key.session;
+    let letter = |n: u64| Letter {
+        id: format!("m-{n:016x}"),
+        from: from.clone(),
+        to: to.clone(),
+        text: format!("Work {n}"),
+        at: now_millis(),
+        answers: None,
+        step: 1,
+        since: 0,
+        only_receipt: false,
+        receipt: Receipt::Waiting,
+    };
+    let path = root.join(format!("terminal-sessions/{session}.json"));
+    record["session"]["id"] = session.into();
+    record["binding"] = "12345678-abcd-4123-8012-000000000099".into();
+    record["queue"][0]["paired_reply"] = serde_json::json!(origin(&letter(1).id));
+    let bytes = serde_json::to_vec(&record)?;
+    fs::write(&path, &bytes)?;
+    let open = || Host::new(Workspace::open(root)?, root.to_owned());
+    let archive = |host: &mut Host, archived| -> Result<()> {
+        let version = host.groups.read()?.version;
+        let change = GroupChange::Archive { session, archived };
+        host.request(0, Action::ChangeAgentGroups { version, change })?;
+        host.tick_partners();
+        Ok(())
+    };
+    let mut host = open()?;
+    for n in 1..=5 {
+        let wake = if n == 1 { Wake::Queued } else { Wake::Follows };
+        host.leading
+            .partners
+            .book
+            .add_for_tool(letter(n), &format!("old-{n}"), wake)?;
+    }
+    archive(&mut host, true)?;
+    drop(host);
+
+    let mut host = open()?;
+    host.tick_partners();
+    assert!(host.groups.read()?.archived.contains(&session));
+    assert!(
+        host.record(session)
+            .is_some_and(|(s, runs)| !runs && s.ended && s.can_resume)
+    );
+    for n in 1..=5 {
+        let kept = host.leading.partners.book.letter(&letter(n).id)?.unwrap();
+        assert_eq!(kept.letter.receipt, Receipt::Withdrawn);
+        assert_eq!(kept.left, n == 1);
+    }
+    // A Continue click sent before the archive must fail on the host too.
+    let stale = host.request(1, Action::ResumeCli { session }).unwrap_err();
+    assert!(stale.to_string().contains("Restore the archived session"));
+    assert!(!host.cli.contains_key(&session));
+    archive(&mut host, false)?;
+    assert!(!host.groups.read()?.archived.contains(&session));
+    assert_eq!(fs::read(&path)?, bytes);
+    let cli = Cli::reopen_codex(root, session, 401)?;
+    let process = cli.terminal();
+    host.keep_journal(session, cli.journal);
+    host.insert(process)?;
+    host.cli[&session].stays();
+    host.cli[&session].later(3);
+    host.settle_letters()?;
+    let journal = &host.cli[&session];
+    journal.later(3);
+    assert_eq!(journal.session.id, session);
+    assert!(journal.chat().queued.is_empty() && !journal.chat().queue.paused);
+    let Answer::Messages { received, .. } = host.check_mail(session, None)? else {
+        bail!("Missing restored mailbox")
+    };
+    assert!(received.is_empty() && cli.program.sent().is_empty());
+
+    let mut fresh = letter(6);
+    fresh.receipt = Receipt::Sending;
+    let Answer::Sent(sent) = host.post(fresh, "new")? else {
+        bail!("Missing receipt")
+    };
+    assert_eq!(sent.receipt, Receipt::Waiting);
+    host.cli[&session].later(3);
+    cli.program.until(|s| !s.sent.is_empty());
+    assert_eq!(cli.program.sent(), [WAKE]);
+    let Answer::Messages { received, .. } = host.check_mail(session, None)? else {
+        bail!("Missing new letter")
+    };
+    assert_eq!(received.len(), 1);
+    assert!(received[0].new && received[0].text == "Work 6");
+    assert_eq!(
+        host.leading
+            .partners
+            .book
+            .letter(&sent.message)?
+            .unwrap()
+            .letter
+            .receipt,
+        Receipt::Received
+    );
+    cli.program.end();
     Ok(())
 }
