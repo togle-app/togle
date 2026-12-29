@@ -2472,7 +2472,7 @@ pub struct Yolo {
     pub available: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     /// The provider's reported model and effort, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
