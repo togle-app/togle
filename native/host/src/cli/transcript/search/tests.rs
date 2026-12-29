@@ -203,6 +203,24 @@ fn one_session(root: &std::path::Path, turn: bool) -> anyhow::Result<()> {
     }
     #[cfg(windows)]
     assert_eq!(super::super::questions(&locks), 0);
+    // Simulate shutdown after the writer check, before the next UI poll.
+    let source = state.archive.resume.take().unwrap();
+    state.archive.progress = Default::default();
+    let read = super::super::Read::next(&state.archive.session, source, Default::default())?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    assert!(
+        tx.send(super::super::Looked {
+            read: Some(read),
+            ended: Instant::now(),
+            locks: Vec::new(),
+        })
+        .is_ok()
+    );
+    state.follow.pending = Some(rx);
+    stage.end();
+    state.finish(&port);
+    let persisted: serde_json::Value = serde_json::from_slice(&fs::read(root.join("18.json"))?)?;
+    assert_eq!(persisted["resume"]["thread"], ID);
     fs::write(root.join("completed"), b"")?;
     Ok(())
 }

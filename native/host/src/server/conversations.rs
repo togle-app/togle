@@ -194,6 +194,11 @@ impl Host {
             !self.sessions.get(&id).is_some_and(runs),
             "This conversation is already open here."
         );
+        self.check_owner(id)?;
+        anyhow::ensure!(
+            !self.repairs.contains_key(&id),
+            "Use Continue in the original task session."
+        );
         self.forget_ended();
         cli::Journal::in_terminal(root, id, |home, profile, thread| {
             self.ensure_thread_free(home, profile, thread)
@@ -208,6 +213,14 @@ impl Host {
         let removed = programs::removed();
         // An account agent shows only through its account.
         all.retain(|session| !session.account_agent && !programs::belongs_to(session, &removed));
+        let reserved: BTreeSet<_> = self.reserved_aliases().collect();
+        for row in &mut all {
+            if reserved.contains(&row.id)
+                || (self.repairs.contains_key(&row.id) && self.groups.archived(row.id))
+            {
+                row.can_resume = false;
+            }
+        }
         all
     }
 
@@ -217,22 +230,25 @@ impl Host {
             return own;
         };
         let mut starting = Vec::new();
-        let own = own
-            .into_iter()
-            .map(|session| {
-                let thread = match self.cli.get(&session.id) {
-                    Some(agent) => {
-                        let thread = agent.thread();
-                        if thread.is_none() {
-                            starting.extend(agent.starting());
-                        }
-                        thread
-                    }
-                    None => self.threads.get(&session.id).cloned(),
-                };
-                (session, thread)
-            })
-            .collect();
+        let own =
+            own.into_iter()
+                .map(|session| {
+                    let thread =
+                        match self.cli.get(&session.id) {
+                            Some(agent) => {
+                                let thread = agent.thread();
+                                if thread.is_none() {
+                                    starting.extend(agent.starting());
+                                }
+                                thread
+                            }
+                            None => self.threads.get(&session.id).cloned().or_else(|| {
+                                self.repairs.get(&session.id).map(|proof| proof.thread())
+                            }),
+                        };
+                    (session, thread)
+                })
+                .collect();
         found::complete(&root, own, &starting, &self.account_threads())
     }
 

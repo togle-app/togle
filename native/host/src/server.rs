@@ -35,6 +35,7 @@ mod device_start;
 #[cfg(feature = "reach-setup")]
 mod device_work;
 mod pictures;
+mod recovery;
 #[cfg(windows)]
 pub(crate) use pictures::external_picture;
 mod ended;
@@ -182,6 +183,7 @@ struct Host {
     older: ended::Older,
     /// The conversations of the saved sessions, as their agents name them.
     threads: BTreeMap<u64, crate::cli::found::Thread>,
+    repairs: BTreeMap<u64, crate::cli::recovery::Proof>,
     cli: BTreeMap<u64, crate::cli::Journal>,
     profiles: Profiles,
     groups: groups::Groups,
@@ -246,7 +248,7 @@ impl Host {
             .map_err(|_| anyhow::anyhow!("Could not identify this Native Dev host"))?;
         #[cfg(feature = "reach-setup")]
         let reach_setup = crate::reach_setup::Setup::new(root.clone());
-        Ok(Self {
+        let mut host = Self {
             data: root.clone(),
             #[cfg(feature = "geni-api")]
             me: std::sync::Weak::new(),
@@ -301,6 +303,7 @@ impl Host {
             sessions: BTreeMap::new(),
             terminals,
             saved,
+            repairs: BTreeMap::new(),
             older: ended::Older::read(),
             threads,
             cli: BTreeMap::new(),
@@ -314,7 +317,11 @@ impl Host {
             connected: 0,
             windows: window::Windows::default(),
             shutting_down: false,
-        })
+        };
+        if !host.recovery_pending {
+            host.find_tasks();
+        }
+        Ok(host)
     }
 
     #[cfg(feature = "geni-api")]
@@ -1602,6 +1609,9 @@ impl Host {
                 } else {
                     crate::codex::saved_chat(session)?
                 };
+                if chat.disconnected {
+                    self.task_history(session, &mut chat);
+                }
                 if let Some(account) = self.account_of(session) {
                     self.meter.complete(&mut chat.usage, &account);
                 }
@@ -3060,6 +3070,7 @@ impl Host {
             self.turns = turns::Updates::open(&self.data);
             self.plans = plans::Plans::open(&self.data);
             self.recovery_pending = false;
+            self.find_tasks();
         }
         Ok(())
     }
@@ -3353,6 +3364,7 @@ impl Host {
 
     /// `flags` replace the ones that its agent was started with before.
     fn resume_cli(&mut self, id: u64, flags: Vec<String>) -> Result<Reply> {
+        self.check_owner(id)?;
         if self
             .sessions
             .get(&id)
@@ -3369,7 +3381,10 @@ impl Host {
             self.forget_ended();
         }
         let root = crate::codex::dev_home()?;
-        let (process, journal) =
+        let (process, journal) = if self.repairs.contains_key(&id) {
+            anyhow::ensure!(flags.is_empty(), "The session changed");
+            self.recovered_start(id)?
+        } else {
             crate::cli::Journal::resume(&root, id, flags, |home, profile, thread| match thread {
                 Some(thread) => self.ensure_thread_free(home, profile, thread),
                 None => {
@@ -3383,7 +3398,8 @@ impl Host {
                     }
                     self.ensure_sign_in_idle(home)
                 }
-            })?;
+            })?
+        };
         self.keep_journal(id, journal);
         let started = self.insert(process)?;
         self.session(id)?.resumed = true;

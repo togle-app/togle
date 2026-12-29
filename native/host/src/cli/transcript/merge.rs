@@ -94,6 +94,21 @@ impl Progress {
         !self.trimmed && self.from == 0 && !self.cursor.paginated && !self.cursor.skip
     }
 
+    /// These are provisional PTY cards, not history imported from another run.
+    pub(in crate::cli) fn unattached(&self, cards: &[ChatMessage]) -> bool {
+        self.cursor == Cursor::default()
+            && !self.trimmed
+            && self.from == 0
+            && self.queued.is_empty()
+            && self.tentative.is_empty()
+            && self.posted.len() == cards.len()
+            && self
+                .posted
+                .iter()
+                .zip(cards)
+                .all(|(post, card)| post.id == card.id && Some(post.at) == card.meta.at)
+    }
+
     pub(in crate::cli) fn empty(&self) -> bool {
         self.cursor.key.is_empty()
             && !self.trimmed

@@ -50,6 +50,7 @@ mod profile;
 pub(crate) mod prompt;
 mod queue;
 pub(crate) mod reading;
+pub(crate) mod recovery;
 mod requests;
 mod resume;
 #[cfg(test)]

@@ -106,6 +106,15 @@ impl Cursor {
 }
 
 impl Archive {
+    pub(super) fn check_index(&self, source: &ResumeRecord) -> Result<()> {
+        let mut cursor = self.progress.cursor.clone();
+        ensure!(!cursor.key.is_empty() && cursor.offset > 0);
+        cursor.bind(source)?;
+        let mut file = std::fs::File::open(source.file()?)?;
+        ensure!(jsonl::anchor(&mut file, cursor.offset)? == cursor.anchor);
+        Ok(())
+    }
+
     pub(super) fn original_hermes_thread(&self, source: &ResumeRecord) -> Result<String> {
         hermes::verify(source, &self.progress.cursor)
     }
@@ -359,9 +368,13 @@ impl State {
                 }
             };
             self.follow.pending = None;
-            if let Some(read) = result
-                && !port.ended()
-            {
+            if let Some(read) = result {
+                // The worker has already checked ownership after reading.
+                // An exit between polls must not discard that evidence.
+                if port.ended() {
+                    self.finish_with(port, Some(read));
+                    return;
+                }
                 let more = read.more;
                 let counting = read.cursor.usage.earlier().is_some();
                 if self.accept(read).is_ok() {
@@ -467,10 +480,28 @@ impl State {
         if self.follow.finished || !port.ended() {
             return;
         }
+        // Never block shutdown on a filesystem lookup. Only a completed
+        // read has the second proof of ownership from the running process.
+        let read = self
+            .follow
+            .pending
+            .take()
+            .and_then(|answer| answer.try_recv().ok())
+            .and_then(|look| look.read);
+        self.finish_with(port, read);
+    }
+
+    fn finish_with(&mut self, port: &AgentPort, read: Option<Read>) {
         self.follow.finished = true;
         self.requests.close();
         self.follow.line = None;
-        self.follow.pending = None;
+        if self.archive.resume.is_none()
+            && matches!(self.launch, Some(Launch::Codex(_)))
+            && let Some(read) = read
+            && read.source.verify(&self.archive.session).is_ok()
+        {
+            let _ = self.accept(read);
+        }
         // The verified, full ID takes precedence over an abbreviated exit
         // summary. Recheck preferences at exit only for that very same ID.
         let mut source = self.archive.resume.clone();

@@ -22,7 +22,12 @@ impl crate::Window {
             && let Some(chat) = &mut workspace.codex
         {
             let row = &workspace.master;
-            chat.archived_start = row.queued_start && groups.archived.contains(&row.id);
+            chat.archived_start = groups.archived.contains(&row.id)
+                && (row.queued_start
+                    || row
+                        .cli
+                        .as_ref()
+                        .is_some_and(|p| p.provider == togle_session::Provider::Codex));
         }
     }
 }

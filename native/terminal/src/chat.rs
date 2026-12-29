@@ -734,6 +734,17 @@ impl ChatPanel {
             .vacancy();
         if self.archived_start {
             vacancy.text = "Restore this session to continue.".into();
+        } else if !vacancy.busy
+            && vacancy.problem.is_none()
+            && original.outside.is_none()
+            && let Some(view) = self.view.as_ref().filter(|v| v.disconnected)
+            && let Some(notice) = view.notice.as_deref()
+            && matches!(
+                notice,
+                togle_session::CODEX_VERIFIED | togle_session::CODEX_REVIEW
+            )
+        {
+            vacancy.text = notice.to_owned();
         }
         vacancy
     }

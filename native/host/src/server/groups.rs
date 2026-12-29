@@ -24,6 +24,12 @@ impl Groups {
         }
     }
 
+    /// Recovery reads the groups before offering a task. Subsequent edits
+    /// replace this snapshot under the host lock.
+    pub(super) fn archived(&self, id: u64) -> bool {
+        self.current.as_ref().is_some_and(|g| g.archived.contains(&id))
+    }
+
     pub(super) fn read(&mut self) -> Result<&AgentGroups> {
         if self.current.is_none() {
             let groups = match File::open(&self.path) {

@@ -1117,7 +1117,8 @@ pub struct Session {
     /// no list of sessions takes it for an agent of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_agent: bool,
-    /// Local list hint only. No message content or permission to deliver it.
+    /// Requires explicit Continue for queued starts and verified task recovery.
+    /// Local list hint only. No permission to deliver messages.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queued_start: bool,
 }
@@ -2440,6 +2441,9 @@ pub struct GeniResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Box<geni_work::Outcome>>,
 }
+
+pub const CODEX_REVIEW: &str = "Togle could not verify the original Codex thread. Check the original profile, project and thread ID. Restore missing history from a backup before trying again.";
+pub const CODEX_VERIFIED: &str = "Togle verified the original Codex thread. Read shows the saved requests. Continue opens the full conversation without resending them.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Chat {

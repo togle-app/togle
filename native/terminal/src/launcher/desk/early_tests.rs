@@ -22,6 +22,7 @@ const SHELL: u64 = 9;
 #[derive(Default)]
 struct Programs {
     sessions: Vec<Session>,
+    stopped: Option<&'static str>,
     /// The screen of each, with its number. One without a screen starts.
     screens: BTreeMap<u64, (u64, Frame)>,
     /// What each of them got.
@@ -32,6 +33,14 @@ impl Programs {
     fn answer(&mut self, action: Action) -> Reply {
         match action {
             Action::List => Reply::Sessions(self.sessions.clone()),
+            Action::CodexChat { session: AGENT } if self.stopped.is_some() => Reply::Chat(
+                serde_json::from_value(serde_json::json!({
+                    "ready":false,"working":false,"disconnected":true,
+                    "can_resume":self.sessions[0].can_resume,"notice":self.stopped,
+                    "messages":[],"pending":[],"queued":[],"draft":{"text":"","version":0}
+                }))
+                .unwrap(),
+            ),
             Action::ResumeCli { session: AGENT } if self.sessions[0].can_resume => {
                 let row = &mut self.sessions[0];
                 assert_eq!(row.id, AGENT);
@@ -342,6 +351,51 @@ fn words_for_an_agent_end_when_someone_opens_another_one() {
     office.rests();
     for session in [AGENT, OTHER] {
         assert_eq!(office.got(session), "");
+    }
+}
+
+#[test]
+fn stopped_task_shows_the_verified_thread_or_a_read_only_explanation() {
+    for (verified, notice) in [
+        (true, togle_session::CODEX_VERIFIED),
+        (false, togle_session::CODEX_REVIEW),
+    ] {
+        let Some(mut office) = Office::open(OTHER) else {
+            return;
+        };
+        {
+            let mut host = office.programs.lock().unwrap();
+            // The stopped session has no live shell after a host restart.
+            host.sessions.retain(|row| row.id != SHELL);
+            host.stopped = Some(notice);
+            let row = &mut host.sessions[0];
+            row.ended = true;
+            row.pid = 0;
+            row.can_resume = verified;
+            row.queued_start = verified;
+        }
+        office.goes_to(AGENT);
+        let ctx = office.ctx.clone();
+        office.window().enter(&ctx, true);
+        Held::until(|| {
+            office.frame(Vec::new());
+            assert!(office.began.elapsed().as_secs() < 10, "{}", office.words);
+            office
+                .words
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(notice)
+                .then_some(())
+        });
+        assert!(office.words.contains("Read the conversation"));
+        assert_eq!(
+            office.words.lines().any(|word| word == "Continue"),
+            verified,
+            "{}",
+            office.words
+        );
+        assert!(office.sessions()[0].ended && office.got(AGENT).is_empty());
     }
 }
 

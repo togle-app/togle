@@ -110,6 +110,11 @@ impl Host {
             );
             let (reviewed, flags) = self.device_control.take_continuation(peer, folder, note)?;
             let id = reviewed.session();
+            self.check_owner(id)?;
+            ensure!(
+                !self.repairs.contains_key(&id),
+                "Continue from the original computer."
+            );
             if !flags.is_empty() {
                 // The person's own program has ended by now.
                 let thread = reviewed.thread();

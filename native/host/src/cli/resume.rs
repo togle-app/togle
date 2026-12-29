@@ -256,7 +256,7 @@ pub(in crate::cli) fn is_guardian_review(meta: &Value) -> bool {
     meta["source"]["subagent"]["other"] == "guardian" && meta["thread_source"] == "guardian_review"
 }
 
-fn read_rollout_meta(path: &Path) -> Result<Value> {
+pub(super) fn read_rollout_meta(path: &Path) -> Result<Value> {
     let mut line = String::new();
     BufReader::new(File::open(path)?.take(META_LIMIT)).read_line(&mut line)?;
     ensure!(line.ends_with('\n'), "Missing Codex session header");
@@ -265,7 +265,7 @@ fn read_rollout_meta(path: &Path) -> Result<Value> {
     Ok(row["payload"].clone())
 }
 
-fn check_rollout_meta(meta: &Value, thread: &str, folder: &Path, account: bool) -> Result<u64> {
+pub(super) fn check_rollout_meta(meta: &Value, thread: &str, folder: &Path, account: bool) -> Result<u64> {
     ensure!(
         legacy_claude::valid_thread(thread),
         "Invalid Codex session ID"

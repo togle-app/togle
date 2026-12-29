@@ -162,7 +162,7 @@ pub(crate) fn is(id: u64) -> bool {
     (BASE..super::IMPORTED_SESSION_BASE).contains(&id)
 }
 
-fn number(provider: Provider, profile: &str, thread: &str) -> u64 {
+pub(crate) fn number(provider: Provider, profile: &str, thread: &str) -> u64 {
     let mut hash = Sha256::new();
     for part in [provider.key(), profile, thread] {
         hash.update(part.as_bytes());
@@ -491,7 +491,9 @@ fn joined(
     let mut found: BTreeMap<_, _> = rows.iter().map(|row| (row.thread(), row)).collect();
     let mut sessions = Vec::with_capacity(own.len() + rows.len());
     for (mut session, thread) in own {
-        if let Some(row) = thread.and_then(|thread| found.remove(&thread)) {
+        if let Some(row) = thread.and_then(|thread| found.remove(&thread))
+            && !session.queued_start
+        {
             session.label = Some(row.title.clone());
             if session.ended {
                 row.opened(&mut session);
