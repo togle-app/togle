@@ -514,7 +514,13 @@ impl Pair {
     }
 
     fn list(&mut self, me: u64) -> (usize, Vec<String>) {
-        self.here.host.leading.partners.far.seen.clear();
+        self.here
+            .host
+            .leading
+            .partners
+            .far
+            .seen
+            .retain(|(id, _), _| *id != me);
         match self.tool(me, Call::ListSessions {}) {
             Answer::Sessions { sessions, missing } => (sessions.len(), missing),
             other => panic!("Expected sessions, got {other:?}"),
@@ -584,12 +590,16 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
             .insert(slot.clone(), old);
         let peer = &seen(&mut pair.here, one)[0];
         assert!(!peer.can_reply && peer.may.is_none());
-        assert_eq!(
-            no(pair.send(one, two, "Review these tests", "workspace")),
-            super::super::NO_INBOX
-        );
+        assert!(no(pair.send(one, two, "Review these tests", "workspace")).contains("mailbox"));
     }
     pair.here.host.leading.partners.far.seen.insert(slot, saved);
+    let task = Call::AssignTask {
+        session: name(&key(laptop(), two)),
+        text: "Do this".into(),
+        id: "workspace".into(),
+        parent: None,
+    };
+    assert!(no(pair.tool(one, task)).contains("paired"));
     let request = gone(pair.send(one, two, "Review these tests", "workspace"));
     pair.until("workspace mailbox", |pair| {
         pair.hurry();
@@ -1061,6 +1071,7 @@ fn progress_visibility_ends_on_either_side(pair: &mut Pair, one: u64, two: u64) 
         let book = pair.here.host.leading.partners.book.told().unwrap();
         book.iter().any(|told| told.right == Right::Send)
     });
+    assert_eq!(pair.list(one).0, 1);
     let ended = pair.there.host.session_partners(Request::Allow {
         from: from.clone(),
         to: Key::here(two),
@@ -1094,6 +1105,7 @@ fn may_send(pair: &mut Pair, one: u64, two: u64) {
         let book = pair.here.host.leading.partners.book.told().unwrap();
         book.iter().any(|told| told.right == Right::Send)
     });
+    assert!(pair.list(one).0 >= 1);
 }
 
 /// A message that waits in the queue on the other computer.
@@ -1429,6 +1441,7 @@ fn requests_are_paced_and_small(pair: &mut Pair, one: u64, two: u64) {
             .unwrap()
             .is_empty()
     });
+    assert!(pair.list(one).0 >= 1);
     pair.there.types(two, "trust");
     pair.there.asks(two);
     let long = "Ω".repeat(3_000);

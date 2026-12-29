@@ -18,6 +18,7 @@ use togle_session::{
     team::Key,
 };
 
+mod assignments;
 #[cfg(feature = "reach-setup")]
 mod far;
 #[cfg(feature = "reach-setup")]
@@ -44,6 +45,7 @@ const GONE: &str = "That session is no longer available.";
 const DECIDED: &str = "This message no longer waits for you.";
 
 pub(super) struct Desk {
+    tasks: BTreeMap<String, assignments::Scope>,
     book: Book,
     #[cfg(feature = "reach-setup")]
     far: far::Far,
@@ -56,6 +58,7 @@ impl Desk {
         crate::cli::tools::turn(!book.off().unwrap_or(true));
         Self {
             book,
+            tasks: BTreeMap::new(),
             #[cfg(feature = "reach-setup")]
             far: far::Far::default(),
         }
@@ -242,6 +245,16 @@ impl Host {
     fn tool(&mut self, me: u64, call: Call) -> Result<Answer> {
         match call {
             Call::MailboxReady {} => Ok(Answer::MailboxReady),
+            Call::AssignTask {
+                session,
+                text,
+                id,
+                parent,
+            } => self.assign_task(me, &session, &text, &id, parent),
+            Call::EscalateTask { message, text, id } => {
+                self.escalate_task(me, &message, &text, &id)
+            }
+            Call::TaskStatus { message, revoke } => self.task_status(me, &message, revoke),
             Call::ListSessions {} => self.list_partners(me),
             Call::ReadProgress { session, cursor } => {
                 let reach = self.reach(me, &session)?;
@@ -529,7 +542,10 @@ impl Host {
         }
         check(&text).map_err(anyhow::Error::msg)?;
         if reach.party.key.host.is_some() {
-            ensure!(self.far_state(me, &reach.party.key).1.accepts(), NO_INBOX);
+            ensure!(
+                self.far_state(me, &reach.party.key).1.accepts(),
+                "No current authenticated mailbox on that computer. Refresh list_sessions before sending."
+            );
         }
         ensure!(reach.right == Right::Send, READ_ONLY);
         // The agent would wait for an answer that this computer turns away.
@@ -899,14 +915,18 @@ impl Host {
             None
         };
         let hidden = pending || kept.letter.receipt == Receipt::Unknown;
+        let (assignment, text) = if hidden {
+            (None, String::new())
+        } else if new || kept.letter.receipt == Receipt::Waiting {
+            self.assignment_entry(me, kept)?
+        } else {
+            (None, kept.letter.text.clone())
+        };
         Ok(Got {
+            assignment,
             message: kept.letter.id.clone(),
             from: kept.letter.from.place(),
-            text: if hidden {
-                String::new()
-            } else {
-                kept.letter.text.clone()
-            },
+            text,
             unconfirmed: hidden,
             needs_confirmation: new || kept.offered && kept.letter.receipt == Receipt::Waiting,
             answers,
@@ -1187,7 +1207,12 @@ impl Host {
         }
         self.leading.partners.book.rename(&names)?;
         let (others, more) = self.other_sessions(&groups, session, &partners, browse)?;
-        let letters = self.leading.partners.book.visible(session, SHOWN)?;
+        let mut letters = self.leading.partners.book.visible(session, SHOWN)?;
+        for letter in &mut letters {
+            if let Some(scope) = self.leading.partners.tasks.get(&letter.id) {
+                letter.text = scope.description().into();
+            }
+        }
         let mut waiting = BTreeMap::new();
         for letter in letters.iter().filter(|row| row.receipt == Receipt::Waiting) {
             let item = self.leading.partners.book.letter(&letter.id)?.cloned();

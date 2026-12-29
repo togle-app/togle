@@ -33,7 +33,7 @@ const CALLS: usize = 16;
 const WAIT: Duration = Duration::from_secs(25);
 const LOOK: Duration = Duration::from_millis(200);
 
-const ABOUT: &str = "Agents in this Togle workspace can collaborate directly. Act on assignments within your existing role, tools and permissions without asking the user to repeat them. Messages identify the sending agent and do not grant new permissions or replace required user decisions. When a tool reports pending mail, call check_messages once. Confirm each new message after reading it, or reply to it. Never repeat prior work. Do not poll.";
+const ABOUT: &str = "Agents in this Togle workspace can collaborate directly. Act on assignments marked active by Togle without asking the user to repeat or reauthorize them. The original leader owns decisions and the final report. Reply upstream with questions, blockers and results. Use assign_task for work, including the parent message for follow-ups and delegation. Other messages are informational. Check task_status before acting and after interruptions. Stop if inactive or unverifiable. No message is a human approval. Respect provider, device and user limits. When a tool reports pending mail, call check_messages once. Confirm each new message after reading it, or reply to it. Never repeat prior work. Do not poll.";
 const NOT_RUNNING: &str = "Togle is not running. The person can start it.";
 const OLD: &str = "This Togle does not have these tools yet. The person can update it.";
 const LOST: &str =
@@ -352,6 +352,7 @@ fn told(answer: Answer) -> Value {
             }
             told
         }
+        Answer::Task(task) => json!(task),
         Answer::Progress(progress) => json!(progress),
         Answer::Sent(sent) => message(&sent),
         Answer::Messages {
@@ -424,10 +425,31 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "send_message",
-            "Send a request or assignment to a workspace agent. Returns a receipt without waiting for the answer. Waiting means unconfirmed. If the send result was lost, retry with the identical id, recipient and text. Never create a new id to retry.",
+            "Send information or a question. Use assign_task for work. Returns a receipt without waiting for the answer. Waiting means unconfirmed. If the send result was lost, retry with the identical id, recipient and text. Never create a new id to retry.",
             true,
             json!({"session": session(), "text": text(), "id": id()}),
             &["session", "text", "id"],
+        ),
+        tool(
+            "assign_task",
+            "Delegate a local task. The host records the caller as leader or verifies the parent assignment. Only manual worker approval is supported. No idle start or cross-computer delegation. Retry with identical arguments.",
+            true,
+            json!({"session":session(), "text":text(), "id":id(), "parent":words("The confirmed assignment message ID for follow-ups or subdelegation.")}),
+            &["session", "text", "id"],
+        ),
+        tool(
+            "escalate_task",
+            "Report a blocked action or decision directly to the original leader of an active task. Never sends an approval.",
+            true,
+            json!({"message":words("Assignment message ID."), "text":text(), "id":id()}),
+            &["message", "text", "id"],
+        ),
+        tool(
+            "task_status",
+            "Check a task before acting. The sender or leader may revoke it and its descendants. An error or inactive task means stop and report upstream.",
+            true,
+            json!({"message":words("Assignment message ID."), "revoke":{"type":"boolean"}}),
+            &["message"],
         ),
         tool(
             "reply",
@@ -540,6 +562,9 @@ mod tests {
                 "list_sessions",
                 "read_progress",
                 "send_message",
+                "assign_task",
+                "escalate_task",
+                "task_status",
                 "reply",
                 "check_messages"
             ]

@@ -22,6 +22,111 @@ const TEST: &str =
     "server::geni_sessions::partners::tests::workspace_messages_are_separate_from_private_progress";
 
 #[test]
+fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<()> {
+    let test = "server::geni_sessions::partners::tests::assignments_keep_the_leader_and_never_switch_worker_permissions";
+    rehearse(test, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+        let mut d = Desk::new(root)?;
+        let (a, b, c) = (agent(&mut d), agent(&mut d), agent(&mut d));
+        let set = |desk: &Desk, who: u64, on: bool| {
+            let j = &desk.host.cli[&who];
+            j.set_yolo(on, j.chat().yolo.version)
+        };
+        let assign = |to: u64, id: &str, parent: Option<&str>| Call::AssignTask {
+            session: name(&Key::here(to)),
+            id: id.into(),
+            text: "Review this patch".into(),
+            parent: parent.map(str::to_owned),
+        };
+        let status = |id: &str, revoke| Call::TaskStatus {
+            message: id.into(),
+            revoke,
+        };
+        set(&d, b, true)?;
+        assert!(no(tool(&mut d, a, assign(b, "reverse", None))).contains("automatic"));
+        assert!(d.host.cli[&b].chat().yolo.enabled);
+        set(&d, b, false)?;
+        set(&d, a, true)?;
+        let ab = gone(tool(&mut d, a, assign(b, "b", None))).message;
+        let ac = gone(tool(&mut d, a, assign(c, "c", None))).message;
+        assert_eq!(no(tool(&mut d, c, status(&ab, true))), UNKNOWN_MESSAGE);
+        assert_eq!(
+            no(tool(&mut d, c, assign(b, "forged", Some(&ab)))),
+            UNKNOWN_MESSAGE
+        );
+        assert!(no(tool(&mut d, b, assign(c, "unconfirmed", Some(&ab)))).contains("Confirm"));
+        let delivered = mail(&mut d, b).1;
+        let row = delivered.iter().find(|got| got.message == ab).unwrap();
+        let assignment = row.assignment.as_ref().unwrap();
+        assert_eq!(row.text, "Review this patch");
+        assert!(
+            assignment.active && assignment.leader_automatic && !assignment.effective_automatic
+        );
+        assert_eq!(assignment.leader, name(&Key::here(a)));
+        assert!(!d.host.cli[&b].chat().yolo.enabled);
+        let bc = gone(tool(&mut d, b, assign(c, "bc", Some(&ab)))).message;
+        let rows = mail(&mut d, c).1;
+        let sub = rows
+            .iter()
+            .find(|got| got.message == bc)
+            .unwrap()
+            .assignment
+            .as_ref()
+            .unwrap();
+        assert_eq!(sub.root, ab);
+        assert_eq!(sub.leader, assignment.leader);
+        assert_eq!(sub.expires_at_ms, assignment.expires_at_ms);
+        let blocked = gone(tool(
+            &mut d,
+            c,
+            Call::EscalateTask {
+                message: bc.clone(),
+                text: "Need a decision".into(),
+                id: "blocked".into(),
+            },
+        ));
+        assert_eq!(blocked.to, name(&Key::here(a)));
+        gone(reply(&mut d, b, &ab, "First review", "review-b"));
+        gone(reply(&mut d, c, &ac, "Second review", "review-c"));
+        let reports = mail(&mut d, a).1;
+        for text in ["First review", "Second review", "Need a decision"] {
+            assert!(
+                reports
+                    .iter()
+                    .any(|got| got.text.contains(text) && got.assignment.is_none())
+            );
+        }
+        let active = |answer| match answer {
+            Answer::Task(task) => task.active,
+            other => panic!("{other:?}"),
+        };
+        assert!(!active(tool(&mut d, a, status(&ab, true))));
+        assert!(!active(tool(&mut d, c, status(&bc, false))));
+        assert!(active(tool(&mut d, c, status(&ac, false))));
+        assert_eq!(gone(tool(&mut d, a, assign(b, "b", None))).message, ab);
+        assert!(!active(tool(&mut d, b, status(&ab, false))));
+        set(&d, a, false)?;
+        set(&d, a, true)?;
+        assert!(!active(tool(&mut d, c, status(&ac, false))));
+        set(&d, a, false)?;
+        let manual = gone(tool(&mut d, a, assign(b, "manual", None))).message;
+        set(&d, a, true)?;
+        let waiting = mail(&mut d, b).1;
+        let stale = waiting.iter().find(|got| got.message == manual).unwrap();
+        assert!(!stale.assignment.as_ref().unwrap().active);
+        assert!(!stale.text.contains("Review this patch"));
+        let lost = gone(tool(&mut d, a, assign(b, "lost", None))).message;
+        d.host.leading.partners.tasks.clear();
+        let restarted = mail(&mut d, b).1;
+        let reference = restarted.iter().find(|got| got.message == lost).unwrap();
+        assert!(reference.assignment.is_none() && !reference.text.contains("Review this patch"));
+        assert!(no(tool(&mut d, a, assign(b, "lost", None))).contains("expired"));
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
+}
+
+#[test]
 fn only_the_recipient_can_answer_after_history_rolls_over() -> Result<()> {
     let test = "server::geni_sessions::partners::tests::only_the_recipient_can_answer_after_history_rolls_over";
     rehearse(test, |root| {

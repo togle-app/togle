@@ -398,6 +398,55 @@ fn files_with(folder: &Path, words: &str, found: &mut Vec<PathBuf>) {
 }
 
 #[test]
+fn the_bridge_only_accepts_host_issued_assignment_context() {
+    if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+        return;
+    }
+    let mut desk = Desk::new();
+    let leader = desk.agent(Provider::Codex);
+    let worker = desk.agent(Provider::Claude);
+    let worker_id = desk.peer(&leader, Provider::Claude)["id"].clone();
+    let leader_id = desk.peer(&worker, Provider::Codex)["id"].clone();
+    let args = json!({"session":worker_id,"text":"Review a synthetic diff","id":"request"});
+    for key in [
+        "leader",
+        "leader_automatic",
+        "effective_automatic",
+        "active",
+        "permission",
+    ] {
+        let mut forged = args.clone();
+        forged[key] = json!(true);
+        assert!(desk.tool(&leader, "assign_task", forged).is_err());
+    }
+    let first = desk.tool(&leader, "assign_task", args.clone()).unwrap();
+    let message = first["message"].clone();
+    assert!(message.is_string());
+    let again = desk.tool(&leader, "assign_task", args).unwrap();
+    assert_eq!(again["message"], message);
+    let mail = desk.tool(&worker, "check_messages", json!({})).unwrap();
+    assert_eq!(mail["received"].as_array().unwrap().len(), 1);
+    let row = &mail["received"][0];
+    assert_eq!(row["assignment"]["leader"], leader_id);
+    assert_eq!(row["assignment"]["active"], true);
+    assert_eq!(row["assignment"]["effective_automatic"], false);
+    assert_eq!(row["text"], "Review a synthetic diff");
+    assert_eq!(desk.peer(&leader, Provider::Claude)["mailbox"], "checked");
+    let cancel = json!({"message":message,"revoke":true});
+    assert!(desk.tool(&worker, "task_status", cancel.clone()).is_err());
+    assert_eq!(
+        desk.tool(&leader, "task_status", cancel).unwrap()["active"],
+        false
+    );
+    let recovered = desk
+        .tool(&worker, "check_messages", json!({"recover":message}))
+        .unwrap();
+    assert_eq!(recovered["recovered"]["assignment"]["active"], false);
+    assert!(!recovered.to_string().contains("Review a synthetic diff"));
+    assert_eq!(leader.reminders() + worker.reminders(), 0);
+}
+
+#[test]
 fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
         eprintln!("Set TOGLE_GHOSTTY_VT to run the session tools");
@@ -592,7 +641,7 @@ fn the_tools_leave_nothing_behind(desk: &mut Desk) {
         let server = server.unwrap();
         assert!(runs(server));
         let key = desk.key_of(&agent);
-        desk.stranger(Some(&key)).unwrap();
+        assert_eq!(desk.stranger(Some(&key)).unwrap_err(), NO_KEY);
         if stops {
             let session = agent.session.id;
             desk.call(Action::Stop { session });

@@ -59,7 +59,44 @@ fn line(row: &ChatMessage) -> Line {
     }
 }
 
+/// Revoked by a change of launch, an interrupt, or a change of the
+/// session-wide Togle permission policy, even if it is switched back.
+#[derive(Clone)]
+pub(crate) struct TaskBinding {
+    launch: std::sync::Weak<super::BoundJournal>,
+    stops: u64,
+    policy: u64,
+    pub automatic: bool,
+}
+
+impl TaskBinding {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.launch.ptr_eq(&other.launch)
+            && self.stops == other.stops
+            && self.policy == other.policy
+            && self.automatic == other.automatic
+    }
+}
+
 impl Journal {
+    pub(crate) fn task_binding(&self) -> Result<Option<TaskBinding>> {
+        let mut state = self
+            .state
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Session busy. Retry this check before acting."))?;
+        state.terminal_message(&self.port);
+        if !self.accepts_agent_mail() || state.was_stopped(&self.port) {
+            return Ok(None);
+        }
+        let policy = self.requests.yolo();
+        Ok(Some(TaskBinding {
+            launch: std::sync::Arc::downgrade(&self.bound),
+            stops: self.port.interrupts().wrapping_add(state.hold.stops),
+            policy: policy.version,
+            automatic: policy.enabled,
+        }))
+    }
+
     pub(crate) fn mailbox(&self) -> Mailbox {
         use std::sync::atomic::Ordering::Relaxed;
         let Some(tools) = self.tools.get().filter(|_| !self.port.ended()) else {
