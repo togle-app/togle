@@ -524,7 +524,7 @@ fn tools() -> Vec<Value> {
             "assign_task",
             "Delegate within a confirmed goal. Only the lead may assign to a paired worker. Use paired_task for paired status and revocation. No terminal approvals. Retry with identical arguments.",
             true,
-            json!({"session":session(), "text":text(), "id":id(), "sample":{"type":"object","description":"Optional local Automatic assignment only. Provide a filename label and literal source to propose a patch. No access to files.","properties":{"name":words("Filename label only"),"source":text()},"required":["name","source"],"additionalProperties":false}, "goal":words("The active goal ID from check_messages. Required on root tasks. Only delegate to larger level numbers in this team."), "parent":words("The confirmed assignment message ID for follow-ups or subdelegation.")}),
+            json!({"session":session(), "text":text(), "id":id(), "sample":{"type":"object","description":"Optional local root assignment for a confirmed team goal. Provide a filename label and literal source. The goal allows one in-memory diff across its workers. No file access or shell approval required.","properties":{"name":words("Filename label only"),"source":text()},"required":["name","source"],"additionalProperties":false}, "goal":words("The active goal ID from check_messages. Required on root tasks. Only delegate to larger level numbers in this team."), "parent":words("The confirmed assignment message ID for follow-ups or subdelegation.")}),
             &["session", "text", "id"],
         ),
         tool(
@@ -543,7 +543,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "stage_edit",
-            "Only when task_status.automatic_action is stage_edit. Propose one exact replacement in the supplied sample. No files or commands. The lead sees the diff in goal_status. Retry identical arguments only.",
+            "Only when task_status.automatic_action is stage_edit. Propose one exact replacement in the supplied sample. One in-memory diff per goal. No files or commands. The lead sees the diff in goal_status. Retry identical arguments only.",
             true,
             json!({"message":id(),"find":text(),"replace":text()}),
             &["message", "find", "replace"],

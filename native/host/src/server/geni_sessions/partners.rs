@@ -48,6 +48,7 @@ const DECIDED: &str = "This message no longer waits for you.";
 
 pub(super) struct Desk {
     tasks: BTreeMap<String, assignments::Scope>,
+    proposals: BTreeMap<String, assignments::Proposal>,
     book: Book,
     #[cfg(feature = "reach-setup")]
     far: far::Far,
@@ -61,6 +62,7 @@ impl Desk {
         Self {
             book,
             tasks: BTreeMap::new(),
+            proposals: BTreeMap::new(),
             #[cfg(feature = "reach-setup")]
             far: far::Far::default(),
         }

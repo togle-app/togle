@@ -32,12 +32,12 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
             };
             crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
             let mut d = Desk::new(root)?;
-            let (lead, worker) = (agent(&mut d), agent(&mut d));
+            let (lead, worker, other) = (agent(&mut d), agent(&mut d), agent(&mut d));
             let mut team = Roster {
                 id: "inbox".into(),
                 revision: 0,
                 name: "Inbox".into(),
-                members: [lead, worker]
+                members: [lead, worker, other]
                     .into_iter()
                     .enumerate()
                     .map(|(i, session)| Member {
@@ -55,10 +55,10 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
             d.host.offer_goals(lead)?;
             d.host.goal_status(lead, "copy".into(), false, true)?;
             let original = "const label = 'Inbox';\n";
-            let assign = |id: &str| Call::AssignTask {
+            let sample = |id: &str, goal: &str, worker: u64| Call::AssignTask {
                 session: name(&Key::here(worker)),
                 text: "Suggest clearer copy".into(),
-                goal: Some("copy".into()),
+                goal: Some(goal.into()),
                 parent: None,
                 id: id.into(),
                 sample: Some(Sample {
@@ -71,13 +71,19 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
                 find: "Inbox".into(),
                 replace: "Unread".into(),
             };
+            assert!(!d.host.cli[&lead].chat().yolo.enabled);
+            assert!(!d.host.cli[&worker].chat().yolo.enabled);
+            let id = gone(tool(&mut d, lead, sample("copy1", "copy", worker))).message;
+            let second = gone(tool(&mut d, lead, sample("copy2", "copy", other))).message;
+            mail(&mut d, other);
             assert!(matches!(
-                tool(&mut d, lead, assign("manual")),
+                tool(&mut d, other, edit(&id)),
                 Answer::Refused { .. }
             ));
-            let j = &d.host.cli[&lead];
-            j.set_yolo(true, j.chat().yolo.version)?;
-            let id = gone(tool(&mut d, lead, assign("copy1"))).message;
+            assert!(matches!(
+                tool(&mut d, worker, edit(&second)),
+                Answer::Refused { .. }
+            ));
             assert!(matches!(
                 tool(&mut d, worker, edit(&id)),
                 Answer::Refused { .. }
@@ -95,6 +101,12 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
                 bail!("Missing task")
             };
             assert_eq!(task.automatic_action.as_deref(), Some("stage_edit"));
+            assert!(!task.leader_automatic && !task.effective_automatic);
+            assert!(
+                d.host
+                    .stage_edit(worker, &id, "Missing", "Invalid")
+                    .is_err()
+            );
             for _ in 0..2 {
                 assert!(matches!(
                     tool(&mut d, worker, edit(&id)),
@@ -109,6 +121,55 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
                 "--- a/inbox.js\n+++ b/inbox.js\n@@ -1,1 +1,1 @@\n-const label = 'Inbox';\n+const label = 'Unread';\n"
             );
             assert!(!d.host.cli[&worker].chat().yolo.enabled);
+            // Repeating the human goal cannot reset its one-proposal limit.
+            d.host
+                .start_local_goal("inbox".into(), 1, "copy".into(), "Improve Inbox".into())?;
+            assert_eq!(
+                no(tool(&mut d, other, edit(&second))),
+                "This goal already has a proposal."
+            );
+            let Answer::Task(next) = d.host.task_status(other, &second, false)? else {
+                bail!("Missing second task")
+            };
+            assert!(next.automatic_action.is_none());
+            d.host.complete_task(other, &second, "Reviewed")?;
+            d.host.complete_task(worker, &id, "Proposed")?;
+            d.host
+                .finish_goal(lead, "copy".into(), Some("One proposal".into()))?;
+            let Answer::GoalState { activity, .. } =
+                d.host.goal_status(lead, "copy".into(), false, false)?
+            else {
+                bail!("Missing goal")
+            };
+            assert_eq!(activity[0].patch.as_deref(), Some(patch));
+            assert!(activity[1].patch.is_none());
+            assert!(
+                d.host.leading.partners.book.goals()?[0]
+                    .activity
+                    .iter()
+                    .all(|r| r.patch.is_none())
+            );
+            assert!(!d.host.cli[&lead].chat().yolo.enabled);
+            d.host
+                .start_local_goal("inbox".into(), 1, "guard".into(), "Check scope".into())?;
+            d.host.offer_goals(lead)?;
+            d.host.goal_status(lead, "guard".into(), false, true)?;
+            let assign = |id: &str| sample(id, "guard", worker);
+            let private = gone(tool(&mut d, lead, assign("private"))).message;
+            mail(&mut d, worker);
+            let journal = &d.host.cli[&worker];
+            let draft =
+                journal.draft("Personal draft".into(), None, journal.chat().draft.version)?;
+            assert!(matches!(
+                tool(&mut d, worker, edit(&private)),
+                Answer::Refused { .. }
+            ));
+            d.host.cli[&worker].draft(String::new(), None, draft.version)?;
+            d.host.resolve_mail(worker, &private, false)?;
+            assert!(matches!(
+                tool(&mut d, worker, edit(&private)),
+                Answer::Refused { .. }
+            ));
             let stopped = gone(tool(&mut d, lead, assign("stop"))).message;
             mail(&mut d, worker);
             d.host.cli[&worker].simulate_task_stop();
@@ -140,12 +201,25 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
                 Answer::Refused { .. }
             ));
             assert!(
-                d.host.leading.partners.book.goals()?[0]
+                d.host.leading.partners.book.goals()?[1]
                     .activity
                     .iter()
-                    .skip(1)
                     .all(|r| r.patch.is_none())
             );
+            // Simulate a fresh host. An identical old StartGoal cannot grant
+            // a second proposal after the volatile state has disappeared.
+            d.host.leading.partners.proposals.clear();
+            d.host
+                .start_local_goal("inbox".into(), 2, "restart".into(), "Restart".into())?;
+            d.host.leading.partners.proposals.clear();
+            d.host
+                .start_local_goal("inbox".into(), 2, "restart".into(), "Restart".into())?;
+            d.host.offer_goals(lead)?;
+            d.host.goal_status(lead, "restart".into(), false, true)?;
+            assert!(matches!(
+                tool(&mut d, lead, sample("retry", "restart", worker)),
+                Answer::Refused { .. }
+            ));
             fs::write(root.join("completed"), b"")?;
             Ok(())
         },

@@ -88,7 +88,9 @@ impl Book {
         rights.automatic.extend(enable.iter().copied());
         self.keep_rights(rights)
     }
-    pub(crate) fn start_goal(&mut self, goal: Goal) -> Result<()> {
+    /// True only on the original successful human request. An idempotent
+    /// retry must not mint any new authority for an existing goal.
+    pub(crate) fn start_goal(&mut self, goal: Goal) -> Result<bool> {
         ensure!(
             own_id(&goal.id) && goal.stage == Stage::Pending,
             "Invalid goal ID."
@@ -100,7 +102,7 @@ impl Book {
                 prev.team == goal.team && prev.revision == goal.revision && prev.text == goal.text,
                 "This goal ID has already been used."
             );
-            return Ok(());
+            return Ok(false);
         }
         ensure!(
             rights
@@ -118,7 +120,8 @@ impl Book {
         );
         ensure!(rights.goals.len() < 512, "Goal history is full.");
         rights.goals.push(goal);
-        self.keep_rights(rights)
+        self.keep_rights(rights)?;
+        Ok(true)
     }
     // Goal results and their idempotency keys are one encrypted write.
     pub(crate) fn finish(&mut self, id: &str, summary: Option<String>) -> Result<()> {

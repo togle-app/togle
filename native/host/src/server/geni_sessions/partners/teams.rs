@@ -71,6 +71,9 @@ impl Host {
             .take(64)
             .cloned()
             .collect();
+        for g in &mut setup.goals {
+            self.leading.partners.show_proposal(g);
+        }
         Ok(setup)
     }
 
@@ -142,15 +145,21 @@ impl Host {
                 );
             }
         }
-        self.leading.partners.book.start_goal(Goal {
-            id,
-            team,
+        let created = self.leading.partners.book.start_goal(Goal {
+            id: id.clone(),
+            team: team.clone(),
             revision,
             text: clean(&text),
             stage: Stage::Pending,
             summary: None,
             activity: Vec::new(),
         })?;
+        if created {
+            self.leading
+                .partners
+                .proposals
+                .insert(id, assignments::Proposal::new(team, revision));
+        }
         Ok(Response::Done)
     }
 
@@ -208,7 +217,7 @@ impl Host {
                 && self.available_member(me)?,
             UNKNOWN_MESSAGE
         );
-        let g = self
+        let mut g = self
             .leading
             .partners
             .book
@@ -241,6 +250,7 @@ impl Host {
         } else {
             g.stage
         };
+        self.leading.partners.show_proposal(&mut g);
         Ok(Answer::GoalState {
             goal,
             stage,

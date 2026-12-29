@@ -23,8 +23,57 @@ pub(super) struct Scope {
     task: Assignment,
     text: String,
     deadline: Instant,
-    staged: Option<[u8; 32]>,
     pub(super) turn: Option<crate::cli::partner::EditTurn>,
+}
+
+// One slot per new human goal, bounded by the goal history limit. Neither
+// the permission nor its proposed diff is serialized. A restart fails
+// closed, even if an old StartGoal request is retried.
+pub(super) struct Proposal {
+    team: String,
+    revision: u64,
+    staged: Option<Diff>,
+}
+
+struct Diff {
+    message: String,
+    digest: [u8; 32],
+    patch: String,
+}
+
+impl Proposal {
+    pub(super) fn new(team: String, revision: u64) -> Self {
+        Self {
+            team,
+            revision,
+            staged: None,
+        }
+    }
+}
+
+impl Desk {
+    fn proposal_for(&self, ctx: &togle_session::teams::Context) -> Result<&Proposal> {
+        self.proposals
+            .get(&ctx.goal)
+            .filter(|slot| slot.team == ctx.team && slot.revision == ctx.revision)
+            .context("This goal has no live sample proposal permission.")
+    }
+
+    // Annotate the authorized response copy only. The encrypted goal journal
+    // continues to store ordinary task receipts and the final summary.
+    pub(super) fn show_proposal(&self, g: &mut togle_session::teams::Goal) {
+        if let Some(slot) = self.proposals.get(&g.id)
+            && slot.team == g.team
+            && slot.revision == g.revision
+            && let Some(diff) = &slot.staged
+            && let Some(row) = g
+                .activity
+                .iter_mut()
+                .find(|r| r.message == diff.message && !r.revoked)
+        {
+            row.patch = Some(diff.patch.clone());
+        }
+    }
 }
 
 fn validate_sample(sample: &togle_session::collab::Sample) -> Result<()> {
@@ -365,10 +414,9 @@ impl Host {
             revoked: false,
             patch: None,
         };
-        ensure!(
-            sample.is_none() || leader_automatic,
-            "A sample edit needs Automatic at the lead."
-        );
+        if sample.is_some() {
+            self.leading.partners.proposal_for(&context)?;
+        }
         let task = Assignment {sample,automatic_action:None,
             context:Some(context),
             message: id.clone(),
@@ -414,7 +462,6 @@ impl Host {
                 text,
                 deadline,
                 turn: None,
-                staged: None,
             },
         );
         Ok(answer)
@@ -430,7 +477,6 @@ impl Host {
             .context(EXPIRED)?;
         ensure!(
             scope.to == me
-                && scope.task.leader_automatic
                 && scope.task.sample.is_some()
                 && scope.task.parent.is_none()
                 && scope.from == scope.leader
@@ -453,8 +499,25 @@ impl Host {
                     .is_some_and(|k| k.offered && k.letter.receipt == Receipt::Received),
             EXPIRED
         );
+        let desk = &mut self.leading.partners;
+        ensure!(
+            desk.book.goals()?.iter().any(|g| g.id == ctx.goal
+                && g.team == ctx.team
+                && g.revision == ctx.revision
+                && g.activity.iter().any(|r| r.message == id
+                    && !r.revoked
+                    && r.result.is_none()
+                    && r.patch.is_none())),
+            EXPIRED
+        );
+        let slot = desk.proposal_for(ctx)?;
+        ensure!(
+            slot.staged.as_ref().is_none_or(|diff| diff.message == id),
+            "This goal already has a proposal."
+        );
         Ok(scope)
     }
+
     pub(super) fn stage_edit(
         &mut self,
         me: u64,
@@ -464,22 +527,22 @@ impl Host {
     ) -> Result<Answer> {
         let scope = self.edit_allowed(me, id)?;
         let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&(find, replace))?).into();
-        if let Some(saved) = scope.staged {
-            ensure!(saved == digest, USED);
+        let goal = &scope.task.context.as_ref().context(EXPIRED)?.goal;
+        let slot = self
+            .leading
+            .partners
+            .proposals
+            .get_mut(goal)
+            .context(EXPIRED)?;
+        if let Some(saved) = &slot.staged {
+            ensure!(saved.message == id && saved.digest == digest, USED);
         } else {
             let patch = proposal(scope.task.sample.as_ref().context(EXPIRED)?, find, replace)?;
-            let goal = &scope.task.context.as_ref().context(EXPIRED)?.goal;
-            self.leading.partners.book.activity(goal, |rows| {
-                let row = rows
-                    .iter_mut()
-                    .find(|r| {
-                        r.message == id && !r.revoked && r.result.is_none() && r.patch.is_none()
-                    })
-                    .context(EXPIRED)?;
-                row.patch = Some(patch);
-                Ok(())
-            })?;
-            self.leading.partners.tasks.get_mut(id).unwrap().staged = Some(digest);
+            slot.staged = Some(Diff {
+                message: id.to_owned(),
+                digest,
+                patch,
+            });
         }
         Ok(Answer::Confirmed {
             message: id.to_owned(),
