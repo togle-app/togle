@@ -32,6 +32,15 @@ impl Programs {
     fn answer(&mut self, action: Action) -> Reply {
         match action {
             Action::List => Reply::Sessions(self.sessions.clone()),
+            Action::ResumeCli { session: AGENT } if self.sessions[0].can_resume => {
+                let row = &mut self.sessions[0];
+                assert_eq!(row.id, AGENT);
+                assert!(row.ended);
+                row.ended = false;
+                row.can_resume = false;
+                row.pid = 140;
+                Reply::Started(row.clone())
+            }
             Action::Screen {
                 session, revision, ..
             } => match self.screens.get(&session) {
@@ -334,6 +343,55 @@ fn words_for_an_agent_end_when_someone_opens_another_one() {
     for session in [AGENT, OTHER] {
         assert_eq!(office.got(session), "");
     }
+}
+
+#[test]
+fn a_saved_conversation_replaces_reconnect_after_a_host_restart() {
+    let Some(mut office) = Office::open(AGENT) else {
+        return;
+    };
+    office.types("old");
+    let mut rows = office.sessions();
+    rows.retain(|row| row.id == AGENT);
+    rows[0].ended = true;
+    rows[0].pid = 0;
+    rows[0].can_resume = true;
+
+    // A list can arrive before the original connection fails.
+    office.desk.follow(&rows);
+    assert!(office.window().primary.runs());
+    office.programs.lock().unwrap().sessions = rows.clone();
+    office.window().primary.reconnect();
+    Held::until(|| {
+        office.frame(Vec::new());
+        office.window().primary.message.clone()
+    });
+    assert!(office.window().primary.follow_failed);
+    let mut other = rows.clone();
+    other[0].cli.as_mut().unwrap().id = "other".into();
+    office.desk.follow(&other);
+    assert!(office.window().primary.follow_failed);
+
+    office.desk.follow(&rows);
+    assert!(office.window().primary.live.is_none());
+    office.frame(Vec::new());
+    assert!(office.words.contains("Continue"), "{}", office.words);
+    assert!(office.words.contains("Read the conversation"));
+    assert!(!office.words.contains("Reconnect"));
+    assert!(office.got(AGENT).is_empty());
+
+    // Only Continue starts a new process. No old keys go to it.
+    assert!(office.sessions()[0].ended);
+    office.shows(AGENT, codex_box());
+    let ctx = office.ctx.clone();
+    office.window().start(&ctx, crate::chat::Go::Here);
+    Held::until(|| {
+        office.frame(Vec::new());
+        office.window().primary.runs().then_some(())
+    });
+    office.rests();
+    assert_eq!(office.window().master_process(), Some((140, false)));
+    assert!(office.got(AGENT).is_empty());
 }
 
 /// Another window can start the agent anew. The words were for the program

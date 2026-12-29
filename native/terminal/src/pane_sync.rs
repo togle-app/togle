@@ -200,6 +200,31 @@ impl Window {
                 }
             }
         }
+        // After a host restart the saved row has PID 0. Reconnecting the
+        // old process can never reach it. Only retire a failed connection
+        // after matching the saved conversation to the former live agent.
+        if self.primary.follow_failed
+            && root.ended
+            && root.pid == 0
+            && root.cli.is_some()
+            && root.account_agent == workspace.master.account_agent
+            && same_agent(root, &workspace.master)
+        {
+            match Pane::vacant(&workspace.ghostty) {
+                Ok(pane) => {
+                    if self.active_pane == PaneId::Primary {
+                        self.wants_keys.replaced();
+                    }
+                    self.primary = pane;
+                    if self.focus_pane == Some(PaneId::Primary) {
+                        self.focus_pane = None;
+                    }
+                    workspace.master = root.clone();
+                    workspace.controls = Default::default();
+                }
+                Err(error) => workspace.message = Some(error.to_string()),
+            }
+        }
         if root.ended && root.pid == workspace.master.pid {
             workspace.master.ended = true;
         }
