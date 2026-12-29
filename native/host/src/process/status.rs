@@ -6,6 +6,8 @@ mod screen;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use osc::{Scanner as OscScanner, Signal as OscSignal};
+
 use super::{CommandBuilder, Process, Renderer, Transcript};
 use screen::{Adapter, Evidence};
 use std::{
@@ -143,11 +145,17 @@ impl Monitor {
     }
 
     pub(super) fn observe(&mut self, bytes: &[u8]) {
-        if let Some(status) = self.scanner.observe(bytes) {
-            self.structured = true;
-            self.turn.status = status;
-            self.turn.in_turn = matches!(status, AgentStatus::Working | AgentStatus::Waiting);
-            self.turn.submitted = None;
+        if let Some(signal) = self.scanner.observe(bytes) {
+            if signal.structured {
+                self.structured = true;
+                self.turn.status = signal.status;
+                self.turn.in_turn = matches!(signal.status, AgentStatus::Working | AgentStatus::Waiting);
+                self.turn.submitted = None;
+            } else if !self.structured {
+                self.turn.status = signal.status;
+                self.turn.in_turn = matches!(signal.status, AgentStatus::Working | AgentStatus::Waiting);
+                self.turn.submitted = None;
+            }
         }
     }
 

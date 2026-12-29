@@ -86,6 +86,8 @@ pub(super) struct Evidence {
     searched: Option<Instant>,
     turns: Option<Turns>,
     reading: Option<Receiver<Turns>>,
+    /// Whether a structured OSC status report arrived on the PTY.
+    osc_report: Option<Report>,
     /// What counted last.
     state: Prompt,
     /// What does not count yet, and since when it is there.
@@ -123,6 +125,18 @@ impl Evidence {
     pub(super) fn report(&self, transcript: Option<Report>) -> Option<Report> {
         let current =
             transcript.filter(|row| row.at == 0 || row.at.saturating_add(2_000) >= self.since);
+        if self.turns.is_none() {
+            let osc = self.osc_report;
+            if let Some(osc) = osc
+                && (current.is_none()
+                    || (self.said == Some(Said::Works) && osc.event == Event::Work)
+                    || ((osc.event.ended() || osc.event.waiting())
+                        && current.is_none_or(|c| c.event == Event::Work)))
+            {
+                return Some(osc);
+            }
+            return current.or(osc);
+        }
         let latest = self.turns.as_ref().and_then(|turns| turns.report);
         // Both readers use byte offsets in this rollout. Ordering by the
         // timestamp loses a question or an error emitted in the same tick.
@@ -132,7 +146,11 @@ impl Evidence {
     }
 
     /// Reads what the program says.
-    pub(super) fn look(&mut self, archive: &Archive) {
+    pub(super) fn look(
+        &mut self,
+        archive: &Archive,
+        osc: Option<(togle_session::AgentStatus, bool, u64)>,
+    ) {
         if self.looked.is_some_and(|at| at.elapsed() < LOOK) {
             return;
         }
@@ -140,10 +158,39 @@ impl Evidence {
         // A direct operation (e.g. confirming an answer) supersedes the
         // outstanding display sample. It must not later rewind the cursor.
         self.reading = None;
-        self.said = match &archive.session.cli {
-            Some(cli) if cli.provider == Provider::Claude => self.claude(&cli.id, archive),
-            Some(cli) if cli.provider == Provider::Codex => self.codex(archive),
+        self.osc_report = osc.and_then(|(status, structured, rev)| {
+            if !structured {
+                return None;
+            }
+            let event = match status {
+                togle_session::AgentStatus::Working => Event::Work,
+                togle_session::AgentStatus::Waiting => Event::Question(None),
+                togle_session::AgentStatus::Ready => Event::Answer,
+                togle_session::AgentStatus::Failed => Event::Failed,
+                togle_session::AgentStatus::Idle => Event::Interrupted,
+                _ => return None,
+            };
+            Some(Report {
+                event,
+                at: 0,
+                position: rev,
+            })
+        });
+        let osc_said = osc.and_then(|(status, _, _)| match status {
+            togle_session::AgentStatus::Working => Some(Said::Works),
+            togle_session::AgentStatus::Waiting => Some(Said::Asks),
+            togle_session::AgentStatus::Idle
+            | togle_session::AgentStatus::Ready
+            | togle_session::AgentStatus::Failed => Some(Said::Rests),
             _ => None,
+        });
+        self.said = match &archive.session.cli {
+            Some(cli) if cli.provider == Provider::Claude => {
+                self.claude(&cli.id, archive).or(osc_said)
+            }
+            Some(cli) if cli.provider == Provider::Codex => self.codex(archive).or(osc_said),
+            Some(_) => osc_said,
+            None => None,
         };
         if self.said == Some(Said::Works) {
             self.first.get_or_insert_with(SystemTime::now);
@@ -1200,5 +1247,81 @@ mod tests {
         file.as_file().set_len(0)?;
         assert_eq!(turns.look(started), None);
         Ok(())
+    }
+
+    #[test]
+    fn structured_osc_updates_agy_and_grok_evidence_and_report() {
+        let mut archive = super::super::Archive {
+            session: togle_session::Session {
+                id: 1,
+                pid: 1,
+                folder: std::path::PathBuf::from("/tmp"),
+                parent: None,
+                ended: false,
+                codex_profile: None,
+                label: None,
+                sign_in: false,
+                waiting: 0,
+                commands_running: false,
+                new_turn: None,
+                agent_status: None,
+                working: false,
+                background_job: None,
+                account_agent: false,
+                can_resume: false,
+                legacy_chat: false,
+                cli: Some(togle_session::AgentProfile {
+                    provider: Provider::Antigravity,
+                    id: "default".into(),
+                    name: "Default".into(),
+                }),
+                updated_at: 0,
+                imported: None,
+                outside: None,
+                program: None,
+            },
+            draft: Default::default(),
+            messages: Vec::new(),
+            progress: Default::default(),
+            queue: Vec::new(),
+            delivered_replies: Vec::new(),
+            context_usage: None,
+            next: 0,
+            next_review: 0,
+            resume: None,
+            empty_start: None,
+            imported_images: Default::default(),
+            native_images: Default::default(),
+            legacy_loaded: false,
+            copied_messages: 0,
+            binding: None,
+        };
+        for provider in [Provider::Antigravity, Provider::Grok] {
+            archive.session.cli.as_mut().unwrap().provider = provider;
+            let mut evidence = Evidence::starting(0);
+            evidence.look(&archive, Some((togle_session::AgentStatus::Working, true, 1)));
+            assert!(evidence.works());
+            assert_eq!(evidence.report(None).map(|r| r.event), Some(Event::Work));
+            evidence.age(LOOK);
+            evidence.look(&archive, Some((togle_session::AgentStatus::Waiting, true, 2)));
+            assert_eq!(evidence.said, Some(Said::Asks));
+            assert_eq!(
+                evidence.report(Some(Report {
+                    event: Event::Work,
+                    at: 0,
+                    position: 1,
+                })).map(|r| r.event),
+                Some(Event::Question(None))
+            );
+            evidence.age(LOOK);
+            evidence.look(&archive, Some((togle_session::AgentStatus::Ready, true, 3)));
+            assert!(evidence.rests());
+            assert_eq!(evidence.report(None).map(|r| r.event), Some(Event::Answer));
+            // Unstructured title hint sets `said` without overriding `osc_report`.
+            evidence.age(LOOK);
+            evidence.look(&archive, Some((togle_session::AgentStatus::Working, false, 4)));
+            assert!(evidence.works());
+            assert_eq!(evidence.osc_report, None);
+        }
     }
 }

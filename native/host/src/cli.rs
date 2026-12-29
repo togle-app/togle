@@ -639,7 +639,7 @@ impl State {
         } else {
             prompt::Prompt::Unknown
         };
-        self.evidence.look(&self.archive);
+        self.evidence.look(&self.archive, port.osc_status());
         if provider == Some(Provider::Codex) {
             self.archive.next_review = self.requests.codex(self.evidence.questions());
         }

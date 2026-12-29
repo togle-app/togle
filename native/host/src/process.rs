@@ -27,6 +27,9 @@ const SIZE: (u16, u16) = (80, 24);
 struct Transcript {
     /// Only terminal agents need this. Chat agents use their own journal.
     monitor: Option<status::Monitor>,
+    /// Universal OSC status scanner shared by every PTY tab.
+    osc: status::OscScanner,
+    osc_signal: Option<(status::OscSignal, u64)>,
     bytes: VecDeque<u8>,
     updated: Option<std::time::SystemTime>,
     next: u64,
@@ -91,6 +94,13 @@ impl Transcript {
             monitor.observe(bytes);
         }
         self.revision = self.revision.wrapping_add(1);
+        if let Some(signal) = self.osc.observe(bytes) {
+            let replace = signal.structured
+                || !matches!(self.osc_signal, Some((prev, _)) if prev.structured);
+            if replace {
+                self.osc_signal = Some((signal, self.revision));
+            }
+        }
         self.pending_input = false;
         self.updated = Some(std::time::SystemTime::now());
         self.bytes.extend(bytes);
@@ -399,6 +409,14 @@ impl Program for Mutex<Option<LiveProcess>> {
 }
 
 impl Process {
+    pub(crate) fn terminal_status(&self) -> Option<togle_session::AgentStatus> {
+        self.transcript
+            .lock()
+            .unwrap()
+            .osc_signal
+            .map(|(signal, _)| signal.status)
+    }
+
     pub(crate) fn agent_port(&self) -> Result<AgentPort> {
         Ok(AgentPort {
             input: self.sender()?,
@@ -448,6 +466,14 @@ impl AgentPort {
             .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
             .unwrap_or_default();
         (transcript.revision, at)
+    }
+
+    pub(crate) fn osc_status(&self) -> Option<(togle_session::AgentStatus, bool, u64)> {
+        self.transcript
+            .lock()
+            .unwrap()
+            .osc_signal
+            .map(|(signal, rev)| (signal.status, signal.structured, rev))
     }
 
     pub(crate) fn interrupts(&self) -> u64 {

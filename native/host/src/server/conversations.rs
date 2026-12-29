@@ -252,6 +252,12 @@ impl Host {
                 session.ended = state.process.ended();
                 session.updated_at = state.process.updated_millis();
                 programs::live(&mut session, &state.process);
+                if session.program.is_none()
+                    && !session.ended
+                    && let Some(status) = state.process.terminal_status()
+                {
+                    session.set_agent_status(status);
+                }
                 session
             })
             .chain(self.cli.values().map(cli::Journal::live))

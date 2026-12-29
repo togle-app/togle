@@ -691,7 +691,9 @@ impl Terminals {
             } else if process.session.program.is_some() {
                 process.program_status()
             } else {
-                process.session.agent_status()
+                process
+                    .terminal_status()
+                    .unwrap_or_else(|| process.session.agent_status())
             };
             lease.activity = Some(status);
             beside["agentStatus"] = json!(status);
