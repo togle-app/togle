@@ -517,6 +517,8 @@ impl Editor {
                                 ui.label(result);
                             } else if row.revoked || !g.stage.open() {
                                 ui.small("Closed without a result");
+                            } else if row.waiting_for_input {
+                                ui.small("Waiting for the worker's prompt to clear");
                             } else {
                                 ui.small("Waiting for a result");
                             }

@@ -221,8 +221,16 @@ impl Journal {
             .is_ok_and(|state| state.requests.yolo().enabled)
     }
 
+    pub(crate) fn personal_input_waiting(&self) -> bool {
+        self.port.has_personal_input()
+            || self.state.try_lock().is_ok_and(|state| {
+                let draft = &state.archive.draft;
+                !draft.text.is_empty() || !draft.images.is_empty() || draft.quote.is_some()
+            })
+    }
+
     fn mail_revision(&self) -> Option<u64> {
-        if !self.accepts_agent_mail() || self.port.ended() {
+        if !self.accepts_agent_mail() || self.port.ended() || self.port.has_personal_input() {
             return None;
         }
         let revision = self.check_update_idle().ok()?;
@@ -519,6 +527,121 @@ mod tests {
         cli.journal
             .take_from_session(Vec::new(), words, origin(id), letter("Reviewer").from)
             .unwrap()
+    }
+
+    #[test]
+    fn viewer_race_saved_second_viewer_draft() -> Result<()> {
+        viewer_race_prompt(None)
+    }
+
+    #[test]
+    fn viewer_race_second_viewer_typing() -> Result<()> {
+        viewer_race_prompt(Some(b"private words"))
+    }
+
+    #[test]
+    fn viewer_race_second_viewer_paste_start() -> Result<()> {
+        viewer_race_prompt(Some(b"\x1b[200~"))
+    }
+
+    #[test]
+    fn viewer_race_split_paste_marker() -> Result<()> {
+        viewer_race_prompt(Some(b"\x1b[20"))
+    }
+
+    fn viewer_race_prompt(keys: Option<&[u8]>) -> Result<()> {
+        use crate::geni::collab::{Book, Wake};
+        use crate::server::terminals::Hold;
+        let cli = Cli::new(Mode::Idle);
+        let root = cli.program.root.path();
+        let j = &cli.journal;
+        j.keep_tools(Some(crate::cli::tools::Tools::scripted(root)));
+        let mut book = Book::new(root);
+        let mut mail = letter("Review");
+        mail.to.key = Key::here(7);
+        mail.receipt = Receipt::Waiting;
+        let ids = std::collections::BTreeSet::from([mail.id.clone()]);
+        book.add_for_tool(mail, "fixture", Wake::Quiet)?;
+        book.set_automatic(7, true)?;
+        let mut viewers = Hold::default();
+        let first = viewers.take(1)?;
+        let seq = viewers.take(2)?;
+        let terminal = cli.terminal();
+        let writer = terminal.fixture_writer();
+        let type_keys = |bytes: Vec<u8>| {
+            terminal.scripted_keys(&bytes);
+            Ok(None)
+        };
+        let blocked = || {
+            assert!(j.at_mail_prompt(|| panic!("unexpected wake")).is_err());
+        };
+        assert!(j.mail_revision().is_some());
+        book.signal_batch(7, &ids)?;
+        if let Some(keys) = keys {
+            viewers.send(2, seq, keys.to_vec(), type_keys)?;
+            assert_eq!(viewers.next_input_for(2), Some(seq + 1));
+            assert!(viewers.send(2, seq, keys.to_vec(), type_keys).is_err());
+        } else {
+            j.draft("second viewer private draft".into(), None, 0)?;
+        }
+        blocked();
+        viewers.release(2)?;
+        cli.program.act(|_| {});
+        blocked();
+        book.unwritten_batch(7, &ids)?;
+        assert!(Book::new(root).open()?[0].can_signal());
+        terminal.fixture_finish_turn();
+        if let Some(keys) = keys {
+            let paste = keys.starts_with(b"\x1b");
+            if keys == b"\x1b[20" {
+                assert!(writer.try_recv().is_err());
+                viewers.send(1, first, b"0~".to_vec(), type_keys)?;
+            }
+            let packet = writer.try_recv()?;
+            assert_eq!(
+                packet.bytes,
+                if paste { b"\x1b[200~".as_slice() } else { keys }
+            );
+            terminal.fixture_flush(packet);
+            cli.program.act(|_| {});
+            blocked();
+            let mut next = viewers.next_input_for(1).unwrap();
+            if paste {
+                viewers.send(1, next, b"private words\x1b[201~".to_vec(), type_keys)?;
+                next += 1;
+                let packet = writer.try_recv()?;
+                assert_eq!(packet.bytes, b"private words\x1b[201~");
+                terminal.fixture_flush(packet);
+            }
+            cli.program.act(|s| s.typed = "private words".into());
+            blocked();
+            let submit = !paste;
+            let key = if submit { b"\r" } else { b"\x15" };
+            viewers.send(1, next, key.to_vec(), type_keys)?;
+            cli.program.act(|s| s.typed.clear());
+            terminal.prints(b"redraw");
+            blocked();
+            let packet = writer.try_recv()?;
+            assert_eq!(packet.bytes, key);
+            terminal.fixture_flush(packet);
+            blocked(); // Need a fresh frame after the write.
+            if submit {
+                cli.program.act(|s| s.mode = Mode::Working);
+                blocked();
+            }
+            cli.program.act(|s| s.mode = Mode::Idle);
+        } else {
+            assert_eq!(j.chat().draft.text, "second viewer private draft");
+            j.draft(String::new(), None, j.chat().draft.version)?;
+        }
+        cli.stays();
+        book.signal_batch(7, &ids)?;
+        j.at_mail_prompt(|| book.offer(7, &ids))?;
+        assert!(book.signal_batch(7, &ids).is_err());
+        assert!(book.offer(7, &ids).is_err());
+        assert!(writer.try_recv().is_err());
+        assert!(cli.sent().is_empty());
+        Ok(())
     }
 
     #[test]

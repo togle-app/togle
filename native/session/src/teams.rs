@@ -90,6 +90,9 @@ impl Stage {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
+    /// A transient hint for the leader. No editor or draft content.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_for_input: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
     pub message: String,

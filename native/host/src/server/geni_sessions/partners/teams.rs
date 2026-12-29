@@ -73,6 +73,7 @@ impl Host {
             .collect();
         for g in &mut setup.goals {
             self.leading.partners.show_proposal(g);
+            self.show_input_wait(session, g);
         }
         Ok(setup)
     }
@@ -251,6 +252,7 @@ impl Host {
             g.stage
         };
         self.leading.partners.show_proposal(&mut g);
+        self.show_input_wait(me, &mut g);
         Ok(Answer::GoalState {
             goal,
             stage,

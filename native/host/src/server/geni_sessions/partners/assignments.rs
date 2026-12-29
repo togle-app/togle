@@ -157,6 +157,43 @@ impl Host {
         }
     }
 
+    // Only the current leader gets this hint, on a response copy. Neither
+    // persisted goals nor another worker can reveal someone's editor state.
+    pub(super) fn show_input_wait(&mut self, me: u64, goal: &mut togle_session::teams::Goal) {
+        for row in &mut goal.activity {
+            row.waiting_for_input = false;
+            if row.revoked || row.result.is_some() || !goal.stage.open() {
+                continue;
+            }
+            let Some(scope) = self.leading.partners.tasks.get(&row.message) else {
+                continue;
+            };
+            let to = scope.to;
+            if scope.leader == me
+                && scope
+                    .task
+                    .context
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.goal == goal.id)
+                && self
+                    .cli
+                    .get(&to)
+                    .is_some_and(|j| j.personal_input_waiting())
+                && self
+                    .leading
+                    .partners
+                    .book
+                    .letter(&row.message)
+                    .ok()
+                    .flatten()
+                    .is_some_and(Kept::can_signal)
+                && self.active_task(&row.message).unwrap_or(false)
+            {
+                row.waiting_for_input = true;
+            }
+        }
+    }
+
     /// Walk the actual authenticated chain, including the original leader.
     /// A change of policy invalidates an edge even if the setting changed back.
     pub(super) fn active_task(&mut self, message: &str) -> Result<bool> {
@@ -406,6 +443,7 @@ impl Host {
         };
         let context = self.edge(&original, me, to, parent.is_none())?;
         let activity = togle_session::teams::Activity {
+            waiting_for_input: false,
             message: id.clone(),
             worker: name(&Key::here(to)),
             role: context.member.role.clone(),

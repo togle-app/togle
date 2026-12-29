@@ -101,6 +101,7 @@ impl Book {
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Missing role."))?;
                 goal.activity.push(togle_session::teams::Activity {
+                    waiting_for_input: false,
                     message: work.clone(),
                     role: m.role.clone(),
                     worker: m.address.clone().unwrap_or_default(),

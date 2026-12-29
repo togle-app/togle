@@ -96,6 +96,11 @@ pub(super) struct Filtered {
 }
 
 impl Keys {
+    pub(super) fn incomplete(&self) -> bool {
+        // A lone Escape was already forwarded as an interrupt.
+        self.paste || (!self.partial.is_empty() && self.partial != b"\x1b")
+    }
+
     pub fn filter_at(
         &mut self,
         now: Instant,

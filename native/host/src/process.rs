@@ -4,6 +4,7 @@ mod attached;
 pub(crate) mod picture;
 mod shell;
 mod status;
+use crate::renderer::PtyInput;
 use crate::renderer::{DeferError, Renderer, RendererConfig, Snapshot, TurnInput, TurnTimings, patience};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -42,6 +43,7 @@ struct Transcript {
     /// Hold manual input for this PTY only, without advancing its sequence.
     chat_write: bool,
     manual_edit: bool,
+    incomplete_input: bool,
     /// The last input was an Enter from the host. Any subsequent key,
     /// including history navigation or Home, invalidates this evidence.
     host_enter: bool,
@@ -81,13 +83,16 @@ impl Transcript {
         renderer: Option<&Renderer>,
     ) {
         let mut output = shared.lock().unwrap();
+        // This read cannot acknowledge keys still waiting for the writer,
+        // even if the channel drains while the renderer catches up.
+        let before_keys = turn_input.is_some_and(|ti| ti.lock().unwrap().keys_pending());
         if let Some(renderer) = renderer
             && let Err(data) = renderer.try_feed(bytes)
         {
             output.feeding = true;
             // These bytes precede any keys admitted while we wait. They
             // cannot be the echo that acknowledges a later edit.
-            output.pending_input = false;
+            output.pending_input = before_keys;
             drop(output);
             renderer.feed_pending(data);
             output = shared.lock().unwrap();
@@ -99,6 +104,7 @@ impl Transcript {
             }
         } else if !turn_input.is_some_and(|ti| ti.lock().unwrap().is_switching()) {
             output.append(bytes);
+            output.pending_input |= before_keys;
         }
     }
 
@@ -188,7 +194,7 @@ pub struct Line {
     attached: Mutex<attached::Keys>,
     transcript: Arc<Mutex<Transcript>>,
     live: Arc<Mutex<Option<LiveProcess>>>,
-    input: Mutex<Option<mpsc::SyncSender<Vec<u8>>>>,
+    input: Mutex<Option<PtyInput>>,
     renderer: Option<Renderer>,
     turn_input: Arc<Mutex<TurnInput>>,
     other_sizes: Mutex<Vec<(u16, u16)>>,
@@ -303,7 +309,7 @@ impl ScreenRead {
 /// The agent and Terminal share one PTY. This handle cannot launch a shell or
 /// reconnect to a different process if the session is closed.
 pub(crate) struct AgentPort {
-    input: mpsc::SyncSender<Vec<u8>>,
+    input: PtyInput,
     transcript: Arc<Mutex<Transcript>>,
     live: std::sync::Weak<dyn Program>,
     renderer: Option<Renderer>,
@@ -480,6 +486,14 @@ impl Process {
 
 impl AgentPort {
     #[cfg(feature = "geni-api")]
+    pub(crate) fn has_personal_input(&self) -> bool {
+        let output = self.transcript.lock().unwrap();
+        output.manual_edit
+            || output.incomplete_input
+            || self.turn_input.lock().unwrap().keys_pending()
+    }
+
+    #[cfg(feature = "geni-api")]
     pub(crate) fn at_idle_prompt(
         &self,
         observed: u64,
@@ -488,6 +502,9 @@ impl AgentPort {
         let output = self.transcript.lock().unwrap();
         anyhow::ensure!(
             output.still(observed)
+                && !output.manual_edit
+                && !output.incomplete_input
+                && !self.turn_input.lock().unwrap().keys_pending()
                 && !output.chat_write
                 && !output.stopped
                 && output.exit_code.is_none(),
@@ -633,6 +650,9 @@ impl AgentPort {
         }
         {
             let mut turn_input = self.turn_input.lock().unwrap();
+            if output.incomplete_input || turn_input.keys_pending() {
+                return Ok(false);
+            }
             if turn_input.request_hurry() {
                 drop(turn_input);
                 drop(output);
@@ -732,7 +752,7 @@ impl Stage {
         let live = Arc::new(Mutex::new(true));
         let (input, typed) = mpsc::sync_channel(32);
         let port = AgentPort {
-            input,
+            input: PtyInput::Screen(input),
             transcript: transcript.clone(),
             live: Arc::downgrade(&live) as _,
             renderer: Some(Renderer::drawn(screen.clone())),
@@ -1259,7 +1279,8 @@ impl Process {
             folder.is_absolute() && folder.is_dir(),
             "Choose an existing absolute folder"
         );
-        let (input, queued) = mpsc::sync_channel::<Vec<u8>>(32);
+        let (input, queued) = mpsc::sync_channel(32);
+        let input = PtyInput::Writer(input);
         let watch = Arc::<Watch>::default();
         let live: Arc<Mutex<Option<LiveProcess>>> = Arc::new(Mutex::new(None));
         #[cfg(windows)]
@@ -1285,7 +1306,11 @@ impl Process {
                 let held_tx = Arc::downgrade(&transcript);
                 let on_held_output: crate::renderer::HeldNotify = Arc::new(move |bytes| {
                     if let Some(tx) = held_tx.upgrade() {
-                        tx.lock().unwrap().append(bytes);
+                        // A held redraw predates deferred keyboard input.
+                        let mut output = tx.lock().unwrap();
+                        let pending = output.pending_input;
+                        output.append(bytes);
+                        output.pending_input |= pending;
                     }
                 });
                 let main_tx = Arc::downgrade(&transcript);
@@ -1406,6 +1431,7 @@ impl Process {
                 }
             }
         });
+        let writes = turn_input.clone();
         thread::spawn(move || {
             #[cfg(windows)]
             if starting.recv().unwrap_or(false)
@@ -1414,16 +1440,19 @@ impl Process {
                     .and_then(|()| writer.flush())
                     .is_err()
             {
+                writes.lock().unwrap().writer_failed();
                 return;
             }
-            for bytes in queued {
+            for packet in queued {
                 if writer
-                    .write_all(&bytes)
+                    .write_all(&packet.bytes)
                     .and_then(|()| writer.flush())
                     .is_err()
                 {
+                    writes.lock().unwrap().writer_failed();
                     break;
                 }
+                writes.lock().unwrap().flushed(packet.keyboard);
             }
         });
         let active = Arc::clone(&live);
@@ -1550,6 +1579,33 @@ impl Process {
         process
     }
 
+    /// A one-slot PTY channel whose writer is driven by the test.
+    #[cfg(all(test, feature = "geni-api"))]
+    pub(crate) fn fixture_writer(&self) -> mpsc::Receiver<crate::renderer::turns::PtyWrite> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        *self.input.lock().unwrap() = Some(PtyInput::Writer(tx));
+        self.turn_input
+            .lock()
+            .unwrap()
+            .try_begin_turn(Instant::now(), Duration::ZERO)
+            .unwrap();
+        rx
+    }
+
+    #[cfg(all(test, feature = "geni-api"))]
+    pub(crate) fn fixture_finish_turn(&self) {
+        self.turn_input
+            .lock()
+            .unwrap()
+            .finish_turn(&self.sender().unwrap());
+    }
+
+    #[cfg(all(test, feature = "geni-api"))]
+    pub(crate) fn fixture_flush(&self, packet: crate::renderer::turns::PtyWrite) {
+        assert!(packet.keyboard);
+        self.turn_input.lock().unwrap().flushed(packet.keyboard);
+    }
+
     /// Same keyboard, editor and input queue as a person uses. A scripted
     /// agent has a test channel in place of a live OS process.
     #[cfg(all(test, feature = "geni-api"))]
@@ -1582,7 +1638,7 @@ impl Process {
             attached: Mutex::default(),
             transcript: Arc::default(),
             live: self.live.clone(),
-            input: Mutex::new(Some(input)),
+            input: Mutex::new(Some(PtyInput::Screen(input))),
             renderer: Some(renderer),
             turn_input: Arc::new(Mutex::new(TurnInput::new())),
             other_sizes: Mutex::new(Vec::new()),
@@ -1656,7 +1712,7 @@ impl Process {
 }
 
 impl Line {
-    fn sender(&self) -> Result<mpsc::SyncSender<Vec<u8>>> {
+    fn sender(&self) -> Result<PtyInput> {
         let input = self.input.lock().unwrap();
         input.clone().context("Session is stopping")
     }
@@ -1731,7 +1787,7 @@ impl Line {
     /// The program draws something.
     #[cfg(test)]
     pub(crate) fn prints(&self, bytes: &[u8]) {
-        Transcript::output(&self.transcript, None, bytes, None);
+        Transcript::output(&self.transcript, Some(&self.turn_input), bytes, None);
         self.watch.changed();
     }
 
@@ -1801,6 +1857,8 @@ impl Line {
                     output.terminal_message = Some(output.entered);
                 }
             }
+            // A split marker can be accepted without producing any bytes.
+            output.incomplete_input = next.incomplete();
             *keys = next;
             return Ok(filtered.notice);
         }

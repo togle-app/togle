@@ -156,10 +156,27 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
             d.host.goal_status(lead, "guard".into(), false, true)?;
             let assign = |id: &str| sample(id, "guard", worker);
             let private = gone(tool(&mut d, lead, assign("private"))).message;
-            mail(&mut d, worker);
             let journal = &d.host.cli[&worker];
             let draft =
                 journal.draft("Personal draft".into(), None, journal.chat().draft.version)?;
+            let waiting = |goals: Vec<togle_session::teams::Goal>| {
+                goals
+                    .iter()
+                    .flat_map(|g| &g.activity)
+                    .any(|a| a.message == private && a.waiting_for_input)
+            };
+            assert!(waiting(d.host.setup(lead)?.goals));
+            assert!(!waiting(d.host.setup(other)?.goals));
+            assert!(!waiting(d.host.leading.partners.book.goals()?.to_vec()));
+            let Answer::GoalState { activity, .. } =
+                d.host.goal_status(lead, "guard".into(), false, false)?
+            else {
+                bail!("Missing activity")
+            };
+            assert!(activity[0].waiting_for_input);
+            assert!(!serde_json::to_string(&activity)?.contains("Personal draft"));
+            mail(&mut d, worker);
+            assert!(!waiting(d.host.setup(lead)?.goals));
             assert!(matches!(
                 tool(&mut d, worker, edit(&private)),
                 Answer::Refused { .. }

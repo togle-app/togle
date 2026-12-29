@@ -8,9 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use togle_native_ghostty::Terminal;
 use togle_session::{Frame, PackedFrame, Screen, ScreenView};
-pub(crate) use turns::{DeferError, HeldNotify, PtyResize, TurnInput, TurnTimings};
 #[cfg(test)]
 pub(crate) use turns::DeviceDrawing;
+pub(crate) use turns::{DeferError, HeldNotify, PtyInput, PtyResize, TurnInput, TurnTimings};
 
 const MAX_HOLD: Duration = Duration::from_secs(1);
 const RESIZE_QUIET: Duration = Duration::from_millis(30);
@@ -20,7 +20,7 @@ type ChangeNotify = Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) struct RendererConfig {
     pub library: PathBuf,
-    pub input: SyncSender<Vec<u8>>,
+    pub input: PtyInput,
     pub on_change: Option<ChangeNotify>,
     pub pty_resize: Option<PtyResize>,
     pub on_held_output: Option<HeldNotify>,
@@ -432,13 +432,13 @@ impl Gate {
 pub struct Renderer(SyncSender<Render>);
 
 impl Renderer {
-    pub fn start(library: PathBuf, input: SyncSender<Vec<u8>>) -> Result<Self> {
+    pub fn start(library: PathBuf, input: PtyInput) -> Result<Self> {
         Self::start_with_notify(library, input, None)
     }
 
     pub(crate) fn start_with_notify(
         library: PathBuf,
-        input: SyncSender<Vec<u8>>,
+        input: PtyInput,
         on_change: Option<ChangeNotify>,
     ) -> Result<Self> {
         Self::start_configured(RendererConfig {
@@ -1217,7 +1217,7 @@ mod tests {
             return Ok(());
         };
         let (input, _) = mpsc::sync_channel(1);
-        let renderer = Renderer::start(library.into(), input)?;
+        let renderer = Renderer::start(library.into(), PtyInput::Screen(input))?;
         let redraw = b"\x1b[HWorking...\x1b[K";
         renderer.feed_pending(redraw.to_vec());
         let seen = renderer.snapshot_for_viewer(None, 0)?.revision;
@@ -1330,7 +1330,8 @@ mod tests {
         let notify = Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         });
-        let renderer = Renderer::start_with_notify(library.into(), input, Some(notify))?;
+        let renderer =
+            Renderer::start_with_notify(library.into(), PtyInput::Screen(input), Some(notify))?;
 
         renderer.feed_pending(b"\x1b[HBEFORE".to_vec());
         let before = renderer.snapshot_for_viewer(None, 0)?;
@@ -1382,7 +1383,8 @@ mod tests {
         let notify = Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         });
-        let renderer = Renderer::start_with_notify(library.into(), input, Some(notify))?;
+        let renderer =
+            Renderer::start_with_notify(library.into(), PtyInput::Screen(input), Some(notify))?;
 
         renderer.feed_pending(b"\x1b[HREADY".to_vec());
         let ready = renderer.snapshot_for_viewer(None, 0)?;
@@ -1420,7 +1422,8 @@ mod tests {
         let notify = Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         });
-        let renderer = Renderer::start_with_notify(library.into(), input, Some(notify))?;
+        let renderer =
+            Renderer::start_with_notify(library.into(), PtyInput::Screen(input), Some(notify))?;
 
         renderer.feed_pending(
             b"\x1b[HLine 1\r\nLine 2\r\nLine 3\r\nLine 4\r\nLine 5\r\nLine 6".to_vec(),
@@ -1473,7 +1476,8 @@ mod tests {
         let notify = Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         });
-        let renderer = Renderer::start_with_notify(library.into(), input, Some(notify))?;
+        let renderer =
+            Renderer::start_with_notify(library.into(), PtyInput::Screen(input), Some(notify))?;
 
         let start = Instant::now();
         renderer.feed_pending(b"hello plain".to_vec());

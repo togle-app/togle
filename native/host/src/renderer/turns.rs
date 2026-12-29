@@ -89,12 +89,48 @@ pub(crate) enum DeferError {
     Disconnected,
 }
 
+/// Renderer replies share this channel with keys, but only a flushed key
+/// can acknowledge keyboard input. Test screens may take raw bytes directly.
+#[derive(Clone)]
+pub(crate) enum PtyInput {
+    Writer(SyncSender<PtyWrite>),
+    #[cfg(test)]
+    Screen(SyncSender<Vec<u8>>),
+}
+
+pub(crate) struct PtyWrite {
+    pub bytes: Vec<u8>,
+    pub keyboard: bool,
+}
+
+impl PtyInput {
+    pub(crate) fn try_send(&self, bytes: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        self.send_packet(bytes, false)
+    }
+
+    fn send_packet(&self, bytes: Vec<u8>, keyboard: bool) -> Result<(), TrySendError<Vec<u8>>> {
+        match self {
+            Self::Writer(tx) => tx
+                .try_send(PtyWrite { bytes, keyboard })
+                .map_err(|e| match e {
+                    TrySendError::Full(packet) => TrySendError::Full(packet.bytes),
+                    TrySendError::Disconnected(packet) => TrySendError::Disconnected(packet.bytes),
+                }),
+            #[cfg(test)]
+            Self::Screen(tx) => tx.try_send(bytes),
+        }
+    }
+}
+
 /// Leaf lock shared between keyboard admission and the renderer thread.
 /// Never acquires any other lock while held.
 pub(crate) struct TurnInput {
     switching: bool,
     hurry: bool,
     deferred: VecDeque<Vec<u8>>,
+    in_flight: usize,
+    refill: Option<PtyInput>,
+    disconnected: bool,
     last_typed: Instant,
     chat_writing: bool,
 }
@@ -112,6 +148,9 @@ impl TurnInput {
             switching: false,
             hurry: false,
             deferred: VecDeque::new(),
+            in_flight: 0,
+            refill: None,
+            disconnected: false,
             last_typed: now
                 .checked_sub(Duration::from_secs(60))
                 .unwrap_or(now),
@@ -131,19 +170,32 @@ impl TurnInput {
         self.last_typed
     }
 
+    pub(crate) fn keys_pending(&self) -> bool {
+        self.disconnected || self.in_flight != 0 || !self.deferred.is_empty()
+    }
+
+    fn send_keys(&mut self, pty: &PtyInput, bytes: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        pty.send_packet(bytes, true)?;
+        if matches!(pty, PtyInput::Writer(_)) {
+            self.in_flight += 1;
+        }
+        self.last_typed = Instant::now();
+        Ok(())
+    }
+
     /// Sends immediately at main size, or queues FIFO and flags `hurry` while a turn runs.
     /// Returns `Ok(true)` if the caller should wake the renderer with `Render::Hurry`.
     pub(crate) fn record_typed_or_defer(
         &mut self,
         bytes: Vec<u8>,
-        pty: &SyncSender<Vec<u8>>,
+        pty: &PtyInput,
     ) -> Result<bool, DeferError> {
+        if self.disconnected {
+            return Err(DeferError::Disconnected);
+        }
         if !self.switching && self.deferred.is_empty() {
-            return match pty.try_send(bytes) {
-                Ok(()) => {
-                    self.last_typed = Instant::now();
-                    Ok(false)
-                }
+            return match self.send_keys(pty, bytes) {
+                Ok(()) => Ok(false),
                 Err(TrySendError::Full(_)) => Err(DeferError::Full),
                 Err(TrySendError::Disconnected(_)) => Err(DeferError::Disconnected),
             };
@@ -153,8 +205,8 @@ impl TurnInput {
         }
         self.deferred.push_back(bytes);
         self.last_typed = Instant::now();
-        self.hurry = true;
-        Ok(true)
+        self.hurry = self.switching;
+        Ok(self.switching)
     }
 
     /// Marks whether Chat is performing a paste/echo/Enter transaction.
@@ -184,7 +236,7 @@ impl TurnInput {
     }
 
     pub(crate) fn try_begin_turn(&mut self, now: Instant, untyped_wait: Duration) -> Result<(), Instant> {
-        if self.chat_writing || !self.deferred.is_empty() {
+        if self.chat_writing || self.keys_pending() {
             return Err(now + Duration::from_millis(50));
         }
         let elapsed = now.saturating_duration_since(self.last_typed);
@@ -196,37 +248,46 @@ impl TurnInput {
         Ok(())
     }
 
-    pub(crate) fn finish_turn(&mut self, pty: &SyncSender<Vec<u8>>) {
-        let deadline = Instant::now() + Duration::from_secs(2);
+    pub(crate) fn finish_turn(&mut self, pty: &PtyInput) {
+        self.switching = false;
+        self.hurry = false;
+        if !self.disconnected {
+            self.drain(pty);
+        }
+    }
+
+    // Called by this session's writer after *any* packet frees capacity.
+    // Never retry a write that could already have reached the PTY.
+    pub(crate) fn flushed(&mut self, keyboard: bool) {
+        if keyboard {
+            self.in_flight -= 1;
+        }
+        if let Some(pty) = self.refill.take() {
+            self.drain(&pty);
+        }
+    }
+
+    pub(crate) fn writer_failed(&mut self) {
+        self.disconnected = true;
+        self.refill = None;
+    }
+
+    fn drain(&mut self, pty: &PtyInput) {
         while let Some(bytes) = self.deferred.pop_front() {
-            let mut pending = bytes;
-            loop {
-                match pty.try_send(pending) {
-                    Ok(()) => {
-                        self.last_typed = Instant::now();
-                        break;
-                    }
-                    Err(TrySendError::Full(returned)) => {
-                        if Instant::now() >= deadline {
-                            self.deferred.clear();
-                            self.switching = false;
-                            self.hurry = false;
-                            return;
-                        }
-                        pending = returned;
-                        thread::sleep(Duration::from_millis(1));
-                    }
-                    Err(TrySendError::Disconnected(_)) => {
-                        self.deferred.clear();
-                        self.switching = false;
-                        self.hurry = false;
-                        return;
-                    }
+            match self.send_keys(pty, bytes) {
+                Ok(()) => {}
+                Err(TrySendError::Full(bytes)) => {
+                    self.deferred.push_front(bytes);
+                    self.refill = Some(pty.clone());
+                    break;
+                }
+                Err(TrySendError::Disconnected(bytes)) => {
+                    self.deferred.push_front(bytes);
+                    self.writer_failed();
+                    break;
                 }
             }
         }
-        self.switching = false;
-        self.hurry = false;
     }
 }
 
@@ -476,7 +537,7 @@ pub(super) struct TurnContext<'a> {
     pub live: &'a mut Picture,
     pub gate: &'a mut Gate,
     pub queue: &'a Receiver<Render>,
-    pub input: &'a SyncSender<Vec<u8>>,
+    pub input: &'a PtyInput,
     pub on_change: Option<&'a ChangeNotify>,
 }
 
@@ -556,7 +617,7 @@ impl Turns {
         self.disconnected
     }
 
-    pub(crate) fn observe_main_data(&mut self, bytes: &[u8], now: Instant, input: &SyncSender<Vec<u8>>) {
+    pub(crate) fn observe_main_data(&mut self, bytes: &[u8], now: Instant, input: &PtyInput) {
         self.has_output = true;
         self.last_output = now;
         self.raw.write(bytes);
@@ -765,7 +826,16 @@ impl Turns {
             return None;
         }
         let silent_at = self.last_output + self.timings.silent;
-        let untyped_at = self.turn_input.lock().unwrap().last_typed() + self.timings.untyped;
+        let input = self.turn_input.lock().unwrap();
+        if input.disconnected {
+            return None;
+        }
+        // A backed-up writer can outlive the quiet period. Do not spin on
+        // an expired deadline while another session is ready for work.
+        if input.keys_pending() || input.chat_writing {
+            return Some(silent_at.max(Instant::now() + Duration::from_millis(50)));
+        }
+        let untyped_at = input.last_typed() + self.timings.untyped;
         Some(silent_at.max(untyped_at))
     }
 
@@ -793,7 +863,7 @@ impl Turns {
         }
     }
 
-    fn handle_turn_data(&mut self, bytes: &[u8], input: &SyncSender<Vec<u8>>) {
+    fn handle_turn_data(&mut self, bytes: &[u8], input: &PtyInput) {
         self.last_output = Instant::now();
         self.has_output = true;
         self.raw.write(bytes);
@@ -1038,7 +1108,7 @@ impl Turns {
         None
     }
 
-    fn send_wheel(&mut self, bytes: Vec<u8>, input: &SyncSender<Vec<u8>>) -> bool {
+    fn send_wheel(&mut self, bytes: Vec<u8>, input: &PtyInput) -> bool {
         let deadline = Instant::now() + Duration::from_millis(500);
         let mut pending = bytes;
         loop {
@@ -1480,8 +1550,67 @@ mod tests {
     }
 
     #[test]
+    fn viewer_race_accepted_paste_survives_backpressure() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let tx = PtyInput::Writer(tx);
+        let mut ti = TurnInput::new();
+        ti.try_begin_turn(Instant::now(), Duration::ZERO).unwrap();
+        let packets = [b"\x1b[200~".as_slice(), b"draft", b"\x1b[201~", b"next"];
+        for bytes in packets {
+            assert_eq!(ti.record_typed_or_defer(bytes.to_vec(), &tx), Ok(true));
+        }
+        ti.finish_turn(&tx);
+        assert_eq!(ti.deferred.len(), 3);
+        assert_eq!(ti.record_typed_or_defer(b"last".to_vec(), &tx), Ok(false));
+        for expected in packets.into_iter().chain([b"last".as_slice()]) {
+            let packet = rx.try_recv().unwrap();
+            assert!(ti.keys_pending());
+            assert_eq!(packet.bytes, expected);
+            ti.flushed(packet.keyboard);
+        }
+        assert!(!ti.keys_pending());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn viewer_race_renderer_reply_frees_space_but_does_not_ack_a_key() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let tx = PtyInput::Writer(tx);
+        let mut input = TurnInput::new();
+        tx.try_send(b"reply".to_vec()).unwrap();
+        input
+            .try_begin_turn(Instant::now(), Duration::ZERO)
+            .unwrap();
+        for _ in 0..MAX_DEFERRED_KEYS {
+            input.record_typed_or_defer(vec![1], &tx).unwrap();
+        }
+        assert_eq!(
+            input.record_typed_or_defer(vec![2], &tx),
+            Err(DeferError::Full)
+        );
+        input.finish_turn(&tx);
+        assert_eq!(input.deferred.len(), MAX_DEFERRED_KEYS);
+        let reply = rx.try_recv().unwrap();
+        assert!(!reply.keyboard);
+        input.flushed(reply.keyboard);
+        assert!(input.keys_pending());
+        assert_eq!(input.in_flight, 1);
+        assert_eq!(input.deferred.len(), MAX_DEFERRED_KEYS - 1);
+        let first = rx.try_recv().unwrap();
+        assert!(first.keyboard);
+        input.writer_failed();
+        assert!(input.keys_pending());
+        assert_eq!(
+            input.record_typed_or_defer(vec![3], &tx),
+            Err(DeferError::Disconnected)
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn turn_input_defers_keys_during_switch_and_drains_in_fifo_order() {
         let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let tx = PtyInput::Screen(tx);
         let mut ti = TurnInput::new();
         assert_eq!(ti.record_typed_or_defer(b"a".to_vec(), &tx), Ok(false));
         assert_eq!(rx.try_recv().unwrap(), b"a");
