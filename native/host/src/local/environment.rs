@@ -65,7 +65,7 @@ fn inside_agent(name: &OsStr) -> bool {
     let name = name.to_string_lossy().to_ascii_uppercase();
     // A host that a session started has the key of that session. It is for
     // nobody else.
-    if name == crate::cli::tools::KEY {
+    if name == crate::cli::tools::KEY || name == crate::cli::tools::COPY {
         return true;
     }
     matches!(

@@ -49,10 +49,30 @@ pub enum Right {
     Send,
 }
 
+/// Evidence for this launch only. Even a successful check during a turn
+/// says nothing about a provider's ability to start a turn while idle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mailbox {
+    #[default]
+    Unavailable,
+    Registered,
+    Connected,
+    Checked,
+}
+
+impl Mailbox {
+    pub fn accepts(self) -> bool {
+        matches!(self, Self::Connected | Self::Checked)
+    }
+}
+
 /// What the tools of a session ask. The name of the tool is the tag.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
+    /// Private bridge handshake. Never exposed as a callable MCP tool.
+    MailboxReady {},
     ListSessions {},
     ReadProgress {
         session: String,
@@ -100,6 +120,8 @@ pub struct Keyed {
 /// Another session, as a tool names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
+    #[serde(default)]
+    pub mailbox: Mailbox,
     /// The name that the other tools take.
     pub id: String,
     pub name: String,
@@ -107,7 +129,7 @@ pub struct Seen {
     pub computer: String,
     pub project: String,
     pub state: String,
-    pub may: Right,
+    pub may: Option<Right>,
     /// Independent from messaging. Missing on older hosts.
     #[serde(default)]
     pub can_read_progress: bool,
@@ -294,6 +316,7 @@ pub struct Got {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Answer {
+    MailboxReady,
     WithMail {
         answer: Box<Answer>,
     },
@@ -457,6 +480,8 @@ pub struct View {
     /// Its CLI takes no tools at all.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub no_tools: bool,
+    #[serde(default)]
+    pub mailbox: Mailbox,
     /// A Geni session. Its settings say which sessions it uses.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub leads: bool,
@@ -544,6 +569,9 @@ pub enum Far {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
     },
+    // An older recipient must never interpret a quiet send as permission
+    // to type into a terminal, even after a downgrade or a delayed retry.
+    #[serde(rename = "deliver_mailbox", alias = "deliver")]
     Deliver {
         letter: Box<Letter>,
     },
@@ -574,6 +602,8 @@ impl Far {
 /// One session of another computer with the right that holds there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FarSeen {
+    #[serde(default)]
+    pub mailbox: Mailbox,
     pub party: Party,
     pub project: String,
     pub state: String,
@@ -911,7 +941,8 @@ mod tests {
             "state": "idle", "project": "Storefront", "may": "send", "can_reply": true,
         });
         let local: Seen = serde_json::from_value(row.clone()).unwrap();
-        assert_eq!(local.may, Right::Send);
+        assert_eq!(local.may, Some(Right::Send));
+        assert!(!local.mailbox.accepts());
         assert!(!local.can_read_progress);
         row["party"] = serde_json::to_value(letter("Check").from).unwrap();
         let remote: FarSeen = serde_json::from_value(row.clone()).unwrap();

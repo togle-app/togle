@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_session::{
-    Action, GroupChange, Reply,
+    Action, GroupChange, Provider, Reply,
     collab::{EMPTY, TOO_LONG},
     team::{Child, Link, Request as Team, Response as Told, Settings},
 };
@@ -319,12 +319,12 @@ fn agent(desk: &mut Desk) -> u64 {
 
 fn discovery_does_not_expose_private_progress(desk: &mut Desk) {
     let (one, two) = (agent(desk), agent(desk));
-    assert!(desk.host.cli[&one].has_tools());
+    assert!(desk.host.cli[&one].accepts_agent_mail());
     let peers = seen(desk, one);
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0].id, name(&Key::here(two)));
     assert!(!peers[0].can_read_progress);
-    assert_eq!(peers[0].may, Right::Send);
+    assert_eq!(peers[0].may, Some(Right::Send));
     assert_eq!(no(send(desk, one, 9_999, "Hello", "a")), UNKNOWN);
     let progress = |to: u64| Call::ReadProgress {
         session: name(&Key::here(to)),
@@ -378,7 +378,7 @@ fn progress_is_shared_separately(desk: &mut Desk) -> (u64, u64) {
     assert_eq!(sessions[0].id, name(&Key::here(two)));
     assert_eq!(
         (sessions[0].may, sessions[0].can_reply),
-        (Right::Send, true)
+        (Some(Right::Send), true)
     );
     assert!(sessions[0].can_read_progress && sessions[0].mailbox_only);
     assert!(
@@ -395,7 +395,7 @@ fn progress_is_shared_separately(desk: &mut Desk) -> (u64, u64) {
     let asked = gone(send(desk, one, two, "Hello", "a"));
     until_received(desk, one, &asked.message);
     assert_eq!(allow(desk, one, two, Some(Right::Send)), Response::Done);
-    assert_eq!(seen(desk, one)[0].may, Right::Send);
+    assert_eq!(seen(desk, one)[0].may, Some(Right::Send));
     let view = open(desk, two);
     assert_eq!(view.partners.len(), 1);
     assert_eq!(view.partners[0].lets, Some(Right::Send));
@@ -694,7 +694,7 @@ fn worker_settings_do_not_block_agent_messages(desk: &mut Desk, one: u64, two: u
     let next = gone(send(desk, one, two, "Hello", "ro-1"));
     assert!(mail(desk, two).1.last().unwrap().new);
     assert_eq!(receipt(desk, one, &next.message), Receipt::Received);
-    assert_eq!(seen(desk, one)[0].may, Right::Send);
+    assert_eq!(seen(desk, one)[0].may, Some(Right::Send));
     assert!(!open(desk, one).read_only);
     workers(desk, false);
     desk.types(two, "yes");
@@ -721,7 +721,7 @@ fn geni_links_manage_work_and_progress_only(desk: &mut Desk, one: u64) {
             .iter()
             .find(|r| r.id == name(&Key::here(id)))
             .unwrap();
-        assert_eq!(row.may, Right::Send);
+        assert_eq!(row.may, Some(Right::Send));
         assert_eq!(row.can_read_progress, id != one);
     }
     let check = gone(send(desk, lead, reads, "How is the review?", "g-0"));
@@ -814,7 +814,7 @@ fn a_coordinator_link_and_an_independent_reverse_grant(desk: &mut Desk) {
         .iter()
         .find(|r| r.id == name(&Key::here(child)))
         .unwrap();
-    assert_eq!(child.may, Right::Send);
+    assert_eq!(child.may, Some(Right::Send));
     assert!(child.can_read_progress);
 }
 
@@ -875,7 +875,7 @@ fn new_agents_start_without_the_tools(desk: &mut Desk, one: u64, two: u64) {
     assert_eq!(tools(desk, Some(false)), Response::Tools { on: false });
     assert_eq!(tools(desk, None), Response::Tools { on: false });
     let late = agent(desk);
-    assert!(!desk.host.cli[&late].has_tools());
+    assert!(!desk.host.cli[&late].accepts_agent_mail());
     assert!(!open(desk, late).tools);
     assert_eq!(
         no(send(desk, one, late, "Do not type this", "no-tool")),

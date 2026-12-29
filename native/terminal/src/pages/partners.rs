@@ -250,7 +250,11 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
             let note = if view.no_tools {
                 "This agent can’t use Togle’s messaging tools."
             } else {
+                if view.mailbox == togle_session::collab::Mailbox::Registered {
+                    "Messaging tools were registered. Waiting for the agent to connect."
+                } else {
                 "This session started without messaging tools. Check Agent messaging in Settings under Tasks & terminal, then reopen the agent."
+                }
             };
             rows = rows.kid(small(p, note));
         }

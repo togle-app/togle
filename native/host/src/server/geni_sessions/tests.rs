@@ -204,6 +204,8 @@ impl Desk {
 
     /// Waits until the agent shows its prompt.
     pub fn rests(&mut self, id: u64) {
+        // This desk invokes Host::tool directly, with no bridge process.
+        self.host.cli[&id].authenticated(false);
         let started = Instant::now();
         loop {
             let row = self.host.cli[&id].live();

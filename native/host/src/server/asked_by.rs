@@ -268,6 +268,23 @@ impl Line {
         action: Action,
     ) -> Result<Checked, Box<Reply>> {
         self.look = Look::of(&action);
+        // A key in a child environment alone is insufficient. Only the
+        // bridge launched directly by this session's CLI may present it.
+        #[cfg(feature = "geni-api")]
+        if let Action::SessionTool { ask } = &action {
+            let chain = program(stream).map(commands::above).unwrap_or_default();
+            let allowed = host.lock().unwrap().cli.values().any(|journal| {
+                journal.holds(&ask.key.0)
+                    && bridge_of(
+                        &chain,
+                        journal.session.pid,
+                        journal.session.cli.as_ref().map(|p| p.provider),
+                    )
+            });
+            if !allowed {
+                return Err(Box::new(Reply::Error(togle_session::collab::NO_KEY.into())));
+            }
+        }
         let starts = matches!(action, Action::StartAgentTask { .. });
         if an_agent_may(&action) && !starts {
             // Only a person reads what an account agent holds, and someone
@@ -437,6 +454,36 @@ fn who(host: &Mutex<Host>, pid: u32) -> Option<Caller> {
     })
 }
 
+/// Match the OS process chain, including the common npm shim. A shell
+/// launched *by* the CLI, another provider, or a second nested CLI is not
+/// that shim. Unknown process ancestry is never enough.
+#[cfg(any(test,feature = "geni-api"))]
+fn bridge_of(chain: &[Above], root: u32, provider: Option<togle_session::Provider>) -> bool {
+    let Some((_, parents)) = chain.split_first() else {
+        return false;
+    };
+    let Some(index) = parents.iter().position(|p| p.pid == root) else {
+        return false;
+    };
+    if index == 0 {
+        return true;
+    }
+    let Some(provider) = provider else {
+        return false;
+    };
+    let cli = provider.key();
+    let parent = stem(&parents[0].name);
+    let launch = stem(&parents[index].name);
+    let shim = matches!(launch.as_str(), "cmd" | "sh" | "bash");
+    let runtime = |name: &str| matches!(name, "node" | "bun" | "deno");
+    match index {
+        1 if shim => parent == cli || runtime(&parent),
+        1 if runtime(&launch) => parent == cli,
+        2 if shim => parent == cli && runtime(&stem(&parents[1].name)),
+        _ => false,
+    }
+}
+
 /// The last part of a path without its ending.
 fn stem(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -474,6 +521,31 @@ mod tests {
         collab::{Request, Right},
         team::Key,
     };
+
+    #[test]
+    fn a_nested_cli_cannot_use_an_inherited_mailbox_key() {
+        let row = |pid, name: &str| Above {
+            pid,
+            name: name.into(),
+        };
+        let cli = Some(togle_session::Provider::Codex);
+        let mcp = row(3, "togle.exe");
+        let root = row(1, "codex.exe");
+        assert!(bridge_of(&[mcp.clone(), root.clone()], 1, cli));
+        assert!(bridge_of(
+            &[mcp.clone(), row(2, "codex.exe"), row(1, "node.exe")],
+            1,
+            cli
+        ));
+        for child in ["agy.exe", "codex.exe", "cmd.exe", "claude.exe"] {
+            assert!(!bridge_of(
+                &[mcp.clone(), row(2, child), root.clone()],
+                1,
+                cli
+            ));
+        }
+        assert!(!bridge_of(&[mcp, root], 4, cli));
+    }
 
     #[test]
     fn an_agent_looks_and_a_person_decides() {

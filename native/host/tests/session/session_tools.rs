@@ -418,6 +418,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     assert_eq!(row["may"], "send");
     assert_eq!(row["can_read_progress"], false);
     assert_eq!(row["can_reply"], true);
+    assert_eq!(row["mailbox"], "connected");
     let target = json!({"session": row["id"]});
     assert_eq!(
         desk.tool(&codex, "read_progress", target).unwrap_err(),
@@ -425,6 +426,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     );
     let hermes_row = desk.peer(&codex, Provider::Hermes);
     assert_eq!(hermes_row["can_reply"], false);
+    assert!(hermes_row["may"].is_null());
     let unsupported =
         json!({"session": hermes_row["id"], "text": "Never type this", "id": "unsupported"});
     assert!(desk.tool(&codex, "send_message", unsupported).is_err());
@@ -959,14 +961,8 @@ fn keys_open_nothing_else(desk: &mut Desk, codex: &Agent, claude: &Agent) {
     assert_eq!(by_hand, NO_KEY);
     assert_eq!(desk.stranger(Some(&"0".repeat(64))).unwrap_err(), NO_KEY);
     let key = desk.key_of(codex);
-    let seen = desk.stranger(Some(&key)).unwrap();
-    assert!(
-        seen["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["cli"] == "Claude Code")
-    );
+    // A copied key outside the CLI's process tree is useless.
+    assert_eq!(desk.stranger(Some(&key)).unwrap_err(), NO_KEY);
     let mut found = Vec::new();
     files_with(&desk.root(), &key, &mut found);
     assert!(found.is_empty(), "The key is in {found:?}");

@@ -22,9 +22,7 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-use togle_session::{
-    collab::{Far as Ask, FarSays, FarSeen, PARTNERS},
-};
+use togle_session::collab::{Far as Ask, FarSays, FarSeen, Mailbox, PARTNERS};
 
 /// How long an answer waits for the tool that asked.
 const KEPT: Duration = Duration::from_secs(60);
@@ -426,7 +424,7 @@ impl Host {
         Ok(())
     }
 
-    pub(super) fn far_state(&self, me: u64, key: &Key) -> (String, bool, bool) {
+    pub(super) fn far_state(&self, me: u64, key: &Key) -> (String, Mailbox) {
         let host = key.host.clone().unwrap_or_default();
         let seen = self.leading.partners.far.seen.get(&(me, host));
         let row = seen.and_then(|(at, rows)| {
@@ -436,10 +434,15 @@ impl Host {
         });
         match row {
             Some((at, row)) if at.elapsed() < FRESH => {
-                (row.state.clone(), row.can_reply, row.mailbox_only)
+                let valid = row.may == Right::Send && row.can_reply && row.mailbox_only;
+                let mailbox = if valid || !row.mailbox.accepts() {
+                    row.mailbox
+                } else {
+                    Mailbox::Unavailable
+                };
+                (row.state.clone(), mailbox)
             }
-            Some((_, row)) => ("offline".into(), false, row.mailbox_only),
-            None => ("offline".into(), false, false),
+            _ => ("offline".into(), Mailbox::Unavailable),
         }
     }
 
@@ -1221,17 +1224,21 @@ impl Host {
         if !runs && !can_read_progress {
             return Ok(None);
         }
-        let can_reply = self
+        let mailbox = self
             .cli
             .get(&id)
-            .is_some_and(|journal| journal.accepts_agent_mail());
+            .filter(|_| runs)
+            .map(|j| j.mailbox())
+            .unwrap_or_default();
+        let can_reply = mailbox.accepts();
         Ok(Some(FarSeen {
             party,
             project,
             state: state_words(!runs, row.agent_status).into(),
-            may: Right::Send,
+            mailbox,
+            may: if can_reply { Right::Send } else { Right::Read },
             can_read_progress,
-            mailbox_only: true,
+            mailbox_only: can_reply,
             can_reply,
         }))
     }

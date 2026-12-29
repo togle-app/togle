@@ -59,6 +59,10 @@ pub(crate) fn offer(root: &Path, endpoint: &Path) -> Result<()> {
 
 /// What stays with the session while its agent runs.
 pub(crate) struct Tools {
+    #[cfg(feature = "geni-api")]
+    pub(super) connected: AtomicBool,
+    #[cfg(feature = "geni-api")]
+    pub(super) checked: AtomicBool,
     digest: [u8; 32],
     #[cfg(feature = "geni-api")]
     pub(super) hinted: Mutex<Option<String>>,
@@ -76,6 +80,21 @@ fn digest(key: &str) -> [u8; 32] {
     Sha256::digest(key.as_bytes()).into()
 }
 
+/// The one source of truth for launch, resume and the messaging UI.
+#[derive(Clone, Copy)]
+pub(crate) enum Adapter {
+    Codex,
+    Claude,
+}
+
+pub(crate) fn adapter(provider: Provider) -> Option<Adapter> {
+    match provider {
+        Provider::Codex => Some(Adapter::Codex),
+        Provider::Claude => Some(Adapter::Claude),
+        Provider::Hermes | Provider::Grok | Provider::Antigravity => None,
+    }
+}
+
 impl Tools {
     /// Attach tools to the scripted Claude without changing the process-wide
     /// settings used by other tests.
@@ -85,10 +104,12 @@ impl Tools {
             program: "fixture".into(),
             endpoint: "fixture".into(),
         };
-        Self::at(&place, root, Provider::Claude)
+        let tools = Self::at(&place, root, Provider::Claude)
             .unwrap()
             .unwrap()
-            .tools
+            .tools;
+        tools.connected.store(true, Ordering::Relaxed);
+        tools
     }
 
     /// Nothing for a CLI that takes no tools for one start.
@@ -100,12 +121,15 @@ impl Tools {
     }
 
     fn at(place: &Place, root: &Path, provider: Provider) -> Result<Option<Handed>> {
+        let Some(adapter) = adapter(provider) else {
+            return Ok(None);
+        };
         let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *bytes).map_err(|_| anyhow::anyhow!("Could not create a key"))?;
         let key = SecretText(bytes.iter().map(|byte| format!("{byte:02x}")).collect());
         let words = [place.endpoint.as_str(), NAME, "mcp"];
-        let (arguments, file) = match provider {
-            Provider::Claude => {
+        let (arguments, file) = match adapter {
+            Adapter::Claude => {
                 let file = config(root, &place.program, &words)?;
                 let path = file.to_str().context("Choose a Unicode path")?;
                 // Both options take several values, so each has its own with
@@ -116,12 +140,15 @@ impl Tools {
                 ];
                 (arguments, Some(file))
             }
-            Provider::Codex => (codex(&place.program, &words), None),
-            Provider::Hermes | Provider::Grok | Provider::Antigravity => return Ok(None),
+            Adapter::Codex => (codex(&place.program, &words), None),
         };
         Ok(Some(Handed {
             tools: Self {
                 digest: digest(&key.0),
+                #[cfg(feature = "geni-api")]
+                connected: AtomicBool::new(false),
+                #[cfg(feature = "geni-api")]
+                checked: AtomicBool::new(false),
                 #[cfg(feature = "geni-api")]
                 hinted: Mutex::default(),
                 file: Mutex::new(file),
@@ -255,6 +282,19 @@ mod tests {
             args[6],
             r#"mcp_servers.togle.env_vars=["TOGLE_SESSION_KEY"]"#
         );
+    }
+
+    #[test]
+    fn unsupported_starts_receive_neither_settings_nor_a_key() {
+        let root = tempfile::tempdir().unwrap();
+        for provider in [Provider::Grok, Provider::Antigravity, Provider::Hermes] {
+            assert!(
+                Tools::at(&place(), root.path(), provider)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(!root.path().join(DIRECTORY).exists());
     }
 
     #[test]

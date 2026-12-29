@@ -9,11 +9,11 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 use togle_session::{
-    AgentGroups, PairedReply, Provider, SecretText,
+    AgentGroups, PairedReply, SecretText,
     collab::{
-        Answer, BAD_ID, Browse, Call, FULL, Got, Letter, NO_KEY, Partner, Party, READ_ONLY,
-        Receipt, Request, Response, Right, SELF, SENDER, Seen, Sent, UNKNOWN, UNKNOWN_MESSAGE,
-        USED, View, check, clean, only_confirms, own_id,
+        Answer, BAD_ID, Browse, Call, FULL, Got, Letter, Mailbox, NO_KEY, Partner, Party,
+        READ_ONLY, Receipt, Request, Response, Right, SELF, SENDER, Seen, Sent, UNKNOWN,
+        UNKNOWN_MESSAGE, USED, View, check, clean, only_confirms, own_id,
     },
     team::Key,
 };
@@ -114,7 +114,7 @@ fn sent(kept: &Kept, host: &Host) -> Sent {
             .get(&kept.letter.to.key.session)
             .and_then(|journal| journal.wait_reason(&origin(&kept.letter.id)))
             .map(str::to_owned),
-        Receipt::Waiting if host.far_state(kept.letter.from.key.session, &kept.letter.to.key).2 => {
+        Receipt::Waiting if host.far_state(kept.letter.from.key.session, &kept.letter.to.key).1.accepts() => {
             Some(QUIET.into())
         }
         Receipt::Sending if !kept.ready => {
@@ -200,9 +200,24 @@ impl Host {
                 text: NO_KEY.into(),
             };
         };
+        let checked = matches!(
+            call,
+            Call::CheckMessages {
+                confirm: None,
+                recover: None,
+                ..
+            }
+        );
+        self.cli[&me].authenticated(false);
         let answer = self.tool(me, call).unwrap_or_else(|error| Answer::Refused {
             text: line(&error.to_string()),
         });
+        if checked
+            && matches!(answer, Answer::Messages { .. })
+            && let Some(journal) = self.cli.get(&me).filter(|j| j.holds(&key.0))
+        {
+            journal.authenticated(true);
+        }
         // An ordinary tool result can alert an active agent. Never start
         // a turn, poll the CLI or change a receipt to produce this hint.
         if hints
@@ -226,6 +241,7 @@ impl Host {
 
     fn tool(&mut self, me: u64, call: Call) -> Result<Answer> {
         match call {
+            Call::MailboxReady {} => Ok(Answer::MailboxReady),
             Call::ListSessions {} => self.list_partners(me),
             Call::ReadProgress { session, cursor } => {
                 let reach = self.reach(me, &session)?;
@@ -458,19 +474,22 @@ impl Host {
         let reaches = self.reaches(me)?;
         let seen = |reach: Reach| {
             let key = &reach.party.key;
-            let (state, can_reply, mailbox_only) = match &key.host {
+            let (state, mailbox) = match &key.host {
                 None => {
                     let row = self.record(key.session).map(|(row, _)| row);
                     let ended = row.as_ref().is_none_or(|row| row.ended);
                     let status = row.and_then(|row| row.agent_status);
-                    let can_reply = self
+                    let mailbox = self
                         .cli
                         .get(&key.session)
-                        .is_some_and(|j| j.accepts_agent_mail());
-                    (state_words(ended, status).to_owned(), can_reply, can_reply)
+                        .filter(|_| !ended)
+                        .map(|j| j.mailbox())
+                        .unwrap_or_default();
+                    (state_words(ended, status).to_owned(), mailbox)
                 }
                 Some(_) => self.far_state(me, key),
             };
+            let can_reply = Mailbox::accepts(mailbox);
             Seen {
                 id: name(key),
                 name: reach.party.title,
@@ -478,9 +497,14 @@ impl Host {
                 computer: reach.party.computer,
                 project: reach.project,
                 state,
-                may: reach.right,
+                mailbox,
+                may: if can_reply {
+                    Some(Right::Send)
+                } else {
+                    reach.can_read_progress.then_some(Right::Read)
+                },
                 can_read_progress: reach.can_read_progress,
-                mailbox_only,
+                mailbox_only: can_reply,
                 can_reply,
             }
         };
@@ -488,8 +512,8 @@ impl Host {
     }
 
     #[cfg(not(feature = "reach-setup"))]
-    fn far_state(&self, _me: u64, _key: &Key) -> (String, bool, bool) {
-        ("offline".into(), false, false)
+    fn far_state(&self, _me: u64, _key: &Key) -> (String, Mailbox) {
+        ("offline".into(), Mailbox::Unavailable)
     }
 
     fn send_message(&mut self, me: u64, session: &str, text: &str, own: &str) -> Result<Answer> {
@@ -504,6 +528,9 @@ impl Host {
             Earlier::New => {}
         }
         check(&text).map_err(anyhow::Error::msg)?;
+        if reach.party.key.host.is_some() {
+            ensure!(self.far_state(me, &reach.party.key).1.accepts(), NO_INBOX);
+        }
         ensure!(reach.right == Right::Send, READ_ONLY);
         // The agent would wait for an answer that this computer turns away.
         if let Some(why) = self.no_answer_from(&reach.party)? {
@@ -1174,9 +1201,9 @@ impl Host {
         let cli = self.record(session).and_then(|(row, _)| row.cli);
         Ok(View {
             session,
-            tools: journal.is_some_and(|journal| journal.has_tools()),
-            no_tools: cli
-                .is_none_or(|cli| !matches!(cli.provider, Provider::Claude | Provider::Codex)),
+            mailbox: journal.map(|j| j.mailbox()).unwrap_or_default(),
+            tools: journal.is_some_and(|j| j.accepts_agent_mail()),
+            no_tools: cli.is_none_or(|cli| crate::cli::tools::adapter(cli.provider).is_none()),
             leads: self.leading.book.lead(session)?.is_some(),
             read_only: false,
             partners,

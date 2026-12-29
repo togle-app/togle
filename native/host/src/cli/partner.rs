@@ -4,7 +4,7 @@ use super::Journal;
 use anyhow::Result;
 use togle_session::{
     ChatDelivery, ChatMessage, Delivery, PairedReply, TurnControl,
-    collab::{Line, Progress, Speaker, Writer, visible},
+    collab::{Line, Mailbox, Progress, Speaker, Writer, visible},
 };
 
 #[cfg(test)]
@@ -60,9 +60,28 @@ fn line(row: &ChatMessage) -> Line {
 }
 
 impl Journal {
-    /// Whether its agent runs and has the tools to work with other sessions.
-    pub(crate) fn has_tools(&self) -> bool {
-        self.tools.get().is_some() && !self.port.ended()
+    pub(crate) fn mailbox(&self) -> Mailbox {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(tools) = self.tools.get().filter(|_| !self.port.ended()) else {
+            return Mailbox::Unavailable;
+        };
+        if tools.checked.load(Relaxed) {
+            Mailbox::Checked
+        } else if tools.connected.load(Relaxed) {
+            Mailbox::Connected
+        } else {
+            Mailbox::Registered
+        }
+    }
+
+    pub(crate) fn authenticated(&self, checked: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(tools) = self.tools.get() {
+            tools.connected.store(true, Relaxed);
+            if checked {
+                tools.checked.store(true, Relaxed);
+            }
+        }
     }
 
     /// Notify once for a pending batch on this launch. Never claim a letter.
@@ -83,13 +102,7 @@ impl Journal {
 
     /// Only supported agents with authenticated mailbox tools can receive mail.
     pub(crate) fn accepts_agent_mail(&self) -> bool {
-        self.has_tools()
-            && self.session.cli.as_ref().is_some_and(|cli| {
-                matches!(
-                    cli.provider,
-                    togle_session::Provider::Codex | togle_session::Provider::Claude
-                )
-            })
+        self.mailbox().accepts()
     }
 
     /// An authenticated agent may fetch mail during its own turn. Never

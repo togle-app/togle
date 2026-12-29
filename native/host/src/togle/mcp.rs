@@ -94,6 +94,7 @@ fn serve(
 ) -> std::io::Result<()> {
     let output = Mutex::new(output);
     let running = Running::default();
+    let mut announced = false;
     let over = AtomicBool::new(false);
     let write = |message: Value| -> std::io::Result<()> {
         let mut output = output.lock().unwrap();
@@ -125,7 +126,15 @@ fn serve(
                 Err(_) => Some(failed(Value::Null, -32700, "This is not JSON.")),
                 Ok(request) => match take(request, &running) {
                     Taken::Nothing => None,
-                    Taken::Answer(answer) => Some(answer),
+                    Taken::Answer(answer) => {
+                        // Discovery proves a client reached this bridge with this
+                        // launch's key. It neither checks mail nor starts a turn.
+                        if !announced && answer["result"]["tools"].is_array() {
+                            announced =
+                                matches!(ask(Call::MailboxReady {}), Ok(Answer::MailboxReady));
+                        }
+                        Some(answer)
+                    }
                     Taken::Call { id, call, stopped } => {
                         let (write, running, over) = (&write, &running, &over);
                         scope.spawn(move || {
@@ -359,7 +368,7 @@ fn told(answer: Answer) -> Value {
             "recovered": entry,
             "note": "This response may already have been seen. Check prior work before acting. Confirm the ID after reading or reply to it."
         }),
-        Answer::Wait { .. } | Answer::Refused { .. } => Value::Null,
+        Answer::MailboxReady | Answer::Wait { .. } | Answer::Refused { .. } => Value::Null,
     }
 }
 
@@ -398,7 +407,7 @@ fn tools() -> Vec<Value> {
     vec![
         tool(
             "list_sessions",
-            "Lists ordinary workspace agents here and on paired computers. Use the session id to address the right agent. Check can_reply for message tools. When mailbox_only is true, an idle agent will not wake automatically. It must call check_messages to receive mail. Private chat history is separate and requires can_read_progress.",
+            "Lists ordinary workspace agents here and on paired computers. Use the session id to address the right agent. Only may=send accepts messages. Registered means the client has yet to connect. Checked means it has run check_messages this launch. When mailbox_only is true, an idle agent will not wake automatically. It must call check_messages to receive mail. Private chat history is separate and requires can_read_progress.",
             false,
             json!({}),
             &[],
@@ -516,7 +525,10 @@ mod tests {
             "not json",
             r#"{"jsonrpc":"2.0","id":5,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
         ];
-        let answers = talk(&lines.join("\n"), &|_| panic!("Nobody calls"));
+        let answers = talk(&lines.join("\n"), &|call| {
+            assert!(matches!(call, Call::MailboxReady {}));
+            Ok(Answer::MailboxReady)
+        });
         assert_eq!(answers.len(), 6);
         assert_eq!(answers[0]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(answers[1]["id"], "two");

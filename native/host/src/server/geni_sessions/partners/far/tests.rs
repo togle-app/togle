@@ -564,6 +564,32 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     assert_eq!(pair.list(one), (1, Vec::new()));
     let list = seen(&mut pair.here, one);
     assert!(list[0].can_reply && list[0].mailbox_only && !list[0].can_read_progress);
+    // A legacy directory may say "send" even when no authenticated
+    // mailbox exists. Never let that authorize terminal input.
+    let slot = (one, laptop().to_owned());
+    let saved = pair.here.host.leading.partners.far.seen[&slot].clone();
+    for legacy in [true, false] {
+        let mut old = saved.clone();
+        if legacy {
+            old.1[0].mailbox = Default::default();
+        } else {
+            old.1[0].mailbox_only = false;
+        }
+        pair.here
+            .host
+            .leading
+            .partners
+            .far
+            .seen
+            .insert(slot.clone(), old);
+        let peer = &seen(&mut pair.here, one)[0];
+        assert!(!peer.can_reply && peer.may.is_none());
+        assert_eq!(
+            no(pair.send(one, two, "Review these tests", "workspace")),
+            super::super::NO_INBOX
+        );
+    }
+    pair.here.host.leading.partners.far.seen.insert(slot, saved);
     let request = gone(pair.send(one, two, "Review these tests", "workspace"));
     pair.until("workspace mailbox", |pair| {
         pair.hurry();
@@ -639,7 +665,7 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     });
     assert_eq!(pair.list(one), (1, Vec::new()));
     let sessions = seen(&mut pair.here, one);
-    assert_eq!(sessions[0].may, Right::Send);
+    assert_eq!(sessions[0].may, Some(Right::Send));
     assert_ne!(sessions[0].state, "offline");
     let read = Call::ReadProgress {
         session: name(&key(laptop(), two)),
