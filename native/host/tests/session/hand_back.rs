@@ -118,10 +118,8 @@ pub(super) fn verify(
         }
     };
     wait_for(&mut *writer, "Ctrl+]")?;
-    assert!(matches!(
-        client.call(Action::Acquire { session })?,
-        Reply::Error(_)
-    ));
+    // Ordinary typing stays open to concurrent clients; hand-back attach remains exclusive.
+    assert!(matches!(client.call(claim())?, Reply::Error(_)));
     assert!(matches!(
         client.call(Action::HandBackAgent { session, pid })?,
         Reply::Error(_)

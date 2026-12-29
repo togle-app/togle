@@ -182,7 +182,7 @@ impl Host {
             let same = |program: &AgentProgram| program.id == id;
             if state.process.session.program.as_ref().is_some_and(same) && !state.process.ended() {
                 state.process.stop()?;
-                state.entry.hold().owner = None;
+                state.entry.hold().clear_all();
             }
         }
         Ok(())

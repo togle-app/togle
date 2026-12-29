@@ -1338,7 +1338,11 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
     });
     assert!(matches!(
         observer.call(Action::Acquire { session: id }).unwrap(),
-        Reply::Error(_)
+        Reply::Acquired { next_input: 1 }
+    ));
+    assert!(matches!(
+        observer.call(Action::Release { session: id }).unwrap(),
+        Reply::Ok
     ));
     assert!(matches!(
         observer.call(Action::Shutdown).unwrap(),

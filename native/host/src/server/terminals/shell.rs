@@ -82,7 +82,7 @@ impl Terminals {
         // Another window can be about to type here.
         let hold = hold.lock().unwrap();
         ensure!(
-            hold.owner.is_none_or(|owner| Some(owner) == client),
+            !hold.has_other_local_viewer_opt(client),
             "Another window types in this terminal."
         );
         command.line.type_words(command.revision, command.words)

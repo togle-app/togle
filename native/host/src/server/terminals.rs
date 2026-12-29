@@ -14,7 +14,7 @@ use crate::{
 };
 use anyhow::{Context, ensure};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, RwLock},
     time::{Duration, Instant},
@@ -23,6 +23,61 @@ use togle_session::{Action, INPUT_BYTES, Provider};
 
 /// How long a departed viewer's size remains the main size before falling back.
 pub(crate) const DEPARTURE_GRACE: Duration = Duration::from_secs(120);
+
+/// How long an incomplete bracketed paste holds the writer gate before expiring.
+pub(crate) const PASTE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WriterId {
+    Local(u64),
+    #[cfg(feature = "reach-setup")]
+    Paired(String),
+}
+
+struct ActivePaste {
+    writer: WriterId,
+    since: Instant,
+    tail: Vec<u8>,
+}
+
+/// Another writer currently holds an open bracketed paste.
+#[derive(Debug)]
+pub(crate) struct WriterBusy;
+
+impl std::fmt::Display for WriterBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Another device is finishing a paste")
+    }
+}
+
+impl std::error::Error for WriterBusy {}
+
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// Scans `[tail, bytes]` sequentially for bracketed paste start/end markers,
+/// returning `(still_in_paste, next_tail)`.
+fn update_paste_buffer(mut in_paste: bool, tail: &[u8], bytes: &[u8]) -> (bool, Vec<u8>) {
+    let mut combined = Vec::with_capacity(tail.len() + bytes.len());
+    combined.extend_from_slice(tail);
+    combined.extend_from_slice(bytes);
+    let mut i = 0;
+    while i + PASTE_START.len() <= combined.len() {
+        let window = &combined[i..i + PASTE_START.len()];
+        if window == PASTE_START {
+            in_paste = true;
+            i += PASTE_START.len();
+        } else if window == PASTE_END {
+            in_paste = false;
+            i += PASTE_END.len();
+        } else {
+            i += 1;
+        }
+    }
+    let keep = (PASTE_START.len() - 1).min(combined.len());
+    let next_tail = combined[combined.len() - keep..].to_vec();
+    (in_paste, next_tail)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ViewerKey {
@@ -54,11 +109,20 @@ fn is_expired(grid: &ViewerGrid, now: Instant) -> bool {
         .is_some_and(|at| now.saturating_duration_since(at) >= DEPARTURE_GRACE)
 }
 
-/// Who types into a terminal, and the number of its next keys.
+/// Who views or types into a terminal, per-client input sequences, and active paste framing.
 #[derive(Default)]
 pub(crate) struct Hold {
-    pub owner: Option<u64>,
-    pub next_input: u64,
+    /// Local desktop clients actively holding or viewing this session.
+    local_viewers: BTreeSet<u64>,
+    /// Paired device IDs with an open lease on this session.
+    #[cfg(feature = "reach-setup")]
+    paired_viewers: BTreeSet<String>,
+    /// Per-client next expected input sequence for acquired local clients.
+    local_writers: BTreeMap<u64, u64>,
+    /// Monotonic count of accepted writes (local + paired).
+    total_inputs: u64,
+    /// Writer currently inside an unclosed bracketed paste (`\x1b[200~`..`\x1b[201~`).
+    active_paste: Option<ActivePaste>,
     /// Preferred grids of viewing devices, keyed by viewer identity.
     /// The main size is always one device's exact `(cols, rows)`.
     grids: BTreeMap<ViewerKey, ViewerGrid>,
@@ -136,6 +200,7 @@ impl Hold {
     #[cfg(feature = "reach-setup")]
     pub fn remove_paired_grid(&mut self, device: &str) {
         self.grids.remove(&ViewerKey::Paired(device.to_owned()));
+        self.paired_viewers.remove(device);
     }
 
     #[cfg(feature = "reach-setup")]
@@ -144,6 +209,8 @@ impl Hold {
         active_devices: &std::collections::BTreeSet<&str>,
         now: Instant,
     ) {
+        self.paired_viewers
+            .retain(|device| active_devices.contains(device.as_str()));
         for (key, grid) in &mut self.grids {
             if let ViewerKey::Paired(device) = key
                 && grid.left_at.is_none()
@@ -204,18 +271,136 @@ impl Hold {
         sizes
     }
 
-    /// Only one window at a time holds the keys.
+    pub fn add_local_viewer(&mut self, client: u64) {
+        self.local_viewers.insert(client);
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub fn add_paired_viewer(&mut self, device: &str) {
+        self.paired_viewers.insert(device.to_owned());
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub fn remove_paired_viewer(&mut self, device: &str) {
+        self.paired_viewers.remove(device);
+    }
+
+    pub fn has_viewers(&self) -> bool {
+        #[cfg(feature = "reach-setup")]
+        if !self.paired_viewers.is_empty() {
+            return true;
+        }
+        !self.local_viewers.is_empty()
+    }
+
+    pub fn has_local_viewers(&self) -> bool {
+        !self.local_viewers.is_empty()
+    }
+
+    pub fn has_other_local_viewer(&self, client: u64) -> bool {
+        self.local_viewers.iter().any(|&id| id != client)
+    }
+
+    pub fn has_other_local_viewer_opt(&self, client: Option<u64>) -> bool {
+        self.local_viewers.iter().any(|&id| Some(id) != client)
+    }
+
+    pub fn has_typed(&self) -> bool {
+        self.total_inputs > 0
+    }
+
+    pub fn next_input_for(&self, client: u64) -> Option<u64> {
+        self.local_writers.get(&client).copied()
+    }
+
+    pub fn advance_if(&mut self, client: u64, sequence: u64) {
+        if let Some(next) = self.local_writers.get_mut(&client)
+            && *next == sequence
+        {
+            *next += 1;
+            self.total_inputs += 1;
+        }
+    }
+
+    pub fn clear_all(&mut self) {
+        self.local_viewers.clear();
+        #[cfg(feature = "reach-setup")]
+        self.paired_viewers.clear();
+        self.local_writers.clear();
+        self.active_paste = None;
+    }
+
+    pub fn disconnect_local(&mut self, client: u64, now: Instant) {
+        self.local_viewers.remove(&client);
+        self.local_writers.remove(&client);
+        self.clear_paste_for(&WriterId::Local(client));
+        self.leave_local_grid_at(client, now);
+    }
+
+    pub fn can_write(&mut self, writer: &WriterId, now: Instant) -> bool {
+        if let Some(paste) = &self.active_paste
+            && now.saturating_duration_since(paste.since) >= PASTE_LOCK_TIMEOUT
+        {
+            self.active_paste = None;
+        }
+        self.active_paste
+            .as_ref()
+            .is_none_or(|paste| &paste.writer == writer)
+    }
+
+    pub fn record_write(&mut self, writer: WriterId, bytes: &[u8], now: Instant) {
+        self.total_inputs += 1;
+        let (in_paste, tail, since) = match &self.active_paste {
+            Some(paste) if paste.writer == writer => (true, paste.tail.as_slice(), paste.since),
+            _ => (false, &[][..], now),
+        };
+        let (still_in_paste, next_tail) = update_paste_buffer(in_paste, tail, bytes);
+        if still_in_paste {
+            self.active_paste = Some(ActivePaste {
+                writer,
+                since,
+                tail: next_tail,
+            });
+        } else if self
+            .active_paste
+            .as_ref()
+            .is_some_and(|paste| paste.writer == writer)
+        {
+            self.active_paste = None;
+        }
+    }
+
+    pub fn clear_paste_for(&mut self, writer: &WriterId) {
+        if self
+            .active_paste
+            .as_ref()
+            .is_some_and(|paste| &paste.writer == writer)
+        {
+            self.active_paste = None;
+        }
+    }
+
+    /// Any window can acquire input with its own sequence counter.
     pub fn take(&mut self, client: u64) -> Result<u64> {
+        self.local_viewers.insert(client);
+        Ok(*self.local_writers.entry(client).or_insert(self.total_inputs))
+    }
+
+    pub fn release(&mut self, client: u64) -> Result<()> {
         ensure!(
-            self.owner.is_none() || self.owner == Some(client),
-            "Another client holds input"
+            self.local_writers.remove(&client).is_some(),
+            "Acquire terminal input first"
         );
-        self.owner = Some(client);
-        Ok(self.next_input)
+        self.local_viewers.remove(&client);
+        self.clear_paste_for(&WriterId::Local(client));
+        Ok(())
     }
 
     pub fn check(&self, client: u64) -> Result<()> {
-        ensure!(self.owner == Some(client), "Acquire terminal input first");
+        ensure!(
+            self.local_writers.contains_key(&client),
+            "Acquire terminal input first"
+        );
         Ok(())
     }
 
@@ -229,13 +414,22 @@ impl Hold {
         send: impl FnOnce(Vec<u8>) -> Result<Option<String>>,
     ) -> Result<Reply> {
         self.check(client)?;
-        ensure!(sequence == self.next_input, "Stale or out-of-order input");
+        ensure!(
+            self.local_writers.get(&client) == Some(&sequence),
+            "Stale or out-of-order input"
+        );
         ensure!(
             !bytes.is_empty() && bytes.len() <= INPUT_BYTES,
             "Invalid terminal input length"
         );
-        let notice = send(bytes)?;
-        self.next_input += 1;
+        let now = Instant::now();
+        let writer = WriterId::Local(client);
+        ensure!(self.can_write(&writer, now), WriterBusy);
+        let notice = send(bytes.clone())?;
+        if let Some(next) = self.local_writers.get_mut(&client) {
+            *next += 1;
+        }
+        self.record_write(writer, &bytes, Instant::now());
         Ok(notice.map_or(Reply::Queued, Reply::InputNotice))
     }
 }
@@ -474,11 +668,7 @@ impl Terminals {
                 taken.map(|next_input| Reply::Acquired { next_input })
             }
             Action::Release { .. } => {
-                let mut hold = row.hold.lock().unwrap();
-                hold.check(client).map(|()| {
-                    hold.owner = None;
-                    Reply::Ok
-                })
+                row.hold.lock().unwrap().release(client).map(|()| Reply::Ok)
             }
             Action::Resize { cols, rows, .. } => {
                 let target = {
@@ -523,6 +713,8 @@ impl Terminals {
         bytes: &[u8],
     ) -> Option<Result<Reply>> {
         let mut look = None;
+        let started = Instant::now();
+        let wait_limit = patience().min(PASTE_LOCK_TIMEOUT);
         loop {
             // The read guard prevents a shutdown or replacement during a write.
             let rows = self.rows.read().unwrap();
@@ -539,6 +731,15 @@ impl Terminals {
                     let line = row.line.clone();
                     drop(rows);
                     look = Some(line.look(agent, look));
+                    continue;
+                }
+                (Err(error), _)
+                    if (error.is::<WriterBusy>()
+                        || error.is::<crate::process::InputFull>())
+                        && started.elapsed() < wait_limit =>
+                {
+                    drop(rows);
+                    std::thread::sleep(Duration::from_millis(10));
                     continue;
                 }
                 (Ok(_), _) if bytes.contains(&b'\r') => {
@@ -599,30 +800,39 @@ mod tests {
         refused(ask(&terminals, 1, input(0, "a")), "Acquire terminal input");
         let take = |client| ask(&terminals, client, Action::Acquire { session });
         assert!(matches!(take(1)?, Reply::Acquired { next_input: 0 }));
-        refused(take(2), "Another client holds input");
-        refused(ask(&terminals, 2, input(0, "a")), "Acquire terminal input");
+        // A second local client can acquire concurrently with its own sequence.
+        assert!(matches!(take(2)?, Reply::Acquired { next_input: 0 }));
         assert!(matches!(ask(&terminals, 1, input(0, "a"))?, Reply::Queued));
         refused(ask(&terminals, 1, input(0, "a")), "out-of-order");
         refused(ask(&terminals, 1, input(1, "")), "input length");
         assert!(matches!(ask(&terminals, 1, input(1, "b"))?, Reply::Queued));
+        // Client 2 uses its own independent sequence counter starting at 0.
+        assert!(matches!(ask(&terminals, 2, input(0, "x"))?, Reply::Queued));
         let resize = |cols| Action::Resize {
             session,
             cols,
             rows: 30,
             force: false,
         };
-        refused(ask(&terminals, 2, resize(90)), "Acquire terminal input");
+        refused(ask(&terminals, 3, resize(90)), "Acquire terminal input");
         refused(ask(&terminals, 1, resize(0)), "dimensions");
         assert!(matches!(ask(&terminals, 1, resize(90))?, Reply::Ok));
-        // The session table sees the same owner and the same number.
+        // Releasing client 1 leaves client 2 active with its own sequence.
         let hold = entry.hold();
-        assert_eq!((hold.owner, hold.next_input), (Some(1), 2));
+        assert_eq!(hold.next_input_for(1), Some(2));
+        assert_eq!(hold.next_input_for(2), Some(1));
+        assert!(hold.has_local_viewers());
         drop(hold);
         let release = || Action::Release { session };
-        refused(ask(&terminals, 2, release()), "Acquire terminal input");
+        refused(ask(&terminals, 3, release()), "Acquire terminal input");
         ask(&terminals, 1, release())?;
-        assert!(matches!(take(2)?, Reply::Acquired { next_input: 2 }));
         refused(ask(&terminals, 1, input(2, "c")), "Acquire terminal input");
+        assert!(matches!(ask(&terminals, 2, input(1, "y"))?, Reply::Queued));
+        assert!(entry.hold().has_local_viewers());
+        ask(&terminals, 2, release())?;
+        assert!(!entry.hold().has_local_viewers());
+        // A newly acquiring client starts from total_inputs (4).
+        assert!(matches!(take(3)?, Reply::Acquired { next_input: 4 }));
         Ok(())
     }
 
@@ -636,7 +846,7 @@ mod tests {
         let new = terminals.enter(&second, None);
         old.hold().take(1)?;
         drop(old);
-        assert_eq!(new.hold().owner, None);
+        assert!(!new.hold().has_viewers());
         let input = || Action::Input {
             session,
             sequence: 0,
@@ -712,7 +922,7 @@ mod tests {
                 Reply::Queued
             ));
             drop(terminals.enter(&shell, None));
-            assert_eq!(entry.hold().owner, Some(1));
+            assert!(entry.hold().has_local_viewers());
             // The next key can't overtake the one that waits.
             let early = ask(&terminals, 1, keys(7, 1, b"b")).unwrap_err();
             assert!(early.to_string().contains("out-of-order"), "{early}");
@@ -746,7 +956,7 @@ mod tests {
                 }
                 key.join().unwrap()
             })?;
-            assert_eq!(entry.hold().next_input, 1);
+            assert_eq!(entry.hold().next_input_for(1), Some(1));
             Ok((reply, agent.typed()))
         };
         let goes = |shown: &[(&str, bool)]| -> Result<()> {
@@ -802,7 +1012,7 @@ mod tests {
                 Ok(waits.join().unwrap())
             })?;
             assert!(agent.typed().is_empty());
-            assert_eq!(entry.hold().next_input, 0);
+            assert!(!entry.hold().has_typed());
             Ok(reply)
         };
         let refused = |reply: Option<Result<Reply>>| {
@@ -811,7 +1021,9 @@ mod tests {
         };
         // The host decides now, because it ends or an update came.
         assert!(wait(&|terminals, _| terminals.close(true))?.is_none());
-        refused(wait(&|_, entry| entry.hold().owner = None)?);
+        refused(wait(&|_, entry| {
+            let _ = entry.hold().release(1);
+        })?);
         // A program that started again under this number has other keys.
         let next = terminal(7)?;
         let started = Mutex::new(None);
@@ -836,7 +1048,7 @@ mod tests {
         };
         std::fs::write(&gate, b"staged")?;
         assert!(terminals.answer(1, &mut input).is_none());
-        assert_eq!(entry.hold().next_input, 0);
+        assert_eq!(entry.hold().next_input_for(1), Some(0));
         std::fs::remove_file(gate)?;
         assert!(matches!(ask(&terminals, 1, input)?, Reply::Queued));
         Ok(())
@@ -992,6 +1204,81 @@ mod tests {
         ));
         #[cfg(not(feature = "reach-setup"))]
         assert!(entry.hold().target_size().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn multi_client_sequences_and_atomic_bracketed_paste_never_interleave() -> Result<()> {
+        let terminals = Terminals::default();
+        let mut process = terminal(7)?;
+        let typed = process.draws_with(Renderer::drawn(Arc::new(Mutex::new(screen("")))));
+        let entry = terminals.enter(&process, None);
+        assert!(matches!(
+            ask(&terminals, 1, Action::Acquire { session: 7 })?,
+            Reply::Acquired { next_input: 0 }
+        ));
+        assert!(matches!(
+            ask(&terminals, 2, Action::Acquire { session: 7 })?,
+            Reply::Acquired { next_input: 0 }
+        ));
+        // Client 1 opens a bracketed paste without closing it yet.
+        assert!(matches!(
+            ask(&terminals, 1, keys(7, 0, b"\x1b[200~hello "))?,
+            Reply::Queued
+        ));
+        let (started_tx, started_rx) = mpsc::channel();
+        let result = thread::scope(|scope| -> Result<()> {
+            let other = scope.spawn(|| {
+                let _ = started_tx.send(());
+                ask(&terminals, 2, keys(7, 0, b"X"))
+            });
+            started_rx.recv()?;
+            thread::sleep(Duration::from_millis(30));
+            // Client 2 must wait while client 1 finishes its paste.
+            assert_eq!(typed.try_iter().flatten().collect::<Vec<_>>(), b"\x1b[200~hello ");
+            assert!(matches!(
+                ask(&terminals, 1, keys(7, 1, b"world\x1b[201~"))?,
+                Reply::Queued
+            ));
+            assert!(matches!(other.join().unwrap()?, Reply::Queued));
+            Ok(())
+        });
+        result?;
+        let got: Vec<u8> = typed.try_iter().flatten().collect();
+        assert_eq!(got, b"world\x1b[201~X");
+        assert_eq!(entry.hold().next_input_for(1), Some(2));
+        assert_eq!(entry.hold().next_input_for(2), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn active_viewers_prevent_reaping_until_all_local_and_paired_leave() -> Result<()> {
+        let now = Instant::now();
+        let mut hold = Hold::default();
+        assert!(!hold.has_viewers());
+        hold.take(1)?;
+        hold.take(2)?;
+        assert!(hold.has_viewers());
+        hold.release(1)?;
+        assert!(hold.has_viewers());
+        #[cfg(feature = "reach-setup")]
+        {
+            hold.add_paired_viewer("phone-1");
+            assert!(hold.has_viewers());
+            hold.disconnect_local(2, now);
+            assert!(hold.has_viewers(), "paired viewer still open");
+            hold.remove_paired_viewer("phone-1");
+            assert!(!hold.has_viewers());
+            hold.add_paired_viewer("pc-2");
+            let active = std::collections::BTreeSet::new();
+            hold.reconcile_paired(&active, now);
+            assert!(!hold.has_viewers());
+        }
+        #[cfg(not(feature = "reach-setup"))]
+        {
+            hold.disconnect_local(2, now);
+            assert!(!hold.has_viewers());
+        }
         Ok(())
     }
 }

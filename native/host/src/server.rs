@@ -76,7 +76,7 @@ mod subjects;
 mod table;
 #[cfg(all(feature = "geni-api", feature = "reach-setup"))]
 mod task_launch;
-mod terminals;
+pub(crate) mod terminals;
 mod turns;
 mod unused;
 mod window;
@@ -1776,13 +1776,13 @@ impl Host {
                     "The host executable is unavailable"
                 );
                 let state = self.claimable(session, client, Some(pid))?;
-                state.entry.hold().owner = None;
+                let _ = state.entry.hold().release(client);
                 Ok(Reply::AttachProgram(program))
             }
             Action::AttachAgent { session, pid } => self.acquire(session, client, Some(pid)),
             Action::Acquire { session } => self.acquire(session, client, None),
             Action::Release { session } => {
-                self.writer(session, client)?.entry.hold().owner = None;
+                self.session(session)?.entry.hold().release(client)?;
                 Ok(Reply::Ok)
             }
             Action::Input {
@@ -1885,16 +1885,15 @@ impl Host {
     fn stop_terminal(&mut self, session: u64) -> Result<Reply> {
         let state = self.session(session)?;
         state.process.stop()?;
-        state.entry.hold().owner = None;
+        state.entry.hold().clear_all();
         Ok(Reply::Ok)
     }
 
     fn check_update_terminal(&self, state: &SessionState, client: u64) -> Result<()> {
         let session = state.process.session.id;
         self.ensure_job_idle(session)?;
-        let owner = state.entry.hold().owner;
         anyhow::ensure!(
-            owner.is_none_or(|owner| owner == client),
+            !state.entry.hold().has_other_local_viewer(client),
             "Another window holds terminal input"
         );
         #[cfg(feature = "reach-setup")]
@@ -3756,10 +3755,7 @@ pub fn serve(path: &Path) -> io::Result<()> {
                     for session in state.sessions.values() {
                         let others = {
                             let mut hold = session.entry.hold();
-                            if hold.owner == Some(client) {
-                                hold.owner = None;
-                            }
-                            hold.leave_local_grid_at(client, now);
+                            hold.disconnect_local(client, now);
                             hold.other_sizes_at(now)
                         };
                         session.process.set_other_sizes(others);

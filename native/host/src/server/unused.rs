@@ -32,7 +32,7 @@ impl Host {
         let mut unused: Vec<_> = self
             .sessions
             .iter()
-            .filter(|(_, state)| state.resumed && state.entry.hold().owner.is_none())
+            .filter(|(_, state)| state.resumed && !state.entry.hold().has_viewers())
             .filter_map(|(&id, state)| Some((id, state.process.unused_for()?)))
             .filter(|(id, left)| *left >= LOOKING && self.rests(*id))
             .collect();
@@ -54,7 +54,7 @@ impl Host {
         for id in over(&self.unused()) {
             // Someone can open it while the others are looked at.
             let state = self.sessions.get(&id);
-            if state.is_some_and(|state| state.entry.hold().owner.is_none()) {
+            if state.is_some_and(|state| !state.entry.hold().has_viewers()) {
                 let _ = self.stop_terminal(id);
             }
         }

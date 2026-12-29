@@ -28,12 +28,11 @@ impl Host {
                 row.pid == pid && (row.agent_item() || row.account_agent) && row.cli.is_some(),
                 "The agent terminal changed. Choose Hand back again."
             );
+            anyhow::ensure!(
+                !state.entry.hold().has_other_local_viewer(client),
+                "Another client holds input"
+            );
         }
-        let owner = state.entry.hold().owner;
-        anyhow::ensure!(
-            owner.is_none_or(|owner| owner == client),
-            "Another client holds input"
-        );
         Ok(state)
     }
 
@@ -352,7 +351,15 @@ mod tests {
 
         /// Someone at this computer takes the terminal, or lets go of it.
         fn taken(&self, owner: Option<u64>) {
-            self.host.sessions[&7].entry.hold().owner = owner;
+            let mut hold = self.host.sessions[&7].entry.hold();
+            match owner {
+                Some(client) => {
+                    let _ = hold.take(client);
+                }
+                None => {
+                    let _ = hold.release(1);
+                }
+            }
         }
     }
 
@@ -594,10 +601,10 @@ mod tests {
                 assert!(active.shows(&shell.host.sessions[&7].process));
             }
             shell.taken(Some(1));
-            let mut refused = types(&mut viewer, "x")?;
-            refused.request["size"] = json!({"cols":123,"rows":40});
-            assert_eq!(shell.hands(&refused)?.context("Refusal")?["code"], "in-use");
-            assert!(viewer.turned_away(&refused.id));
+            let mut also_typed = types(&mut viewer, "x")?;
+            also_typed.request["size"] = keep.request["size"].clone();
+            assert_eq!(shell.hands(&also_typed)?, None);
+            assert_eq!(typed.try_recv()?, b"x");
             assert!(active.shows(&shell.host.sessions[&7].process));
             // Registering a smaller local desktop grid never shrinks below the sticky paired grid.
             let local_size = |force| Action::Resize {
@@ -614,14 +621,19 @@ mod tests {
             assert_eq!(typed.try_recv()?, b"a");
             assert!(active.shows(&shell.host.sessions[&7].process));
             shell.taken(Some(1));
+            let base = shell.host.sessions[&7]
+                .entry
+                .hold()
+                .next_input_for(1)
+                .context("local sequence")?;
             shell.host.request(1, local_size(false))?;
             assert!(active.shows(&shell.host.sessions[&7].process));
-            for (sequence, input) in ["\x1b[A", "z"].into_iter().enumerate() {
+            for (offset, input) in ["\x1b[A", "z"].into_iter().enumerate() {
                 shell.host.request(
                     1,
                     Action::Input {
                         session: 7,
-                        sequence: sequence as u64,
+                        sequence: base + offset as u64,
                         bytes: input.as_bytes().to_vec(),
                     },
                 )?;
@@ -661,14 +673,25 @@ mod tests {
     #[test]
     fn keys_that_a_relay_held_back_stay_refused() -> Result<()> {
         let mut shell = Followed::new()?;
+        let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+        let typed = state.process.draws_with(Renderer::unchanged());
+        while state.process.send(b"x".to_vec()).is_ok() {}
         let lease = shell.follow(true)?;
-        let mut phone = LiveTerminal::new(lease, 1, true, Instant::now());
+        let mut phone = LiveTerminal::new(lease.clone(), 1, true, Instant::now());
         let command = types(&mut phone, "del notes.txt")?;
         let late = types(&mut phone, "\r")?;
-        shell.taken(Some(1));
-        let refusal = shell.hands(&command)?.context("Someone types there")?;
+        assert_eq!(shell.hands(&command)?, None);
+        shell
+            .host
+            .device_terminals
+            .keep_keys(&lease, Duration::ZERO);
+        let refusal = shell
+            .hears()?
+            .into_iter()
+            .find(|n| n["code"] == "in-use")
+            .context("Burst should expire while queue is full")?;
         assert_eq!(refusal["code"], "in-use");
-        shell.taken(None);
+        while typed.try_recv().is_ok() {}
         assert!(phone.turned_away(&command.id));
         let next = types(&mut phone, "dir")?;
         assert_eq!(shell.hands(&next)?, None);
@@ -707,19 +730,31 @@ mod tests {
     #[test]
     fn a_refusal_ends_the_view_of_an_earlier_viewer_and_says_why() -> Result<()> {
         let mut shell = Followed::new()?;
+        let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+        let typed = state.process.draws_with(Renderer::unchanged());
         let lease = shell.follow(false)?;
-        let mut phone = LiveTerminal::new(lease, 1, false, Instant::now());
+        let mut phone = LiveTerminal::new(lease.clone(), 1, false, Instant::now());
         let first = types(&mut phone, "di")?;
         let second = types(&mut phone, "r")?;
         let third = types(&mut phone, "\r")?;
         assert_eq!(shell.hands(&first)?, None);
-        shell.taken(Some(1));
-        let refusal = shell.hands(&second)?.context("Someone types there")?;
-        assert_eq!(refusal["code"], "update");
+        // Fill the PTY input channel and expire the queued burst to trigger a refusal.
+        let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+        while state.process.send(b"x".to_vec()).is_ok() {}
+        assert_eq!(shell.hands(&second)?, None);
+        shell
+            .host
+            .device_terminals
+            .keep_keys(&lease, Duration::ZERO);
+        let notes = shell.hears()?;
+        let refusal = notes
+            .iter()
+            .find(|n| n["code"] == "update")
+            .context("Earlier viewer must hear update refusal")?;
         let words = refusal["error"].as_str().unwrap_or_default();
         assert!(words.contains("Update Togle here"), "{words}");
         // Nothing that it sent before can go in any more.
-        shell.taken(None);
+        while typed.try_recv().is_ok() {}
         let refusal = shell.hands(&third)?.context("The view ended")?;
         assert!(refusal["error"].is_string());
         Ok(())
@@ -844,6 +879,82 @@ mod tests {
             phone_only.host.sessions[&7].entry.hold().target_size(),
             Some((190, 45))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn phone_and_pc_type_alternately_without_in_use_and_paste_stays_atomic() -> Result<()> {
+        let mut shell = Followed::paired(DeviceKind::Phone)?;
+        let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+        let typed = state.process.draws_with(shows("\nready"));
+        let lease = shell.follow(true)?;
+        let mut phone = LiveTerminal::new(lease.clone(), 0, true, Instant::now());
+        shell
+            .host
+            .request(1, togle_session::Action::Acquire { session: 7 })?;
+        // Phone and PC alternate typing with zero "in-use" refusals.
+        assert_eq!(shell.hands(&types(&mut phone, "p1")?)?, None);
+        assert_eq!(typed.try_recv()?, b"p1");
+        shell.host.request(
+            1,
+            togle_session::Action::Input {
+                session: 7,
+                sequence: 0,
+                bytes: b"c1".to_vec(),
+            },
+        )?;
+        assert_eq!(typed.try_recv()?, b"c1");
+        assert_eq!(shell.hands(&types(&mut phone, "p2")?)?, None);
+        assert_eq!(typed.try_recv()?, b"p2");
+
+        // Local PC starts a split bracketed paste; phone input waits cleanly and
+        // lands strictly after the closing marker with zero refusal.
+        shell.host.request(
+            1,
+            togle_session::Action::Input {
+                session: 7,
+                sequence: 1,
+                bytes: b"\x1b[200~part1 ".to_vec(),
+            },
+        )?;
+        assert_eq!(typed.try_recv()?, b"\x1b[200~part1 ");
+        assert_eq!(shell.hands(&types(&mut phone, "Y")?)?, None);
+        assert!(typed.try_recv().is_err(), "phone must wait for paste end");
+        shell.host.request(
+            1,
+            togle_session::Action::Input {
+                session: 7,
+                sequence: 2,
+                bytes: b"part2\x1b[201~".to_vec(),
+            },
+        )?;
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !out.ends_with(b"Y") {
+            let _ = shell.hears()?;
+            while let Ok(chunk) = typed.try_recv() {
+                out.extend_from_slice(&chunk);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(out, b"part2\x1b[201~Y");
+        Ok(())
+    }
+
+    #[test]
+    fn paired_viewer_prevents_unused_and_ended_cleanup() -> Result<()> {
+        let shell = Followed::paired(DeviceKind::Phone)?;
+        shell.host.sessions[&7]
+            .entry
+            .hold()
+            .add_paired_viewer(&shell.phone);
+        assert!(shell.host.sessions[&7].entry.hold().has_viewers());
+        assert!(!shell.host.rests_for_good(7, false));
+        shell.host.sessions[&7]
+            .entry
+            .hold()
+            .remove_paired_viewer(&shell.phone);
+        assert!(!shell.host.sessions[&7].entry.hold().has_viewers());
         Ok(())
     }
 }

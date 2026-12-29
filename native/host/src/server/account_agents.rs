@@ -484,7 +484,7 @@ impl Host {
         if state.process.ended() {
             return true;
         }
-        let seen = || state.process.looked_within(LOOKING) || state.entry.hold().owner.is_some();
+        let seen = || state.process.looked_within(LOOKING) || state.entry.hold().has_viewers();
         if !asked && seen() {
             return false;
         }

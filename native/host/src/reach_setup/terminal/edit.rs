@@ -147,7 +147,7 @@ impl Terminals {
                     STALE
                 );
                 ensure!(
-                    child.entry.hold().owner.is_none(),
+                    !child.entry.hold().has_local_viewers(),
                     "This terminal is in use on its computer"
                 );
                 Edit::Close(id)

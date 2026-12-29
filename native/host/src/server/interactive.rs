@@ -116,7 +116,8 @@ pub(super) fn finish(
         host.admit(false)?;
         let state = host.writer(session, client)?;
         ensure!(
-            state.entry.hold().next_input == sequence && state.process.session.pid == pid,
+            state.entry.hold().next_input_for(client) == Some(sequence)
+                && state.process.session.pid == pid,
             "The agent terminal changed. Review the current session."
         );
         ensure!(
@@ -131,9 +132,7 @@ pub(super) fn finish(
     outgoing.finish()?;
     let mut hold = keys.lock().unwrap();
     // Someone else can have the terminal by now, with numbers of its own.
-    if hold.owner == Some(client) && hold.next_input == sequence {
-        hold.next_input += 1;
-    }
+    hold.advance_if(client, sequence);
     Ok(Reply::Queued)
 }
 
@@ -292,7 +291,7 @@ fn an_agent_finishes_beside_the_table_and_starts_again_only_after_that() -> Resu
             if other {
                 let table = host.lock().unwrap();
                 let mut hold = table.sessions[&7].entry.hold();
-                hold.owner = None;
+                let _ = hold.release(1);
                 hold.take(2)?;
             }
             drop(held);
@@ -301,8 +300,11 @@ fn an_agent_finishes_beside_the_table_and_starts_again_only_after_that() -> Resu
             Ok(())
         })?;
         assert_eq!(line.ended(), ends);
-        let next = host.lock().unwrap().sessions[&7].entry.hold().next_input;
-        assert_eq!(next, u64::from(!ends && !other));
+        let next = host.lock().unwrap().sessions[&7]
+            .entry
+            .hold()
+            .next_input_for(if other { 2 } else { 1 });
+        assert_eq!(next, Some(u64::from(!ends && !other)));
         if !ends {
             program.until(|script| script.sent == ["/exit"]);
         }

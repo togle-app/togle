@@ -113,7 +113,7 @@ impl Host {
         );
         let state = self.sessions.get(&previous.session).context(REVIEW)?;
         let chat = journal.chat();
-        let typed = state.entry.hold().next_input > 0;
+        let typed = state.entry.hold().has_typed();
         ensure!(!typed && chat.draft.version == 0, REVIEW);
         let replied = answered(&chat, &assistant.handoff(&task.agent_prompt()))?;
         Ok(match journal.checked_turn()? {
@@ -292,7 +292,7 @@ impl Host {
         let state = self.sessions.get(&id).context(REVIEW)?;
         let untouched = {
             let hold = state.entry.hold();
-            hold.next_input == 0 && hold.owner.is_none()
+            !hold.has_typed() && !hold.has_viewers()
         };
         ensure!(
             state.process.session.pid == pending.linked.pid && untouched && !state.process.ended(),

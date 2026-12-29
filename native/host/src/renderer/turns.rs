@@ -16,7 +16,7 @@ use togle_session::{Cell, Frame, LARGE_TERMINAL_CELLS, Rgb, ScreenView, Terminal
 pub(crate) type PtyResize = Arc<dyn Fn(u16, u16) -> Result<()> + Send + Sync>;
 pub(crate) type HeldNotify = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
-const MAX_DEFERRED_KEYS: usize = 32;
+const MAX_DEFERRED_KEYS: usize = 128;
 const DEFAULT_SILENT: Duration = Duration::from_millis(1000);
 const DEFAULT_UNTYPED: Duration = Duration::from_millis(1500);
 const DRAW_QUIET: Duration = Duration::from_millis(30);

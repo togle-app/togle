@@ -146,8 +146,9 @@ struct Lease {
     /// for a view that waits for each answer, and for an earlier viewer.
     attempt: Option<u64>,
     /// Only for live leases. Neither the sequence nor byte receipts move
-    /// until the host actually accepts this contiguous input.
-    held: Option<(InputFull, Burst)>,
+    /// until the host actually accepts this contiguous input. Holds `None`
+    /// when waiting for another writer's bracketed paste to close.
+    held: Option<(Option<InputFull>, Burst)>,
     compressed: bool,
     /// The screens on which the next one can build. Only for a viewer that
     /// puts its screens together. The text is written without the host, so
@@ -263,6 +264,7 @@ impl Lease {
     /// `look` is what `asks` asked for, if they need one.
     fn retry(
         &mut self,
+        lease_id: &str,
         state: &SessionState,
         role: DeviceKind,
         now: Instant,
@@ -271,18 +273,27 @@ impl Lease {
         let Some((guard, burst)) = self.held.as_mut() else {
             return Ok(None);
         };
-        // A window here that takes the keys now waits until these are in.
+        let writer = crate::server::terminals::WriterId::Paired(lease_id.to_owned());
         let mut hold = state.entry.hold();
-        let ready = burst.ready(now, hold.owner.is_none());
+        let can_write = hold.can_write(&writer, now);
+        if !can_write && now < burst.expires {
+            burst.retry = (now + Burst::RETRY).min(burst.expires);
+            return Ok(None);
+        }
+        let ready = burst.ready(now, can_write);
         // A look in hand does not wait for the next try. It would be lost.
         if look.is_none() && (matches!(ready, Ok(false)) || ready.is_ok() && burst.looks) {
             return Ok(None);
         }
         if ready.is_ok() {
             let words = burst.words.as_bytes().to_vec();
-            match state.process.send_by(words, Some(guard), look.as_ref()) {
+            match state
+                .process
+                .send_by(words, guard.as_ref(), look.as_ref())
+            {
                 Ok(notice) => {
                     self.sequence += burst.count;
+                    hold.record_write(writer, burst.words.as_bytes(), Instant::now());
                     let now_inst = Instant::now();
                     let target = (notice.is_none()
                         && !Wheel::navigation_only(&burst.words)
@@ -598,7 +609,7 @@ impl Terminals {
         }
         let look = coming.take_if(|coming| coming.for_keys());
         let look = look.and_then(|coming| coming.look(state.process.agent()));
-        if let Some(refusal) = lease.retry(state, peer.pass.role, now, look)? {
+        if let Some(refusal) = lease.retry(id, state, peer.pass.role, now, look)? {
             return Ok(Some(refusal.into()));
         }
         // A retry can have accepted the keys and resized the process.
@@ -814,11 +825,17 @@ impl Terminals {
                 let still_open = self.leases.values().any(|other| {
                     other.session == session_id && other.view.device == peer.pass.keys.device
                 });
-                if !still_open && let Some(state) = sessions.get(&session_id) {
+                if let Some(state) = sessions.get(&session_id) {
                     let now = Instant::now();
                     let others = {
                         let mut hold = state.entry.hold();
-                        hold.leave_paired_grid_at(&peer.pass.keys.device, now);
+                        hold.clear_paste_for(&crate::server::terminals::WriterId::Paired(
+                            id.to_owned(),
+                        ));
+                        if !still_open {
+                            hold.remove_paired_viewer(&peer.pass.keys.device);
+                            hold.leave_paired_grid_at(&peer.pass.keys.device, now);
+                        }
                         hold.other_sizes_at(now)
                     };
                     state.process.set_other_sizes(others);
@@ -961,6 +978,10 @@ impl Terminals {
             }
             live::Live::new(frame["next"].as_u64().unwrap_or_default(), Instant::now())
         });
+        state
+            .entry
+            .hold()
+            .add_paired_viewer(&peer.pass.keys.device);
         self.leases.insert(
             id,
             Lease {
@@ -1021,7 +1042,9 @@ impl Terminals {
             .leases
             .get_mut(id)
             .and_then(|lease| lease.held.as_mut());
-        held.expect("keys that wait").1.expires = Instant::now() + time;
+        let burst = &mut held.expect("keys that wait").1;
+        burst.expires = Instant::now() + time;
+        burst.retry = burst.retry.min(burst.expires);
     }
 
     /// Whether a picture is on its way for keys that wait. Their own time to
@@ -1080,7 +1103,7 @@ impl Terminals {
         if operation == "yolo" {
             const NO_ACCESS: &str = "This computer does not allow YOLO from this device.";
             ensure!(access.yolo && lease.session == lease.primary, NO_ACCESS);
-            ensure!(state.entry.hold().owner.is_none(), Refusal::InUse);
+            ensure!(!state.entry.hold().has_local_viewers(), Refusal::InUse);
             let agent = access.agents.get(&lease.session);
             let agent = agent.context("This terminal has no YOLO setting")?;
             let enabled = request["enabled"]
@@ -1129,7 +1152,6 @@ impl Terminals {
                 .context("Invalid terminal input")?;
             let next = lease.admits(request)?;
             let mut hold = state.entry.hold();
-            ensure!(hold.owner.is_none(), Refusal::InUse);
             ensure!(
                 !input.is_empty() && input.len() <= INPUT_BYTES && !input.contains('\0'),
                 "Invalid terminal input length"
@@ -1140,8 +1162,13 @@ impl Terminals {
             {
                 agent.person_acts();
             }
+            let writer = crate::server::terminals::WriterId::Paired(id.to_owned());
             if let Some((_, burst)) = &mut lease.held {
                 burst.extend(input, now, size)?;
+            } else if !hold.can_write(&writer, now) {
+                ensure!(lease.live.is_some(), Refusal::InUse);
+                let request = note["id"].as_str().context("Missing terminal request ID")?;
+                lease.held = Some((None, Burst::new(request, input, now, size)));
             } else {
                 let look = self.ready.take();
                 let look = look.and_then(|coming| coming.look(state.process.agent()));
@@ -1151,6 +1178,7 @@ impl Terminals {
                         // A lost response cannot repeat the keys.
                         notice = sent;
                         lease.sequence = next;
+                        hold.record_write(writer, input.as_bytes(), now);
                         let target = (notice.is_none()
                             && !Wheel::navigation_only(input)
                             && !state.process.ended())
@@ -1182,7 +1210,7 @@ impl Terminals {
                         let full = error.downcast::<InputFull>()?;
                         ensure!(lease.live.is_some(), Refusal::InUse);
                         let request = note["id"].as_str().context("Missing terminal request ID")?;
-                        lease.held = Some((full, Burst::new(request, input, now, size)));
+                        lease.held = Some((Some(full), Burst::new(request, input, now, size)));
                     }
                 }
             }
