@@ -130,6 +130,11 @@ impl Scrollback {
         self.page.is_empty()
     }
 
+    /// The columns and rows that fit into the view, once it was drawn.
+    pub fn size(&self) -> Option<(u16, u16)> {
+        self.page.size()
+    }
+
     /// The screen last received from this terminal, without type-ahead.
     pub fn received(&self) -> Option<&Frame> {
         self.page.received()

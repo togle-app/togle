@@ -13,7 +13,10 @@ use crate::{
 };
 use egui::Vec2;
 use std::{borrow::Cow, ops::Range};
-use togle_session::{TerminalMarks, Wheel};
+use togle_session::{TERMINAL_SIDE, TerminalMarks, Wheel};
+
+/// A program needs a few rows, even in a very low view.
+const LEAST_ROWS: u16 = 4;
 
 pub(super) use search::{Place, Step};
 
@@ -484,6 +487,20 @@ impl Page {
             self.stand = Some(spot);
         }
         self.settle();
+    }
+
+    /// The columns and the whole rows that the view has room for. None before
+    /// it was drawn.
+    pub fn size(&self) -> Option<(u16, u16)> {
+        let Room {
+            columns,
+            row,
+            height,
+        } = self.room;
+        (columns > 0 && row > 0.).then(|| {
+            let rows = (height / row).floor().max(0.) as u16;
+            (columns as u16, rows.clamp(LEAST_ROWS, TERMINAL_SIDE))
+        })
     }
 
     /// The row at the top edge can be gone, and the end can be nearer now.

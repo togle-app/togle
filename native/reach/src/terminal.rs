@@ -147,6 +147,9 @@ struct Frame {
     /// It counts how often it turned keys away.
     #[serde(default)]
     attempts: bool,
+    /// It keeps one size for each device.
+    #[serde(default)]
+    sizes: bool,
     sequence: Option<u64>,
     taken: Option<u64>,
     /// This is only what changed, and nobody put the screen together.
@@ -380,11 +383,14 @@ impl Listening {
 }
 
 impl Live {
-    fn new(open: &mut Frame) -> Self {
+    /// `size` is the one that this device opened it with.
+    fn new(open: &mut Frame, size: (u16, u16)) -> Self {
         let now = Instant::now();
         let terminal = LiveTerminal::new(open.lease.clone(), open.next, open.attempts, now);
         Self {
-            terminal: terminal.with_screens(open.screens.take()),
+            terminal: terminal
+                .with_screens(open.screens.take())
+                .with_size(open.sizes, size),
             keys_until: now,
             history: History::Idle,
             question: Question::Idle,
@@ -658,7 +664,7 @@ impl TerminalStream {
             input_notice: None,
             live: None,
         };
-        let updates = stream.install(open)?;
+        let updates = stream.install(open, (cols, rows))?;
         Ok((stream, updates))
     }
 
@@ -671,10 +677,10 @@ impl TerminalStream {
     ) -> Result<Vec<TerminalUpdate>> {
         self.close();
         let open = open_frame(&mut self.reader, task, pane, cols, rows)?;
-        self.install(open)
+        self.install(open, (cols, rows))
     }
 
-    fn install(&mut self, mut open: Frame) -> Result<Vec<TerminalUpdate>> {
+    fn install(&mut self, mut open: Frame, size: (u16, u16)) -> Result<Vec<TerminalUpdate>> {
         self.agent_status = open.agent_status.as_deref().and_then(reported_status);
         self.usage = open.usage.clone();
         self.panes = open.panes.clone().filter(togle_session::PaneOffer::valid);
@@ -688,7 +694,7 @@ impl TerminalStream {
         let before = self.live.take().map(|live| live.conversation.again());
         self.live = open.live.then(|| Live {
             conversation: before.unwrap_or_default(),
-            ..Live::new(&mut open)
+            ..Live::new(&mut open, size)
         });
         let mut updates = Vec::new();
         self.apply(open, &mut updates)?;
@@ -937,6 +943,14 @@ impl TerminalStream {
         }
         let offer = frame.panes.clone();
         self.panes = offer.filter(togle_session::PaneOffer::valid);
+    }
+
+    /// The view has this size now. `follow` tells the host, if it keeps one
+    /// for each device.
+    pub fn shows(&mut self, size: (u16, u16)) {
+        if let Some(live) = &mut self.live {
+            live.terminal.shows(size);
+        }
     }
 
     pub fn set_visible(&mut self, visible: bool) {
@@ -1814,9 +1828,9 @@ mod tests {
             .accept_live(status(2, "working"), &mut updates)
             .unwrap();
         assert_eq!(stream.agent_status(), Some(AgentStatus::Waiting));
-        stream.install(status(1, "failed")).unwrap();
+        stream.install(status(1, "failed"), (80, 24)).unwrap();
         assert_eq!(stream.agent_status(), Some(AgentStatus::Failed));
-        stream.install(status(1, "future-state")).unwrap();
+        stream.install(status(1, "future-state"), (80, 24)).unwrap();
         assert_eq!(stream.agent_status(), None);
     }
 
@@ -2059,7 +2073,7 @@ mod tests {
 
     #[test]
     fn keys_that_wait_for_their_turn_go_before_a_read_of_the_conversation() {
-        let mut live = Live::new(&mut frame(json!({})));
+        let mut live = Live::new(&mut frame(json!({})), (80, 24));
         let start = Instant::now();
         for _ in 0..4 {
             assert!(live.terminal.type_keys("x"));
@@ -2230,16 +2244,18 @@ mod tests {
         let mut stream = open(|_| {});
         assert!(!stream.shell_helps(), "an older host or an agent");
         let frame = |more| serde_json::from_value(shows(1, "$ ", more)).unwrap();
-        stream.install(frame(json!({"shellHelp": true}))).unwrap();
+        stream
+            .install(frame(json!({"shellHelp": true})), (80, 24))
+            .unwrap();
         assert!(stream.shell_helps());
         // The next terminal of the same connection is one of an agent.
-        stream.install(frame(json!({}))).unwrap();
+        stream.install(frame(json!({})), (80, 24)).unwrap();
         assert!(!stream.shell_helps());
     }
 
     #[test]
     fn key_repeats_stay_in_order_and_leave_room_for_control_messages() {
-        let mut live = Live::new(&mut frame(json!({})));
+        let mut live = Live::new(&mut frame(json!({})), (80, 24));
         let start = Instant::now();
         let mut packets = 0;
         let mut typed = String::new();

@@ -55,6 +55,11 @@ pub struct LiveTerminal {
     /// Requests without an answer, oldest first.
     waiting: VecDeque<Waiting>,
     size: Option<(u16, u16)>,
+    /// The host keeps one size for each device. It never gives the size of a
+    /// phone to a program that someone uses on a larger screen.
+    sizes: bool,
+    /// The size of this device that such a host knows.
+    told_size: Option<(u16, u16)>,
     keeps_yolo: bool,
     /// The last YOLO preference sent to the host.
     told_yolo: bool,
@@ -103,6 +108,8 @@ impl LiveTerminal {
             skipped: 0,
             waiting: VecDeque::new(),
             size: None,
+            sizes: false,
+            told_size: None,
             keeps_yolo: false,
             told_yolo: false,
             screens: None,
@@ -115,6 +122,16 @@ impl LiveTerminal {
     /// With the screen from the answer to "open", if its host sends changes.
     pub fn with_screens(mut self, screens: Option<Screens>) -> Self {
         self.screens = screens;
+        self
+    }
+
+    /// The size from "open", if its host keeps one for each device.
+    pub fn with_size(mut self, sizes: bool, opened: (u16, u16)) -> Self {
+        self.sizes = sizes;
+        if sizes {
+            self.size = Some(opened);
+            self.told_size = self.size;
+        }
         self
     }
 
@@ -195,6 +212,19 @@ impl LiveTerminal {
         self.size = size;
     }
 
+    /// The view has this size now. The host hears it at once, also when nobody
+    /// types. An older one never does, because it would give this size to
+    /// the program that others use.
+    pub fn shows(&mut self, size: (u16, u16)) {
+        if self.sizes {
+            self.size = Some(size);
+        }
+    }
+
+    fn resized(&self) -> bool {
+        self.sizes && self.size != self.told_size
+    }
+
     /// Whether YOLO goes on that was switched on from here.
     pub fn keep_yolo(&mut self, keep: bool) {
         self.keeps_yolo = keep;
@@ -227,6 +257,12 @@ impl LiveTerminal {
             })
         } else if self.wait(now).is_zero() {
             request["op"] = json!("keep");
+            if self.resized()
+                && let Some((cols, rows)) = self.size
+            {
+                request["size"] = json!({"cols": cols, "rows": rows});
+                self.told_size = self.size;
+            }
             None
         } else {
             return Ok(None);
@@ -253,7 +289,7 @@ impl LiveTerminal {
 
     /// How long nothing has to be said.
     pub fn wait(&self, now: Instant) -> Duration {
-        if !self.typed.is_empty() || self.told_yolo != self.keeps_yolo {
+        if !self.typed.is_empty() || self.told_yolo != self.keeps_yolo || self.resized() {
             return Duration::ZERO;
         }
         let beat = self.spoke + if self.keeps_yolo { YOLO_BEAT } else { BEAT };
@@ -631,6 +667,36 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn a_view_with_another_size_tells_it_once_and_never_to_an_older_host() {
+        let start = Instant::now();
+        let mut old = LiveTerminal::new("a".into(), 0, true, start).with_size(false, (52, 32));
+        old.shows((46, 28));
+        assert!(all(&mut old, start).is_empty());
+        assert!(old.due(start + BEAT).unwrap().unwrap().request["size"].is_null());
+
+        let mut live = LiveTerminal::new("a".into(), 0, true, start).with_size(true, (52, 32));
+        live.shows((52, 32));
+        assert!(all(&mut live, start).is_empty(), "the host has it already");
+        live.shows((46, 28));
+        assert_eq!(live.wait(start), Duration::ZERO);
+        let sent = all(&mut live, start);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].request["op"], "keep");
+        assert_eq!(sent[0].request["size"], json!({"cols": 46, "rows": 28}));
+        live.shows((46, 28));
+        assert!(all(&mut live, start).is_empty());
+
+        // A swipe says nothing about the size, so the word goes out after it.
+        live.shows((90, 14));
+        assert!(live.type_keys(&Wheel::Mouse.keys(-3, (0, 0)).unwrap()));
+        let sent = all(&mut live, start);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].request["op"], "sync");
+        assert!(sent[0].request["size"].is_null());
+        assert_eq!(sent[1].request["size"], json!({"cols": 90, "rows": 14}));
     }
 
     #[test]

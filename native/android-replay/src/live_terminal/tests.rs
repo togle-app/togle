@@ -1417,6 +1417,31 @@ fn a_long_press_freezes_the_word_and_revoking_access_forgets_it() {
 }
 
 #[test]
+fn the_host_hears_how_much_fits_on_this_phone() {
+    let mut page = Page::connected(&KeptScreens::default());
+    let size = |page: &Page| page.page.shared.size();
+    let first = size(&page);
+    assert_ne!(first, (52, 32), "nobody measured it");
+    assert_eq!(Some(first), page.page.screen.size());
+    // Larger letters leave room for fewer, once they stay.
+    let look = TerminalLook::of(&page.ctx);
+    let letters = Some(look.size(Density::Touch) + 4.);
+    TerminalLook {
+        size: letters,
+        ..look
+    }
+    .set(&page.ctx);
+    page.draw(Vec::new());
+    assert_eq!(size(&page), first);
+    std::thread::sleep(room::STAYS);
+    page.draw(Vec::new());
+    let larger = size(&page);
+    assert!(larger.0 < first.0 && larger.1 < first.1, "{larger:?}");
+    // The next terminal opens with the size of this one.
+    assert_eq!(worker::Shared::new(page.ctx.clone()).size(), larger);
+}
+
+#[test]
 fn opening_details_cancels_a_swipe_waiting_for_the_host() {
     let mut page = Page::connected(&KeptScreens::default());
     page.live(

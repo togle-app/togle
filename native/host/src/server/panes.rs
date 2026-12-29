@@ -671,6 +671,42 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_that_turns_on_its_side_gets_its_own_size_and_nobody_else_does() -> Result<()> {
+        let mut shell = Followed::paired(DeviceKind::Phone)?;
+        let state = shell.host.sessions.get_mut(&7).context("No shell")?;
+        let _typed = state.process.draws_with(shows("\nready"));
+        state.process.resize(95, 24)?;
+        state.entry.hold().set_local_grid(1, (95, 24));
+        let program = state.process.pictures().ask(None, 0);
+        let first = state.process.pictures().ask(None, 0);
+        shell.host.device_terminals.ready(Some(first));
+        let open = LiveRequest {
+            id: "o".repeat(22),
+            request: json!({"op":"open","live":true,"attempts":true,"task":"7",
+                "size":{"cols":46,"rows":28}}),
+        };
+        let opened = shell.hands(&open)?.context("Open reply")?;
+        let frame = &opened["frame"];
+        assert_eq!(frame["sizes"], true, "{opened}");
+        let sizes = |shell: &Followed| {
+            let hold = shell.host.sessions[&7].entry.hold();
+            hold.other_sizes_at(Instant::now())
+        };
+        assert_eq!(sizes(&shell), [(46, 28)]);
+        let lease = frame["lease"].as_str().context("Lease")?;
+        let mut phone = LiveTerminal::new(lease.to_owned(), 0, true, Instant::now())
+            .with_size(frame["sizes"] == true, (46, 28));
+        assert!(phone.due(Instant::now())?.is_none());
+        phone.shows((100, 11));
+        let turned = phone.due(Instant::now())?.context("No word of the size")?;
+        let answer = shell.hands(&turned)?.context("Answer")?;
+        assert!(answer["error"].is_null(), "{answer}");
+        assert_eq!(sizes(&shell), [(100, 11)]);
+        assert!(program.shows(&shell.host.sessions[&7].process));
+        Ok(())
+    }
+
+    #[test]
     fn keys_that_a_relay_held_back_stay_refused() -> Result<()> {
         let mut shell = Followed::new()?;
         let state = shell.host.sessions.get_mut(&7).context("No shell")?;

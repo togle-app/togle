@@ -28,7 +28,7 @@ impl Bell {
         *self.call() = Some(Box::new(worker));
     }
 
-    fn ring(&self) {
+    pub(super) fn ring(&self) {
         if let Some(call) = &*self.call() {
             call();
         }
