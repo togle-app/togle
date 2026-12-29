@@ -352,6 +352,11 @@ fn told(answer: Answer) -> Value {
             }
             told
         }
+        Answer::PairedTask(report) => {
+            let mut value = json!(report);
+            value["message"] = json!(report.work);
+            value
+        }
         Answer::Task(task) => json!(task),
         Answer::GoalState {
             goal,
@@ -367,11 +372,12 @@ fn told(answer: Answer) -> Value {
         Answer::Messages {
             goals,
             unconfirmed_goals,
+            paired_tasks,
             sent,
             received,
             cursor,
         } => json!({
-            "goals":goals,"unconfirmed_goals":unconfirmed_goals,
+            "goals":goals,"unconfirmed_goals":unconfirmed_goals,"paired_tasks":paired_tasks,
             "received": received,
             "sent": sent.iter().map(message).collect::<Vec<_>>(),
             "cursor": cursor,
@@ -443,8 +449,15 @@ fn tools() -> Vec<Value> {
             &["session", "text", "id"],
         ),
         tool(
+            "paired_task",
+            "Paired worker: pickup once per new ID. Recover only after a lost pickup. Confirm before work. Check status after interruptions. Complete once with text. The lead can check status or revoke. Never replay work.",
+            true,
+            json!({"work":id(),"phase":{"type":"string","enum":["pickup","recover","confirm","status","complete","revoke"]},"text":text()}),
+            &["work", "phase"],
+        ),
+        tool(
             "assign_task",
-            "Delegate a local task. The host records the caller as leader or verifies the parent assignment. Only manual worker approval is supported. No idle start or cross-computer delegation. Retry with identical arguments.",
+            "Delegate within a confirmed goal. Only the lead may assign to a paired worker. Use paired_task for paired status and revocation. No terminal approvals. Retry with identical arguments.",
             true,
             json!({"session":session(), "text":text(), "id":id(), "goal":words("The active goal ID from check_messages. Required on root tasks. Only delegate to larger level numbers in this team."), "parent":words("The confirmed assignment message ID for follow-ups or subdelegation.")}),
             &["session", "text", "id"],
@@ -501,7 +514,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "check_messages",
-            "Collect messages, team goals and receipts. Confirm goals via goal_status. For each goal coordinate only that scope using its goal ID, then finish_goal. Roles and model preferences grant no execution permission. Confirm each new message by ID after reading or reply to it. A needs_confirmation row without text may have lost its response. Recover only that ID and reconcile prior work before acting. Never automatically replay old or unconfirmed work. A no_answer field explains why a reply cannot arrive.",
+            "Collect messages, team goals and receipts. Use paired_task pickup for new paired_tasks IDs. Never act without confirmation. Confirm goals via goal_status. For each goal coordinate only that scope using its goal ID, then finish_goal. Roles and model preferences grant no execution permission. Confirm each new message by ID after reading or reply to it. A needs_confirmation row without text may have lost its response. Recover only that ID and reconcile prior work before acting. Never automatically replay old or unconfirmed work. A no_answer field explains why a reply cannot arrive.",
             true,
             json!({
                 "confirm": words("Use alone. Confirm receipt of one message ID you have read. Safe to repeat. Does not indicate completion."),
@@ -548,6 +561,7 @@ mod tests {
         let told = told(Answer::Messages {
             goals: vec![],
             unconfirmed_goals: vec![],
+            paired_tasks: vec![],
             sent: vec![without],
             received: Vec::new(),
             cursor: 1,
@@ -597,6 +611,7 @@ mod tests {
                 "list_sessions",
                 "read_progress",
                 "send_message",
+                "paired_task",
                 "assign_task",
                 "escalate_task",
                 "goal_status",

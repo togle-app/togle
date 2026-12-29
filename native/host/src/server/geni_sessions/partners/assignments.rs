@@ -43,7 +43,7 @@ fn task_receipt(mut answer: Answer) -> Answer {
 }
 
 impl Host {
-    fn binding_for(&mut self, session: u64) -> Result<Option<TaskBinding>> {
+    pub(super) fn binding_for(&mut self, session: u64) -> Result<Option<TaskBinding>> {
         let groups = self.groups.read()?.clone();
         if !self.stands(&groups, session) || self.profile_hidden(session) {
             return Ok(None);
@@ -178,6 +178,13 @@ impl Host {
         let text = clean(text);
         check(&text).map_err(anyhow::Error::msg)?;
         let target = self.reach(me, session)?.party;
+        #[cfg(feature = "reach-setup")]
+        if target.key.host.is_some()
+            && parent.is_none()
+            && let Some(ref goal) = goal
+        {
+            return self.assign_paired(me, target.key, goal, own, &text);
+        }
         ensure!(target.key.host.is_none(), PAIRED);
         let to = target.key.session;
         let fingerprint = Sha256::digest(serde_json::to_vec(&(&text, &parent, &goal))?);

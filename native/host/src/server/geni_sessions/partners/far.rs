@@ -5,6 +5,7 @@
 //! The connection also carries terminals and lists. So one computer gets one
 //! request at a time and a second between two of them. Reconcile an uncertain
 //! send by its durable ID before authorizing another attempt.
+mod edge;
 #[cfg(test)]
 use super::wire;
 use super::{
@@ -135,6 +136,11 @@ struct Wait {
 }
 
 enum What {
+    Task {
+        device: String,
+        probe: togle_session::paired_task::Probe,
+        read: Reading,
+    },
     List {
         /// Each with the id and the name of its computer.
         reads: Vec<(String, String, Reading)>,
@@ -149,6 +155,9 @@ enum What {
 
 #[derive(Default)]
 pub(super) struct Far {
+    edges: BTreeMap<String, edge::Live>,
+    attempts: BTreeMap<(String, u64), edge::Attempt>,
+    directory: BTreeMap<u64, String>,
     queues: BTreeMap<String, Queue>,
     waits: BTreeMap<String, Wait>,
     /// What a session may use on a computer, as that one said last.
@@ -250,7 +259,10 @@ impl Host {
             .collect();
         let far = &mut self.leading.partners.far;
         far.queues.remove(device);
+        far.attempts.retain(|(id, _), _| id != device);
+        far.edges.retain(|_, live| live.device != device);
         far.waits.retain(|_, wait| match &mut wait.what {
+            What::Task { device: to, .. } => to != device,
             What::Progress { to, .. } => !there(to),
             What::List { reads, .. } => {
                 reads.retain(|(id, ..)| id != device);
@@ -537,6 +549,20 @@ impl Host {
         let wait = wait.context(LOST)?;
         let mut heard = Vec::new();
         match &mut wait.what {
+            What::Task { probe, read, .. } => {
+                ensure!(
+                    wait.made.elapsed() < Duration::from_secs(10),
+                    edge::UNVERIFIED
+                );
+                let Some(answer) = read.answer() else {
+                    return Ok(Answer::Wait {
+                        ticket: ticket.into(),
+                    });
+                };
+                let probe = probe.clone();
+                far.waits.remove(ticket);
+                return self.probe_answer(me, probe, answer);
+            }
             What::Progress { to, read } => {
                 let Some(answer) = read.answer() else {
                     return Ok(Answer::Wait {
@@ -1164,7 +1190,7 @@ impl Host {
         }
         let keeps = matches!(
             &ask,
-            Ask::Allow { right: Some(_), .. } | Ask::Deliver { .. }
+            Ask::TaskV1 { .. } | Ask::Allow { right: Some(_), .. } | Ask::Deliver { .. }
         );
         let says = self
             .meets(&visitor.device, visitor.joined, keeps)
@@ -1180,6 +1206,7 @@ impl Host {
     fn partner_of(&mut self, visitor: &Visitor, ask: Ask) -> Result<FarSays> {
         let asker = |session| key(&visitor.device, session);
         match ask {
+            Ask::TaskV1 { probe } => self.probe_edge(visitor, probe),
             Ask::Sessions { session } => {
                 let mut ids = std::collections::BTreeSet::new();
                 let jobs = crate::server::active_sessions(&self.jobs);
@@ -1259,7 +1286,13 @@ impl Host {
             .map(|j| j.mailbox())
             .unwrap_or_default();
         let can_reply = mailbox.accepts();
+        let attempt = if can_reply && self.shows(visitor, id) {
+            self.worker_attempt(visitor, id).ok()
+        } else {
+            None
+        };
         Ok(Some(FarSeen {
+            attempt,
             party,
             project,
             state: state_words(!runs, row.agent_status).into(),

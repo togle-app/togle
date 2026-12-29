@@ -32,6 +32,7 @@ fn unique(kind: &str) -> String {
 
 fn member(id: u64, role: &str, level: u8, work: &str) -> Member {
     Member {
+        address: None,
         session: id,
         role: role.into(),
         level,
@@ -132,7 +133,9 @@ fn suggest(brief: &str, choices: &[Candidate]) -> (Vec<Member>, Vec<String>) {
 }
 
 fn state(c: &Candidate) -> &'static str {
-    if !c.running {
+    if c.address.is_some() {
+        "Paired worker. Access is checked again on pickup."
+    } else if !c.running {
         "Stopped. Continue this session to receive work."
     } else if !c.tools {
         "Setup needed. Waiting for messaging tools to connect."
@@ -463,6 +466,11 @@ impl Editor {
                 )
                 .clicked()
             {
+                for m in &mut self.team.members {
+                    if let Some(c) = setup.candidates.iter().find(|c| c.session == m.session) {
+                        m.address = c.address.clone();
+                    }
+                }
                 self.saving = Some(self.team.clone());
                 return Some(Request::SaveTeam {
                     team: self.team.clone(),
@@ -592,6 +600,7 @@ mod tests {
         .iter()
         .enumerate()
         .map(|(i, title)| Candidate {
+            address: None,
             session: i as u64 + 10,
             title: title.to_string(),
             account: None,

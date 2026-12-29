@@ -71,6 +71,12 @@ impl Mailbox {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
+    PairedTask {
+        work: String,
+        phase: crate::paired_task::Phase,
+        #[serde(default)]
+        text: Option<String>,
+    },
     /// Private bridge handshake. Never exposed as a callable MCP tool.
     MailboxReady {},
     GoalStatus {
@@ -371,6 +377,7 @@ pub struct Got {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Answer {
+    PairedTask(crate::paired_task::Report),
     MailboxReady,
     Task(Assignment),
     GoalState {
@@ -398,6 +405,8 @@ pub enum Answer {
         goals: Vec<crate::teams::GoalMail>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unconfirmed_goals: Vec<String>,
+        #[serde(default)]
+        paired_tasks: Vec<String>,
         sent: Vec<Sent>,
         received: Vec<Got>,
         cursor: u64,
@@ -655,6 +664,9 @@ pub enum Response {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Far {
+    TaskV1 {
+        probe: crate::paired_task::Probe,
+    },
     /// The sessions that `session` may use.
     Sessions {
         session: u64,
@@ -690,14 +702,18 @@ pub enum Far {
 impl Far {
     /// A second delivery of these has to be kept out.
     pub fn writes(&self) -> bool {
-        matches!(self, Self::Deliver { .. } | Self::Allow { .. })
-            || matches!(self, Self::Follow { answers, .. } if !answers.is_empty())
+        matches!(
+            self,
+            Self::TaskV1 { .. } | Self::Deliver { .. } | Self::Allow { .. }
+        ) || matches!(self, Self::Follow { answers, .. } if !answers.is_empty())
     }
 }
 
 /// One session of another computer with the right that holds there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FarSeen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
     #[serde(default)]
     pub mailbox: Mailbox,
     pub party: Party,
@@ -715,6 +731,10 @@ pub struct FarSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "says", rename_all = "snake_case")]
 pub enum FarSays {
+    TaskV1 {
+        nonce: String,
+        report: crate::paired_task::Report,
+    },
     Sessions {
         sessions: Vec<FarSeen>,
     },
@@ -745,6 +765,7 @@ impl FarSays {
             _ => true,
         };
         match self {
+            Self::TaskV1 { nonce, report } => message_id(nonce) && report.valid(),
             Self::Sessions { sessions } => {
                 sessions.len() <= PARTNERS
                     && sessions.iter().all(|row| {

@@ -250,6 +250,10 @@ impl Host {
 
     fn tool(&mut self, me: u64, call: Call) -> Result<Answer> {
         match call {
+            #[cfg(feature = "reach-setup")]
+            Call::PairedTask { work, phase, text } => self.paired_task(me, work, phase, text),
+            #[cfg(not(feature = "reach-setup"))]
+            Call::PairedTask { .. } => bail!("That computer is unavailable."),
             Call::MailboxReady {} => Ok(Answer::MailboxReady),
             Call::GoalStatus {
                 goal,
@@ -1147,6 +1151,10 @@ impl Host {
             .collect();
         Ok(Answer::Messages {
             unconfirmed_goals: self.unconfirmed_goals(me)?,
+            #[cfg(feature = "reach-setup")]
+            paired_tasks: self.paired_task_ids(me)?,
+            #[cfg(not(feature = "reach-setup"))]
+            paired_tasks: vec![],
             goals: self.offer_goals(me)?,
             sent: sends,
             received,

@@ -1585,3 +1585,208 @@ fn made_up_sessions_leave_room_for_the_others(pair: &mut Pair, two: u64) {
     let says = host.serve_partner(&pair.visitor, asks(1_000, two, read));
     assert_eq!(says, FarSays::Done);
 }
+
+#[test]
+fn a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer() -> Result<()> {
+    use togle_session::paired_task::{Phase, Stage};
+    let test = "server::geni_sessions::partners::far::tests::a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer";
+    rehearse_with(test, surroundings, |root| {
+        crate::cli::tools::offer(root, Path::new("togle-edge-test"))?;
+        let mut pair = Pair::new(root)?;
+
+        let a = Pair::agent(&mut pair.here);
+        let b = Pair::agent(&mut pair.there);
+        assert_eq!(a, b);
+        let reverse = Wire {
+            others: vec![(studio().into(), "Studio PC".into())],
+            joined: pair.at_there.joined()?,
+            ..Default::default()
+        };
+        pair.there.host.leading.partners.far.wire = Some(reverse.clone());
+        let b_call = |pair: &mut Pair, call| -> Answer {
+            let mut answer = tool(&mut pair.there, b, call);
+            while let Answer::Wait { ticket } = answer {
+                let asks: Vec<_> = reverse.asked.lock().unwrap().drain(..).collect();
+                assert!(!asks.is_empty());
+                for ask in asks {
+                    assert_eq!(ask.to, studio());
+                    let visitor = Visitor {
+                        device: laptop().into(),
+                        joined: pair.at_here.joined().unwrap(),
+                        name: "Laptop".into(),
+                        folder: Some(crate::reach_setup::SharedFolder::test(Path::new(
+                            &pair.here.folder,
+                        ))),
+                        terminal: false,
+                    };
+                    let says = pair
+                        .here
+                        .host
+                        .serve_partner(&visitor, serde_json::from_str(&ask.words).unwrap());
+                    ask.read.give(Heard::Says(says));
+                }
+                answer = tool(&mut pair.there, b, Call::Wait { ticket });
+            }
+            answer
+        };
+        assert_eq!(pair.list(a), (1, Vec::new()));
+        assert!(matches!(
+            b_call(&mut pair, Call::ListSessions {}),
+            Answer::Sessions { .. }
+        ));
+        use togle_session::teams::{Member, Team};
+        let address = name(&key(studio(), a));
+        let host = &mut pair.there.host;
+        let setup = host.setup(b)?;
+        let remote = setup
+            .candidates
+            .iter()
+            .find(|c| c.address.as_ref() == Some(&address))
+            .context("Missing worker")?
+            .session;
+        assert_ne!(remote, b);
+        host.save_local_team(
+            Team {
+                id: "team".into(),
+                revision: 0,
+                name: "Review".into(),
+                members: vec![
+                    Member {
+                        session: b,
+                        level: 0,
+                        role: "Lead".into(),
+                        prompt: "Coordinate".into(),
+                        ..Default::default()
+                    },
+                    Member {
+                        session: remote,
+                        level: 1,
+                        role: "Backend".into(),
+                        prompt: "Test".into(),
+                        ..Default::default()
+                    },
+                ],
+            },
+            false,
+        )?;
+        host.start_local_goal("team".into(), 1, "goal".into(), "Review".into())?;
+        assert_eq!(host.offer_goals(b)?[0].members[1].0, address);
+        host.goal_status(b, "goal".into(), false, true)?;
+        let assign = |id: &str, text: &str| Call::AssignTask {
+            session: address.clone(),
+            goal: Some("goal".into()),
+            parent: None,
+            id: id.into(),
+            text: text.into(),
+        };
+        let op = |work: &str, phase, text: Option<&str>| Call::PairedTask {
+            work: work.into(),
+            phase,
+            text: text.map(str::to_owned),
+        };
+        let report = |answer| match answer {
+            Answer::PairedTask(r) => r,
+            other => panic!("{other:?}"),
+        };
+        let offered = report(b_call(&mut pair, assign("w", "Review")));
+        let w = offered.work.clone();
+        let first = |phase, text| op(&w, phase, text);
+        assert_eq!(offered.stage, Stage::Offered);
+        assert_eq!(pair.here.host.paired_task_ids(a)?, [w.clone()]);
+        assert_eq!(report(b_call(&mut pair, assign("w", "Review"))), offered);
+        assert!(matches!(
+            b_call(&mut pair, assign("w", "Changed")),
+            Answer::Refused { .. }
+        ));
+        pair.line = Line::Older;
+        assert!(matches!(
+            pair.tool(a, first(Phase::Pickup, None)),
+            Answer::Refused { .. }
+        ));
+        pair.line = Line::LosesAnswers;
+        assert!(matches!(
+            pair.tool(a, first(Phase::Pickup, None)),
+            Answer::Refused { .. }
+        ));
+        assert!(matches!(
+            pair.tool(a, first(Phase::Recover, None)),
+            Answer::Refused { .. }
+        ));
+        pair.line = Line::Works;
+        assert!(
+            report(pair.tool(a, first(Phase::Pickup, None)))
+                .text
+                .is_none()
+        );
+        assert_eq!(
+            report(pair.tool(a, first(Phase::Recover, None)))
+                .text
+                .as_deref(),
+            Some("Review")
+        );
+        assert!(matches!(
+            pair.tool(a, first(Phase::Complete, Some("Early"))),
+            Answer::Refused { .. }
+        ));
+        assert_eq!(
+            report(pair.tool(a, first(Phase::Confirm, None))).stage,
+            Stage::Confirmed
+        );
+        pair.line = Line::LosesRequests;
+        assert!(matches!(
+            pair.tool(a, first(Phase::Complete, Some("Done"))),
+            Answer::Refused { .. }
+        ));
+        assert_eq!(
+            report(b_call(&mut pair, first(Phase::Status, None))).count,
+            0
+        );
+        pair.line = Line::LosesAnswers;
+        assert!(matches!(
+            pair.tool(a, first(Phase::Complete, Some("Done"))),
+            Answer::Refused { .. }
+        ));
+        let book = &mut pair.there.host.leading.partners.book;
+        *book = crate::geni::collab::Book::new(book.root());
+        let done = report(b_call(&mut pair, first(Phase::Status, None)));
+        assert_eq!(done.count, 1);
+        assert_eq!(done.text.as_deref(), Some("Done"));
+        pair.line = Line::Works;
+        assert_eq!(
+            report(pair.tool(a, first(Phase::Status, None))).stage,
+            Stage::Completed
+        );
+        assert_eq!(
+            report(pair.tool(a, first(Phase::Complete, Some("Done")))).count,
+            1
+        );
+        assert!(matches!(
+            pair.tool(a, first(Phase::Complete, Some("Changed"))),
+            Answer::Refused { .. }
+        ));
+        let cancel = report(b_call(&mut pair, assign("cancel", "Review"))).work;
+        let repair = report(b_call(&mut pair, assign("repair", "Review"))).work;
+        pair.there.host.revoke_edge(&cancel)?;
+        assert!(matches!(
+            pair.tool(a, op(&cancel, Phase::Pickup, None)),
+            Answer::Refused { .. }
+        ));
+        pair.join();
+        pair.let_write();
+        assert!(matches!(
+            pair.tool(a, op(&repair, Phase::Pickup, None)),
+            Answer::Refused { .. }
+        ));
+        let host = &mut pair.there.host;
+        host.leading.partners.far.edges.clear();
+        let book = &mut host.leading.partners.book;
+        *book = crate::geni::collab::Book::new(book.root());
+        assert_eq!(book.edge_row(&cancel)?.unwrap().stage, Stage::Revoked);
+        assert_eq!(book.edge_row(&w)?.unwrap().result.as_deref(), Some("Done"));
+        assert_eq!(book.goals()?[0].activity[0].result.as_deref(), Some("Done"));
+        host.revoke_edge(&repair)?;
+        host.finish_goal(b, "goal".into(), Some("Reviewed".into()))?;
+        fs::write(root.join("completed"), b"")?;
+        Ok(())
+    })
+}

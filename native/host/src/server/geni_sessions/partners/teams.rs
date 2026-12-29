@@ -27,6 +27,7 @@ impl Host {
             };
             let j = self.cli.get(&id);
             setup.candidates.push(Candidate {
+                address: None,
                 session: id,
                 title: known.agent.title,
                 account: known.agent.account,
@@ -36,6 +37,19 @@ impl Host {
                 attached: j.is_some_and(|j| j.has_pickup()),
                 enabled: self.leading.partners.book.automatic(id)?,
             });
+        }
+        #[cfg(feature = "reach-setup")]
+        {
+            self.refresh_workers(session);
+            for (candidate, _, _) in self.remote_workers(session)? {
+                if !setup
+                    .candidates
+                    .iter()
+                    .any(|c| c.session == candidate.session)
+                {
+                    setup.candidates.push(candidate);
+                }
+            }
         }
         let book = &mut self.leading.partners.book;
         setup.teams = book
@@ -60,10 +74,38 @@ impl Host {
         Ok(setup)
     }
 
-    pub(super) fn save_local_team(&mut self, team: Team, automatic: bool) -> Result<Response> {
+    fn resolve_members(&mut self, team: &mut Team, creating: bool) -> Result<()> {
+        let lead = team.leader().context(GONE)?.session;
+        ensure!(self.available_member(lead)?, GONE);
+        #[cfg(feature = "reach-setup")]
+        let peers = self.remote_workers(lead)?;
+        for m in &mut team.members {
+            #[cfg(feature = "reach-setup")]
+            if let Some((c, _, _)) = peers.iter().find(|(c, _, _)| c.session == m.session) {
+                ensure!(
+                    m.session != lead
+                        && !self.available_member(m.session)?
+                        && (creating && m.address.is_none() || m.address == c.address),
+                    GONE
+                );
+                m.address = c.address.clone();
+                continue;
+            }
+            ensure!(
+                m.address.is_none() && self.available_member(m.session)?,
+                GONE
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_local_team(&mut self, mut team: Team, automatic: bool) -> Result<Response> {
+        self.resolve_members(&mut team, true)?;
         let mut enable = Vec::new();
         for m in &team.members {
-            ensure!(self.available_member(m.session)?, GONE);
+            if m.address.is_some() {
+                continue;
+            }
             if automatic
                 && self
                     .record(m.session)
@@ -84,10 +126,8 @@ impl Host {
         id: String,
         text: String,
     ) -> Result<Response> {
-        let roster = self.roster(&team)?;
-        for m in roster.members {
-            ensure!(self.available_member(m.session)?, GONE);
-        }
+        let mut roster = self.roster(&team)?;
+        self.resolve_members(&mut roster, false)?;
         for g in self.leading.partners.book.goals()?.to_vec() {
             if g.stage.open() && g.id != id {
                 ensure!(
@@ -109,7 +149,7 @@ impl Host {
         Ok(Response::Done)
     }
 
-    fn roster(&mut self, id: &str) -> Result<Team> {
+    pub(super) fn roster(&mut self, id: &str) -> Result<Team> {
         self.leading
             .partners
             .book
@@ -217,7 +257,15 @@ impl Host {
             members: t
                 .members
                 .iter()
-                .map(|m| (name(&Key::here(m.session)), m.role.clone(), m.level))
+                .map(|m| {
+                    (
+                        m.address
+                            .clone()
+                            .unwrap_or_else(|| name(&Key::here(m.session))),
+                        m.role.clone(),
+                        m.level,
+                    )
+                })
                 .collect(),
         }
     }

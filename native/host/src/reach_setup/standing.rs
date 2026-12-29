@@ -96,6 +96,25 @@ impl Standing {
     /// A mailbox is scoped to the authenticated computer and this enrollment.
     /// This never authorizes terminal input or a private progress read.
     #[cfg(feature = "geni-api")]
+    pub(crate) fn task_chat(
+        &self,
+        access: &mut Access,
+        device: &str,
+        joined: u64,
+    ) -> Result<Option<String>> {
+        let (book, pass) = self
+            .pass(&FromDevice {
+                device: device.to_owned(),
+                membership: joined,
+            })
+            .context("Pairing changed.")?;
+        ensure!(
+            pass.role == togle_native_reach::DeviceKind::Computer,
+            "Computer required."
+        );
+        Ok(access.goal_permission(book, pass)?.0)
+    }
+    #[cfg(feature = "geni-api")]
     pub(crate) fn agent_computer(&self, device: &str, joined: Option<u64>) -> bool {
         let Some(own) = &self.joined else {
             return false;

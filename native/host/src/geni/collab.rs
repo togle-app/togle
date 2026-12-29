@@ -1,5 +1,6 @@
 //! Which sessions work together, and what they wrote to each other, as this
 //! computer keeps it. The rules here need no running agent.
+pub(crate) mod edges;
 mod teams;
 use super::storage::{Kind, Record};
 use anyhow::{Context, Result, ensure};
@@ -49,6 +50,8 @@ pub(crate) struct Told {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Rights {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    edges: BTreeMap<String, edges::Edge>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     teams: Vec<togle_session::teams::Team>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

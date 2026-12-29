@@ -46,6 +46,7 @@ pub use task_account::TaskAccount;
 pub mod task_launch;
 pub mod team;
 pub mod teams;
+pub mod paired_task;
 pub mod transcripts;
 pub mod voice;
 pub mod whole;
