@@ -560,7 +560,12 @@ impl Host {
                 let mut open = Vec::new();
                 for (id, name, read) in reads.drain(..) {
                     match read.answer() {
-                        Some(Heard::Says(FarSays::Sessions { sessions })) => {
+                        Some(Heard::Says(FarSays::Sessions { mut sessions })) => {
+                            // A directory refresh must preserve this computer's
+                            // trusted pairing label, including in later replies.
+                            for row in &mut sessions {
+                                row.party.computer.clone_from(&name);
+                            }
                             heard.push((id, sessions));
                         }
                         // It has nothing for this computer.

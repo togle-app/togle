@@ -166,6 +166,23 @@ impl Desk {
         let home = self.root().join(provider.key()).join(&profile.id);
         let agent = Agent { session, home };
         self.rests(&agent);
+        // A ready prompt is independent from MCP registration.
+        if matches!(provider, Provider::Claude | Provider::Codex)
+            && matches!(
+                self.call(Action::SessionPartners {
+                    request: Request::Tools { on: None }
+                }),
+                Reply::SessionPartners(Response::Tools { on: true })
+            )
+        {
+            until(|| {
+                agent
+                    .log()
+                    .lines()
+                    .any(|line| line.starts_with("server "))
+                    .then_some(())
+            });
+        }
         agent
     }
 
@@ -424,6 +441,7 @@ fn the_bridge_only_accepts_host_issued_assignment_context() {
     assert!(message.is_string());
     let again = desk.tool(&leader, "assign_task", args).unwrap();
     assert_eq!(again["message"], message);
+    assert_eq!(again["about"], first["about"]);
     let mail = desk.tool(&worker, "check_messages", json!({})).unwrap();
     assert_eq!(mail["received"].as_array().unwrap().len(), 1);
     let row = &mail["received"][0];

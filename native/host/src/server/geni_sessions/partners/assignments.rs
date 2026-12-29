@@ -31,6 +31,17 @@ impl Scope {
     }
 }
 
+/// A caller retrying after a dropped result must learn the same limits.
+fn task_receipt(mut answer: Answer) -> Answer {
+    if let Answer::Sent(sent) = &mut answer {
+        let about = sent.note.take().unwrap_or_default();
+        sent.note = Some(format!(
+            "{about} Worker approval stays manual. Check task_status before acting. Blocked decisions return to the leader."
+        ));
+    }
+    answer
+}
+
 impl Host {
     fn binding_for(&mut self, session: u64) -> Result<Option<TaskBinding>> {
         let groups = self.groups.read()?.clone();
@@ -150,7 +161,7 @@ impl Host {
                     self.leading.partners.tasks.contains_key(&kept.letter.id),
                     EXPIRED
                 );
-                return Ok(Answer::Sent(sent(&kept, self)));
+                return Ok(task_receipt(Answer::Sent(sent(&kept, self))));
             }
             Earlier::Other => bail!(USED),
             Earlier::New => {}
@@ -250,13 +261,7 @@ impl Host {
             only_receipt: false,
             receipt: Receipt::Sending,
         };
-        let mut answer = self.post(letter, own)?;
-        if let Answer::Sent(sent) = &mut answer {
-            sent.note = Some(format!(
-                "{} Worker approval stays manual. Check task_status with this message ID. Blocked decisions return to the leader.",
-                QUIET
-            ));
-        }
+        let answer = task_receipt(self.post(letter, own)?);
         self.leading.partners.tasks.insert(
             id,
             Scope {
