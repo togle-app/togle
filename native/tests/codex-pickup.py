@@ -116,7 +116,7 @@ for line in sys.stdin:
  elif method=='tools/call':
   assert req["params"]["name"]=="check_messages"
   result={"content":[{"type":"text","text":"pending-alpha and pending-bravo"}]}
-  with open("collect.log","a") as f:f.write("check\\n")
+  with open("collect.log","a",newline="") as f:f.write("check\\n")
  else:result={}
  print(json.dumps(dict(jsonrpc="2.0",id=req["id"],result=result)),flush=True)
 """)
