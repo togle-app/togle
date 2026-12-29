@@ -506,7 +506,12 @@ pub(crate) struct Turns {
     begun: bool,
     pend: Vec<u8>,
     block: Vec<u8>,
-    held: Vec<u8>,
+    /// All that the program wrote during this turn.
+    log: Vec<u8>,
+    /// Another screen got a part of it, so the main one does not have it.
+    missed: bool,
+    /// The main screen still lacks something. The program has to draw it again.
+    repair: bool,
     last_output: Instant,
     has_output: bool,
     mute: Option<(bool, bool)>,
@@ -559,7 +564,9 @@ impl Turns {
             begun: false,
             pend: Vec::new(),
             block: Vec::new(),
-            held: Vec::new(),
+            log: Vec::new(),
+            missed: false,
+            repair: false,
             last_output: Instant::now(),
             has_output: false,
             mute: None,
@@ -782,7 +789,7 @@ impl Turns {
 
     /// Earliest time to wake for a Step 3 turn, or `None` if no turn is needed.
     pub(crate) fn deadline(&self, revision: u64, gate_holding: bool) -> Option<Instant> {
-        if gate_holding || !self.needs_turn(revision) {
+        if gate_holding || !(self.repair || self.needs_turn(revision)) {
             return None;
         }
         let silent_at = self.last_output + self.timings.silent;
@@ -802,12 +809,12 @@ impl Turns {
         match self.to {
             To::Main => {}
             To::Spare => {
+                self.missed = true;
                 if let Some(spare) = self.spare.as_mut() {
                     spare.write(bytes);
                 }
             }
             To::Nobody => {
-                self.held.extend_from_slice(bytes);
                 if self.turn_sync_open {
                     self.block.extend_from_slice(bytes);
                 }
@@ -818,6 +825,7 @@ impl Turns {
     fn handle_turn_data(&mut self, bytes: &[u8], input: &SyncSender<Vec<u8>>) {
         self.last_output = Instant::now();
         self.has_output = true;
+        self.log.extend_from_slice(bytes);
         self.raw.write(bytes);
         let replies = self.raw.take_replies();
         if !replies.is_empty() {
@@ -1021,8 +1029,6 @@ impl Turns {
         self.to = To::Nobody;
         self.begun = false;
         self.block.clear();
-        self.held.clear();
-        self.pend.clear();
         self.turn_sync_open = false;
         if self.set_pty_size(size).is_err() {
             return None;
@@ -1180,11 +1186,20 @@ impl Turns {
         top
     }
 
-    fn back(&mut self, mut prior_held: Vec<u8>, ctx: &mut TurnContext<'_>) {
+    /// Shows the program the main size again. Afterwards the main screen has
+    /// all that the program wrote, or `repair` says that it has not.
+    fn back(&mut self, ctx: &mut TurnContext<'_>) {
+        self.repair = false;
+        self.draw_main(ctx);
+        self.to = To::Main;
+        self.log = Vec::new();
+        self.turn_input.lock().unwrap().finish_turn(ctx.input);
+    }
+
+    fn draw_main(&mut self, ctx: &mut TurnContext<'_>) {
         if let Some((cols, rows)) = self.pending_main_resize.take() {
             let _ = self.resize_main(cols, rows, ctx, true);
-            self.to = To::Main;
-            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            self.repair = self.missed;
             return;
         }
 
@@ -1197,59 +1212,60 @@ impl Turns {
         };
         let target = self.main_size;
         let mut new = self.draw_in(target, need, most, ctx);
-        if new.is_none() && self.saw_sync_output && target.1 > 1 && !self.disconnected {
-            let _ = self.draw_in((target.0, target.1 - 1), 0, DRAW_MAX_MS, ctx);
-            new = self.draw_in(target, need, DRAW_MAX_MS, ctx);
+        if new.is_none() && self.missed && target.1 > 1 && !self.disconnected {
+            // A program that drew for others must draw here too. When it was
+            // busy, it noticed no change. Show it one.
+            let _ = self.draw_in((target.0, target.1 - 1), 0, most, ctx);
+            new = self.draw_in(target, need, most, ctx);
         }
 
         self.to = To::Main;
 
         if let Some((cols, rows)) = self.pending_main_resize.take() {
             let _ = self.resize_main(cols, rows, ctx, true);
-            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            self.repair = self.missed;
             return;
         }
 
         if new.is_none() {
-            if !self.pend.is_empty() {
-                let tail = std::mem::take(&mut self.pend);
-                self.held.extend_from_slice(&tail);
+            if self.missed && (self.saw_sync_output || self.raw.full_screen().unwrap_or(false)) {
+                self.repair = true;
+                return;
             }
-            let current_held = std::mem::take(&mut self.held);
-            prior_held.extend_from_slice(&current_held);
-            if !self.raw.full_screen().unwrap_or(false) && !prior_held.is_empty() {
-                let notify = ctx.gate.feed(
-                    &prior_held,
-                    Instant::now(),
-                    ctx.main,
-                    ctx.revision,
-                    ctx.next_rev,
-                    ctx.live,
-                );
-                if notify {
-                    Gate::notify(ctx.on_change);
-                }
-                if let Some(callback) = &self.on_held_output {
-                    callback(&prior_held);
-                }
+            // It never drew for another size, so all of this belongs here.
+            let log = std::mem::take(&mut self.log);
+            if log.is_empty() {
+                return;
             }
-            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            let notify = ctx.gate.feed(
+                &log,
+                Instant::now(),
+                ctx.main,
+                ctx.revision,
+                ctx.next_rev,
+                ctx.live,
+            );
+            if notify {
+                Gate::notify(ctx.on_change);
+            }
+            if let Some(callback) = &self.on_held_output {
+                callback(&log);
+            }
             return;
         }
 
         let Some(spare) = self.spare.as_mut() else {
-            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            self.repair = true;
             return;
         };
         let Ok(now_frame) = spare.frame() else {
-            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+            self.repair = true;
             return;
         };
-        if let Some(old_frame) = &old
-            && plain_rows(&now_frame) == plain_rows(old_frame)
-            && now_frame.cursor == old_frame.cursor
-        {
-            self.turn_input.lock().unwrap().finish_turn(ctx.input);
+        // The start of a command whose end is still on its way.
+        let tail = self.pend.clone();
+        if old.as_ref() == Some(&now_frame) {
+            ctx.main.write(&tail);
             return;
         }
 
@@ -1295,6 +1311,7 @@ impl Turns {
             ctx.main.write(&seq);
         }
 
+        ctx.main.write(&tail);
         *ctx.next_rev = ctx.next_rev.wrapping_add(1);
         *ctx.revision = *ctx.next_rev;
         let _ = ctx.live.current(ctx.main, *ctx.revision);
@@ -1303,12 +1320,17 @@ impl Turns {
             callback();
         }
         self.stats.main_touched += 1;
-        self.turn_input.lock().unwrap().finish_turn(ctx.input);
+    }
+
+    /// The program ignored a size. It gets another chance, later each time.
+    fn wait_longer(&mut self) {
+        self.ignored = (self.ignored + 1).min(6);
+        self.not_before = Some(Instant::now() + Duration::from_secs(2) * self.ignored);
     }
 
     /// Runs one turn over every other active device size if preconditions hold.
     pub(super) fn maybe_run_turn(&mut self, ctx: &mut TurnContext<'_>) {
-        if ctx.gate.holding() || !self.needs_turn(*ctx.revision) {
+        if ctx.gate.holding() || !(self.repair || self.needs_turn(*ctx.revision)) {
             return;
         }
         let now = Instant::now();
@@ -1317,7 +1339,8 @@ impl Turns {
         {
             return;
         }
-        if let Some(picture) = main_picture(ctx.main)
+        if !self.repair
+            && let Some(picture) = main_picture(ctx.main)
             && self.seen.as_ref() == Some(&picture)
             && self
                 .other_sizes
@@ -1339,6 +1362,16 @@ impl Turns {
             return;
         }
 
+        self.log.clear();
+        self.missed = self.repair;
+        if self.repair {
+            self.back(ctx);
+            if self.repair {
+                self.wait_longer();
+            }
+            return;
+        }
+
         // Snapshot current live frame on `main` before switching away so readers
         // see a consistent picture throughout the turn.
         let _ = ctx.live.current(ctx.main, *ctx.revision);
@@ -1353,7 +1386,6 @@ impl Turns {
         let sizes = self.other_sizes.clone();
         let mut muted_now = false;
         let mut saved_any = false;
-        let mut prior_held = Vec::new();
 
         for size in sizes {
             if self.is_hurry() || self.disconnected {
@@ -1363,11 +1395,8 @@ impl Turns {
             let tr = tall_rows(cols, rows);
             let prev_need = self.last_tall_filled.get(&size).copied().unwrap_or(0);
             let Some(tall) = self.draw_in((cols, tr), prev_need, most, ctx) else {
-                prior_held.extend(std::mem::take(&mut self.held));
-                prior_held.extend(std::mem::take(&mut self.pend));
                 if self.saw_sync_output {
-                    self.ignored = (self.ignored + 1).min(6);
-                    self.not_before = Some(Instant::now() + Duration::from_secs(2) * self.ignored);
+                    self.wait_longer();
                 } else {
                     self.mute = Some(state);
                     self.stats.muted = true;
@@ -1385,11 +1414,8 @@ impl Turns {
                 break;
             }
             let Some(_) = self.draw_in((cols, rows), 0, most, ctx) else {
-                prior_held.extend(std::mem::take(&mut self.held));
-                prior_held.extend(std::mem::take(&mut self.pend));
                 if self.saw_sync_output {
-                    self.ignored = (self.ignored + 1).min(6);
-                    self.not_before = Some(Instant::now() + Duration::from_secs(2) * self.ignored);
+                    self.wait_longer();
                 } else {
                     self.mute = Some(state);
                     self.stats.muted = true;
@@ -1422,7 +1448,7 @@ impl Turns {
         self.stats.rounds += 1;
 
         if self.pty_size != self.main_size || self.to != To::Main {
-            self.back(prior_held, ctx);
+            self.back(ctx);
         } else {
             self.turn_input.lock().unwrap().finish_turn(ctx.input);
         }
@@ -1442,7 +1468,8 @@ impl Turns {
         } else {
             self.restless = 0;
         }
-        self.seen = after;
+        // Only a complete turn makes the next one needless.
+        self.seen = after.filter(|_| !muted_now && !self.repair);
         for drawing in self.drawings.values_mut() {
             if drawing.main_revision == start_revision {
                 drawing.main_revision = *ctx.revision;
@@ -1827,6 +1854,108 @@ while True:
             thread::sleep(Duration::from_millis(20));
         }
         let _ = process.stop();
+        Ok(())
+    }
+
+    /// A program that is busy for some seconds, as Claude can be. It notices no
+    /// size meanwhile, and writes its reply below the rest without a new picture.
+    #[cfg(unix)]
+    const BUSY: &str = r#"
+import fcntl, os, select, signal, struct, sys, termios, time, tty
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+lines = ["QUESTION"]
+def size():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0"*8))
+    return c, r
+def say(words):
+    sys.stdout.write(words)
+    sys.stdout.flush()
+def draw():
+    text = "".join(f"{line} AT {size()[0]}\r\n" for line in lines)
+    say(f"\x1b[?2026h\x1b[H\x1b[2J{text}\x1b[?2026l")
+def adds(line):
+    lines.append(line)
+    say(f"\x1b[?2026h{line} AT {size()[0]}\r\n\x1b[?2026l")
+known = None
+mode = b""
+while True:
+    if size() != known:
+        known = size()
+        if mode == b"before" and known != (190, 45):
+            mode = b""
+            time.sleep(2.2)
+            adds("REPLY")
+            time.sleep(4)
+            known = size()
+        elif mode == b"after" and known == (46, 28):
+            mode = b""
+            draw()
+            time.sleep(0.01)
+            adds("REPLY")
+            time.sleep(5.5)
+            known = size()
+        else:
+            draw()
+    r, _, _ = select.select([fd], [], [], 0.01)
+    if r:
+        mode = os.read(fd, 1024)
+        if not mode:
+            break
+        adds("WORKING")
+"#;
+
+    /// How long the PC waits for the reply of the busy program.
+    #[cfg(unix)]
+    fn reply_reaches_the_pc(mode: &str) -> Result<Duration> {
+        let timings = TurnTimings {
+            silent: Duration::from_millis(80),
+            untyped: Duration::from_millis(80),
+        };
+        let mut process = spawn_python(BUSY, timings)?;
+        process.resize(190, 45)?;
+        process.set_other_sizes(vec![(46, 28)]);
+        assert!(phone_draws(&process, Duration::from_secs(5))?);
+        thread::sleep(Duration::from_millis(500));
+        process.send(mode.as_bytes().to_vec())?;
+        let start = Instant::now();
+        while !frame_text(&process).contains("REPLY") {
+            let text = frame_text(&process);
+            let stats = process.turn_stats();
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "{stats:?}\n{}",
+                text.trim_end()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let text = frame_text(&process);
+        assert!(text.contains("QUESTION AT 190"), "{text}");
+        assert!(text.contains("WORKING AT 190"), "{text}");
+        assert_eq!(text.matches("REPLY").count(), 1, "{text}");
+        let _ = process.stop();
+        Ok(start.elapsed())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_during_a_size_change_that_nobody_noticed_reaches_the_pc() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let took = reply_reaches_the_pc("before")?;
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reply_that_only_the_phone_got_reaches_the_pc_too() -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let took = reply_reaches_the_pc("after")?;
+        assert!(took < Duration::from_secs(12), "{took:?}");
         Ok(())
     }
 
