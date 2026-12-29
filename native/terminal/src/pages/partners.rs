@@ -2,6 +2,7 @@
 //! and lives on a separate page. Opening either page changes nothing.
 #[cfg(test)]
 mod tests;
+mod teams;
 
 use super::tree::form::Fields;
 use crate::{ui::Symbol, view::*};
@@ -13,6 +14,7 @@ use togle_session::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Press {
+    Teams,
     Sharing,
     Previous,
     Next,
@@ -25,6 +27,8 @@ pub enum Press {
 
 #[derive(Default)]
 pub struct Selection {
+    teams: bool,
+    editor: teams::Editor,
     pub sharing: bool,
     pub session: Option<Key>,
     pub filter: String,
@@ -43,6 +47,8 @@ impl Selection {
 
     pub fn choose(&mut self, press: Press) {
         match press {
+            Press::Teams => self.teams = true,
+            Press::Back if self.teams => self.teams = false,
             Press::Sharing => self.sharing = true,
             Press::Previous => self.page = self.page.saturating_sub(1),
             Press::Next => self.page = self.page.saturating_add(1),
@@ -242,6 +248,7 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
     if sharing {
         footer.push(btn(p, Look::Plain, "Back").on(Press::Back));
     } else if page.view.is_some() {
+        rows = rows.kid(row().kid(btn(p, Look::Soft, "Teams").on(Press::Teams)));
         footer.push(btn(p, Look::Plain, "Progress sharing").on(Press::Sharing));
     }
     footer.push(btn(p, Look::Outline, "Done").on(Press::Close));
@@ -400,6 +407,9 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
 }
 
 pub fn show(ctx: &Context, session: u64, page: Panel<'_>) -> Vec<Press> {
+    if page.selection.teams {
+        return teams::show(ctx, session, page);
+    }
     let form = Fields::new(ctx);
     let id = Id::new((
         "session-partners",
