@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 /// How the queue of a session marks a message that another session wrote.
 pub const SENDER: &str = "togle-session";
+
+/// Only for recognizing saved agent queue entries from older hosts.
+pub const LEGACY_REMINDER: &str = "Togle: new agent messages. Read them with check_messages.";
 /// The longest message, counted like the words of a chat reply.
 pub const TEXT: usize = 3_000;
 /// The longest id that a session gives its own message.
@@ -84,6 +87,9 @@ pub enum Call {
 pub struct Keyed {
     pub key: SecretText,
     pub call: Call,
+    /// Older MCP bridges only understand the original tool replies.
+    #[serde(default)]
+    pub hints: bool,
 }
 
 /// Another session, as a tool names it.
@@ -280,6 +286,9 @@ pub struct Got {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Answer {
+    WithMail {
+        answer: Box<Answer>,
+    },
     Sessions {
         sessions: Vec<Seen>,
         /// Paired computers that did not answer in time.
@@ -494,7 +503,12 @@ impl Request {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Response {
-    Held { letters: Vec<Letter> },
+    Held {
+        letters: Vec<Letter>,
+        /// Local session IDs and unread counts. No message contents.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unread: Vec<(u64, usize)>,
+    },
     Open { view: Box<View> },
     Tools { on: bool },
     Done,
@@ -782,7 +796,7 @@ fn starts_one(line: &str) -> bool {
 }
 
 /// Header format for historical terminal messages. Current agents read
-/// assignments through check_messages and receive only a fixed reminder.
+/// assignments through check_messages without terminal input.
 pub fn with_header(letter: &Letter, can_reply: bool) -> String {
     // A name says who wrote it and nothing else, whatever it contains.
     let name = |text: &str, most: usize, marks: &[char]| -> String {
@@ -963,6 +977,7 @@ mod tests {
     fn a_key_never_shows_in_a_debug_line() {
         let call = Keyed {
             key: SecretText("do-not-show".into()),
+            hints: false,
             call: Call::ListSessions {},
         };
         assert!(!format!("{call:?}").contains("do-not-show"));

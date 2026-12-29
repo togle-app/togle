@@ -6,7 +6,7 @@ use super::{
         super::tests::{Desk, rehearse_with},
         NOT_SENT, WAKE, name,
         tests::{
-            check_when_prompted, everything, gone, log, mail, no, queues_go_on, receipt, reply,
+            check_when_waiting, everything, gone, log, mail, no, queues_go_on, receipt, reply,
             seen, send, tool, unsaved,
         },
         wire::Wire,
@@ -14,7 +14,6 @@ use super::{
     *,
 };
 use crate::{
-    cli::Outgoing,
     geni::team::Linked,
     reach_setup::{
         Permission,
@@ -695,7 +694,7 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
         pair.here.host.leading.partners.far.queues[laptop()]
             .open
             .is_none()
-            && check_when_prompted(&mut pair.there, two, &first.message)
+            && check_when_waiting(&mut pair.there, two, &first.message)
     });
     assert_eq!(
         receipt(&mut pair.here, one, &first.message),
@@ -713,7 +712,7 @@ fn a_lost_frame_never_doubles_a_message(pair: &mut Pair, one: u64, two: u64) {
     });
     let text = everything(&mut pair.there, two);
     assert!(!text.contains("Lost on the way"), "{text}");
-    assert_eq!(text.matches(WAKE).count(), 1, "{text}");
+    assert_eq!(text.matches(WAKE).count(), 0, "{text}");
     let got = mail(&mut pair.there, two).1;
     assert_eq!(
         got.iter()
@@ -730,7 +729,7 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     let asked = gone(pair.send(one, two, "Which tests failed?", "ask-1"));
     pair.until("the question", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.there, two, &asked.message);
+        check_when_waiting(&mut pair.there, two, &asked.message);
         receipt(&mut pair.here, one, &asked.message) == Receipt::Received
     });
     pair.there.rests(two);
@@ -767,7 +766,7 @@ fn an_answer_comes_back_once(pair: &mut Pair, one: u64, two: u64) {
     pair.line = Line::Works;
     pair.until("the answer", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.here, one, &answer.message)
+        check_when_waiting(&mut pair.here, one, &answer.message)
     });
     pair.until("its receipt", |pair| {
         pair.hurry();
@@ -867,7 +866,7 @@ fn agent_mail_works_without_terminal_input(pair: &mut Pair, one: u64, two: u64) 
     assert_eq!(asked.no_answer, None);
     pair.until("the question", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.there, two, &asked.message);
+        check_when_waiting(&mut pair.there, two, &asked.message);
         receipt(&mut pair.here, one, &asked.message) == Receipt::Received
     });
     let words = "The export tests.";
@@ -955,7 +954,7 @@ fn progress_visibility_ends_on_either_side(pair: &mut Pair, one: u64, two: u64) 
     let sent = gone(pair.send(one, two, "After the end", "end-3"));
     pair.until("a message without progress", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.there, two, &sent.message);
+        check_when_waiting(&mut pair.there, two, &sent.message);
         receipt(&mut pair.here, one, &sent.message) == Receipt::Received
     });
     assert!(!log(&pair.there, two).contains("After the end"));
@@ -1016,8 +1015,10 @@ fn may_write(pair: &mut Pair, enabled: bool) {
 fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64, two: u64) {
     may_send(pair, one, two);
     waits_there(pair, one, two, "Push it to main", "mute-1");
-    assert_eq!(queued(&pair.there, two), 1);
+    assert_eq!(queued(&pair.there, two), 0);
+    assert_eq!(pair.there.host.unread_mail(Some(two)).unwrap().len(), 1);
     may_write(pair, false);
+    assert!(pair.there.host.unread_mail(Some(two)).unwrap().is_empty());
     assert_eq!(queued(&pair.there, two), 0);
     // The right comes back, and the words do not.
     may_write(pair, true);
@@ -1053,24 +1054,7 @@ fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64
     assert!(!everything(&mut pair.there, two).contains("Nobody noted this"));
 }
 
-/// Waits until the host is about to type what waits for this agent.
-fn due(desk: &Desk, id: u64) -> Outgoing {
-    let started = Instant::now();
-    loop {
-        if let Some(due) = desk.host.cli[&id].advance() {
-            return due;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "Never due: {}",
-            desk.host.cli[&id].why_it_waits()
-        );
-        thread::sleep(Duration::from_millis(40));
-    }
-}
-
-/// The host types on a thread of its own. A right that ends before the first
-/// key keeps the words here, also when this host has not heard of it.
+/// Recheck permission at pickup, even after the mailbox accepted a letter.
 fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     let ended = |pair: &mut Pair, message: &str| {
         let book = &mut pair.there.host.leading.partners.book;
@@ -1081,9 +1065,8 @@ fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     // The person takes the right back at that moment.
     let waits = waits_there(pair, one, two, "Delete the old export", "last-1");
     pair.there.types(two, "yes");
-    let typing = due(&pair.there, two);
+    assert_eq!(queued(&pair.there, two), 0);
     may_write(pair, false);
-    typing.release();
     ended(pair, &waits);
     may_write(pair, true);
     assert!(!everything(&mut pair.there, two).contains("Delete the old export"));
@@ -1095,10 +1078,10 @@ fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     // With the right it goes in.
     let waits = waits_there(pair, one, two, "Read the old export", "last-2");
     pair.there.types(two, "yes");
-    due(&pair.there, two).release();
+    assert_eq!(queued(&pair.there, two), 0);
     pair.until("its receipt", |pair| {
         pair.hurry();
-        check_when_prompted(&mut pair.there, two, &waits);
+        check_when_waiting(&mut pair.there, two, &waits);
         receipt(&mut pair.here, one, &waits) == Receipt::Received
     });
 
@@ -1113,10 +1096,9 @@ fn nothing_goes_in_after_the_last_check(pair: &mut Pair, one: u64, two: u64) {
     pair.there.rests(two);
     let waits = waits_there(pair, one, two, "Delete the new export", "last-3");
     pair.there.types(two, "yes");
-    let typing = due(&pair.there, two);
+    assert_eq!(queued(&pair.there, two), 0);
     pair.at_there.remove().unwrap();
-    typing.release();
-    assert_eq!(queued(&pair.there, two), 1, "The host did not hear of it.");
+    assert!(pair.there.host.unread_mail(Some(two)).unwrap().is_empty());
     // It is back before the host looks. That is another membership.
     pair.join();
     pair.let_write();

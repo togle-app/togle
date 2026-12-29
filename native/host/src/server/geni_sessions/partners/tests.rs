@@ -91,7 +91,7 @@ fn workspace_messages_are_separate_from_private_progress() -> Result<()> {
         nothing_is_typed_that_is_not_noted(&mut desk, one, two);
         an_answer_goes_back_and_nowhere_else(&mut desk, one, two);
         ambiguous_delivery_can_be_answered_only_by_the_recipient(&mut desk, one, two);
-        one_wake_serves_multiple_senders(&mut desk, one, two);
+        one_badge_counts_multiple_senders(&mut desk, one, two);
         ending_progress_keeps_the_conversation(&mut desk, one, two);
         worker_settings_do_not_block_agent_messages(&mut desk, one, two);
         geni_links_manage_work_and_progress_only(&mut desk, one);
@@ -192,14 +192,14 @@ fn until_received(desk: &mut Desk, me: u64, message: &str) {
             .to
             .key
             .session;
-        check_when_prompted(desk, target, message);
+        check_when_waiting(desk, target, message);
         thread::sleep(Duration::from_millis(40));
     }
 }
 
 /// A fake CLI cannot execute an MCP call. Make the same authenticated
-/// pickup a real agent makes only after seeing the fixed prompt.
-pub(super) fn check_when_prompted(desk: &mut Desk, to: u64, id: &str) -> bool {
+/// pickup a real agent makes when it checks the mailbox.
+pub(super) fn check_when_waiting(desk: &mut Desk, to: u64, id: &str) -> bool {
     desk.host.settle_letters().unwrap();
     let item = desk.host.leading.partners.book.letter(id).unwrap().cloned();
     let Some(item) = item else {
@@ -208,7 +208,7 @@ pub(super) fn check_when_prompted(desk: &mut Desk, to: u64, id: &str) -> bool {
     if item.letter.receipt == Receipt::Received {
         return true;
     }
-    if item.wake != Wake::Prompted {
+    if !matches!(item.wake, Wake::Quiet | Wake::Prompted) {
         return false;
     }
     assert_eq!(item.letter.receipt, Receipt::Waiting);
@@ -330,7 +330,7 @@ fn discovery_does_not_expose_private_progress(desk: &mut Desk) {
     // A key that no running agent has opens nothing.
     let answer = desk
         .host
-        .session_tool(&SecretText("0".repeat(64)), Call::ListSessions {});
+        .session_tool(&SecretText("0".repeat(64)), Call::ListSessions {}, true);
     assert_eq!(no(answer), NO_KEY);
     // An agent of another account is no different. The person sees whose it is.
     let personal = desk.personal.clone();
@@ -365,7 +365,7 @@ fn progress_is_shared_separately(desk: &mut Desk) -> (u64, u64) {
         (sessions[0].may, sessions[0].can_reply),
         (Right::Send, true)
     );
-    assert!(sessions[0].can_read_progress);
+    assert!(sessions[0].can_read_progress && sessions[0].mailbox_only);
     assert!(
         !seen(desk, two)[0].can_read_progress,
         "Progress is directional."
@@ -400,7 +400,7 @@ fn a_message_arrives_once(desk: &mut Desk, one: u64, two: u64) {
     assert_eq!(no(send(desk, one, two, "  ", "b")), EMPTY);
     assert_eq!(no(send(desk, one, two, &"a".repeat(3_001), "b")), TOO_LONG);
     let text = everything(desk, two);
-    assert!(text.contains(WAKE), "{text}");
+    assert!(!text.contains(WAKE), "{text}");
     assert!(
         !text.contains("Is the export ready?") && !text.contains(&first.message),
         "{text}"
@@ -500,21 +500,27 @@ fn ambiguous_delivery_can_be_answered_only_by_the_recipient(desk: &mut Desk, one
     desk.host.cli.remove(&other);
 }
 
-fn one_wake_serves_multiple_senders(desk: &mut Desk, one: u64, two: u64) {
+fn one_badge_counts_multiple_senders(desk: &mut Desk, one: u64, two: u64) {
     let other = agent(desk);
     let before = everything(desk, two).matches(WAKE).count();
     let first = gone(send(desk, one, two, "First task", "queued-a"));
-    // The restored reminder must be matched to this authorized mailbox
-    // before the normal queue can wake the running PTY.
-    desk.host.cli[&two].restore_test_queue();
+    assert!(desk.host.cli[&two].chat().queued.is_empty());
     let second = gone(send(desk, other, two, "Second task", "queued-b"));
     let third = gone(send(desk, one, two, "Third task", "queued-c"));
-    assert!(second.note.as_deref().unwrap().contains("earlier"));
+    assert!(second.note.as_deref().unwrap().contains("check_messages"));
+    for _ in 0..2 {
+        let Response::Held { unread, .. } = desk.host.session_partners(Request::Held) else {
+            panic!("Missing unread counts")
+        };
+        assert_eq!(unread, [(two, 3)]);
+        assert_eq!(receipt(desk, one, &first.message), Receipt::Waiting);
+    }
     until_received(desk, one, &first.message);
     assert_eq!(receipt(desk, other, &second.message), Receipt::Received);
     assert_eq!(receipt(desk, one, &third.message), Receipt::Received);
     let text = everything(desk, two);
-    assert_eq!(text.matches(WAKE).count(), before + 1);
+    assert_eq!(text.matches(WAKE).count(), before);
+    assert!(desk.host.unread_mail(Some(two)).unwrap().is_empty());
     assert!(
         !text.contains("First task")
             && !text.contains("Second task")
@@ -655,7 +661,8 @@ fn geni_links_manage_work_and_progress_only(desk: &mut Desk, one: u64) {
     let request = gone(send(desk, lead, writes, "Run the checks", "g-1"));
     until_received(desk, lead, &request.message);
     let response = desk.host.session_partners(Request::Held);
-    assert_eq!(response, Response::Held { letters: vec![] });
+    assert!(matches!(response, Response::Held { letters, unread }
+        if letters.is_empty() && unread.is_empty()));
     let answer = gone(reply(desk, writes, &request.message, "All passed.", "g-3"));
     until_received(desk, writes, &answer.message);
     let follow = gone(reply(
@@ -851,6 +858,15 @@ fn a_new_host_knows_what_was_sent(mut desk: Desk, root: &Path) -> Result<()> {
     };
     assert_eq!(kept(&read.message), Receipt::Received);
     assert_eq!(kept(&waits.message), Receipt::Waiting);
+    assert_eq!(host.unread_mail(Some(two))?, [(two, waits.message.clone())]);
+    // A crash after writing the letter, before returning its receipt.
+    host.leading.partners.book.edit(&waits.message, |kept| {
+        kept.letter.receipt = Receipt::Sending;
+    })?;
+    drop(host);
+    let mut host = Host::new(Workspace::open(root)?, root.to_owned())?;
+    host.settle_letters()?;
+    assert_eq!(host.unread_mail(Some(two))?, [(two, waits.message.clone())]);
     // The same id does not send it a second time.
     let call = |id: &str| Call::SendMessage {
         session: name(&Key::here(two)),
@@ -858,7 +874,9 @@ fn a_new_host_knows_what_was_sent(mut desk: Desk, root: &Path) -> Result<()> {
         id: id.into(),
     };
     let again = host.tool(one, call("old-2"))?;
-    assert_eq!(gone(again).message, waits.message);
+    let again = gone(again);
+    assert_eq!(again.message, waits.message);
+    assert_eq!(again.receipt, Receipt::Waiting);
     let error = host.tool(one, call("new-1")).unwrap_err();
     assert_eq!(error.to_string(), STOPPED);
     Ok(())
@@ -1055,11 +1073,9 @@ fn two_codex_starts_survive_stop_shutdown_and_another_update() -> Result<()> {
         journal.later(3);
         if at == 0 {
             assert_eq!(journal.chat().draft.text, "private draft");
-            assert!(cli.program.sent().is_empty());
-        } else {
-            cli.program.until(|s| !s.sent.is_empty());
-            assert_eq!(cli.program.sent(), [WAKE]);
         }
+        assert!(cli.program.sent().is_empty());
+        assert_eq!(host.unread_mail(Some(id))?.len(), 1);
         for new in [true, false] {
             let Answer::Messages { received, .. } = host.check_mail(id, None)? else {
                 bail!("No mailbox")
@@ -1069,7 +1085,8 @@ fn two_codex_starts_survive_stop_shutdown_and_another_update() -> Result<()> {
             assert_eq!(received[0].new, new);
         }
         assert!(host.cli[&id].chat().queued.is_empty());
-        assert_eq!(cli.program.sent().len(), at);
+        assert!(cli.program.sent().is_empty());
+        assert!(host.unread_mail(Some(id))?.is_empty());
     }
     drop(host);
 
@@ -1193,7 +1210,7 @@ fn archived_codex(
     };
     let mut host = open()?;
     for n in 1..=5 {
-        let wake = if n == 1 { Wake::Queued } else { Wake::Follows };
+        let wake = if n == 1 { Wake::Queued } else { Wake::Quiet };
         host.leading
             .partners
             .book
@@ -1244,8 +1261,7 @@ fn archived_codex(
     };
     assert_eq!(sent.receipt, Receipt::Waiting);
     host.cli[&session].later(3);
-    cli.program.until(|s| !s.sent.is_empty());
-    assert_eq!(cli.program.sent(), [WAKE]);
+    assert!(cli.program.sent().is_empty());
     let Answer::Messages { received, .. } = host.check_mail(session, None)? else {
         bail!("Missing new letter")
     };

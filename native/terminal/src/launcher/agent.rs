@@ -107,6 +107,7 @@ impl Launcher {
                 workspace.heading = heading;
             }
             workspace.heading.computer = computer;
+            workspace.heading.unread = self.partners.unread(id);
             (Place::Local(id), window.header(ctx, around))
         };
         let press = intent.and_then(|intent| self.follow_header(ctx, place, intent));
@@ -129,6 +130,7 @@ impl Launcher {
                 self.agents.set_archived(&mut self.client, id, archived);
                 self.list_again();
             }
+            (Intent::Press(Press::Messages), Place::Local(id)) => self.open_partners(ctx, id),
             (Intent::Press(Press::LinkTask), place) => {
                 self.go_there(ctx, Destination::Link(place));
             }

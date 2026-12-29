@@ -2585,6 +2585,12 @@ impl QueuedMessage {
         let origin = self.paired_reply.as_ref();
         origin.is_some_and(|origin| origin.device == collab::SENDER)
     }
+
+    /// Match the agent origin as well as the text. A person can send the
+    /// same words without changing their meaning.
+    pub fn agent_reminder(&self) -> bool {
+        self.by_session() && self.text == collab::LEGACY_REMINDER
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

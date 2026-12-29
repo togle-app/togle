@@ -23,7 +23,6 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_session::{
-    FromDevice,
     collab::{Far as Ask, FarSays, FarSeen, PARTNERS},
 };
 
@@ -48,7 +47,7 @@ const NO_INPUT: &str =
     "That computer does not allow terminal control. Ordinary agent messages still work.";
 
 /// Both computers show this one, so it names neither of them "this".
-const NO_WAY_IN: &str = "The receiving computer allows no terminal input from the sending one. The person can turn on “Allow terminal input” there under Settings → Devices & access.";
+
 const CANNOT_TELL: &str = "Togle cannot check the paired computers now. Send the message again with the same id in a moment.";
 
 /// What another computer said.
@@ -294,8 +293,7 @@ impl Host {
         let _ = self.check_answers();
     }
 
-    /// Pair membership alone authorizes a workspace mailbox. A terminal
-    /// delivery still needs a separate live check just before the first key.
+    /// Recheck the original enrollment before tool pickup or notification.
     pub(super) fn member_now(&mut self, from: &Key) -> Result<bool> {
         let Some(device) = &from.host else {
             return Ok(true);
@@ -359,23 +357,6 @@ impl Host {
         };
         let joined = self.leading.partners.book.joined(device)?;
         Ok(self.reach_setup.writes(device, joined).ok())
-    }
-
-    /// The paired computer of a session, as it was when it got its right. It
-    /// needs its access until the agent has what it wrote. No phone stands
-    /// behind a message, because a phone has no sessions.
-    pub(super) fn computer_of(&mut self, from: &Key) -> Result<Option<FromDevice>> {
-        let Some(device) = &from.host else {
-            return Ok(None);
-        };
-        // An answer comes in on the right of the question. It types into an
-        // agent like every other message, so it needs this right too.
-        ensure!(self.writes_here(from)? != Some(false), NO_WAY_IN);
-        let joined = self.leading.partners.book.joined(device)?;
-        Ok(Some(FromDevice {
-            device: device.clone(),
-            membership: joined.context(UNKNOWN)?,
-        }))
     }
 
     /// The rights that sessions here shall have on other computers.
@@ -1067,7 +1048,7 @@ impl Host {
                 text: STOPPED.into(),
             });
         }
-        if !self.cli.get(&to).is_some_and(|j| j.accepts_message_wake()) {
+        if !self.cli.get(&to).is_some_and(|j| j.accepts_agent_mail()) {
             return Ok(Receipt::Refused {
                 text: super::NO_INBOX.into(),
             });
@@ -1085,20 +1066,12 @@ impl Host {
             // Leave it there and let that computer retry this exact ID.
             return Ok(Receipt::Sending);
         }
-        letter.receipt = Receipt::Sending;
-        let id = letter.id.clone();
-        let wake = self.wake_for(&letter)?;
+        letter.receipt = Receipt::Waiting;
         self.leading
             .partners
             .book
-            .add_for_tool(letter.clone(), "", wake)?;
-        let receipt = if wake == super::Wake::Follows {
-            Receipt::Waiting
-        } else {
-            self.put_in_queue(&letter)
-        };
-        self.leading.partners.book.settle(&id, receipt.clone())?;
-        Ok(receipt)
+            .add_for_tool(letter, "", super::Wake::Quiet)?;
+        Ok(Receipt::Waiting)
     }
 
     /// Nobody confirmed these for a day.
@@ -1232,14 +1205,17 @@ impl Host {
         if !runs && !can_read_progress {
             return Ok(None);
         }
-        let can_reply = self.cli.get(&id).is_some_and(|journal| journal.has_tools());
+        let can_reply = self
+            .cli
+            .get(&id)
+            .is_some_and(|journal| journal.accepts_agent_mail());
         Ok(Some(FarSeen {
             party,
             project,
             state: state_words(!runs, row.agent_status).into(),
             may: Right::Send,
             can_read_progress,
-            mailbox_only: !visitor.terminal || !self.shows(visitor, id),
+            mailbox_only: true,
             can_reply,
         }))
     }

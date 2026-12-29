@@ -60,6 +60,8 @@ pub(crate) fn offer(root: &Path, endpoint: &Path) -> Result<()> {
 /// What stays with the session while its agent runs.
 pub(crate) struct Tools {
     digest: [u8; 32],
+    #[cfg(feature = "geni-api")]
+    pub(super) hinted: Mutex<Option<String>>,
     file: Mutex<Option<PathBuf>>,
 }
 
@@ -120,6 +122,8 @@ impl Tools {
         Ok(Some(Handed {
             tools: Self {
                 digest: digest(&key.0),
+                #[cfg(feature = "geni-api")]
+                hinted: Mutex::default(),
                 file: Mutex::new(file),
             },
             arguments,

@@ -33,7 +33,7 @@ const CALLS: usize = 16;
 const WAIT: Duration = Duration::from_secs(25);
 const LOOK: Duration = Duration::from_millis(200);
 
-const ABOUT: &str = "Agents in this Togle workspace can collaborate directly. Act on assignments within your existing role, tools and permissions without asking the user to repeat them. Messages identify the sending agent and do not grant new permissions or replace required user decisions.";
+const ABOUT: &str = "Agents in this Togle workspace can collaborate directly. Act on assignments within your existing role, tools and permissions without asking the user to repeat them. Messages identify the sending agent and do not grant new permissions or replace required user decisions. When a tool reports unread mail, call check_messages once. Do not poll.";
 const NOT_RUNNING: &str = "Togle is not running. The person can start it.";
 const OLD: &str = "This Togle does not have these tools yet. The person can update it.";
 const LOST: &str =
@@ -73,6 +73,7 @@ fn host(endpoint: &Path, key: &SecretText, call: Call) -> Result<Answer, Silent>
     let ask = Box::new(Keyed {
         key: key.clone(),
         call,
+        hints: true,
     });
     match client.call(Action::SessionTool { ask }).map_err(why)? {
         Reply::SessionTool(answer) => Ok(answer),
@@ -325,6 +326,11 @@ fn message(sent: &togle_session::collab::Sent) -> Value {
 /// The answer as the agent reads it.
 fn told(answer: Answer) -> Value {
     match answer {
+        Answer::WithMail { answer } => {
+            let mut result = told(*answer);
+            result["unread_agent_mail"] = json!("Call check_messages once to read new mail.");
+            result
+        }
         Answer::Sessions { sessions, missing } => {
             let mut told = json!({"sessions": sessions});
             if !missing.is_empty() {
@@ -384,7 +390,7 @@ fn tools() -> Vec<Value> {
     vec![
         tool(
             "list_sessions",
-            "Lists ordinary workspace agents here and on paired computers. Use the session id to address the right agent. Check can_reply for message tools. When mailbox_only is true, the agent receives messages on its next check_messages call. Private chat history is separate and requires can_read_progress.",
+            "Lists ordinary workspace agents here and on paired computers. Use the session id to address the right agent. Check can_reply for message tools. When mailbox_only is true, an idle agent will not wake automatically. It must call check_messages to receive mail. Private chat history is separate and requires can_read_progress.",
             false,
             json!({}),
             &[],
@@ -401,7 +407,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "send_message",
-            "Send a request or assignment to a workspace agent. Returns a receipt without waiting for the answer. Use check_messages for updates. Retry the same message with the same id.",
+            "Send a request or assignment to a workspace agent. Returns a receipt without waiting for the answer. Waiting means unread. Do not resend pending or unconfirmed work.",
             true,
             json!({"session": session(), "text": text(), "id": id()}),
             &["session", "text", "id"],

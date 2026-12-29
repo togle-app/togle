@@ -193,7 +193,6 @@ impl Desk {
         };
         let bytes = format!("{line}\r").into_bytes();
         // As in the desktop writer, only retry a known pre-admission refusal.
-        // A CLI can log the wake before the host finishes checking its echo.
         until(|| {
             let input = Action::Input {
                 session,
@@ -293,7 +292,7 @@ impl Desk {
     fn held(&mut self) -> Vec<Letter> {
         let request = Request::Held;
         match self.call(Action::SessionPartners { request }) {
-            Reply::SessionPartners(Response::Held { letters }) => letters,
+            Reply::SessionPartners(Response::Held { letters, .. }) => letters,
             other => panic!("Expected what waits, got {other:?}"),
         }
     }
@@ -440,6 +439,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     let row = desk.peer(&claude, Provider::Codex);
     assert_eq!(row["may"], "send");
     assert_eq!(row["can_read_progress"], false);
+    assert_eq!(row["mailbox_only"], true);
     let codex_name = row["id"].clone();
     let words = |text: &str, id: &str| json!({"session": codex_name, "text": text, "id": id});
     let asked = desk.tool(
@@ -447,8 +447,16 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
         "send_message",
         words("Is the export ready?", "one"),
     );
-    let asked = asked.unwrap()["message"].as_str().unwrap().to_owned();
-    until(|| (codex.reminders() == 1).then_some(()));
+    let asked = asked.unwrap();
+    assert_eq!(asked["receipt"], "waiting");
+    assert!(asked["about"].as_str().unwrap().contains("idle"));
+    let asked = asked["message"].as_str().unwrap().to_owned();
+    assert_eq!(codex.reminders(), 0);
+    let hint = desk.tool(&codex, "list_sessions", json!({})).unwrap();
+    assert!(hint["unread_agent_mail"].is_string());
+    assert!(!hint.to_string().contains("Is the export ready?"));
+    let again = desk.tool(&codex, "list_sessions", json!({})).unwrap();
+    assert!(again.get("unread_agent_mail").is_none());
     assert!(!codex.log().contains("Is the export ready?"));
     assert!(!codex.log().contains(&asked));
     assert!(
@@ -468,14 +476,14 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     assert_eq!(got["message"], asked.as_str());
     assert_eq!(got["new"], true);
     assert_eq!(got["text"], "Is the export ready?");
-    assert_eq!(codex.reminders(), 1);
+    assert_eq!(codex.reminders(), 0);
     let more = desk
         .tool(&codex, "check_messages", json!({"cursor": first["cursor"]}))
         .unwrap();
     assert_eq!(more["received"], json!([]));
     let answer = json!({"message": asked, "text": "Yes, on the main branch.", "id": "r1"});
     desk.tool(&codex, "reply", answer).unwrap();
-    until(|| (claude.reminders() == 1).then_some(()));
+    assert_eq!(claude.reminders(), 0);
     assert!(!claude.log().contains("Yes, on the main branch."));
     let mail = desk.tool(&claude, "check_messages", json!({})).unwrap();
     assert_eq!(mail["sent"][0]["receipt"], "received");
@@ -503,7 +511,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     let claude_name = row["id"].clone();
     let hello = json!({"session": claude_name, "text": "I start the release.", "id": "two"});
     let sent = desk.tool(&codex, "send_message", hello).unwrap();
-    until(|| (claude.reminders() == 2).then_some(()));
+    assert_eq!(claude.reminders(), 0);
     assert!(!claude.log().contains("I start the release."));
     let next = desk
         .tool(&claude, "check_messages", json!({"cursor": mail["cursor"]}))

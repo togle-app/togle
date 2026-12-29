@@ -72,7 +72,10 @@ pub(crate) enum Wake {
     Queued,
     Prompted,
     Unconfirmed,
-    Follows,
+    /// Tool-only mail. Older books used the same representation when
+    /// another reminder was already pending for this recipient.
+    #[serde(rename = "follows")]
+    Quiet,
 }
 
 /// A message with what only this computer needs to know about it.
@@ -654,7 +657,7 @@ impl Book {
         self.store(letter, own, true, Wake::Legacy)
     }
 
-    /// Store the request and the status of the content-free prompt together.
+    /// Store a request for tool pickup without changing its access requirements.
     pub fn add_for_tool(&mut self, letter: Letter, own: &str, wake: Wake) -> Result<()> {
         self.store(letter, own, false, wake)
     }

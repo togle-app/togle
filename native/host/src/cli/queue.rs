@@ -73,11 +73,7 @@ impl Pause {
 /// message, an unconfirmed write or an attachment after a restart.
 #[cfg(feature = "geni-api")]
 pub(super) fn reminder(row: &QueuedMessage) -> bool {
-    row.waits()
-        && row.by_session()
-        && row.sender.is_some()
-        && row.images.is_empty()
-        && row.text == super::partner::WAKE
+    row.waits() && row.agent_reminder() && row.sender.is_some() && row.images.is_empty()
 }
 
 #[derive(Default)]
@@ -198,7 +194,6 @@ impl State {
     /// The original prompt, turn, access and settling checks still apply.
     pub(super) fn terminal_message(&mut self, port: &AgentPort) {
         if matches!(self.hold.pause, None | Some(Pause::Stopped))
-            && !self.archive.queue.is_empty()
             && let Some(ack) = port.continued_after(self.hold.stopped_at_entry.unwrap_or(0))
             && (self.hold.stopped_at_entry.is_some() || ack != self.hold.interrupts)
             && self.waiting().all(QueuedMessage::by_session)
@@ -244,6 +239,13 @@ impl State {
             .any(|row| Some(row.id) == self.unverified_reminder)
         {
             return Some(Pause::PendingMail.reason());
+        }
+        if self
+            .waiting()
+            .next()
+            .is_some_and(QueuedMessage::agent_reminder)
+        {
+            return Some("Waiting for check_messages. Nothing will be typed.");
         }
         let draft = &self.archive.draft;
         if self.requests.asks() || self.screen == Prompt::Waiting || self.status == Prompt::Waiting
@@ -745,6 +747,10 @@ impl Journal {
                 ensure!(
                     state.waiting().next().is_some(),
                     "Nothing is waiting to be sent."
+                );
+                ensure!(
+                    !state.batch().iter().any(|row| row.agent_reminder()),
+                    "Agent mail waits for check_messages."
                 );
                 if control == TurnControl::StopAndSend && state.status != Prompt::Ready {
                     self.stop(state)?;

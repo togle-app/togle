@@ -29,6 +29,7 @@ pub(in crate::launcher) struct Partners {
     last_message: Option<String>,
     /// Messages that wait for a person, the newest first.
     held: Vec<Letter>,
+    unread: Vec<(u64, usize)>,
 }
 
 struct Notice {
@@ -111,6 +112,13 @@ impl Partners {
         self.held.iter().map(|letter| (shows(letter), letter))
     }
 
+    pub(in crate::launcher) fn unread(&self, session: u64) -> usize {
+        self.unread
+            .iter()
+            .find(|(id, _)| *id == session)
+            .map_or(0, |(_, count)| *count)
+    }
+
     fn notice(&mut self, letters: Vec<Letter>) {
         self.held = letters;
         let letters = &self.held;
@@ -191,7 +199,8 @@ impl Partners {
                     page.view = None;
                 }
             }
-        } else if let Reply::SessionPartners(Response::Held { letters }) = reply {
+        } else if let Reply::SessionPartners(Response::Held { letters, unread }) = reply {
+            self.unread = unread;
             self.notice(letters);
         }
     }

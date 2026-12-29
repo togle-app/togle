@@ -197,7 +197,7 @@ pub fn pressed(press: super::session::Press) -> Option<TeamAction> {
         Press::Geni => TeamAction::Geni,
         Press::List => TeamAction::Sidebar,
         Press::Focus => TeamAction::Focus,
-        Press::Make | Press::EndCommands => return None,
+        Press::Make | Press::EndCommands | Press::Messages => return None,
     })
 }
 

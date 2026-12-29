@@ -564,12 +564,7 @@ fn a_continuous_reply_chain_can_outgrow_the_retained_history() {
 fn a_wake_is_saved_with_the_original_membership_and_never_changes_on_repairing() {
     let mut desk = Desk::new();
     desk.book.join("laptop", 9).unwrap();
-    let states = [
-        Wake::Queued,
-        Wake::Prompted,
-        Wake::Unconfirmed,
-        Wake::Follows,
-    ];
+    let states = [Wake::Queued, Wake::Prompted, Wake::Unconfirmed, Wake::Quiet];
     for (index, wake) in states.into_iter().enumerate() {
         let mut row = letter(index as u64, 1, 2, "Please review this", 11);
         row.receipt = Receipt::Waiting;
