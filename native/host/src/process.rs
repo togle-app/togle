@@ -1154,9 +1154,14 @@ impl Process {
             "Choose an existing absolute folder"
         );
         let (input, queued) = mpsc::sync_channel::<Vec<u8>>(32);
+        let watch = Arc::<Watch>::default();
         let renderer = std::env::var_os("TOGLE_GHOSTTY_VT")
             .map(PathBuf::from)
-            .map(|path| Renderer::start(path, input.clone()))
+            .map(|path| {
+                let watched = watch.clone();
+                let notify = Arc::new(move || watched.changed());
+                Renderer::start_with_notify(path, input.clone(), Some(notify))
+            })
             .transpose()?;
         let pair = native_pty_system().openpty(grid(SIZE.0, SIZE.1))?;
         let mut reader = pair.master.try_clone_reader()?;
@@ -1229,7 +1234,6 @@ impl Process {
         }));
         let output = Arc::clone(&transcript);
         let screen = renderer.clone();
-        let watch = Arc::<Watch>::default();
         let watched = watch.clone();
         #[cfg(windows)]
         let (cursor_request, starting) = mpsc::channel();
@@ -1252,7 +1256,9 @@ impl Process {
                     Ok(0) => break,
                     Ok(count) => {
                         Transcript::output(&output, &bytes[..count], screen.as_ref());
-                        watched.changed();
+                        if screen.is_none() {
+                            watched.changed();
+                        }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -1748,7 +1754,9 @@ impl Line {
         }
         live.master.resize(grid(cols, rows))?;
         *size = (cols, rows);
-        self.watch.changed();
+        if self.renderer.is_none() {
+            self.watch.changed();
+        }
         Ok(true)
     }
 }

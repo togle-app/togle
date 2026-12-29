@@ -2,11 +2,16 @@ use crate::shell::{self, Printed};
 use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use togle_native_ghostty::Terminal;
 use togle_session::{Frame, PackedFrame, Screen, ScreenView};
+
+const MAX_HOLD: Duration = Duration::from_secs(1);
+const RESIZE_QUIET: Duration = Duration::from_millis(30);
+
+type ChangeNotify = Arc<dyn Fn() + Send + Sync>;
 
 pub fn check_library(path: &std::path::Path) -> Result<()> {
     let mut terminal = unsafe { Terminal::load(path, 40, 8) }?;
@@ -57,11 +62,350 @@ enum Render {
     Printed(SyncSender<Result<Printed>>),
 }
 
+fn filled_rows(frame: &Frame) -> usize {
+    frame
+        .rows
+        .iter()
+        .filter(|row| row.iter().any(|cell| !cell.text.trim().is_empty()))
+        .count()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncEvent {
+    Open { end: usize },
+    Close { end: usize },
+}
+
+#[derive(Clone, Copy)]
+enum SyncState {
+    Normal,
+    Esc,
+    EscIntermediate,
+    CsiStart,
+    CsiPrivate {
+        params: [u8; 32],
+        len: usize,
+        overflow: bool,
+    },
+    CsiOther,
+    StringSeq {
+        esc: bool,
+    },
+}
+
+struct SyncParser {
+    state: SyncState,
+}
+
+impl Default for SyncParser {
+    fn default() -> Self {
+        Self {
+            state: SyncState::Normal,
+        }
+    }
+}
+
+impl SyncParser {
+    fn next_event(&mut self, bytes: &[u8], start: usize) -> Option<SyncEvent> {
+        for (offset, &byte) in bytes[start..].iter().enumerate() {
+            let index = start + offset;
+            match self.state {
+                SyncState::Normal => {
+                    if byte == 0x1b {
+                        self.state = SyncState::Esc;
+                    }
+                }
+                SyncState::Esc => {
+                    self.state = match byte {
+                        b'[' => SyncState::CsiStart,
+                        b']' | b'P' | b'_' | b'^' | b'X' => SyncState::StringSeq { esc: false },
+                        0x20..=0x2f => SyncState::EscIntermediate,
+                        0x1b => SyncState::Esc,
+                        _ => SyncState::Normal,
+                    };
+                }
+                SyncState::EscIntermediate => {
+                    self.state = match byte {
+                        0x20..=0x2f => SyncState::EscIntermediate,
+                        0x1b => SyncState::Esc,
+                        _ => SyncState::Normal,
+                    };
+                }
+                SyncState::CsiStart => {
+                    self.state = match byte {
+                        b'?' => SyncState::CsiPrivate {
+                            params: [0; 32],
+                            len: 0,
+                            overflow: false,
+                        },
+                        0x40..=0x7e | 0x18 | 0x1a => SyncState::Normal,
+                        0x1b => SyncState::Esc,
+                        _ => SyncState::CsiOther,
+                    };
+                }
+                SyncState::CsiPrivate {
+                    mut params,
+                    mut len,
+                    mut overflow,
+                } => match byte {
+                    b'0'..=b'9' | b';' => {
+                        if len < params.len() {
+                            params[len] = byte;
+                            len += 1;
+                        } else {
+                            overflow = true;
+                        }
+                        self.state = SyncState::CsiPrivate {
+                            params,
+                            len,
+                            overflow,
+                        };
+                    }
+                    b'h' | b'l' => {
+                        self.state = SyncState::Normal;
+                        if !overflow
+                            && params[..len].split(|&b| b == b';').any(|p| p == b"2026")
+                        {
+                            let end = index + 1;
+                            return Some(if byte == b'h' {
+                                SyncEvent::Open { end }
+                            } else {
+                                SyncEvent::Close { end }
+                            });
+                        }
+                    }
+                    0x40..=0x7e | 0x18 | 0x1a => self.state = SyncState::Normal,
+                    0x1b => self.state = SyncState::Esc,
+                    0x00..=0x1f => {}
+                    _ => self.state = SyncState::CsiOther,
+                },
+                SyncState::CsiOther => {
+                    self.state = match byte {
+                        0x40..=0x7e | 0x18 | 0x1a => SyncState::Normal,
+                        0x1b => SyncState::Esc,
+                        _ => SyncState::CsiOther,
+                    };
+                }
+                SyncState::StringSeq { esc } => {
+                    self.state = match (esc, byte) {
+                        (_, 0x07) | (true, b'\\') => SyncState::Normal,
+                        (_, 0x1b) => SyncState::StringSeq { esc: true },
+                        _ => SyncState::StringSeq { esc: false },
+                    };
+                }
+            }
+        }
+        None
+    }
+}
+
+struct ResizeHold {
+    started: Instant,
+    last_data: Instant,
+    old_filled: usize,
+    rows: usize,
+    checked_empty: bool,
+}
+
+#[derive(Default)]
+struct Gate {
+    parser: SyncParser,
+    sync_open: bool,
+    sync_started: Option<Instant>,
+    sync_timed_out: bool,
+    resize: Option<ResizeHold>,
+}
+
+impl Gate {
+    fn active_sync(&self) -> bool {
+        self.sync_open && !self.sync_timed_out
+    }
+
+    fn holding(&self) -> bool {
+        self.active_sync() || self.resize.is_some()
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let sync_deadline = self
+            .active_sync()
+            .then_some(self.sync_started)
+            .flatten()
+            .map(|at| at + MAX_HOLD);
+        let resize_deadline = self.resize.as_ref().map(|hold| {
+            let cap = hold.started + MAX_HOLD;
+            if !self.active_sync() && !hold.checked_empty {
+                cap.min(hold.last_data + RESIZE_QUIET)
+            } else {
+                cap
+            }
+        });
+        match (sync_deadline, resize_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn notify(on_change: Option<&ChangeNotify>) {
+        if let Some(callback) = on_change {
+            callback();
+        }
+    }
+
+    fn settle(
+        &mut self,
+        now: Instant,
+        terminal: &mut Terminal,
+        revision: &mut u64,
+        live: &mut Picture,
+        on_change: Option<&ChangeNotify>,
+    ) {
+        if self.active_sync()
+            && self
+                .sync_started
+                .is_some_and(|at| now.saturating_duration_since(at) >= MAX_HOLD)
+        {
+            self.sync_timed_out = true;
+            if self.resize.is_none() {
+                *revision = revision.wrapping_add(1);
+                let _ = live.current(terminal, *revision);
+                Self::notify(on_change);
+            }
+        }
+        let active_sync = self.active_sync();
+        let Some(hold) = self.resize.as_mut() else {
+            return;
+        };
+        if now.saturating_duration_since(hold.started) >= MAX_HOLD {
+            self.resize = None;
+            if active_sync {
+                self.sync_timed_out = true;
+            }
+            *revision = revision.wrapping_add(1);
+            let _ = live.current(terminal, *revision);
+            Self::notify(on_change);
+            return;
+        }
+        if !active_sync
+            && !hold.checked_empty
+            && now.saturating_duration_since(hold.last_data) >= RESIZE_QUIET
+        {
+            if let Ok((frame, view)) = terminal.screen() {
+                let need = hold.old_filled.min(hold.rows);
+                if filled_rows(&frame) * 2 >= need {
+                    self.resize = None;
+                    *revision = revision.wrapping_add(1);
+                    let kept = terminal.kept().ok();
+                    live.replace(*revision, frame, view, kept);
+                    Self::notify(on_change);
+                } else {
+                    hold.checked_empty = true;
+                }
+            } else {
+                hold.checked_empty = true;
+            }
+        }
+    }
+
+    fn feed(
+        &mut self,
+        bytes: &[u8],
+        now: Instant,
+        terminal: &mut Terminal,
+        revision: &mut u64,
+        live: &mut Picture,
+    ) -> bool {
+        let mut cursor = 0;
+        let mut should_notify = false;
+        while let Some(event) = self.parser.next_event(bytes, cursor) {
+            match event {
+                SyncEvent::Open { end } => {
+                    terminal.write(&bytes[cursor..end]);
+                    if !self.active_sync() && self.resize.is_none() {
+                        let _ = live.current(terminal, *revision);
+                    }
+                    if !self.sync_open {
+                        self.sync_open = true;
+                        self.sync_started = Some(now);
+                        self.sync_timed_out = false;
+                    }
+                    cursor = end;
+                }
+                SyncEvent::Close { end } => {
+                    terminal.write(&bytes[cursor..end]);
+                    self.sync_open = false;
+                    self.sync_started = None;
+                    self.sync_timed_out = false;
+                    if let Some(hold) = self.resize.as_mut() {
+                        hold.last_data = now;
+                        hold.checked_empty = false;
+                    } else {
+                        *revision = revision.wrapping_add(1);
+                        if end < bytes.len() {
+                            let _ = live.current(terminal, *revision);
+                        }
+                        should_notify = true;
+                    }
+                    cursor = end;
+                }
+            }
+        }
+        if cursor < bytes.len() {
+            terminal.write(&bytes[cursor..]);
+            if let Some(hold) = self.resize.as_mut() {
+                hold.last_data = now;
+                hold.checked_empty = false;
+            } else if !self.active_sync() {
+                *revision = revision.wrapping_add(1);
+                should_notify = true;
+            }
+        }
+        should_notify
+    }
+
+    fn resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        now: Instant,
+        terminal: &mut Terminal,
+        revision: u64,
+        live: &mut Picture,
+    ) {
+        if !self.holding() {
+            let _ = live.current(terminal, revision);
+        }
+        let (started, old_filled) = match self.resize.as_ref() {
+            Some(existing) => (existing.started, existing.old_filled),
+            None => (
+                now,
+                live.0.as_ref().map_or(0, |v| filled_rows(&v.frame)),
+            ),
+        };
+        if terminal.resize(cols, rows).is_ok() {
+            self.resize = Some(ResizeHold {
+                started,
+                last_data: now,
+                old_filled,
+                rows: usize::from(rows),
+                checked_empty: false,
+            });
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Renderer(SyncSender<Render>);
 
 impl Renderer {
     pub fn start(library: PathBuf, input: SyncSender<Vec<u8>>) -> Result<Self> {
+        Self::start_with_notify(library, input, None)
+    }
+
+    pub(crate) fn start_with_notify(
+        library: PathBuf,
+        input: SyncSender<Vec<u8>>,
+        on_change: Option<ChangeNotify>,
+    ) -> Result<Self> {
         let (requests, queue) = mpsc::sync_channel(32);
         let (initialized, ready) = mpsc::sync_channel(1);
         thread::spawn(move || {
@@ -82,34 +426,89 @@ impl Renderer {
             };
             let mut revision: u64 = 1;
             let mut live = Picture::default();
-            while let Ok(request) = queue.recv() {
+            let mut gate = Gate::default();
+            loop {
+                let request = match gate.deadline() {
+                    None => match queue.recv() {
+                        Ok(request) => request,
+                        Err(_) => break,
+                    },
+                    Some(deadline) => {
+                        let wait = deadline.saturating_duration_since(Instant::now());
+                        match queue.recv_timeout(wait) {
+                            Ok(request) => request,
+                            Err(RecvTimeoutError::Timeout) => {
+                                gate.settle(
+                                    Instant::now(),
+                                    &mut terminal,
+                                    &mut revision,
+                                    &mut live,
+                                    on_change.as_ref(),
+                                );
+                                continue;
+                            }
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                };
                 match request {
                     Render::Data(bytes) => {
-                        terminal.write(&bytes);
+                        let now = Instant::now();
+                        let should_notify =
+                            gate.feed(&bytes, now, &mut terminal, &mut revision, &mut live);
                         let replies = terminal.take_replies();
                         if !replies.is_empty() {
                             // Use the same writer as human input, with a bounded queue.
                             let _ = input.try_send(replies);
                         }
-                        revision = revision.wrapping_add(1);
-                    }
-                    Render::Resize(cols, rows) => {
-                        if terminal.resize(cols, rows).is_ok() {
-                            revision = revision.wrapping_add(1);
-                            live = Picture::default();
+                        if should_notify {
+                            Gate::notify(on_change.as_ref());
                         }
-                    }
-                    Render::Inspect(inspect) => {
-                        inspect(
-                            live.current(&mut terminal, revision)
-                                .ok()
-                                .map(|p| p.frame.as_ref()),
+                        gate.settle(
+                            now,
+                            &mut terminal,
+                            &mut revision,
+                            &mut live,
+                            on_change.as_ref(),
                         );
                     }
+                    Render::Resize(cols, rows) => {
+                        gate.resize(cols, rows, Instant::now(), &mut terminal, revision, &mut live);
+                    }
+                    Render::Inspect(inspect) => {
+                        gate.settle(
+                            Instant::now(),
+                            &mut terminal,
+                            &mut revision,
+                            &mut live,
+                            on_change.as_ref(),
+                        );
+                        let frame = if gate.holding() && live.0.is_some() {
+                            live.0.as_ref().map(|p| p.frame.as_ref())
+                        } else {
+                            live.current(&mut terminal, revision)
+                                .ok()
+                                .map(|p| p.frame.as_ref())
+                        };
+                        inspect(frame);
+                    }
                     Render::Begin => {
+                        gate.settle(
+                            Instant::now(),
+                            &mut terminal,
+                            &mut revision,
+                            &mut live,
+                            on_change.as_ref(),
+                        );
                         // Without it the next output has a guessed start.
-                        if let Ok(picture) = live.current(&mut terminal, revision) {
-                            let frame = Arc::clone(&picture.frame);
+                        let frame = if gate.holding() && live.0.is_some() {
+                            live.0.as_ref().map(|p| Arc::clone(&p.frame))
+                        } else {
+                            live.current(&mut terminal, revision)
+                                .ok()
+                                .map(|p| Arc::clone(&p.frame))
+                        };
+                        if let Some(frame) = frame {
                             let _ = shell::begin(&mut terminal, &frame);
                         }
                     }
@@ -120,13 +519,34 @@ impl Renderer {
                         let _ = reply.send(shell::read(&mut terminal));
                     }
                     Render::Snapshot(seen, history_rows, viewer, reply) => {
-                        let _ = reply.send(live.snapshot(
+                        gate.settle(
+                            Instant::now(),
                             &mut terminal,
-                            revision,
-                            seen,
-                            history_rows,
-                            viewer,
-                        ));
+                            &mut revision,
+                            &mut live,
+                            on_change.as_ref(),
+                        );
+                        let snapshot = if history_rows == 0 && gate.holding() {
+                            if let Some(visible) = live.0.as_ref() {
+                                if seen == Some(visible.revision) {
+                                    Ok(Snapshot::owned(Screen {
+                                        revision: visible.revision,
+                                        history_rows: 0,
+                                        frame: None,
+                                        view: None,
+                                        kept: visible.kept,
+                                        exit_code: None,
+                                    }))
+                                } else {
+                                    Ok(visible.render(seen, viewer))
+                                }
+                            } else {
+                                live.snapshot(&mut terminal, revision, seen, history_rows, viewer)
+                            }
+                        } else {
+                            live.snapshot(&mut terminal, revision, seen, history_rows, viewer)
+                        };
+                        let _ = reply.send(snapshot);
                     }
                 }
             }
@@ -594,6 +1014,242 @@ mod tests {
         let mode = renderer.snapshot_for_viewer(Some(moved.revision), 0)?;
         assert!(mode.view.unwrap().pastes);
         assert!(renderer.snapshot_for_viewer(None, 0)?.frame.is_some());
+        Ok(())
+    }
+
+    fn text_of(frame: &Frame) -> String {
+        frame
+            .rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| {
+                        if cell.text.is_empty() {
+                            " "
+                        } else {
+                            cell.text.as_str()
+                        }
+                    })
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn inspect_text(renderer: &Renderer) -> String {
+        let (tx, rx) = mpsc::sync_channel(1);
+        renderer.inspect(move |frame| {
+            let _ = tx.send(frame.map(text_of).unwrap_or_default());
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap()
+    }
+
+    #[test]
+    fn sync_parser_tracks_split_reads_multi_params_and_ignores_osc() {
+        let mut parser = SyncParser::default();
+        let collect = |parser: &mut SyncParser, bytes: &[u8]| {
+            let mut cursor = 0;
+            let mut events = Vec::new();
+            while let Some(event) = parser.next_event(bytes, cursor) {
+                cursor = match event {
+                    SyncEvent::Open { end } | SyncEvent::Close { end } => end,
+                };
+                events.push(event);
+            }
+            events
+        };
+
+        // Split byte-by-byte across ESC[?2026h and ESC[?1;2026;25l.
+        let mut seen = Vec::new();
+        for chunk in b"hi\x1b[?2026hmid\x1b[?1;2026;25l".chunks(1) {
+            seen.extend(collect(&mut parser, chunk));
+        }
+        assert_eq!(seen.len(), 2);
+        assert!(matches!(seen[0], SyncEvent::Open { end: 1 }));
+        assert!(matches!(seen[1], SyncEvent::Close { end: 1 }));
+
+        // OSC / DCS / APC strings containing literal ESC[?2026h must be ignored.
+        assert!(collect(&mut parser, b"\x1b]0;\x1b[?2026h\x07").is_empty());
+        assert!(collect(&mut parser, b"\x1bP\x1b[?2026h\x1b\\").is_empty());
+        assert!(collect(&mut parser, b"\x1b_\x1b[?2026h\x1b\\").is_empty());
+
+        // Charset escape \x1b(] must not enter string mode and hide a following 2026h.
+        assert_eq!(
+            collect(&mut parser, b"\x1b(]\x1b[?2026h"),
+            vec![SyncEvent::Open { end: 11 }]
+        );
+
+        // Overflowing private parameter list is safely ignored.
+        let long = format!("\x1b[?{}2026h", "1;".repeat(20));
+        assert!(collect(&mut parser, long.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn synchronized_output_hides_half_frames_even_when_command_is_split() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let (input, _) = mpsc::sync_channel(1);
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counter = changes.clone();
+        let notify = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let renderer = Renderer::start_with_notify(library.into(), input, Some(notify))?;
+
+        renderer.feed_pending(b"\x1b[HBEFORE".to_vec());
+        let before = renderer.snapshot_for_viewer(None, 0)?;
+        assert!(text_of(before.frame.as_ref().unwrap()).contains("BEFORE"));
+        let notified_before = changes.load(Ordering::SeqCst);
+
+        // Split ESC[?2026h across two reads. Flush the first chunk before
+        // snapshotting the notify count so the async queue doesn't race.
+        renderer.feed_pending(b"\x1b[?20".to_vec());
+        let _ = inspect_text(&renderer);
+        let mid_notify = changes.load(Ordering::SeqCst);
+        renderer.feed_pending(b"26h\x1b[H\x1b[2JHALF".to_vec());
+        let held = renderer.snapshot_for_viewer(Some(before.revision), 0)?;
+        assert_eq!(held.revision, before.revision);
+        assert!(held.frame.is_none());
+        let held_full = renderer.snapshot_for_viewer(None, 0)?;
+        assert!(text_of(held_full.frame.as_ref().unwrap()).contains("BEFORE"));
+        assert!(!text_of(held_full.frame.as_ref().unwrap()).contains("HALF"));
+        assert!(inspect_text(&renderer).contains("BEFORE"));
+        assert!(!inspect_text(&renderer).contains("HALF"));
+        assert_eq!(changes.load(Ordering::SeqCst), mid_notify);
+
+        // Close first picture and immediately open a second one in the same chunk.
+        renderer.feed_pending(b" DONE\x1b[?2026l\x1b[?2026h\x1b[H\x1b[2JHALF2".to_vec());
+        let done = renderer.snapshot_for_viewer(Some(before.revision), 0)?;
+        let done_text = text_of(done.frame.as_ref().unwrap());
+        assert!(done_text.contains("HALF DONE"), "{done_text}");
+        assert!(!done_text.contains("HALF2"), "{done_text}");
+        assert!(changes.load(Ordering::SeqCst) > notified_before);
+        let inspect = inspect_text(&renderer);
+        assert!(inspect.contains("HALF DONE") && !inspect.contains("HALF2"), "{inspect}");
+
+        // Close second picture.
+        renderer.feed_pending(b"\x1b[?2026l".to_vec());
+        let second = renderer.snapshot_for_viewer(Some(done.revision), 0)?;
+        assert!(text_of(second.frame.as_ref().unwrap()).contains("HALF2"));
+        Ok(())
+    }
+
+    #[test]
+    fn synchronized_output_releases_after_one_second_cap() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let (input, _) = mpsc::sync_channel(1);
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counter = changes.clone();
+        let notify = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let renderer = Renderer::start_with_notify(library.into(), input, Some(notify))?;
+
+        renderer.feed_pending(b"\x1b[HREADY".to_vec());
+        let ready = renderer.snapshot_for_viewer(None, 0)?;
+        let notified_before = changes.load(Ordering::SeqCst);
+
+        renderer.feed_pending(b"\x1b[?2026h\x1b[H\x1b[2JSTUCK".to_vec());
+        let still_held = renderer.snapshot_for_viewer(None, 0)?;
+        assert!(text_of(still_held.frame.as_ref().unwrap()).contains("READY"));
+        assert_eq!(changes.load(Ordering::SeqCst), notified_before);
+
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1600) {
+            if changes.load(Ordering::SeqCst) > notified_before {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(changes.load(Ordering::SeqCst) > notified_before);
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_millis(900), "{elapsed:?}");
+        let released = renderer.snapshot_for_viewer(Some(ready.revision), 0)?;
+        assert!(text_of(released.frame.as_ref().unwrap()).contains("STUCK"));
+        Ok(())
+    }
+
+    #[test]
+    fn resize_keeps_last_finished_picture_until_closed_quiet_and_half_full() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let (input, _) = mpsc::sync_channel(1);
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counter = changes.clone();
+        let notify = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let renderer = Renderer::start_with_notify(library.into(), input, Some(notify))?;
+
+        renderer.feed_pending(
+            b"\x1b[HLine 1\r\nLine 2\r\nLine 3\r\nLine 4\r\nLine 5\r\nLine 6".to_vec(),
+        );
+        let before = renderer.snapshot_for_viewer(None, 0)?;
+        assert!(text_of(before.frame.as_ref().unwrap()).contains("Line 6"));
+        let notified_before = changes.load(Ordering::SeqCst);
+
+        renderer.resize(60, 20)?;
+        renderer.feed_pending(b"\x1b[H\x1b[2J".to_vec());
+        let held = renderer.snapshot_for_viewer(None, 0)?;
+        assert_eq!(held.revision, before.revision);
+        assert!(text_of(held.frame.as_ref().unwrap()).contains("Line 6"));
+        assert!(inspect_text(&renderer).contains("Line 6"));
+        assert_eq!(changes.load(Ordering::SeqCst), notified_before);
+
+        // Only 1 row (less than half of 6) stays held past the quiet window.
+        renderer.feed_pending(b"Sparse".to_vec());
+        thread::sleep(Duration::from_millis(60));
+        let still_held = renderer.snapshot_for_viewer(Some(before.revision), 0)?;
+        assert_eq!(still_held.revision, before.revision);
+        assert!(still_held.frame.is_none());
+        assert_eq!(changes.load(Ordering::SeqCst), notified_before);
+
+        // At least half full (4 of 6) publishes once quiet for 30 ms.
+        renderer.feed_pending(b"\x1b[HNew 1\r\nNew 2\r\nNew 3\r\nNew 4".to_vec());
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(400) {
+            if changes.load(Ordering::SeqCst) > notified_before {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(changes.load(Ordering::SeqCst) > notified_before);
+        let after = renderer.snapshot_for_viewer(Some(before.revision), 0)?;
+        let after_text = text_of(after.frame.as_ref().unwrap());
+        assert!(after_text.contains("New 4"), "{after_text}");
+        Ok(())
+    }
+
+    #[test]
+    fn plain_output_without_synchronized_mode_publishes_without_delay() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return Ok(());
+        };
+        let (input, _) = mpsc::sync_channel(1);
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counter = changes.clone();
+        let notify = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let renderer = Renderer::start_with_notify(library.into(), input, Some(notify))?;
+
+        let start = Instant::now();
+        renderer.feed_pending(b"hello plain".to_vec());
+        let snap = renderer.snapshot_for_viewer(None, 0)?;
+        let elapsed = start.elapsed();
+        assert!(text_of(snap.frame.as_ref().unwrap()).contains("hello plain"));
+        assert!(changes.load(Ordering::SeqCst) >= 1);
+        assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
         Ok(())
     }
 }
