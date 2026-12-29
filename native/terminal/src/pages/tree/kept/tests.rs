@@ -596,30 +596,115 @@ fn a_row_that_comes_into_sight_does_so_only_once() {
     assert_eq!(both.kept.made(), made + 3);
 }
 
+const TITLES: [&str; 2] = ["Togle Stu", "Togle Opensource"];
+
+fn queued(state: Option<State>) -> Rc<Tree> {
+    let mut tree = work(10);
+    for (at, name) in TITLES.iter().enumerate() {
+        let item = session(&mut tree, at);
+        item.mark = Some(Provider::Codex.into());
+        item.title = name.to_string();
+        item.queued_start = true;
+        item.state = state;
+    }
+    Rc::new(tree)
+}
+
+fn check_labels(out: &FullOutput) {
+    fn collect(shape: &Shape, labels: &mut Vec<String>) {
+        match shape {
+            Shape::Vec(all) => all.iter().for_each(|shape| collect(shape, labels)),
+            Shape::Text(text) if !text.galley.elided => labels.push(text.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let mut labels = vec![];
+    for shape in &out.shapes {
+        collect(&shape.shape, &mut labels);
+    }
+    for title in TITLES {
+        assert!(labels.iter().any(|label| label == title), "{labels:?}");
+    }
+    assert_eq!(
+        labels.iter().filter(|label| *label == "Continue").count(),
+        2
+    );
+}
+
 #[test]
 fn continue_and_select_are_separate_for_both_queued_rows() {
-    let mut tree = work(10);
-    for at in [0, 1] {
-        let item = session(&mut tree, at);
-        item.queued_start = true;
-        item.state = Some(State::Paused);
+    for (state, theme) in [(None, Theme::Dark), (Some(State::Paused), Theme::Light)] {
+        let tree = queued(state);
+        let mut both = Both::new();
+        both.each(|ctx| {
+            ctx.set_theme(theme);
+            if theme == Theme::Light {
+                ctx.set_pixels_per_point(1.5);
+            }
+        });
+        for width in [196., 224., 246.] {
+            // Ten points on either side and a one-point right border.
+            both.room.x = width - 21.;
+            let frame = both.frame(&tree, vec![]);
+            check_labels(&frame.out);
+            for at in [0, 1] {
+                let key = format!("row-{at}");
+                let title = frame.seen.place(&key).unwrap();
+                let button = frame.seen.place(format!("{key}/continue")).unwrap();
+                assert!(button.right() <= width - 9.);
+                assert!(button.top() >= title.bottom());
+                assert!(
+                    button.bottom() <= frame.seen.place(format!("row-{}", at + 1)).unwrap().top()
+                );
+                assert_eq!(
+                    both.click(&tree, title.center()),
+                    [TreeAction::Session(key.clone())]
+                );
+                assert_eq!(
+                    both.click(&tree, button.center()),
+                    [TreeAction::Continue(key)]
+                );
+            }
+            assert!(frame.seen.place("row-2/continue").is_none());
+            assert!((frame.seen.place("row-2").unwrap().height() - SIDEBAR.hit).abs() <= 1.);
+        }
     }
-    let tree = Rc::new(tree);
-    let mut both = Both::new();
-    let frame = both.frame(&tree, vec![]);
-    assert!(says(&frame.out, "Continue"));
-    for at in [0, 1] {
-        let key = format!("row-{at}");
-        let button = frame.seen.place(format!("{key}/continue")).unwrap();
-        assert!(button.right() <= 251.);
-        assert_eq!(
-            both.click(&tree, frame.at(at)),
-            [TreeAction::Session(key.clone())]
-        );
-        assert_eq!(
-            both.click(&tree, button.center()),
-            [TreeAction::Continue(key)]
-        );
-    }
-    assert!(frame.seen.place("row-2/continue").is_none());
+}
+
+#[test]
+fn wide_list_keeps_continue_beside_each_name() {
+    let tree = queued(None);
+    let window = Window::new(None);
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640., 700.))),
+        ..Default::default()
+    };
+    let out = window.ctx.run(input, |ctx| {
+        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+            let p = theme::palette(ui.visuals());
+            let page = List {
+                tree: &tree,
+                devices: String::new(),
+                search: &mut String::new(),
+                show: Filter::All,
+                empty: false,
+                profiles: true,
+            };
+            let room = Room {
+                window: 1024.,
+                page: 640.,
+                narrow: false,
+                typing: false,
+            };
+            let seen = crate::view::show(ui, ui.max_rect(), list(p, page, room));
+            for at in [0, 1] {
+                let title = seen.place(format!("row-{at}")).unwrap();
+                let button = seen.place(format!("row-{at}/continue")).unwrap();
+                assert!(button.left() >= title.right());
+                assert!((button.center().y - title.center().y).abs() <= 1.);
+                assert!(button.right() <= room.page);
+            }
+        });
+    });
+    check_labels(&out);
 }

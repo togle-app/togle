@@ -517,12 +517,17 @@ fn starters<'a, A>(
 
 fn session<'a>(p: &'static Palette, one: &Session, look: Look) -> Part<'a> {
     let chosen = one.chosen;
+    let compact = one.queued_start && !look.roomy;
+    let state = one
+        .state
+        .filter(|state| !one.queued_start || *state != State::Paused);
     let ink = if chosen { p.accent } else { p.muted };
     let main = press(p)
         .min_h(look.hit)
         .justify(JustifyContent::FLEX_START)
         .gap(8.)
         .pad((0., 8., 0., 10.))
+        .when(compact, |el| el.gap(5.).pad((0., 2., 0., 5.)))
         .radius(6.)
         .font(look.text, 470)
         .line(1.45)
@@ -567,7 +572,7 @@ fn session<'a>(p: &'static Palette, one: &Session, look: Look) -> Part<'a> {
         .kid_if(!one.geni && look.roomy && !one.account.is_empty(), || {
             small(p, &one.account).nowrap()
         })
-        .maybe(one.state.map(|state| {
+        .maybe(state.map(|state| {
             flex()
                 .w(17.)
                 .fixed()
@@ -582,7 +587,7 @@ fn session<'a>(p: &'static Palette, one: &Session, look: Look) -> Part<'a> {
     }
     let button = press(p)
         .fixed()
-        .min_h(look.hit)
+        .min_h(if compact { 24. } else { look.hit })
         .pad((0., 6.))
         .radius(6.)
         .font(12., 610)
@@ -594,7 +599,14 @@ fn session<'a>(p: &'static Palette, one: &Session, look: Look) -> Part<'a> {
         .label(format!("Continue {}", one.title))
         .kid(text("Continue").nowrap())
         .on(TreeAction::Continue(one.key.clone()));
-    row().gap(2.).kid(main.grow()).kid(button)
+    if compact {
+        // Align the label with the title after the provider mark.
+        block()
+            .kid(main.wide())
+            .kid(row().kid(button.ml(5. + 15. + 5. - 6.)))
+    } else {
+        row().gap(2.).kid(main.grow()).kid(button)
+    }
 }
 
 /// The tag of a Geni session. `chosen` sets it in white on the accent.

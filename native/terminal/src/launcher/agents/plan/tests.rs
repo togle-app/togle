@@ -927,6 +927,8 @@ fn queued_starts_stay_in_their_project_and_continuable_by_search() {
             let item = row(&plan, &format!("here/session/{id}"));
             assert_eq!(item.title, format!("Work {id}"));
             assert!(item.queued_start && item.tip.contains("Continue"));
+            assert!(item.tip.contains("Stopped"));
+            assert_eq!(item.state, None);
             assert!(!item.fresh);
         }
         assert!(
