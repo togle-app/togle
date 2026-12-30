@@ -142,7 +142,10 @@ mod tests {
         assert!(sender.idle());
         let lines = || Message::Lines {
             pane: None,
-            rows: 40,
+            load: togle_native_terminal::canvas::Load {
+                rows: 40,
+                drawing: None,
+            },
         };
         assert!(sender.ask(lines()) && sender.idle());
         assert!(!sender.ask(lines()), "the queue is full");

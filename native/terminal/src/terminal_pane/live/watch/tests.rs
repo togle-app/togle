@@ -35,6 +35,8 @@ fn watch_for(
             revision: Some(revision),
             history_rows,
             scrolled: None,
+            drawing: None,
+            grid: None,
             previous: None,
             typing: false,
         },
@@ -51,6 +53,8 @@ fn input_wakes_only_the_matching_quiet_read_and_keeps_an_already_posted_frame() 
         revision: Some(4),
         history_rows: 0,
         scrolled: Some(0),
+        drawing: None,
+        grid: None,
         previous: None,
         typing: false,
     };
@@ -114,6 +118,8 @@ fn after_a_key(ctx: &Context) -> (Watch, Request) {
         revision: Some(4),
         history_rows: 0,
         scrolled: None,
+        drawing: None,
+        grid: None,
         previous: None,
         typing: true,
     };
@@ -202,6 +208,8 @@ fn a_key_counts_while_the_program_writes() {
         revision: Some(4),
         history_rows: 0,
         scrolled: None,
+        drawing: None,
+        grid: None,
         previous: None,
         typing: false,
     };
@@ -226,6 +234,8 @@ fn consecutive_scroll_events_start_the_latest_read_without_waiting_for_another_f
         revision: None,
         history_rows,
         scrolled: Some(20),
+        drawing: None,
+        grid: None,
         previous: None,
         typing: false,
     };
@@ -300,6 +310,8 @@ fn fresh_view_at_the_same_revision_follows_history_once_without_waking_for_the_w
             revision: None,
             history_rows: 6,
             scrolled: Some(30),
+            drawing: None,
+            grid: None,
             previous: None,
             typing: false,
         },
@@ -358,6 +370,8 @@ fn resize_and_return_to_live_always_request_a_full_picture_even_without_new_outp
             revision: None,
             history_rows: 0,
             scrolled: Some(30),
+            drawing: None,
+            grid: None,
             previous: None,
             typing: false,
         },
@@ -390,7 +404,9 @@ fn unchanged_and_busy_reads_never_wake_a_quiet_window() {
                 session: 7,
                 revision: Some(4),
                 history_rows: 0,
-                packed: true
+                packed: true,
+                drawing: None,
+                grid: None,
             }
         ));
         Some(screen(4, None))

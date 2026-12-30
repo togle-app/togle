@@ -10,7 +10,7 @@ pub(super) use shell::Found;
 use super::{Host, Reply, Result, gate_closed, interactive, table};
 use crate::{
     process::{Line, LookFirst, Process, ahead},
-    renderer::patience,
+    renderer::{Want, patience},
 };
 use anyhow::{Context, ensure};
 use std::{
@@ -214,12 +214,18 @@ impl Hold {
         self.grids.len() != before
     }
 
-    /// The active local viewer's preferred size, if it has registered one.
-    pub fn local_grid(&self, client: u64) -> Option<(u16, u16)> {
-        self.grids
-            .get(&ViewerKey::Local(client))
-            .filter(|grid| grid.left_at.is_none())
-            .map(|grid| clamp_size(grid.size))
+    /// The size that this local viewer asked for, unless the main screen has
+    /// it. A window can also `say` one that it asked for on another connection.
+    pub fn local_grid(&self, client: u64, say: Option<(u16, u16)>) -> Option<(u16, u16)> {
+        let here = |grid: &&ViewerGrid| grid.left_at.is_none();
+        let own = self.grids.get(&ViewerKey::Local(client)).filter(here);
+        let own = own.map(|grid| clamp_size(grid.size));
+        let said = say.map(clamp_size).filter(|say| {
+            let mut all = self.grids.values().filter(here);
+            all.any(|grid| clamp_size(grid.size) == *say)
+        });
+        let main = self.target_size_at(Instant::now());
+        own.or(said).filter(|size| Some(*size) != main)
     }
 
     #[cfg(test)]
@@ -244,14 +250,17 @@ impl Hold {
         chosen.map(clamp_size)
     }
 
-    /// Active viewer sizes that differ from the main size, used by Step 3 turns.
+    /// The sizes of all active viewers but the main one, used by Step 3 turns.
+    /// The main size is among them if somebody else has it too.
     pub fn other_sizes_at(&self, now: Instant) -> Vec<(u16, u16)> {
-        let main = self.target_size_at(now);
+        let mut main = self.target_size_at(now);
         let mut sizes = Vec::new();
         for grid in self.grids.values() {
             if grid.left_at.is_none() {
                 let size = clamp_size(grid.size);
-                if Some(size) != main && !sizes.contains(&size) {
+                if Some(size) == main {
+                    main = None;
+                } else if !sizes.contains(&size) {
                     sizes.push(size);
                 }
             }
@@ -597,7 +606,18 @@ impl Terminals {
                 revision,
                 history_rows,
                 packed,
-            } => interactive::screen(host, client, session, revision, history_rows, packed),
+                drawing,
+                grid,
+            } => {
+                let want = Want {
+                    seen: revision,
+                    back: history_rows,
+                    size: grid,
+                    drawing,
+                    ..Want::default()
+                };
+                interactive::screen(host, client, session, want, packed)
+            }
             action => host.lock().unwrap().request(client, action),
         }
     }
@@ -635,24 +655,30 @@ impl Terminals {
                 revision,
                 history_rows,
                 packed,
+                drawing,
+                grid,
                 ..
             } => {
                 let Some(reader) = row.line.screen_read(row.program) else {
                     return Some(Ok(Reply::ScreenUnavailable));
                 };
-                let viewer_size = row.hold.lock().unwrap().local_grid(client);
+                let want = Want {
+                    seen: *revision,
+                    back: *history_rows,
+                    size: row.hold.lock().unwrap().local_grid(client, *grid),
+                    drawing: *drawing,
+                    ..Want::default()
+                };
                 drop(rows);
-                reader
-                    .viewer_for(viewer_size, *revision, *history_rows, *packed)
-                    .and_then(|screen| {
-                        let rows = self.rows.read().unwrap();
-                        let now = rows.rows.get(&session).context("Unknown session")?;
-                        ensure!(
-                            !rows.closed && reader.current(&now.line),
-                            "The terminal changed. Open the current session."
-                        );
-                        Ok(Reply::Screen(screen))
-                    })
+                reader.show(want, *packed).and_then(|screen| {
+                    let rows = self.rows.read().unwrap();
+                    let now = rows.rows.get(&session).context("Unknown session")?;
+                    ensure!(
+                        !rows.closed && reader.current(&now.line),
+                        "The terminal changed. Open the current session."
+                    );
+                    Ok(Reply::Screen(screen))
+                })
             }
             Action::Read { after, .. } => row.line.read(*after).map(Reply::Output),
             Action::Acquire { .. } if !row.job && !row.line.ended() => {
@@ -1087,6 +1113,8 @@ mod tests {
                             revision: None,
                             history_rows: 0,
                             packed: true,
+                            drawing: None,
+                            grid: None,
                         };
                         assert!(matches!(ask(screen)?, Reply::Screen(Screen { .. })));
                     }
@@ -1118,6 +1146,15 @@ mod tests {
                 );
                 assert_eq!(hold.target_size_at(t0), Some((140, 42)));
                 assert_eq!(hold.other_sizes_at(t0), vec![(120, 48)]);
+                // All windows read over one connection, so each says its size.
+                assert_eq!(hold.local_grid(1, None), Some((120, 48)));
+                assert_eq!(hold.local_grid(9, Some((120, 48))), Some((120, 48)));
+                assert_eq!(hold.local_grid(9, Some((140, 42))), None, "the main one");
+                assert_eq!(hold.local_grid(9, Some((99, 9))), None, "nobody has it");
+                // Someone else with the main size reads for themselves too.
+                hold.set_paired_grid_at("pc-c", (140, 42), false, t0);
+                assert_eq!(hold.other_sizes_at(t0), vec![(120, 48), (140, 42)]);
+                hold.remove_paired_grid("pc-c");
 
                 // Smaller computer and phone never change the main size, and are kept for Step 3.
                 assert_eq!(

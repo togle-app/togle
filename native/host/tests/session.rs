@@ -390,6 +390,8 @@ fn provider_clis_open_in_real_terminals_and_keep_profiles_separate() -> anyhow::
                     revision: None,
                     history_rows: 0,
                     packed: false,
+                    drawing: None,
+                    grid: None,
                 })?,
                 Reply::Screen(_)
             );
@@ -1439,6 +1441,8 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                     revision: None,
                     history_rows: 0,
                     packed: false,
+                    drawing: None,
+                    grid: None,
                 })
                 .unwrap();
             let Reply::Screen(screen) = reply else {
@@ -1456,7 +1460,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                 .then_some(screen)
         });
         assert!(matches!(
-            screen_client.call(Action::Screen { session: id, revision: Some(screen.revision), history_rows: 0, packed: false }).unwrap(),
+            screen_client.call(Action::Screen { session: id, revision: Some(screen.revision), history_rows: 0, packed: false, drawing: None, grid: None }).unwrap(),
             Reply::Screen(screen) if screen.frame.is_none() && screen.exit_code.is_none()
         ));
         let Reply::Screen(history) = screen_client
@@ -1465,6 +1469,8 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                 revision: None,
                 history_rows: 20,
                 packed: false,
+                drawing: None,
+                grid: None,
             })
             .unwrap()
         else {
@@ -1478,6 +1484,8 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
                 revision: None,
                 history_rows: 0,
                 packed: true,
+                drawing: None,
+                grid: None,
             })
             .unwrap()
         else {

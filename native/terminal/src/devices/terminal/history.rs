@@ -11,6 +11,8 @@ pub(super) struct Pages {
     pages: VecDeque<Page>,
     /// How many lines the program had printed when their places were counted.
     printed: u64,
+    /// The drawing that they are from.
+    drawing: Option<u64>,
     look: Look,
 }
 
@@ -146,6 +148,10 @@ impl Pane {
             return;
         }
         let pages = &mut self.live.pages;
+        if pages.drawing != view.drawing {
+            pages.clear();
+            pages.drawing = view.drawing;
+        }
         if back == 0 {
             let (cols, rows, _) = look(frame);
             return pages.pushed((cols, rows), view.scrolled);
@@ -154,6 +160,7 @@ impl Pane {
             && self.history == 0
             && !self.live.stale
             && view.scrolled == self.screen.view.scrolled
+            && view.drawing == self.screen.view.drawing
         {
             pages.remember(0, previous, &self.screen.view.marks, view.scrolled);
         }

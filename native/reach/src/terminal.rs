@@ -103,6 +103,9 @@ pub struct TerminalPlace {
     pub back: u32,
     /// Who takes the wheel over the live screen.
     pub wheel: togle_session::Wheel,
+    /// Where the rows above it come from, see `ScreenView` of the session. The
+    /// host wants to hear it again with each request for them.
+    pub drawing: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +139,7 @@ struct Frame {
     scrolled: Option<u64>,
     kept: Option<u64>,
     wheel: Option<togle_session::Wheel>,
+    drawing: Option<u64>,
     #[serde(rename = "nativeYolo")]
     yolo: Option<TerminalYolo>,
     /// The host sends each new screen by itself.
@@ -170,6 +174,7 @@ impl Frame {
             kept: self.kept?.min(scrolled),
             back: self.history_rows,
             wheel: self.wheel?,
+            drawing: self.drawing,
         })
     }
 
@@ -304,7 +309,8 @@ struct Live {
 enum History {
     #[default]
     Idle,
-    Queued(u32),
+    /// The rows back, and where they are from.
+    Queued(u32, Option<u64>),
     Waiting {
         id: String,
         rows: u32,
@@ -406,7 +412,7 @@ impl Live {
             self.keys_until
                 .saturating_duration_since(now)
                 .saturating_sub(BURST)
-        } else if matches!(self.history, History::Queued(_))
+        } else if matches!(self.history, History::Queued(..))
             || matches!(self.question, Question::Queued(_))
             || matches!(self.conversation, Conversation::Queued(_))
         {
@@ -438,7 +444,7 @@ impl Live {
             let request = json!({"op": "shell", "lease": self.terminal.lease(), "ask": help});
             return Ok(Some(LiveRequest { id, request }));
         }
-        let History::Queued(rows) = self.history else {
+        let History::Queued(rows, drawing) = self.history else {
             return Ok(None);
         };
         let id = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
@@ -447,8 +453,11 @@ impl Live {
             rows,
             deadline,
         };
-        let request = json!({"op": "history", "lease": self.terminal.lease(),
+        let mut request = json!({"op": "history", "lease": self.terminal.lease(),
             "rows": rows, "keepYolo": visible});
+        if let Some(drawing) = drawing {
+            request["drawing"] = json!(drawing);
+        }
         Ok(Some(LiveRequest { id, request }))
     }
 
@@ -1064,12 +1073,13 @@ impl TerminalStream {
     }
 
     /// Prefetch one page alongside keys and live output. Follow the stream as
-    /// usual and collect the answer with take_history.
-    pub fn request_history(&mut self, rows: u32) -> Result<()> {
+    /// usual and collect the answer with take_history. `drawing` is what the
+    /// screen that someone reads on said about the rows above it.
+    pub fn request_history(&mut self, rows: u32, drawing: Option<u64>) -> Result<()> {
         ensure!(rows <= 50_000, "Invalid terminal history position");
         let live = self.live.as_mut().context(REOPEN)?;
         if matches!(live.history, History::Idle) {
-            live.history = History::Queued(rows);
+            live.history = History::Queued(rows, drawing);
             self.say()?;
         }
         Ok(())
@@ -1432,8 +1442,11 @@ mod tests {
             kept: 400,
             back: 30,
             wheel: Wheel::Mouse,
+            drawing: None,
         };
         assert_eq!(sent.place(), Some(place));
+        let own = frame(json!({"scrolled": 9, "kept": 4, "wheel": "history", "drawing": 7}));
+        assert_eq!(own.place().unwrap().drawing, Some(7));
         let newer = frame(json!({"scrolled": 9, "kept": 40, "wheel": "something_newer"}));
         let place = newer.place().unwrap();
         assert_eq!((place.kept, place.wheel), (9, Wheel::History));
@@ -1902,7 +1915,7 @@ mod tests {
             );
             answers(computer, &page, json!({"frame": old}));
         });
-        stream.request_history(3).unwrap();
+        stream.request_history(3, None).unwrap();
         stream.type_keys("x").unwrap();
         assert_eq!(follow(&mut stream).unwrap(), [("$ x".to_owned(), Some(1))]);
         assert!(stream.take_history().is_none());
@@ -1937,9 +1950,9 @@ mod tests {
             );
             computer.says(json!({"kind":"tasks","tasks":[]}));
         });
-        stream.request_history(3).unwrap();
+        stream.request_history(3, None).unwrap();
         stream.cancel_history();
-        stream.request_history(6).unwrap();
+        stream.request_history(6, None).unwrap();
         let (report, updates) = stream.with_connection(DeviceReader::tasks).unwrap();
         assert!(report.is_ok() && updates.is_empty());
         assert!(stream.take_history().unwrap().is_err());
@@ -1957,14 +1970,14 @@ mod tests {
                 json!({"frame":shows(2, "retry", json!({}))}),
             );
         });
-        stream.request_history(3).unwrap();
+        stream.request_history(3, None).unwrap();
         let History::Waiting { deadline, .. } = &mut stream.live.as_mut().unwrap().history else {
             panic!("history request was not posted");
         };
         *deadline = Instant::now();
         assert!(stream.follow(Duration::ZERO).unwrap().is_empty());
         assert!(stream.take_history().unwrap().is_err());
-        stream.request_history(3).unwrap();
+        stream.request_history(3, None).unwrap();
         assert!(follow(&mut stream).unwrap().is_empty());
         assert_eq!(stream.take_history().unwrap().unwrap().bytes, b"retry");
     }
@@ -1981,7 +1994,7 @@ mod tests {
                 json!({"code":"no-access", "error":"Revoked"}),
             );
         });
-        stream.request_history(3).unwrap();
+        stream.request_history(3, None).unwrap();
         let result = stream.with_connection(DeviceReader::tasks);
         assert!(
             result
@@ -2168,7 +2181,7 @@ mod tests {
             answers(computer, &page, json!({"frame": older}));
             answers(computer, &asked, json!({"shell": {"port": null}}));
         });
-        stream.request_history(3).unwrap();
+        stream.request_history(3, None).unwrap();
         stream.ask_shell(Help::Port).unwrap();
         let end = Instant::now() + Duration::from_secs(5);
         let (mut page, mut said) = (None, None);
@@ -2402,7 +2415,7 @@ mod tests {
             reports(computer, &chat, "here");
             says.send(()).unwrap();
         });
-        stream.request_history(3).unwrap();
+        stream.request_history(3, None).unwrap();
         stream.ask_shell(Help::Output).unwrap();
         stream.ask_chat("7").unwrap();
         said.recv_timeout(Duration::from_secs(5)).unwrap();

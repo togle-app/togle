@@ -2,7 +2,7 @@
 //! protects admission and identity, but no renderer or editor waits on it.
 use super::table::MutexGuard;
 use super::{Host, Mutex, Reply, Result, terminals::Terminals};
-use crate::cli::Outgoing;
+use crate::{cli::Outgoing, renderer::Want};
 use anyhow::{Context, ensure};
 use std::path::Path;
 use togle_session::Action;
@@ -151,21 +151,20 @@ pub(super) fn screen(
     host: &Mutex<Host>,
     client: u64,
     session: u64,
-    revision: Option<u64>,
-    history_rows: u32,
+    mut want: Want,
     packed: bool,
 ) -> Result<Reply> {
-    let (reader, viewer_size) = {
+    let reader = {
         let mut host = host.lock().unwrap();
         host.admit(false)?;
         let state = host.session(session)?;
-        let size = state.entry.hold().local_grid(client);
-        (state.process.screen_read(), size)
+        want.size = state.entry.hold().local_grid(client, want.size);
+        state.process.screen_read()
     };
     let Some(reader) = reader else {
         return Ok(Reply::ScreenUnavailable);
     };
-    let screen = reader.viewer_for(viewer_size, revision, history_rows, packed)?;
+    let screen = reader.show(want, packed)?;
     // A resumed terminal can reuse the same logical ID and even a PID.
     // Do not deliver its predecessor's pixels.
     let mut host = host.lock().unwrap();

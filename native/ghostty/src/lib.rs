@@ -36,8 +36,10 @@ const MAX_REPLY_BYTES: usize = 16 * 1024;
 const LINES: usize = 5_000;
 /// Enough for so many lines of a very wide terminal.
 const LINE_BYTES: usize = 24 * 1024 * 1024;
-/// Tallest spare terminal allowed for Step 3 turns (still bounded by LARGE_TERMINAL_CELLS).
+/// Tallest spare terminal allowed for Step 3 turns.
 pub const MAX_SPARE_ROWS: u16 = 1650;
+/// The most cells of one. An agent fills so many in a tenth of a second.
+pub const SPARE_CELLS: u32 = 400_000;
 /// Lean scrollback for the transient spare terminal used during turns.
 const SPARE_LINES: usize = 2_000;
 /// Empties the screen that a program draws on, and the lines above it.
@@ -151,8 +153,8 @@ impl Engine {
         Terminal::from_api(self.0.clone(), cols, rows)
     }
 
-    /// A transient terminal allowed up to 1,650 rows (still under LARGE_TERMINAL_CELLS)
-    /// with lean scrollback for per-device tall turn captures.
+    /// A transient terminal allowed up to 1,650 rows (at most SPARE_CELLS) with
+    /// lean scrollback for per-device tall turn captures.
     pub fn spare_terminal(&self, cols: u16, rows: u16) -> Result<Terminal> {
         Terminal::from_api_limited(
             self.0.clone(),
@@ -285,8 +287,7 @@ impl Terminal {
         ensure!(
             (1..=500).contains(&cols)
                 && (1..=max_rows).contains(&rows)
-                && (max_rows <= 500
-                    || u32::from(cols) * u32::from(rows) <= togle_session::LARGE_TERMINAL_CELLS),
+                && (max_rows <= 500 || u32::from(cols) * u32::from(rows) <= SPARE_CELLS),
             "Invalid viewport"
         );
         let mut raw = ptr::null_mut();
@@ -622,12 +623,12 @@ mod tests {
         // Standard terminal keeps 500-row cap.
         assert!(engine.terminal(46, 501).is_err());
 
-        // Spare terminal allows up to 1,650 rows within LARGE_TERMINAL_CELLS (80,000).
+        // Spare terminal allows up to 1,650 rows within SPARE_CELLS.
         let mut tall = engine.spare_terminal(46, 1650)?;
         assert_eq!(tall.frame()?.rows.len(), 1650);
-        let mac_tall = engine.spare_terminal(105, 761)?;
-        drop(mac_tall);
-        assert!(engine.spare_terminal(105, 1650).is_err());
+        let mut wide = engine.spare_terminal(190, 1650)?;
+        assert_eq!(wide.frame()?.rows.len(), 1650);
+        assert!(engine.spare_terminal(300, 1650).is_err());
         assert!(engine.spare_terminal(10, 1651).is_err());
 
         // Full-screen mode detection.

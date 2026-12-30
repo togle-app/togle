@@ -210,6 +210,8 @@ impl Terminal {
             wheel: self.wheel()?,
             cursor: self.cursor_shape()?,
             marks,
+            drawing: None,
+            clicks: None,
             packed: None,
         })
     }

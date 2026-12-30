@@ -216,6 +216,8 @@ mod tests {
             scrolled,
             kept: Some(scrolled),
             taken: None,
+            drawing: None,
+            clicks: None,
             ansi: String::new(),
             wheel: Default::default(),
             marks: Default::default(),

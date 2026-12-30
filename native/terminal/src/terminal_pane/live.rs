@@ -149,6 +149,8 @@ impl Live {
             revision: self.revision,
             history_rows: self.history_rows,
             scrolled: self.view.as_ref().map(|view| view.scrolled),
+            drawing: self.view.as_ref().and_then(|view| view.drawing),
+            grid: self.grid,
             previous: None,
             typing: self.recent_input(),
         }
@@ -237,6 +239,8 @@ impl Live {
                     revision: self.revision,
                     history_rows: self.history_rows,
                     packed: true,
+                    drawing: (self.viewport().drawing).filter(|_| self.history_rows > 0),
+                    grid: self.grid,
                 };
                 match self.read(ctx, action)? {
                     Some(Reply::Screen(screen)) => Some(screen),
@@ -355,7 +359,7 @@ impl Live {
         self.kept.is_some()
             && self.view.as_ref().is_some_and(|view| {
                 matches!(
-                    view.wheel,
+                    view.clicks.unwrap_or(view.wheel),
                     Wheel::Mouse | Wheel::MouseBytes | Wheel::Claude | Wheel::Codex
                 )
             })

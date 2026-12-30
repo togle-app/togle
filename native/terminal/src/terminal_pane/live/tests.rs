@@ -75,6 +75,60 @@ fn a_slow_renderer_keeps_the_same_terminal_connected() {
     assert!(pane.message.is_none());
 }
 
+/// The program draws once more for whoever goes up. All further rows come from
+/// that drawing, whatever the program does.
+#[test]
+fn a_pane_that_goes_up_stays_in_one_drawing() {
+    const END: u64 = 1_000_000;
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = said.clone();
+    let host = Held::start(move |action| {
+        let Action::Screen {
+            history_rows,
+            drawing,
+            ..
+        } = action
+        else {
+            panic!("the reader should never claim the keyboard")
+        };
+        log.lock().unwrap().push((history_rows, drawing));
+        let Reply::Screen(mut screen) = picture() else {
+            unreachable!()
+        };
+        // Nothing is certain at the end while the program works.
+        let own = if history_rows > 0 { 9 } else { 0 };
+        screen.revision = 17 + own;
+        screen.history_rows = history_rows;
+        screen.kept = Some(500);
+        screen.view = Some(ScreenView {
+            scrolled: END,
+            drawing: Some(own),
+            ..Default::default()
+        });
+        Some(Reply::Screen(screen))
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    let ctx = egui::Context::default();
+    next_picture(&mut pane, &ctx);
+    for (rows, drawing) in [(3, 0), (40, 9), (7, 9)] {
+        pane.live.as_mut().unwrap().history(rows);
+        Held::until(|| {
+            pane.refresh(&ctx);
+            (pane.live.as_ref().unwrap().shown() == rows).then_some(())
+        });
+        let asked = said.lock().unwrap().clone();
+        let first = asked.iter().rfind(|(back, _)| *back == rows).unwrap();
+        assert_eq!(first.1, Some(drawing), "{asked:?}");
+    }
+    // Back at the end it asks for the live screen, and not for a drawing.
+    pane.live.as_mut().unwrap().history(0);
+    Held::until(|| {
+        pane.refresh(&ctx);
+        (pane.live.as_ref().unwrap().shown() == 0).then_some(())
+    });
+    assert_eq!(said.lock().unwrap().last(), Some(&(0, None)));
+}
+
 #[test]
 fn a_dropped_screen_recovers_without_a_click_and_checks_the_process() {
     let count = AtomicUsize::new(0);

@@ -3,7 +3,7 @@ use super::reports::{Caller, Peer, in_scope, read_id, sees};
 use super::{Room, Signal};
 use crate::cli::{Journal, YoloLease};
 use crate::process::{InputFull, Look, LookFirst, Tell, picture::Coming};
-use crate::renderer::Snapshot;
+use crate::renderer::{Snapshot, Want};
 use crate::server::SessionState;
 use crate::terminal_ansi;
 use anyhow::{Context, Result, ensure};
@@ -25,8 +25,8 @@ use std::{
 };
 use togle_native_reach::{CHANGES, DeviceKind, Rows, Sent};
 use togle_session::{
-    CursorShape, Frame, INPUT_BYTES, ScreenView, SeenRequest, SharedTerminalPane, TERMINAL_SIDE,
-    TerminalMarks, Wheel,
+    CursorShape, Frame, INPUT_BYTES, NEW_DRAWING, ScreenView, SeenRequest, SharedTerminalPane,
+    TERMINAL_SIDE, TerminalMarks, Wheel, stands_still,
 };
 
 mod asks;
@@ -963,7 +963,11 @@ impl Terminals {
             if follows {
                 state.process.watch(&self.tell);
             }
-            self.needs = Some(state.process.pictures().ask_for(size, None, 0));
+            let want = Want {
+                size,
+                ..Want::default()
+            };
+            self.needs = Some(state.process.pictures().ask_for(want));
             anyhow::bail!(LookFirst);
         };
         let (mut frame, picture) = screen(&id, came.wait()?)?;
@@ -1126,12 +1130,29 @@ impl Terminals {
                 .context("Invalid terminal history position")?;
             lease.until = peer.now.saturating_add(LEASE);
             let printed = request["printed"].as_u64();
-            let (id, pictures, viewer_size) = (id.to_owned(), state.process.pictures(), lease.size);
+            let drawing = request["drawing"].as_u64();
+            let (id, pictures, size) = (id.to_owned(), state.process.pictures(), lease.size);
             let frame = json!({"lease": id});
             let shown: Later = Box::new(move || {
-                page(rows as u32, printed, |rows| {
-                    let shown = screen(&id, pictures.ask_for(viewer_size, None, rows).wait()?)?;
-                    Ok((shown.0["scrolled"].as_u64().unwrap_or_default(), shown))
+                page(rows as u32, printed, |back| {
+                    let want = Want {
+                        back,
+                        size,
+                        drawing,
+                        ..Want::default()
+                    };
+                    // An agent can take a moment to draw for someone who goes up.
+                    let mut picture = pictures.ask_for(want).wait();
+                    for _ in 0..3 {
+                        if picture.is_err() && drawing == Some(NEW_DRAWING) {
+                            picture = pictures.ask_for(want).wait();
+                        }
+                    }
+                    let shown = screen(&id, picture?)?;
+                    // A drawing stands still. Only lines go on.
+                    let still = stands_still(shown.0["drawing"].as_u64());
+                    let lines = shown.0["scrolled"].as_u64().filter(|_| !still);
+                    Ok((lines.unwrap_or_default(), shown))
                 })
             });
             return Ok(Some((frame, Some(shown))));
@@ -1248,10 +1269,10 @@ impl Terminals {
             if let Some(frame) = live_reply {
                 return Ok(Some((frame, None)));
             }
-            let coming = state
-                .process
-                .pictures()
-                .ask_for(Some((cols, rows)), None, 0);
+            let coming = state.process.pictures().ask_for(Want {
+                size: Some((cols, rows)),
+                ..Want::default()
+            });
             let id = id.to_owned();
             let frame = json!({"lease": id});
             let shown: Later = Box::new(move || screen(&id, coming.wait()?));
@@ -1297,7 +1318,11 @@ impl Terminals {
             return Ok((operation != "sync").then(|| (lease.word(id, sent), None)));
         }
         // The host asks after the keys went in, and nobody else waits with it.
-        let coming = state.process.pictures().ask_for(lease.size, Some(after), 0);
+        let coming = state.process.pictures().ask_for(Want {
+            seen: Some(after),
+            size: lease.size,
+            ..Want::default()
+        });
         let id = id.to_owned();
         let mut frame = json!({"lease": id});
         if let Some(note) = notice {
@@ -1454,9 +1479,15 @@ fn screen(lease: &str, snapshot: Snapshot) -> Result<Shown> {
     let (scrolled, wheel) = view
         .map(|view| (view.scrolled, view.wheel))
         .unwrap_or_default();
-    let about = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
+    let mut about = json!({"lease": lease, "next": revision, "end": revision, "reset": true,
         "historyRows": screen.history_rows, "scrolled": scrolled, "kept": screen.kept,
         "wheel": wheel, "size": {"cols": cols, "rows": rows}});
+    if let Some(drawing) = view.and_then(|view| view.drawing) {
+        about["drawing"] = json!(drawing);
+    }
+    if let Some(clicks) = view.and_then(|view| view.clicks) {
+        about["clicks"] = json!(clicks);
+    }
     Ok((about, Some(snapshot)))
 }
 

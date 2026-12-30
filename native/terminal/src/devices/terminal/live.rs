@@ -484,6 +484,8 @@ mod tests {
                 scrolled,
                 kept: Some(scrolled),
                 wheel: Default::default(),
+                drawing: None,
+                clicks: None,
                 ansi: words.into(),
                 marks: Default::default(),
             }),

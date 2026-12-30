@@ -8,9 +8,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use togle_native_ghostty::Terminal;
 use togle_session::{Frame, PackedFrame, Screen, ScreenView};
+use turns::Ask;
 #[cfg(all(test, unix))]
 pub(crate) use turns::DeviceDrawing;
-pub(crate) use turns::{DeferError, HeldNotify, PtyInput, PtyResize, TurnInput, TurnTimings};
+pub(crate) use turns::{DeferError, HeldNotify, PtyInput, PtyResize, TurnInput, TurnTimings, Want};
 
 const MAX_HOLD: Duration = Duration::from_secs(1);
 const RESIZE_QUIET: Duration = Duration::from_millis(30);
@@ -76,13 +77,7 @@ pub(crate) enum Render {
     DeviceDrawing((u16, u16), SyncSender<Option<DeviceDrawing>>),
     #[cfg(all(test, unix))]
     TurnStats(SyncSender<turns::TurnStats>),
-    Snapshot(
-        Option<u64>,
-        u32,
-        bool,
-        Option<(u16, u16)>,
-        SyncSender<Result<Snapshot>>,
-    ),
+    Snapshot(Ask),
     Inspect(Inspection),
     /// Someone begins to type at the prompt.
     Begin,
@@ -520,21 +515,18 @@ impl Renderer {
                                     &mut live,
                                     on_change.as_ref(),
                                 );
-                                if !gate.holding() {
-                                    let mut ctx = turns::TurnContext {
-                                        main: &mut terminal,
-                                        revision: &mut revision,
-                                        next_rev: &mut next_rev,
-                                        live: &mut live,
-                                        gate: &mut gate,
-                                        queue: &queue,
-                                        input: &input,
-                                        on_change: on_change.as_ref(),
-                                    };
-                                    turns.maybe_run_turn(&mut ctx);
-                                    if turns.is_disconnected() {
-                                        break;
-                                    }
+                                turns.maybe_run_turn(&mut turns::TurnContext {
+                                    main: &mut terminal,
+                                    revision: &mut revision,
+                                    next_rev: &mut next_rev,
+                                    live: &mut live,
+                                    gate: &mut gate,
+                                    queue: &queue,
+                                    input: &input,
+                                    on_change: on_change.as_ref(),
+                                });
+                                if turns.is_disconnected() {
+                                    break;
                                 }
                                 continue;
                             }
@@ -581,6 +573,17 @@ impl Renderer {
                     }
                     Render::OtherSizes(sizes) => {
                         turns.set_other_sizes(sizes);
+                        let mut ctx = turns::TurnContext {
+                            main: &mut terminal,
+                            revision: &mut revision,
+                            next_rev: &mut next_rev,
+                            live: &mut live,
+                            gate: &mut gate,
+                            queue: &queue,
+                            input: &input,
+                            on_change: on_change.as_ref(),
+                        };
+                        turns.tell_view(&mut ctx);
                     }
                     Render::Hurry => {}
                     #[cfg(all(test, unix))]
@@ -636,7 +639,7 @@ impl Renderer {
                     Render::Printed(reply) => {
                         let _ = reply.send(shell::read(&mut terminal));
                     }
-                    Render::Snapshot(seen, history_rows, viewer, viewer_size, reply) => {
+                    Render::Snapshot(ask) => {
                         gate.settle(
                             Instant::now(),
                             &mut terminal,
@@ -645,50 +648,23 @@ impl Renderer {
                             &mut live,
                             on_change.as_ref(),
                         );
-                        let snapshot = turns
-                            .viewer_snapshot(
-                                viewer_size,
-                                seen,
-                                history_rows,
-                                viewer,
-                                revision,
-                                &live,
-                            )
-                            .unwrap_or_else(|| {
-                                if history_rows == 0 && gate.holding() {
-                                    if let Some(visible) = live.0.as_ref() {
-                                        if seen == Some(visible.revision) {
-                                            Ok(Snapshot::owned(Screen {
-                                                revision: visible.revision,
-                                                history_rows: 0,
-                                                frame: None,
-                                                view: None,
-                                                kept: visible.kept,
-                                                exit_code: None,
-                                            }))
-                                        } else {
-                                            Ok(visible.render(seen, viewer))
-                                        }
-                                    } else {
-                                        live.snapshot(
-                                            &mut terminal,
-                                            revision,
-                                            seen,
-                                            history_rows,
-                                            viewer,
-                                        )
-                                    }
-                                } else {
-                                    live.snapshot(
-                                        &mut terminal,
-                                        revision,
-                                        seen,
-                                        history_rows,
-                                        viewer,
-                                    )
-                                }
-                            });
-                        let _ = reply.send(snapshot);
+                        let held = gate.holding();
+                        let mut ctx = turns::TurnContext {
+                            main: &mut terminal,
+                            revision: &mut revision,
+                            next_rev: &mut next_rev,
+                            live: &mut live,
+                            gate: &mut gate,
+                            queue: &queue,
+                            input: &input,
+                            on_change: on_change.as_ref(),
+                        };
+                        turns.ask(ask, held, &mut ctx);
+                        // A program that never stops writing leaves no other
+                        // time for it.
+                        if turns.is_asked() {
+                            turns.maybe_run_turn(&mut ctx);
+                        }
                     }
                 }
             }
@@ -706,7 +682,7 @@ impl Renderer {
         thread::spawn(move || {
             for request in queue {
                 match request {
-                    Render::Snapshot(_, _, _, _, reply) => {
+                    Render::Snapshot(Ask { reply, .. }) => {
                         let _ = reply.send(Ok(Snapshot::owned(Screen {
                             revision: 0,
                             frame: Some(screen.lock().unwrap().clone()),
@@ -747,9 +723,9 @@ impl Renderer {
         thread::spawn(move || {
             for request in queue {
                 match request {
-                    Render::Snapshot(revision, _, _, _, reply) => {
+                    Render::Snapshot(Ask { want, reply }) => {
                         let _ = reply.send(Ok(Snapshot::owned(Screen {
-                            revision: revision.unwrap_or_default(),
+                            revision: want.seen.unwrap_or_default(),
                             frame: None,
                             exit_code: None,
                             history_rows: 0,
@@ -782,7 +758,7 @@ impl Renderer {
         thread::spawn(move || {
             for request in queue {
                 match request {
-                    Render::Snapshot(_, _, _, _, reply) => {
+                    Render::Snapshot(Ask { reply, .. }) => {
                         let _ = ask.send(());
                         let Ok(frame) = shown.recv() else { return };
                         let _ = reply.send(Ok(Snapshot::owned(Screen {
@@ -897,53 +873,26 @@ impl Renderer {
         Ok(self.read(revision, history_rows, true)?.raw())
     }
 
-    pub(crate) fn read(
-        &self,
-        revision: Option<u64>,
-        history_rows: u32,
-        viewer: bool,
-    ) -> Result<Snapshot> {
-        self.read_for(None, revision, history_rows, viewer)
+    pub(crate) fn read(&self, seen: Option<u64>, back: u32, viewer: bool) -> Result<Snapshot> {
+        self.read_for(Want {
+            seen,
+            back,
+            viewer,
+            ..Want::default()
+        })
     }
 
-    pub(crate) fn read_for(
-        &self,
-        viewer_size: Option<(u16, u16)>,
-        revision: Option<u64>,
-        history_rows: u32,
-        viewer: bool,
-    ) -> Result<Snapshot> {
-        self.ask_for(viewer_size, revision, history_rows, viewer)?
+    pub(crate) fn read_for(&self, want: Want) -> Result<Snapshot> {
+        self.ask_for(want)?
             .recv_timeout(patience())
             .context("Ghostty renderer did not answer")?
     }
 
     /// The same for someone who waits later, or for many at once.
-    pub(crate) fn ask(
-        &self,
-        revision: Option<u64>,
-        history_rows: u32,
-        viewer: bool,
-    ) -> Result<mpsc::Receiver<Result<Snapshot>>> {
-        self.ask_for(None, revision, history_rows, viewer)
-    }
-
-    pub(crate) fn ask_for(
-        &self,
-        viewer_size: Option<(u16, u16)>,
-        revision: Option<u64>,
-        history_rows: u32,
-        viewer: bool,
-    ) -> Result<mpsc::Receiver<Result<Snapshot>>> {
+    pub(crate) fn ask_for(&self, want: Want) -> Result<mpsc::Receiver<Result<Snapshot>>> {
         let (reply, read) = mpsc::sync_channel(1);
         self.0
-            .try_send(Render::Snapshot(
-                revision,
-                history_rows,
-                viewer,
-                viewer_size,
-                reply,
-            ))
+            .try_send(Render::Snapshot(Ask { want, reply }))
             .map_err(|_| anyhow!("Ghostty renderer is busy"))?;
         Ok(read)
     }

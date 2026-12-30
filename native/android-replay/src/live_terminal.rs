@@ -47,7 +47,7 @@ use std::{
 use togle_native_reach::{DevicePane, DeviceTask, TerminalYolo};
 use togle_native_terminal::{
     Terminal,
-    canvas::{Frozen, KeptScreens, OpenScreen, Selection, TerminalKey, Turn, Viewer},
+    canvas::{Frozen, KeptScreens, Load, OpenScreen, Selection, TerminalKey, Turn, Viewer},
     pages::{
         session::{Press, waiting},
         terminal::FOOT,
@@ -69,10 +69,9 @@ enum Message {
         pane: Option<String>,
         bytes: String,
     },
-    /// The screen this many rows above the live one.
     Lines {
         pane: Option<String>,
-        rows: u32,
+        load: Load,
     },
     /// An older host shows earlier or later lines.
     History(i32),
@@ -667,9 +666,9 @@ impl LiveTerminal {
         if let Some(keys) = viewed.keys {
             self.send_pointer(keys);
         }
-        if let Some(rows) = viewed.load {
+        if let Some(load) = viewed.load {
             let pane = self.selected_pane();
-            if !self.worker.ask(Message::Lines { pane, rows }) {
+            if !self.worker.ask(Message::Lines { pane, load }) {
                 self.screen.unanswered();
             }
         }

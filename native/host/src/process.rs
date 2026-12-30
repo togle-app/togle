@@ -5,7 +5,8 @@ pub(crate) mod picture;
 mod shell;
 mod status;
 use crate::renderer::{
-    DeferError, PtyInput, Renderer, RendererConfig, Snapshot, TurnInput, TurnTimings, patience,
+    DeferError, PtyInput, Renderer, RendererConfig, Snapshot, TurnInput, TurnTimings, Want,
+    patience,
 };
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -237,59 +238,56 @@ impl ScreenRead {
         self.viewer_for(None, revision, history_rows, packed)
     }
 
+    #[cfg(all(test, unix))]
     pub(crate) fn viewer_for(
         &self,
-        viewer_size: Option<(u16, u16)>,
-        revision: Option<u64>,
-        history_rows: u32,
+        size: Option<(u16, u16)>,
+        seen: Option<u64>,
+        back: u32,
         packed: bool,
     ) -> Result<Screen> {
-        self.read_for(viewer_size, revision, history_rows, Some(packed))
-    }
-
-    fn read(
-        &self,
-        revision: Option<u64>,
-        history_rows: u32,
-        viewer_packed: Option<bool>,
-    ) -> Result<Screen> {
-        self.read_for(None, revision, history_rows, viewer_packed)
-    }
-
-    fn read_for(
-        &self,
-        viewer_size: Option<(u16, u16)>,
-        revision: Option<u64>,
-        history_rows: u32,
-        viewer_packed: Option<bool>,
-    ) -> Result<Screen> {
-        let (snapshot, exit_code) =
-            self.snapshot_for(viewer_size, revision, history_rows, viewer_packed.is_some())?;
-        let mut screen = match viewer_packed {
-            Some(packed) => snapshot.sent(packed),
-            None => snapshot.raw(),
+        let want = Want {
+            seen,
+            back,
+            size,
+            ..Want::default()
         };
+        self.show(want, packed)
+    }
+
+    /// The picture for someone who looks at it.
+    pub(crate) fn show(&self, want: Want, packed: bool) -> Result<Screen> {
+        let want = Want {
+            viewer: true,
+            ..want
+        };
+        let (snapshot, exit_code) = self.snapshot_for(want)?;
+        let mut screen = snapshot.sent(packed);
+        screen.exit_code = exit_code;
+        Ok(screen)
+    }
+
+    fn read(&self, seen: Option<u64>, back: u32) -> Result<Screen> {
+        let want = Want {
+            seen,
+            back,
+            ..Want::default()
+        };
+        let (snapshot, exit_code) = self.snapshot_for(want)?;
+        let mut screen = snapshot.raw();
         screen.exit_code = exit_code;
         Ok(screen)
     }
 
     /// Nothing of the picture is copied yet. The exit code comes with it.
-    fn snapshot_for(
-        &self,
-        viewer_size: Option<(u16, u16)>,
-        revision: Option<u64>,
-        history_rows: u32,
-        viewer: bool,
-    ) -> Result<(Snapshot, Option<u32>)> {
+    fn snapshot_for(&self, want: Want) -> Result<(Snapshot, Option<u32>)> {
         let (exit_code, observed) = {
             let output = self.transcript.lock().unwrap();
             (output.exit_code, output.revision)
         };
-        let snapshot = self
-            .renderer
-            .read_for(viewer_size, revision, history_rows, viewer)?;
-        if viewer_size.is_none() {
-            self.inspect(history_rows, observed, &snapshot);
+        let snapshot = self.renderer.read_for(want)?;
+        if want.size.is_none() && want.drawing.is_none() {
+            self.inspect(want.back, observed, &snapshot);
         }
         Ok((snapshot, exit_code))
     }
@@ -1717,7 +1715,7 @@ impl Process {
     pub fn screen(&self, revision: Option<u64>, history_rows: u32) -> Result<Option<Screen>> {
         self.looked();
         self.screen_read()
-            .map(|reader| reader.read(revision, history_rows, None))
+            .map(|reader| reader.read(revision, history_rows))
             .transpose()
     }
 
@@ -1847,7 +1845,7 @@ impl Line {
         drop(output);
         let frame = self
             .screen_read(false)
-            .and_then(|reader| reader.read(None, 0, None).ok()?.frame);
+            .and_then(|reader| reader.read(None, 0).ok()?.frame);
         Look {
             owner: Arc::downgrade(&self.transcript),
             at,
