@@ -207,6 +207,7 @@ impl Host {
             wheel: self.wheel,
             mouse: None,
             cursor: Default::default(),
+            drawing: None,
         }
     }
 
@@ -303,7 +304,7 @@ struct Phone {
     viewer: Viewer,
     /// How long an answer of the host takes, and the one on its way.
     delay: f64,
-    asked: Option<(f64, u32)>,
+    asked: Option<(f64, Load)>,
     /// How often each line came.
     came: BTreeMap<u64, u32>,
     asks: usize,
@@ -366,9 +367,9 @@ impl Phone {
                 viewed = screen.show(ui, height, viewer);
             });
         });
-        if let Some(back) = viewed.load {
+        if let Some(load) = viewed.load {
             assert!(self.asked.is_none(), "one answer after another");
-            self.asked = Some((self.time + self.delay, back));
+            self.asked = Some((self.time + self.delay, load));
             self.asks += 1;
         }
         self.seen.tapped |= viewed.tapped;
@@ -427,8 +428,8 @@ impl Phone {
 
     /// Lets the host answer.
     fn answer(&mut self, host: &Host) {
-        if let Some((at, back)) = self.asked.take_if(|(at, _)| *at <= self.time) {
-            let (frame, place) = host.screen(back);
+        if let Some((at, load)) = self.asked.take_if(|(at, _)| *at <= self.time) {
+            let (frame, place) = host.screen(load.rows);
             let first = place.scrolled - u64::from(place.back);
             for number in first..(first + host.rows as u64).min(place.scrolled) {
                 *self.came.entry(number).or_default() += 1;
@@ -1352,6 +1353,195 @@ fn a_program_that_is_higher_than_the_view_moves_first() {
             .iter()
             .any(|(words, _)| words.starts_with("29"))
     );
+}
+
+/// An agent that fills the screen, on a host that lets it draw for the phone.
+struct Agent {
+    lines: u64,
+    /// The phone shows the screen of the PC meanwhile, which is wider.
+    works: bool,
+    /// How many lines each drawing had. The first one has the number 1.
+    drawings: Vec<u64>,
+    asked: Vec<Load>,
+}
+
+impl Agent {
+    const ROWS: u64 = 32;
+    const WIDTH: usize = 40;
+
+    fn new(lines: u64) -> Self {
+        Self {
+            lines,
+            works: false,
+            drawings: vec![lines],
+            asked: Vec::new(),
+        }
+    }
+
+    fn writes(&mut self, lines: u64) {
+        (self.lines, self.works) = (self.lines + lines, true);
+    }
+
+    fn rests(&mut self) {
+        self.works = false;
+        self.drawings.push(self.lines);
+    }
+
+    fn part(&self, drawing: u64, back: u32) -> (Frame, ScreenPlace) {
+        let (lines, width) = match drawing {
+            togle_session::NEW_DRAWING => (self.lines, COLUMNS),
+            drawing => (self.drawings[drawing as usize - 1], Self::WIDTH),
+        };
+        let kept = lines - Self::ROWS;
+        let back = back.min(kept as u32);
+        let first = kept - u64::from(back);
+        let rows = (first..first + Self::ROWS).map(|number| {
+            let mut cells = row(&number.to_string());
+            cells.truncate(width);
+            cells
+        });
+        let place = ScreenPlace {
+            scrolled: 1_000_000,
+            kept,
+            back,
+            drawing: Some(drawing),
+            ..ScreenPlace::default()
+        };
+        (frame(rows.collect()), place)
+    }
+
+    fn screen(&self) -> (Frame, ScreenPlace) {
+        let newest = self.drawings.len() as u64;
+        self.part(if self.works { 0 } else { newest }, 0)
+    }
+
+    fn answer(&mut self, load: Load) -> (Frame, ScreenPlace) {
+        self.asked.push(load);
+        if load.drawing == Some(togle_session::NEW_DRAWING) {
+            self.drawings.push(self.lines);
+        }
+        let known = load.drawing.filter(|drawing| {
+            (1..=self.drawings.len() as u64).contains(drawing)
+                && self.drawings[*drawing as usize - 1] > 0
+        });
+        self.part(known.unwrap_or(self.drawings.len() as u64), load.rows)
+    }
+}
+
+impl Phone {
+    fn shows_agent(&mut self, agent: &Agent) {
+        let (frame, place) = agent.screen();
+        self.screen.live(frame, Some(place));
+        self.frame(Vec::new());
+    }
+
+    fn waits(&mut self, agent: &mut Agent, seconds: f64) {
+        let end = self.time + seconds;
+        while self.time < end {
+            self.frame(Vec::new());
+            if let Some((_, load)) = self.asked.take_if(|(at, _)| *at <= self.time) {
+                let (frame, place) = agent.answer(load);
+                self.screen.add(frame, place);
+            }
+        }
+    }
+
+    fn goes(&mut self, down: f32) {
+        self.swipe(&Host::new(0), down);
+    }
+}
+
+#[test]
+fn a_drawing_stands_still_while_someone_reads_in_it() {
+    let mut agent = Agent::new(400);
+    let mut phone = Phone::new();
+    phone.shows_agent(&agent);
+    phone.waits(&mut agent, 3.);
+    assert_eq!(phone.numbers().last(), Some(&399));
+    phone.goes(300.);
+    phone.waits(&mut agent, 3.);
+    let before = phone.rows();
+    assert!(phone.numbers().last() < Some(&399));
+
+    // The agent goes on, first on the screen of the PC and then for the phone.
+    agent.writes(50);
+    phone.shows_agent(&agent);
+    assert_eq!(phone.rows(), before);
+    agent.rests();
+    phone.shows_agent(&agent);
+    phone.waits(&mut agent, 3.);
+    assert_eq!(phone.rows(), before);
+    // Further up there are the lines of the same drawing.
+    phone.goes(600.);
+    phone.waits(&mut agent, 3.);
+    assert!(phone.numbers()[0] < 350);
+    assert!(agent.asked.iter().all(|load| load.drawing == Some(1)));
+
+    // The newest lines are there once someone is back at the end.
+    for _ in 0..12 {
+        phone.goes(-500.);
+        phone.waits(&mut agent, 0.5);
+    }
+    assert_eq!(phone.numbers().last(), Some(&449));
+    assert!(!phone.screen.is_away());
+    phone.waits(&mut agent, 3.);
+    phone.goes(500.);
+    phone.waits(&mut agent, 3.);
+    phone.numbers();
+    assert_eq!(agent.asked.last().unwrap().drawing, Some(2));
+}
+
+#[test]
+fn whoever_goes_up_while_an_agent_works_gets_a_new_drawing() {
+    let mut agent = Agent::new(400);
+    let mut phone = Phone::new();
+    phone.shows_agent(&agent);
+    phone.waits(&mut agent, 3.);
+    let asked = agent.asked.len();
+    agent.writes(80);
+    phone.shows_agent(&agent);
+    phone.waits(&mut agent, 3.);
+    assert_eq!(agent.asked.len(), asked, "nobody goes up");
+    assert_eq!(phone.numbers().last(), Some(&479));
+
+    // Six rows up, without a slide after it.
+    let row = phone.screen.page.row_height();
+    phone.screen.page.swipe(-6. * row, false);
+    phone.waits(&mut agent, 3.);
+    let first = agent.asked[asked];
+    assert_eq!((first.rows, first.drawing), (0, Some(0)));
+    let read = agent.drawings.len() as u64;
+    let others = agent.asked[asked + 1..].iter();
+    assert!(others.clone().count() > 0);
+    assert!(others.clone().all(|load| load.drawing == Some(read)));
+    // They are six rows above the end, and every line is there.
+    let last = *phone.numbers().last().unwrap();
+    assert!((473..=474).contains(&last), "{last}");
+    let before = phone.rows();
+    agent.writes(9);
+    phone.shows_agent(&agent);
+    phone.waits(&mut agent, 3.);
+    assert_eq!(phone.rows(), before);
+    // Typing leads back to the screen as it is now.
+    phone.screen.typed();
+    assert_eq!(phone.numbers().last(), Some(&488));
+}
+
+#[test]
+fn a_drawing_that_the_host_forgot_gives_way_to_a_new_one() {
+    let mut agent = Agent::new(400);
+    let mut phone = Phone::new();
+    phone.shows_agent(&agent);
+    phone.waits(&mut agent, 3.);
+    phone.goes(300.);
+    phone.waits(&mut agent, 3.);
+    agent.drawings[0] = 0;
+    agent.writes(30);
+    phone.goes(900.);
+    phone.waits(&mut agent, 6.);
+    phone.numbers();
+    let read = agent.asked.last().unwrap().drawing;
+    assert_eq!(read, Some(agent.drawings.len() as u64));
 }
 
 #[test]

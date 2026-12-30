@@ -691,12 +691,12 @@ impl Worker {
                 }
                 Err(error) => self.go_on(error),
             },
-            Message::Lines { pane, rows } => {
+            Message::Lines { pane, load } => {
                 if pane == self.pane && reading.history == 0 {
                     if reading.stream.is_live() {
-                        reading.stream.request_history(rows)?;
+                        (reading.stream).request_history(load.rows, load.drawing)?;
                     } else {
-                        let (update, _) = reading.stream.history(rows)?;
+                        let (update, _) = reading.stream.history(load.rows)?;
                         self.publish_lines(reading, Some(update))?;
                     }
                 }
@@ -784,6 +784,7 @@ pub(super) fn place(
         wheel: agent.map_or(at.wheel, wheel),
         mouse: matches!(at.wheel, Wheel::Mouse | Wheel::MouseBytes).then_some(at.wheel),
         cursor: Default::default(),
+        drawing: at.drawing,
     })
 }
 

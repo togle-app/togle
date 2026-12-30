@@ -942,6 +942,8 @@ fn a_look_of_an_agent_does_not_count(desk: &mut Desk, codex: &Agent, claude: &Ag
         revision: None,
         history_rows: 0,
         packed: true,
+        drawing: None,
+        grid: None,
     };
     desk.rests(claude);
     let hooks = fs::read_dir(desk.root().join("hooks")).unwrap();

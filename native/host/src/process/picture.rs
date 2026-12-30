@@ -2,7 +2,7 @@
 //! a burst of output or a new size. Whoever holds the session table only asks
 //! here, and waits beside it.
 use super::{Line, Look, Process, attached::Editor};
-use crate::renderer::{Snapshot, patience};
+use crate::renderer::{Snapshot, Want, patience};
 use anyhow::{Context, Result};
 use std::{
     sync::{
@@ -23,9 +23,7 @@ pub(crate) struct Pictures {
 /// A picture that the renderer was asked for.
 pub(crate) struct Coming {
     of: Pictures,
-    viewer_size: Option<(u16, u16)>,
-    after: Option<u64>,
-    rows_back: u32,
+    want: Want,
     /// The picture shows at least what the program had drawn then.
     pub asked: Instant,
     size: (u16, u16),
@@ -48,16 +46,20 @@ impl Process {
 }
 
 impl Pictures {
-    pub(crate) fn ask(&self, after: Option<u64>, rows_back: u32) -> Coming {
-        self.ask_for(None, after, rows_back)
+    pub(crate) fn ask(&self, seen: Option<u64>, back: u32) -> Coming {
+        self.ask_for(Want {
+            seen,
+            back,
+            ..Want::default()
+        })
     }
 
-    pub(crate) fn ask_for(
-        &self,
-        viewer_size: Option<(u16, u16)>,
-        after: Option<u64>,
-        rows_back: u32,
-    ) -> Coming {
+    /// A device that says its size looks at the picture.
+    pub(crate) fn ask_for(&self, want: Want) -> Coming {
+        let want = Want {
+            viewer: want.size.is_some(),
+            ..want
+        };
         self.line.looked();
         // A new size goes to the renderer under this lock too, so the picture
         // has this one.
@@ -68,18 +70,14 @@ impl Pictures {
         let asked = Instant::now();
         let renderer = self.line.renderer.as_ref();
         let renderer = renderer.context("This terminal has no screen");
-        let picture = renderer.and_then(|renderer| {
-            renderer.ask_for(viewer_size, after, rows_back, viewer_size.is_some())
-        });
+        let picture = renderer.and_then(|renderer| renderer.ask_for(want));
         let (picture, came) = match picture {
             Ok(picture) => (picture, None),
             Err(error) => (mpsc::channel().1, Some(Err(error))),
         };
         Coming {
             of: self.clone(),
-            viewer_size,
-            after,
-            rows_back,
+            want,
             asked,
             size: *size,
             observed,
@@ -141,17 +139,15 @@ impl Coming {
                 *self = Self {
                     until: self.until,
                     tries: self.tries,
-                    ..self
-                        .of
-                        .ask_for(self.viewer_size, self.after, self.rows_back)
+                    ..self.of.ask_for(self.want)
                 };
                 continue;
             }
             if let Ok(picture) = &came
-                && self.viewer_size.is_none()
+                && self.want.size.is_none()
                 && let Some(read) = self.of.line.screen_read(self.of.program)
             {
-                read.inspect(self.rows_back, self.observed.0, picture);
+                read.inspect(self.want.back, self.observed.0, picture);
             }
             self.came = Some(came);
         }

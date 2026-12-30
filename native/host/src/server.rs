@@ -1759,6 +1759,7 @@ impl Host {
                 revision,
                 history_rows,
                 packed,
+                ..
             } => {
                 let screen = self
                     .session(session)?

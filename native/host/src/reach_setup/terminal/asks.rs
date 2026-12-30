@@ -2,7 +2,7 @@
 //! before its keys go in. It only asks while it holds its table and waits
 //! beside it. Then it goes on, if everything is as it was.
 use super::{Burst, Room, SessionState, Terminals, View};
-use crate::process::picture::Coming;
+use crate::{process::picture::Coming, renderer::Want};
 use std::{collections::BTreeMap, time::Instant};
 
 impl Terminals {
@@ -34,7 +34,11 @@ impl Terminals {
                 }
                 // What it draws after this is for the next picture.
                 process.watch(&tell);
-                process.pictures().ask_for(lease.size, live.after(), 0)
+                process.pictures().ask_for(Want {
+                    seen: live.after(),
+                    size: lease.size,
+                    ..Want::default()
+                })
             });
             if new || coming.here(now) {
                 return Some((id.to_owned(), coming));

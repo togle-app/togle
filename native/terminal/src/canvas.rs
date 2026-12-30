@@ -20,7 +20,8 @@ pub use links::LinkAction;
 pub use reflow::Reflow;
 pub use scrollback::Motion as TouchMotion;
 pub use scrollback::{
-    Frozen, KeptScreens, OpenScreen, ScreenPlace, Scrollback, TerminalKey, Turn, Viewed, Viewer,
+    Frozen, KeptScreens, Load, OpenScreen, ScreenPlace, Scrollback, TerminalKey, Turn, Viewed,
+    Viewer,
 };
 pub use selection::Selection;
 use std::time::Duration;

@@ -17,7 +17,7 @@ use togle_native_terminal::{
 };
 use togle_session::{
     Action, AgentStatus, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Provider,
-    Reply, ScreenView, Wheel,
+    Reply, ScreenView, Wheel, stands_still,
 };
 
 mod decode;
@@ -675,6 +675,7 @@ impl Pane {
         PairedTerminalRequest::History {
             rows,
             printed: (rows > 0).then_some(self.printed),
+            drawing: self.screen.view.drawing.filter(|_| rows > 0),
         }
     }
 
@@ -816,7 +817,9 @@ impl Pane {
         }
         if let Some(screen) = view.screen.filter(|_| !skip) {
             let screen = Arc::new(screen);
-            if pushed && self.position() > 0 {
+            if pushed && self.position() > 0 && stands_still(self.screen.view.drawing) {
+                // Someone reads in a drawing, and nothing moves there.
+            } else if pushed && self.position() > 0 {
                 // Someone reads further back. The rows there stay in place.
                 let size = (usize::from(screen.cols), usize::from(screen.rows));
                 self.live.pages.pushed(size, screen.scrolled);
@@ -854,6 +857,8 @@ impl Pane {
             cursor: picture.cursor,
             pastes: picture.pastes,
             scrolled: screen.scrolled,
+            drawing: screen.drawing,
+            clicks: screen.clicks,
             wheel: if screen.history == 0 {
                 self.agent.map_or(screen.wheel, wheel)
             } else {
@@ -874,8 +879,9 @@ impl Pane {
         }
         // Only explicit mouse tracking from a live screen permits clicks.
         // Older agent hosts can infer wheel handling, never mouse input.
+        let clicks = screen.clicks.or(said);
         self.screen.pointer = screen.history == 0
-            && said.is_some_and(|w| matches!(w, Wheel::Mouse | Wheel::MouseBytes));
+            && clicks.is_some_and(|w| matches!(w, Wheel::Mouse | Wheel::MouseBytes));
         if screen.kept.is_some() {
             self.remember_page(screen.history, &frame, &view);
         } else {
@@ -2089,6 +2095,8 @@ mod tests {
                 scrolled,
                 kept,
                 wheel,
+                drawing: None,
+                clicks: None,
                 ansi: "one".into(),
                 marks: Default::default(),
             };
@@ -2115,6 +2123,49 @@ mod tests {
     }
 
     #[test]
+    fn whoever_goes_up_on_another_device_stays_in_one_drawing() {
+        let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
+            return;
+        };
+        let library = Path::new(&library);
+        let view = |history, drawing, words: &str| PairedTerminalView {
+            handle: 5,
+            screen: Some(PairedTerminalScreen {
+                cols: 20,
+                rows: 4,
+                history,
+                taken: None,
+                scrolled: 1_000_000,
+                kept: Some(if drawing == 9 { 500 } else { 1 }),
+                wheel: Default::default(),
+                drawing: Some(drawing),
+                clicks: None,
+                ansi: words.into(),
+                marks: Default::default(),
+            }),
+            ..Default::default()
+        };
+        let asks = |pane: &mut Pane, rows| match pane.page(rows) {
+            PairedTerminalRequest::History { rows, drawing, .. } => (rows, drawing),
+            other => panic!("{other:?}"),
+        };
+        let mut pane = open_pane();
+        pane.live.on = true;
+        // The program works, so it has to draw for whoever goes up.
+        pane.install(library, view(0, 0, "now"), false).unwrap();
+        assert_eq!(asks(&mut pane, 3), (3, Some(0)));
+        pane.install(library, view(3, 9, "earlier"), false).unwrap();
+        assert_eq!((pane.history, pane.above), (3, Some(500)));
+        assert_eq!(asks(&mut pane, 6), (6, Some(9)));
+        // What the program does meanwhile changes nothing there.
+        pane.install(library, view(0, 0, "later"), true).unwrap();
+        assert_eq!((pane.history, pane.above), (3, Some(500)));
+        assert!(!pane.live.stale);
+        assert_eq!(asks(&mut pane, 6), (6, Some(9)));
+        assert_eq!(asks(&mut pane, 0), (0, None));
+    }
+
+    #[test]
     fn new_output_leaves_the_lines_in_place_that_someone_reads() {
         let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
             return;
@@ -2129,6 +2180,8 @@ mod tests {
                 scrolled,
                 kept: None,
                 wheel: Default::default(),
+                drawing: None,
+                clicks: None,
                 ansi: "one\r\ntwo\x1b[?2004h".into(),
                 marks: Default::default(),
             }),

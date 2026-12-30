@@ -1,6 +1,7 @@
 //! Which lines the host should send next. They come a screen at a time, and
 //! one screen after another.
-use super::page::Page;
+use super::{Load, page::Page};
+use togle_session::NEW_DRAWING;
 
 /// How many screens of lines wait above and below the reader.
 const ABOVE: u64 = 3;
@@ -30,14 +31,24 @@ pub(super) struct Loading {
 }
 
 impl Loading {
-    /// How many rows back the next screen should begin.
-    pub fn next(&mut self, page: &Page, now: f64) -> Option<u32> {
+    /// Where the next screen should begin.
+    pub fn next(&mut self, page: &Page, now: f64) -> Option<Load> {
         let history = page.history();
+        let drawing = page.drawing();
         if self.seen != history.end {
             (self.seen, self.seen_at) = (history.end, now);
         }
         if std::mem::take(&mut self.vain) {
             self.again = now + AGAIN;
+        }
+        if drawing == Some(NEW_DRAWING) {
+            // Nothing is sure above a program at work, until someone goes up.
+            let asks = page.wants_drawing() && self.asked.is_none() && now >= self.again;
+            return asks.then(|| {
+                self.asked = Some(history.end);
+                self.asked_at = now;
+                Load { rows: 0, drawing }
+            });
         }
         let quiet = now - self.seen_at >= QUIET;
         if self.asked.is_some()
@@ -64,7 +75,8 @@ impl Loading {
         };
         self.asked = Some(history.end);
         self.asked_at = now;
-        Some((history.end - first + self.late).min(FARTHEST) as u32)
+        let rows = (history.end - first + self.late).min(FARTHEST) as u32;
+        Some(Load { rows, drawing })
     }
 
     pub fn answered(&mut self, scrolled: u64, news: bool) {

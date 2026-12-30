@@ -381,6 +381,8 @@ fn main() -> Result<()> {
             revision: None,
             history_rows: 0,
             packed: false,
+            drawing: None,
+            grid: None,
         })?,
         Some("input" | "finish" | "stop") => {
             let session = session_id(args.next())?;

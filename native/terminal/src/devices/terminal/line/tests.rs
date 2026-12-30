@@ -34,6 +34,8 @@ fn screen(cli: &Cli, (cols, rows): (u16, u16), history: u32, whole: bool) -> Pai
         scrolled: above as u64,
         kept: Some(above as u64),
         wheel: Wheel::History,
+        drawing: None,
+        clicks: None,
         ansi,
         marks: Default::default(),
     }
@@ -153,7 +155,7 @@ impl Net {
         for (ticket, (asked, action)) in &self.tickets {
             let Action::PairedTerminal {
                 handle,
-                request: PairedTerminalRequest::History { rows, printed },
+                request: PairedTerminalRequest::History { rows, printed, .. },
             } = action
             else {
                 continue;

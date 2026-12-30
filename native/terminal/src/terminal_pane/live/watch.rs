@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_host::Client;
-use togle_session::{Action, Reply, Screen, ScreenView};
+use togle_session::{Action, Reply, Screen, ScreenView, stands_still};
 
 const ACTIVE: Duration = Duration::from_millis(8);
 const QUIET: Duration = Duration::from_millis(40);
@@ -49,6 +49,10 @@ pub(super) struct View {
     pub revision: Option<u64>,
     pub history_rows: u32,
     pub scrolled: Option<u64>,
+    /// Where the rows above the last picture came from.
+    pub drawing: Option<u64>,
+    /// The size that this window asked for.
+    pub grid: Option<(u16, u16)>,
     pub previous: Option<Box<Picture>>,
     /// Someone typed here a moment ago.
     pub typing: bool,
@@ -85,10 +89,11 @@ impl Picture {
 /// Lines printed while reading history push the desired row further back.
 /// Keep the same one-correction limit even for a constantly scrolling CLI.
 pub(super) fn anchored_rows(scrolled: Option<u64>, screen: &Screen) -> Option<u32> {
-    if screen.history_rows == 0 {
+    let view = screen.view.as_ref()?;
+    if screen.history_rows == 0 || stands_still(view.drawing) {
         return None;
     }
-    let more = screen.view.as_ref()?.scrolled.saturating_sub(scrolled?);
+    let more = view.scrolled.saturating_sub(scrolled?);
     let rows = u64::from(screen.history_rows)
         .saturating_add(more)
         .min(u64::from(super::HISTORY)) as u32;
@@ -311,6 +316,8 @@ impl Request {
             revision: self.view.revision,
             history_rows: self.view.history_rows,
             packed: true,
+            drawing: self.view.drawing.filter(|_| self.view.history_rows > 0),
+            grid: self.view.grid,
         });
         if self.alive.strong_count() == 0 {
             return false;
@@ -325,6 +332,8 @@ impl Request {
                         revision: None,
                         history_rows: rows,
                         scrolled: None,
+                        drawing: screen.view.as_ref().and_then(|view| view.drawing),
+                        grid: self.view.grid,
                         previous: None,
                         typing: self.view.typing,
                     };

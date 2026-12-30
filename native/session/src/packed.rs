@@ -72,6 +72,14 @@ pub struct ScreenView {
     /// Who takes the wheel over this screen.
     #[serde(default, skip_serializing_if = "Wheel::is_history")]
     pub wheel: Wheel,
+    /// Where the rows above this picture come from. Whoever goes up says it
+    /// again with each step, and so stays in the same drawing. Without it they
+    /// are the lines that left the screen, as in any terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<u64>,
+    /// The program takes clicks, although the wheel stays with whoever looks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clicks: Option<Wheel>,
     #[serde(default, skip_serializing_if = "CursorShape::is_block")]
     pub cursor: CursorShape,
     #[serde(flatten)]
@@ -79,6 +87,18 @@ pub struct ScreenView {
     /// The picture itself, when the viewer asked for it in this form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packed: Option<PackedFrame>,
+}
+
+/// The program went on since its last drawing. It makes a new one for whoever
+/// goes up now.
+pub const NEW_DRAWING: u64 = 0;
+/// This picture and the lines above it are those of a larger screen.
+pub const SHARED_LINES: u64 = u64::MAX;
+
+/// The rows above stay as they are, and keep their distance from the end,
+/// whatever the program does. So nobody has to count new lines.
+pub fn stands_still(drawing: Option<u64>) -> bool {
+    drawing.is_some_and(|drawing| drawing != SHARED_LINES)
 }
 
 impl PackedFrame {

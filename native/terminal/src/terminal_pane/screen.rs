@@ -848,7 +848,7 @@ impl Screen {
         };
         let cell = grid.cell(ui);
         let fits = grid.room;
-        let wheel = self.wheel(look);
+        let (wheel, clicks) = (self.wheel(look), self.clicks(look));
         let mut paste = false;
         let selection = &mut self.selection;
         let mut menu = |ui: &mut Ui| {
@@ -867,9 +867,9 @@ impl Screen {
         // and ends in one frame. A muted release alone cannot send input.
         let mouse = (look.fit
             && self.pointer
-            && !wheel.is_history()
+            && !clicks.is_history()
             && (!look.quiet || ui.input(|i| i.pointer.primary_pressed())))
-        .then_some(wheel);
+        .then_some(clicks);
         let (response, link) = if look.fit {
             let local = self.gestures.begin(ui, room, mouse, wheel);
             let (response, link) =
@@ -1022,6 +1022,12 @@ impl Screen {
         } else {
             Wheel::History
         }
+    }
+
+    /// The program can take clicks and leave the wheel here.
+    fn clicks(&self, look: &Look<'_>) -> Wheel {
+        let own = self.view.clicks.filter(|_| look.writable && look.back == 0);
+        own.unwrap_or_else(|| self.wheel(look))
     }
 
     /// The wheel moves through the lines, turns for the program, or changes
@@ -2211,6 +2217,25 @@ mod tests {
                 "the next ordinary click reaches the app"
             );
         }
+    }
+
+    #[test]
+    fn a_click_goes_to_the_program_while_the_wheel_stays_here() {
+        let point = pos2(50., 50.);
+        let mut stage = Stage::new(Wheel::History);
+        stage.screen.view.clicks = Some(Wheel::Mouse);
+        stage.screen.pointer = true;
+        let mut click = |look: &Look<'_>| {
+            stage.frame(look, vec![Event::PointerMoved(point)]);
+            stage.frame(look, vec![button(point, true)]);
+            stage.frame(look, vec![button(point, false)]).turns
+        };
+        assert_eq!(click(&LOOK), "\x1b[<0;7;4M\x1b[<0;7;4m");
+        // A page further up is not what the program shows.
+        assert_eq!(click(&Look { back: 4, ..LOOK }), "");
+        let above = Some(50);
+        let (scroll, turns) = stage.turn(&Look { above, ..LOOK }, 1., Modifiers::NONE);
+        assert!(scroll != 0 && turns.is_empty(), "{scroll} {turns:?}");
     }
 
     #[test]

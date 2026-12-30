@@ -5,7 +5,7 @@
 //! With the table in hand it takes what is there and waits for no renderer.
 //! Whoever types reads the screen of that moment, as before.
 use super::{Line, Transcript};
-use crate::renderer::Snapshot;
+use crate::renderer::{Snapshot, Want};
 use anyhow::Result;
 use std::{
     cell::Cell,
@@ -66,7 +66,7 @@ impl Line {
             transcript: self.transcript.clone(),
             revision,
             typed,
-            picture: self.renderer.as_ref()?.ask(None, 0, false).ok()?,
+            picture: (self.renderer.as_ref()?.ask_for(Want::default())).ok()?,
         })
     }
 

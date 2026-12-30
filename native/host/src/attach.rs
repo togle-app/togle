@@ -156,6 +156,8 @@ fn view(client: &mut Client, session: u64, mut sequence: u64) -> Result<()> {
             revision,
             history_rows: 0,
             packed: true,
+            drawing: None,
+            grid: None,
         })?)?
         else {
             bail!("The original terminal screen is unavailable")

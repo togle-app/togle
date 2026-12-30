@@ -716,6 +716,8 @@ mod tests {
                     revision: None,
                     history_rows: 0,
                     packed: false,
+                    drawing: None,
+                    grid: None,
                 },
                 Action::Read { session, after: 0 },
                 Action::CodexChat { session },

@@ -76,7 +76,8 @@ mod cursor;
 pub use cursor::CursorShape;
 mod packed;
 pub use packed::{
-    LARGE_TERMINAL_CELLS, PackedFrame, ScreenView, TERMINAL_SIDE, TerminalLink, TerminalMarks,
+    LARGE_TERMINAL_CELLS, NEW_DRAWING, PackedFrame, SHARED_LINES, ScreenView, TERMINAL_SIDE,
+    TerminalLink, TerminalMarks, stands_still,
 };
 mod inbox;
 pub use inbox::{
@@ -926,6 +927,14 @@ pub enum Action {
         /// The viewer reads a packed picture, so the screen can be large.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         packed: bool,
+        /// What the last picture said about the rows above it, for the ones
+        /// further up. An earlier host does not know it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drawing: Option<u64>,
+        /// The size that this window asked for. All windows share the
+        /// connection that reads the screens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<(u16, u16)>,
     },
     Acquire {
         session: u64,
@@ -3476,6 +3485,9 @@ pub enum PairedTerminalRequest {
         /// The other device adds the ones that came since then.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         printed: Option<u64>,
+        /// What the last picture said about the rows above it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drawing: Option<u64>,
     },
     ChangePane {
         token: String,
@@ -3562,6 +3574,12 @@ pub struct PairedTerminalScreen {
     /// Who takes the wheel over this screen.
     #[serde(default, skip_serializing_if = "Wheel::is_history")]
     pub wheel: Wheel,
+    /// Where the rows above come from, see `ScreenView`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<u64>,
+    /// The program takes clicks, although the wheel stays with whoever looks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clicks: Option<Wheel>,
     pub ansi: String,
     #[serde(flatten)]
     pub marks: TerminalMarks,

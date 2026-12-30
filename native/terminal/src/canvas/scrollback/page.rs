@@ -13,7 +13,7 @@ use crate::{
 };
 use egui::Vec2;
 use std::{borrow::Cow, ops::Range};
-use togle_session::{TERMINAL_SIDE, TerminalMarks, Wheel};
+use togle_session::{NEW_DRAWING, TERMINAL_SIDE, TerminalMarks, Wheel, stands_still};
 
 /// A program needs a few rows, even in a very low view.
 const LEAST_ROWS: u16 = 4;
@@ -213,12 +213,20 @@ impl Default for View {
     }
 }
 
+/// A screen as the host sent it.
+type Sent = (Frame, Option<ScreenPlace>, TerminalMarks);
+
 #[derive(Default)]
 pub(super) struct Page {
+    /// The live screen. For someone who reads in a drawing it is the end of
+    /// that drawing.
     live: Option<Frame>,
     marks: TerminalMarks,
     preview: Option<Preview>,
     place: Option<ScreenPlace>,
+    /// The live screen that came meanwhile. The page stands still until they
+    /// are back at its end.
+    newest: Option<Box<Sent>>,
     /// The first line that the host still has.
     oldest: u64,
     lines: Lines,
@@ -233,6 +241,11 @@ pub(super) struct Page {
 
 fn columns(frame: &Frame) -> usize {
     frame.rows.first().map_or(0, Vec::len)
+}
+
+/// The lines above this screen have the numbers of a drawing.
+fn is_drawn(place: Option<ScreenPlace>) -> bool {
+    place.is_some_and(|place| stands_still(place.drawing))
 }
 
 impl Page {
@@ -266,6 +279,17 @@ impl Page {
         &self.lines
     }
 
+    /// Where the host has these lines from.
+    pub fn drawing(&self) -> Option<u64> {
+        self.place?.drawing
+    }
+
+    /// Someone goes up although the program went on since its last drawing. The
+    /// page needs the end of a new one first.
+    pub fn wants_drawing(&self) -> bool {
+        self.stand.is_some() && self.drawing() == Some(NEW_DRAWING)
+    }
+
     /// How many lines the host sends at once.
     pub fn screen(&self) -> u64 {
         self.live.as_ref().map_or(0, |live| live.rows.len() as u64)
@@ -286,7 +310,28 @@ impl Page {
     }
 
     pub fn received(&self) -> Option<&Frame> {
-        self.live.as_ref()
+        let newest = self.newest.as_ref().map(|newest| &newest.0);
+        newest.or(self.live.as_ref())
+    }
+
+    /// Whether someone reads what this screen would take away: a drawing, or
+    /// the lines of a larger screen if this one has a drawing of its own.
+    fn holds(&self, next: Option<ScreenPlace>) -> bool {
+        let reads = match self.drawing() {
+            None | Some(NEW_DRAWING) => false,
+            drawing => stands_still(drawing) || is_drawn(next),
+        };
+        reads && self.stand.is_some()
+    }
+
+    /// Back at the end there is what the host sent last.
+    fn catch_up(&mut self) {
+        if self.stand.is_none()
+            && let Some(newest) = self.newest.take()
+        {
+            let (frame, place, marks) = *newest;
+            self.receive(frame, place, marks, None);
+        }
     }
 
     pub fn receive(
@@ -296,10 +341,21 @@ impl Page {
         marks: TerminalMarks,
         preview: Option<crate::ahead::Line<'_>>,
     ) {
+        if self.holds(place) {
+            self.newest = Some(Box::new((frame, place, marks)));
+            return;
+        }
+        self.newest = None;
         let before = self.place;
+        let drawn = is_drawn(place);
         let same = self.live.as_ref().is_some_and(|live| {
-            columns(live) == columns(&frame) && before.is_some() == place.is_some()
+            // The numbers of a drawing count from its end, at any width.
+            let numbers = drawn && is_drawn(before);
+            let numbers = numbers || !drawn && columns(live) == columns(&frame);
+            numbers && before.is_some() == place.is_some()
         });
+        let other = drawn
+            && before.and_then(|before| before.drawing) != place.and_then(|place| place.drawing);
         if !same {
             // The lines have other numbers now.
             self.stand = None;
@@ -312,8 +368,10 @@ impl Page {
             page.place = place;
             let place = place.unwrap_or_default();
             page.oldest = place.scrolled.saturating_sub(place.kept);
-            if !same || place.kept == 0 {
+            if !same || other || place.kept == 0 {
                 page.lines.clear();
+            } else if drawn {
+                // What stands above the end of a drawing is only in it.
             } else if let (Some(before), Some(old)) = (before, old)
                 // Another program can have had the screen until now.
                 && (before.kept > 0 || before.scrolled == 0)
@@ -385,8 +443,42 @@ impl Page {
         }
     }
 
+    /// The end of a new drawing takes the place of the live screen, for someone
+    /// who goes up from there. They stay as far above the end.
+    fn begin(&mut self, frame: Frame, place: ScreenPlace, marks: TerminalMarks) {
+        let up = self.above_end();
+        self.stand = None;
+        self.receive(frame, Some(place), marks, None);
+        self.move_by(-up, None);
+    }
+
+    /// How far the view is above the end, in points.
+    fn above_end(&self) -> f32 {
+        const MOST: usize = 5_000;
+        let Some(spot) = self.stand else { return 0. };
+        let end = self.end();
+        let down = std::iter::successors(Some(spot.row), |row| self.below(*row));
+        let rows = down.take(MOST).take_while(|row| *row < end.row).count();
+        (rows as f32 * self.room.row + end.hidden - spot.hidden).max(0.)
+    }
+
     /// Lines that the host sent. Returns whether one of them is news.
     pub fn add(&mut self, frame: Frame, place: ScreenPlace, marks: TerminalMarks) -> bool {
+        if is_drawn(Some(place)) && self.drawing() != place.drawing {
+            // Nobody reads any more, or the program did not draw.
+            if self.stand.is_none() || place.drawing == Some(NEW_DRAWING) {
+                return false;
+            }
+            if place.back == 0 {
+                self.begin(frame, place, marks);
+                return true;
+            }
+            // The host has forgotten the drawing that they were in.
+            if let Some(now) = &mut self.place {
+                now.drawing = Some(NEW_DRAWING);
+            }
+            return false;
+        }
         let live = self.live.as_ref();
         if self.place.is_none() || live.is_none_or(|live| columns(live) != columns(&frame)) {
             return false;
@@ -648,6 +740,7 @@ impl Page {
 
     /// The rows in view, and how much of the first one is above it.
     pub fn look(&mut self) -> (&Frame, f32) {
+        self.catch_up();
         let spot = self.stand.unwrap_or_else(|| self.end());
         let count = (self.room.height / self.room.row).ceil() as usize + 1;
         let view = &self.view;

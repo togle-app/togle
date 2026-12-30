@@ -210,6 +210,8 @@ impl Live {
                 revision: None,
                 history_rows: self.history_rows,
                 packed: true,
+                drawing: None,
+                grid: None,
             }
         } else {
             // A compatibility terminal already has every byte before output.

@@ -100,8 +100,7 @@ fn place(back: u32, wheel: Wheel) -> Option<ScreenPlace> {
         kept: 1_000,
         back,
         wheel,
-        mouse: None,
-        cursor: Default::default(),
+        ..ScreenPlace::default()
     })
 }
 
@@ -1244,10 +1243,10 @@ fn earlier_lines_come_while_the_terminal_stays_free() {
     let mut page = Page::connected(&KeptScreens::default());
     page.swipe(200.);
     let commands = page.commands();
-    let [Message::Lines { pane: None, rows }] = commands.as_slice() else {
+    let [Message::Lines { pane: None, load }] = commands.as_slice() else {
         panic!("the lines above the live screen, once");
     };
-    let rows = *rows;
+    let rows = load.rows;
     assert!(page.page.worker.idle() && page.page.writable());
     // The answer for another tab is not for this page.
     let first = 1_000 - u64::from(rows);
@@ -1283,6 +1282,7 @@ fn an_agent_of_an_older_host_takes_the_swipes() {
             kept: 400,
             back: 30,
             wheel,
+            drawing: None,
         };
         let at = worker::place(Some(at), None, agent).unwrap();
         assert_eq!(at.mouse, (wheel == Wheel::Mouse).then_some(Wheel::Mouse));

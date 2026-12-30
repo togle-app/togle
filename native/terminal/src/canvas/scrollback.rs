@@ -53,6 +53,17 @@ pub struct ScreenPlace {
     pub mouse: Option<Wheel>,
     /// Shape chosen by the application on the host.
     pub cursor: togle_session::CursorShape,
+    /// Where the rows above it come from, see `ScreenView` of the session.
+    pub drawing: Option<u64>,
+}
+
+/// Rows that the host should send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Load {
+    /// The screen that begins this many rows above the live one.
+    pub rows: u32,
+    /// What the screen said about the rows above it.
+    pub drawing: Option<u64>,
 }
 
 /// What this device may do with the terminal now.
@@ -82,8 +93,7 @@ pub struct Viewed {
     pub held: Option<usize>,
     /// For the program that takes the wheel.
     pub keys: Option<String>,
-    /// The host should send the screen this many rows above the live one.
-    pub load: Option<u32>,
+    pub load: Option<Load>,
     /// An older host should show earlier lines, or later ones.
     pub turn: Option<Turn>,
     /// Back to the live screen.

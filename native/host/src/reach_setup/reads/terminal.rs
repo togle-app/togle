@@ -288,12 +288,19 @@ impl Reads {
                 }
                 json!({"op": "keep", "lease": lease.remote, "from": lease.revision})
             }
-            PairedTerminalRequest::History { rows, printed } => {
+            PairedTerminalRequest::History {
+                rows,
+                printed,
+                drawing,
+            } => {
                 ensure!(rows <= 50_000, "Invalid terminal history position");
                 history = Some((rows, printed));
                 let mut note = json!({"op": "history", "lease": lease.remote, "rows": rows});
                 if let Some(printed) = printed {
                     note["printed"] = json!(printed);
+                }
+                if let Some(drawing) = drawing {
+                    note["drawing"] = json!(drawing);
                 }
                 note
             }
@@ -571,6 +578,8 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
             scrolled: frame["scrolled"].as_u64().unwrap_or_default(),
             kept: frame["kept"].as_u64(),
             wheel: Wheel::deserialize(&frame["wheel"]).unwrap_or_default(),
+            drawing: frame["drawing"].as_u64(),
+            clicks: Option::deserialize(&frame["clicks"]).unwrap_or_default(),
             ansi,
             marks: marks(frame),
         })
