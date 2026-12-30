@@ -459,7 +459,7 @@ fn who(host: &Mutex<Host>, pid: u32) -> Option<Caller> {
 /// Match the OS process chain, including the common npm shim. A shell
 /// launched *by* the CLI, another provider, or a second nested CLI is not
 /// that shim. Unknown process ancestry is never enough.
-#[cfg(any(test,feature = "geni-api"))]
+#[cfg(any(test, feature = "geni-api"))]
 fn bridge_of(chain: &[Above], root: u32, provider: Option<togle_session::Provider>) -> bool {
     let Some((_, parents)) = chain.split_first() else {
         return false;

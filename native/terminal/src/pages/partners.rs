@@ -1,8 +1,8 @@
 //! Direct agent messages. Sharing the rest of a conversation is optional
 //! and lives on a separate page. Opening either page changes nothing.
+mod teams;
 #[cfg(test)]
 mod tests;
-mod teams;
 
 use super::tree::form::Fields;
 use crate::{ui::Symbol, view::*};
@@ -260,7 +260,7 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
                 if view.mailbox == togle_session::collab::Mailbox::Registered {
                     "Messaging tools were registered. Waiting for the agent to connect."
                 } else {
-                "This session started without messaging tools. Check Agent messaging in Settings under Tasks & terminal, then reopen the agent."
+                    "This session started without messaging tools. Check Agent messaging in Settings under Tasks & terminal, then reopen the agent."
                 }
             };
             rows = rows.kid(small(p, note));

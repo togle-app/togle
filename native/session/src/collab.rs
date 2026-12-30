@@ -682,10 +682,16 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unread: Vec<(u64, usize)>,
     },
-    Open { view: Box<View> },
-    Tools { on: bool },
+    Open {
+        view: Box<View>,
+    },
+    Tools {
+        on: bool,
+    },
     Done,
-    Refused { text: String },
+    Refused {
+        text: String,
+    },
 }
 
 /// What a computer asks another one about its own sessions. The computer that
