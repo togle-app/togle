@@ -9,7 +9,7 @@ use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 use serde_json::{Value, json};
 use togle_native_reach::TerminalPlace;
 use togle_native_terminal::{Cell, Frame, Rgb, canvas::ScreenPlace, pages::terminal::STRIP};
-use togle_session::{PaneOffer, Provider, SharedTerminalPane, TerminalLink, TerminalMarks, Wheel};
+use togle_session::{PaneOffer, SharedTerminalPane, TerminalLink, TerminalMarks, Wheel};
 
 #[path = "tests/asks.rs"]
 mod asks;
@@ -1265,36 +1265,32 @@ fn earlier_lines_come_while_the_terminal_stays_free() {
 }
 
 #[test]
-fn an_agent_of_an_older_host_takes_the_swipes() {
-    let old = |agent, above| worker::place(None, above, agent);
-    let (claude, codex) = (Some(Provider::Claude), Some(Provider::Codex));
-    assert_eq!(old(codex, Some(0)).unwrap().wheel, Wheel::Codex);
-    assert_eq!(old(codex, Some(0)).unwrap().mouse, None);
-    // Its lines are above the screen, it is a shell, or the host is too old
-    // to count them.
-    assert_eq!(old(claude, Some(380)), None);
-    assert_eq!(old(None, Some(0)), None);
-    assert_eq!(old(claude, None), None);
-    // A newer host says who takes them.
-    let new = |agent, wheel| {
-        let at = TerminalPlace {
+fn the_host_says_who_takes_the_swipes() {
+    let place = |wheel| {
+        worker::place(TerminalPlace {
             scrolled: 900,
             kept: 400,
             back: 30,
             wheel,
             drawing: None,
-        };
-        let at = worker::place(Some(at), None, agent).unwrap();
-        assert_eq!(at.mouse, (wheel == Wheel::Mouse).then_some(Wheel::Mouse));
-        (at.scrolled, at.kept, at.back, at.wheel)
+        })
     };
-    assert_eq!(new(claude, Wheel::Mouse), (900, 400, 30, Wheel::Claude));
-    assert_eq!(new(codex, Wheel::Mouse).3, Wheel::Codex);
-    assert_eq!(new(codex, Wheel::History).3, Wheel::History);
-    assert_eq!(new(None, Wheel::Arrows).3, Wheel::Arrows);
+    let at = place(Wheel::Mouse);
+    assert_eq!((at.scrolled, at.kept, at.back), (900, 400, 30));
+    for wheel in [Wheel::Mouse, Wheel::MouseBytes] {
+        assert_eq!(
+            (place(wheel).wheel, place(wheel).mouse),
+            (wheel, Some(wheel))
+        );
+    }
+    for wheel in [Wheel::Arrows, Wheel::Keypad, Wheel::History] {
+        assert_eq!((place(wheel).wheel, place(wheel).mouse), (wheel, None));
+    }
 
     let mut page = Page::connected(&KeptScreens::default());
-    page.live(1_000, old(claude, Some(0)));
+    let mut fills = place(Wheel::Mouse);
+    (fills.scrolled, fills.kept, fills.back) = (0, 0, 0);
+    page.live(1_000, Some(fills));
     page.swipe(385.);
     page.swipe(300.);
     let commands = page.commands();

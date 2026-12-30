@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn combined_pastes_and_clicks_make_progress_and_preserve_every_byte() {
-        let click = Wheel::Codex.click((112, 221)).unwrap();
+        let click = Wheel::Mouse.click((112, 221)).unwrap();
         let batch = format!("\x1b[200~📱ü雪\x1b[201~{click}").repeat(500);
         let mut words = batch.as_str();
         let mut copied = String::new();

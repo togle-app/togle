@@ -106,7 +106,7 @@ pub(super) struct Turning {
 }
 
 impl Turning {
-    /// Whole steps for whoever takes the wheel.
+    /// Whole rows for whoever takes the wheel.
     pub fn rows(&mut self, wheel: Wheel, turn: f32) -> i32 {
         if turn == 0. {
             return 0;
@@ -115,7 +115,7 @@ impl Turning {
             self.wheel = wheel;
             self.rows = 0.;
         }
-        steps(&mut self.rows, f64::from(turn) / f64::from(wheel.rows()))
+        steps(&mut self.rows, f64::from(turn))
     }
 
     pub fn letters(&mut self, turn: f32) -> i32 {
@@ -332,13 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn most_programs_get_one_step_of_the_mouse_for_three_rows() {
+    fn every_program_gets_a_step_for_each_row() {
         let mut turning = Turning::default();
-        assert_eq!(turning.rows(Wheel::Mouse, 3.), 1);
-        assert_eq!(turning.rows(Wheel::Mouse, 1.5), 0);
-        assert_eq!(turning.rows(Wheel::Mouse, 1.5), 1);
-        assert_eq!(turning.rows(Wheel::Mouse, 2.), 0);
-        assert_eq!(turning.rows(Wheel::Codex, 3.), 3);
+        assert_eq!(turning.rows(Wheel::Mouse, 3.), 3);
+        assert_eq!(turning.rows(Wheel::Mouse, 0.5), 0);
+        assert_eq!(turning.rows(Wheel::Mouse, 0.5), 1);
+        assert_eq!(turning.rows(Wheel::Mouse, 0.9), 0);
         // What is left is not for the next one who takes the wheel.
         assert_eq!(turning.rows(Wheel::Arrows, 0.5), 0);
         assert_eq!(turning.rows(Wheel::Arrows, -3.), -3);

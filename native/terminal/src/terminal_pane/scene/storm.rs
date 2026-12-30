@@ -2,7 +2,6 @@
 //! while two programs write. The window also turns each picture into
 //! triangles and tells a screen reader about it, as it does on a real screen.
 use super::*;
-use crate::terminal_pane::preview::Preview;
 use accesskit_consumer::{Node, Tree, TreeChangeHandler};
 use eframe::egui::{FullOutput, ImeEvent, accesskit::Role};
 
@@ -343,21 +342,17 @@ fn dice_of_the_rest(dice: &mut Dice) -> Event {
     }
 }
 
-/// The terminal of an agent shows what someone types before the program does.
-fn as_codex(program: &mut Program) {
-    let mut session = program.session.clone();
-    let cli = serde_json::json!({"id": "work", "name": "Work", "provider": "codex"});
-    session.cli = serde_json::from_value(cli).unwrap();
-    program.pane.preview = Preview::for_session(&session);
+/// The keys of an agent's own terminal take another way to the program.
+fn as_agent(program: &mut Program) {
     let live = program.pane.live.as_mut().unwrap();
-    live.agent_pid = Some(session.pid);
+    live.agent_pid = Some(program.session.pid);
 }
 
 fn storm(seed: u64, time: Duration) {
     let Some(mut scene) = Scene::open(&[CODEX, WILD]) else {
         return;
     };
-    as_codex(&mut scene.programs[0]);
+    as_agent(&mut scene.programs[0]);
     scene.ctx.enable_accesskit();
     let mut glass = Glass::default();
     let mut dice = Dice(seed);

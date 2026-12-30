@@ -53,7 +53,7 @@ use togle_native_terminal::{
         terminal::FOOT,
     },
     terminal_look::TerminalLook,
-    ui::{Density, provider_for},
+    ui::Density,
     view,
 };
 use togle_session::shell::{Help, Output};
@@ -284,7 +284,6 @@ impl LiveTerminal {
             host: self.host.clone(),
             task: self.task.key.clone(),
             screens: self.screens.clone(),
-            agent: provider_for(&self.task.agent),
             pane: self.selected_pane(),
             connection,
             before,

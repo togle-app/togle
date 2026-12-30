@@ -115,7 +115,6 @@ pub(crate) struct Screen {
     grip: Option<f32>,
     /// The keyboard was here with the last frame.
     focused: Option<egui::Id>,
-    focused_pane: Option<(egui::Id, egui::Rect)>,
     /// What takes the keyboard for this screen.
     grid: Option<egui::Id>,
     /// Someone holds the button down beside the letters.
@@ -326,27 +325,6 @@ impl Screen {
         }
     }
 
-    /// A key can precede drawing only when the last settled grid is still
-    /// the focused widget in the very same pane. Otherwise let grid() decide.
-    pub(super) fn settled_focus(&self, ui: &Ui) -> Option<egui::Id> {
-        let id = self.focused?;
-        if self.busy()
-            || self.rest.why().is_some()
-            || self.rest.down()
-            || !self.selection.is_empty()
-            || self.grip.is_some()
-            || self.viewport.horizontal_grip.is_some()
-            || self.focused_pane != Some((ui.id(), ui.available_rect_before_wrap()))
-            || !ui.is_enabled()
-            || !ui.is_visible()
-            || !ui.memory(|m| m.has_focus(id) && m.top_modal_layer().is_none())
-            || egui::Popup::is_any_open(ui.ctx())
-        {
-            return None;
-        }
-        Some(id)
-    }
-
     /// The room for what a page lays over the screen, below its notes, and
     /// the height of the foot at its end.
     pub fn room(&self) -> Option<(Rect, f32)> {
@@ -391,7 +369,6 @@ impl Screen {
     }
 
     pub fn stop_typing(&mut self) {
-        self.focused_pane = None;
         self.composing = false;
         self.composed.ends();
         self.clip = None;
@@ -702,7 +679,6 @@ impl Screen {
         }
         self.grid = Some(touched.response.id);
         self.focused = touched.response.has_focus().then_some(touched.response.id);
-        self.focused_pane = (touched.rests && self.focused.is_some()).then_some((ui.id(), pane));
         ui.advance_cursor_after_rect(pane);
         let ctx = ui.ctx().clone();
         // The clipboard and files.
@@ -1801,6 +1777,8 @@ mod tests {
         opened: Vec<String>,
         copied: Vec<String>,
         preview: Option<usize>,
+        /// The pane that it stands in.
+        pane: Option<egui::Id>,
         /// The sizes that its program got.
         told: Vec<(u16, u16)>,
     }
@@ -1818,6 +1796,7 @@ mod tests {
                 opened: Vec::new(),
                 copied: Vec::new(),
                 preview: None,
+                pane: None,
                 told: Vec::new(),
             };
             stage.screen.view.wheel = wheel;
@@ -1843,6 +1822,7 @@ mod tests {
             let output = self.ctx.run(input, |ctx| {
                 let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
                 page.show(ctx, |ui| {
+                    self.pane = Some(ui.id());
                     let shown = self.screen.show_with_preview(ui, look, self.preview);
                     if shown.rests {
                         let grid = ui.new_child(
@@ -2096,7 +2076,8 @@ mod tests {
         assert_eq!(shell.ctx.input(|i| i.smooth_scroll_delta), Vec2::ZERO);
 
         let mut editor = Stage::new(Wheel::Mouse);
-        let turns = |turns: &str| (0, turns.to_owned());
+        // One notch is three rows, and the program hears of each.
+        let turns = |report: &str| (0, report.repeat(3));
         // The pointer is at 50 by 50, and a cell has 8 by 15.
         assert_eq!(editor.turn(&long, 1., none), turns("\x1b[<64;7;4M"));
         assert_eq!(editor.turn(&long, -1., none), turns("\x1b[<65;7;4M"));
@@ -2141,15 +2122,16 @@ mod tests {
     fn a_muted_or_changed_terminal_never_inherits_a_partial_wheel_report() {
         let mut stage = Stage::new(Wheel::Mouse);
         let none = Modifiers::NONE;
-        let half = |stage: &mut Stage| stage.turn(&LOOK, 0.5, none);
+        // Less than one row.
+        let part = |stage: &mut Stage| stage.turn(&LOOK, 0.2, none);
         let no_input = (0, String::new());
-        assert_eq!(half(&mut stage), no_input);
+        assert_eq!(part(&mut stage), no_input);
         let quiet = Look {
             quiet: true,
             ..LOOK
         };
         assert_eq!(stage.turn(&quiet, 1., none), no_input);
-        assert_eq!(half(&mut stage), no_input);
+        assert_eq!(part(&mut stage), no_input);
         for wheel in [Wheel::History, Wheel::Mouse] {
             let frame = stage.screen.frame.take().unwrap();
             stage.screen.set(
@@ -2160,8 +2142,8 @@ mod tests {
                 },
             );
         }
-        assert_eq!(half(&mut stage), no_input);
-        assert_eq!(half(&mut stage).1, "\x1b[<64;7;4M");
+        assert_eq!(part(&mut stage), no_input);
+        assert_eq!(part(&mut stage).1, "\x1b[<64;7;4M");
     }
 
     #[test]
@@ -2247,8 +2229,8 @@ mod tests {
             assert!(down.turns.is_empty());
             stage.frame(look, vec![button(at, false)]).turns
         };
-        // Older agent hosts infer a wheel. A click must still be local.
-        let mut stage = Stage::new(Wheel::Codex);
+        // The program can take the wheel and no clicks.
+        let mut stage = Stage::new(Wheel::Mouse);
         assert_eq!(click(&mut stage, &LOOK, point), "");
         stage.screen.pointer = true;
         let away = Look { away: true, ..LOOK };
@@ -2283,7 +2265,7 @@ mod tests {
     fn a_small_pointer_drift_keeps_the_pressed_cell() {
         for away in [false, true] {
             let look = Look { away, ..LOOK };
-            let mut stage = Stage::new(Wheel::Codex);
+            let mut stage = Stage::new(Wheel::Mouse);
             stage.screen.pointer = true;
             // The boundary between columns 6 and 7 is at x=48, the one
             // between rows 3 and 4 at y=45.
@@ -2510,7 +2492,7 @@ mod tests {
         let room = visible.room;
         assert_eq!(room.min, egui::Pos2::ZERO + pad);
         assert_eq!(room.size(), cell * vec2(89., 11.));
-        let pane = stage.screen.focused_pane.unwrap().0;
+        let pane = stage.pane.unwrap();
         let background = stage
             .ctx
             .read_response(pane.with("terminal-background"))
@@ -2738,13 +2720,7 @@ mod tests {
     fn mouse_drags_copy_locally_even_when_a_cli_takes_clicks() {
         let from = pos2(50., 50.);
         let to = pos2(82., 50.);
-        for wheel in [
-            Wheel::History,
-            Wheel::Mouse,
-            Wheel::MouseBytes,
-            Wheel::Codex,
-            Wheel::Claude,
-        ] {
+        for wheel in [Wheel::History, Wheel::Mouse, Wheel::MouseBytes] {
             for away in [false, true] {
                 let look = Look { away, ..LOOK };
                 for frames in [3, 2, 1] {
@@ -3373,49 +3349,6 @@ mod tests {
         }
     }
 
-    /// A page can send a letter before it draws the terminal. Not one that
-    /// belongs to a lost line.
-    #[test]
-    fn the_rest_of_a_lost_line_takes_no_shortcut() {
-        let settled = |stage: &mut Stage| {
-            let ctx = stage.ctx.clone();
-            stage.time += 0.02;
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, stage.window)),
-                time: Some(stage.time),
-                focused: true,
-                ..Default::default()
-            };
-            let mut found = None;
-            let _ = ctx.run(input, |ctx| {
-                let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
-                page.show(ctx, |ui| {
-                    found = stage.screen.settled_focus(ui);
-                    stage.screen.show(ui, &LOOK);
-                });
-            });
-            found.is_some()
-        };
-        let enter = |pressed| Event::Key {
-            key: Key::Enter,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        };
-        let mut stage = Stage::new(Wheel::History);
-        stage.rest();
-        assert!(settled(&mut stage));
-        stage.screen.rest.begins(SLOW);
-        assert!(!settled(&mut stage));
-        // The Enter that ends the line is still down.
-        stage.frame(&LOOK, vec![enter(true)]);
-        assert_eq!(stage.screen.rest.why(), None);
-        assert!(!settled(&mut stage));
-        stage.frame(&LOOK, vec![enter(false)]);
-        assert!(settled(&mut stage));
-    }
-
     #[test]
     fn an_interrupt_does_not_wait_and_takes_back_what_does() {
         let text = |words: &str| Event::Text(words.into());
@@ -3637,7 +3570,7 @@ mod tests {
 
     #[test]
     fn mouse_wheel_program_scrolls_directly_when_at_bottom_of_oversized_viewport() {
-        for wheel in [Wheel::Codex, Wheel::Mouse] {
+        for wheel in [Wheel::Mouse, Wheel::Arrows] {
             let mut stage = Stage::new(wheel);
             stage.window = vec2(520., 340.);
             let mut frame = stage.screen.frame.take().unwrap();

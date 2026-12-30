@@ -1,7 +1,6 @@
 //! One terminal pane of the window: an agent's own CLI, a project shell or a
 //! recording.
 mod live;
-mod preview;
 #[cfg(test)]
 mod scene;
 mod screen;
@@ -14,7 +13,6 @@ use crate::{
 use anyhow::Result;
 use eframe::egui::{self, Rect, Ui, vec2};
 pub(crate) use live::{Live, Order, connection_lost, host_changing};
-use preview::Preview;
 #[cfg(windows)]
 pub(crate) use screen::latest;
 pub(crate) use screen::{Files, Look, Screen, bar, latest_above};
@@ -43,7 +41,6 @@ pub(crate) fn pad(alone: bool) -> egui::Vec2 {
 pub(crate) struct Pane {
     terminal: Terminal,
     screen: Screen,
-    preview: Preview,
     focus_on_open: bool,
     /// The picture is from the connection before this one.
     earlier: bool,
@@ -102,7 +99,6 @@ impl Pane {
         Ok(Self {
             terminal,
             screen,
-            preview: Preview::default(),
             focus_on_open: false,
             earlier: false,
             live,
@@ -130,7 +126,6 @@ impl Pane {
         let live = Live::connect(endpoint, session)?;
         let terminal = unsafe { Terminal::load(ghostty, 80, 24)? };
         let mut pane = Self::new(terminal, Some(live))?;
-        pane.preview = Preview::for_session(session);
         pane.opens =
             (session.has_chat() && !session.ended).then(|| chat::provider(session).label());
         Ok(pane)
@@ -145,7 +140,6 @@ impl Pane {
     /// by the UI finish on its own writer without waking the renderer.
     pub(crate) fn hide(&mut self, ctx: Option<&egui::Context>) {
         self.focus_on_open = false;
-        self.preview.cancel();
         self.screen.forget_waiting();
         if self.follow_failed {
             return;
@@ -156,19 +150,13 @@ impl Pane {
         live.pause_screen();
         let pending = live.pending_input();
         match live.suspend(ctx) {
-            Ok(Some(note)) => {
-                if note.denied {
-                    self.preview.rejected();
-                }
-                self.screen.told(&note.message);
-            }
+            Ok(Some(note)) => self.screen.told(&note),
             Ok(None) => {}
             Err(error) => self.lost(error, pending),
         }
     }
 
     fn lost(&mut self, error: anyhow::Error, pending: bool) {
-        self.preview.cancel();
         self.screen.stop_typing();
         self.earlier = self.screen.frame.is_some();
         self.follow_failed = true;
@@ -213,7 +201,6 @@ impl Pane {
                 if self.opens.is_some() && !blank(&frame) {
                     self.opens = None;
                 }
-                self.preview.came(live, &frame);
                 self.screen.set(frame, view);
                 self.earlier = false;
                 if let Some(line) = self.look_back.take() {
@@ -231,12 +218,7 @@ impl Pane {
                 ctx.request_repaint();
             }
             Ok(Some(note)) => {
-                if note.denied {
-                    self.preview.rejected();
-                } else {
-                    self.preview.cancel();
-                }
-                self.screen.told(&note.message);
+                self.screen.told(&note);
                 live.schedule(ctx);
             }
             // A resize or acquire can race the last screen. The status below
@@ -336,7 +318,6 @@ impl Pane {
     }
 
     pub(crate) fn reconnect(&mut self) {
-        self.preview.cancel();
         self.earlier = self.screen.frame.is_some();
         if let Some(live) = &mut self.live {
             live.reconnect();
@@ -444,7 +425,7 @@ impl Pane {
     /// The screen, and what someone typed, pasted or dropped on it.
     fn program(&mut self, ui: &mut Ui, title: &str, focus: bool, quiet: bool) -> bool {
         let running = self.runs();
-        let mut look = Look {
+        let look = Look {
             title,
             fit: self.live.as_ref().is_some_and(|live| live.host_screen),
             follows: true,
@@ -479,15 +460,7 @@ impl Pane {
             opening(&words).show(ui, Density::Desktop);
             return false;
         }
-        if let Some((words, id)) =
-            self.preview
-                .early(ui, &mut look, &self.screen, self.live.as_ref())
-        {
-            self.send(ui.ctx(), &words, Some(id), true);
-        }
-        let (touched, typing) = self
-            .preview
-            .show(ui, &look, &mut self.screen, self.live.as_ref());
+        let touched = self.screen.show(ui, &look);
         if look.fit && running && touched.rests {
             let room = self.screen.program_room(touched.room);
             let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(room));
@@ -522,7 +495,7 @@ impl Pane {
                     .note("Couldn’t attach the file.", error.to_string()),
             }
         }
-        self.send(ui.ctx(), &words, typing, false);
+        self.send(ui.ctx(), &words);
         if !touched.turns.is_empty()
             && let Some(live) = &mut self.live
             && let Err(error) = live.send(ui.ctx(), &touched.turns)
@@ -532,37 +505,20 @@ impl Pane {
         response.has_focus()
     }
 
-    fn send(
-        &mut self,
-        ctx: &egui::Context,
-        words: &str,
-        typing: Option<egui::Id>,
-        before_paint: bool,
-    ) {
+    fn send(&mut self, ctx: &egui::Context, words: &str) {
         let Some(live) = self.live.as_mut().filter(|_| !words.is_empty()) else {
             return;
         };
         if words.len() > PASTE {
-            self.preview.cancel();
             let title = "The paste is too large.";
             self.screen.note(title, "Paste a smaller amount of text.");
             return;
         }
         live.history(0);
         self.screen.jump_to_latest();
-        let sequence = live.queue_serial();
         let sent = live.send(ctx, words);
-        let queued = sent.is_ok().then_some(sequence);
-        self.preview
-            .sent(live, self.screen.frame.as_ref(), typing, words, queued);
-        if !before_paint || sent.is_err() {
-            ctx.request_repaint();
-        }
-        self.message = None;
-        match sent {
-            Ok(()) => {}
-            Err(error) => self.message = Some(error.to_string()),
-        }
+        ctx.request_repaint();
+        self.message = sent.err().map(|error| error.to_string());
         self.keep_place(ctx);
     }
 
@@ -571,13 +527,9 @@ impl Pane {
         if let Some(live) = &mut self.live {
             let (cols, rows) = canvas::fit(ui, live.large());
             match live.resize(cols, rows, ui.ctx()) {
-                Ok(true) => {
-                    self.preview.cancel();
-                    ui.ctx().request_repaint();
-                }
+                Ok(true) => ui.ctx().request_repaint(),
                 Ok(false) => {}
                 Err(error) => {
-                    self.preview.cancel();
                     self.message = Some(error.to_string());
                     // A temporary resize lease still needs releasing.
                     ui.ctx().request_repaint();

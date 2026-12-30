@@ -144,26 +144,6 @@ impl Ahead {
         !self.open.is_empty()
     }
 
-    /// Local Codex panes only preview keys inside the CLI's ordinary editor.
-    /// A shell echo, a question, a credential prompt or an incomplete box
-    /// must never become eligible through the generic echo fallback.
-    pub fn codex_editor(frame: &Frame) -> bool {
-        let Some(spot) = Spot::read(frame) else {
-            return false;
-        };
-        let Some(place) = spot.place() else {
-            return false;
-        };
-        place.sure
-            && !place.cut
-            && place.inserts != Some(false)
-            && matches!(
-                frame.rows[place.top][place.left - 2].text.as_str(),
-                "›" | "»"
-            )
-            && !spot.private(&frame.rows)
-    }
-
     /// Whether an agent with this screen takes a message, or asks something
     /// first. None when the screen doesn't say. An agent also ends a message
     /// with a question of its own, so its box counts before any words.

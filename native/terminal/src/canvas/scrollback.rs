@@ -34,7 +34,7 @@ const RESTS: usize = 300;
 /// or after this much of the wheel at once.
 const TURNS: f32 = 50.;
 const WHEEL_TURNS: f32 = 30.;
-/// What waits for a program that is slow to answer, in steps of the wheel.
+/// How many rows of a swipe wait for a program that is slow to answer.
 const WAITS: f32 = 60.;
 
 /// Where a screen stands among the lines of its terminal. An older host does
@@ -121,8 +121,6 @@ pub struct Scrollback {
     program: bool,
     /// What the edge of the page left of a swipe, down above zero.
     left: f32,
-    /// When a program got a part of a swipe last.
-    sent: f64,
     moved: Option<f64>,
     /// How far down the line with the cursor ended in the last frame.
     prompt: Option<f32>,
@@ -374,18 +372,11 @@ impl Scrollback {
         }
         if program {
             let row = cell.y * self.page.rows_per_line();
-            let most = WAITS * takes.rows() * row;
+            let most = WAITS * row;
             self.left = self.left.clamp(-most, most);
-            let (steps, turned) = takes.swiped((self.left / row) as i32);
-            if steps != 0 && viewer.free {
-                let now = ui.input(|input| input.time);
-                let rests = self.sent + takes.rests() - now;
-                if rests > 0. {
-                    ui.ctx().request_repaint_after_secs(rests as f32);
-                    return;
-                }
-                self.sent = now;
-                self.left -= turned as f32 * row;
+            let rows = (self.left / row) as i32;
+            if rows != 0 && viewer.free {
+                self.left -= rows as f32 * row;
                 let hover = ui.input(|input| input.pointer.hover_pos());
                 let place = if wheel == 0. {
                     self.motion.place
@@ -393,8 +384,8 @@ impl Scrollback {
                     hover
                 };
                 let place = place.unwrap_or(area.center()) - area.min;
-                viewed.keys = takes.keys(steps, self.page.cell_at(place, cell.x));
-            } else if steps == 0 && self.motion.is_still() {
+                viewed.keys = takes.keys(rows, self.page.cell_at(place, cell.x));
+            } else if rows == 0 && self.motion.is_still() {
                 self.left = 0.;
             }
             return;

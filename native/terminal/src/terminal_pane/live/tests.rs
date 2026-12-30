@@ -352,7 +352,7 @@ fn a_lost_input_receipt_restores_the_screen_without_replaying_any_keys() {
     assert!(!live.pending_input() && live.input.is_none());
     assert_eq!(host.asked().iter().filter(|s| *s == "Input").count(), 1);
     assert!(pane.message.as_deref().is_some_and(|s| s.contains("last")));
-    pane.send(&ctx, "new", None, false);
+    pane.send(&ctx, "new");
     Held::until(|| {
         pane.refresh(&ctx);
         (pane.live.as_ref()?.input == Some(10)).then_some(())

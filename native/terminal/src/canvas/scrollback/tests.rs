@@ -1031,7 +1031,7 @@ fn a_mouse_tap_maps_the_displayed_part_of_a_wrapped_line_to_the_host() {
     let letters = "a".repeat(79);
     let frame = frame(vec![row("first"), row(&letters)]);
     let mut place = host.place(0);
-    place.wheel = Wheel::Codex;
+    place.wheel = Wheel::Mouse;
     place.mouse = Some(Wheel::Mouse);
     phone.screen.live(frame.clone(), Some(place));
     phone.frame(Vec::new());
@@ -1074,14 +1074,14 @@ fn a_mouse_tap_maps_the_displayed_part_of_a_wrapped_line_to_the_host() {
     phone.tap(at);
     assert!(
         phone.seen().click.is_none(),
-        "older host inferred a wheel only"
+        "the program takes the wheel only"
     );
 }
 
 #[test]
 fn a_new_touch_or_typing_cancels_program_scroll_waiting_for_a_slow_device() {
     let mut host = Host::new(10);
-    (host.wheel, host.rows) = (Wheel::Codex, 10);
+    (host.wheel, host.rows) = (Wheel::Mouse, 10);
     let mut phone = Phone::with(&host);
     for typed in [false, true] {
         phone.viewer.free = false;
@@ -1189,7 +1189,7 @@ fn a_label_moving_into_an_empty_cell_cancels_a_tap() {
 fn a_drag_cannot_cross_a_change_of_program_or_access() {
     for mode_change in [false, true] {
         let mut host = Host::new(10);
-        (host.wheel, host.rows) = (Wheel::Codex, 10);
+        (host.wheel, host.rows) = (Wheel::Mouse, 10);
         let mut phone = Phone::with(&host);
         phone.viewer.free = false;
         phone.press(MIDDLE);
@@ -1263,16 +1263,14 @@ fn a_swipe_on_a_full_screen_program_goes_to_the_program() {
 }
 
 #[test]
-fn every_program_keeps_up_with_the_finger() {
+fn a_program_gets_a_step_for_each_row_of_the_finger() {
     let mut host = Host::new(12);
-    // How far the text goes for one swipe, by what each program does with a
-    // group of reports, and the shortest pause between two groups.
-    let mut swiped = |wheel, moves: fn(usize) -> usize| {
+    let mut swiped = |wheel, step: &str| {
         (host.wheel, host.rows) = (wheel, 20);
         let mut phone = Phone::with(&host);
         let mut at = MIDDLE - vec2(0., 100.);
         phone.press(at);
-        let (mut rows, mut sent, mut pause) = (0, None, f64::MAX);
+        let (mut under, mut rows) = (0, 0);
         for tick in 0..240 {
             match tick {
                 0..16 => {
@@ -1283,23 +1281,20 @@ fn every_program_keeps_up_with_the_finger() {
                 _ => phone.frame(Vec::new()),
             }
             if let Some(keys) = phone.seen().keys {
-                rows += moves(keys.matches("[<64").count());
-                pause = sent.map_or(pause, |before| pause.min(phone.time - before));
-                sent = Some(phone.time);
+                rows += keys.matches(step).count();
+            }
+            if tick == 15 {
+                under = rows;
             }
         }
-        (rows, pause)
+        // The page glides on after the finger.
+        assert!(rows > under, "{rows} {under}");
+        (under, (200. / phone.cell().y) as usize)
     };
-    let (codex, _) = swiped(Wheel::Codex, |reports| reports);
-    let (others, _) = swiped(Wheel::Mouse, |reports| 3 * reports);
-    let (claude, pause) = swiped(Wheel::Claude, |reports| reports + 2);
-    // The finger alone goes over ten rows. The page glides on after it.
-    assert!(codex >= 10, "{codex}");
-    for rows in [others, claude] {
-        assert!((codex - 2..=codex).contains(&rows), "{rows} of {codex}");
+    for (wheel, step) in [(Wheel::Mouse, "[<64"), (Wheel::Arrows, "[A")] {
+        let (steps, rows) = swiped(wheel, step);
+        assert!((rows - 1..=rows).contains(&steps), "{steps} of {rows}");
     }
-    // It speeds up when reports follow each other within a tenth of a second.
-    assert!(pause > 0.1, "{pause}");
 }
 
 #[test]

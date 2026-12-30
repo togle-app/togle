@@ -14,14 +14,8 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::{Frame, Terminal, canvas::after};
-use togle_session::{Action, Provider, Reply, Screen, ScreenView, Session, Wheel};
+use togle_session::{Action, Reply, Screen, ScreenView, Session, Wheel};
 pub(crate) use writer::Order;
-
-pub(super) struct InputNotice {
-    pub message: String,
-    /// The host refused the lease before a single byte could be delivered.
-    pub denied: bool,
-}
 
 /// The furthest that a pane looks back.
 const HISTORY: u32 = 50_000;
@@ -59,7 +53,6 @@ pub(crate) type Told = (Order, Result<Option<PathBuf>>);
 
 pub(crate) struct Live {
     pub(crate) client: writer::Connection,
-    serial: u64,
     read_epoch: u64,
     fallback: Option<Box<Reply>>,
     endpoint: PathBuf,
@@ -67,8 +60,6 @@ pub(crate) struct Live {
     retry: Option<reconnect::Retry>,
     pub(crate) session: u64,
     pub(crate) agent_pid: Option<u32>,
-    /// The agent whose own terminal this is.
-    agent: Option<Provider>,
     pub(super) output: u64,
     pub(super) revision: Option<u64>,
     watch: Option<watch::Watch>,
@@ -105,7 +96,6 @@ impl Live {
     pub(super) fn connect(endpoint: &Path, session: &Session) -> Result<Self> {
         Ok(Self {
             client: Client::connect(endpoint)?.into(),
-            serial: 0,
             read_epoch: 0,
             fallback: None,
             endpoint: endpoint.to_owned(),
@@ -114,7 +104,6 @@ impl Live {
             session: session.id,
             agent_pid: ((session.agent_item() || session.account_agent) && session.cli.is_some())
                 .then_some(session.pid),
-            agent: session.cli.as_ref().map(|cli| cli.provider),
             output: 0,
             revision: None,
             watch: None,
@@ -325,12 +314,7 @@ impl Live {
         } else {
             None
         };
-        if let Some(mut view) = screen.view {
-            if let Some(agent) = self.agent {
-                // A host that counts these lines also knows the wheel.
-                let said = self.kept.map(|_| view.wheel);
-                view.wheel = Wheel::of_agent(agent, said, view.scrolled);
-            }
+        if let Some(view) = screen.view {
             self.view = Some(view);
             if let Some(rows) = anchored {
                 self.history(rows);
@@ -354,15 +338,11 @@ impl Live {
         self.view.is_some()
     }
 
-    /// Older hosts imply a wheel for some agents, but never imply clicks.
     pub(super) fn reports_mouse(&self) -> bool {
-        self.kept.is_some()
-            && self.view.as_ref().is_some_and(|view| {
-                matches!(
-                    view.clicks.unwrap_or(view.wheel),
-                    Wheel::Mouse | Wheel::MouseBytes | Wheel::Claude | Wheel::Codex
-                )
-            })
+        self.view.as_ref().is_some_and(|view| {
+            let clicks = view.clicks.unwrap_or(view.wheel);
+            matches!(clicks, Wheel::Mouse | Wheel::MouseBytes)
+        })
     }
 
     fn recent_input(&self) -> bool {
@@ -401,7 +381,7 @@ impl Live {
         })?)
     }
 
-    pub(super) fn suspend(&mut self, ctx: Option<&egui::Context>) -> Result<Option<InputNotice>> {
+    pub(super) fn suspend(&mut self, ctx: Option<&egui::Context>) -> Result<Option<String>> {
         let note = if let Some(ctx) = ctx {
             let note = self.collect(ctx)?;
             self.dispatch(ctx)?;
@@ -430,17 +410,8 @@ impl Live {
         self.writer_busy() || self.pending_input()
     }
 
-    pub(super) fn preview_serial(&self) -> Option<u64> {
-        (self.input.is_some() || self.pending_input()).then_some(self.serial)
-    }
-
-    pub(super) fn queue_serial(&self) -> u64 {
-        self.serial
-    }
-
     pub(super) fn send(&mut self, ctx: &egui::Context, words: &str) -> Result<()> {
         self.outbox.enqueue(words, self.client.sending)?;
-        self.serial = self.serial.wrapping_add(1);
         self.typed = Some(Instant::now());
         self.dispatch(ctx)
     }
@@ -493,15 +464,11 @@ impl Live {
 
     /// Restore the connection before dispatching anything accepted while it
     /// was on the worker. A failed batch invalidates every dependent suffix.
-    pub(super) fn collect(&mut self, ctx: &egui::Context) -> Result<Option<InputNotice>> {
+    pub(super) fn collect(&mut self, ctx: &egui::Context) -> Result<Option<String>> {
         self.collect_within(Duration::ZERO, ctx)
     }
 
-    fn collect_within(
-        &mut self,
-        left: Duration,
-        ctx: &egui::Context,
-    ) -> Result<Option<InputNotice>> {
+    fn collect_within(&mut self, left: Duration, ctx: &egui::Context) -> Result<Option<String>> {
         let note = self.take_done(left);
         if note.is_err() {
             self.lose_order();
@@ -567,10 +534,9 @@ impl Live {
         }
     }
 
-    fn take_done(&mut self, left: Duration) -> Result<Option<InputNotice>> {
+    fn take_done(&mut self, left: Duration) -> Result<Option<String>> {
         let mut note = None;
         let done = self.client.poll(left)?;
-        let denied = matches!(done, Some(writer::Done::Denied(_)));
         match done {
             Some(writer::Done::Input(Ok((sequence, notice)))) if !self.ended => {
                 // Retry our own size only if we do not hold a grid preference.
@@ -619,7 +585,7 @@ impl Live {
             }
             _ => {}
         }
-        Ok(note.map(|message| InputNotice { message, denied }))
+        Ok(note)
     }
 
     /// Reports this desktop pane's preferred grid once per size. The host

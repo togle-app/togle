@@ -1,12 +1,13 @@
 //! Reopen a local pane by reading its original program. A disconnected
 //! writer and its queued input never move to the replacement connection.
-use super::{Action, Client, Duration, Instant, Live, Provider, Reply, Session, after, egui};
+use super::{Action, Client, Duration, Instant, Live, Reply, Session, after, egui};
 use anyhow::{Result, bail, ensure};
 use std::{
     io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
 };
+use togle_session::Provider;
 
 const FIRST: Duration = Duration::from_millis(150);
 const MAX: Duration = Duration::from_secs(5);

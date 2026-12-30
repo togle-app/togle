@@ -850,9 +850,6 @@ impl Pane {
 
     fn display(&mut self, screen: &PairedTerminalScreen, picture: decode::Picture) {
         let frame = picture.frame;
-        // Hosts that count these lines also know the wheel.
-        let said = screen.kept.map(|_| screen.wheel);
-        let wheel = |agent| Wheel::of_agent(agent, said, screen.scrolled);
         let view = ScreenView {
             cursor: picture.cursor,
             pastes: picture.pastes,
@@ -860,7 +857,7 @@ impl Pane {
             drawing: screen.drawing,
             clicks: screen.clicks,
             wheel: if screen.history == 0 {
-                self.agent.map_or(screen.wheel, wheel)
+                screen.wheel
             } else {
                 Wheel::History
             },
@@ -878,10 +875,9 @@ impl Pane {
             self.ahead.clear();
         }
         // Only explicit mouse tracking from a live screen permits clicks.
-        // Older agent hosts can infer wheel handling, never mouse input.
-        let clicks = screen.clicks.or(said);
-        self.screen.pointer = screen.history == 0
-            && clicks.is_some_and(|w| matches!(w, Wheel::Mouse | Wheel::MouseBytes));
+        let clicks = screen.clicks.unwrap_or(screen.wheel);
+        self.screen.pointer =
+            screen.history == 0 && matches!(clicks, Wheel::Mouse | Wheel::MouseBytes);
         if screen.kept.is_some() {
             self.remember_page(screen.history, &frame, &view);
         } else {
@@ -2078,22 +2074,19 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_gets_the_wheel_from_an_older_device_too() {
+    fn the_other_device_says_who_takes_the_wheel() {
         let Some(library) = std::env::var_os("TOGLE_GHOSTTY_VT") else {
             return;
         };
-        let wheel = |agent, scrolled, kept: Option<u64>, wheel| {
-            let mut pane = Pane {
-                agent,
-                ..open_pane()
-            };
+        let wheel = |history, wheel| {
+            let mut pane = open_pane();
             let screen = PairedTerminalScreen {
                 cols: 20,
                 rows: 4,
-                history: 0,
+                history,
                 taken: None,
-                scrolled,
-                kept,
+                scrolled: 90,
+                kept: Some(90),
                 wheel,
                 drawing: None,
                 clicks: None,
@@ -2108,18 +2101,11 @@ mod tests {
             pane.install(Path::new(&library), view, false).unwrap();
             pane.screen.view.wheel
         };
-        let (claude, codex) = (Some(Provider::Claude), Some(Provider::Codex));
-        // An older device says nothing about the wheel.
-        let old = |agent, scrolled| wheel(agent, scrolled, None, Wheel::History);
-        assert_eq!(old(claude, 0), Wheel::Claude);
-        assert_eq!(old(codex, 0), Wheel::Codex);
-        assert_eq!(old(claude, 90), Wheel::History);
-        assert_eq!(old(None, 0), Wheel::History, "a shell of the project");
-        // A newer one does.
-        let new = |agent, says| wheel(agent, 0, Some(0), says);
-        assert_eq!(new(claude, Wheel::History), Wheel::History);
-        assert_eq!(new(codex, Wheel::Mouse), Wheel::Codex);
-        assert_eq!(new(None, Wheel::Arrows), Wheel::Arrows);
+        for says in [Wheel::Mouse, Wheel::Arrows, Wheel::History] {
+            assert_eq!(wheel(0, says), says);
+        }
+        // The lines above are nobody else's.
+        assert_eq!(wheel(3, Wheel::Mouse), Wheel::History);
     }
 
     #[test]

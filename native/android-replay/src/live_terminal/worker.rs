@@ -26,7 +26,7 @@ use togle_native_reach::{
     ClosedPane, NoTerminalAccess, TerminalInUse, TerminalPlace, TerminalStream, TerminalUpdate,
 };
 use togle_native_terminal::{Terminal, canvas::ScreenPlace};
-use togle_session::{Provider, TerminalMarks, Wheel};
+use togle_session::{TerminalMarks, Wheel};
 
 /// The size of a terminal before the phone drew any.
 const COLUMNS: u16 = 52;
@@ -149,7 +149,6 @@ pub(super) struct Worker {
     pub host: String,
     pub task: String,
     pub screens: KeptScreens,
-    pub agent: Option<Provider>,
     /// The selected split. None is the terminal of the agent.
     pub pane: Option<String>,
     pub connection: Option<Box<Connection>>,
@@ -479,14 +478,9 @@ impl Worker {
         Ok(!reading.stream.typing())
     }
 
-    /// The agent whose own terminal is selected.
-    fn agent(&self) -> Option<Provider> {
-        self.agent.filter(|_| self.pane.is_none())
-    }
-
     fn publish(&self, reading: &mut Reading, updates: Vec<TerminalUpdate>) -> Result<()> {
         let batch = apply_batch(updates, |update| {
-            reading.place = apply(&mut reading.renderer, update, self.agent())?;
+            reading.place = apply(&mut reading.renderer, update)?;
             Ok(())
         })?;
         let frame = if !reading.published || batch.changed {
@@ -529,7 +523,7 @@ impl Worker {
 
     fn publish_lines(&self, reading: &Reading, update: Option<TerminalUpdate>) -> Result<()> {
         let page = match update {
-            Some(update) => drawn(&reading.renderer, update, self.agent())?,
+            Some(update) => drawn(&reading.renderer, update)?,
             None => None,
         };
         self.shared.mailbox().lines = Some(Lines {
@@ -761,40 +755,22 @@ impl Reading {
     }
 }
 
-/// Where a screen stands among the lines of its terminal, when its host says
-/// so. An older one only counts the lines `above`.
-pub(super) fn place(
-    at: Option<TerminalPlace>,
-    above: Option<u64>,
-    agent: Option<Provider>,
-) -> Option<ScreenPlace> {
-    let Some(at) = at else {
-        let wheel = Wheel::of_agent(agent?, None, above?);
-        // The agent fills the screen, so there are no lines to number.
-        return (!wheel.is_history()).then(|| ScreenPlace {
-            wheel,
-            ..ScreenPlace::default()
-        });
-    };
-    let wheel = |agent| Wheel::of_agent(agent, Some(at.wheel), at.scrolled);
-    Some(ScreenPlace {
+/// Where a screen stands among the lines of its terminal.
+pub(super) fn place(at: TerminalPlace) -> ScreenPlace {
+    ScreenPlace {
         scrolled: at.scrolled,
         kept: at.kept,
         back: at.back,
-        wheel: agent.map_or(at.wheel, wheel),
+        wheel: at.wheel,
         mouse: matches!(at.wheel, Wheel::Mouse | Wheel::MouseBytes).then_some(at.wheel),
         cursor: Default::default(),
         drawing: at.drawing,
-    })
+    }
 }
 
-/// Returns where the screen stands among the lines of its terminal, when that
-/// is known.
-fn apply(
-    renderer: &mut Terminal,
-    update: &TerminalUpdate,
-    agent: Option<Provider>,
-) -> Result<Option<ScreenPlace>> {
+/// Returns where the screen stands among the lines of its terminal, when its
+/// host says so.
+fn apply(renderer: &mut Terminal, update: &TerminalUpdate) -> Result<Option<ScreenPlace>> {
     if let Some((cols, rows)) = update.size {
         if update.reset {
             *renderer = renderer.engine().terminal(cols, rows)?;
@@ -803,16 +779,15 @@ fn apply(
         }
     }
     renderer.write(&update.bytes);
-    Ok(place(update.place, update.above, agent))
+    Ok(update.place.map(place))
 }
 
 /// Earlier lines, apart from the live screen.
 fn drawn(
     live: &Terminal,
     update: TerminalUpdate,
-    agent: Option<Provider>,
 ) -> Result<Option<(togle_native_terminal::Frame, ScreenPlace, TerminalMarks)>> {
-    let Some(at) = place(update.place, update.above, agent) else {
+    let Some(at) = update.place.map(place) else {
         return Ok(None);
     };
     // Share the loaded engine, but never let a historical escape sequence
@@ -920,7 +895,6 @@ mod tests {
             size: None,
             reset: !text.is_empty(),
             place: None,
-            above: None,
             taken,
             still: false,
         }

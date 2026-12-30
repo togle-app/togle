@@ -178,10 +178,6 @@ impl Frame {
         })
     }
 
-    fn above(&self) -> Option<u64> {
-        self.scrolled.filter(|_| self.place().is_none())
-    }
-
     fn history_update(self) -> Result<TerminalUpdate> {
         let (size, bytes) = reset_frame(&self)?;
         Ok(TerminalUpdate {
@@ -189,7 +185,6 @@ impl Frame {
             size,
             reset: true,
             place: self.place(),
-            above: self.above(),
             taken: None,
             still: false,
             marks: self.into_marks(),
@@ -260,9 +255,6 @@ pub struct TerminalUpdate {
     pub reset: bool,
     /// Comes with each whole screen of a host that numbers its lines.
     pub place: Option<TerminalPlace>,
-    /// How many lines are above the live screen of an older host, which does
-    /// not number them.
-    pub above: Option<u64>,
     /// How many of the bytes that were typed here the program had time to
     /// show, or never got. Only a host that sends its screens knows it.
     pub taken: Option<u64>,
@@ -923,7 +915,6 @@ impl TerminalStream {
                 size: None,
                 reset: false,
                 place: None,
-                above: None,
                 taken: frame.taken,
                 // The number is a later one when a screen got lost.
                 still: frame.next == self.next,
@@ -1286,7 +1277,6 @@ impl TerminalStream {
             size,
             reset: frame.reset,
             place: frame.place().filter(|_| frame.reset),
-            above: frame.above().filter(|_| frame.reset),
             taken: frame.taken,
             still: false,
             marks: frame.into_marks(),
@@ -1460,12 +1450,8 @@ mod tests {
             json!({"scrolled": 900, "wheel": "history"}),
             json!({"scrolled": null, "kept": null, "wheel": null}),
         ] {
-            let above = sent["scrolled"].as_u64();
-            let sent = frame(sent);
-            assert_eq!((sent.place(), sent.above()), (None, above));
+            assert_eq!(frame(sent).place(), None);
         }
-        let newer = frame(json!({"scrolled": 900, "kept": 400, "wheel": "history"}));
-        assert_eq!(newer.above(), None);
     }
 
     #[test]
