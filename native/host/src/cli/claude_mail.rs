@@ -1,4 +1,4 @@
-//! One opt-in asyncRewake listener on a verified Claude Code Continue.
+//! One asyncRewake listener on a native Claude Code launch or Continue.
 //! The hook gets only a fixed unread signal, never message or draft text.
 use super::Journal;
 use anyhow::{Context, Result, ensure};
@@ -9,57 +9,54 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Listener {
-    pub enabled: bool,
-    waiting: Option<(String, Instant)>,
+    // Set from the exact --session-id or --resume argument before spawn.
+    thread: Option<String>,
+    fresh: bool,
+    waiting: Option<String>,
     heartbeat: Option<Instant>,
 }
 
 impl Listener {
-    fn arm(&mut self, ticket: &str, first: bool) -> Result<()> {
-        ensure!(self.enabled, "No hook on this launch.");
+    fn arm(&mut self, thread: &str, ticket: &str, first: bool) -> Result<()> {
+        ensure!(self.thread.as_deref() == Some(thread), "Session changed.");
         if first {
-            self.waiting = Some((ticket.to_owned(), Instant::now()));
+            self.waiting = Some(ticket.to_owned());
         }
-        ensure!(
-            self.waiting
-                .as_ref()
-                .is_some_and(|(id, at)| id == ticket && at.elapsed() < Duration::from_secs(602)),
-            "Hook expired."
-        );
+        ensure!(self.waiting.as_deref() == Some(ticket), "Hook replaced.");
         self.heartbeat = Some(Instant::now());
         Ok(())
     }
     pub fn listening(&self) -> bool {
-        self.heartbeat
-            .is_some_and(|last| last.elapsed() < Duration::from_secs(12))
+        self.waiting.is_some()
             && self
-                .waiting
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(602))
+                .heartbeat
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(12))
     }
 }
 
 impl Journal {
     pub(crate) fn claude_listener(&self, thread: &str, ticket: &str, first: bool) -> Result<()> {
         let tools = self.tools.get().context("No messaging bridge")?;
-        if first {
-            let state = self.state.try_lock().ok().context("Busy")?;
-            let saved = state.archive.resume.as_ref().context("No saved session")?;
-            ensure!(
-                saved.thread == thread && !self.port.ended(),
-                "Session changed."
-            );
-        }
-        tools.claude.lock().unwrap().arm(ticket, first)
+        ensure!(!self.port.ended(), "Session ended.");
+        tools.claude.lock().unwrap().arm(thread, ticket, first)
     }
     pub(crate) fn claude_signal(&self, thread: &str, attempted: &mut bool) -> Result<()> {
         let state = self.state.try_lock().ok().context("Busy")?;
         let saved = state.archive.resume.as_ref().context("No saved session")?;
         ensure!(saved.thread == thread, "Session changed.");
-        saved.verify(&self.session)?;
-        drop(state);
         let mut listener = self.tools.get().context("No tools")?.claude.lock().unwrap();
-        ensure!(listener.listening(), "Hook expired.");
+        ensure!(
+            listener.thread.as_deref() == Some(thread) && listener.listening(),
+            "Hook expired."
+        );
+        if listener.fresh {
+            // A new CLI has a Togle-generated ID and authenticated hook, but
+            // no transcript until the first turn. Still check profile and cwd.
+            saved.check(&self.session)?;
+        } else {
+            saved.verify(&self.session)?;
+        }
+        drop(state);
         self.at_mail_prompt(|| {
             listener.waiting = None;
             *attempted = true;
@@ -117,23 +114,22 @@ fn supported(_: &Path) -> bool {
 }
 
 pub(super) fn attach(
-    root: &Path,
-    id: u64,
     program: &Path,
+    thread: &str,
+    fresh: bool,
     hearing: &super::requests::Hearing,
     handed: &super::tools::Handed,
 ) -> Result<()> {
-    ensure!(
-        supported(program) && crate::geni::collab::Book::new(root).automatic(id)?,
-        "Manual pickup."
-    );
+    ensure!(supported(program), "Unsupported Claude Code build.");
     let (exe, endpoint) = super::tools::hook_program().context("Bridge unavailable")?;
     hearing
         .address
         .as_ref()
         .context("No settings")?
         .attach_mail(exe, endpoint)?;
-    handed.tools.claude.lock().unwrap().enabled = true;
+    let mut listener = handed.tools.claude.lock().unwrap();
+    listener.thread = Some(thread.to_owned());
+    listener.fresh = fresh;
     Ok(())
 }
 
@@ -143,21 +139,23 @@ mod tests {
     #[test]
     fn one_current_listener_only() {
         let mut l = Listener::default();
-        assert!(l.arm("a", true).is_err());
-        l.enabled = true;
-        l.arm("a", true).unwrap();
-        l.arm("b", true).unwrap();
-        assert!(l.arm("a", false).is_err());
-        l.arm("b", false).unwrap();
-        l.waiting.as_mut().unwrap().1 -= Duration::from_secs(90);
-        l.arm("b", false).unwrap();
+        assert!(l.arm("thread", "a", true).is_err());
+        l.thread = Some("thread".into());
+        l.arm("thread", "a", true).unwrap();
+        l.arm("thread", "b", true).unwrap();
+        assert!(l.arm("thread", "a", false).is_err());
+        assert!(l.arm("other", "b", true).is_err());
+        l.arm("thread", "b", false).unwrap();
         assert!(l.listening());
-        l.heartbeat = Some(Instant::now() - Duration::from_secs(13));
+        // A sleep or a long idle interval invalidates the liveness signal
+        // without invalidating the only current listener.
+        l.heartbeat = Some(Instant::now() - Duration::from_secs(3600));
         assert!(!l.listening());
-        l.arm("b", false).unwrap();
-        l.waiting.as_mut().unwrap().1 -= Duration::from_secs(513);
+        l.arm("thread", "b", false).unwrap();
+        assert!(l.listening());
+        l.waiting = None;
         assert!(!l.listening());
-        assert!(l.arm("b", false).is_err());
+        assert!(l.arm("thread", "b", false).is_err());
         assert!(!supported(Path::new("claude.exe")));
     }
 }

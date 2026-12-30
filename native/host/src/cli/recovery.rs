@@ -285,7 +285,8 @@ fn identify(old: &Archive, scan: &mut Scan) -> Result<(ResumeRecord, [u8; 32])> 
             {
                 continue;
             }
-            let Ok(at) = resume::check_rollout_meta(&meta, id, &folder, false) else {
+            let Ok(at) = resume::check_rollout_meta(&meta, id, &folder, resume::CodexRoot::Cli)
+            else {
                 continue;
             };
             if at.saturating_add(WINDOW) < started || at > first.saturating_add(WINDOW) {

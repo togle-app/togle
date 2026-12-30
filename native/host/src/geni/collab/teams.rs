@@ -85,7 +85,14 @@ impl Book {
             ensure!(rights.teams.len() < 64, "Team limit reached.");
             rights.teams.push(team);
         }
-        rights.automatic.extend(enable.iter().copied());
+        // A team edit, including one from an older client, cannot undo a
+        // session's explicit pause.
+        rights.automatic.extend(
+            enable
+                .iter()
+                .copied()
+                .filter(|id| !rights.pickup_paused.contains(id)),
+        );
         self.keep_rights(rights)
     }
     /// True only on the original successful human request. An idempotent

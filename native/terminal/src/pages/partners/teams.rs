@@ -10,7 +10,6 @@ pub(super) struct Editor {
     brief: String,
     goal: String,
     operation: String,
-    automatic: bool,
     unresolved: Vec<String>,
     saving: Option<Team>,
 }
@@ -139,15 +138,12 @@ fn state(c: &Candidate) -> &'static str {
         "Stopped. Continue this session to receive work."
     } else if !c.tools {
         "Setup needed. Waiting for messaging tools to connect."
-    } else if c.attached && c.enabled {
+    } else if !c.enabled {
+        "Automatic pickup paused in Agent messages"
+    } else if c.attached {
         "Automatic when idle"
-    } else if matches!(
-        c.provider,
-        togle_session::Provider::Codex | togle_session::Provider::Claude
-    ) {
-        "Manual pickup. Enable and Continue on a supported version for automatic turns."
     } else {
-        "Manual pickup with check_messages"
+        "Connected. This session can read messages on its next turn."
     }
 }
 
@@ -280,7 +276,6 @@ impl Editor {
         {
             self.team = t.clone();
             self.saving = None;
-            self.automatic = false;
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("New team").clicked() {
@@ -421,11 +416,7 @@ impl Editor {
         }
         ui.separator();
         ui.small("Preferences travel with the role. Existing terminals keep their current model and effort.");
-        ui.checkbox(
-            &mut self.automatic,
-            "Enable automatic pickup for eligible local Codex and Claude Code sessions",
-        );
-        ui.small("This applies to all messages in those sessions. Starting a turn may use account allowance. No sessions restart here. Pause individually in Agent messages.");
+        ui.small("Supported agents pick up messages when idle. Turns use account allowance. Pause a session in Agent messages.");
         let saved = setup.teams.iter().find(|t| t.id == self.team.id);
         let changed = saved != Some(&self.team);
         let duplicate = setup
@@ -454,7 +445,7 @@ impl Editor {
         {
             ui.label(format!("Send goal to {}  /  #{}", lead.title, lead.session));
         }
-        if changed || self.automatic {
+        if changed {
             if self.team.revision != 0 {
                 ui.small("Changing roles, members or rank order cancels active work.");
             }
@@ -477,7 +468,9 @@ impl Editor {
                 self.saving = Some(self.team.clone());
                 return Some(Request::SaveTeam {
                     team: self.team.clone(),
-                    automatic: self.automatic,
+                    // Session pauses survive roster edits. Older hosts used
+                    // this field to explicitly enable every team member.
+                    automatic: false,
                 });
             }
         }
@@ -491,8 +484,8 @@ impl Editor {
         {
             let status = match g.stage {
                 Stage::Pending => "Waiting for pickup",
-                Stage::Signalled => "Wake attempted. Check messages manually if needed.",
-                Stage::Offered => "Unconfirmed. Recover by ID with goal_status.",
+                Stage::Signalled => "Waiting for the lead to read your goal",
+                Stage::Offered => "Waiting for the lead to confirm",
                 Stage::Confirmed => "In progress",
                 Stage::Finished => "Finished",
                 Stage::Cancelled => "Cancelled",

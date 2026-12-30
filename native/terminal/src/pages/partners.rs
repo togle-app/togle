@@ -268,19 +268,20 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
         if !sharing && view.tools {
             let detail = match (view.automatic, view.attached) {
                 (Some(true), true) => {
-                    "Automatic pickup waits for a verified idle prompt. Stop, drafts and approvals take priority."
+                    "This agent picks up messages when idle. Drafts, approvals and Stop take priority."
                 }
                 (Some(true), false) => {
-                    "Mailbox only. Continue a saved conversation with a supported Codex or Claude Code build to enable idle pickup."
+                    "This session can read messages on its next turn. Automatic pickup is currently unavailable."
                 }
-                _ => "Messages wait for the agent to check its mailbox. No reminders are typed.",
+                (Some(false), _) => "Automatic pickup is paused. Messages stay in the mailbox.",
+                _ => "The agent can read messages on its next turn.",
             };
             rows = rows.kid(small(p, detail));
             if let Some(on) = view.automatic {
                 let label = if on {
                     "Pause automatic pickup"
                 } else {
-                    "Enable automatic pickup"
+                    "Resume automatic pickup"
                 };
                 rows = rows.kid(row().kid(btn(p, Look::Soft, label).on(Press::Request(
                     Request::Automatic {
@@ -288,9 +289,7 @@ fn body<'a>(form: Fields, page: Panel<'a>) -> Dialog<'a, Press> {
                         enabled: !on,
                     },
                 ))));
-                if !on {
-                    rows=rows.kid(small(p,"Applies on Continue with Codex 0.180.0 or Windows Claude Code 2.1.358. Claude waits up to 10 minutes after startup or a turn. Automatic turns use account allowance."));
-                }
+                rows = rows.kid(small(p, "Automatic turns use this profile’s allowance."));
             }
         }
         if let Some(key) = selected {

@@ -398,7 +398,7 @@ impl Host {
         self.keep_journal(id, journal);
         self.insert(process)?;
         // One that nobody types into ends again after a while.
-        self.session(id)?.resumed = true;
+        self.session(id)?.resumed_account = true;
         Ok(())
     }
 

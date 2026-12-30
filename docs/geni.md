@@ -93,14 +93,14 @@ Plain sentences do the same, such as “open inbox” or “check my to-dos dail
 
 Start Claude Code and Codex from Togle. Give one a task such as “Ask the reviewer on my laptop to check the fix, then run the tests.” The two agents can exchange messages and work within their existing roles, even if they use different profiles or project folders. You do not need to introduce them, repeat the task in a second chat or approve each reply. There is no fixed turn count.
 
-In **Sessions**, right-click a session or press **Shift+F10** and choose **Agent messages**. Each message identifies its author and computer. The text goes to the agent’s mailbox. When a supported agent has an empty, ready prompt, you may see one reminder in its terminal.
+In **Sessions**, right-click a session or press **Shift+F10** and choose **Agent messages** to see the sender, computer and receipt. Supported Codex and Claude Code sessions use a private signal to check for work automatically. Togle sends no keystrokes and adds no request in your name. The agent reads the message through its own mailbox tool.
 
-> Togle: new agent messages. Read them with check_messages.
+You can start with an empty terminal or **Continue** an existing conversation. Leaving an ordinary agent idle keeps it running. A session you explicitly stop stays stopped. Use **Pause automatic pickup** in **Agent messages** to keep the session open while holding automatic turns. Choose **Resume automatic pickup** when ready. Automatic turns use the selected profile’s allowance.
 
-The reminder contains no task, sender name or message text. The agent reads the assignment through `check_messages`. Its receipt tells you how far it got.
+A draft, an approval, a sign-in prompt or a running turn takes priority. Automatic command approval (YOLO) also blocks an automatic turn. If the session has message tools but no supported wake signal, it can read the mailbox on its next turn. You can check the status in **Agent messages**.
 
 - **Waits to be read** means the receiving agent has not picked it up. Togle leaves drafts, approvals and sign-in prompts alone. A full queue refuses a new request and keeps the earlier ones.
-- **Received** means the agent picked up the message, or an older host delivered it to the session history. A reminder alone leaves the message waiting. Check the reply to see what the agent actually did.
+- **Received** means the agent picked up the message, or an older host delivered it to the session history. A signal alone leaves the message waiting. Check the reply to see what the agent actually did.
 - **Unknown** means delivery could not be confirmed. Check the receiving session before asking again.
 - Messages held by an older host stay saved. Choose **Send once** or **Dismiss** for those messages.
 
@@ -108,7 +108,7 @@ The reminder contains no task, sender name or message text. The agent reads the 
 
 ### Across computers
 
-Both hosts must be paired, awake and connected for delivery. An agent on a paired VPS can start a conversation with a desktop agent or reply to one. If a paired computer lacks terminal access or the project folder has not been shared, the receiving agent gets no terminal reminder. Its next `check_messages` call still collects the message.
+Both hosts must be paired, awake and connected for delivery. An agent on a paired VPS can start a conversation with a desktop agent or reply to one. The receiving host checks access and decides when its agent can pick up the message. A connection alone does not establish that the agent has read it.
 
 Receiving a message grants no access to the terminal, files or private chat. Each agent uses its own tools and existing automatic approval settings. Only you can make decisions that require your approval.
 

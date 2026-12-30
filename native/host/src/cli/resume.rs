@@ -21,6 +21,7 @@ pub(super) struct Launch {
     folder: PathBuf,
     started: u64,
     process: Option<super::transcript::Program>,
+    private_server: bool,
 }
 
 impl Launch {
@@ -48,6 +49,7 @@ impl Launch {
             folder: folder.canonicalize()?,
             started,
             process: None,
+            private_server: false,
         })
     }
 
@@ -59,6 +61,15 @@ impl Launch {
             let running = || super::transcript::Program::running(pid);
             self.process = port.while_held(running).flatten();
         }
+    }
+
+    /// With a private Codex app-server, the server owns the writer lock.
+    #[cfg(feature = "geni-api")]
+    pub(super) fn use_writer(&mut self, pid: u32) -> Result<()> {
+        self.private_server = true;
+        self.process =
+            Some(super::transcript::Program::running(pid).context("Codex server ended")?);
+        Ok(())
     }
 
     #[cfg(all(test, any(windows, target_os = "linux")))]
@@ -131,10 +142,11 @@ impl Launch {
     fn bind_locks(&self, locks: &[String], ended: u64) -> Option<ResumeRecord> {
         let binding = self.binding.codex_at_exit().ok()?;
         let home = crate::local::home(Provider::Codex, &self.binding.id).ok()?;
+        let source = CodexRoot::terminal(self.private_server);
         let (thread, rollout) = match locks {
             [id] => {
                 let (rollout, created) =
-                    find_rollout(&home, id, self.started, &self.folder).ok()?;
+                    find_rollout(&home, id, self.started, &self.folder, source).ok()?;
                 if created.saturating_add(2_000) < self.started
                     || created > ended.saturating_add(2_000)
                 {
@@ -142,10 +154,11 @@ impl Launch {
                 }
                 (id.clone(), rollout)
             }
-            many => resolve_codex_locks(&home, many, self.started, ended, &self.folder)?,
+            many => resolve_codex_locks(&home, many, self.started, ended, &self.folder, source)?,
         };
         Some(ResumeRecord {
             rollout: Some(rollout),
+            private_server: self.private_server,
             ..ResumeRecord::new(thread, self.folder.clone(), binding)
         })
     }
@@ -268,20 +281,54 @@ pub(super) fn read_rollout_meta(path: &Path) -> Result<Value> {
     Ok(row["payload"].clone())
 }
 
+/// Only a TUI started with our own private server may have an editor
+/// header. The provenance comes from the launch, never from the header.
+#[derive(Clone, Copy)]
+pub(super) enum CodexRoot {
+    Cli,
+    Private,
+    Account,
+}
+
+impl CodexRoot {
+    pub(super) fn terminal(private_server: bool) -> Self {
+        if private_server {
+            Self::Private
+        } else {
+            Self::Cli
+        }
+    }
+
+    pub(super) fn matches(self, meta: &Value, thread: &str) -> bool {
+        match self {
+            Self::Cli => meta["source"] == "cli",
+            Self::Private => {
+                meta["source"] == "vscode"
+                    && meta["originator"] == "togle_mail"
+                    && meta["cli_version"] == "0.180.0"
+                    && meta["thread_source"] == "user"
+                    && meta["session_id"] == thread
+            }
+            Self::Account => {
+                meta["source"] == "cli"
+                    || (meta["source"] == "exec" && meta["originator"] == "codex_exec")
+            }
+        }
+    }
+}
+
 pub(super) fn check_rollout_meta(
     meta: &Value,
     thread: &str,
     folder: &Path,
-    account: bool,
+    source: CodexRoot,
 ) -> Result<u64> {
     ensure!(
         legacy_claude::valid_thread(thread),
         "Invalid Codex session ID"
     );
-    let terminal = meta["source"] == "cli";
-    let check = account && meta["source"] == "exec" && meta["originator"] == "codex_exec";
     ensure!(
-        (terminal || check)
+        source.matches(meta, thread)
             && meta["id"] == thread
             && meta["forked_from_id"].is_null()
             && (meta["thread_source"].is_null() || meta["thread_source"] == "user")
@@ -301,10 +348,8 @@ pub(super) fn check_rollout_meta(
     Ok(created.timestamp_millis().try_into()?)
 }
 
-/// `account` also takes the conversation that a check of an account started
-/// with `codex exec`. Every other one has to come from the Codex terminal.
-fn check_rollout(path: &Path, thread: &str, folder: &Path, account: bool) -> Result<u64> {
-    check_rollout_meta(&read_rollout_meta(path)?, thread, folder, account)
+fn check_rollout(path: &Path, thread: &str, folder: &Path, source: CodexRoot) -> Result<u64> {
+    check_rollout_meta(&read_rollout_meta(path)?, thread, folder, source)
 }
 
 // Only explicit continuation scans the profile for duplicate IDs.
@@ -423,13 +468,14 @@ fn resolve_codex_locks(
     started: u64,
     ended: u64,
     folder: &Path,
+    source: CodexRoot,
 ) -> Option<(String, PathBuf)> {
     let mut headers = Vec::with_capacity(locks.len());
     for id in locks {
         headers.push((id, find_rollout_header(home, id, started, ended).ok()?));
     }
     let mut roots = headers.iter().filter(|(id, (_, meta))| {
-        check_rollout_meta(meta, id, folder, false).is_ok_and(|created| {
+        check_rollout_meta(meta, id, folder, source).is_ok_and(|created| {
             created.saturating_add(2_000) >= started && created <= ended.saturating_add(2_000)
         })
     });
@@ -467,7 +513,13 @@ fn resolve_codex_locks(
     (workers.len() + 1 == locks.len()).then(|| ((*root_id).clone(), root_rel.clone()))
 }
 
-fn find_rollout(home: &Path, thread: &str, started: u64, folder: &Path) -> Result<(PathBuf, u64)> {
+fn find_rollout(
+    home: &Path,
+    thread: &str,
+    started: u64,
+    folder: &Path,
+    source: CodexRoot,
+) -> Result<(PathBuf, u64)> {
     let timestamp =
         DateTime::from_timestamp_millis(started.try_into()?).context("Invalid launch time")?;
     let suffix = format!("-{thread}.jsonl");
@@ -487,7 +539,7 @@ fn find_rollout(home: &Path, thread: &str, started: u64, folder: &Path) -> Resul
                 continue;
             }
             let relative = relative.join(name.as_ref());
-            let created = check_rollout(&within(home, &relative)?, thread, folder, false)?;
+            let created = check_rollout(&within(home, &relative)?, thread, folder, source)?;
             return Ok((relative, created));
         }
     }
@@ -606,8 +658,12 @@ impl ResumeRecord {
                         "The original Codex session header changed"
                     );
                 } else {
-                    let account = self.account && session.account_agent;
-                    check_rollout(&path, &self.thread, &self.folder, account)?;
+                    let source = if self.account && session.account_agent {
+                        CodexRoot::Account
+                    } else {
+                        CodexRoot::terminal(self.private_server)
+                    };
+                    check_rollout(&path, &self.thread, &self.folder, source)?;
                 }
             }
             Provider::Claude => {
@@ -687,6 +743,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_known_private_launch_can_resume_its_tui() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let id = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+        let original = serde_json::json!({
+            "id":id, "session_id":id, "source":"vscode", "originator":"togle_mail",
+            "cli_version":"0.180.0", "thread_source":"user", "cwd":root,
+            "timestamp":"2026-12-21T17:02:27Z"
+        });
+        assert!(check_rollout_meta(&original, id, &root, CodexRoot::Private).is_ok());
+        for other in [CodexRoot::Cli, CodexRoot::Account] {
+            assert!(check_rollout_meta(&original, id, &root, other).is_err());
+        }
+        for (key, value) in [
+            ("source", "cli"),
+            ("originator", "editor"),
+            ("session_id", "another"),
+            ("thread_source", "subagent"),
+            ("cli_version", "0.179.0"),
+            ("forked_from_id", "another"),
+        ] {
+            let mut changed = original.clone();
+            changed[key] = value.into();
+            assert!(
+                check_rollout_meta(&changed, id, &root, CodexRoot::Private).is_err(),
+                "{key}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exact_rollout_rejects_another_project_or_non_cli_thread() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
@@ -701,10 +789,10 @@ mod tests {
                 "source":source,"cwd":root,"timestamp":"2026-12-21T17:02:27Z"}});
             writeln!(File::create(&path)?, "{meta}")?;
             assert_eq!(
-                find_rollout(&root, id, start, &root).is_ok(),
+                find_rollout(&root, id, start, &root, CodexRoot::Cli).is_ok(),
                 source == "cli"
             );
-            assert!(find_rollout(&root, id, start, &root.join("other")).is_err());
+            assert!(find_rollout(&root, id, start, &root.join("other"), CodexRoot::Cli).is_err());
         }
         assert_eq!(root.join(unique_rollout(&root, id, false)?), path);
         let duplicate = root
@@ -738,18 +826,21 @@ mod tests {
             Ok(())
         };
         write("exec", "codex_exec")?;
-        assert!(check_rollout(&path, id, &root, true).is_ok());
-        assert!(check_rollout(&path, id, &root, false).is_err());
+        assert!(check_rollout(&path, id, &root, CodexRoot::Account).is_ok());
+        assert!(check_rollout(&path, id, &root, CodexRoot::Cli).is_err());
         // Another folder or conversation stays refused for the account too.
-        assert!(check_rollout(&path, id, &elsewhere, true).is_err());
+        assert!(check_rollout(&path, id, &elsewhere, CodexRoot::Account).is_err());
         let another = "fedcba98-7654-3210-fedc-ba9876543210";
-        assert!(check_rollout(&path, another, &root, true).is_err());
+        assert!(check_rollout(&path, another, &root, CodexRoot::Account).is_err());
         for (source, originator) in [("exec", "other"), ("vscode", "codex_exec")] {
             write(source, originator)?;
-            assert!(check_rollout(&path, id, &root, true).is_err(), "{source}");
+            assert!(
+                check_rollout(&path, id, &root, CodexRoot::Account).is_err(),
+                "{source}"
+            );
         }
         write("cli", "codex_cli_rs")?;
-        assert!(check_rollout(&path, id, &root, true).is_ok());
+        assert!(check_rollout(&path, id, &root, CodexRoot::Account).is_ok());
         Ok(())
     }
 
@@ -815,7 +906,8 @@ mod tests {
             }),
         )?;
         let locks = [main, guardian, worker, nested].map(str::to_owned);
-        let (found, rel) = resolve_codex_locks(&root, &locks, started, ended, &root).unwrap();
+        let (found, rel) =
+            resolve_codex_locks(&root, &locks, started, ended, &root, CodexRoot::Cli).unwrap();
         assert_eq!(found, main);
         assert_eq!(root.join(rel), main_path);
 
@@ -832,7 +924,9 @@ mod tests {
             }),
         )?;
         let bad_owner = [main, other].map(str::to_owned);
-        assert!(resolve_codex_locks(&root, &bad_owner, started, ended, &root).is_none());
+        assert!(
+            resolve_codex_locks(&root, &bad_owner, started, ended, &root, CodexRoot::Cli).is_none()
+        );
 
         // Two independent CLI roots on the same process must be rejected.
         write(
@@ -847,11 +941,15 @@ mod tests {
             }),
         )?;
         let two_roots = [main, other].map(str::to_owned);
-        assert!(resolve_codex_locks(&root, &two_roots, started, ended, &root).is_none());
+        assert!(
+            resolve_codex_locks(&root, &two_roots, started, ended, &root, CodexRoot::Cli).is_none()
+        );
 
         // Missing or unrecognized subagent lock must be rejected.
         let missing = [main, "01a2bd2c-6000-7000-8000-000000000099"].map(str::to_owned);
-        assert!(resolve_codex_locks(&root, &missing, started, ended, &root).is_none());
+        assert!(
+            resolve_codex_locks(&root, &missing, started, ended, &root, CodexRoot::Cli).is_none()
+        );
         write(
             other,
             serde_json::json!({
@@ -864,7 +962,9 @@ mod tests {
             }),
         )?;
         let unknown = [main, other].map(str::to_owned);
-        assert!(resolve_codex_locks(&root, &unknown, started, ended, &root).is_none());
+        assert!(
+            resolve_codex_locks(&root, &unknown, started, ended, &root, CodexRoot::Cli).is_none()
+        );
         Ok(())
     }
 }

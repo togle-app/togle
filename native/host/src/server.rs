@@ -95,8 +95,9 @@ pub(crate) struct SessionState {
     pub(crate) process: Process,
     #[cfg(feature = "reach-setup")]
     pub(crate) pane_key: Option<String>,
-    /// The agent went on from a saved conversation.
-    resumed: bool,
+    /// A temporary account view may release its terminal when nobody uses it.
+    /// An ordinary CLI is owned by its session, even after Continue.
+    resumed_account: bool,
 }
 
 use jobs::JobDispatch;
@@ -3439,9 +3440,7 @@ impl Host {
             })?
         };
         self.keep_journal(id, journal);
-        let started = self.insert(process)?;
-        self.session(id)?.resumed = true;
-        Ok(started)
+        self.insert(process)
     }
 
     fn start_profile_terminal(
@@ -3564,7 +3563,7 @@ impl Host {
                 pane_key,
                 entry,
                 process,
-                resumed: false,
+                resumed_account: false,
             },
         );
         Ok(Reply::Started(session))

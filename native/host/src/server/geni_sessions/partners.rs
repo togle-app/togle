@@ -38,7 +38,8 @@ const RECENT: usize = 20;
 const SHOWN: usize = 40;
 const NO_INBOX: &str =
     "This agent has no Togle message tools. Open a supported session with the tools enabled.";
-const QUIET: &str = "Queued for check_messages. An idle terminal will not wake automatically.";
+const QUIET: &str =
+    "Queued for the agent’s check_messages tool. Wait for a receipt before following up.";
 const STOPPED: &str = "That session is not running. The person can open it in Togle. Use the same id when you send the message again.";
 const NOT_SENT: &str = "The person did not send this message.";
 const NO_ANSWER: &str = "That message only confirmed something. It needs no answer.";
@@ -113,7 +114,7 @@ fn sent(kept: &Kept, host: &Host) -> Sent {
         Receipt::Waiting if kept.letter.only_receipt => Some("Available through check_messages. This receipt does not wake the other session.".into()),
         Receipt::Waiting if kept.signalled => Some("Automatic pickup was attempted. Waiting for the agent to check messages. No automatic retry.".into()),
         Receipt::Waiting if kept.letter.to.key.host.is_none() && host.cli.get(&kept.letter.to.key.session).is_some_and(|j|j.mail_policy_blocked())=>Some("Automatic command approval blocks automatic pickup. Check messages manually.".into()),
-        Receipt::Waiting if kept.letter.to.key.host.is_none() && host.cli.get(&kept.letter.to.key.session).is_some_and(|j|j.has_pickup()) => Some("Queued for check_messages. Automatic pickup requires an idle prompt and enabled pickup.".into()),
+        Receipt::Waiting if kept.letter.to.key.host.is_none() && host.cli.get(&kept.letter.to.key.session).is_some_and(|j|j.has_pickup()) => Some("Queued. If pickup is enabled, the agent can read it when idle.".into()),
         Receipt::Waiting if kept.mailbox_only => Some(QUIET.into()),
         Receipt::Waiting if kept.wake == Wake::Prompted => Some("The reminder reached the terminal. The receiving agent can call check_messages to read it.".into()),
         Receipt::Waiting if kept.wake == Wake::Unconfirmed => Some("The reminder was not confirmed. The receiving agent can call check_messages without a resend.".into()),
@@ -262,18 +263,16 @@ impl Host {
             #[cfg(not(feature = "reach-setup"))]
             Call::PairedTask { .. } => bail!("That computer is unavailable."),
             Call::ClaudeIdle { thread, ticket } => {
-                ensure!(
-                    !self.leading.partners.book.off()?
-                        && self.leading.partners.book.automatic(me)?,
-                    GONE
-                );
+                // A pause suppresses dispatch, not the verified listener.
+                // Otherwise unpausing an idle CLI would require a new turn.
                 let first = ticket.is_none();
                 let ticket = match ticket {
                     Some(t) => t,
                     None => new_id()?,
                 };
                 self.cli[&me].claude_listener(&thread, &ticket, first)?;
-                let signal = self.pickup_waiting(Some((me, &thread)))?;
+                let signal = self.leading.partners.book.automatic(me)?
+                    && self.pickup_waiting(Some((me, &thread)))?;
                 Ok(Answer::ClaudeIdle { ticket, signal })
             }
             Call::MailboxReady {} => Ok(Answer::MailboxReady),
@@ -563,7 +562,19 @@ impl Host {
                 Some(_) => self.far_state(me, key),
             };
             let can_reply = Mailbox::accepts(mailbox);
-            Seen {
+            let automatic_pickup = if key.host.is_none() {
+                Some(
+                    can_reply
+                        && self.leading.partners.book.automatic(key.session)?
+                        && self
+                            .cli
+                            .get(&key.session)
+                            .is_some_and(|j| j.has_pickup() && !j.mail_policy_blocked()),
+                )
+            } else {
+                None
+            };
+            Ok(Seen {
                 id: name(key),
                 name: reach.party.title,
                 cli: reach.party.provider.label().into(),
@@ -578,10 +589,11 @@ impl Host {
                 },
                 can_read_progress: reach.can_read_progress,
                 mailbox_only: can_reply,
+                automatic_pickup,
                 can_reply,
-            }
+            })
         };
-        Ok(reaches.into_iter().map(seen).collect())
+        reaches.into_iter().map(seen).collect()
     }
 
     #[cfg(not(feature = "reach-setup"))]

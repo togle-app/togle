@@ -267,7 +267,17 @@ impl Journal {
 
     pub(crate) fn ready_for_mail(&self) -> Option<crate::codex::mail::Ready> {
         self.mail_revision()?;
-        let saved = self.state.try_lock().ok()?.archive.resume.clone()?;
+        let state = self.state.try_lock().ok()?;
+        let saved = state.archive.resume.clone();
+        let launch = match (&saved, &state.launch) {
+            (Some(_), _) => None,
+            // Once someone submitted input, wait for the verified transcript.
+            (None, Some(super::Launch::Codex(start))) if self.port.entered() == 0 => {
+                Some(start.clone())
+            }
+            _ => return None,
+        };
+        drop(state);
         let session = self.session.clone();
         self.tools
             .get()?
@@ -275,7 +285,20 @@ impl Journal {
             .lock()
             .unwrap()
             .as_mut()?
-            .poll(move || saved.verify(&session))
+            .poll(move || {
+                if let Some(saved) = saved {
+                    saved.verify(&session)?;
+                    let file = saved.file()?;
+                    Ok(Some((saved.thread, file)))
+                } else {
+                    let launch = launch.ok_or_else(|| anyhow::anyhow!("No fresh launch"))?;
+                    anyhow::ensure!(
+                        *launch.goal_folder()? == session.folder.canonicalize()?,
+                        "Project changed"
+                    );
+                    Ok(None)
+                }
+            })
     }
 
     pub(crate) fn signal_mail(

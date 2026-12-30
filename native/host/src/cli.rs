@@ -111,6 +111,9 @@ struct ResumeRecord {
     rollout: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_header: Option<String>,
+    /// A private server created and owned by this terminal held the writer lock.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    private_server: bool,
     /// Someone started this conversation outside Togle. Its thread alone
     /// identifies it, since its agent can change folders on the way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -132,6 +135,7 @@ impl ResumeRecord {
             binding,
             rollout: None,
             original_header: None,
+            private_server: false,
             found: false,
             account: false,
             flags: Vec::new(),
@@ -904,12 +908,46 @@ impl Journal {
             _ => None,
         };
         let handed = tools::Tools::open(root, provider);
+        #[cfg(feature = "geni-api")]
+        let mut launch = launch;
         if let Some(handed) = &handed {
-            tools::join(provider, &mut args, &handed.arguments);
+            #[cfg(feature = "geni-api")]
+            if provider == Provider::Claude
+                && let Some(saved) = &resume
+            {
+                let _ = claude_mail::attach(&program, &saved.thread, true, &hearing, handed);
+            }
+            #[cfg(feature = "geni-api")]
+            if let Some(Launch::Codex(start)) = &mut launch
+                && previous.as_ref().is_none_or(|a| {
+                    !a.session.account_agent
+                        && a.session.imported.is_none()
+                        && a.session.background_job.is_none()
+                })
+                && let Ok(server) = crate::codex::mail::Pickup::launch(
+                    &program,
+                    &account.home,
+                    &folder,
+                    None,
+                    &handed.arguments,
+                    &handed.key,
+                )
+            {
+                server.verify_profile(&account)?;
+                start.use_writer(server.pid().context("Codex server ended")?)?;
+                args.splice(0..1, ["--remote".to_owned(), server.address()]);
+                *handed.tools.pickup.lock().unwrap() = Some(server);
+            }
+            if args.first().is_none_or(|arg| arg != "--remote") {
+                tools::join(provider, &mut args, &handed.arguments);
+            }
         }
         args.extend(hearing.arguments());
         let agent = (provider, account.home.as_path());
-        let key = handed.as_ref().map(|handed| &handed.key);
+        let key = handed
+            .as_ref()
+            .filter(|_| args.first().is_none_or(|arg| arg != "--remote"))
+            .map(|handed| &handed.key);
         let mut process = Process::spawn_agent(id, program, args, folder, agent, key)?;
         process.session.label = Some(profile.label());
         process.session.cli = Some(profile);
@@ -1132,6 +1170,12 @@ impl Journal {
             };
             state.reported = Some(status);
             session.set_agent_status(status);
+            drop(state);
+            // Continue may run before the next queue tick. Release the private
+            // writer after recording the exit, before advertising a stopped CLI.
+            if let Some(tools) = self.tools.get() {
+                tools.clear();
+            }
         } else {
             let (status, commands) = state.sample(&self.port, session.pid);
             session.commands_running = commands;
@@ -1511,8 +1555,7 @@ impl Ready {
             .then(|| tools::Tools::open(root, provider))
             .flatten();
         if let Some(handed) = &handed {
-            // Remote mode changes the CLI transport. Only a person's explicit
-            // choice on an ordinary, verified Continue may select it.
+            // Keep the private transport while paused. Unpausing does not restart the terminal.
             #[cfg(feature = "geni-api")]
             let remote = provider == Provider::Codex
                 && args.len() == 3
@@ -1524,10 +1567,7 @@ impl Ready {
                 && record
                     .resume
                     .as_ref()
-                    .is_some_and(|r| !r.found && !r.account && r.original_header.is_none())
-                && crate::geni::collab::Book::new(root)
-                    .automatic(id)
-                    .unwrap_or(false);
+                    .is_some_and(|r| !r.found && !r.account && r.original_header.is_none());
             #[cfg(not(feature = "geni-api"))]
             let attached = false;
             #[cfg(feature = "geni-api")]
@@ -1540,8 +1580,7 @@ impl Ready {
                     &program,
                     &account.home,
                     &folder,
-                    &saved.thread,
-                    &file,
+                    Some((&saved.thread, &file)),
                     &handed.arguments,
                     &handed.key,
                 )
@@ -1567,13 +1606,10 @@ impl Ready {
             && record.session.imported.is_none()
             && !record.session.account_agent
             && record.session.background_job.is_none()
-            && record
-                .resume
-                .as_ref()
-                .is_some_and(|r| !r.found && !r.account)
+            && let Some(saved) = record.resume.as_ref().filter(|r| !r.found && !r.account)
             && let Some(handed) = &handed
         {
-            let _ = claude_mail::attach(root, id, &program, &hearing, handed);
+            let _ = claude_mail::attach(&program, &saved.thread, false, &hearing, handed);
         }
         args.extend(hearing.arguments());
         let key = handed

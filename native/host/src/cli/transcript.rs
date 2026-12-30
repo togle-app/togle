@@ -309,6 +309,7 @@ impl Launch {
 impl ResumeRecord {
     fn same_thread(&self, other: &Self) -> bool {
         self.folder == other.folder
+            && self.private_server == other.private_server
             && self.binding.id == other.binding.id
             && self.binding.provider == other.binding.provider
             && (self.thread == other.thread

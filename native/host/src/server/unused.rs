@@ -1,6 +1,6 @@
-//! An agent opens when someone selects it, so that they can type at once. One
-//! that nobody typed into ends again and frees its memory. Its conversation
-//! goes on from the same place the next time.
+//! A temporary account view can give its terminal back to the scheduled check.
+//! Ordinary agent sessions stay alive until stopped, including idle teammates.
+//! Mail, assignments and listeners can all be active without a single keystroke.
 use super::Host;
 use std::{cmp::Reverse, time::Duration};
 
@@ -28,11 +28,19 @@ fn over(unused: &[(u64, Duration)]) -> Vec<u64> {
 }
 
 impl Host {
+    fn disposable_account(&self, id: u64) -> bool {
+        self.sessions.get(&id).is_some_and(|state| {
+            state.resumed_account
+                && state.process.session.account_agent
+                && !state.entry.hold().has_viewers()
+        })
+    }
+
     fn unused(&self) -> Vec<(u64, Duration)> {
         let mut unused: Vec<_> = self
             .sessions
             .iter()
-            .filter(|(_, state)| state.resumed && !state.entry.hold().has_viewers())
+            .filter(|(id, _)| self.disposable_account(**id))
             .filter_map(|(&id, state)| Some((id, state.process.unused_for()?)))
             .filter(|(id, left)| *left >= LOOKING && self.rests(*id))
             .collect();
@@ -53,8 +61,7 @@ impl Host {
     pub(super) fn end_unused(&mut self) {
         for id in over(&self.unused()) {
             // Someone can open it while the others are looked at.
-            let state = self.sessions.get(&id);
-            if state.is_some_and(|state| !state.entry.hold().has_viewers()) {
+            if self.disposable_account(id) && self.rests(id) {
                 let _ = self.stop_terminal(id);
             }
         }
@@ -64,6 +71,21 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_team_terminal_never_competes_for_an_account_slot() -> crate::server::Result<()> {
+        use crate::cli::scripted;
+        let root = tempfile::tempdir()?;
+        let cli = scripted::Cli::new(scripted::Mode::Idle);
+        let (mut host, _program) = crate::server::interactive::host_with(root.path(), cli)?;
+        assert!(!host.disposable_account(7));
+        // Even a stale cleanup candidate must never end an ordinary CLI.
+        host.session(7)?.resumed_account = true;
+        assert!(!host.disposable_account(7));
+        host.session(7)?.process.session.account_agent = true;
+        assert!(host.disposable_account(7));
+        Ok(())
+    }
 
     #[test]
     fn an_agent_that_drew_something_unread_does_not_end() -> crate::server::Result<()> {
@@ -99,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn unused_agents_end_after_a_while_or_when_there_are_too_many() {
+    fn unused_account_views_end_after_a_while_or_when_there_are_too_many() {
         let left = |id, seconds| (id, Duration::from_secs(seconds));
         assert!(over(&[]).is_empty());
         assert!(over(&[left(1, 299), left(2, 20)]).is_empty());

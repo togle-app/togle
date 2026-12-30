@@ -236,7 +236,8 @@ fn codex(
     if position == 0 {
         ensure!(
             row["type"] == "session_meta"
-                && p["source"] == "cli"
+                && crate::cli::resume::CodexRoot::terminal(source.private_server)
+                    .matches(p, thread)
                 && p["id"] == thread
                 && (p["session_id"].is_null() || p["session_id"] == thread)
                 && p["forked_from_id"].is_null()

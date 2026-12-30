@@ -185,9 +185,12 @@ pub struct Seen {
     /// Independent from messaging. Missing on older hosts.
     #[serde(default)]
     pub can_read_progress: bool,
-    /// Delivery is by check_messages only. No PTY wake is available.
+    /// Delivery is through the mailbox. No message is typed into the PTY.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub mailbox_only: bool,
+    /// A local idle signal is attached and allowed. Unknown on older or remote hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_pickup: Option<bool>,
     /// It has these tools itself and can answer a message.
     pub can_reply: bool,
 }
@@ -640,6 +643,7 @@ pub enum Request {
     },
     SaveTeam {
         team: crate::teams::Team,
+        #[serde(default)]
         automatic: bool,
     },
     StartGoal {

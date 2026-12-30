@@ -53,6 +53,27 @@ fn an_outbox_retry_keeps_its_original_source_after_local_reenrollment() -> Resul
 }
 
 #[test]
+fn pickup_is_on_by_default_and_an_explicit_pause_survives_restart() -> Result<()> {
+    let mut desk = Desk::new();
+    let book = &mut desk.book;
+    assert!(book.automatic(1)?);
+    book.set_automatic(1, false)?;
+    *book = Book::new(&book.root);
+    assert!(!book.automatic(1)?);
+    assert!(book.automatic(2)?);
+    book.turn(false)?;
+    assert!(!book.automatic(2)?);
+    book.turn(true)?;
+    assert!(!book.automatic(1)?);
+    book.set_automatic(1, true)?;
+    assert!(book.automatic(1)?);
+    book.set_automatic(2, false)?;
+    book.forget(&BTreeSet::from([2]))?;
+    assert!(book.automatic(2)?);
+    Ok(())
+}
+
+#[test]
 fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
     let mut desk = Desk::new();
     let book = &mut desk.book;
@@ -63,7 +84,7 @@ fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
         ids.insert(mail.id.clone());
         book.add_for_tool(mail, "one", Wake::Quiet)?;
     }
-    book.set_automatic(3, true)?;
+    assert!(book.automatic(3)?);
     assert!(book.signal_batch(4, &ids).is_err());
     book.signal_batch(3, &ids)?;
     book.unwritten_batch(3, &ids)?;

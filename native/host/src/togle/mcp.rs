@@ -71,7 +71,10 @@ pub(super) fn idle(endpoint: &Path) -> u8 {
     }
     let start = Instant::now();
     let mut ticket = None;
-    while start.elapsed() < Duration::from_secs(600) {
+    // A live, authenticated hook stays available until it is replaced, its
+    // process ends or the host grants its one signal. Never time out a team
+    // just because the person has been away from the terminal.
+    loop {
         let call = Call::ClaudeIdle {
             thread: id.to_owned(),
             ticket: ticket.clone(),
@@ -491,7 +494,7 @@ fn tools() -> Vec<Value> {
     vec![
         tool(
             "list_sessions",
-            "Lists ordinary workspace agents here and on paired computers. Use the session id to address the right agent. Only may=send accepts messages. Registered means the client has yet to connect. Checked means it has run check_messages this launch. When mailbox_only is true, an idle agent will not wake automatically. It must call check_messages to receive mail. Private chat history is separate and requires can_read_progress.",
+            "Lists ordinary workspace agents here and on paired computers. Use the session id to address the right agent. Only may=send accepts messages. Registered means the client has yet to connect. Checked means it has run check_messages this launch. mailbox_only means delivery through Togle without typing into the terminal. automatic_pickup says whether the host can signal an idle agent. Missing means unknown. A signal is not a receipt. Private chat history requires can_read_progress.",
             false,
             json!({}),
             &[],

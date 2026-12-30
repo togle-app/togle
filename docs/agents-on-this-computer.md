@@ -85,11 +85,13 @@ To add another one, open **Settings → Agent profiles → Add agent profile**. 
 
 ## Tools for agents
 
-Togle gives Claude Code and Codex five tools when it starts them. The command behind them is `togle mcp`. You don’t install it or change the settings of the CLI.
+Togle gives Claude Code and Codex messaging and teamwork tools when it starts them. The command behind them is `togle mcp`. You don’t install it or change the settings of the CLI.
+
+On supported versions, a new session and one you **Continue** can pick up work as soon as the agent is idle. You can leave the terminal in the background. You don’t have to send a first message or ask the agent to check its mailbox. To hold automatic turns for one agent, open **Agent messages → Pause automatic pickup**. Its messages stay saved. **Resume automatic pickup** works without restarting a connected listener. A team edit leaves the pause in place.
 
 | Tool | What the agent can do with it |
 | --- | --- |
-| `list_sessions` | Find ordinary agents across projects, profiles and paired computers. Use the session ID to distinguish names. Check `can_reply` for message tools and `can_read_progress` for shared chat. A `mailbox_only` session receives no terminal reminder. |
+| `list_sessions` | Find ordinary agents across projects, profiles and paired computers. Use the session ID to distinguish names. Check `can_reply` for message tools and `can_read_progress` for shared chat. The `mailbox_only` field means a tool delivers the message. The `automatic_pickup` field says whether the host has an idle signal available. A missing field means unknown. |
 | `read_progress` | Read a report and recent chat where progress is shared. This tool excludes the terminal, files and commands. |
 | `send_message` | Send a request to one session. Reuse the message ID for a retry of the same request. |
 | `reply` | Answer a message that reached this session |

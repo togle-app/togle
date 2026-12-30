@@ -1,4 +1,4 @@
-"""Windows-only offline Codex 0.180.0 pickup check.
+"""Windows-only offline Codex 0.180.0 pickup on Continue and on a fresh terminal.
 
 Run from native with python tests/codex-pickup.py <codex.exe> <host-lib-test.exe>.
 Both arguments must be absolute. The provider and MCP peer are local fixtures.
@@ -167,14 +167,24 @@ finally:
 
 assert len(requests)==1 and Path(saved["path"]).is_file()
 e.update(TOGLE_TEST_THREAD=id,TOGLE_TEST_ROLLOUT=saved["path"],TOGLE_TEST_CODEX=str(prog),TOGLE_PICKUP_FIXTURE=str(r))
-subprocess.run([host,'--ignored','--exact','codex::mail::offline_codex_pickup','--nocapture'],env=e,cwd=w,check=True,timeout=32)
-assert len(requests)==5,len(requests)
-signal=requests[1]["input"][-1]
-assert signal["type"]=="function_call_output" and signal["name"]=="togle_mail"
-assert "check_messages" in signal["output"]
-assert requests[0]["model"]==requests[1]["model"]
-assert requests[0].get("reasoning")==requests[1].get("reasoning")
-assert all(signal["output"] not in str(i) for i in requests[1]["input"] if i.get("role")=="user")
-assert all(key in str(requests[2]["input"][-1]) for key in ("pending-alpha","pending-bravo",goal,"Coordinator","Improve the Inbox experience","X"*2800))
-assert (w/"actions.log").read_text().splitlines()==["goal_status "+goal,"finish_goal "+goal]
-print("Saved thread resumed. One tool-result turn, one MCP collection, two messages, one confirmed and finished fixture goal.")
+expected=[]
+for kind in ["continued", "fresh"]:
+ # Keep the initial request to compare model and reasoning on both paths.
+ # The fresh check leaves the earlier saved thread in the same profile.
+ del requests[1:]
+ if kind=="fresh":
+  e["TOGLE_TEST_FRESH"]="1"
+  goal="goal-"+os.urandom(8).hex()
+  write(w/"goal-id",goal)
+ subprocess.run([host,'--ignored','--exact','codex::mail::offline_codex_pickup','--nocapture'],env=e,cwd=w,check=True,timeout=32)
+ assert len(requests)==5,len(requests)
+ signal=requests[1]["input"][-1]
+ assert signal["type"]=="function_call_output" and signal["name"]=="togle_mail"
+ assert "check_messages" in signal["output"]
+ assert requests[0]["model"]==requests[1]["model"]
+ assert requests[0].get("reasoning")==requests[1].get("reasoning")
+ assert all(signal["output"] not in str(i) for i in requests[1]["input"] if i.get("role")=="user")
+ assert all(key in str(requests[2]["input"][-1]) for key in ("pending-alpha","pending-bravo",goal,"Coordinator","Improve the Inbox experience","X"*2800))
+ expected.extend(["goal_status "+goal,"finish_goal "+goal])
+ assert (w/"actions.log").read_text().splitlines()==expected
+ print(kind, "one tool-result turn, one MCP collection, two messages, one confirmed and finished fixture goal.")

@@ -56,8 +56,12 @@ struct Rights {
     teams: Vec<togle_session::teams::Team>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     goals: Vec<togle_session::teams::Goal>,
+    // Preserve explicit opt-ins for older readers. Absence in that set used to
+    // mean "never configured". A pause now needs its own durable record.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     automatic: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pickup_paused: BTreeSet<u64>,
     format: u8,
     grants: Vec<Grant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -412,14 +416,17 @@ impl Book {
     }
 
     pub fn automatic(&mut self, session: u64) -> Result<bool> {
-        Ok(self.rights()?.automatic.contains(&session))
+        let rights = self.rights()?;
+        Ok(!rights.off && !rights.pickup_paused.contains(&session))
     }
     pub fn set_automatic(&mut self, session: u64, on: bool) -> Result<()> {
         let mut rights = self.rights()?.clone();
         if on {
+            rights.pickup_paused.remove(&session);
             rights.automatic.insert(session);
         } else {
             rights.automatic.remove(&session);
+            rights.pickup_paused.insert(session);
         }
         self.keep_rights(rights)
     }
@@ -492,6 +499,7 @@ impl Book {
         let retired = |route: &ReplyRoute| is_gone(&route.from.key) || is_gone(&route.to.key);
         if self.rights()?.grants.iter().any(hit)
             || !self.rights()?.automatic.is_disjoint(gone)
+            || !self.rights()?.pickup_paused.is_disjoint(gone)
             || self
                 .teams()?
                 .iter()
@@ -499,6 +507,7 @@ impl Book {
         {
             let mut rights = self.rights()?.clone();
             rights.automatic.retain(|id| !gone.contains(id));
+            rights.pickup_paused.retain(|id| !gone.contains(id));
             rights
                 .teams
                 .retain(|t| !t.members.iter().any(|m| gone.contains(&m.session)));
