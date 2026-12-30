@@ -154,7 +154,7 @@ impl Scrollback {
         frame: Frame,
         place: Option<ScreenPlace>,
         marks: TerminalMarks,
-        input: Option<crate::ahead::Line<'_>>,
+        input: Option<crate::ahead::Edit<'_>>,
     ) {
         if self.page.wheel() != place.unwrap_or_default().wheel {
             self.left = 0.;
@@ -165,7 +165,7 @@ impl Scrollback {
     }
 
     /// Typing changes one line. It does not deliver another host screen.
-    pub fn preview(&mut self, input: Option<crate::ahead::Line<'_>>) {
+    pub fn preview(&mut self, input: Option<crate::ahead::Edit<'_>>) {
         self.page.preview(input);
     }
 

@@ -1,5 +1,6 @@
 //! The row of the cursor with the guessed letters in it.
 use super::{
+    flow::Sheet,
     keys::Key,
     spot::{Spot, blank, end, faint},
     words::Words,
@@ -18,6 +19,8 @@ pub(super) struct Picture {
     /// has room for one in every program.
     left: usize,
     last: usize,
+    /// The column after the last one of the box.
+    right: usize,
     /// How many cells after the cursor move along with it.
     tail: usize,
     /// How a typed letter and an empty cell look here.
@@ -35,7 +38,7 @@ pub(super) struct Picture {
 /// of a command, but for example the time that some shells show on the right.
 const APART: usize = 4;
 
-fn plain(cell: &Cell) -> Cell {
+pub(super) fn plain(cell: &Cell) -> Cell {
     let mut plain = cell.clone();
     plain.style.flags &= !(CellStyle::INVERSE | CellStyle::FAINT);
     plain.text.clear();
@@ -56,11 +59,11 @@ impl Picture {
         }
         let mut cells = spot.cells.clone();
         let place = spot.place();
-        let cols = cells.len();
+        let cols = place.map_or(cells.len(), |place| place.right.min(cells.len()));
         let hint = place.is_some_and(|place| place.hint);
         let tail = match place {
             Some(_) if hint || words.rest() == 0 => 0,
-            Some(_) => end(&cells).saturating_sub(col),
+            Some(_) => end(&cells[..cols]).saturating_sub(col),
             None => tail(&cells[col..], words)?,
         };
         let under = cells.get_mut(col)?;
@@ -69,12 +72,15 @@ impl Picture {
         }
         // Spaces inside a placeholder are styled like its text. Use the
         // trailing empty cell so no suggestion color survives the first key.
+        let inside = &cells[..cols];
         let empty = if hint {
-            cells.last()
+            inside.last()
         } else {
-            cells[col + tail..].iter().find(|cell| blank(cell))
+            inside[(col + tail).min(cols)..]
+                .iter()
+                .find(|cell| blank(cell))
         };
-        let empty = plain(empty.or(cells.last())?);
+        let empty = plain(empty.or(inside.last())?);
         // A shell can write each word in a color of its own.
         let before = cells[..col]
             .last()
@@ -90,7 +96,8 @@ impl Picture {
             drawn: spot.drawn,
             boxed: place.is_some(),
             left: place.map_or(0, |place| place.left),
-            last: cols.checked_sub(if place.is_some() { 3 } else { 2 })?,
+            last: cols.checked_sub(if place.is_some() { 4 } else { 2 })?,
+            right: cols,
             tail,
             letter,
             empty,
@@ -184,7 +191,7 @@ impl Picture {
     /// Empties the cells up to the next wide gap.
     fn clear(&mut self, from: usize) {
         let mut gap = 0;
-        for cell in &mut self.cells[from..] {
+        for cell in &mut self.cells[from..self.right] {
             gap = if blank(cell) { gap + 1 } else { 0 };
             if gap >= APART {
                 break;
@@ -218,7 +225,7 @@ impl Picture {
     /// Whether a word can go up a row when this one loses a letter. A word
     /// that had room there before stands in its row for another reason.
     fn moves(&self) -> bool {
-        let cols = self.cells.len();
+        let cols = self.right;
         let goes = |used: usize, word: usize, shorter: usize| {
             used + 1 + word + 2 > cols && used + word + 1 < cols + shorter
         };
@@ -227,8 +234,8 @@ impl Picture {
             || self.below > 0 && goes(self.col + self.tail, self.below, 1)
     }
 
-    /// Draws the cursor of a program that does so itself.
-    pub fn finish(mut self) -> Self {
+    /// The row on the screen. A program can draw its cursor itself.
+    pub fn finish(mut self) -> Sheet {
         if self.drawn
             && let Some(cell) = self.cells.get_mut(self.col)
         {
@@ -237,7 +244,10 @@ impl Picture {
                 cell.text.push(' ');
             }
         }
-        self
+        Sheet {
+            rows: vec![(self.row, self.cells)],
+            cursor: (self.col, self.row),
+        }
     }
 }
 

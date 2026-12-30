@@ -65,8 +65,13 @@ struct Seen {
     look: Look,
 }
 
-/// The row of the cursor, cell by cell.
-type Look = (Vec<(String, u16, ColorSource)>, Option<usize>);
+/// The row of the cursor cell by cell, its column, and all rows of the box
+/// with their numbers.
+type Look = (
+    Vec<(String, u16, ColorSource)>,
+    Option<usize>,
+    Vec<(usize, String)>,
+);
 
 /// The way to that computer.
 #[derive(Clone, Copy, Debug)]
@@ -108,15 +113,22 @@ impl Change {
 
 impl Seen {
     /// None while the program hides its cursor.
-    fn new(at: f64, spot: &Spot) -> Option<Self> {
+    fn new(at: f64, spot: &Spot, frame: &Frame) -> Option<Self> {
         spot.col?;
+        let rows = spot.place().map_or(0..0, |place| place.rows());
+        let text = |y: usize| frame.rows[y].iter().map(|cell| cell.text.trim());
+        let rows = rows.map(|y| (y, text(y).collect()));
         let look = |cell: &Cell| {
             let text = cell.text.trim().to_owned();
             (text, cell.style.flags, cell.style.foreground)
         };
         Some(Self {
             at,
-            look: (spot.cells.iter().map(look).collect(), spot.col),
+            look: (
+                spot.cells.iter().map(look).collect(),
+                spot.col,
+                rows.collect(),
+            ),
             words: spot.bare.as_ref().unwrap_or(&spot.words).clone(),
         })
     }
@@ -191,7 +203,7 @@ fn recordings(text: &str) -> Vec<Recording> {
                 let spot = Spot::read(&frame);
                 recording
                     .real
-                    .extend(spot.and_then(|spot| Seen::new(*at, &spot)));
+                    .extend(spot.and_then(|spot| Seen::new(*at, &spot, &frame)));
             }
         }
     }
@@ -400,12 +412,14 @@ fn play(recording: &Recording, way: Way) -> Outcome {
         }
         let left = ahead.changes_in(clock(now));
         wake = left.map(|left| now + left.as_secs_f64() * 1000. + 0.01);
-        let line = ahead.line(&frame, clock(now));
-        let mut line = line.map(|line| (line.row, line.cells.to_vec(), line.cursor));
-        let guessed = line.is_some();
+        let edit = ahead.edit(&frame, clock(now));
+        let mut edit = edit.map(|edit| (edit.rows.to_vec(), edit.cursor));
+        let guessed = edit.is_some();
         let mut swap = |frame: &mut Frame| {
-            if let Some((row, cells, cursor)) = &mut line {
-                mem::swap(&mut frame.rows[*row], cells);
+            if let Some((rows, cursor)) = &mut edit {
+                for (row, cells) in rows {
+                    mem::swap(&mut frame.rows[*row], cells);
+                }
                 mem::swap(&mut frame.cursor, cursor);
             }
         };
@@ -413,9 +427,10 @@ fn play(recording: &Recording, way: Way) -> Outcome {
         let spot = Spot::read(&frame)
             .or_else(|| Spot::row(&frame.rows, row, None))
             .unwrap();
+        let shown = Seen::new(now, &spot, &frame);
         swap(&mut frame);
         let latest = now + way.delay + LATEST;
-        let Some(shown) = Seen::new(now, &spot) else {
+        let Some(shown) = shown else {
             let blinks = |before: &Words| real.blinks(before, &spot.words, latest);
             if before.as_ref().is_some_and(blinks) {
                 let note = format!("{} {way:?} at {now:.0}: blinks", recording.name);
@@ -461,12 +476,15 @@ fn play(recording: &Recording, way: Way) -> Outcome {
     outcome
 }
 
-/// Plays each recording over near and far ways, prints what came of it, and
-/// returns the sum.
-fn replay(program: &str, text: &str) -> Outcome {
+/// There and back over near and far ways, in milliseconds.
+const DELAYS: [f64; 6] = [0., 50., 150., 400., 800., 3000.];
+
+/// Plays each recording over these ways, prints what came of it, and returns
+/// the sum.
+fn replay(program: &str, text: &str, delays: &[f64]) -> Outcome {
     let recordings = recordings(text);
     let mut all = Outcome::default();
-    for delay in [0., 50., 150., 400., 800., 3000.] {
+    for &delay in delays {
         let mut sum = Outcome::default();
         for (every, counts) in [(0., true), (100., false)] {
             // Slow links in the live protocol and in older polling peers.
@@ -521,20 +539,42 @@ fn assert_quick(seen: &Outcome, share: usize) {
 
 #[test]
 fn claude_code_never_takes_a_letter_back() {
-    let seen = replay("Claude Code", include_str!("recorded/claude.jsonl"));
+    let seen = replay(
+        "Claude Code",
+        include_str!("recorded/claude.jsonl"),
+        &DELAYS,
+    );
     assert_quick(&seen, 80);
 }
 
 #[test]
 fn codex_never_takes_a_letter_back() {
-    let seen = replay("Codex", include_str!("recorded/codex.jsonl"));
+    let seen = replay("Codex", include_str!("recorded/codex.jsonl"), &DELAYS);
     assert_quick(&seen, 80);
 }
 
 #[test]
 fn hermes_never_takes_a_letter_back() {
-    let seen = replay("Hermes", include_str!("recorded/hermes.jsonl"));
+    let seen = replay("Hermes", include_str!("recorded/hermes.jsonl"), &DELAYS);
     assert_quick(&seen, 80);
+}
+
+/// On a phone a message soon has several rows, and a command too. These are
+/// the versions of December 2026.
+#[test]
+fn letters_show_at_once_in_all_rows_on_a_phone() {
+    for (program, text) in [
+        ("Claude Code", include_str!("recorded/claude-phone.jsonl")),
+        ("Codex", include_str!("recorded/codex-phone.jsonl")),
+        ("Grok", include_str!("recorded/grok-phone.jsonl")),
+    ] {
+        assert_quick(&replay(program, text, &DELAYS), 95);
+    }
+    // Here someone types on before the prompt is back.
+    let shells = include_str!("recorded/shells-phone.jsonl");
+    let seen = replay("Shells", shells, &DELAYS[..4]);
+    assert_quick(&seen, 90);
+    assert!(seen.hidden > 400, "{seen:?}");
 }
 
 /// Where the next letter appears on each screen.
@@ -584,7 +624,7 @@ fn the_next_letter_has_a_place_while_a_program_hides_its_cursor() {
 
 #[test]
 fn a_shell_never_shows_a_letter_that_it_hides() {
-    let seen = replay("Shells", include_str!("recorded/shells.jsonl"));
+    let seen = replay("Shells", include_str!("recorded/shells.jsonl"), &DELAYS);
     assert!(seen.hidden > 500, "{seen:?}");
     assert!(seen.at_once * 2 > seen.letters, "{seen:?}");
 }

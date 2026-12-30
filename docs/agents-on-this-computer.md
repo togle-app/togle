@@ -28,7 +28,7 @@ A paired computer with an older version of Togle doesn’t offer the button or t
 
 Choose the terminal colors and text size in **Settings → Tasks & terminal** or in the menu of a terminal. Togle, GitHub, Solarized, Catppuccin and Gruvbox each have a light and a dark version, and the window's theme decides which one you see. **Ctrl** (on a Mac **Cmd**) with **+**, **−** or **0** changes the text size, and so does the mouse wheel with the same key. The wheel scrolls three rows per notch. Some programs handle the wheel themselves. Hold **Shift** there to scroll through the saved lines.
 
-In a terminal on a paired computer, letters show as you type them, before that computer answers. This works at a shell prompt and in the message box of an agent. In a menu, a password prompt or an editor such as vim, a letter shows once the other computer has drawn it. Each new screen arrives as soon as its program draws it. An older version of Togle on the other computer sends its screens more slowly.
+In a terminal on a paired computer, letters show as you type them, before that computer answers. This works at a shell prompt and in the message box of an agent, also when a command or a message needs several rows. A message leaves its box as soon as you press Enter. At a new shell prompt the first letter waits for the other computer, because it could belong to a password. In a menu, a password prompt or an editor such as vim, every letter shows once the other computer has drawn it. Each new screen arrives as soon as its program draws it. An older version of Togle on the other computer sends its screens more slowly.
 
 ## Accounts
 

@@ -46,7 +46,7 @@ impl LiveTerminal {
         self.typed.ahead.came(&frame, taken, now);
         self.typed.received = true;
         self.shells.drawn += 1;
-        let ahead = self.typed.ahead.line(&frame, now);
+        let ahead = self.typed.ahead.edit(&frame, now);
         self.typed.until = self.typed.ahead.changes_in(now).map(|left| now + left);
         self.typed.shows = ahead.is_some();
         self.screen.receive_marked(frame, place, marks, ahead);
@@ -81,7 +81,7 @@ impl LiveTerminal {
             return;
         };
         let now = Instant::now();
-        let ahead = self.typed.ahead.line(frame, now);
+        let ahead = self.typed.ahead.edit(frame, now);
         self.typed.until = self.typed.ahead.changes_in(now).map(|left| now + left);
         let shown = std::mem::replace(&mut self.typed.shows, ahead.is_some());
         if shown || self.typed.shows {

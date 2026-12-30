@@ -132,13 +132,13 @@ fn web(address: &str) -> Option<Url> {
     (known && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
-/// An unconfirmed edit can't supply any part of an address, including the
+/// An unconfirmed edit in one of the `typed` rows can't supply any part of an address, including the
 /// whitespace that would terminate it in the middle of a soft wrap.
 pub(super) fn at(
     frame: &Frame,
     marks: &TerminalMarks,
     cell: usize,
-    preview: Option<usize>,
+    typed: &[usize],
 ) -> Option<Link> {
     let cols = frame.rows.first().map_or(0, Vec::len);
     if cols == 0 || cell >= cols * frame.rows.len() {
@@ -155,7 +155,7 @@ pub(super) fn at(
         cols,
         set,
         |y| {
-            if preview == Some(y as usize) {
+            if typed.contains(&(y as usize)) {
                 return None;
             }
             frame
@@ -359,7 +359,7 @@ mod tests {
     }
 
     fn address(frame: &Frame, marks: &TerminalMarks, row: usize, col: usize) -> Option<String> {
-        at(frame, marks, row * 20 + col, None).map(|link| link.url.to_string())
+        at(frame, marks, row * 20 + col, &[]).map(|link| link.url.to_string())
     }
 
     #[test]
@@ -389,7 +389,7 @@ mod tests {
         // This row ends at the edge, but nothing goes on below it.
         assert_eq!(read(4, 0).as_deref(), Some("https://d.test/12345"));
         assert_eq!(read(5, 0), None);
-        let link = at(&frame, &marks, 45, None).unwrap();
+        let link = at(&frame, &marks, 45, &[]).unwrap();
         assert_eq!(link.cells, 43..66);
     }
 
@@ -402,7 +402,7 @@ mod tests {
         };
         let page = screen(&[prefix]);
         for col in [0, 10, 19] {
-            assert!(at(&page, &marks, col, None).is_none());
+            assert!(at(&page, &marks, col, &[]).is_none());
         }
         let complete = screen(&[prefix, "/end"]);
         assert_eq!(
@@ -411,7 +411,7 @@ mod tests {
         );
         // A guessed space in the next row must not shorten the address.
         let edited = screen(&[prefix, " /end"]);
-        assert!(at(&edited, &marks, 10, Some(1)).is_none());
+        assert!(at(&edited, &marks, 10, &[1]).is_none());
         assert_eq!(address(&edited, &marks, 0, 10).as_deref(), Some(prefix));
         // A visible delimiter or a program-supplied URI already gives us
         // the complete address, independently of any rows below.
@@ -430,7 +430,7 @@ mod tests {
             address(&page, &marks, 0, 19).as_deref(),
             Some("https://b.test/docs")
         );
-        assert!(at(&page, &marks, 19, Some(0)).is_none());
+        assert!(at(&page, &marks, 19, &[0]).is_none());
     }
 
     #[test]
@@ -461,18 +461,18 @@ mod tests {
             }],
             ..Default::default()
         };
-        let prefix = at(&frame, &marks, 0, None).unwrap();
+        let prefix = at(&frame, &marks, 0, &[]).unwrap();
         assert_eq!(prefix.url.as_str(), "https://a.test/");
         assert_eq!(prefix.cells, 0..14);
-        assert!(at(&frame, &marks, 15, None).is_none());
-        assert_eq!(at(&frame, &marks, 22, None).unwrap().cells, 20..24);
-        assert!(at(&frame, &marks, 24, None).is_none());
-        assert_eq!(at(&frame, &marks, 26, None).unwrap().cells, 25..29);
+        assert!(at(&frame, &marks, 15, &[]).is_none());
+        assert_eq!(at(&frame, &marks, 22, &[]).unwrap().cells, 20..24);
+        assert!(at(&frame, &marks, 24, &[]).is_none());
+        assert_eq!(at(&frame, &marks, 26, &[]).unwrap().cells, 25..29);
         for cell in &mut frame.rows[0] {
             cell.style.flags = hidden;
         }
-        assert!(at(&frame, &marks, 2, None).is_none());
-        assert!(at(&frame, &marks, 22, None).is_some());
+        assert!(at(&frame, &marks, 2, &[]).is_none());
+        assert!(at(&frame, &marks, 22, &[]).is_some());
     }
 
     #[test]

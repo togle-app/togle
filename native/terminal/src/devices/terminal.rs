@@ -30,6 +30,7 @@ mod restore;
 mod typed;
 pub(super) use line::Line;
 pub(super) use restore::PaneLayout;
+use typed::Rows;
 
 const REFRESH: Duration = Duration::from_millis(550);
 const HIDDEN_REFRESH: Duration = Duration::from_secs(4);
@@ -869,7 +870,7 @@ impl Pane {
         // resize. Ahead verifies the new prompt and rebuilds its row there.
         if self.history > 0
             || self.screen.frame.as_ref().is_none_or(|before| {
-                size(before) != size(&frame) && self.ahead.line(before, Instant::now()).is_none()
+                size(before) != size(&frame) && self.ahead.edit(before, Instant::now()).is_none()
             })
         {
             self.ahead.clear();
@@ -936,15 +937,20 @@ impl Pane {
             away: true,
             uploads: self.files.is_some() || matches!(self.upload, Some((_, Some(_)))),
         };
-        let (mut row, changes) = self.ahead();
+        let (mut typed, changes) = self.ahead();
         let screen = &mut self.screen;
-        // A predicted row is only for display. It can't place a program
+        // Predicted rows are only for display. They can't place a program
         // click until the host has confirmed the cells under the pointer.
         let pointer = screen.pointer;
-        screen.pointer &= row.is_none() && live && self.handle.is_some() && !self.earlier;
-        row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
-        let touched = screen.show_with_preview(ui, &look, row.as_ref().map(|row| row.place));
-        row.iter_mut().for_each(|row| row.swap(&mut screen.frame));
+        screen.pointer &= typed.is_none() && live && self.handle.is_some() && !self.earlier;
+        typed
+            .iter_mut()
+            .for_each(|rows| rows.swap(&mut screen.frame));
+        let places: Vec<usize> = typed.iter().flat_map(Rows::places).collect();
+        let touched = screen.show_with_preview(ui, &look, &places);
+        typed
+            .iter_mut()
+            .for_each(|rows| rows.swap(&mut screen.frame));
         screen.pointer = pointer;
         if let Some(time) = changes {
             ui.ctx().request_repaint_after(time);
@@ -992,7 +998,7 @@ impl Pane {
         let words = touched.words + &touched.turns;
         self.write(ui.ctx(), &words);
         if !words.is_empty() {
-            self.draw_again(ui.ctx(), row.as_ref());
+            self.draw_again(ui.ctx(), typed.as_ref());
         }
         if let Some(files) = touched.files {
             self.attach(files);

@@ -6,6 +6,7 @@ mod search;
 use super::{ScreenPlace, lines::Lines};
 use crate::{
     Frame, Rgb,
+    ahead::Edit,
     canvas::{
         cell_text, links,
         reflow::{Part, Reflow},
@@ -64,17 +65,23 @@ struct Fitted {
 /// The only cells drawn locally while the host is catching up. Keeping
 /// them separate prevents a guessed edit from entering real scrollback.
 struct Preview {
-    row: usize,
-    cells: Vec<crate::Cell>,
+    rows: Vec<(usize, Vec<crate::Cell>)>,
     cursor: Option<(u16, u16)>,
 }
 
 impl Preview {
-    fn owned(line: crate::ahead::Line<'_>) -> Self {
+    fn owned(edit: Edit<'_>) -> Self {
         Self {
-            row: line.row,
-            cells: line.cells.to_vec(),
-            cursor: line.cursor,
+            rows: edit.rows.to_vec(),
+            cursor: edit.cursor,
+        }
+    }
+
+    /// The row, if only one differs.
+    fn only(&self) -> Option<usize> {
+        match self.rows.as_slice() {
+            [(row, _)] => Some(*row),
+            _ => None,
         }
     }
 }
@@ -92,8 +99,10 @@ impl Fitted {
     fn new(live: &Frame, marks: &TerminalMarks, columns: usize, preview: Option<&Preview>) -> Self {
         let page = if let Some(edit) = preview {
             let mut edited = live.clone();
-            if let Some(target) = edited.rows.get_mut(edit.row) {
-                *target = edit.cells.clone();
+            for (row, cells) in &edit.rows {
+                if let Some(target) = edited.rows.get_mut(*row) {
+                    target.clone_from(cells);
+                }
             }
             edited.cursor = edit.cursor;
             Reflow::fit_marked(&edited, marks, columns)
@@ -339,7 +348,7 @@ impl Page {
         frame: Frame,
         place: Option<ScreenPlace>,
         marks: TerminalMarks,
-        preview: Option<crate::ahead::Line<'_>>,
+        preview: Option<Edit<'_>>,
     ) {
         if self.holds(place) {
             self.newest = Some(Box::new((frame, place, marks)));
@@ -388,7 +397,7 @@ impl Page {
         self.trim();
     }
 
-    pub fn preview(&mut self, next: Option<crate::ahead::Line<'_>>) {
+    pub fn preview(&mut self, next: Option<Edit<'_>>) {
         if next.is_none() && self.preview.is_none() {
             return;
         }
@@ -400,16 +409,19 @@ impl Page {
             let Some(edit) = current.as_ref().or(before.as_ref()) else {
                 return;
             };
-            let row = edit.row;
-            let same = before.as_ref().is_none_or(|old| old.row == row);
+            let only = edit.only();
+            let same = before.as_ref().is_none_or(|old| old.only() == only);
+            let Some(row) = only.filter(|_| same) else {
+                page.fitted = page.wrapped();
+                return;
+            };
             let parts = page.fitted.parts(row);
-            let adjusted = same
-                && live.rows.get(row).is_some_and(|original| {
-                    let (cells, cursor) = current
-                        .as_ref()
-                        .map_or((original, live.cursor), |new| (&new.cells, new.cursor));
-                    page.fitted.edit(row, cells, cursor, page.room.columns)
-                });
+            let adjusted = live.rows.get(row).is_some_and(|original| {
+                let (cells, cursor) = current
+                    .as_ref()
+                    .map_or((original, live.cursor), |new| (&new.rows[0].1, new.cursor));
+                page.fitted.edit(row, cells, cursor, page.room.columns)
+            });
             if !adjusted {
                 page.fitted = page.wrapped();
             } else if parts == page.fitted.parts(row) && page.view.version == page.version {
@@ -914,7 +926,7 @@ impl Page {
                 && (link.from..link.to).contains(&(col as u16))
         });
         let cells = |line| match index(line) {
-            Some(y) if self.preview.as_ref().is_some_and(|edit| edit.row == y) => None,
+            Some(y) if self.edits(y) => None,
             Some(y) => live.rows.get(y).map(|row| Cow::Borrowed(row.as_slice())),
             None => self.lines.cells(line).map(Cow::Owned),
         };
@@ -1025,6 +1037,12 @@ impl Page {
     #[cfg(test)]
     pub fn row_height(&self) -> f32 {
         self.room.row
+    }
+
+    /// Whether typed letters change this row before the host shows them.
+    fn edits(&self, row: usize) -> bool {
+        let edit = self.preview.iter();
+        edit.flat_map(|edit| &edit.rows).any(|(y, _)| *y == row)
     }
 
     #[cfg(test)]

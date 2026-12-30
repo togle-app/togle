@@ -668,11 +668,11 @@ mod tests {
         let before = prompt("one tw");
         ahead.came(&before, Some(0), now);
         ahead.typed(&before, "o", now);
-        let edit = ahead.line(&before, now).unwrap();
-        let local = Reflow::fit_row(edit.cells, BLACK, edit.cursor, 9);
+        let edit = ahead.edit(&before, now).unwrap();
+        let local = Reflow::fit_row(&edit.rows[0].1, BLACK, edit.cursor, 9);
         let after = prompt("one two");
         ahead.came(&after, Some(1), now);
-        assert!(ahead.line(&after, now).is_none());
+        assert!(ahead.edit(&after, now).is_none());
         let host = Reflow::fit(&after, 9);
         assert_eq!(shown(&local), ["❯ one", "  two"]);
         assert_eq!(local.parts, host.parts[1..3]);

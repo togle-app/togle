@@ -5,7 +5,8 @@
 //! what someone types. Every other program has to show one letter first, and
 //! again after each key that can change what typing means. So a password
 //! stays hidden. A shell prompt that has shown letters is known again when it
-//! comes back after Enter.
+//! comes back after Enter. A message with more rows is laid out here the way
+//! its program does it, see `flow`.
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -14,6 +15,7 @@ use togle_session::{Cell, CellStyle, Frame};
 
 pub mod caret;
 mod echo;
+mod flow;
 mod keys;
 mod pace;
 mod picture;
@@ -24,6 +26,7 @@ mod spot;
 mod tests;
 mod words;
 use echo::Echo;
+use flow::{Flow, Sheet};
 use keys::Key;
 use pace::Pace;
 use picture::Picture;
@@ -39,7 +42,7 @@ const WORKS: Duration = Duration::from_millis(1200);
 /// computer can send a screen from the middle of that.
 const DRAWS: Duration = Duration::from_millis(300);
 /// The most keys to follow at once.
-const MOST: usize = 256;
+const MOST: usize = 512;
 
 /// What someone typed, on the screen before the other computer shows it.
 #[derive(Default)]
@@ -87,9 +90,11 @@ pub struct Ahead {
     /// Since when the program hides its cursor.
     hidden: Option<Instant>,
     pace: Pace,
+    /// How the program breaks the rows of a message.
+    flow: Flow,
     /// When the newest screen came.
     came: Option<Instant>,
-    picture: Option<Picture>,
+    picture: Option<Sheet>,
     /// The first key responsible for a visible change in the picture.
     guess: Option<Open>,
     /// When the picture is no longer true without a real screen that says so.
@@ -154,7 +159,7 @@ impl Ahead {
         }
         let place = spot.as_ref().and_then(Spot::place);
         let boxed = place.is_some_and(|place| place.sure && place.inserts != Some(false));
-        if boxed || spot::open_box(frame) {
+        if boxed {
             return Some(true);
         }
         spot::asks(&frame.rows).then_some(false)
@@ -213,13 +218,14 @@ impl Ahead {
             self.run += u32::from(!key.goes_on());
             if key == Key::Enter {
                 self.entered = line.then_some(self.sent);
-                let row = self.picture.as_ref().map(|picture| &picture.cells);
-                if spot::mutes(frame.rows.iter().chain(row)) {
+                let rows = self.picture.iter().flat_map(|picture| &picture.rows);
+                let rows = rows.map(|(_, cells)| cells);
+                if spot::mutes(frame.rows.iter().chain(rows)) {
                     self.prompt = None;
                 }
             }
         }
-        self.draw(now);
+        self.draw(frame, now);
     }
 
     /// A real screen arrived. `taken` is how many bytes of all `keys` so far
@@ -235,7 +241,7 @@ impl Ahead {
         self.shown = taken;
         self.came = Some(now);
         self.look(frame, now);
-        self.draw(now);
+        self.draw(frame, now);
     }
 
     /// A receipt with no new screen. Start the ordinary timeout, but never
@@ -261,7 +267,7 @@ impl Ahead {
     /// one that nothing shows yet waits for its echo as before.
     pub fn still(&mut self, frame: &Frame, taken: Option<u64>, now: Instant) {
         if self.answered(taken) {
-            self.draw(now);
+            self.draw(frame, now);
         }
         // Only a prompt that can have all keys counts as a new screen.
         let whole = self.ways.iter().any(|way| way.keys == self.open.len());
@@ -271,34 +277,39 @@ impl Ahead {
         }
     }
 
-    /// The same without a copy of the screen: the only row that differs.
-    pub fn line(&self, frame: &Frame, now: Instant) -> Option<Line<'_>> {
+    /// What differs from this screen, the newest real one.
+    pub fn edit(&self, frame: &Frame, now: Instant) -> Option<Edit<'_>> {
         let picture = self.picture.as_ref()?;
         let base = self.base.as_ref()?;
-        let same = |(a, b): (&Cell, &Cell)| a.text == b.text && !a.style.has(CellStyle::HIDDEN);
-        let row = frame.rows.get(picture.row)?;
-        let expected = self.shorter.as_ref().unwrap_or(&base.cells);
-        let real = frame.rows.len() == base.size.1
-            && row.len() == expected.len()
-            && row.iter().zip(expected).all(same);
-        if !real || self.until.is_some_and(|until| now >= until) {
+        if !self.stands(base, frame) || self.until.is_some_and(|until| now >= until) {
             return None;
         }
+        let (col, row) = picture.cursor;
         // An inverse-video caret is already in the predicted cells. During
         // a partial redraw the terminal may also report an earlier column.
         // A cursor on another row belongs to the real screen instead.
         if base.drawn
             && frame
                 .cursor
-                .is_some_and(|(_, y)| usize::from(y) != picture.row)
+                .is_some_and(|(_, y)| usize::from(y) != base.row)
         {
             return None;
         }
-        Some(Line {
-            row: picture.row,
-            cells: &picture.cells,
-            cursor: (!base.drawn).then_some((picture.col as u16, picture.row as u16)),
+        Some(Edit {
+            rows: &picture.rows,
+            cursor: (!base.drawn).then_some((col as u16, row as u16)),
         })
+    }
+
+    /// Whether this screen still has the row that the letters go into.
+    fn stands(&self, base: &Spot, frame: &Frame) -> bool {
+        let same = |(a, b): (&Cell, &Cell)| a.text == b.text && !a.style.has(CellStyle::HIDDEN);
+        let expected = self.shorter.as_ref().unwrap_or(&base.cells);
+        let row = frame.rows.get(base.row);
+        frame.rows.len() == base.size.1
+            && row.is_some_and(|row| {
+                row.len() == expected.len() && row.iter().zip(expected).all(same)
+            })
     }
 
     /// When the picture changes without a new screen, for example because a
@@ -317,6 +328,7 @@ impl Ahead {
             taken: self.taken,
             run: self.run + 1,
             pace: self.pace,
+            flow: self.flow,
             ..Self::default()
         };
         // What these keys do is not known any more, only that they come first.
@@ -359,11 +371,12 @@ impl Ahead {
     }
 }
 
-/// A row of the screen with what was typed.
+/// The screen with what was typed.
 #[derive(Clone, Copy, Debug)]
-pub struct Line<'a> {
-    pub row: usize,
-    pub cells: &'a [Cell],
+pub struct Edit<'a> {
+    /// The rows that differ, each with its number. A message that needs one
+    /// more moves the edge of its box too.
+    pub rows: &'a [(usize, Vec<Cell>)],
     /// The cursor of the whole screen.
     pub cursor: Option<(u16, u16)>,
 }
@@ -445,9 +458,15 @@ impl Ahead {
     }
 
     /// The cursor stands in the row of that prompt, behind it or in a command.
+    /// A long one can have more rows.
     fn beside_prompt(&self) -> bool {
-        let row = self.base.as_ref().zip(self.prompt.as_ref());
-        row.is_some_and(|(base, prompt)| base.cells.starts_with(prompt))
+        let Some((base, prompt)) = self.base.as_ref().zip(self.prompt.as_ref()) else {
+            return false;
+        };
+        let start = spot::letters(prompt);
+        let mut ways = self.ways.iter();
+        let long = |way: &Way| way.words.has_rows() && way.words.before.starts_with(&start);
+        base.cells.starts_with(prompt) || ways.any(long)
     }
 
     /// Whether that prompt is back after Enter and waits for a command. The
@@ -643,6 +662,12 @@ impl Ahead {
             self.asked = Some(enter.end);
             self.proven = None;
         }
+        if let Some(old) = &base {
+            self.flow.moved(old, &next);
+        }
+        if let [way] = self.ways.as_slice() {
+            self.flow.learn(&frame.rows, &next, &way.words);
+        }
         self.base = Some(next);
         self.open.drain(..used);
         for way in &mut self.ways {
@@ -731,8 +756,9 @@ impl Ahead {
                 break;
             }
             let effect = words.press(open.key(base), &base.area);
-            // Each program breaks a full row in its own way.
-            let full = base.place().is_none() && words.before.len() + 1 >= base.size.0;
+            // Only a shell surely goes on in the next row.
+            let full =
+                base.place().is_none() && !base.last && words.before.len() + 1 >= base.size.0;
             if (effect != Effect::Known || full) && steps.unsure.is_none() {
                 let words = words.clone();
                 steps.unsure = Some(Way { keys, words });
@@ -974,7 +1000,7 @@ impl Ahead {
     }
 
     /// Prepares the picture with everything that can be shown now.
-    fn draw(&mut self, now: Instant) {
+    fn draw(&mut self, frame: &Frame, now: Instant) {
         self.picture = None;
         self.guess = None;
         self.until = None;
@@ -991,20 +1017,58 @@ impl Ahead {
         {
             return;
         }
-        let Some(mut picture) = Picture::new(base, &way.words) else {
-            return;
-        };
+        // Up to the first key that can do anything, the words are known.
         let trusted = self.trusts(base);
         let mut words = way.words.clone();
-        let mut first = None;
-        for open in self.open.range(way.keys..) {
-            if open.wait_for_echo
-                || !trusted && self.proven != Some(open.run)
-                || words.press(open.key(base), &base.area) != Effect::Known
-                || !picture.press(open.key)
-            {
-                break;
+        let mut sent = false;
+        let open = self.open.range(way.keys..);
+        let known = open.clone().take_while(|open| {
+            if sent || open.wait_for_echo || !trusted && self.proven != Some(open.run) {
+                return false;
             }
+            // A message leaves its box. What comes next waits for the answer.
+            let sends = trusted && open.key(base) == Key::Enter && words.leaves();
+            match words.press(open.key(base), &base.area) {
+                Effect::Known => true,
+                Effect::Likely => {
+                    sent = sends;
+                    sends
+                }
+                Effect::Unknown => false,
+            }
+        });
+        let known = known.count();
+        let mut row = Picture::new(base, &way.words);
+        let press = |open: &&Open| row.as_mut().is_some_and(|row| row.press(open.key));
+        let mut shown = open.clone().take(known).take_while(press).count();
+        // Most letters change only their row.
+        let mut picture = row.map(Picture::finish);
+        if shown < known {
+            let mut words = way.words.clone();
+            for open in open.clone().take(known) {
+                words.press(open.key(base), &base.area);
+            }
+            let flow = match base.place() {
+                Some(_) => &self.flow,
+                None => &Flow::SHELL,
+            };
+            let sheet = match self.stands(base, frame) {
+                true if sent => Flow::sent(&frame.rows, base),
+                true => flow.sheet(&frame.rows, base, &way.words, &words),
+                false => None,
+            };
+            if let Some(sheet) = sheet {
+                picture = Some(sheet);
+                shown = known;
+            }
+        }
+        let Some(picture) = picture else {
+            return;
+        };
+        let mut words = way.words.clone();
+        let mut first = None;
+        for open in open.take(shown) {
+            words.press(open.key(base), &base.area);
             if words.equal(&way.words) {
                 // These keys took back what they did.
                 first = None;
@@ -1029,6 +1093,6 @@ impl Ahead {
         };
         let torn = self.torn.map(|since| since + DRAWS);
         self.until = until.into_iter().chain(torn).min();
-        self.picture = Some(picture.finish());
+        self.picture = Some(picture);
     }
 }

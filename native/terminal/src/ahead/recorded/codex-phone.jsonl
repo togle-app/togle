@@ -1,0 +1,668 @@
+{"looks":[{"background":[0,0,0],"foreground":[240,240,240],"selected":false,"text":""},{"background":[54,54,54],"foreground":[240,240,240],"selected":false,"style":{"background":"Direct","flags":5,"foreground":"Direct"},"text":""},{"background":[54,54,54],"foreground":[240,240,240],"selected":false,"style":{"background":"Direct","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[249,226,175],"selected":false,"style":{"background":"Default","flags":1,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[255,255,255],"selected":false,"text":""},{"background":[0,0,0],"foreground":[60,60,60],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[203,166,247],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[205,214,244],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[147,153,178],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[148,226,213],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[137,180,250],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[235,160,172],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[249,226,175],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[250,179,135],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[255,255,255],"selected":false,"style":{"background":"Default","flags":4,"foreground":"Default"},"text":""},{"background":[44,44,44],"foreground":[240,240,240],"selected":false,"style":{"background":"Direct","flags":0,"foreground":"Direct"},"text":""},{"background":[44,44,44],"foreground":[240,240,240],"selected":false,"style":{"background":"Direct","flags":1,"foreground":"Direct"},"text":""},{"background":[44,44,44],"foreground":[240,240,240],"selected":false,"style":{"background":"Direct","flags":4,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[246,226,183],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[150,150,150],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[171,223,167],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[240,240,240],"selected":false,"style":{"background":"Default","flags":1,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[196,167,103],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[128,128,128],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[166,227,161],"selected":false,"style":{"background":"Default","flags":0,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[250,179,135],"selected":false,"style":{"background":"Default","flags":1,"foreground":"Direct"},"text":""},{"background":[0,0,0],"foreground":[122,166,218],"selected":false,"style":{"background":"Default","flags":0,"foreground":{"Palette":12}},"text":""}],"name":"codex","size":[46,28]}
+{"cursor":[2,23],"rows":{"0":[["› ",1],["Why is the total wrong when a customer use… ",2]],"1":[["                                      by a    ",3]],"10":[["                                              ",4]],"11":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"12":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"13":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"14":[["                                              ",4]],"15":[["  Shall I go ahead with the test first? It    ",4]],"16":[["  takes one new file and does not change how  ",4]],"17":[["  the shop behaves until you approve the      ",4]],"18":[["  second step.                                ",4]],"19":[["                                              ",4]],"2":[["                                      test    ",3]],"20":[["  Worked for <1s • 10:49 AM                   ",14]],"21":[["                                              ",4]],"22":[["                                              ",15]],"23":[["›",16],[" ",15],["Ask Codex to do anything",17],["                    ",15]],"24":[["                                              ",15]],"25":[["  ",4],["fixture default",18],[" · ",19],["~/work",20],[" · ",19],["Why is the total",11],[" ",4]],"26":[["  ",4],["wrong when a customer uses a coupon?",11],["        ",4]],"27":[["  ",4],["←",21],[" for agents",19],["       ",4],["⚠ ",19],["1 warning",22],[" · ",19],["f2",21],[" to view",19],[" ",4]],"3":[["  ",4],["━━━━━━━━━━━━━━  ━━━━━━━━  ━━━━━━━  ━━━━━━━━━",5]],"4":[["   One line, no    12.00     12.00    yes     ",4]],"5":[["   coupon                                     ",4]],"6":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"7":[["   Discounted      7.50      9.00     not yet ",4]],"8":[["   line and                                   ",4]],"9":[["   coupon                                     ",4]]},"t":466.1}
+{"keys":"Z","t":42641.7}
+{"cursor":[3,23],"rows":{"23":[["›",16],[" Z                                           ",15]],"27":[["                     ",4],["⚠ ",19],["1 warning",22],[" · ",19],["f2",21],[" to view",19],[" ",4]]},"t":42643.7}
+{"keys":"e","t":42747.3}
+{"cursor":[4,23],"rows":{"23":[["›",16],[" Ze                                          ",15]]},"t":42751.7}
+{"keys":"b","t":42852.8}
+{"cursor":[5,23],"rows":{"23":[["›",16],[" Zeb                                         ",15]]},"t":42855.4}
+{"keys":"r","t":42955.6}
+{"cursor":[6,23],"rows":{"23":[["›",16],[" Zebr                                        ",15]]},"t":42959.9}
+{"keys":"a","t":43058.9}
+{"cursor":[7,23],"rows":{"23":[["›",16],[" Zebra                                       ",15]]},"t":43063.2}
+{"keys":" ","t":43162.0}
+{"cursor":[8,23],"rows":{},"t":43165.4}
+{"keys":"c","t":43266.9}
+{"cursor":[9,23],"rows":{"23":[["›",16],[" Zebra c                                     ",15]]},"t":43270.7}
+{"keys":"r","t":43369.0}
+{"cursor":[10,23],"rows":{"23":[["›",16],[" Zebra cr                                    ",15]]},"t":43371.5}
+{"keys":"o","t":43473.5}
+{"cursor":[11,23],"rows":{"23":[["›",16],[" Zebra cro                                   ",15]]},"t":43478.2}
+{"keys":"s","t":43578.2}
+{"cursor":[12,23],"rows":{"23":[["›",16],[" Zebra cros                                  ",15]]},"t":43581.1}
+{"keys":"s","t":43684.6}
+{"cursor":[13,23],"rows":{"23":[["›",16],[" Zebra cross                                 ",15]]},"t":43689.2}
+{"keys":"i","t":43784.9}
+{"cursor":[14,23],"rows":{"23":[["›",16],[" Zebra crossi                                ",15]]},"t":43788.4}
+{"keys":"n","t":43887.1}
+{"cursor":[15,23],"rows":{"23":[["›",16],[" Zebra crossin                               ",15]]},"t":43891.0}
+{"keys":"g","t":43989.4}
+{"cursor":[16,23],"rows":{"23":[["›",16],[" Zebra crossing                              ",15]]},"t":43993.1}
+{"keys":" ","t":44100.5}
+{"cursor":[17,23],"rows":{},"t":44105.0}
+{"keys":"n","t":44201.8}
+{"cursor":[18,23],"rows":{"23":[["›",16],[" Zebra crossing n                            ",15]]},"t":44206.2}
+{"keys":"e","t":44306.8}
+{"cursor":[19,23],"rows":{"23":[["›",16],[" Zebra crossing ne                           ",15]]},"t":44310.7}
+{"keys":"a","t":44407.6}
+{"cursor":[20,23],"rows":{"23":[["›",16],[" Zebra crossing nea                          ",15]]},"t":44412.1}
+{"keys":"r","t":44510.3}
+{"cursor":[21,23],"rows":{"23":[["›",16],[" Zebra crossing near                         ",15]]},"t":44514.5}
+{"keys":" ","t":44615.5}
+{"cursor":[22,23],"rows":{},"t":44618.7}
+{"keys":"t","t":44716.5}
+{"cursor":[23,23],"rows":{"23":[["›",16],[" Zebra crossing near t                       ",15]]},"t":44720.4}
+{"keys":"h","t":44817.6}
+{"cursor":[24,23],"rows":{"23":[["›",16],[" Zebra crossing near th                      ",15]]},"t":44821.2}
+{"keys":"e","t":44919.5}
+{"cursor":[25,23],"rows":{"23":[["›",16],[" Zebra crossing near the                     ",15]]},"t":44923.3}
+{"keys":" ","t":45022.8}
+{"cursor":[26,23],"rows":{},"t":45026.4}
+{"keys":"s","t":45125.8}
+{"cursor":[27,23],"rows":{"23":[["›",16],[" Zebra crossing near the s                   ",15]]},"t":45129.9}
+{"keys":"e","t":45230.3}
+{"cursor":[28,23],"rows":{"23":[["›",16],[" Zebra crossing near the se                  ",15]]},"t":45234.3}
+{"keys":"c","t":45335.4}
+{"cursor":[29,23],"rows":{"23":[["›",16],[" Zebra crossing near the sec                 ",15]]},"t":45339.4}
+{"keys":"o","t":45440.0}
+{"cursor":[30,23],"rows":{"23":[["›",16],[" Zebra crossing near the seco                ",15]]},"t":45443.7}
+{"keys":"n","t":45544.7}
+{"cursor":[31,23],"rows":{"23":[["›",16],[" Zebra crossing near the secon               ",15]]},"t":45546.1}
+{"keys":"d","t":45646.0}
+{"cursor":[32,23],"rows":{"23":[["›",16],[" Zebra crossing near the second              ",15]]},"t":45648.9}
+{"keys":" ","t":45749.3}
+{"cursor":[33,23],"rows":{},"t":45751.0}
+{"keys":"k","t":45854.3}
+{"cursor":[34,23],"rows":{"23":[["›",16],[" Zebra crossing near the second k            ",15]]},"t":45858.2}
+{"keys":"i","t":45955.9}
+{"cursor":[35,23],"rows":{"23":[["›",16],[" Zebra crossing near the second ki           ",15]]},"t":45958.9}
+{"keys":"t","t":46058.2}
+{"cursor":[36,23],"rows":{"23":[["›",16],[" Zebra crossing near the second kit          ",15]]},"t":46061.8}
+{"keys":"c","t":46161.9}
+{"cursor":[37,23],"rows":{"23":[["›",16],[" Zebra crossing near the second kitc         ",15]]},"t":46165.0}
+{"keys":"h","t":46268.2}
+{"cursor":[38,23],"rows":{"23":[["›",16],[" Zebra crossing near the second kitch        ",15]]},"t":46272.3}
+{"keys":"e","t":46368.6}
+{"cursor":[39,23],"rows":{"23":[["›",16],[" Zebra crossing near the second kitche       ",15]]},"t":46373.3}
+{"keys":"n","t":46471.2}
+{"cursor":[40,23],"rows":{"23":[["›",16],[" Zebra crossing near the second kitchen      ",15]]},"t":46473.2}
+{"keys":" ","t":46573.8}
+{"cursor":[41,23],"rows":{},"t":46574.9}
+{"keys":"n","t":46678.5}
+{"cursor":[42,23],"rows":{"23":[["›",16],[" Zebra crossing near the second kitchen n    ",15]]},"t":46680.9}
+{"keys":"e","t":46785.1}
+{"cursor":[43,23],"rows":{"23":[["›",16],[" Zebra crossing near the second kitchen ne   ",15]]},"t":46787.7}
+{"keys":"e","t":46891.0}
+{"cursor":[44,23],"rows":{"23":[["›",16],[" Zebra crossing near the second kitchen nee  ",15]]},"t":46893.2}
+{"keys":"d","t":46993.3}
+{"cursor":[2,23],"rows":{"1":[["                                      test    ",3]],"10":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"11":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"12":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"13":[["                                              ",4]],"14":[["  Shall I go ahead with the test first? It    ",4]],"15":[["  takes one new file and does not change how  ",4]],"16":[["  the shop behaves until you approve the      ",4]],"17":[["  second step.                                ",4]],"18":[["                                              ",4]],"19":[["  Worked for <1s • 10:49 AM                   ",14]],"2":[["  ",4],["━━━━━━━━━━━━━━  ━━━━━━━━  ━━━━━━━  ━━━━━━━━━",5]],"20":[["                                              ",4]],"21":[["                                              ",15]],"22":[["›",16],[" Zebra crossing near the second kitchen need ",15]],"23":[["                                              ",15]],"3":[["   One line, no    12.00     12.00    yes     ",4]],"4":[["   coupon                                     ",4]],"5":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"6":[["   Discounted      7.50      9.00     not yet ",4]],"7":[["   line and                                   ",4]],"8":[["   coupon                                     ",4]],"9":[["                                              ",4]]},"t":47006.6}
+{"keys":"s","t":47098.0}
+{"cursor":[7,23],"rows":{"22":[["›",16],[" Zebra crossing near the second kitchen      ",15]],"23":[["  needs                                       ",15]]},"t":47114.5}
+{"keys":" ","t":47199.2}
+{"cursor":[8,23],"rows":{},"t":47203.1}
+{"keys":"n","t":47306.7}
+{"cursor":[9,23],"rows":{"23":[["  needs n                                     ",15]]},"t":47310.5}
+{"keys":"e","t":47417.0}
+{"cursor":[10,23],"rows":{"23":[["  needs ne                                    ",15]]},"t":47421.8}
+{"keys":"w","t":47518.1}
+{"cursor":[11,23],"rows":{"23":[["  needs new                                   ",15]]},"t":47522.8}
+{"keys":" ","t":47622.1}
+{"cursor":[12,23],"rows":{},"t":47626.6}
+{"keys":"p","t":47722.6}
+{"cursor":[13,23],"rows":{"23":[["  needs new p                                 ",15]]},"t":47727.1}
+{"keys":"a","t":47828.2}
+{"cursor":[14,23],"rows":{"23":[["  needs new pa                                ",15]]},"t":47832.2}
+{"keys":"i","t":47931.6}
+{"cursor":[15,23],"rows":{"23":[["  needs new pai                               ",15]]},"t":47934.7}
+{"keys":"n","t":48042.9}
+{"cursor":[16,23],"rows":{"23":[["  needs new pain                              ",15]]},"t":48046.8}
+{"keys":"t","t":48147.2}
+{"cursor":[17,23],"rows":{"23":[["  needs new paint                             ",15]]},"t":48150.8}
+{"keys":" ","t":48253.2}
+{"cursor":[18,23],"rows":{},"t":48256.9}
+{"keys":"b","t":48357.6}
+{"cursor":[19,23],"rows":{"23":[["  needs new paint b                           ",15]]},"t":48361.7}
+{"keys":"e","t":48462.2}
+{"cursor":[20,23],"rows":{"23":[["  needs new paint be                          ",15]]},"t":48466.6}
+{"keys":"c","t":48563.5}
+{"cursor":[21,23],"rows":{"23":[["  needs new paint bec                         ",15]]},"t":48567.9}
+{"keys":"a","t":48668.8}
+{"cursor":[22,23],"rows":{"23":[["  needs new paint beca                        ",15]]},"t":48672.3}
+{"keys":"u","t":48769.7}
+{"cursor":[23,23],"rows":{"23":[["  needs new paint becau                       ",15]]},"t":48773.2}
+{"keys":"s","t":48870.5}
+{"cursor":[24,23],"rows":{"23":[["  needs new paint becaus                      ",15]]},"t":48873.8}
+{"keys":"e","t":48971.3}
+{"cursor":[25,23],"rows":{"23":[["  needs new paint because                     ",15]]},"t":48973.1}
+{"keys":" ","t":49071.4}
+{"cursor":[26,23],"rows":{},"t":49074.4}
+{"keys":"t","t":49176.8}
+{"cursor":[27,23],"rows":{"23":[["  needs new paint because t                   ",15]]},"t":49181.3}
+{"keys":"h","t":49281.7}
+{"cursor":[28,23],"rows":{"23":[["  needs new paint because th                  ",15]]},"t":49286.5}
+{"keys":"e","t":49382.3}
+{"cursor":[29,23],"rows":{"23":[["  needs new paint because the                 ",15]]},"t":49386.0}
+{"keys":" ","t":49483.2}
+{"cursor":[30,23],"rows":{},"t":49486.3}
+{"keys":"o","t":49591.4}
+{"cursor":[31,23],"rows":{"23":[["  needs new paint because the o               ",15]]},"t":49596.2}
+{"keys":"l","t":49698.3}
+{"cursor":[32,23],"rows":{"23":[["  needs new paint because the ol              ",15]]},"t":49701.8}
+{"keys":"d","t":49802.6}
+{"cursor":[33,23],"rows":{"23":[["  needs new paint because the old             ",15]]},"t":49806.5}
+{"keys":" ","t":49905.8}
+{"cursor":[34,23],"rows":{},"t":49910.3}
+{"keys":"m","t":50006.2}
+{"cursor":[35,23],"rows":{"23":[["  needs new paint because the old m           ",15]]},"t":50010.7}
+{"keys":"a","t":50108.6}
+{"cursor":[36,23],"rows":{"23":[["  needs new paint because the old ma          ",15]]},"t":50112.7}
+{"keys":"r","t":50209.9}
+{"cursor":[37,23],"rows":{"23":[["  needs new paint because the old mar         ",15]]},"t":50213.8}
+{"keys":"k","t":50313.7}
+{"cursor":[38,23],"rows":{"23":[["  needs new paint because the old mark        ",15]]},"t":50316.9}
+{"keys":"s","t":50417.5}
+{"cursor":[39,23],"rows":{"23":[["  needs new paint because the old marks       ",15]]},"t":50424.5}
+{"keys":" ","t":50519.0}
+{"cursor":[40,23],"rows":{},"t":50523.2}
+{"keys":"a","t":50624.3}
+{"cursor":[41,23],"rows":{"23":[["  needs new paint because the old marks a     ",15]]},"t":50630.3}
+{"keys":"r","t":50728.0}
+{"cursor":[42,23],"rows":{"23":[["  needs new paint because the old marks ar    ",15]]},"t":50732.6}
+{"keys":"e","t":50830.7}
+{"cursor":[43,23],"rows":{"23":[["  needs new paint because the old marks are   ",15]]},"t":50834.8}
+{"keys":" ","t":50932.1}
+{"cursor":[44,23],"rows":{},"t":50935.8}
+{"keys":"g","t":51035.1}
+{"cursor":[2,23],"rows":{"1":[["  ",4],["━━━━━━━━━━━━━━  ━━━━━━━━  ━━━━━━━  ━━━━━━━━━",5]],"10":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"11":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"12":[["                                              ",4]],"13":[["  Shall I go ahead with the test first? It    ",4]],"14":[["  takes one new file and does not change how  ",4]],"15":[["  the shop behaves until you approve the      ",4]],"16":[["  second step.                                ",4]],"17":[["                                              ",4]],"18":[["  Worked for <1s • 10:49 AM                   ",14]],"19":[["                                              ",4]],"2":[["   One line, no    12.00     12.00    yes     ",4]],"20":[["                                              ",15]],"21":[["›",16],[" Zebra crossing near the second kitchen      ",15]],"22":[["  needs new paint because the old marks are g ",15]],"23":[["                                              ",15]],"3":[["   coupon                                     ",4]],"4":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"5":[["   Discounted      7.50      9.00     not yet ",4]],"6":[["   line and                                   ",4]],"7":[["   coupon                                     ",4]],"8":[["                                              ",4]],"9":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]]},"t":51052.8}
+{"keys":"o","t":51139.8}
+{"cursor":[4,23],"rows":{"22":[["  needs new paint because the old marks are   ",15]],"23":[["  go                                          ",15]]},"t":51154.1}
+{"keys":"n","t":51249.0}
+{"cursor":[5,23],"rows":{"23":[["  gon                                         ",15]]},"t":51253.1}
+{"keys":"e","t":51350.3}
+{"cursor":[6,23],"rows":{"23":[["  gone                                        ",15]]},"t":51354.4}
+{"keys":" ","t":51454.9}
+{"cursor":[7,23],"rows":{},"t":51458.6}
+{"keys":"a","t":51556.9}
+{"cursor":[8,23],"rows":{"23":[["  gone a                                      ",15]]},"t":51560.7}
+{"keys":"n","t":51666.8}
+{"cursor":[9,23],"rows":{"23":[["  gone an                                     ",15]]},"t":51671.0}
+{"keys":"d","t":51769.2}
+{"cursor":[10,23],"rows":{"23":[["  gone and                                    ",15]]},"t":51773.1}
+{"keys":" ","t":51871.8}
+{"cursor":[11,23],"rows":{},"t":51876.3}
+{"keys":"d","t":51977.1}
+{"cursor":[12,23],"rows":{"23":[["  gone and d                                  ",15]]},"t":51980.9}
+{"keys":"r","t":52082.5}
+{"cursor":[13,23],"rows":{"23":[["  gone and dr                                 ",15]]},"t":52086.0}
+{"keys":"i","t":52187.7}
+{"cursor":[14,23],"rows":{"23":[["  gone and dri                                ",15]]},"t":52191.1}
+{"keys":"v","t":52290.5}
+{"cursor":[15,23],"rows":{"23":[["  gone and driv                               ",15]]},"t":52294.5}
+{"keys":"e","t":52392.7}
+{"cursor":[16,23],"rows":{"23":[["  gone and drive                              ",15]]},"t":52397.5}
+{"keys":"r","t":52499.0}
+{"cursor":[17,23],"rows":{"23":[["  gone and driver                             ",15]]},"t":52502.7}
+{"keys":"s","t":52603.8}
+{"cursor":[18,23],"rows":{"23":[["  gone and drivers                            ",15]]},"t":52608.3}
+{"keys":" ","t":52705.3}
+{"cursor":[19,23],"rows":{},"t":52707.7}
+{"keys":"d","t":52805.5}
+{"cursor":[20,23],"rows":{"23":[["  gone and drivers d                          ",15]]},"t":52807.9}
+{"keys":"o","t":52906.2}
+{"cursor":[21,23],"rows":{"23":[["  gone and drivers do                         ",15]]},"t":52907.8}
+{"keys":" ","t":53011.3}
+{"cursor":[22,23],"rows":{},"t":53014.7}
+{"keys":"n","t":53113.3}
+{"cursor":[23,23],"rows":{"23":[["  gone and drivers do n                       ",15]]},"t":53117.3}
+{"keys":"o","t":53213.8}
+{"cursor":[24,23],"rows":{"23":[["  gone and drivers do no                      ",15]]},"t":53217.7}
+{"keys":"t","t":53314.0}
+{"cursor":[25,23],"rows":{"23":[["  gone and drivers do not                     ",15]]},"t":53318.3}
+{"keys":" ","t":53419.6}
+{"cursor":[26,23],"rows":{},"t":53424.3}
+{"keys":"s","t":53521.7}
+{"cursor":[27,23],"rows":{"23":[["  gone and drivers do not s                   ",15]]},"t":53526.2}
+{"keys":"e","t":53630.3}
+{"cursor":[28,23],"rows":{"23":[["  gone and drivers do not se                  ",15]]},"t":53633.9}
+{"keys":"e","t":53735.6}
+{"cursor":[29,23],"rows":{"23":[["  gone and drivers do not see                 ",15]]},"t":53739.9}
+{"keys":" ","t":53843.9}
+{"cursor":[30,23],"rows":{},"t":53848.4}
+{"keys":"i","t":53946.7}
+{"cursor":[31,23],"rows":{"23":[["  gone and drivers do not see i               ",15]]},"t":53950.0}
+{"keys":"t","t":54049.1}
+{"cursor":[32,23],"rows":{"23":[["  gone and drivers do not see it              ",15]]},"t":54053.1}
+{"keys":" ","t":54149.9}
+{"cursor":[33,23],"rows":{},"t":54154.2}
+{"keys":"a","t":54259.8}
+{"cursor":[34,23],"rows":{"23":[["  gone and drivers do not see it a            ",15]]},"t":54263.5}
+{"keys":"n","t":54363.2}
+{"cursor":[35,23],"rows":{"23":[["  gone and drivers do not see it an           ",15]]},"t":54368.7}
+{"keys":"y","t":54466.1}
+{"cursor":[36,23],"rows":{"23":[["  gone and drivers do not see it any          ",15]]},"t":54469.5}
+{"keys":" ","t":54568.2}
+{"cursor":[37,23],"rows":{},"t":54572.6}
+{"keys":"m","t":54676.8}
+{"cursor":[38,23],"rows":{"23":[["  gone and drivers do not see it any m        ",15]]},"t":54680.2}
+{"keys":"o","t":54777.2}
+{"cursor":[39,23],"rows":{"23":[["  gone and drivers do not see it any mo       ",15]]},"t":54781.2}
+{"keys":"r","t":54883.8}
+{"cursor":[40,23],"rows":{"23":[["  gone and drivers do not see it any mor      ",15]]},"t":54886.4}
+{"keys":"e","t":54986.5}
+{"cursor":[41,23],"rows":{"23":[["  gone and drivers do not see it any more     ",15]]},"t":54989.4}
+{"keys":" ","t":55689.8}
+{"cursor":[42,23],"rows":{},"t":55693.9}
+{"keys":"s","t":55735.8}
+{"cursor":[43,23],"rows":{"23":[["  gone and drivers do not see it any more s   ",15]]},"t":55739.5}
+{"keys":"o","t":55783.5}
+{"cursor":[44,23],"rows":{"23":[["  gone and drivers do not see it any more so  ",15]]},"t":55787.7}
+{"keys":" ","t":55831.6}
+{"cursor":[2,23],"rows":{"1":[["   One line, no    12.00     12.00    yes     ",4]],"10":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"11":[["                                              ",4]],"12":[["  Shall I go ahead with the test first? It    ",4]],"13":[["  takes one new file and does not change how  ",4]],"14":[["  the shop behaves until you approve the      ",4]],"15":[["  second step.                                ",4]],"16":[["                                              ",4]],"17":[["  Worked for <1s • 10:49 AM                   ",14]],"18":[["                                              ",4]],"19":[["                                              ",15]],"2":[["   coupon                                     ",4]],"20":[["›",16],[" Zebra crossing near the second kitchen      ",15]],"21":[["  needs new paint because the old marks are   ",15]],"22":[["  gone and drivers do not see it any more so  ",15]],"23":[["                                              ",15]],"3":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"4":[["   Discounted      7.50      9.00     not yet ",4]],"5":[["   line and                                   ",4]],"6":[["   coupon                                     ",4]],"7":[["                                              ",4]],"8":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"9":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]]},"t":55848.6}
+{"keys":"p","t":55877.6}
+{"cursor":[3,23],"rows":{"23":[["  p                                           ",15]]},"t":55892.2}
+{"keys":"l","t":55919.6}
+{"cursor":[4,23],"rows":{"23":[["  pl                                          ",15]]},"t":55923.2}
+{"keys":"e","t":55967.2}
+{"cursor":[5,23],"rows":{"23":[["  ple                                         ",15]]},"t":55970.3}
+{"keys":"a","t":56019.4}
+{"cursor":[6,23],"rows":{"23":[["  plea                                        ",15]]},"t":56023.9}
+{"keys":"s","t":56065.5}
+{"cursor":[7,23],"rows":{"23":[["  pleas                                       ",15]]},"t":56069.0}
+{"keys":"e","t":56106.7}
+{"cursor":[8,23],"rows":{"23":[["  please                                      ",15]]},"t":56110.3}
+{"keys":" ","t":56153.5}
+{"cursor":[9,23],"rows":{},"t":56157.2}
+{"keys":"t","t":56200.5}
+{"cursor":[10,23],"rows":{"23":[["  please t                                    ",15]]},"t":56204.4}
+{"keys":"e","t":56244.3}
+{"cursor":[11,23],"rows":{"23":[["  please te                                   ",15]]},"t":56248.1}
+{"keys":"l","t":56289.9}
+{"cursor":[12,23],"rows":{"23":[["  please tel                                  ",15]]},"t":56294.7}
+{"keys":"l","t":56335.4}
+{"cursor":[13,23],"rows":{"23":[["  please tell                                 ",15]]},"t":56339.9}
+{"keys":" ","t":56382.8}
+{"cursor":[14,23],"rows":{},"t":56386.6}
+{"keys":"t","t":56427.0}
+{"cursor":[15,23],"rows":{"23":[["  please tell t                               ",15]]},"t":56431.5}
+{"keys":"h","t":56467.5}
+{"cursor":[16,23],"rows":{"23":[["  please tell th                              ",15]]},"t":56472.3}
+{"keys":"e","t":56515.8}
+{"cursor":[17,23],"rows":{"23":[["  please tell the                             ",15]]},"t":56517.7}
+{"keys":" ","t":56557.5}
+{"cursor":[18,23],"rows":{},"t":56561.1}
+{"keys":"c","t":56598.8}
+{"cursor":[19,23],"rows":{"23":[["  please tell the c                           ",15]]},"t":56600.7}
+{"keys":"r","t":56645.4}
+{"cursor":[20,23],"rows":{"23":[["  please tell the cr                          ",15]]},"t":56647.9}
+{"keys":"e","t":56686.6}
+{"cursor":[21,23],"rows":{"23":[["  please tell the cre                         ",15]]},"t":56690.3}
+{"keys":"w","t":56732.6}
+{"cursor":[22,23],"rows":{"23":[["  please tell the crew                        ",15]]},"t":56737.1}
+{"keys":" ","t":56781.4}
+{"cursor":[23,23],"rows":{},"t":56784.9}
+{"keys":"a","t":56829.0}
+{"cursor":[24,23],"rows":{"23":[["  please tell the crew a                      ",15]]},"t":56830.7}
+{"keys":"b","t":56870.0}
+{"cursor":[25,23],"rows":{"23":[["  please tell the crew ab                     ",15]]},"t":56874.0}
+{"keys":"o","t":56918.9}
+{"cursor":[26,23],"rows":{"23":[["  please tell the crew abo                    ",15]]},"t":56922.6}
+{"keys":"u","t":56967.0}
+{"cursor":[27,23],"rows":{"23":[["  please tell the crew abou                   ",15]]},"t":56970.2}
+{"keys":"t","t":57012.6}
+{"cursor":[28,23],"rows":{"23":[["  please tell the crew about                  ",15]]},"t":57013.4}
+{"keys":" ","t":57056.4}
+{"cursor":[29,23],"rows":{},"t":57059.5}
+{"keys":"i","t":57098.6}
+{"cursor":[30,23],"rows":{"23":[["  please tell the crew about i                ",15]]},"t":57102.6}
+{"keys":"t","t":57139.4}
+{"cursor":[31,23],"rows":{"23":[["  please tell the crew about it               ",15]]},"t":57143.0}
+{"keys":" ","t":57186.5}
+{"cursor":[32,23],"rows":{},"t":57191.3}
+{"keys":"b","t":57232.6}
+{"cursor":[33,23],"rows":{"23":[["  please tell the crew about it b             ",15]]},"t":57235.9}
+{"keys":"e","t":57282.9}
+{"cursor":[34,23],"rows":{"23":[["  please tell the crew about it be            ",15]]},"t":57286.8}
+{"keys":"f","t":57328.2}
+{"cursor":[35,23],"rows":{"23":[["  please tell the crew about it bef           ",15]]},"t":57333.1}
+{"keys":"o","t":57371.8}
+{"cursor":[36,23],"rows":{"23":[["  please tell the crew about it befo          ",15]]},"t":57375.9}
+{"keys":"r","t":57419.2}
+{"cursor":[37,23],"rows":{"23":[["  please tell the crew about it befor         ",15]]},"t":57423.7}
+{"keys":"e","t":57464.6}
+{"cursor":[38,23],"rows":{"23":[["  please tell the crew about it before        ",15]]},"t":57469.0}
+{"keys":" ","t":57508.7}
+{"cursor":[39,23],"rows":{},"t":57510.7}
+{"keys":"t","t":57551.4}
+{"cursor":[40,23],"rows":{"23":[["  please tell the crew about it before t      ",15]]},"t":57554.2}
+{"keys":"h","t":57597.4}
+{"cursor":[41,23],"rows":{"23":[["  please tell the crew about it before th     ",15]]},"t":57599.7}
+{"keys":"e","t":57638.5}
+{"cursor":[42,23],"rows":{"23":[["  please tell the crew about it before the    ",15]]},"t":57641.3}
+{"keys":" ","t":57684.2}
+{"cursor":[43,23],"rows":{},"t":57687.0}
+{"keys":"w","t":57727.0}
+{"cursor":[44,23],"rows":{"23":[["  please tell the crew about it before the w  ",15]]},"t":57729.6}
+{"keys":"e","t":57774.1}
+{"cursor":[2,23],"rows":{"1":[["   coupon                                     ",4]],"10":[["                                              ",4]],"11":[["  Shall I go ahead with the test first? It    ",4]],"12":[["  takes one new file and does not change how  ",4]],"13":[["  the shop behaves until you approve the      ",4]],"14":[["  second step.                                ",4]],"15":[["                                              ",4]],"16":[["  Worked for <1s • 10:49 AM                   ",14]],"17":[["                                              ",4]],"18":[["                                              ",15]],"19":[["›",16],[" Zebra crossing near the second kitchen      ",15]],"2":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"20":[["  needs new paint because the old marks are   ",15]],"21":[["  gone and drivers do not see it any more so  ",15]],"22":[["  please tell the crew about it before the we ",15]],"23":[["                                              ",15]],"3":[["   Discounted      7.50      9.00     not yet ",4]],"4":[["   line and                                   ",4]],"5":[["   coupon                                     ",4]],"6":[["                                              ",4]],"7":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"8":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"9":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]]},"t":57789.7}
+{"keys":"e","t":57820.7}
+{"cursor":[5,23],"rows":{"22":[["  please tell the crew about it before the    ",15]],"23":[["  wee                                         ",15]]},"t":57837.2}
+{"keys":"k","t":57866.5}
+{"cursor":[6,23],"rows":{"23":[["  week                                        ",15]]},"t":57869.3}
+{"keys":"e","t":57906.7}
+{"keys":"n","t":57947.2}
+{"cursor":[8,23],"rows":{"23":[["  weeken                                      ",15]]},"t":57948.4}
+{"keys":"d","t":57991.1}
+{"cursor":[9,23],"rows":{"23":[["  weekend                                     ",15]]},"t":57993.9}
+{"keys":" ","t":58040.1}
+{"cursor":[10,23],"rows":{},"t":58042.3}
+{"keys":"s","t":58083.9}
+{"cursor":[11,23],"rows":{"23":[["  weekend s                                   ",15]]},"t":58086.9}
+{"keys":"t","t":58127.0}
+{"cursor":[12,23],"rows":{"23":[["  weekend st                                  ",15]]},"t":58130.2}
+{"keys":"a","t":58172.6}
+{"cursor":[13,23],"rows":{"23":[["  weekend sta                                 ",15]]},"t":58175.8}
+{"keys":"r","t":58217.3}
+{"cursor":[14,23],"rows":{"23":[["  weekend star                                ",15]]},"t":58221.0}
+{"keys":"t","t":58267.7}
+{"cursor":[15,23],"rows":{"23":[["  weekend start                               ",15]]},"t":58271.1}
+{"keys":"s","t":58314.5}
+{"cursor":[16,23],"rows":{"23":[["  weekend starts                              ",15]]},"t":58317.9}
+{"keys":"","t":59165.4}
+{"cursor":[15,23],"rows":{"23":[["  weekend start                               ",15]]},"t":59170.8}
+{"keys":"","t":59270.2}
+{"cursor":[14,23],"rows":{"23":[["  weekend star                                ",15]]},"t":59274.9}
+{"keys":"","t":59370.6}
+{"cursor":[13,23],"rows":{"23":[["  weekend sta                                 ",15]]},"t":59374.9}
+{"keys":"","t":59478.0}
+{"cursor":[12,23],"rows":{"23":[["  weekend st                                  ",15]]},"t":59482.0}
+{"keys":"","t":59584.1}
+{"cursor":[11,23],"rows":{"23":[["  weekend s                                   ",15]]},"t":59589.3}
+{"keys":"","t":59685.2}
+{"cursor":[10,23],"rows":{"23":[["  weekend                                     ",15]]},"t":59689.2}
+{"keys":"","t":59981.7}
+{"cursor":[9,23],"rows":{},"t":60000.1}
+{"keys":"","t":60082.4}
+{"cursor":[8,23],"rows":{"23":[["  weeken                                      ",15]]},"t":60085.3}
+{"keys":"","t":60185.2}
+{"cursor":[7,23],"rows":{"23":[["  weeke                                       ",15]]},"t":60188.2}
+{"keys":"","t":60288.9}
+{"cursor":[6,23],"rows":{"23":[["  week                                        ",15]]},"t":60291.5}
+{"keys":"","t":60399.0}
+{"cursor":[5,23],"rows":{"23":[["  wee                                         ",15]]},"t":60401.5}
+{"keys":"","t":60507.4}
+{"cursor":[2,23],"rows":{"22":[["  please tell the crew about it before the we ",15]],"23":[["                                              ",15]]},"t":60510.9}
+{"keys":"monday ","t":61220.2}
+{"cursor":[40,23],"rows":{"1":[["   One line, no    12.00     12.00    yes     ",4]],"10":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"11":[["                                              ",4]],"12":[["  Shall I go ahead with the test first? It    ",4]],"13":[["  takes one new file and does not change how  ",4]],"14":[["  the shop behaves until you approve the      ",4]],"15":[["  second step.                                ",4]],"16":[["                                              ",4]],"17":[["  Worked for <1s • 10:49 AM                   ",14]],"18":[["                                              ",4]],"19":[["                                              ",15]],"2":[["   coupon                                     ",4]],"20":[["›",16],[" Zebra crossing near the second kitchen      ",15]],"21":[["  needs new paint because the old marks are   ",15]],"22":[["  gone and drivers do not see it any more so  ",15]],"23":[["  please tell the crew about it before t      ",15]],"3":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"4":[["   Discounted      7.50      9.00     not yet ",4]],"5":[["   line and                                   ",4]],"6":[["   coupon                                     ",4]],"7":[["                                              ",4]],"8":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"9":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]]},"t":61225.9}
+{"cursor":[10,23],"rows":{"1":[["   coupon                                     ",4]],"10":[["                                              ",4]],"11":[["  Shall I go ahead with the test first? It    ",4]],"12":[["  takes one new file and does not change how  ",4]],"13":[["  the shop behaves until you approve the      ",4]],"14":[["  second step.                                ",4]],"15":[["                                              ",4]],"16":[["  Worked for <1s • 10:49 AM                   ",14]],"17":[["                                              ",4]],"18":[["                                              ",15]],"19":[["›",16],[" Zebra crossing near the second kitchen      ",15]],"2":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"20":[["  needs new paint because the old marks are   ",15]],"21":[["  gone and drivers do not see it any more so  ",15]],"22":[["  please tell the crew about it before        ",15]],"23":[["  tmonday                                     ",15]],"3":[["   Discounted      7.50      9.00     not yet ",4]],"4":[["   line and                                   ",4]],"5":[["   coupon                                     ",4]],"6":[["                                              ",4]],"7":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"8":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"9":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]]},"t":61244.2}
+{"keys":"\u001b\r","t":61827.9}
+{"cursor":[2,23],"rows":{"1":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"10":[["  Shall I go ahead with the test first? It    ",4]],"11":[["  takes one new file and does not change how  ",4]],"12":[["  the shop behaves until you approve the      ",4]],"13":[["  second step.                                ",4]],"14":[["                                              ",4]],"15":[["  Worked for <1s • 10:49 AM                   ",14]],"16":[["                                              ",4]],"17":[["                                              ",15]],"18":[["›",16],[" Zebra crossing near the second kitchen      ",15]],"19":[["  needs new paint because the old marks are   ",15]],"2":[["   Discounted      7.50      9.00     not yet ",4]],"20":[["  gone and drivers do not see it any more so  ",15]],"21":[["  please tell the crew about it before        ",15]],"22":[["  tmonday                                     ",15]],"23":[["                                              ",15]],"3":[["   line and                                   ",4]],"4":[["   coupon                                     ",4]],"5":[["                                              ",4]],"6":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"7":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"8":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"9":[["                                              ",4]]},"t":61832.1}
+{"keys":"S","t":62030.4}
+{"cursor":[3,23],"rows":{"23":[["  S                                           ",15]]},"t":62033.8}
+{"keys":"e","t":62131.2}
+{"cursor":[4,23],"rows":{"23":[["  Se                                          ",15]]},"t":62133.7}
+{"keys":"c","t":62232.2}
+{"cursor":[5,23],"rows":{"23":[["  Sec                                         ",15]]},"t":62234.7}
+{"keys":"o","t":62334.6}
+{"cursor":[6,23],"rows":{"23":[["  Seco                                        ",15]]},"t":62337.2}
+{"keys":"n","t":62438.8}
+{"cursor":[7,23],"rows":{"23":[["  Secon                                       ",15]]},"t":62441.0}
+{"keys":"d","t":62539.2}
+{"cursor":[8,23],"rows":{"23":[["  Second                                      ",15]]},"t":62542.8}
+{"keys":" ","t":62644.1}
+{"cursor":[9,23],"rows":{},"t":62647.8}
+{"keys":"r","t":62749.3}
+{"cursor":[10,23],"rows":{"23":[["  Second r                                    ",15]]},"t":62752.7}
+{"keys":"o","t":62852.6}
+{"cursor":[11,23],"rows":{"23":[["  Second ro                                   ",15]]},"t":62855.9}
+{"keys":"w","t":62956.5}
+{"cursor":[12,23],"rows":{"23":[["  Second row                                  ",15]]},"t":62958.9}
+{"keys":" ","t":63057.2}
+{"cursor":[13,23],"rows":{},"t":63060.0}
+{"keys":"h","t":63160.7}
+{"cursor":[14,23],"rows":{"23":[["  Second row h                                ",15]]},"t":63163.5}
+{"keys":"e","t":63263.1}
+{"cursor":[15,23],"rows":{"23":[["  Second row he                               ",15]]},"t":63265.8}
+{"keys":"r","t":63372.4}
+{"cursor":[16,23],"rows":{"23":[["  Second row her                              ",15]]},"t":63374.9}
+{"keys":"e","t":63473.3}
+{"cursor":[17,23],"rows":{"23":[["  Second row here                             ",15]]},"t":63476.3}
+{"keys":"\u001b[200~ pasted words that come from another app in one single go ok\u001b[201~","t":64081.7}
+{"cursor":[33,23],"rows":{"1":[["   Discounted      7.50      9.00     not yet ",4]],"10":[["  takes one new file and does not change how  ",4]],"11":[["  the shop behaves until you approve the      ",4]],"12":[["  second step.                                ",4]],"13":[["                                              ",4]],"14":[["  Worked for <1s • 10:49 AM                   ",14]],"15":[["                                              ",4]],"16":[["                                              ",15]],"17":[["›",16],[" Zebra crossing near the second kitchen      ",15]],"18":[["  needs new paint because the old marks are   ",15]],"19":[["  gone and drivers do not see it any more so  ",15]],"2":[["   line and                                   ",4]],"20":[["  please tell the crew about it before        ",15]],"21":[["  tmonday                                     ",15]],"22":[["  Second row here pasted words that come from ",15]],"23":[["  another app in one single go ok             ",15]],"3":[["   coupon                                     ",4]],"4":[["                                              ",4]],"5":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"6":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"7":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"8":[["                                              ",4]],"9":[["  Shall I go ahead with the test first? It    ",4]]},"t":64085.7}
+{"keys":" ","t":64790.3}
+{"cursor":[34,23],"rows":{},"t":64793.6}
+{"keys":"a","t":64894.8}
+{"cursor":[35,23],"rows":{"23":[["  another app in one single go ok a           ",15]]},"t":64898.3}
+{"keys":"n","t":65005.2}
+{"cursor":[36,23],"rows":{"23":[["  another app in one single go ok an          ",15]]},"t":65008.9}
+{"keys":"d","t":65115.1}
+{"cursor":[37,23],"rows":{"23":[["  another app in one single go ok and         ",15]]},"t":65117.8}
+{"keys":" ","t":65219.5}
+{"cursor":[38,23],"rows":{},"t":65222.4}
+{"keys":"t","t":65321.0}
+{"cursor":[39,23],"rows":{"23":[["  another app in one single go ok and t       ",15]]},"t":65323.7}
+{"keys":"h","t":65421.9}
+{"cursor":[40,23],"rows":{"23":[["  another app in one single go ok and th      ",15]]},"t":65425.4}
+{"keys":"e","t":65522.9}
+{"cursor":[41,23],"rows":{"23":[["  another app in one single go ok and the     ",15]]},"t":65526.2}
+{"keys":"n","t":65628.7}
+{"cursor":[42,23],"rows":{"23":[["  another app in one single go ok and then    ",15]]},"t":65631.3}
+{"keys":"\u0017","t":66232.4}
+{"cursor":[38,23],"rows":{"23":[["  another app in one single go ok and         ",15]]},"t":66235.4}
+{"keys":"m","t":66539.9}
+{"cursor":[39,23],"rows":{"23":[["  another app in one single go ok and m       ",15]]},"t":66542.7}
+{"keys":"o","t":66641.0}
+{"cursor":[40,23],"rows":{"23":[["  another app in one single go ok and mo      ",15]]},"t":66643.7}
+{"keys":"r","t":66747.5}
+{"cursor":[41,23],"rows":{"23":[["  another app in one single go ok and mor     ",15]]},"t":66749.9}
+{"keys":"e","t":66851.7}
+{"cursor":[42,23],"rows":{"23":[["  another app in one single go ok and more    ",15]]},"t":66854.2}
+{"keys":"","t":67457.8}
+{"cursor":[41,23],"rows":{"23":[["  another app in one single go ok and mor     ",15]]},"t":67460.7}
+{"keys":"","t":67492.3}
+{"cursor":[40,23],"rows":{"23":[["  another app in one single go ok and mo      ",15]]},"t":67495.1}
+{"keys":"","t":67528.2}
+{"cursor":[39,23],"rows":{"23":[["  another app in one single go ok and m       ",15]]},"t":67530.7}
+{"keys":"","t":67563.6}
+{"cursor":[38,23],"rows":{"23":[["  another app in one single go ok and         ",15]]},"t":67566.3}
+{"keys":"","t":67600.3}
+{"cursor":[37,23],"rows":{},"t":67603.2}
+{"keys":"","t":67633.6}
+{"cursor":[36,23],"rows":{"23":[["  another app in one single go ok an          ",15]]},"t":67636.5}
+{"keys":"","t":67667.3}
+{"cursor":[35,23],"rows":{"23":[["  another app in one single go ok a           ",15]]},"t":67670.1}
+{"keys":"","t":67700.6}
+{"cursor":[34,23],"rows":{"23":[["  another app in one single go ok             ",15]]},"t":67703.4}
+{"keys":"","t":67735.6}
+{"cursor":[33,23],"rows":{},"t":67738.4}
+{"keys":"","t":67769.8}
+{"cursor":[32,23],"rows":{"23":[["  another app in one single go o              ",15]]},"t":67772.1}
+{"keys":"","t":67804.1}
+{"cursor":[31,23],"rows":{"23":[["  another app in one single go                ",15]]},"t":67807.0}
+{"keys":"","t":67838.3}
+{"cursor":[30,23],"rows":{},"t":67841.2}
+{"keys":"","t":67871.8}
+{"cursor":[29,23],"rows":{"23":[["  another app in one single g                 ",15]]},"t":67874.6}
+{"keys":"","t":67905.1}
+{"cursor":[28,23],"rows":{"23":[["  another app in one single                   ",15]]},"t":67907.4}
+{"keys":"","t":67940.1}
+{"cursor":[27,23],"rows":{},"t":67942.7}
+{"keys":"","t":67973.2}
+{"cursor":[26,23],"rows":{"23":[["  another app in one singl                    ",15]]},"t":67976.3}
+{"keys":"","t":68007.1}
+{"cursor":[25,23],"rows":{"23":[["  another app in one sing                     ",15]]},"t":68010.0}
+{"keys":"","t":68042.5}
+{"cursor":[24,23],"rows":{"23":[["  another app in one sin                      ",15]]},"t":68045.3}
+{"keys":"","t":68078.2}
+{"cursor":[23,23],"rows":{"23":[["  another app in one si                       ",15]]},"t":68080.4}
+{"keys":"","t":68113.5}
+{"cursor":[22,23],"rows":{"23":[["  another app in one s                        ",15]]},"t":68116.4}
+{"keys":"","t":68148.0}
+{"cursor":[21,23],"rows":{"23":[["  another app in one                          ",15]]},"t":68150.4}
+{"keys":"","t":68181.4}
+{"cursor":[20,23],"rows":{},"t":68184.5}
+{"keys":"","t":68214.6}
+{"cursor":[19,23],"rows":{"23":[["  another app in on                           ",15]]},"t":68217.2}
+{"keys":"","t":68249.3}
+{"cursor":[18,23],"rows":{"23":[["  another app in o                            ",15]]},"t":68252.2}
+{"keys":"","t":68282.3}
+{"cursor":[17,23],"rows":{"23":[["  another app in                              ",15]]},"t":68284.8}
+{"keys":"","t":68317.2}
+{"cursor":[16,23],"rows":{},"t":68320.1}
+{"keys":"","t":68350.9}
+{"cursor":[15,23],"rows":{"23":[["  another app i                               ",15]]},"t":68353.3}
+{"keys":"","t":68384.4}
+{"cursor":[14,23],"rows":{"23":[["  another app                                 ",15]]},"t":68387.2}
+{"keys":"","t":68418.5}
+{"cursor":[13,23],"rows":{},"t":68421.3}
+{"keys":"","t":68456.1}
+{"cursor":[12,23],"rows":{"23":[["  another ap                                  ",15]]},"t":68459.0}
+{"keys":"","t":68489.4}
+{"cursor":[11,23],"rows":{"23":[["  another a                                   ",15]]},"t":68492.4}
+{"keys":"","t":68523.2}
+{"cursor":[10,23],"rows":{"23":[["  another                                     ",15]]},"t":68525.8}
+{"keys":"","t":68557.2}
+{"cursor":[9,23],"rows":{},"t":68559.6}
+{"keys":"","t":68592.2}
+{"cursor":[8,23],"rows":{"23":[["  anothe                                      ",15]]},"t":68595.0}
+{"keys":"","t":68625.5}
+{"cursor":[7,23],"rows":{"23":[["  anoth                                       ",15]]},"t":68628.2}
+{"keys":"","t":68659.5}
+{"cursor":[6,23],"rows":{"23":[["  anot                                        ",15]]},"t":68662.3}
+{"keys":"","t":68692.8}
+{"cursor":[5,23],"rows":{"23":[["  ano                                         ",15]]},"t":68695.5}
+{"keys":"","t":68729.0}
+{"cursor":[4,23],"rows":{"23":[["  an                                          ",15]]},"t":68731.2}
+{"keys":"","t":68764.9}
+{"cursor":[3,23],"rows":{"23":[["  a                                           ",15]]},"t":68767.8}
+{"keys":"","t":68798.5}
+{"cursor":[3,23],"rows":{"23":[["                                              ",15]]},"t":68801.4}
+{"keys":"\u001b[D","t":69539.9}
+{"cursor":[2,23],"rows":{},"t":69542.8}
+{"keys":"\u001b[D","t":69647.0}
+{"cursor":[44,22],"rows":{},"t":69649.9}
+{"keys":"\u001b[D","t":69752.3}
+{"cursor":[43,22],"rows":{},"t":69755.7}
+{"keys":"\u001b[D","t":69855.6}
+{"cursor":[42,22],"rows":{},"t":69856.6}
+{"keys":"\u001b[D","t":69964.0}
+{"cursor":[41,22],"rows":{},"t":69966.8}
+{"keys":"a","t":70065.9}
+{"cursor":[3,23],"rows":{"22":[["  Second row here pasted words that come      ",15]],"23":[["  afrom                                       ",15]]},"t":70082.6}
+{"keys":"b","t":70169.9}
+{"cursor":[4,23],"rows":{"23":[["  abfrom                                      ",15]]},"t":70185.1}
+{"keys":"c","t":70273.9}
+{"cursor":[5,23],"rows":{"23":[["  abcfrom                                     ",15]]},"t":70290.3}
+{"keys":"\u0005","t":70383.7}
+{"cursor":[10,23],"rows":{},"t":70384.5}
+{"keys":" ","t":70686.2}
+{"cursor":[11,23],"rows":{},"t":70689.0}
+{"keys":"e","t":70788.7}
+{"cursor":[12,23],"rows":{"23":[["  abcfrom  e                                  ",15]]},"t":70791.6}
+{"keys":"n","t":70892.1}
+{"cursor":[13,23],"rows":{"23":[["  abcfrom  en                                 ",15]]},"t":70894.3}
+{"keys":"d","t":70996.4}
+{"cursor":[14,23],"rows":{"23":[["  abcfrom  end                                ",15]]},"t":70999.0}
+{"keys":" ","t":71100.6}
+{"cursor":[15,23],"rows":{},"t":71103.4}
+{"keys":" ","t":71200.7}
+{"cursor":[16,23],"rows":{},"t":71203.8}
+{"keys":"o","t":71302.4}
+{"cursor":[17,23],"rows":{"23":[["  abcfrom  end  o                             ",15]]},"t":71305.0}
+{"keys":"f","t":71406.8}
+{"cursor":[18,23],"rows":{"23":[["  abcfrom  end  of                            ",15]]},"t":71409.6}
+{"keys":" ","t":71508.4}
+{"cursor":[19,23],"rows":{},"t":71510.6}
+{"keys":"i","t":71616.8}
+{"cursor":[20,23],"rows":{"23":[["  abcfrom  end  of i                          ",15]]},"t":71619.4}
+{"keys":"t","t":71725.1}
+{"cursor":[21,23],"rows":{"23":[["  abcfrom  end  of it                         ",15]]},"t":71727.5}
+{"keys":"\r","t":72431.0}
+{"cursor":[2,23],"rows":{"1":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"10":[["  Worked for <1s • 10:49 AM                   ",14]],"11":[["                                              ",4]],"12":[["                                              ",2]],"13":[["› ",1],["Zebra crossing near the second kitchen      ",2]],"14":[["  needs new paint because the old marks are   ",2]],"15":[["  gone and drivers do not see it any more so  ",2]],"16":[["  please tell the crew about it before        ",2]],"17":[["  tmonday                                     ",2]],"18":[["  Second row here pasted words that come      ",2]],"19":[["  abcfrom  end  of it                         ",2]],"2":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"20":[["                                              ",2]],"21":[["                                              ",4]],"22":[["                                              ",15]],"23":[["›",16],[" ",15],["Ask Codex to do anything",17],["                    ",15]],"27":[["  ",4],["←",21],[" for agents",19],["       ",4],["⚠ ",19],["1 warning",22],[" · ",19],["f2",21],[" to view",19],[" ",4]],"3":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"5":[["  Shall I go ahead with the test first? It    ",4]],"6":[["  takes one new file and does not change how  ",4]],"7":[["  the shop behaves until you approve the      ",4]],"8":[["  second step.                                ",4]],"9":[["                                              ",4]]},"t":72432.6}
+{"cursor":[2,23],"rows":{"1":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"10":[["                                              ",2]],"11":[["› ",1],["Zebra crossing near the second kitchen      ",2]],"12":[["  needs new paint because the old marks are   ",2]],"13":[["  gone and drivers do not see it any more so  ",2]],"14":[["  please tell the crew about it before        ",2]],"15":[["  tmonday                                     ",2]],"16":[["  Second row here pasted words that come      ",2]],"17":[["  abcfrom  end  of it                         ",2]],"18":[["                                              ",2]],"19":[["                                              ",4]],"2":[["                                              ",4]],"20":[["•",21],[" ",4],["Working",23],[" ",4],["(0s • ",14],["esc",21],[" to interrupt)",14],["             ",4]],"3":[["  Shall I go ahead with the test first? It    ",4]],"4":[["  takes one new file and does not change how  ",4]],"5":[["  the shop behaves until you approve the      ",4]],"6":[["  second step.                                ",4]],"7":[["                                              ",4]],"8":[["  Worked for <1s • 10:49 AM                   ",14]]},"t":72441.7}
+{"cursor":[2,23],"rows":{"1":[["                                              ",4]],"10":[["› ",1],["Zebra crossing near the second kitchen      ",2]],"11":[["  needs new paint because the old marks are   ",2]],"12":[["  gone and drivers do not see it any more so  ",2]],"13":[["  please tell the crew about it before        ",2]],"14":[["  tmonday                                     ",2]],"15":[["  Second row here pasted words that come      ",2]],"16":[["  abcfrom  end  of it                         ",2]],"17":[["                                              ",2]],"18":[["                                              ",4]],"19":[["• ",14],["I found the problem in the cart total. The  ",4]],"2":[["  Shall I go ahead with the test first? It    ",4]],"20":[["  coupon is subtrac                           ",4]],"27":[["  ",4],["←",21],[" for agents · ",19],["esc",21],[" to interrupt",19],["    ",4],["⚠ ",19],["1",22],[" · ",19],["f2",21],[" ",4]],"3":[["  takes one new file and does not change how  ",4]],"4":[["  the shop behaves until you approve the      ",4]],"5":[["  second step.                                ",4]],"6":[["                                              ",4]],"7":[["  Worked for <1s • 10:49 AM                   ",14]],"8":[["                                              ",4]],"9":[["                                              ",2]]},"t":72451.1}
+{"cursor":[2,23],"rows":{"0":[["                                              ",2]],"1":[["› ",1],["Zebra crossing near the second kitchen      ",2]],"10":[["• ",14],["I found the problem in the cart total. The  ",4]],"11":[["  coupon is subtracted twice when a line      ",4]],"12":[["  already has its own discount, because       ",4]],"13":[["  ",4],["total()",24],[" applies it once per line and then   ",4]],"14":[["  again to the whole order at the end. That is",4]],"15":[["  why the amount is only wrong for carts with ",4]],"16":[["  a discounted line and a coupon.             ",4]],"17":[["                                              ",4]],"18":[["  ",4],["## What I would change",25],["                      ",4]],"19":[["  ",4],["• ",9],["Apply the coupon once, after all lines are",4]],"2":[["  needs new paint because the old marks are   ",2]],"20":[["    added                                     ",4]],"3":[["  gone and drivers do not see it any more so  ",2]],"4":[["  please tell the crew about it before        ",2]],"5":[["  tmonday                                     ",2]],"6":[["  Second row here pasted words that come      ",2]],"7":[["  abcfrom  end  of it                         ",2]],"8":[["                                              ",2]],"9":[["                                              ",4]]},"t":72460.4}
+{"cursor":[2,23],"rows":{"19":[["                                              ",4]],"20":[["  ",4],["1. ",26],["Fir                                      ",4]]},"t":72470.3}
+{"cursor":[2,23],"rows":{"0":[["  abcfrom  end  of it                         ",2]],"1":[["                                              ",2]],"10":[["                                              ",4]],"11":[["  ",4],["## What I would change",25],["                      ",4]],"12":[["                                              ",4]],"13":[["  ",4],["• ",9],["Apply the coupon once, after all lines are",4]],"14":[["                                              ",4]],"15":[["   Case            Before    After    Covered ",3]],"16":[["                                      by a    ",3]],"17":[["                                      test    ",3]],"18":[["  ",4],["━━━━━━━━━━━━━━  ━━━━━━━━  ━━━━━━━  ━━━━━━━━━",5]],"19":[["   One line, no    12.00     12.00    yes     ",4]],"2":[["                                              ",4]],"20":[["   coupon                                     ",4]],"3":[["• ",14],["I found the problem in the cart total. The  ",4]],"4":[["  coupon is subtracted twice when a line      ",4]],"5":[["  already has its own discount, because       ",4]],"6":[["  ",4],["total()",24],[" applies it once per line and then   ",4]],"7":[["  again to the whole order at the end. That is",4]],"8":[["  why the amount is only wrong for carts with ",4]],"9":[["  a discounted line and a coupon.             ",4]]},"t":72480.5}
+{"cursor":[2,23],"rows":{"0":[["  please tell the crew about it before        ",2]],"1":[["  tmonday                                     ",2]],"10":[["  again to the whole order at the end. That is",4]],"11":[["  why the amount is only wrong for carts with ",4]],"12":[["  a discounted line and a coupon.             ",4]],"13":[["                                              ",4]],"14":[["  ",4],["## What I would change",25],["                      ",4]],"15":[["                                              ",4]],"16":[["  ",4],["• ",9],["Apply the coupon once, after all lines are",4]],"17":[["    added up, and never inside the loop. This ",4]],"18":[["  Shall I go ahead with the test first? It    ",4]],"19":[["  takes one new file and does not change how  ",4]],"2":[["  Second row here pasted words that come      ",2]],"20":[["  the shop behaves unti                       ",4]],"3":[["  abcfrom  end  of it                         ",2]],"4":[["                                              ",2]],"5":[["                                              ",4]],"6":[["• ",14],["I found the problem in the cart total. The  ",4]],"7":[["  coupon is subtracted twice when a line      ",4]],"8":[["  already has its own discount, because       ",4]],"9":[["  ",4],["total()",24],[" applies it once per line and then   ",4]]},"t":72490.1}
+{"keys":"a","t":72491.6}
+{"cursor":[2,23],"rows":{"0":[["› ",1],["Zebra crossing near the second kitchen      ",2]],"1":[["  needs new paint because the old marks are   ",2]],"10":[["  coupon is subtracted twice when a line      ",4]],"11":[["  already has its own discount, because       ",4]],"12":[["  ",4],["total()",24],[" applies it once per line and then   ",4]],"13":[["  again to the whole order at the end. That is",4]],"14":[["  why the amount is only wrong for carts with ",4]],"15":[["  a discounted line and a coupon.             ",4]],"16":[["                                              ",4]],"17":[["  ",4],["## What I would change",25],["                      ",4]],"18":[["                                              ",4]],"19":[["  ",4],["• ",9],["Apply the coupon once, after all lines are",4]],"2":[["  gone and drivers do not see it any more so  ",2]],"20":[["    added up, and never inside the loop. This ",4]],"3":[["  please tell the crew about it before        ",2]],"4":[["  tmonday                                     ",2]],"5":[["  Second row here pasted words that come      ",2]],"6":[["  abcfrom  end  of it                         ",2]],"7":[["                                              ",2]],"8":[["                                              ",4]],"9":[["• ",14],["I found the problem in the cart total. The  ",4]]},"t":72492.0}
+{"cursor":[3,23],"rows":{"0":[["› ",1],["Zebra crossing near the second kitchen nee… ",2]],"1":[["                                      by a    ",3]],"10":[["                                              ",4]],"11":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"12":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"13":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"14":[["                                              ",4]],"15":[["  Shall I go ahead with the test first? It    ",4]],"16":[["  takes one new file and does not change how  ",4]],"17":[["  the shop behaves until you approve the      ",4]],"18":[["  second step.                                ",4]],"19":[["                                              ",4]],"2":[["                                      test    ",3]],"20":[["  Worked for <1s • 10:51 AM                   ",14]],"23":[["›",16],[" a                                           ",15]],"27":[["                     ",4],["⚠ ",19],["1 warning",22],[" · ",19],["f2",21],[" to view",19],[" ",4]],"3":[["  ",4],["━━━━━━━━━━━━━━  ━━━━━━━━  ━━━━━━━  ━━━━━━━━━",5]],"4":[["   One line, no    12.00     12.00    yes     ",4]],"5":[["   coupon                                     ",4]],"6":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"7":[["   Discounted      7.50      9.00     not yet ",4]],"8":[["   line and                                   ",4]],"9":[["   coupon                                     ",4]]},"t":72501.1}
+{"keys":"n","t":72600.0}
+{"cursor":[4,23],"rows":{"23":[["›",16],[" an                                          ",15]]},"t":72600.9}
+{"keys":"d","t":72700.6}
+{"cursor":[5,23],"rows":{"23":[["›",16],[" and                                         ",15]]},"t":72703.6}
+{"keys":" ","t":72801.3}
+{"cursor":[6,23],"rows":{},"t":72803.8}
+{"keys":"t","t":72903.1}
+{"cursor":[7,23],"rows":{"23":[["›",16],[" and t                                       ",15]]},"t":72905.5}
+{"keys":"h","t":73007.3}
+{"cursor":[8,23],"rows":{"23":[["›",16],[" and th                                      ",15]]},"t":73009.8}
+{"keys":"i","t":73107.8}
+{"cursor":[9,23],"rows":{"23":[["›",16],[" and thi                                     ",15]]},"t":73110.6}
+{"keys":"s","t":73208.8}
+{"cursor":[10,23],"rows":{"23":[["›",16],[" and this                                    ",15]]},"t":73211.7}
+{"keys":" ","t":73310.6}
+{"cursor":[11,23],"rows":{},"t":73313.5}
+{"keys":"c","t":73415.1}
+{"cursor":[12,23],"rows":{"23":[["›",16],[" and this c                                  ",15]]},"t":73417.9}
+{"keys":"o","t":73516.4}
+{"cursor":[13,23],"rows":{"23":[["›",16],[" and this co                                 ",15]]},"t":73519.5}
+{"keys":"m","t":73617.7}
+{"cursor":[14,23],"rows":{"23":[["›",16],[" and this com                                ",15]]},"t":73621.0}
+{"keys":"e","t":73719.8}
+{"cursor":[15,23],"rows":{"23":[["›",16],[" and this come                               ",15]]},"t":73722.6}
+{"keys":"s","t":73823.4}
+{"cursor":[16,23],"rows":{"23":[["›",16],[" and this comes                              ",15]]},"t":73826.2}
+{"keys":" ","t":100817.6}
+{"cursor":[17,23],"rows":{},"t":100828.2}
+{"keys":"n","t":100918.9}
+{"cursor":[18,23],"rows":{"23":[["›",16],[" and this comes n                            ",15]]},"t":100924.3}
+{"keys":"e","t":101026.6}
+{"cursor":[19,23],"rows":{"23":[["›",16],[" and this comes ne                           ",15]]},"t":101031.0}
+{"keys":"x","t":101134.1}
+{"cursor":[20,23],"rows":{"23":[["›",16],[" and this comes nex                          ",15]]},"t":101136.7}
+{"keys":"t","t":101240.4}
+{"cursor":[21,23],"rows":{"23":[["›",16],[" and this comes next                         ",15]]},"t":101245.5}
+{"keys":".","t":101348.3}
+{"cursor":[22,23],"rows":{"23":[["›",16],[" and this comes next.                        ",15]]},"t":101352.4}
+{"keys":" ","t":101453.7}
+{"cursor":[23,23],"rows":{},"t":101456.7}
+{"keys":"G","t":101558.0}
+{"cursor":[24,23],"rows":{"23":[["›",16],[" and this comes next. G                      ",15]]},"t":101562.0}
+{"keys":"r","t":101665.7}
+{"cursor":[25,23],"rows":{"23":[["›",16],[" and this comes next. Gr                     ",15]]},"t":101670.2}
+{"keys":"ü","t":101776.8}
+{"cursor":[26,23],"rows":{"23":[["›",16],[" and this comes next. Grü                    ",15]]},"t":101780.4}
+{"keys":"ß","t":101881.3}
+{"cursor":[27,23],"rows":{"23":[["›",16],[" and this comes next. Grüß                   ",15]]},"t":101885.3}
+{"keys":"e","t":101983.8}
+{"cursor":[28,23],"rows":{"23":[["›",16],[" and this comes next. Grüße                  ",15]]},"t":101988.2}
+{"keys":" ","t":102087.3}
+{"cursor":[29,23],"rows":{},"t":102091.9}
+{"keys":"f","t":102192.0}
+{"cursor":[30,23],"rows":{"23":[["›",16],[" and this comes next. Grüße f                ",15]]},"t":102196.6}
+{"keys":"ü","t":102295.1}
+{"cursor":[31,23],"rows":{"23":[["›",16],[" and this comes next. Grüße fü               ",15]]},"t":102298.8}
+{"keys":"r","t":102395.5}
+{"cursor":[32,23],"rows":{"23":[["›",16],[" and this comes next. Grüße für              ",15]]},"t":102399.7}
+{"keys":" ","t":102496.1}
+{"cursor":[33,23],"rows":{},"t":102501.0}
+{"keys":"Z","t":102598.9}
+{"cursor":[34,23],"rows":{"23":[["›",16],[" and this comes next. Grüße für Z            ",15]]},"t":102603.4}
+{"keys":"o","t":102704.1}
+{"cursor":[35,23],"rows":{"23":[["›",16],[" and this comes next. Grüße für Zo           ",15]]},"t":102707.9}
+{"keys":"ë","t":102814.1}
+{"cursor":[36,23],"rows":{"23":[["›",16],[" and this comes next. Grüße für Zoë          ",15]]},"t":102818.0}
+{"keys":" ","t":102917.8}
+{"cursor":[37,23],"rows":{},"t":102921.0}
+{"keys":"🙂","t":103022.3}
+{"cursor":[39,23],"rows":{"23":[["›",16],[" and this comes next. Grüße für Zoë 🙂￿       ",15]]},"t":103026.6}
+{"keys":" ","t":103122.8}
+{"cursor":[40,23],"rows":{},"t":103127.1}
+{"keys":"中","t":103228.6}
+{"cursor":[42,23],"rows":{"23":[["›",16],[" and this comes next. Grüße für Zoë 🙂￿ 中￿    ",15]]},"t":103233.0}
+{"keys":"文","t":103331.4}
+{"cursor":[44,23],"rows":{"23":[["›",16],[" and this comes next. Grüße für Zoë 🙂￿ 中￿文￿  ",15]]},"t":103333.6}
+{"keys":"字","t":103433.3}
+{"cursor":[4,23],"rows":{"1":[["                                      test    ",3]],"10":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"11":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"12":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"13":[["                                              ",4]],"14":[["  Shall I go ahead with the test first? It    ",4]],"15":[["  takes one new file and does not change how  ",4]],"16":[["  the shop behaves until you approve the      ",4]],"17":[["  second step.                                ",4]],"18":[["                                              ",4]],"19":[["  Worked for <1s • 10:51 AM                   ",14]],"2":[["  ",4],["━━━━━━━━━━━━━━  ━━━━━━━━  ━━━━━━━  ━━━━━━━━━",5]],"20":[["                                              ",4]],"21":[["                                              ",15]],"22":[["›",16],[" and this comes next. Grüße für Zoë 🙂￿ 中￿文￿  ",15]],"23":[["  字￿                                          ",15]],"3":[["   One line, no    12.00     12.00    yes     ",4]],"4":[["   coupon                                     ",4]],"5":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"6":[["   Discounted      7.50      9.00     not yet ",4]],"7":[["   line and                                   ",4]],"8":[["   coupon                                     ",4]],"9":[["                                              ",4]]},"t":103437.5}
+{"keys":" ","t":103538.6}
+{"cursor":[5,23],"rows":{},"t":103542.9}
+{"keys":"o","t":103641.8}
+{"cursor":[6,23],"rows":{"23":[["  字￿ o                                        ",15]]},"t":103644.6}
+{"keys":"k","t":103747.9}
+{"cursor":[7,23],"rows":{"23":[["  字￿ ok                                       ",15]]},"t":103751.8}
+{"keys":"\r","t":104549.5}
+{"cursor":[2,23],"rows":{"1":[["  ",4],["──────────────  ────────  ───────  ─────────",5]],"10":[["  Shall I go ahead with the test first? It    ",4]],"11":[["  takes one new file and does not change how  ",4]],"12":[["  the shop behaves until you approve the      ",4]],"13":[["  second step.                                ",4]],"14":[["                                              ",4]],"15":[["  Worked for <1s • 10:51 AM                   ",14]],"16":[["                                              ",4]],"17":[["                                              ",2]],"18":[["› ",1],["and this comes next. Grüße für Zoë 🙂￿ 中￿文￿  ",2]],"19":[["  字￿ ok                                       ",2]],"2":[["   Discounted      7.50      9.00     not yet ",4]],"20":[["                                              ",2]],"21":[["                                              ",4]],"22":[["                                              ",15]],"23":[["›",16],[" ",15],["Ask Codex to do anything",17],["                    ",15]],"27":[["  ",4],["←",21],[" for agents",19],["       ",4],["⚠ ",19],["1 warning",22],[" · ",19],["f2",21],[" to view",19],[" ",4]],"3":[["   line and                                   ",4]],"5":[["                                              ",4]],"6":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"7":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"8":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]]},"t":104555.5}
+{"cursor":[2,23],"rows":{"1":[["   line and                                   ",4]],"10":[["  the shop behaves until you approve the      ",4]],"11":[["  second step.                                ",4]],"12":[["                                              ",4]],"13":[["  Worked for <1s • 10:51 AM                   ",14]],"15":[["                                              ",2]],"16":[["› ",1],["and this comes next. Grüße für Zoë 🙂￿ 中￿文￿  ",2]],"17":[["  字￿ ok                                       ",2]],"18":[["                                              ",2]],"19":[["                                              ",4]],"2":[["   coupon                                     ",4]],"20":[["•",21],[" ",4],["Working",23],[" ",4],["(0s • ",14],["esc",21],[" to interrupt)",14],["             ",4]],"3":[["                                              ",4]],"4":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"5":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"6":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"7":[["                                              ",4]],"8":[["  Shall I go ahead with the test first? It    ",4]],"9":[["  takes one new file and does not change how  ",4]]},"t":104590.9}
+{"cursor":[2,23],"rows":{"1":[["   coupon                                     ",4]],"10":[["  second step.                                ",4]],"11":[["                                              ",4]],"12":[["  Worked for <1s • 10:51 AM                   ",14]],"13":[["                                              ",4]],"14":[["                                              ",2]],"15":[["› ",1],["and this comes next. Grüße für Zoë 🙂￿ 中￿文￿  ",2]],"16":[["  字￿ ok                                       ",2]],"17":[["                                              ",2]],"18":[["                                              ",4]],"19":[["• ",14],["I found the problem in the cart total. The  ",4]],"2":[["                                              ",4]],"20":[["  coupon is subtrac                           ",4]],"27":[["  ",4],["←",21],[" for agents · ",19],["esc",21],[" to interrupt",19],["    ",4],["⚠ ",19],["1",22],[" · ",19],["f2",21],[" ",4]],"3":[["  ",4],["let",6],[" base",7],[":",8],[" ",7],["u64",6],[" ",7],["=",9],[" lines",7],[".",9],["iter",10],["()",8],[".",9],["map",10],["(",8],["|",9],["line",11],["|",9],["     ",4]],"4":[["  ",4],["line",7],[".",9],["price ",7],["*",9],[" ",7],["u64",6],["::",9],["from",7],["(",8],["line",7],[".",9],["qty",7],["))",8],[".",9],["sum",10],["();",8],["    ",4]],"5":[["  ",4],["Ok",12],["(",8],["base",7],[".",9],["saturating_sub",10],["(",8],["coupon",7],[".",9],["unwrap_or",10],["(",8],["0",13],[")))",8]],"6":[["                                              ",4]],"7":[["  Shall I go ahead with the test first? It    ",4]],"8":[["  takes one new file and does not change how  ",4]],"9":[["  the shop behaves until you approve the      ",4]]},"t":104611.6}
+{"cursor":[2,23],"rows":{"1":[["  second step.                                ",4]],"10":[["• ",14],["I found the problem in the cart total. The  ",4]],"11":[["  coupon is subtracted twice when a line      ",4]],"12":[["  already has its own discount, because       ",4]],"13":[["  ",4],["total()",24],[" applies it once per line and then   ",4]],"14":[["  again to the whole order at the end. That is",4]],"15":[["  why the amount is only wrong for carts with ",4]],"16":[["  a discounted line and a coupon.             ",4]],"17":[["                                              ",4]],"18":[["  ",4],["## What I would change",25],["                      ",4]],"19":[["  ",4],["• ",9],["Apply the coupon once, after all lines are",4]],"20":[["    added                                     ",4]],"3":[["  Worked for <1s • 10:51 AM                   ",14]],"4":[["                                              ",4]],"5":[["                                              ",2]],"6":[["› ",1],["and this comes next. Grüße für Zoë 🙂￿ 中￿文￿  ",2]],"7":[["  字￿ ok                                       ",2]],"8":[["                                              ",2]],"9":[["                                              ",4]]},"t":104621.5}

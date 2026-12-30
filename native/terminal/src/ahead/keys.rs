@@ -16,6 +16,15 @@ pub(super) enum Key {
     Right,
     Home,
     End,
+    /// Everything before the cursor goes.
+    BackLine,
+    /// The word before the cursor goes, or the cursor goes over a word.
+    BackWord,
+    WordLeft,
+    WordRight,
+    /// To the start or to the end of the line, through all of its rows.
+    Start,
+    Finish,
     /// The message goes on in the next row.
     Break,
     Enter,
@@ -40,9 +49,9 @@ impl Key {
     }
 }
 
-/// The most letters that count as typed when they come in one piece. Programs
-/// hold a longer paste back, or show only a label for it.
-const PIECE: usize = 20;
+/// The most letters that count as typed when they come in one piece, such as
+/// a dictated sentence. Programs show only a label for a long paste.
+const PIECE: usize = 200;
 const PASTE: &str = "\x1b[200~";
 const PASTED: &str = "\x1b[201~";
 
@@ -58,10 +67,14 @@ pub(super) fn read(text: &str) -> Vec<(Key, usize)> {
                 keys.push((key, length));
                 length
             }
-            '\r' | '\x7f' | '\x18' => {
+            '\r' | '\x7f' | '\x18' | '\x01' | '\x05' | '\x15' | '\x17' => {
                 let key = match first {
                     '\r' => Key::Enter,
                     '\x7f' => Key::Back,
+                    '\x01' => Key::Start,
+                    '\x05' => Key::Finish,
+                    '\x15' => Key::BackLine,
+                    '\x17' => Key::BackWord,
                     _ => Key::Chord,
                 };
                 keys.push((key, 1));
@@ -125,6 +138,9 @@ fn escape(text: &str) -> (Key, usize) {
     match letters.next() {
         None | Some((_, '\x1b')) => (Key::Other, 1),
         Some((_, '\r')) => (Key::Break, 2),
+        Some((_, '\x7f')) => (Key::BackWord, 2),
+        Some((_, 'b')) => (Key::WordLeft, 2),
+        Some((_, 'f')) => (Key::WordRight, 2),
         Some((_, 'O')) => match letters.next() {
             Some((at, 'C')) => (Key::Right, end(at, 'C')),
             Some((at, 'D')) => (Key::Left, end(at, 'D')),
@@ -141,6 +157,8 @@ fn escape(text: &str) -> (Key, usize) {
             match (&text[2..length - 1], last) {
                 ("", 'C') => (Key::Right, length),
                 ("", 'D') => (Key::Left, length),
+                ("1;3" | "1;5", 'C') => (Key::WordRight, length),
+                ("1;3" | "1;5", 'D') => (Key::WordLeft, length),
                 ("", 'H') | ("1" | "7", '~') => (Key::Home, length),
                 ("", 'F') | ("4" | "8", '~') => (Key::End, length),
                 ("3", '~') => (Key::Delete, length),
@@ -188,10 +206,16 @@ mod tests {
         let edges = "\x1b[H\x1b[F\x1bOH\x1bOF\x1b[1~\x1b[4~\x1b[7~\x1b[8~";
         assert_eq!(keys(edges), [Home, End].repeat(4));
         assert_eq!(keys("\x1b[3~\x1b[3;5~\x1b[1;2H"), [Delete, Other, Other]);
-        assert_eq!(keys("\x1b\x1b[A\x1b[1;5D\t\x15"), [Other; 5]);
+        assert_eq!(keys("\x1b\x1b[A\x1b[1;2D\t\x0b"), [Other; 5]);
         assert_eq!(
-            keys("\x1b\rb\x1bb\x1b[Z"),
+            keys("\x1b\rb\x1bd\x1b[Z"),
             [Break, Letter('b'), Other, Mode]
+        );
+        assert_eq!(keys("\x1bb\x1b[1;3D\x1b[1;5D"), [WordLeft; 3]);
+        assert_eq!(keys("\x1bf\x1b[1;3C\x1b[1;5C"), [WordRight; 3]);
+        assert_eq!(
+            keys("\x17\x1b\x7f\x15\x01\x05"),
+            [BackWord, BackWord, BackLine, Start, Finish]
         );
         assert_eq!(keys("中e\u{301}"), [Wide('中'), Wide('e'), Wide('\u{301}')]);
         assert_eq!(keys("\x1b["), [Other]);
@@ -209,12 +233,12 @@ mod tests {
     fn only_a_short_plain_paste_counts_as_typed() {
         let paste = |words: &str| keys(&format!("\x1b[200~{words}\x1b[201~"));
         assert_eq!(paste("so"), [Letter('s'), Letter('o')]);
-        for long in ["two\rrows", "a/picture.png", &"x".repeat(21), ""] {
+        for long in ["two\rrows", "a/picture.png", &"x".repeat(201), ""] {
             assert_eq!(paste(long), [Other], "{long:?}");
         }
         assert_eq!(keys("\x1b[200~the first half"), [Other]);
-        assert_eq!(keys(&"x".repeat(20)).len(), 20);
-        assert_eq!(keys(&format!("{}\r", "x".repeat(21))), [Other, Enter]);
+        assert_eq!(keys(&"x".repeat(200)).len(), 200);
+        assert_eq!(keys(&format!("{}\r", "x".repeat(201))), [Other, Enter]);
     }
 
     #[test]

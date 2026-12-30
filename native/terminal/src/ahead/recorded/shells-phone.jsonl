@@ -1,0 +1,1778 @@
+{"looks":[{"background":[0,0,0],"foreground":[255,255,255],"selected":false,"text":""}],"name":"zsh","size":[46,28]}
+{"cursor":[14,0],"rows":{"0":["me@mac shop % "],"1":[],"10":[],"11":[],"12":[],"13":[],"14":[],"15":[],"16":[],"17":[],"18":[],"19":[],"2":[],"20":[],"21":[],"22":[],"23":[],"24":[],"25":[],"26":[],"27":[],"3":[],"4":[],"5":[],"6":[],"7":[],"8":[],"9":[]},"t":11.9}
+{"keys":"l","t":901.6}
+{"cursor":[15,0],"rows":{"0":["me@mac shop % l"]},"t":901.9}
+{"keys":"s","t":995.1}
+{"cursor":[16,0],"rows":{"0":["me@mac shop % ls"]},"t":995.2}
+{"keys":" ","t":1090.4}
+{"cursor":[17,0],"rows":{"0":["me@mac shop % ls "]},"t":1090.5}
+{"keys":"-","t":1181.8}
+{"cursor":[18,0],"rows":{"0":["me@mac shop % ls -"]},"t":1181.9}
+{"keys":"l","t":1276.3}
+{"cursor":[19,0],"rows":{"0":["me@mac shop % ls -l"]},"t":1276.5}
+{"keys":"a","t":1369.9}
+{"cursor":[20,0],"rows":{"0":["me@mac shop % ls -la"]},"t":1370.0}
+{"keys":"\r","t":1463.8}
+{"cursor":[0,1],"rows":{},"t":1464.0}
+{"cursor":[14,10],"rows":{"1":["total 24"],"10":["me@mac shop % "],"2":["drwxr-xr-x  5 mark  staff  160 Dec 30 11:29 ."],"3":["drwx------  3 mark  staff   96 Dec 30 11:29 .."],"4":["-rw-r--r--  1 mark  staff    8 Dec 30 11:29 me"],"5":["nu.md"],"6":["-rw-r--r--  1 mark  staff    8 Dec 30 11:29 no"],"7":["tes.txt"],"8":["-rw-r--r--  1 mark  staff    8 Dec 30 11:29 or"],"9":["ders.csv"]},"t":1487.5}
+{"keys":"c","t":2164.2}
+{"cursor":[15,10],"rows":{"10":["me@mac shop % c"]},"t":2164.4}
+{"keys":"a","t":2257.5}
+{"cursor":[16,10],"rows":{"10":["me@mac shop % ca"]},"t":2257.8}
+{"keys":"t","t":2351.7}
+{"cursor":[17,10],"rows":{"10":["me@mac shop % cat"]},"t":2352.0}
+{"keys":" ","t":2444.2}
+{"cursor":[18,10],"rows":{"10":["me@mac shop % cat "]},"t":2444.4}
+{"keys":"o","t":2538.8}
+{"cursor":[19,10],"rows":{"10":["me@mac shop % cat o"]},"t":2538.9}
+{"keys":"r","t":2636.3}
+{"cursor":[20,10],"rows":{"10":["me@mac shop % cat or"]},"t":2636.5}
+{"keys":"d","t":2726.7}
+{"cursor":[21,10],"rows":{"10":["me@mac shop % cat ord"]},"t":2726.9}
+{"keys":"e","t":2823.7}
+{"cursor":[22,10],"rows":{"10":["me@mac shop % cat orde"]},"t":2823.9}
+{"keys":"r","t":2915.9}
+{"cursor":[23,10],"rows":{"10":["me@mac shop % cat order"]},"t":2916.1}
+{"keys":"s","t":3011.2}
+{"cursor":[24,10],"rows":{"10":["me@mac shop % cat orders"]},"t":3011.3}
+{"keys":".","t":3107.8}
+{"cursor":[25,10],"rows":{"10":["me@mac shop % cat orders."]},"t":3107.9}
+{"keys":"c","t":3202.2}
+{"cursor":[26,10],"rows":{"10":["me@mac shop % cat orders.c"]},"t":3202.4}
+{"keys":"s","t":3296.9}
+{"cursor":[27,10],"rows":{"10":["me@mac shop % cat orders.cs"]},"t":3297.1}
+{"keys":"v","t":3392.2}
+{"cursor":[28,10],"rows":{"10":["me@mac shop % cat orders.csv"]},"t":3392.3}
+{"keys":" ","t":3485.0}
+{"cursor":[29,10],"rows":{"10":["me@mac shop % cat orders.csv "]},"t":3485.1}
+{"keys":"|","t":3575.4}
+{"cursor":[30,10],"rows":{"10":["me@mac shop % cat orders.csv |"]},"t":3575.6}
+{"keys":" ","t":3670.1}
+{"cursor":[31,10],"rows":{"10":["me@mac shop % cat orders.csv | "]},"t":3670.2}
+{"keys":"s","t":3767.0}
+{"cursor":[32,10],"rows":{"10":["me@mac shop % cat orders.csv | s"]},"t":3767.1}
+{"keys":"o","t":3857.6}
+{"cursor":[33,10],"rows":{"10":["me@mac shop % cat orders.csv | so"]},"t":3857.8}
+{"keys":"r","t":3949.9}
+{"cursor":[34,10],"rows":{"10":["me@mac shop % cat orders.csv | sor"]},"t":3950.0}
+{"keys":"t","t":4040.4}
+{"cursor":[35,10],"rows":{"10":["me@mac shop % cat orders.csv | sort"]},"t":4040.5}
+{"keys":" ","t":4133.9}
+{"cursor":[36,10],"rows":{"10":["me@mac shop % cat orders.csv | sort "]},"t":4134.1}
+{"keys":"|","t":4228.6}
+{"cursor":[37,10],"rows":{"10":["me@mac shop % cat orders.csv | sort |"]},"t":4228.7}
+{"keys":" ","t":4322.7}
+{"cursor":[38,10],"rows":{"10":["me@mac shop % cat orders.csv | sort | "]},"t":4322.8}
+{"keys":"u","t":4413.6}
+{"cursor":[39,10],"rows":{"10":["me@mac shop % cat orders.csv | sort | u"]},"t":4413.7}
+{"keys":"n","t":4507.1}
+{"cursor":[40,10],"rows":{"10":["me@mac shop % cat orders.csv | sort | un"]},"t":4507.2}
+{"keys":"i","t":4600.2}
+{"cursor":[41,10],"rows":{"10":["me@mac shop % cat orders.csv | sort | uni"]},"t":4600.5}
+{"keys":"q","t":4695.2}
+{"cursor":[42,10],"rows":{"10":["me@mac shop % cat orders.csv | sort | uniq"]},"t":4695.5}
+{"keys":" ","t":4790.0}
+{"cursor":[43,10],"rows":{"10":["me@mac shop % cat orders.csv | sort | uniq "]},"t":4790.2}
+{"keys":"-","t":4881.3}
+{"cursor":[44,10],"rows":{"10":["me@mac shop % cat orders.csv | sort | uniq -"]},"t":4881.5}
+{"keys":"c","t":4974.7}
+{"cursor":[45,10],"rows":{"10":["me@mac shop % cat orders.csv | sort | uniq -c"]},"t":4974.9}
+{"keys":" ","t":5069.0}
+{"cursor":[0,11],"rows":{"10":["me@mac shop % cat orders.csv | sort | uniq -c "]},"t":5069.1}
+{"keys":"|","t":5160.6}
+{"cursor":[1,11],"rows":{"11":["|"]},"t":5160.8}
+{"keys":" ","t":5252.4}
+{"cursor":[2,11],"rows":{"11":["| "]},"t":5252.5}
+{"keys":"s","t":5346.6}
+{"cursor":[3,11],"rows":{"11":["| s"]},"t":5346.7}
+{"keys":"o","t":5436.8}
+{"cursor":[4,11],"rows":{"11":["| so"]},"t":5436.9}
+{"keys":"r","t":5530.5}
+{"cursor":[5,11],"rows":{"11":["| sor"]},"t":5530.6}
+{"keys":"t","t":5624.7}
+{"cursor":[6,11],"rows":{"11":["| sort"]},"t":5624.9}
+{"keys":" ","t":5719.0}
+{"cursor":[7,11],"rows":{"11":["| sort "]},"t":5719.2}
+{"keys":"-","t":5814.1}
+{"cursor":[8,11],"rows":{"11":["| sort -"]},"t":5814.3}
+{"keys":"r","t":5911.3}
+{"cursor":[9,11],"rows":{"11":["| sort -r"]},"t":5911.5}
+{"keys":"n","t":6002.0}
+{"cursor":[10,11],"rows":{"11":["| sort -rn"]},"t":6002.2}
+{"keys":" ","t":6097.0}
+{"cursor":[11,11],"rows":{"11":["| sort -rn "]},"t":6097.2}
+{"keys":"|","t":6191.4}
+{"cursor":[12,11],"rows":{"11":["| sort -rn |"]},"t":6191.5}
+{"keys":" ","t":6285.9}
+{"cursor":[13,11],"rows":{"11":["| sort -rn | "]},"t":6286.1}
+{"keys":"h","t":6379.8}
+{"cursor":[14,11],"rows":{"11":["| sort -rn | h"]},"t":6379.9}
+{"keys":"e","t":6470.2}
+{"cursor":[15,11],"rows":{"11":["| sort -rn | he"]},"t":6470.4}
+{"keys":"a","t":6564.6}
+{"cursor":[16,11],"rows":{"11":["| sort -rn | hea"]},"t":6564.7}
+{"keys":"d","t":6655.1}
+{"cursor":[17,11],"rows":{"11":["| sort -rn | head"]},"t":6655.4}
+{"keys":" ","t":6748.1}
+{"cursor":[18,11],"rows":{"11":["| sort -rn | head "]},"t":6748.6}
+{"keys":"-","t":6838.7}
+{"cursor":[19,11],"rows":{"11":["| sort -rn | head -"]},"t":6838.8}
+{"keys":"2","t":6930.5}
+{"cursor":[20,11],"rows":{"11":["| sort -rn | head -2"]},"t":6930.9}
+{"keys":"0","t":7025.0}
+{"cursor":[21,11],"rows":{"11":["| sort -rn | head -20"]},"t":7025.2}
+{"keys":" ","t":7119.8}
+{"cursor":[22,11],"rows":{"11":["| sort -rn | head -20 "]},"t":7120.0}
+{"keys":">","t":7212.2}
+{"cursor":[23,11],"rows":{"11":["| sort -rn | head -20 >"]},"t":7212.6}
+{"keys":" ","t":7307.8}
+{"cursor":[24,11],"rows":{"11":["| sort -rn | head -20 > "]},"t":7308.0}
+{"keys":"s","t":7402.9}
+{"cursor":[25,11],"rows":{"11":["| sort -rn | head -20 > s"]},"t":7403.1}
+{"keys":"o","t":7496.5}
+{"cursor":[26,11],"rows":{"11":["| sort -rn | head -20 > so"]},"t":7496.8}
+{"keys":"r","t":7587.6}
+{"cursor":[27,11],"rows":{"11":["| sort -rn | head -20 > sor"]},"t":7587.9}
+{"keys":"t","t":7682.2}
+{"cursor":[28,11],"rows":{"11":["| sort -rn | head -20 > sort"]},"t":7682.4}
+{"keys":"e","t":7773.6}
+{"cursor":[29,11],"rows":{"11":["| sort -rn | head -20 > sorte"]},"t":7773.7}
+{"keys":"d","t":7867.3}
+{"cursor":[30,11],"rows":{"11":["| sort -rn | head -20 > sorted"]},"t":7867.7}
+{"keys":".","t":7962.6}
+{"cursor":[31,11],"rows":{"11":["| sort -rn | head -20 > sorted."]},"t":7963.0}
+{"keys":"t","t":8054.2}
+{"cursor":[32,11],"rows":{"11":["| sort -rn | head -20 > sorted.t"]},"t":8054.4}
+{"keys":"x","t":8148.0}
+{"cursor":[33,11],"rows":{"11":["| sort -rn | head -20 > sorted.tx"]},"t":8148.2}
+{"keys":"t","t":8241.9}
+{"cursor":[34,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt"]},"t":8242.0}
+{"keys":" ","t":8336.5}
+{"cursor":[35,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt "]},"t":8337.3}
+{"keys":"&","t":8430.5}
+{"cursor":[36,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt &"]},"t":8430.7}
+{"keys":"&","t":8524.8}
+{"cursor":[37,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt &&"]},"t":8525.0}
+{"keys":" ","t":8620.6}
+{"cursor":[38,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && "]},"t":8620.8}
+{"keys":"w","t":8712.5}
+{"cursor":[39,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && w"]},"t":8712.7}
+{"keys":"c","t":8806.1}
+{"cursor":[40,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc"]},"t":8806.2}
+{"keys":" ","t":8900.4}
+{"cursor":[41,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc "]},"t":8900.5}
+{"keys":"-","t":8992.2}
+{"cursor":[42,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc -"]},"t":8992.4}
+{"keys":"l","t":9085.6}
+{"cursor":[43,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc -l"]},"t":9085.7}
+{"keys":" ","t":9176.9}
+{"cursor":[44,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc -l "]},"t":9177.2}
+{"keys":"s","t":9268.1}
+{"cursor":[45,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc -l s"]},"t":9268.3}
+{"keys":"o","t":9363.5}
+{"cursor":[0,12],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc -l so"]},"t":9363.7}
+{"keys":"r","t":9458.4}
+{"cursor":[1,12],"rows":{"12":["r"]},"t":9458.7}
+{"keys":"t","t":9550.1}
+{"cursor":[2,12],"rows":{"12":["rt"]},"t":9550.3}
+{"keys":"e","t":9640.8}
+{"cursor":[3,12],"rows":{"12":["rte"]},"t":9640.9}
+{"keys":"d","t":9732.3}
+{"cursor":[4,12],"rows":{"12":["rted"]},"t":9732.6}
+{"keys":".","t":9827.2}
+{"cursor":[5,12],"rows":{"12":["rted."]},"t":9827.3}
+{"keys":"t","t":9922.1}
+{"cursor":[6,12],"rows":{"12":["rted.t"]},"t":9922.2}
+{"keys":"x","t":10016.6}
+{"cursor":[7,12],"rows":{"12":["rted.tx"]},"t":10016.7}
+{"keys":"t","t":10111.5}
+{"cursor":[8,12],"rows":{"12":["rted.txt"]},"t":10111.6}
+{"keys":"","t":10511.0}
+{"cursor":[7,12],"rows":{"12":["rted.tx "]},"t":10511.2}
+{"keys":"","t":10574.3}
+{"cursor":[6,12],"rows":{"12":["rted.t  "]},"t":10574.5}
+{"keys":"","t":10638.6}
+{"cursor":[5,12],"rows":{"12":["rted.   "]},"t":10638.8}
+{"keys":"","t":10702.1}
+{"cursor":[4,12],"rows":{"12":["rted    "]},"t":10702.2}
+{"keys":"","t":10764.4}
+{"cursor":[3,12],"rows":{"12":["rte     "]},"t":10764.5}
+{"keys":"","t":10827.4}
+{"cursor":[2,12],"rows":{"12":["rt      "]},"t":10827.5}
+{"keys":"","t":10891.6}
+{"cursor":[1,12],"rows":{"12":["r       "]},"t":10891.8}
+{"keys":"","t":10955.0}
+{"cursor":[0,12],"rows":{"12":[]},"t":10955.8}
+{"keys":"","t":11021.5}
+{"cursor":[45,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc -l s"]},"t":11021.9}
+{"keys":"","t":11084.0}
+{"cursor":[44,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc -l  "]},"t":11084.2}
+{"keys":"","t":11149.6}
+{"cursor":[43,11],"rows":{},"t":11149.7}
+{"keys":"","t":11212.2}
+{"cursor":[42,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc -   "]},"t":11212.4}
+{"keys":"","t":11275.2}
+{"cursor":[41,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && wc     "]},"t":11275.4}
+{"keys":"","t":11338.4}
+{"cursor":[40,11],"rows":{},"t":11338.6}
+{"keys":"","t":11398.8}
+{"cursor":[39,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt && w      "]},"t":11399.0}
+{"keys":"","t":11462.3}
+{"cursor":[38,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt &&        "]},"t":11462.4}
+{"keys":"","t":11527.2}
+{"cursor":[37,11],"rows":{},"t":11527.4}
+{"keys":"","t":11589.7}
+{"cursor":[36,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt &         "]},"t":11589.8}
+{"keys":"","t":11652.7}
+{"cursor":[35,11],"rows":{"11":["| sort -rn | head -20 > sorted.txt           "]},"t":11652.9}
+{"keys":"","t":11716.6}
+{"cursor":[34,11],"rows":{},"t":11716.7}
+{"keys":"c","t":12081.5}
+{"cursor":[35,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtc          "]},"t":12081.7}
+{"keys":"a","t":12174.6}
+{"cursor":[36,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtca         "]},"t":12174.7}
+{"keys":"t","t":12269.1}
+{"cursor":[37,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat        "]},"t":12269.3}
+{"keys":" ","t":12359.4}
+{"cursor":[38,11],"rows":{},"t":12359.6}
+{"keys":"s","t":12449.9}
+{"cursor":[39,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat s      "]},"t":12450.1}
+{"keys":"o","t":12540.2}
+{"cursor":[40,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat so     "]},"t":12540.4}
+{"keys":"r","t":12634.7}
+{"cursor":[41,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat sor    "]},"t":12634.8}
+{"keys":"t","t":12729.2}
+{"cursor":[42,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat sort   "]},"t":12729.3}
+{"keys":"e","t":12820.7}
+{"cursor":[43,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat sorte  "]},"t":12820.9}
+{"keys":"d","t":12915.1}
+{"cursor":[44,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat sorted "]},"t":12915.3}
+{"keys":".","t":13010.9}
+{"cursor":[45,11],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat sorted."]},"t":13011.1}
+{"keys":"t","t":13104.8}
+{"cursor":[0,12],"rows":{"11":["| sort -rn | head -20 > sorted.txtcat sorted.t"]},"t":13105.0}
+{"keys":"x","t":13198.2}
+{"cursor":[1,12],"rows":{"12":["x"]},"t":13198.5}
+{"keys":"t","t":13292.3}
+{"cursor":[2,12],"rows":{"12":["xt"]},"t":13292.6}
+{"keys":"\r","t":13383.2}
+{"cursor":[0,13],"rows":{},"t":13383.4}
+{"cursor":[14,14],"rows":{"13":["head: sorted.txt: No such file or directory"],"14":["me@mac shop % "]},"t":13393.0}
+{"keys":"e","t":14187.5}
+{"cursor":[15,14],"rows":{"14":["me@mac shop % e"]},"t":14188.6}
+{"keys":"c","t":14280.7}
+{"cursor":[16,14],"rows":{"14":["me@mac shop % ec"]},"t":14281.3}
+{"keys":"h","t":14371.8}
+{"cursor":[17,14],"rows":{"14":["me@mac shop % ech"]},"t":14371.9}
+{"keys":"o","t":14465.8}
+{"cursor":[18,14],"rows":{"14":["me@mac shop % echo"]},"t":14466.2}
+{"keys":" ","t":14559.8}
+{"cursor":[19,14],"rows":{"14":["me@mac shop % echo "]},"t":14560.1}
+{"keys":"o","t":14654.8}
+{"cursor":[20,14],"rows":{"14":["me@mac shop % echo o"]},"t":14655.0}
+{"keys":"k","t":14748.7}
+{"cursor":[21,14],"rows":{"14":["me@mac shop % echo ok"]},"t":14748.9}
+{"keys":"\r","t":14843.5}
+{"cursor":[14,16],"rows":{"15":["ok"],"16":["me@mac shop % "]},"t":14846.7}
+{"keys":"f","t":15446.4}
+{"cursor":[15,16],"rows":{"16":["me@mac shop % f"]},"t":15446.7}
+{"keys":"o","t":15492.7}
+{"cursor":[16,16],"rows":{"16":["me@mac shop % fo"]},"t":15493.1}
+{"keys":"r","t":15538.4}
+{"cursor":[17,16],"rows":{"16":["me@mac shop % for"]},"t":15538.8}
+{"keys":" ","t":15587.6}
+{"cursor":[18,16],"rows":{"16":["me@mac shop % for "]},"t":15587.8}
+{"keys":"f","t":15636.6}
+{"cursor":[19,16],"rows":{"16":["me@mac shop % for f"]},"t":15636.9}
+{"keys":" ","t":15687.0}
+{"cursor":[20,16],"rows":{"16":["me@mac shop % for f "]},"t":15687.2}
+{"keys":"i","t":15738.1}
+{"cursor":[21,16],"rows":{"16":["me@mac shop % for f i"]},"t":15738.2}
+{"keys":"n","t":15789.0}
+{"cursor":[22,16],"rows":{"16":["me@mac shop % for f in"]},"t":15789.2}
+{"keys":" ","t":15839.1}
+{"cursor":[23,16],"rows":{"16":["me@mac shop % for f in "]},"t":15839.4}
+{"keys":"*","t":15885.5}
+{"cursor":[24,16],"rows":{"16":["me@mac shop % for f in *"]},"t":15886.2}
+{"keys":";","t":15934.3}
+{"cursor":[25,16],"rows":{"16":["me@mac shop % for f in *;"]},"t":15934.4}
+{"keys":" ","t":15982.7}
+{"cursor":[26,16],"rows":{"16":["me@mac shop % for f in *; "]},"t":15982.9}
+{"keys":"d","t":16028.3}
+{"cursor":[27,16],"rows":{"16":["me@mac shop % for f in *; d"]},"t":16028.5}
+{"keys":"o","t":16074.6}
+{"cursor":[28,16],"rows":{"16":["me@mac shop % for f in *; do"]},"t":16074.8}
+{"keys":" ","t":16121.9}
+{"cursor":[29,16],"rows":{"16":["me@mac shop % for f in *; do "]},"t":16122.1}
+{"keys":"e","t":16172.2}
+{"cursor":[30,16],"rows":{"16":["me@mac shop % for f in *; do e"]},"t":16172.3}
+{"keys":"c","t":16222.3}
+{"cursor":[31,16],"rows":{"16":["me@mac shop % for f in *; do ec"]},"t":16222.6}
+{"keys":"h","t":16267.7}
+{"cursor":[32,16],"rows":{"16":["me@mac shop % for f in *; do ech"]},"t":16267.9}
+{"keys":"o","t":16317.5}
+{"cursor":[33,16],"rows":{"16":["me@mac shop % for f in *; do echo"]},"t":16318.0}
+{"keys":" ","t":16365.3}
+{"cursor":[34,16],"rows":{"16":["me@mac shop % for f in *; do echo "]},"t":16365.6}
+{"keys":"$","t":16416.1}
+{"cursor":[35,16],"rows":{"16":["me@mac shop % for f in *; do echo $"]},"t":16416.2}
+{"keys":"f","t":16466.1}
+{"cursor":[36,16],"rows":{"16":["me@mac shop % for f in *; do echo $f"]},"t":16466.3}
+{"keys":";","t":16514.8}
+{"cursor":[37,16],"rows":{"16":["me@mac shop % for f in *; do echo $f;"]},"t":16515.1}
+{"keys":" ","t":16565.1}
+{"cursor":[38,16],"rows":{"16":["me@mac shop % for f in *; do echo $f; "]},"t":16565.4}
+{"keys":"d","t":16614.2}
+{"cursor":[39,16],"rows":{"16":["me@mac shop % for f in *; do echo $f; d"]},"t":16614.4}
+{"keys":"o","t":16663.8}
+{"cursor":[40,16],"rows":{"16":["me@mac shop % for f in *; do echo $f; do"]},"t":16664.0}
+{"keys":"n","t":16709.9}
+{"cursor":[41,16],"rows":{"16":["me@mac shop % for f in *; do echo $f; don"]},"t":16710.1}
+{"keys":"e","t":16758.9}
+{"cursor":[42,16],"rows":{"16":["me@mac shop % for f in *; do echo $f; done"]},"t":16759.1}
+{"keys":"\r","t":16805.6}
+{"cursor":[14,21],"rows":{"17":["menu.md"],"18":["notes.txt"],"19":["orders.csv"],"20":["sorted.txtcat"],"21":["me@mac shop % "]},"t":16807.5}
+{"keys":"g","t":17506.5}
+{"cursor":[15,21],"rows":{"21":["me@mac shop % g"]},"t":17506.7}
+{"keys":"i","t":17569.8}
+{"cursor":[16,21],"rows":{"21":["me@mac shop % gi"]},"t":17569.9}
+{"keys":"t","t":17634.1}
+{"cursor":[17,21],"rows":{"21":["me@mac shop % git"]},"t":17634.3}
+{"keys":" ","t":17694.6}
+{"cursor":[18,21],"rows":{"21":["me@mac shop % git "]},"t":17694.8}
+{"keys":"c","t":17758.0}
+{"cursor":[19,21],"rows":{"21":["me@mac shop % git c"]},"t":17758.2}
+{"keys":"o","t":17819.4}
+{"cursor":[20,21],"rows":{"21":["me@mac shop % git co"]},"t":17819.5}
+{"keys":"m","t":17880.6}
+{"cursor":[21,21],"rows":{"21":["me@mac shop % git com"]},"t":17880.8}
+{"keys":"m","t":17943.4}
+{"cursor":[22,21],"rows":{"21":["me@mac shop % git comm"]},"t":17943.6}
+{"keys":"i","t":18006.1}
+{"cursor":[23,21],"rows":{"21":["me@mac shop % git commi"]},"t":18006.4}
+{"keys":"t","t":18068.2}
+{"cursor":[24,21],"rows":{"21":["me@mac shop % git commit"]},"t":18068.3}
+{"keys":" ","t":18131.5}
+{"cursor":[25,21],"rows":{"21":["me@mac shop % git commit "]},"t":18132.1}
+{"keys":"-","t":18194.4}
+{"cursor":[26,21],"rows":{"21":["me@mac shop % git commit -"]},"t":18194.5}
+{"keys":"m","t":18254.8}
+{"cursor":[27,21],"rows":{"21":["me@mac shop % git commit -m"]},"t":18255.0}
+{"keys":" ","t":18317.1}
+{"cursor":[28,21],"rows":{"21":["me@mac shop % git commit -m "]},"t":18317.3}
+{"keys":"'","t":18379.6}
+{"cursor":[29,21],"rows":{"21":["me@mac shop % git commit -m '"]},"t":18379.8}
+{"keys":"f","t":18439.9}
+{"cursor":[30,21],"rows":{"21":["me@mac shop % git commit -m 'f"]},"t":18440.1}
+{"keys":"i","t":18501.5}
+{"cursor":[31,21],"rows":{"21":["me@mac shop % git commit -m 'fi"]},"t":18501.7}
+{"keys":"x","t":18565.4}
+{"cursor":[32,21],"rows":{"21":["me@mac shop % git commit -m 'fix"]},"t":18565.5}
+{"keys":" ","t":18628.6}
+{"cursor":[33,21],"rows":{"21":["me@mac shop % git commit -m 'fix "]},"t":18628.7}
+{"keys":"t","t":18692.2}
+{"cursor":[34,21],"rows":{"21":["me@mac shop % git commit -m 'fix t"]},"t":18692.3}
+{"keys":"h","t":18757.6}
+{"cursor":[35,21],"rows":{"21":["me@mac shop % git commit -m 'fix th"]},"t":18757.7}
+{"keys":"e","t":18820.2}
+{"cursor":[36,21],"rows":{"21":["me@mac shop % git commit -m 'fix the"]},"t":18820.3}
+{"keys":" ","t":18882.5}
+{"cursor":[37,21],"rows":{"21":["me@mac shop % git commit -m 'fix the "]},"t":18882.6}
+{"keys":"t","t":18947.9}
+{"cursor":[38,21],"rows":{"21":["me@mac shop % git commit -m 'fix the t"]},"t":18948.6}
+{"keys":"o","t":19010.4}
+{"cursor":[39,21],"rows":{"21":["me@mac shop % git commit -m 'fix the to"]},"t":19010.5}
+{"keys":"t","t":19073.2}
+{"cursor":[40,21],"rows":{"21":["me@mac shop % git commit -m 'fix the tot"]},"t":19073.4}
+{"keys":"a","t":19135.0}
+{"cursor":[41,21],"rows":{"21":["me@mac shop % git commit -m 'fix the tota"]},"t":19135.2}
+{"keys":"l","t":19198.1}
+{"cursor":[42,21],"rows":{"21":["me@mac shop % git commit -m 'fix the total"]},"t":19198.4}
+{"keys":" ","t":19261.1}
+{"cursor":[43,21],"rows":{"21":["me@mac shop % git commit -m 'fix the total "]},"t":19261.2}
+{"keys":"w","t":19321.5}
+{"cursor":[44,21],"rows":{"21":["me@mac shop % git commit -m 'fix the total w"]},"t":19321.7}
+{"keys":"h","t":19384.1}
+{"cursor":[45,21],"rows":{"21":["me@mac shop % git commit -m 'fix the total wh"]},"t":19384.4}
+{"keys":"e","t":19447.2}
+{"cursor":[0,22],"rows":{"21":["me@mac shop % git commit -m 'fix the total whe"]},"t":19447.3}
+{"keys":"n","t":19510.4}
+{"cursor":[1,22],"rows":{"22":["n"]},"t":19510.6}
+{"keys":" ","t":19572.2}
+{"cursor":[2,22],"rows":{"22":["n "]},"t":19572.3}
+{"keys":"a","t":19635.4}
+{"cursor":[3,22],"rows":{"22":["n a"]},"t":19635.5}
+{"keys":" ","t":19697.6}
+{"cursor":[4,22],"rows":{"22":["n a "]},"t":19697.8}
+{"keys":"c","t":19760.7}
+{"cursor":[5,22],"rows":{"22":["n a c"]},"t":19760.8}
+{"keys":"u","t":19825.3}
+{"cursor":[6,22],"rows":{"22":["n a cu"]},"t":19825.4}
+{"keys":"s","t":19890.3}
+{"cursor":[7,22],"rows":{"22":["n a cus"]},"t":19890.4}
+{"keys":"t","t":19953.8}
+{"cursor":[8,22],"rows":{"22":["n a cust"]},"t":19953.9}
+{"keys":"o","t":20017.0}
+{"cursor":[9,22],"rows":{"22":["n a custo"]},"t":20017.8}
+{"keys":"m","t":20077.3}
+{"cursor":[10,22],"rows":{"22":["n a custom"]},"t":20077.5}
+{"keys":"e","t":20139.9}
+{"cursor":[11,22],"rows":{"22":["n a custome"]},"t":20140.0}
+{"keys":"r","t":20200.5}
+{"cursor":[12,22],"rows":{"22":["n a customer"]},"t":20200.6}
+{"keys":" ","t":20263.5}
+{"cursor":[13,22],"rows":{"22":["n a customer "]},"t":20263.6}
+{"keys":"u","t":20327.0}
+{"cursor":[14,22],"rows":{"22":["n a customer u"]},"t":20327.2}
+{"keys":"s","t":20390.0}
+{"cursor":[15,22],"rows":{"22":["n a customer us"]},"t":20390.1}
+{"keys":"e","t":20452.9}
+{"cursor":[16,22],"rows":{"22":["n a customer use"]},"t":20453.1}
+{"keys":"s","t":20516.4}
+{"cursor":[17,22],"rows":{"22":["n a customer uses"]},"t":20516.5}
+{"keys":" ","t":20578.8}
+{"cursor":[18,22],"rows":{"22":["n a customer uses "]},"t":20578.9}
+{"keys":"a","t":20641.5}
+{"cursor":[19,22],"rows":{"22":["n a customer uses a"]},"t":20641.6}
+{"keys":" ","t":20704.8}
+{"cursor":[20,22],"rows":{"22":["n a customer uses a "]},"t":20704.9}
+{"keys":"c","t":20768.0}
+{"cursor":[21,22],"rows":{"22":["n a customer uses a c"]},"t":20768.1}
+{"keys":"o","t":20831.2}
+{"cursor":[22,22],"rows":{"22":["n a customer uses a co"]},"t":20831.4}
+{"keys":"u","t":20894.1}
+{"cursor":[23,22],"rows":{"22":["n a customer uses a cou"]},"t":20894.2}
+{"keys":"p","t":20954.9}
+{"cursor":[24,22],"rows":{"22":["n a customer uses a coup"]},"t":20955.0}
+{"keys":"o","t":21015.8}
+{"cursor":[25,22],"rows":{"22":["n a customer uses a coupo"]},"t":21015.9}
+{"keys":"n","t":21078.3}
+{"cursor":[26,22],"rows":{"22":["n a customer uses a coupon"]},"t":21078.4}
+{"keys":"'","t":21139.8}
+{"cursor":[27,22],"rows":{"22":["n a customer uses a coupon'"]},"t":21140.0}
+{"keys":"\u0001","t":21203.4}
+{"cursor":[14,21],"rows":{},"t":21203.6}
+{"keys":"e","t":21405.8}
+{"cursor":[15,21],"rows":{"21":["me@mac shop % egit commit -m 'fix the total wh"],"22":["en a customer uses a coupon'"]},"t":21405.9}
+{"keys":"c","t":21499.3}
+{"cursor":[16,21],"rows":{"21":["me@mac shop % ecgit commit -m 'fix the total w"],"22":["hen a customer uses a coupon'"]},"t":21499.4}
+{"keys":"h","t":21594.2}
+{"cursor":[17,21],"rows":{"21":["me@mac shop % echgit commit -m 'fix the total "],"22":["when a customer uses a coupon'"]},"t":21597.0}
+{"keys":"o","t":21688.3}
+{"cursor":[18,21],"rows":{"21":["me@mac shop % echogit commit -m 'fix the total"],"22":[" when a customer uses a coupon'"]},"t":21688.6}
+{"keys":" ","t":21780.9}
+{"cursor":[19,21],"rows":{"21":["me@mac shop % echo git commit -m 'fix the tota"],"22":["l when a customer uses a coupon'"]},"t":21781.2}
+{"keys":"\u0005","t":21876.8}
+{"cursor":[32,22],"rows":{},"t":21877.0}
+{"keys":" ","t":22077.1}
+{"cursor":[33,22],"rows":{"22":["l when a customer uses a coupon' "]},"t":22077.2}
+{"keys":"o","t":22170.1}
+{"cursor":[34,22],"rows":{"22":["l when a customer uses a coupon' o"]},"t":22170.2}
+{"keys":"k","t":22263.7}
+{"cursor":[35,22],"rows":{"22":["l when a customer uses a coupon' ok"]},"t":22263.8}
+{"keys":"\r","t":22358.8}
+{"cursor":[14,25],"rows":{"23":["git commit -m fix the total when a customer us"],"24":["es a coupon ok"],"25":["me@mac shop % "]},"t":22359.1}
+{"looks":[{"background":[0,0,0],"foreground":[255,255,255],"selected":false,"text":""}],"name":"bash","size":[46,28]}
+{"cursor":[15,0],"rows":{"0":["me@mac:~/shop$ "],"1":[],"10":[],"11":[],"12":[],"13":[],"14":[],"15":[],"16":[],"17":[],"18":[],"19":[],"2":[],"20":[],"21":[],"22":[],"23":[],"24":[],"25":[],"26":[],"27":[],"3":[],"4":[],"5":[],"6":[],"7":[],"8":[],"9":[]},"t":9.7}
+{"keys":"l","t":903.1}
+{"cursor":[16,0],"rows":{"0":["me@mac:~/shop$ l"]},"t":903.4}
+{"keys":"s","t":997.8}
+{"cursor":[17,0],"rows":{"0":["me@mac:~/shop$ ls"]},"t":998.0}
+{"keys":" ","t":1093.4}
+{"cursor":[18,0],"rows":{"0":["me@mac:~/shop$ ls "]},"t":1094.5}
+{"keys":"-","t":1186.4}
+{"cursor":[19,0],"rows":{"0":["me@mac:~/shop$ ls -"]},"t":1186.5}
+{"keys":"l","t":1277.7}
+{"cursor":[20,0],"rows":{"0":["me@mac:~/shop$ ls -l"]},"t":1277.9}
+{"keys":"a","t":1371.1}
+{"cursor":[21,0],"rows":{"0":["me@mac:~/shop$ ls -la"]},"t":1371.3}
+{"keys":"\r","t":1463.2}
+{"cursor":[0,1],"rows":{},"t":1463.3}
+{"cursor":[15,10],"rows":{"1":["total 24"],"10":["me@mac:~/shop$ "],"2":["drwxr-xr-x  5 mark  staff  160 Dec 30 11:29 ."],"3":["drwx------  3 mark  staff   96 Dec 30 11:29 .."],"4":["-rw-r--r--  1 mark  staff    8 Dec 30 11:29 me"],"5":["nu.md"],"6":["-rw-r--r--  1 mark  staff    8 Dec 30 11:29 no"],"7":["tes.txt"],"8":["-rw-r--r--  1 mark  staff    8 Dec 30 11:29 or"],"9":["ders.csv"]},"t":1469.4}
+{"keys":"c","t":2163.9}
+{"cursor":[16,10],"rows":{"10":["me@mac:~/shop$ c"]},"t":2164.0}
+{"keys":"a","t":2254.7}
+{"cursor":[17,10],"rows":{"10":["me@mac:~/shop$ ca"]},"t":2254.8}
+{"keys":"t","t":2346.6}
+{"cursor":[18,10],"rows":{"10":["me@mac:~/shop$ cat"]},"t":2346.8}
+{"keys":" ","t":2440.3}
+{"cursor":[19,10],"rows":{"10":["me@mac:~/shop$ cat "]},"t":2440.4}
+{"keys":"o","t":2535.4}
+{"cursor":[20,10],"rows":{"10":["me@mac:~/shop$ cat o"]},"t":2535.5}
+{"keys":"r","t":2631.0}
+{"cursor":[21,10],"rows":{"10":["me@mac:~/shop$ cat or"]},"t":2631.2}
+{"keys":"d","t":2726.5}
+{"cursor":[22,10],"rows":{"10":["me@mac:~/shop$ cat ord"]},"t":2726.7}
+{"keys":"e","t":2820.8}
+{"cursor":[23,10],"rows":{"10":["me@mac:~/shop$ cat orde"]},"t":2820.9}
+{"keys":"r","t":2912.4}
+{"cursor":[24,10],"rows":{"10":["me@mac:~/shop$ cat order"]},"t":2912.5}
+{"keys":"s","t":3007.1}
+{"cursor":[25,10],"rows":{"10":["me@mac:~/shop$ cat orders"]},"t":3007.3}
+{"keys":".","t":3098.0}
+{"cursor":[26,10],"rows":{"10":["me@mac:~/shop$ cat orders."]},"t":3098.1}
+{"keys":"c","t":3193.3}
+{"cursor":[27,10],"rows":{"10":["me@mac:~/shop$ cat orders.c"]},"t":3193.4}
+{"keys":"s","t":3287.2}
+{"cursor":[28,10],"rows":{"10":["me@mac:~/shop$ cat orders.cs"]},"t":3287.3}
+{"keys":"v","t":3377.6}
+{"cursor":[29,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv"]},"t":3377.7}
+{"keys":" ","t":3472.1}
+{"cursor":[30,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv "]},"t":3472.2}
+{"keys":"|","t":3566.4}
+{"cursor":[31,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv |"]},"t":3566.5}
+{"keys":" ","t":3658.4}
+{"cursor":[32,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | "]},"t":3659.2}
+{"keys":"s","t":3751.5}
+{"cursor":[33,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | s"]},"t":3751.7}
+{"keys":"o","t":3847.9}
+{"cursor":[34,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | so"]},"t":3848.1}
+{"keys":"r","t":3938.5}
+{"cursor":[35,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sor"]},"t":3938.7}
+{"keys":"t","t":4031.0}
+{"cursor":[36,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort"]},"t":4031.2}
+{"keys":" ","t":4125.7}
+{"cursor":[37,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort "]},"t":4125.8}
+{"keys":"|","t":4221.7}
+{"cursor":[38,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort |"]},"t":4221.8}
+{"keys":" ","t":4315.1}
+{"cursor":[39,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort | "]},"t":4315.2}
+{"keys":"u","t":4406.1}
+{"cursor":[40,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort | u"]},"t":4406.3}
+{"keys":"n","t":4501.9}
+{"cursor":[41,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort | un"]},"t":4502.0}
+{"keys":"i","t":4593.1}
+{"cursor":[42,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort | uni"]},"t":4593.2}
+{"keys":"q","t":4686.0}
+{"cursor":[43,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort | uniq"]},"t":4686.1}
+{"keys":" ","t":4778.2}
+{"cursor":[44,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort | uniq "]},"t":4778.3}
+{"keys":"-","t":4870.6}
+{"cursor":[45,10],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort | uniq -"]},"t":4870.8}
+{"keys":"c","t":4963.9}
+{"cursor":[0,11],"rows":{"10":["me@mac:~/shop$ cat orders.csv | sort | uniq -c"],"11":[" "]},"t":4964.1}
+{"keys":" ","t":5057.9}
+{"cursor":[1,11],"rows":{},"t":5058.2}
+{"keys":"|","t":5149.9}
+{"cursor":[2,11],"rows":{"11":[" |"]},"t":5150.1}
+{"keys":" ","t":5241.8}
+{"cursor":[3,11],"rows":{"11":[" | "]},"t":5242.0}
+{"keys":"s","t":5337.9}
+{"cursor":[4,11],"rows":{"11":[" | s"]},"t":5338.0}
+{"keys":"o","t":5430.0}
+{"cursor":[5,11],"rows":{"11":[" | so"]},"t":5430.2}
+{"keys":"r","t":5522.8}
+{"cursor":[6,11],"rows":{"11":[" | sor"]},"t":5522.9}
+{"keys":"t","t":5620.1}
+{"cursor":[7,11],"rows":{"11":[" | sort"]},"t":5620.2}
+{"keys":" ","t":5716.8}
+{"cursor":[8,11],"rows":{"11":[" | sort "]},"t":5716.9}
+{"keys":"-","t":5812.9}
+{"cursor":[9,11],"rows":{"11":[" | sort -"]},"t":5813.0}
+{"keys":"r","t":5908.1}
+{"cursor":[10,11],"rows":{"11":[" | sort -r"]},"t":5908.4}
+{"keys":"n","t":6002.9}
+{"cursor":[11,11],"rows":{"11":[" | sort -rn"]},"t":6003.3}
+{"keys":" ","t":6093.8}
+{"cursor":[12,11],"rows":{"11":[" | sort -rn "]},"t":6093.9}
+{"keys":"|","t":6188.0}
+{"cursor":[13,11],"rows":{"11":[" | sort -rn |"]},"t":6188.2}
+{"keys":" ","t":6281.6}
+{"cursor":[14,11],"rows":{"11":[" | sort -rn | "]},"t":6281.7}
+{"keys":"h","t":6374.1}
+{"cursor":[15,11],"rows":{"11":[" | sort -rn | h"]},"t":6374.3}
+{"keys":"e","t":6468.8}
+{"cursor":[16,11],"rows":{"11":[" | sort -rn | he"]},"t":6469.0}
+{"keys":"a","t":6562.9}
+{"cursor":[17,11],"rows":{"11":[" | sort -rn | hea"]},"t":6563.0}
+{"keys":"d","t":6655.5}
+{"cursor":[18,11],"rows":{"11":[" | sort -rn | head"]},"t":6655.7}
+{"keys":" ","t":6746.2}
+{"cursor":[19,11],"rows":{"11":[" | sort -rn | head "]},"t":6746.3}
+{"keys":"-","t":6838.8}
+{"cursor":[20,11],"rows":{"11":[" | sort -rn | head -"]},"t":6839.0}
+{"keys":"2","t":6933.0}
+{"cursor":[21,11],"rows":{"11":[" | sort -rn | head -2"]},"t":6933.1}
+{"keys":"0","t":7024.8}
+{"cursor":[22,11],"rows":{"11":[" | sort -rn | head -20"]},"t":7025.0}
+{"keys":" ","t":7115.7}
+{"cursor":[23,11],"rows":{"11":[" | sort -rn | head -20 "]},"t":7115.8}
+{"keys":">","t":7209.1}
+{"cursor":[24,11],"rows":{"11":[" | sort -rn | head -20 >"]},"t":7209.2}
+{"keys":" ","t":7305.6}
+{"cursor":[25,11],"rows":{"11":[" | sort -rn | head -20 > "]},"t":7305.7}
+{"keys":"s","t":7402.3}
+{"cursor":[26,11],"rows":{"11":[" | sort -rn | head -20 > s"]},"t":7402.4}
+{"keys":"o","t":7497.7}
+{"cursor":[27,11],"rows":{"11":[" | sort -rn | head -20 > so"]},"t":7497.8}
+{"keys":"r","t":7588.5}
+{"cursor":[28,11],"rows":{"11":[" | sort -rn | head -20 > sor"]},"t":7588.6}
+{"keys":"t","t":7685.1}
+{"cursor":[29,11],"rows":{"11":[" | sort -rn | head -20 > sort"]},"t":7685.2}
+{"keys":"e","t":7780.4}
+{"cursor":[30,11],"rows":{"11":[" | sort -rn | head -20 > sorte"]},"t":7780.6}
+{"keys":"d","t":7874.5}
+{"cursor":[31,11],"rows":{"11":[" | sort -rn | head -20 > sorted"]},"t":7874.6}
+{"keys":".","t":7968.5}
+{"cursor":[32,11],"rows":{"11":[" | sort -rn | head -20 > sorted."]},"t":7968.6}
+{"keys":"t","t":8062.4}
+{"cursor":[33,11],"rows":{"11":[" | sort -rn | head -20 > sorted.t"]},"t":8062.5}
+{"keys":"x","t":8156.2}
+{"cursor":[34,11],"rows":{"11":[" | sort -rn | head -20 > sorted.tx"]},"t":8156.4}
+{"keys":"t","t":8250.8}
+{"cursor":[35,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt"]},"t":8250.9}
+{"keys":" ","t":8345.6}
+{"cursor":[36,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt "]},"t":8345.8}
+{"keys":"&","t":8439.3}
+{"cursor":[37,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt &"]},"t":8439.7}
+{"keys":"&","t":8535.0}
+{"cursor":[38,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt &&"]},"t":8535.1}
+{"keys":" ","t":8628.7}
+{"cursor":[39,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && "]},"t":8628.8}
+{"keys":"w","t":8721.0}
+{"cursor":[40,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && w"]},"t":8721.1}
+{"keys":"c","t":8812.9}
+{"cursor":[41,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc"]},"t":8813.0}
+{"keys":" ","t":8906.4}
+{"cursor":[42,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc "]},"t":8906.5}
+{"keys":"-","t":8997.7}
+{"cursor":[43,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc -"]},"t":8997.8}
+{"keys":"l","t":9091.1}
+{"cursor":[44,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc -l"]},"t":9091.3}
+{"keys":" ","t":9182.5}
+{"cursor":[45,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc -l "]},"t":9182.7}
+{"keys":"s","t":9273.2}
+{"cursor":[0,12],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc -l s"],"12":[" "]},"t":9273.5}
+{"keys":"o","t":9368.0}
+{"cursor":[1,12],"rows":{"12":["o"]},"t":9368.2}
+{"keys":"r","t":9463.1}
+{"cursor":[2,12],"rows":{"12":["or"]},"t":9463.2}
+{"keys":"t","t":9555.6}
+{"cursor":[3,12],"rows":{"12":["ort"]},"t":9556.3}
+{"keys":"e","t":9648.1}
+{"cursor":[4,12],"rows":{"12":["orte"]},"t":9648.3}
+{"keys":"d","t":9738.6}
+{"cursor":[5,12],"rows":{"12":["orted"]},"t":9738.7}
+{"keys":".","t":9832.9}
+{"cursor":[6,12],"rows":{"12":["orted."]},"t":9833.0}
+{"keys":"t","t":9928.7}
+{"cursor":[7,12],"rows":{"12":["orted.t"]},"t":9928.8}
+{"keys":"x","t":10022.7}
+{"cursor":[8,12],"rows":{"12":["orted.tx"]},"t":10022.8}
+{"keys":"t","t":10117.1}
+{"cursor":[9,12],"rows":{"12":["orted.txt"]},"t":10117.2}
+{"keys":"","t":10513.7}
+{"cursor":[8,12],"rows":{"12":["orted.tx"]},"t":10513.8}
+{"keys":"","t":10576.6}
+{"cursor":[7,12],"rows":{"12":["orted.t"]},"t":10576.7}
+{"keys":"","t":10640.4}
+{"cursor":[6,12],"rows":{"12":["orted."]},"t":10640.5}
+{"keys":"","t":10703.2}
+{"cursor":[5,12],"rows":{"12":["orted"]},"t":10703.2}
+{"keys":"","t":10766.4}
+{"cursor":[4,12],"rows":{"12":["orte"]},"t":10766.5}
+{"keys":"","t":10831.1}
+{"cursor":[3,12],"rows":{"12":["ort"]},"t":10831.2}
+{"keys":"","t":10896.5}
+{"cursor":[2,12],"rows":{"12":["or"]},"t":10896.6}
+{"keys":"","t":10960.4}
+{"cursor":[1,12],"rows":{"12":["o"]},"t":10960.5}
+{"keys":"","t":11023.7}
+{"cursor":[0,12],"rows":{"12":[]},"t":11023.8}
+{"keys":"","t":11087.7}
+{"cursor":[45,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc -l "]},"t":11087.9}
+{"keys":"","t":11152.9}
+{"cursor":[44,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc -l"]},"t":11153.0}
+{"keys":"","t":11217.9}
+{"cursor":[43,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc -"]},"t":11218.0}
+{"keys":"","t":11280.7}
+{"cursor":[42,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc "]},"t":11280.9}
+{"keys":"","t":11342.3}
+{"cursor":[41,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && wc"]},"t":11342.5}
+{"keys":"","t":11404.5}
+{"cursor":[40,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && w"]},"t":11404.6}
+{"keys":"","t":11465.2}
+{"cursor":[39,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt && "]},"t":11465.3}
+{"keys":"","t":11527.0}
+{"cursor":[38,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt &&"]},"t":11527.1}
+{"keys":"","t":11591.6}
+{"cursor":[37,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt &"]},"t":11591.7}
+{"keys":"","t":11655.4}
+{"cursor":[36,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt "]},"t":11655.5}
+{"keys":"","t":11715.8}
+{"cursor":[35,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txt"]},"t":11715.9}
+{"keys":"c","t":12083.4}
+{"cursor":[36,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtc"]},"t":12083.5}
+{"keys":"a","t":12174.9}
+{"cursor":[37,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtca"]},"t":12175.0}
+{"keys":"t","t":12269.5}
+{"cursor":[38,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat"]},"t":12269.7}
+{"keys":" ","t":12362.7}
+{"cursor":[39,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat "]},"t":12362.8}
+{"keys":"s","t":12454.8}
+{"cursor":[40,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat s"]},"t":12455.0}
+{"keys":"o","t":12549.9}
+{"cursor":[41,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat so"]},"t":12550.0}
+{"keys":"r","t":12641.2}
+{"cursor":[42,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat sor"]},"t":12641.3}
+{"keys":"t","t":12735.3}
+{"cursor":[43,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat sort"]},"t":12735.4}
+{"keys":"e","t":12830.4}
+{"cursor":[44,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat sorte"]},"t":12830.5}
+{"keys":"d","t":12923.8}
+{"cursor":[45,11],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat sorted"]},"t":12923.9}
+{"keys":".","t":13021.2}
+{"cursor":[0,12],"rows":{"11":[" | sort -rn | head -20 > sorted.txtcat sorted."],"12":[" "]},"t":13021.3}
+{"keys":"t","t":13115.6}
+{"cursor":[1,12],"rows":{"12":["t"]},"t":13115.7}
+{"keys":"x","t":13207.2}
+{"cursor":[2,12],"rows":{"12":["tx"]},"t":13207.4}
+{"keys":"t","t":13298.5}
+{"cursor":[3,12],"rows":{"12":["txt"]},"t":13298.6}
+{"keys":"\r","t":13391.4}
+{"cursor":[0,13],"rows":{},"t":13392.1}
+{"cursor":[15,14],"rows":{"13":["head: sorted.txt: No such file or directory"],"14":["me@mac:~/shop$ "]},"t":13399.6}
+{"keys":"e","t":14193.2}
+{"cursor":[16,14],"rows":{"14":["me@mac:~/shop$ e"]},"t":14193.4}
+{"keys":"c","t":14291.1}
+{"cursor":[17,14],"rows":{"14":["me@mac:~/shop$ ec"]},"t":14291.3}
+{"keys":"h","t":14384.5}
+{"cursor":[18,14],"rows":{"14":["me@mac:~/shop$ ech"]},"t":14384.7}
+{"keys":"o","t":14478.7}
+{"cursor":[19,14],"rows":{"14":["me@mac:~/shop$ echo"]},"t":14479.1}
+{"keys":" ","t":14573.9}
+{"cursor":[20,14],"rows":{"14":["me@mac:~/shop$ echo "]},"t":14574.1}
+{"keys":"o","t":14669.0}
+{"cursor":[21,14],"rows":{"14":["me@mac:~/shop$ echo o"]},"t":14669.2}
+{"keys":"k","t":14763.3}
+{"cursor":[22,14],"rows":{"14":["me@mac:~/shop$ echo ok"]},"t":14763.7}
+{"keys":"\r","t":14858.9}
+{"cursor":[15,16],"rows":{"15":["ok"],"16":["me@mac:~/shop$ "]},"t":14859.3}
+{"keys":"f","t":15463.5}
+{"cursor":[16,16],"rows":{"16":["me@mac:~/shop$ f"]},"t":15463.7}
+{"keys":"o","t":15512.3}
+{"cursor":[17,16],"rows":{"16":["me@mac:~/shop$ fo"]},"t":15512.4}
+{"keys":"r","t":15563.5}
+{"cursor":[18,16],"rows":{"16":["me@mac:~/shop$ for"]},"t":15563.6}
+{"keys":" ","t":15612.2}
+{"cursor":[19,16],"rows":{"16":["me@mac:~/shop$ for "]},"t":15612.3}
+{"keys":"f","t":15659.8}
+{"cursor":[20,16],"rows":{"16":["me@mac:~/shop$ for f"]},"t":15660.0}
+{"keys":" ","t":15707.8}
+{"cursor":[21,16],"rows":{"16":["me@mac:~/shop$ for f "]},"t":15708.0}
+{"keys":"i","t":15753.5}
+{"cursor":[22,16],"rows":{"16":["me@mac:~/shop$ for f i"]},"t":15753.7}
+{"keys":"n","t":15800.1}
+{"cursor":[23,16],"rows":{"16":["me@mac:~/shop$ for f in"]},"t":15800.4}
+{"keys":" ","t":15845.6}
+{"cursor":[24,16],"rows":{"16":["me@mac:~/shop$ for f in "]},"t":15845.7}
+{"keys":"*","t":15894.9}
+{"cursor":[25,16],"rows":{"16":["me@mac:~/shop$ for f in *"]},"t":15895.4}
+{"keys":";","t":15941.0}
+{"cursor":[26,16],"rows":{"16":["me@mac:~/shop$ for f in *;"]},"t":15941.1}
+{"keys":" ","t":15988.5}
+{"cursor":[27,16],"rows":{"16":["me@mac:~/shop$ for f in *; "]},"t":15988.7}
+{"keys":"d","t":16038.0}
+{"cursor":[28,16],"rows":{"16":["me@mac:~/shop$ for f in *; d"]},"t":16038.1}
+{"keys":"o","t":16084.5}
+{"cursor":[29,16],"rows":{"16":["me@mac:~/shop$ for f in *; do"]},"t":16084.7}
+{"keys":" ","t":16131.1}
+{"cursor":[30,16],"rows":{"16":["me@mac:~/shop$ for f in *; do "]},"t":16131.2}
+{"keys":"e","t":16181.1}
+{"cursor":[31,16],"rows":{"16":["me@mac:~/shop$ for f in *; do e"]},"t":16181.2}
+{"keys":"c","t":16229.0}
+{"cursor":[32,16],"rows":{"16":["me@mac:~/shop$ for f in *; do ec"]},"t":16229.2}
+{"keys":"h","t":16279.0}
+{"cursor":[33,16],"rows":{"16":["me@mac:~/shop$ for f in *; do ech"]},"t":16279.1}
+{"keys":"o","t":16328.8}
+{"cursor":[34,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo"]},"t":16328.9}
+{"keys":" ","t":16379.9}
+{"cursor":[35,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo "]},"t":16380.0}
+{"keys":"$","t":16430.4}
+{"cursor":[36,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo $"]},"t":16430.6}
+{"keys":"f","t":16479.6}
+{"cursor":[37,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo $f"]},"t":16479.7}
+{"keys":";","t":16525.7}
+{"cursor":[38,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo $f;"]},"t":16525.8}
+{"keys":" ","t":16574.4}
+{"cursor":[39,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo $f; "]},"t":16574.5}
+{"keys":"d","t":16619.6}
+{"cursor":[40,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo $f; d"]},"t":16619.8}
+{"keys":"o","t":16669.9}
+{"cursor":[41,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo $f; do"]},"t":16670.0}
+{"keys":"n","t":16716.7}
+{"cursor":[42,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo $f; don"]},"t":16716.8}
+{"keys":"e","t":16763.1}
+{"cursor":[43,16],"rows":{"16":["me@mac:~/shop$ for f in *; do echo $f; done"]},"t":16763.3}
+{"keys":"\r","t":16814.4}
+{"cursor":[15,21],"rows":{"17":["menu.md"],"18":["notes.txt"],"19":["orders.csv"],"20":["sorted.txtcat"],"21":["me@mac:~/shop$ "]},"t":16815.0}
+{"keys":"g","t":17517.7}
+{"cursor":[16,21],"rows":{"21":["me@mac:~/shop$ g"]},"t":17517.8}
+{"keys":"i","t":17580.0}
+{"cursor":[17,21],"rows":{"21":["me@mac:~/shop$ gi"]},"t":17580.1}
+{"keys":"t","t":17645.6}
+{"cursor":[18,21],"rows":{"21":["me@mac:~/shop$ git"]},"t":17645.8}
+{"keys":" ","t":17706.8}
+{"cursor":[19,21],"rows":{"21":["me@mac:~/shop$ git "]},"t":17706.9}
+{"keys":"c","t":17769.3}
+{"cursor":[20,21],"rows":{"21":["me@mac:~/shop$ git c"]},"t":17769.4}
+{"keys":"o","t":17834.4}
+{"cursor":[21,21],"rows":{"21":["me@mac:~/shop$ git co"]},"t":17834.5}
+{"keys":"m","t":17895.9}
+{"cursor":[22,21],"rows":{"21":["me@mac:~/shop$ git com"]},"t":17896.1}
+{"keys":"m","t":17958.5}
+{"cursor":[23,21],"rows":{"21":["me@mac:~/shop$ git comm"]},"t":17959.2}
+{"keys":"i","t":18021.6}
+{"cursor":[24,21],"rows":{"21":["me@mac:~/shop$ git commi"]},"t":18021.7}
+{"keys":"t","t":18085.9}
+{"cursor":[25,21],"rows":{"21":["me@mac:~/shop$ git commit"]},"t":18086.1}
+{"keys":" ","t":18149.0}
+{"cursor":[26,21],"rows":{"21":["me@mac:~/shop$ git commit "]},"t":18149.1}
+{"keys":"-","t":18212.6}
+{"cursor":[27,21],"rows":{"21":["me@mac:~/shop$ git commit -"]},"t":18212.7}
+{"keys":"m","t":18279.7}
+{"cursor":[28,21],"rows":{"21":["me@mac:~/shop$ git commit -m"]},"t":18279.8}
+{"keys":" ","t":18342.2}
+{"cursor":[29,21],"rows":{"21":["me@mac:~/shop$ git commit -m "]},"t":18342.3}
+{"keys":"'","t":18407.3}
+{"cursor":[30,21],"rows":{"21":["me@mac:~/shop$ git commit -m '"]},"t":18407.4}
+{"keys":"f","t":18471.2}
+{"cursor":[31,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'f"]},"t":18471.4}
+{"keys":"i","t":18537.1}
+{"cursor":[32,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fi"]},"t":18537.2}
+{"keys":"x","t":18600.6}
+{"cursor":[33,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix"]},"t":18600.7}
+{"keys":" ","t":18665.0}
+{"cursor":[34,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix "]},"t":18665.1}
+{"keys":"t","t":18728.8}
+{"cursor":[35,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix t"]},"t":18729.0}
+{"keys":"h","t":18792.5}
+{"cursor":[36,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix th"]},"t":18792.6}
+{"keys":"e","t":18854.1}
+{"cursor":[37,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the"]},"t":18854.2}
+{"keys":" ","t":18917.3}
+{"cursor":[38,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the "]},"t":18917.4}
+{"keys":"t","t":18982.9}
+{"cursor":[39,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the t"]},"t":18982.9}
+{"keys":"o","t":19044.7}
+{"cursor":[40,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the to"]},"t":19044.9}
+{"keys":"t","t":19106.9}
+{"cursor":[41,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the tot"]},"t":19107.0}
+{"keys":"a","t":19169.4}
+{"cursor":[42,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the tota"]},"t":19169.5}
+{"keys":"l","t":19234.9}
+{"cursor":[43,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the total"]},"t":19235.1}
+{"keys":" ","t":19300.8}
+{"cursor":[44,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the total "]},"t":19300.9}
+{"keys":"w","t":19363.4}
+{"cursor":[45,21],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the total w"]},"t":19363.5}
+{"keys":"h","t":19426.2}
+{"cursor":[0,22],"rows":{"21":["me@mac:~/shop$ git commit -m 'fix the total wh"],"22":[" "]},"t":19426.6}
+{"keys":"e","t":19488.1}
+{"cursor":[1,22],"rows":{"22":["e"]},"t":19488.2}
+{"keys":"n","t":19555.0}
+{"cursor":[2,22],"rows":{"22":["en"]},"t":19555.1}
+{"keys":" ","t":19618.5}
+{"cursor":[3,22],"rows":{"22":["en "]},"t":19618.6}
+{"keys":"a","t":19679.1}
+{"cursor":[4,22],"rows":{"22":["en a"]},"t":19679.2}
+{"keys":" ","t":19741.1}
+{"cursor":[5,22],"rows":{"22":["en a "]},"t":19741.4}
+{"keys":"c","t":19804.2}
+{"cursor":[6,22],"rows":{"22":["en a c"]},"t":19804.4}
+{"keys":"u","t":19867.5}
+{"cursor":[7,22],"rows":{"22":["en a cu"]},"t":19867.7}
+{"keys":"s","t":19932.2}
+{"cursor":[8,22],"rows":{"22":["en a cus"]},"t":19932.3}
+{"keys":"t","t":19993.1}
+{"cursor":[9,22],"rows":{"22":["en a cust"]},"t":19993.2}
+{"keys":"o","t":20054.6}
+{"cursor":[10,22],"rows":{"22":["en a custo"]},"t":20055.0}
+{"keys":"m","t":20117.8}
+{"cursor":[11,22],"rows":{"22":["en a custom"]},"t":20118.0}
+{"keys":"e","t":20183.4}
+{"cursor":[12,22],"rows":{"22":["en a custome"]},"t":20183.6}
+{"keys":"r","t":20246.2}
+{"cursor":[13,22],"rows":{"22":["en a customer"]},"t":20246.4}
+{"keys":" ","t":20309.8}
+{"cursor":[14,22],"rows":{"22":["en a customer "]},"t":20309.9}
+{"keys":"u","t":20370.7}
+{"cursor":[15,22],"rows":{"22":["en a customer u"]},"t":20370.8}
+{"keys":"s","t":20433.2}
+{"cursor":[16,22],"rows":{"22":["en a customer us"]},"t":20433.3}
+{"keys":"e","t":20495.6}
+{"cursor":[17,22],"rows":{"22":["en a customer use"]},"t":20495.7}
+{"keys":"s","t":20559.4}
+{"cursor":[18,22],"rows":{"22":["en a customer uses"]},"t":20559.5}
+{"keys":" ","t":20623.5}
+{"cursor":[19,22],"rows":{"22":["en a customer uses "]},"t":20623.6}
+{"keys":"a","t":20687.7}
+{"cursor":[20,22],"rows":{"22":["en a customer uses a"]},"t":20687.8}
+{"keys":" ","t":20751.0}
+{"cursor":[21,22],"rows":{"22":["en a customer uses a "]},"t":20751.2}
+{"keys":"c","t":20814.8}
+{"cursor":[22,22],"rows":{"22":["en a customer uses a c"]},"t":20815.1}
+{"keys":"o","t":20879.2}
+{"cursor":[23,22],"rows":{"22":["en a customer uses a co"]},"t":20879.3}
+{"keys":"u","t":20942.7}
+{"cursor":[24,22],"rows":{"22":["en a customer uses a cou"]},"t":20942.9}
+{"keys":"p","t":21004.5}
+{"cursor":[25,22],"rows":{"22":["en a customer uses a coup"]},"t":21004.7}
+{"keys":"o","t":21068.3}
+{"cursor":[26,22],"rows":{"22":["en a customer uses a coupo"]},"t":21068.4}
+{"keys":"n","t":21133.0}
+{"cursor":[27,22],"rows":{"22":["en a customer uses a coupon"]},"t":21133.2}
+{"keys":"'","t":21195.6}
+{"cursor":[28,22],"rows":{"22":["en a customer uses a coupon'"]},"t":21195.8}
+{"keys":"\u0001","t":21258.9}
+{"cursor":[15,21],"rows":{},"t":21259.0}
+{"keys":"e","t":21459.7}
+{"cursor":[16,21],"rows":{"21":["me@mac:~/shop$ egit commit -m 'fix the total w"],"22":["hen a customer uses a coupon'"]},"t":21460.0}
+{"keys":"c","t":21557.4}
+{"cursor":[17,21],"rows":{"21":["me@mac:~/shop$ ecgit commit -m 'fix the total "],"22":["when a customer uses a coupon'"]},"t":21557.6}
+{"keys":"h","t":21649.5}
+{"cursor":[18,21],"rows":{"21":["me@mac:~/shop$ echgit commit -m 'fix the total"],"22":[" when a customer uses a coupon'"]},"t":21649.7}
+{"keys":"o","t":21743.8}
+{"cursor":[19,21],"rows":{"21":["me@mac:~/shop$ echogit commit -m 'fix the tota"],"22":["l when a customer uses a coupon'"]},"t":21743.9}
+{"keys":" ","t":21839.6}
+{"cursor":[20,21],"rows":{"21":["me@mac:~/shop$ echo git commit -m 'fix the tot"],"22":["al when a customer uses a coupon'"]},"t":21839.9}
+{"keys":"\u0005","t":21933.9}
+{"cursor":[33,22],"rows":{},"t":21934.1}
+{"keys":" ","t":22136.9}
+{"cursor":[34,22],"rows":{"22":["al when a customer uses a coupon' "]},"t":22137.1}
+{"keys":"o","t":22228.8}
+{"cursor":[35,22],"rows":{"22":["al when a customer uses a coupon' o"]},"t":22228.9}
+{"keys":"k","t":22321.1}
+{"cursor":[36,22],"rows":{"22":["al when a customer uses a coupon' ok"]},"t":22321.2}
+{"keys":"\r","t":22416.1}
+{"cursor":[15,25],"rows":{"23":["git commit -m fix the total when a customer us"],"24":["es a coupon ok"],"25":["me@mac:~/shop$ "]},"t":22416.5}
+{"looks":[{"background":[0,0,0],"foreground":[255,255,255],"selected":false,"text":""},{"background":[0,0,0],"foreground":[255,255,255],"selected":false,"style":{"background":"Default","flags":17,"foreground":"Default"},"text":""}],"name":"secret in zsh","size":[46,28]}
+{"cursor":[14,0],"rows":{"0":["me@mac shop % "],"1":[],"10":[],"11":[],"12":[],"13":[],"14":[],"15":[],"16":[],"17":[],"18":[],"19":[],"2":[],"20":[],"21":[],"22":[],"23":[],"24":[],"25":[],"26":[],"27":[],"3":[],"4":[],"5":[],"6":[],"7":[],"8":[],"9":[]},"t":6.9}
+{"keys":"l","t":900.5}
+{"cursor":[15,0],"rows":{"0":["me@mac shop % l"]},"t":900.7}
+{"keys":"s","t":981.7}
+{"cursor":[16,0],"rows":{"0":["me@mac shop % ls"]},"t":981.9}
+{"keys":"\r","t":1062.8}
+{"cursor":[0,1],"rows":{},"t":1063.3}
+{"cursor":[14,3],"rows":{"1":["menu.md         orders.csv"],"2":["notes.txt"],"3":["me@mac shop % "]},"t":1079.6}
+{"keys":"r","t":1666.2}
+{"cursor":[15,3],"rows":{"3":["me@mac shop % r"]},"t":1666.7}
+{"keys":"e","t":1702.7}
+{"cursor":[16,3],"rows":{"3":["me@mac shop % re"]},"t":1703.1}
+{"keys":"a","t":1742.7}
+{"cursor":[17,3],"rows":{"3":["me@mac shop % rea"]},"t":1742.9}
+{"keys":"d","t":1780.1}
+{"cursor":[18,3],"rows":{"3":["me@mac shop % read"]},"t":1780.3}
+{"keys":" ","t":1818.0}
+{"cursor":[19,3],"rows":{"3":["me@mac shop % read "]},"t":1818.1}
+{"keys":"-","t":1856.6}
+{"cursor":[20,3],"rows":{"3":["me@mac shop % read -"]},"t":1856.9}
+{"keys":"s","t":1893.0}
+{"cursor":[21,3],"rows":{"3":["me@mac shop % read -s"]},"t":1893.3}
+{"keys":" ","t":1929.6}
+{"cursor":[22,3],"rows":{"3":["me@mac shop % read -s "]},"t":1929.8}
+{"keys":"\"","t":1965.6}
+{"cursor":[23,3],"rows":{"3":["me@mac shop % read -s \""]},"t":1965.9}
+{"keys":"a","t":2001.9}
+{"cursor":[24,3],"rows":{"3":["me@mac shop % read -s \"a"]},"t":2002.1}
+{"keys":"?","t":2043.4}
+{"cursor":[25,3],"rows":{"3":["me@mac shop % read -s \"a?"]},"t":2043.6}
+{"keys":"E","t":2080.3}
+{"cursor":[26,3],"rows":{"3":["me@mac shop % read -s \"a?E"]},"t":2080.7}
+{"keys":"n","t":2119.6}
+{"cursor":[27,3],"rows":{"3":["me@mac shop % read -s \"a?En"]},"t":2119.9}
+{"keys":"t","t":2157.7}
+{"cursor":[28,3],"rows":{"3":["me@mac shop % read -s \"a?Ent"]},"t":2158.0}
+{"keys":"e","t":2195.2}
+{"cursor":[29,3],"rows":{"3":["me@mac shop % read -s \"a?Ente"]},"t":2195.5}
+{"keys":"r","t":2234.4}
+{"cursor":[30,3],"rows":{"3":["me@mac shop % read -s \"a?Enter"]},"t":2234.6}
+{"keys":" ","t":2272.9}
+{"cursor":[31,3],"rows":{"3":["me@mac shop % read -s \"a?Enter "]},"t":2273.1}
+{"keys":"t","t":2314.2}
+{"cursor":[32,3],"rows":{"3":["me@mac shop % read -s \"a?Enter t"]},"t":2314.4}
+{"keys":"h","t":2352.1}
+{"cursor":[33,3],"rows":{"3":["me@mac shop % read -s \"a?Enter th"]},"t":2352.2}
+{"keys":"e","t":2388.7}
+{"cursor":[34,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the"]},"t":2388.9}
+{"keys":" ","t":2426.4}
+{"cursor":[35,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the "]},"t":2426.7}
+{"keys":"p","t":2463.7}
+{"cursor":[36,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the p"]},"t":2464.0}
+{"keys":"a","t":2501.8}
+{"cursor":[37,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the pa"]},"t":2501.9}
+{"keys":"s","t":2537.6}
+{"cursor":[38,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the pas"]},"t":2537.9}
+{"keys":"s","t":2578.5}
+{"cursor":[39,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the pass"]},"t":2578.9}
+{"keys":"p","t":2617.7}
+{"cursor":[40,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the passp"]},"t":2617.9}
+{"keys":"h","t":2656.6}
+{"cursor":[41,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the passph"]},"t":2656.8}
+{"keys":"r","t":2695.7}
+{"cursor":[42,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the passphr"]},"t":2696.0}
+{"keys":"a","t":2732.3}
+{"cursor":[43,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the passphra"]},"t":2732.5}
+{"keys":"s","t":2769.7}
+{"cursor":[44,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the passphras"]},"t":2770.0}
+{"keys":"e","t":2808.3}
+{"cursor":[45,3],"rows":{"3":["me@mac shop % read -s \"a?Enter the passphrase"]},"t":2808.7}
+{"keys":" ","t":2848.4}
+{"cursor":[0,4],"rows":{"3":["me@mac shop % read -s \"a?Enter the passphrase "]},"t":2848.6}
+{"keys":"f","t":2885.6}
+{"cursor":[1,4],"rows":{"4":["f"]},"t":2885.8}
+{"keys":"o","t":2923.9}
+{"cursor":[2,4],"rows":{"4":["fo"]},"t":2924.2}
+{"keys":"r","t":2960.4}
+{"cursor":[3,4],"rows":{"4":["for"]},"t":2961.2}
+{"keys":" ","t":2998.0}
+{"cursor":[4,4],"rows":{"4":["for "]},"t":2998.1}
+{"keys":"t","t":3035.0}
+{"cursor":[5,4],"rows":{"4":["for t"]},"t":3035.2}
+{"keys":"h","t":3075.4}
+{"cursor":[6,4],"rows":{"4":["for th"]},"t":3075.8}
+{"keys":"e","t":3113.4}
+{"cursor":[7,4],"rows":{"4":["for the"]},"t":3113.6}
+{"keys":" ","t":3151.1}
+{"cursor":[8,4],"rows":{"4":["for the "]},"t":3151.2}
+{"keys":"k","t":3190.6}
+{"cursor":[9,4],"rows":{"4":["for the k"]},"t":3191.0}
+{"keys":"e","t":3230.2}
+{"cursor":[10,4],"rows":{"4":["for the ke"]},"t":3230.4}
+{"keys":"y","t":3272.8}
+{"cursor":[11,4],"rows":{"4":["for the key"]},"t":3273.0}
+{"keys":" ","t":3309.8}
+{"cursor":[12,4],"rows":{"4":["for the key "]},"t":3310.1}
+{"keys":"i","t":3351.5}
+{"cursor":[13,4],"rows":{"4":["for the key i"]},"t":3351.9}
+{"keys":"n","t":3390.6}
+{"cursor":[14,4],"rows":{"4":["for the key in"]},"t":3390.9}
+{"keys":" ","t":3426.3}
+{"cursor":[15,4],"rows":{"4":["for the key in "]},"t":3426.6}
+{"keys":"/","t":3464.5}
+{"cursor":[16,4],"rows":{"4":["for the key in /"]},"t":3464.7}
+{"keys":"s","t":3501.6}
+{"cursor":[17,4],"rows":{"4":["for the key in /s"]},"t":3501.7}
+{"keys":"h","t":3540.5}
+{"cursor":[18,4],"rows":{"4":["for the key in /sh"]},"t":3540.7}
+{"keys":"o","t":3582.7}
+{"cursor":[19,4],"rows":{"4":["for the key in /sho"]},"t":3582.9}
+{"keys":"p","t":3625.5}
+{"cursor":[20,4],"rows":{"4":["for the key in /shop"]},"t":3625.8}
+{"keys":"/","t":3665.0}
+{"cursor":[21,4],"rows":{"4":["for the key in /shop/"]},"t":3665.3}
+{"keys":"k","t":3704.2}
+{"cursor":[22,4],"rows":{"4":["for the key in /shop/k"]},"t":3704.4}
+{"keys":"e","t":3742.5}
+{"cursor":[23,4],"rows":{"4":["for the key in /shop/ke"]},"t":3742.8}
+{"keys":"y","t":3780.6}
+{"cursor":[24,4],"rows":{"4":["for the key in /shop/key"]},"t":3781.0}
+{"keys":"s","t":3820.2}
+{"cursor":[25,4],"rows":{"4":["for the key in /shop/keys"]},"t":3820.5}
+{"keys":"/","t":3857.8}
+{"cursor":[26,4],"rows":{"4":["for the key in /shop/keys/"]},"t":3858.1}
+{"keys":"k","t":3894.6}
+{"cursor":[27,4],"rows":{"4":["for the key in /shop/keys/k"]},"t":3895.0}
+{"keys":"i","t":3937.5}
+{"cursor":[28,4],"rows":{"4":["for the key in /shop/keys/ki"]},"t":3937.7}
+{"keys":"t","t":3981.6}
+{"cursor":[29,4],"rows":{"4":["for the key in /shop/keys/kit"]},"t":3981.9}
+{"keys":"c","t":4022.5}
+{"cursor":[30,4],"rows":{"4":["for the key in /shop/keys/kitc"]},"t":4022.9}
+{"keys":"h","t":4061.0}
+{"cursor":[31,4],"rows":{"4":["for the key in /shop/keys/kitch"]},"t":4061.4}
+{"keys":"e","t":4102.7}
+{"cursor":[32,4],"rows":{"4":["for the key in /shop/keys/kitche"]},"t":4102.9}
+{"keys":"n","t":4145.8}
+{"cursor":[33,4],"rows":{"4":["for the key in /shop/keys/kitchen"]},"t":4146.1}
+{"keys":"-","t":4183.4}
+{"cursor":[34,4],"rows":{"4":["for the key in /shop/keys/kitchen-"]},"t":4183.7}
+{"keys":"2","t":4221.7}
+{"cursor":[35,4],"rows":{"4":["for the key in /shop/keys/kitchen-2"]},"t":4222.1}
+{"keys":"0","t":4263.8}
+{"cursor":[36,4],"rows":{"4":["for the key in /shop/keys/kitchen-20"]},"t":4264.0}
+{"keys":"2","t":4299.4}
+{"cursor":[37,4],"rows":{"4":["for the key in /shop/keys/kitchen-202"]},"t":4299.6}
+{"keys":"7","t":4337.1}
+{"cursor":[38,4],"rows":{"4":["for the key in /shop/keys/kitchen-2027"]},"t":4337.2}
+{"keys":":","t":4373.9}
+{"cursor":[39,4],"rows":{"4":["for the key in /shop/keys/kitchen-2027:"]},"t":4374.0}
+{"keys":" ","t":4417.4}
+{"cursor":[40,4],"rows":{"4":["for the key in /shop/keys/kitchen-2027: "]},"t":4417.5}
+{"keys":"\"","t":4458.4}
+{"cursor":[41,4],"rows":{"4":["for the key in /shop/keys/kitchen-2027: \""]},"t":4458.6}
+{"keys":"\r","t":4496.4}
+{"cursor":[15,6],"rows":{"5":["Enter the passphrase for the key in /shop/keys"],"6":["/kitchen-2027: "]},"t":4496.7}
+{"keys":"H","t":5203.7,"hidden":true}
+{"keys":"I","t":5286.1,"hidden":true}
+{"keys":"D","t":5380.6,"hidden":true}
+{"keys":"E","t":5461.7,"hidden":true}
+{"keys":" ","t":5551.8,"hidden":true}
+{"keys":"h","t":5640.0,"hidden":true}
+{"keys":"u","t":5722.1,"hidden":true}
+{"keys":"n","t":5805.2,"hidden":true}
+{"keys":"t","t":5888.7,"hidden":true}
+{"keys":"e","t":5978.0,"hidden":true}
+{"keys":"r","t":6067.4,"hidden":true}
+{"keys":"2","t":6151.2,"hidden":true}
+{"keys":"s","t":6240.0,"hidden":true}
+{"keys":"e","t":6326.7,"hidden":true}
+{"keys":"c","t":6410.5,"hidden":true}
+{"keys":"r","t":6491.6,"hidden":true}
+{"keys":"e","t":6573.4,"hidden":true}
+{"keys":"t","t":6661.8,"hidden":true}
+{"keys":"w","t":6746.6,"hidden":true}
+{"keys":"o","t":6828.2,"hidden":true}
+{"keys":"r","t":6909.5,"hidden":true}
+{"keys":"d","t":6992.8,"hidden":true}
+{"keys":"s","t":7073.1,"hidden":true}
+{"keys":"\r","t":7161.6}
+{"cursor":[14,7],"rows":{"6":["/kitchen-2027: ",["%",1],"                              "],"7":["me@mac shop % "]},"t":7162.4}
+{"keys":"e","t":7764.3}
+{"cursor":[15,7],"rows":{"7":["me@mac shop % e"]},"t":7764.4}
+{"keys":"c","t":7846.9}
+{"cursor":[16,7],"rows":{"7":["me@mac shop % ec"]},"t":7847.0}
+{"keys":"h","t":7931.8}
+{"cursor":[17,7],"rows":{"7":["me@mac shop % ech"]},"t":7932.0}
+{"keys":"o","t":8013.6}
+{"cursor":[18,7],"rows":{"7":["me@mac shop % echo"]},"t":8013.7}
+{"keys":" ","t":8101.6}
+{"cursor":[19,7],"rows":{"7":["me@mac shop % echo "]},"t":8101.8}
+{"keys":"d","t":8181.9}
+{"cursor":[20,7],"rows":{"7":["me@mac shop % echo d"]},"t":8182.0}
+{"keys":"o","t":8263.8}
+{"cursor":[21,7],"rows":{"7":["me@mac shop % echo do"]},"t":8263.9}
+{"keys":"n","t":8344.2}
+{"cursor":[22,7],"rows":{"7":["me@mac shop % echo don"]},"t":8344.3}
+{"keys":"e","t":8425.2}
+{"cursor":[23,7],"rows":{"7":["me@mac shop % echo done"]},"t":8425.3}
+{"keys":"\r","t":8507.3}
+{"cursor":[14,9],"rows":{"8":["done"],"9":["me@mac shop % "]},"t":8507.6}
+{"keys":"c","t":9119.2}
+{"cursor":[15,9],"rows":{"9":["me@mac shop % c"]},"t":9119.6}
+{"keys":"a","t":9166.5}
+{"cursor":[16,9],"rows":{"9":["me@mac shop % ca"]},"t":9166.9}
+{"keys":"t","t":9208.5}
+{"cursor":[17,9],"rows":{"9":["me@mac shop % cat"]},"t":9208.8}
+{"keys":" ","t":9255.6}
+{"cursor":[18,9],"rows":{"9":["me@mac shop % cat "]},"t":9255.8}
+{"keys":"o","t":9303.3}
+{"cursor":[19,9],"rows":{"9":["me@mac shop % cat o"]},"t":9303.6}
+{"keys":"r","t":9347.9}
+{"cursor":[20,9],"rows":{"9":["me@mac shop % cat or"]},"t":9348.1}
+{"keys":"d","t":9394.9}
+{"cursor":[21,9],"rows":{"9":["me@mac shop % cat ord"]},"t":9395.2}
+{"keys":"e","t":9438.5}
+{"cursor":[22,9],"rows":{"9":["me@mac shop % cat orde"]},"t":9438.9}
+{"keys":"r","t":9481.9}
+{"cursor":[23,9],"rows":{"9":["me@mac shop % cat order"]},"t":9482.3}
+{"keys":"s","t":9523.6}
+{"cursor":[24,9],"rows":{"9":["me@mac shop % cat orders"]},"t":9523.9}
+{"keys":".","t":9564.5}
+{"cursor":[25,9],"rows":{"9":["me@mac shop % cat orders."]},"t":9565.1}
+{"keys":"c","t":9609.1}
+{"cursor":[26,9],"rows":{"9":["me@mac shop % cat orders.c"]},"t":9609.6}
+{"keys":"s","t":9650.4}
+{"cursor":[27,9],"rows":{"9":["me@mac shop % cat orders.cs"]},"t":9650.6}
+{"keys":"v","t":9693.3}
+{"cursor":[28,9],"rows":{"9":["me@mac shop % cat orders.csv"]},"t":9693.7}
+{"keys":" ","t":9742.5}
+{"cursor":[29,9],"rows":{"9":["me@mac shop % cat orders.csv "]},"t":9742.8}
+{"keys":"|","t":9790.0}
+{"cursor":[30,9],"rows":{"9":["me@mac shop % cat orders.csv |"]},"t":9790.3}
+{"keys":" ","t":9839.9}
+{"cursor":[31,9],"rows":{"9":["me@mac shop % cat orders.csv | "]},"t":9840.1}
+{"keys":"s","t":9884.8}
+{"cursor":[32,9],"rows":{"9":["me@mac shop % cat orders.csv | s"]},"t":9885.0}
+{"keys":"o","t":9931.9}
+{"cursor":[33,9],"rows":{"9":["me@mac shop % cat orders.csv | so"]},"t":9932.2}
+{"keys":"r","t":9977.1}
+{"cursor":[34,9],"rows":{"9":["me@mac shop % cat orders.csv | sor"]},"t":9977.3}
+{"keys":"t","t":10022.7}
+{"cursor":[35,9],"rows":{"9":["me@mac shop % cat orders.csv | sort"]},"t":10023.1}
+{"keys":" ","t":10065.3}
+{"cursor":[36,9],"rows":{"9":["me@mac shop % cat orders.csv | sort "]},"t":10065.6}
+{"keys":"|","t":10105.7}
+{"cursor":[37,9],"rows":{"9":["me@mac shop % cat orders.csv | sort |"]},"t":10105.9}
+{"keys":" ","t":10147.7}
+{"cursor":[38,9],"rows":{"9":["me@mac shop % cat orders.csv | sort | "]},"t":10148.1}
+{"keys":"u","t":10191.6}
+{"cursor":[39,9],"rows":{"9":["me@mac shop % cat orders.csv | sort | u"]},"t":10191.8}
+{"keys":"n","t":10239.3}
+{"cursor":[40,9],"rows":{"9":["me@mac shop % cat orders.csv | sort | un"]},"t":10239.7}
+{"keys":"i","t":10280.4}
+{"cursor":[41,9],"rows":{"9":["me@mac shop % cat orders.csv | sort | uni"]},"t":10280.7}
+{"keys":"q","t":10325.5}
+{"cursor":[42,9],"rows":{"9":["me@mac shop % cat orders.csv | sort | uniq"]},"t":10325.9}
+{"keys":" ","t":10376.6}
+{"cursor":[43,9],"rows":{"9":["me@mac shop % cat orders.csv | sort | uniq "]},"t":10376.8}
+{"keys":"-","t":10422.5}
+{"cursor":[44,9],"rows":{"9":["me@mac shop % cat orders.csv | sort | uniq -"]},"t":10422.7}
+{"keys":"c","t":10470.5}
+{"cursor":[45,9],"rows":{"9":["me@mac shop % cat orders.csv | sort | uniq -c"]},"t":10470.7}
+{"keys":" ","t":10514.3}
+{"cursor":[0,10],"rows":{"9":["me@mac shop % cat orders.csv | sort | uniq -c "]},"t":10514.5}
+{"keys":"|","t":10559.9}
+{"cursor":[1,10],"rows":{"10":["|"]},"t":10560.1}
+{"keys":" ","t":10606.7}
+{"cursor":[2,10],"rows":{"10":["| "]},"t":10606.9}
+{"keys":"s","t":10651.3}
+{"cursor":[3,10],"rows":{"10":["| s"]},"t":10651.5}
+{"keys":"o","t":10695.4}
+{"cursor":[4,10],"rows":{"10":["| so"]},"t":10695.7}
+{"keys":"r","t":10742.2}
+{"cursor":[5,10],"rows":{"10":["| sor"]},"t":10742.5}
+{"keys":"t","t":10788.9}
+{"cursor":[6,10],"rows":{"10":["| sort"]},"t":10789.2}
+{"keys":" ","t":10836.9}
+{"cursor":[7,10],"rows":{"10":["| sort "]},"t":10837.5}
+{"keys":"-","t":10879.3}
+{"cursor":[8,10],"rows":{"10":["| sort -"]},"t":10879.5}
+{"keys":"r","t":10923.6}
+{"cursor":[9,10],"rows":{"10":["| sort -r"]},"t":10923.9}
+{"keys":"n","t":10974.3}
+{"cursor":[10,10],"rows":{"10":["| sort -rn"]},"t":10974.6}
+{"keys":" ","t":11015.6}
+{"cursor":[11,10],"rows":{"10":["| sort -rn "]},"t":11015.8}
+{"keys":" ","t":11056.5}
+{"cursor":[12,10],"rows":{"10":["| sort -rn  "]},"t":11056.7}
+{"keys":" ","t":11100.8}
+{"cursor":[13,10],"rows":{"10":["| sort -rn   "]},"t":11101.0}
+{"keys":"|","t":11142.9}
+{"cursor":[14,10],"rows":{"10":["| sort -rn   |"]},"t":11143.2}
+{"keys":" ","t":11190.8}
+{"cursor":[15,10],"rows":{"10":["| sort -rn   | "]},"t":11191.0}
+{"keys":" ","t":11237.4}
+{"cursor":[16,10],"rows":{"10":["| sort -rn   |  "]},"t":11237.7}
+{"keys":" ","t":11281.4}
+{"cursor":[17,10],"rows":{"10":["| sort -rn   |   "]},"t":11281.8}
+{"keys":"h","t":11326.6}
+{"cursor":[18,10],"rows":{"10":["| sort -rn   |   h"]},"t":11326.7}
+{"keys":"e","t":11375.7}
+{"cursor":[19,10],"rows":{"10":["| sort -rn   |   he"]},"t":11375.9}
+{"keys":"a","t":11420.8}
+{"cursor":[20,10],"rows":{"10":["| sort -rn   |   hea"]},"t":11421.0}
+{"keys":"d","t":11462.5}
+{"cursor":[21,10],"rows":{"10":["| sort -rn   |   head"]},"t":11462.7}
+{"keys":" ","t":11508.4}
+{"cursor":[22,10],"rows":{"10":["| sort -rn   |   head "]},"t":11508.8}
+{"keys":"-","t":11555.2}
+{"cursor":[23,10],"rows":{"10":["| sort -rn   |   head -"]},"t":11555.4}
+{"keys":"2","t":11599.3}
+{"cursor":[24,10],"rows":{"10":["| sort -rn   |   head -2"]},"t":11599.7}
+{"keys":"0","t":11647.9}
+{"cursor":[25,10],"rows":{"10":["| sort -rn   |   head -20"]},"t":11648.2}
+{"keys":" ","t":11692.1}
+{"cursor":[26,10],"rows":{"10":["| sort -rn   |   head -20 "]},"t":11692.4}
+{"keys":">","t":11739.5}
+{"cursor":[27,10],"rows":{"10":["| sort -rn   |   head -20 >"]},"t":11739.9}
+{"keys":" ","t":11786.5}
+{"cursor":[28,10],"rows":{"10":["| sort -rn   |   head -20 > "]},"t":11786.7}
+{"keys":"s","t":11832.0}
+{"cursor":[29,10],"rows":{"10":["| sort -rn   |   head -20 > s"]},"t":11832.3}
+{"keys":"o","t":11878.4}
+{"cursor":[30,10],"rows":{"10":["| sort -rn   |   head -20 > so"]},"t":11880.2}
+{"keys":"r","t":11923.4}
+{"cursor":[31,10],"rows":{"10":["| sort -rn   |   head -20 > sor"]},"t":11923.6}
+{"keys":"t","t":11974.9}
+{"cursor":[32,10],"rows":{"10":["| sort -rn   |   head -20 > sort"]},"t":11975.2}
+{"keys":"e","t":12023.3}
+{"cursor":[33,10],"rows":{"10":["| sort -rn   |   head -20 > sorte"]},"t":12023.6}
+{"keys":"d","t":12068.2}
+{"cursor":[34,10],"rows":{"10":["| sort -rn   |   head -20 > sorted"]},"t":12068.5}
+{"keys":".","t":12113.2}
+{"cursor":[35,10],"rows":{"10":["| sort -rn   |   head -20 > sorted."]},"t":12113.7}
+{"keys":"t","t":12156.5}
+{"cursor":[36,10],"rows":{"10":["| sort -rn   |   head -20 > sorted.t"]},"t":12156.9}
+{"keys":"x","t":12203.5}
+{"cursor":[37,10],"rows":{"10":["| sort -rn   |   head -20 > sorted.tx"]},"t":12203.9}
+{"keys":"t","t":12248.2}
+{"cursor":[38,10],"rows":{"10":["| sort -rn   |   head -20 > sorted.txt"]},"t":12248.5}
+{"keys":"\r","t":12293.1}
+{"cursor":[0,11],"rows":{},"t":12293.6}
+{"cursor":[14,11],"rows":{"11":["me@mac shop % "]},"t":12307.0}
+{"keys":"e","t":12794.3}
+{"cursor":[15,11],"rows":{"11":["me@mac shop % e"]},"t":12794.8}
+{"keys":"c","t":12883.7}
+{"cursor":[16,11],"rows":{"11":["me@mac shop % ec"]},"t":12883.9}
+{"keys":"h","t":12964.9}
+{"cursor":[17,11],"rows":{"11":["me@mac shop % ech"]},"t":12965.1}
+{"keys":"o","t":13050.0}
+{"cursor":[18,11],"rows":{"11":["me@mac shop % echo"]},"t":13050.3}
+{"keys":" ","t":13133.1}
+{"cursor":[19,11],"rows":{"11":["me@mac shop % echo "]},"t":13133.4}
+{"keys":"a","t":13222.0}
+{"cursor":[20,11],"rows":{"11":["me@mac shop % echo a"]},"t":13222.3}
+{"keys":"g","t":13311.6}
+{"cursor":[21,11],"rows":{"11":["me@mac shop % echo ag"]},"t":13312.0}
+{"keys":"a","t":13395.9}
+{"cursor":[22,11],"rows":{"11":["me@mac shop % echo aga"]},"t":13396.2}
+{"keys":"i","t":13477.3}
+{"cursor":[23,11],"rows":{"11":["me@mac shop % echo agai"]},"t":13477.5}
+{"keys":"n","t":13565.7}
+{"cursor":[24,11],"rows":{"11":["me@mac shop % echo again"]},"t":13565.9}
+{"keys":"\r","t":13655.0}
+{"cursor":[14,13],"rows":{"12":["again"],"13":["me@mac shop % "]},"t":13655.5}
+{"looks":[{"background":[0,0,0],"foreground":[255,255,255],"selected":false,"text":""}],"name":"secret in bash","size":[46,28]}
+{"cursor":[15,0],"rows":{"0":["me@mac:~/shop$ "],"1":[],"10":[],"11":[],"12":[],"13":[],"14":[],"15":[],"16":[],"17":[],"18":[],"19":[],"2":[],"20":[],"21":[],"22":[],"23":[],"24":[],"25":[],"26":[],"27":[],"3":[],"4":[],"5":[],"6":[],"7":[],"8":[],"9":[]},"t":4.2}
+{"keys":"l","t":901.2}
+{"cursor":[16,0],"rows":{"0":["me@mac:~/shop$ l"]},"t":901.4}
+{"keys":"s","t":983.5}
+{"cursor":[17,0],"rows":{"0":["me@mac:~/shop$ ls"]},"t":983.5}
+{"keys":"\r","t":1064.4}
+{"cursor":[0,1],"rows":{},"t":1064.6}
+{"cursor":[15,3],"rows":{"1":["menu.md         orders.csv"],"2":["notes.txt"],"3":["me@mac:~/shop$ "]},"t":1068.0}
+{"keys":"r","t":1665.7}
+{"cursor":[16,3],"rows":{"3":["me@mac:~/shop$ r"]},"t":1666.1}
+{"keys":"e","t":1701.3}
+{"cursor":[17,3],"rows":{"3":["me@mac:~/shop$ re"]},"t":1701.5}
+{"keys":"a","t":1739.2}
+{"cursor":[18,3],"rows":{"3":["me@mac:~/shop$ rea"]},"t":1739.5}
+{"keys":"d","t":1776.9}
+{"cursor":[19,3],"rows":{"3":["me@mac:~/shop$ read"]},"t":1777.2}
+{"keys":" ","t":1815.8}
+{"cursor":[20,3],"rows":{"3":["me@mac:~/shop$ read "]},"t":1816.1}
+{"keys":"-","t":1855.3}
+{"cursor":[21,3],"rows":{"3":["me@mac:~/shop$ read -"]},"t":1855.5}
+{"keys":"s","t":1893.9}
+{"cursor":[22,3],"rows":{"3":["me@mac:~/shop$ read -s"]},"t":1894.2}
+{"keys":" ","t":1931.5}
+{"cursor":[23,3],"rows":{"3":["me@mac:~/shop$ read -s "]},"t":1931.7}
+{"keys":"-","t":1970.9}
+{"cursor":[24,3],"rows":{"3":["me@mac:~/shop$ read -s -"]},"t":1971.1}
+{"keys":"p","t":2009.2}
+{"cursor":[25,3],"rows":{"3":["me@mac:~/shop$ read -s -p"]},"t":2009.4}
+{"keys":" ","t":2048.3}
+{"cursor":[26,3],"rows":{"3":["me@mac:~/shop$ read -s -p "]},"t":2048.5}
+{"keys":"\"","t":2085.7}
+{"cursor":[27,3],"rows":{"3":["me@mac:~/shop$ read -s -p \""]},"t":2086.0}
+{"keys":"E","t":2124.7}
+{"cursor":[28,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"E"]},"t":2124.9}
+{"keys":"n","t":2161.4}
+{"cursor":[29,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"En"]},"t":2161.6}
+{"keys":"t","t":2199.1}
+{"cursor":[30,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Ent"]},"t":2199.3}
+{"keys":"e","t":2237.5}
+{"cursor":[31,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Ente"]},"t":2237.6}
+{"keys":"r","t":2277.4}
+{"cursor":[32,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter"]},"t":2277.6}
+{"keys":" ","t":2314.6}
+{"cursor":[33,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter "]},"t":2314.8}
+{"keys":"t","t":2352.6}
+{"cursor":[34,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter t"]},"t":2352.9}
+{"keys":"h","t":2388.6}
+{"cursor":[35,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter th"]},"t":2388.8}
+{"keys":"e","t":2425.3}
+{"cursor":[36,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the"]},"t":2425.5}
+{"keys":" ","t":2463.7}
+{"cursor":[37,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the "]},"t":2464.0}
+{"keys":"p","t":2501.9}
+{"cursor":[38,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the p"]},"t":2502.2}
+{"keys":"a","t":2539.4}
+{"cursor":[39,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the pa"]},"t":2539.5}
+{"keys":"s","t":2577.8}
+{"cursor":[40,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the pas"]},"t":2578.0}
+{"keys":"s","t":2615.5}
+{"cursor":[41,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the pass"]},"t":2615.7}
+{"keys":"p","t":2652.9}
+{"cursor":[42,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the passp"]},"t":2653.2}
+{"keys":"h","t":2692.4}
+{"cursor":[43,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the passph"]},"t":2692.5}
+{"keys":"r","t":2731.1}
+{"cursor":[44,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the passphr"]},"t":2731.4}
+{"keys":"a","t":2769.1}
+{"cursor":[45,3],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the passphra"]},"t":2769.3}
+{"keys":"s","t":2806.4}
+{"cursor":[0,4],"rows":{"3":["me@mac:~/shop$ read -s -p \"Enter the passphras"],"4":[" "]},"t":2806.7}
+{"keys":"e","t":2845.2}
+{"cursor":[1,4],"rows":{"4":["e"]},"t":2845.4}
+{"keys":" ","t":2881.9}
+{"cursor":[2,4],"rows":{"4":["e "]},"t":2882.2}
+{"keys":"f","t":2920.8}
+{"cursor":[3,4],"rows":{"4":["e f"]},"t":2921.0}
+{"keys":"o","t":2960.1}
+{"cursor":[4,4],"rows":{"4":["e fo"]},"t":2960.3}
+{"keys":"r","t":2998.1}
+{"cursor":[5,4],"rows":{"4":["e for"]},"t":2998.5}
+{"keys":" ","t":3034.1}
+{"cursor":[6,4],"rows":{"4":["e for "]},"t":3034.4}
+{"keys":"t","t":3072.6}
+{"cursor":[7,4],"rows":{"4":["e for t"]},"t":3072.8}
+{"keys":"h","t":3114.0}
+{"cursor":[8,4],"rows":{"4":["e for th"]},"t":3114.3}
+{"keys":"e","t":3152.0}
+{"cursor":[9,4],"rows":{"4":["e for the"]},"t":3152.2}
+{"keys":" ","t":3188.6}
+{"cursor":[10,4],"rows":{"4":["e for the "]},"t":3188.9}
+{"keys":"k","t":3227.9}
+{"cursor":[11,4],"rows":{"4":["e for the k"]},"t":3228.1}
+{"keys":"e","t":3266.4}
+{"cursor":[12,4],"rows":{"4":["e for the ke"]},"t":3266.5}
+{"keys":"y","t":3302.0}
+{"cursor":[13,4],"rows":{"4":["e for the key"]},"t":3302.2}
+{"keys":" ","t":3338.3}
+{"cursor":[14,4],"rows":{"4":["e for the key "]},"t":3338.6}
+{"keys":"i","t":3379.7}
+{"cursor":[15,4],"rows":{"4":["e for the key i"]},"t":3380.0}
+{"keys":"n","t":3417.9}
+{"cursor":[16,4],"rows":{"4":["e for the key in"]},"t":3418.1}
+{"keys":" ","t":3456.7}
+{"cursor":[17,4],"rows":{"4":["e for the key in "]},"t":3457.0}
+{"keys":"/","t":3495.6}
+{"cursor":[18,4],"rows":{"4":["e for the key in /"]},"t":3495.8}
+{"keys":"s","t":3533.8}
+{"cursor":[19,4],"rows":{"4":["e for the key in /s"]},"t":3534.1}
+{"keys":"h","t":3572.6}
+{"cursor":[20,4],"rows":{"4":["e for the key in /sh"]},"t":3572.9}
+{"keys":"o","t":3610.2}
+{"cursor":[21,4],"rows":{"4":["e for the key in /sho"]},"t":3610.7}
+{"keys":"p","t":3649.1}
+{"cursor":[22,4],"rows":{"4":["e for the key in /shop"]},"t":3649.3}
+{"keys":"/","t":3689.8}
+{"cursor":[23,4],"rows":{"4":["e for the key in /shop/"]},"t":3690.1}
+{"keys":"k","t":3728.1}
+{"cursor":[24,4],"rows":{"4":["e for the key in /shop/k"]},"t":3728.3}
+{"keys":"e","t":3767.8}
+{"cursor":[25,4],"rows":{"4":["e for the key in /shop/ke"]},"t":3768.1}
+{"keys":"y","t":3806.7}
+{"cursor":[26,4],"rows":{"4":["e for the key in /shop/key"]},"t":3807.0}
+{"keys":"s","t":3844.9}
+{"cursor":[27,4],"rows":{"4":["e for the key in /shop/keys"]},"t":3845.1}
+{"keys":"/","t":3884.4}
+{"cursor":[28,4],"rows":{"4":["e for the key in /shop/keys/"]},"t":3884.6}
+{"keys":"k","t":3921.6}
+{"cursor":[29,4],"rows":{"4":["e for the key in /shop/keys/k"]},"t":3921.7}
+{"keys":"i","t":3961.0}
+{"cursor":[30,4],"rows":{"4":["e for the key in /shop/keys/ki"]},"t":3961.2}
+{"keys":"t","t":3997.5}
+{"cursor":[31,4],"rows":{"4":["e for the key in /shop/keys/kit"]},"t":3997.7}
+{"keys":"c","t":4034.6}
+{"cursor":[32,4],"rows":{"4":["e for the key in /shop/keys/kitc"]},"t":4034.8}
+{"keys":"h","t":4073.4}
+{"cursor":[33,4],"rows":{"4":["e for the key in /shop/keys/kitch"]},"t":4073.5}
+{"keys":"e","t":4111.7}
+{"cursor":[34,4],"rows":{"4":["e for the key in /shop/keys/kitche"]},"t":4111.9}
+{"keys":"n","t":4151.7}
+{"cursor":[35,4],"rows":{"4":["e for the key in /shop/keys/kitchen"]},"t":4152.0}
+{"keys":"-","t":4187.8}
+{"cursor":[36,4],"rows":{"4":["e for the key in /shop/keys/kitchen-"]},"t":4188.1}
+{"keys":"2","t":4224.6}
+{"cursor":[37,4],"rows":{"4":["e for the key in /shop/keys/kitchen-2"]},"t":4224.8}
+{"keys":"0","t":4263.3}
+{"cursor":[38,4],"rows":{"4":["e for the key in /shop/keys/kitchen-20"]},"t":4263.4}
+{"keys":"2","t":4300.9}
+{"cursor":[39,4],"rows":{"4":["e for the key in /shop/keys/kitchen-202"]},"t":4301.0}
+{"keys":"7","t":4339.4}
+{"cursor":[40,4],"rows":{"4":["e for the key in /shop/keys/kitchen-2027"]},"t":4339.6}
+{"keys":":","t":4378.0}
+{"cursor":[41,4],"rows":{"4":["e for the key in /shop/keys/kitchen-2027:"]},"t":4378.2}
+{"keys":" ","t":4417.2}
+{"cursor":[42,4],"rows":{"4":["e for the key in /shop/keys/kitchen-2027: "]},"t":4417.4}
+{"keys":"\"","t":4455.6}
+{"cursor":[43,4],"rows":{"4":["e for the key in /shop/keys/kitchen-2027: \""]},"t":4455.8}
+{"keys":" ","t":4492.9}
+{"cursor":[44,4],"rows":{"4":["e for the key in /shop/keys/kitchen-2027: \" "]},"t":4493.0}
+{"keys":"a","t":4531.2}
+{"cursor":[45,4],"rows":{"4":["e for the key in /shop/keys/kitchen-2027: \" a"]},"t":4531.3}
+{"keys":"\r","t":4568.1}
+{"cursor":[15,6],"rows":{"5":["Enter the passphrase for the key in /shop/keys"],"6":["/kitchen-2027: "]},"t":4569.0}
+{"keys":"H","t":5269.8,"hidden":true}
+{"keys":"I","t":5352.0,"hidden":true}
+{"keys":"D","t":5433.7,"hidden":true}
+{"keys":"E","t":5514.5,"hidden":true}
+{"keys":" ","t":5602.3,"hidden":true}
+{"keys":"h","t":5686.4,"hidden":true}
+{"keys":"u","t":5766.6,"hidden":true}
+{"keys":"n","t":5850.5,"hidden":true}
+{"keys":"t","t":5931.1,"hidden":true}
+{"keys":"e","t":6012.1,"hidden":true}
+{"keys":"r","t":6094.8,"hidden":true}
+{"keys":"2","t":6176.1,"hidden":true}
+{"keys":"s","t":6257.8,"hidden":true}
+{"keys":"e","t":6340.0,"hidden":true}
+{"keys":"c","t":6421.1,"hidden":true}
+{"keys":"r","t":6502.4,"hidden":true}
+{"keys":"e","t":6586.1,"hidden":true}
+{"keys":"t","t":6668.4,"hidden":true}
+{"keys":"w","t":6748.7,"hidden":true}
+{"keys":"o","t":6831.9,"hidden":true}
+{"keys":"r","t":6914.0,"hidden":true}
+{"keys":"d","t":6995.7,"hidden":true}
+{"keys":"s","t":7078.0,"hidden":true}
+{"keys":"\r","t":7160.9}
+{"cursor":[30,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ "]},"t":7161.3}
+{"keys":"e","t":7761.9}
+{"cursor":[31,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ e"]},"t":7762.0}
+{"keys":"c","t":7842.3}
+{"cursor":[32,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ ec"]},"t":7842.5}
+{"keys":"h","t":7924.6}
+{"cursor":[33,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ ech"]},"t":7924.8}
+{"keys":"o","t":8006.2}
+{"cursor":[34,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ echo"]},"t":8006.4}
+{"keys":" ","t":8087.7}
+{"cursor":[35,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ echo "]},"t":8087.8}
+{"keys":"d","t":8168.9}
+{"cursor":[36,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ echo d"]},"t":8169.2}
+{"keys":"o","t":8250.8}
+{"cursor":[37,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ echo do"]},"t":8251.1}
+{"keys":"n","t":8332.9}
+{"cursor":[38,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ echo don"]},"t":8333.2}
+{"keys":"e","t":8414.4}
+{"cursor":[39,6],"rows":{"6":["/kitchen-2027: me@mac:~/shop$ echo done"]},"t":8414.6}
+{"keys":"\r","t":8497.2}
+{"cursor":[15,8],"rows":{"7":["done"],"8":["me@mac:~/shop$ "]},"t":8497.7}
+{"keys":"s","t":9101.2}
+{"cursor":[16,8],"rows":{"8":["me@mac:~/shop$ s"]},"t":9101.4}
+{"keys":"t","t":9132.7}
+{"cursor":[17,8],"rows":{"8":["me@mac:~/shop$ st"]},"t":9132.8}
+{"keys":"t","t":9163.7}
+{"cursor":[18,8],"rows":{"8":["me@mac:~/shop$ stt"]},"t":9163.8}
+{"keys":"y","t":9194.4}
+{"cursor":[19,8],"rows":{"8":["me@mac:~/shop$ stty"]},"t":9194.6}
+{"keys":" ","t":9227.3}
+{"cursor":[20,8],"rows":{"8":["me@mac:~/shop$ stty "]},"t":9227.5}
+{"keys":"-","t":9258.8}
+{"cursor":[21,8],"rows":{"8":["me@mac:~/shop$ stty -"]},"t":9259.1}
+{"keys":"e","t":9293.1}
+{"cursor":[22,8],"rows":{"8":["me@mac:~/shop$ stty -e"]},"t":9293.2}
+{"keys":"c","t":9325.5}
+{"cursor":[23,8],"rows":{"8":["me@mac:~/shop$ stty -ec"]},"t":9325.6}
+{"keys":"h","t":9358.6}
+{"cursor":[24,8],"rows":{"8":["me@mac:~/shop$ stty -ech"]},"t":9358.8}
+{"keys":"o","t":9390.1}
+{"cursor":[25,8],"rows":{"8":["me@mac:~/shop$ stty -echo"]},"t":9390.4}
+{"keys":";","t":9422.3}
+{"cursor":[26,8],"rows":{"8":["me@mac:~/shop$ stty -echo;"]},"t":9422.5}
+{"keys":" ","t":9453.3}
+{"cursor":[27,8],"rows":{"8":["me@mac:~/shop$ stty -echo; "]},"t":9453.5}
+{"keys":"p","t":9485.3}
+{"cursor":[28,8],"rows":{"8":["me@mac:~/shop$ stty -echo; p"]},"t":9485.7}
+{"keys":"r","t":9517.2}
+{"cursor":[29,8],"rows":{"8":["me@mac:~/shop$ stty -echo; pr"]},"t":9517.4}
+{"keys":"i","t":9549.0}
+{"cursor":[30,8],"rows":{"8":["me@mac:~/shop$ stty -echo; pri"]},"t":9549.2}
+{"keys":"n","t":9581.6}
+{"cursor":[31,8],"rows":{"8":["me@mac:~/shop$ stty -echo; prin"]},"t":9581.8}
+{"keys":"t","t":9613.8}
+{"cursor":[32,8],"rows":{"8":["me@mac:~/shop$ stty -echo; print"]},"t":9613.9}
+{"keys":"f","t":9645.5}
+{"cursor":[33,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf"]},"t":9645.7}
+{"keys":" ","t":9678.6}
+{"cursor":[34,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf "]},"t":9678.9}
+{"keys":"\"","t":9710.7}
+{"cursor":[35,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \""]},"t":9711.0}
+{"keys":"T","t":9741.8}
+{"cursor":[36,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"T"]},"t":9742.2}
+{"keys":"y","t":9774.5}
+{"cursor":[37,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Ty"]},"t":9774.7}
+{"keys":"p","t":9805.9}
+{"cursor":[38,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Typ"]},"t":9806.2}
+{"keys":"e","t":9837.3}
+{"cursor":[39,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Type"]},"t":9837.5}
+{"keys":" ","t":9870.8}
+{"cursor":[40,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Type "]},"t":9871.0}
+{"keys":"t","t":9902.2}
+{"cursor":[41,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Type t"]},"t":9902.4}
+{"keys":"h","t":9933.5}
+{"cursor":[42,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Type th"]},"t":9933.6}
+{"keys":"e","t":9964.6}
+{"cursor":[43,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Type the"]},"t":9964.8}
+{"keys":" ","t":9998.0}
+{"cursor":[44,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Type the "]},"t":9998.2}
+{"keys":"n","t":10030.8}
+{"cursor":[45,8],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Type the n"]},"t":10031.0}
+{"keys":"e","t":10065.0}
+{"cursor":[0,9],"rows":{"8":["me@mac:~/shop$ stty -echo; printf \"Type the ne"],"9":[" "]},"t":10065.4}
+{"keys":"w","t":10098.2}
+{"cursor":[1,9],"rows":{"9":["w"]},"t":10098.5}
+{"keys":" ","t":10129.7}
+{"cursor":[2,9],"rows":{"9":["w "]},"t":10129.9}
+{"keys":"p","t":10161.6}
+{"cursor":[3,9],"rows":{"9":["w p"]},"t":10161.8}
+{"keys":"a","t":10195.6}
+{"cursor":[4,9],"rows":{"9":["w pa"]},"t":10195.8}
+{"keys":"s","t":10227.3}
+{"cursor":[5,9],"rows":{"9":["w pas"]},"t":10227.5}
+{"keys":"s","t":10260.2}
+{"cursor":[6,9],"rows":{"9":["w pass"]},"t":10260.5}
+{"keys":"w","t":10290.6}
+{"cursor":[7,9],"rows":{"9":["w passw"]},"t":10290.8}
+{"keys":"o","t":10321.7}
+{"cursor":[8,9],"rows":{"9":["w passwo"]},"t":10321.9}
+{"keys":"r","t":10355.5}
+{"cursor":[9,9],"rows":{"9":["w passwor"]},"t":10355.7}
+{"keys":"d","t":10386.5}
+{"cursor":[10,9],"rows":{"9":["w password"]},"t":10386.8}
+{"keys":" ","t":10417.5}
+{"cursor":[11,9],"rows":{"9":["w password "]},"t":10417.7}
+{"keys":"f","t":10449.2}
+{"cursor":[12,9],"rows":{"9":["w password f"]},"t":10449.4}
+{"keys":"o","t":10481.1}
+{"cursor":[13,9],"rows":{"9":["w password fo"]},"t":10481.4}
+{"keys":"r","t":10514.9}
+{"cursor":[14,9],"rows":{"9":["w password for"]},"t":10515.2}
+{"keys":" ","t":10546.3}
+{"cursor":[15,9],"rows":{"9":["w password for "]},"t":10546.5}
+{"keys":"t","t":10580.3}
+{"cursor":[16,9],"rows":{"9":["w password for t"]},"t":10580.5}
+{"keys":"h","t":10611.7}
+{"cursor":[17,9],"rows":{"9":["w password for th"]},"t":10612.0}
+{"keys":"e","t":10645.2}
+{"cursor":[18,9],"rows":{"9":["w password for the"]},"t":10645.5}
+{"keys":" ","t":10678.8}
+{"cursor":[19,9],"rows":{"9":["w password for the "]},"t":10679.0}
+{"keys":"p","t":10712.5}
+{"cursor":[20,9],"rows":{"9":["w password for the p"]},"t":10712.7}
+{"keys":"r","t":10743.6}
+{"cursor":[21,9],"rows":{"9":["w password for the pr"]},"t":10743.9}
+{"keys":"i","t":10775.3}
+{"cursor":[22,9],"rows":{"9":["w password for the pri"]},"t":10775.4}
+{"keys":"n","t":10806.7}
+{"cursor":[23,9],"rows":{"9":["w password for the prin"]},"t":10806.8}
+{"keys":"t","t":10838.6}
+{"cursor":[24,9],"rows":{"9":["w password for the print"]},"t":10838.8}
+{"keys":"e","t":10869.7}
+{"cursor":[25,9],"rows":{"9":["w password for the printe"]},"t":10869.9}
+{"keys":"r","t":10900.9}
+{"cursor":[26,9],"rows":{"9":["w password for the printer"]},"t":10901.1}
+{"keys":" ","t":10932.3}
+{"cursor":[27,9],"rows":{"9":["w password for the printer "]},"t":10932.5}
+{"keys":"i","t":10963.4}
+{"cursor":[28,9],"rows":{"9":["w password for the printer i"]},"t":10963.6}
+{"keys":"n","t":10993.6}
+{"cursor":[29,9],"rows":{"9":["w password for the printer in"]},"t":10993.8}
+{"keys":" ","t":11025.0}
+{"cursor":[30,9],"rows":{"9":["w password for the printer in "]},"t":11025.2}
+{"keys":"t","t":11058.0}
+{"cursor":[31,9],"rows":{"9":["w password for the printer in t"]},"t":11058.4}
+{"keys":"h","t":11089.7}
+{"cursor":[32,9],"rows":{"9":["w password for the printer in th"]},"t":11089.9}
+{"keys":"e","t":11121.9}
+{"cursor":[33,9],"rows":{"9":["w password for the printer in the"]},"t":11122.1}
+{"keys":" ","t":11154.2}
+{"cursor":[34,9],"rows":{"9":["w password for the printer in the "]},"t":11154.3}
+{"keys":"s","t":11184.4}
+{"cursor":[35,9],"rows":{"9":["w password for the printer in the s"]},"t":11184.6}
+{"keys":"e","t":11215.6}
+{"cursor":[36,9],"rows":{"9":["w password for the printer in the se"]},"t":11215.9}
+{"keys":"c","t":11248.4}
+{"cursor":[37,9],"rows":{"9":["w password for the printer in the sec"]},"t":11248.6}
+{"keys":"o","t":11280.1}
+{"cursor":[38,9],"rows":{"9":["w password for the printer in the seco"]},"t":11280.2}
+{"keys":"n","t":11313.1}
+{"cursor":[39,9],"rows":{"9":["w password for the printer in the secon"]},"t":11313.3}
+{"keys":"d","t":11347.5}
+{"cursor":[40,9],"rows":{"9":["w password for the printer in the second"]},"t":11347.6}
+{"keys":" ","t":11379.0}
+{"cursor":[41,9],"rows":{"9":["w password for the printer in the second "]},"t":11379.2}
+{"keys":"k","t":11411.6}
+{"cursor":[42,9],"rows":{"9":["w password for the printer in the second k"]},"t":11411.8}
+{"keys":"i","t":11444.4}
+{"cursor":[43,9],"rows":{"9":["w password for the printer in the second ki"]},"t":11444.6}
+{"keys":"t","t":11475.4}
+{"cursor":[44,9],"rows":{"9":["w password for the printer in the second kit"]},"t":11475.6}
+{"keys":"c","t":11507.4}
+{"cursor":[45,9],"rows":{"9":["w password for the printer in the second kitc"]},"t":11507.6}
+{"keys":"h","t":11538.4}
+{"cursor":[0,10],"rows":{"10":[" "],"9":["w password for the printer in the second kitch"]},"t":11538.8}
+{"keys":"e","t":11569.8}
+{"cursor":[1,10],"rows":{"10":["e"]},"t":11570.1}
+{"keys":"n","t":11600.9}
+{"cursor":[2,10],"rows":{"10":["en"]},"t":11601.3}
+{"keys":" ","t":11633.6}
+{"cursor":[3,10],"rows":{"10":["en "]},"t":11633.9}
+{"keys":"n","t":11666.4}
+{"cursor":[4,10],"rows":{"10":["en n"]},"t":11666.6}
+{"keys":"o","t":11697.9}
+{"cursor":[5,10],"rows":{"10":["en no"]},"t":11698.1}
+{"keys":"w","t":11730.0}
+{"cursor":[6,10],"rows":{"10":["en now"]},"t":11730.1}
+{"keys":":","t":11761.3}
+{"cursor":[7,10],"rows":{"10":["en now:"]},"t":11761.6}
+{"keys":" ","t":11792.7}
+{"cursor":[8,10],"rows":{"10":["en now: "]},"t":11792.8}
+{"keys":"\"","t":11824.5}
+{"cursor":[9,10],"rows":{"10":["en now: \""]},"t":11824.6}
+{"keys":";","t":11856.4}
+{"cursor":[10,10],"rows":{"10":["en now: \";"]},"t":11856.6}
+{"keys":" ","t":11888.2}
+{"cursor":[11,10],"rows":{"10":["en now: \"; "]},"t":11888.3}
+{"keys":"r","t":11919.6}
+{"cursor":[12,10],"rows":{"10":["en now: \"; r"]},"t":11919.8}
+{"keys":"e","t":11952.7}
+{"cursor":[13,10],"rows":{"10":["en now: \"; re"]},"t":11952.9}
+{"keys":"a","t":11984.4}
+{"cursor":[14,10],"rows":{"10":["en now: \"; rea"]},"t":11984.6}
+{"keys":"d","t":12016.8}
+{"cursor":[15,10],"rows":{"10":["en now: \"; read"]},"t":12017.1}
+{"keys":" ","t":12048.3}
+{"cursor":[16,10],"rows":{"10":["en now: \"; read "]},"t":12048.5}
+{"keys":"b","t":12081.5}
+{"cursor":[17,10],"rows":{"10":["en now: \"; read b"]},"t":12081.7}
+{"keys":";","t":12113.5}
+{"cursor":[18,10],"rows":{"10":["en now: \"; read b;"]},"t":12113.6}
+{"keys":" ","t":12148.0}
+{"cursor":[19,10],"rows":{"10":["en now: \"; read b; "]},"t":12148.3}
+{"keys":"s","t":12182.1}
+{"cursor":[20,10],"rows":{"10":["en now: \"; read b; s"]},"t":12182.3}
+{"keys":"t","t":12213.5}
+{"cursor":[21,10],"rows":{"10":["en now: \"; read b; st"]},"t":12213.7}
+{"keys":"t","t":12248.2}
+{"cursor":[22,10],"rows":{"10":["en now: \"; read b; stt"]},"t":12248.4}
+{"keys":"y","t":12284.7}
+{"cursor":[23,10],"rows":{"10":["en now: \"; read b; stty"]},"t":12285.0}
+{"keys":" ","t":12315.1}
+{"cursor":[24,10],"rows":{"10":["en now: \"; read b; stty "]},"t":12315.3}
+{"keys":"e","t":12348.6}
+{"cursor":[25,10],"rows":{"10":["en now: \"; read b; stty e"]},"t":12348.8}
+{"keys":"c","t":12380.5}
+{"cursor":[26,10],"rows":{"10":["en now: \"; read b; stty ec"]},"t":12380.7}
+{"keys":"h","t":12411.7}
+{"cursor":[27,10],"rows":{"10":["en now: \"; read b; stty ech"]},"t":12412.0}
+{"keys":"o","t":12445.0}
+{"cursor":[28,10],"rows":{"10":["en now: \"; read b; stty echo"]},"t":12445.3}
+{"keys":"\r","t":12478.5}
+{"cursor":[0,11],"rows":{},"t":12478.7}
+{"cursor":[19,12],"rows":{"11":["Type the new password for the printer in the s"],"12":["econd kitchen now: "]},"t":12489.8}
+{"keys":"H","t":13180.3,"hidden":true}
+{"keys":"I","t":13265.9,"hidden":true}
+{"keys":"D","t":13347.9,"hidden":true}
+{"keys":"E","t":13429.7,"hidden":true}
+{"keys":" ","t":13511.0,"hidden":true}
+{"keys":"a","t":13591.8,"hidden":true}
+{"keys":"n","t":13674.2,"hidden":true}
+{"keys":"o","t":13760.4,"hidden":true}
+{"keys":"t","t":13843.7,"hidden":true}
+{"keys":"h","t":13926.5,"hidden":true}
+{"keys":"e","t":14008.5,"hidden":true}
+{"keys":"r","t":14088.9,"hidden":true}
+{"keys":"s","t":14170.9,"hidden":true}
+{"keys":"e","t":14255.2,"hidden":true}
+{"keys":"c","t":14337.2,"hidden":true}
+{"keys":"r","t":14417.6,"hidden":true}
+{"keys":"e","t":14498.2,"hidden":true}
+{"keys":"t","t":14580.5,"hidden":true}
+{"keys":"\r","t":14661.0}
+{"cursor":[34,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ "]},"t":14671.9}
+{"keys":"e","t":15261.7}
+{"cursor":[35,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ e"]},"t":15262.0}
+{"keys":"c","t":15344.4}
+{"cursor":[36,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ ec"]},"t":15344.7}
+{"keys":"h","t":15428.2}
+{"cursor":[37,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ ech"]},"t":15428.3}
+{"keys":"o","t":15512.8}
+{"cursor":[38,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ echo"]},"t":15513.0}
+{"keys":" ","t":15596.3}
+{"cursor":[39,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ echo "]},"t":15596.5}
+{"keys":"a","t":15679.0}
+{"cursor":[40,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ echo a"]},"t":15679.3}
+{"keys":"g","t":15759.5}
+{"cursor":[41,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ echo ag"]},"t":15759.7}
+{"keys":"a","t":15841.1}
+{"cursor":[42,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ echo aga"]},"t":15841.3}
+{"keys":"i","t":15922.3}
+{"cursor":[43,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ echo agai"]},"t":15922.5}
+{"keys":"n","t":16005.1}
+{"cursor":[44,12],"rows":{"12":["econd kitchen now: me@mac:~/shop$ echo again"]},"t":16005.4}
+{"keys":"\r","t":16087.7}
+{"cursor":[15,14],"rows":{"13":["again"],"14":["me@mac:~/shop$ "]},"t":16088.9}

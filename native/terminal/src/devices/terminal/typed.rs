@@ -4,23 +4,29 @@ use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_terminal::{Cell, Frame};
 
-/// The row that takes the place of a real one while a frame is drawn.
+/// The rows that take the place of real ones while a frame is drawn.
 #[derive(PartialEq)]
-pub(super) struct Row {
-    pub(super) place: usize,
-    cells: Vec<Cell>,
+pub(super) struct Rows {
+    rows: Vec<(usize, Vec<Cell>)>,
     cursor: Option<(u16, u16)>,
 }
 
-impl Row {
-    /// Puts the row on the screen. The same again takes it away.
+impl Rows {
+    /// Puts them on the screen. The same again takes them away.
     pub(super) fn swap(&mut self, screen: &mut Option<Frame>) {
-        if let Some(frame) = screen
-            && let Some(real) = frame.rows.get_mut(self.place)
-        {
-            std::mem::swap(real, &mut self.cells);
-            std::mem::swap(&mut frame.cursor, &mut self.cursor);
+        let Some(frame) = screen else {
+            return;
+        };
+        for (row, cells) in &mut self.rows {
+            if let Some(real) = frame.rows.get_mut(*row) {
+                std::mem::swap(real, cells);
+            }
         }
+        std::mem::swap(&mut frame.cursor, &mut self.cursor);
+    }
+
+    pub(super) fn places(&self) -> impl Iterator<Item = usize> {
+        self.rows.iter().map(|(row, _)| *row)
     }
 }
 
@@ -81,26 +87,25 @@ impl Pane {
         self.told = self.told.saturating_sub(bytes);
     }
 
-    /// What to draw in place of a real row, and when that changes by itself.
-    pub(super) fn ahead(&self) -> (Option<Row>, Option<Duration>) {
+    /// What to draw in place of real rows, and when that changes by itself.
+    pub(super) fn ahead(&self) -> (Option<Rows>, Option<Duration>) {
         let live = self.history == 0 && self.position() == 0 && !self.earlier;
         let Some(frame) = self.screen.frame.as_ref().filter(|_| live) else {
             return (None, None);
         };
         let now = Instant::now();
-        let row = self.ahead.line(frame, now).map(|line| Row {
-            place: line.row,
-            cells: line.cells.to_vec(),
-            cursor: line.cursor,
+        let rows = self.ahead.edit(frame, now).map(|edit| Rows {
+            rows: edit.rows.to_vec(),
+            cursor: edit.cursor,
         });
-        (row, self.ahead.changes_in(now))
+        (rows, self.ahead.changes_in(now))
     }
 
-    /// Someone typed after the pane drew this `row`. The new letters show in
+    /// Someone typed after the pane drew these `rows`. The new letters show in
     /// the same frame, because egui draws it a second time. That pass has no
     /// keys in it, so nothing goes out twice.
-    pub(super) fn draw_again(&self, ctx: &egui::Context, row: Option<&Row>) {
-        if self.ahead().0.as_ref() != row {
+    pub(super) fn draw_again(&self, ctx: &egui::Context, rows: Option<&Rows>) {
+        if self.ahead().0.as_ref() != rows {
             ctx.request_discard("a typed letter");
         }
     }
@@ -222,16 +227,16 @@ mod tests {
             pane.real(Some(0));
             pane.input.push('r');
             pane.foresee();
-            pane.input.push_str("un\r");
+            pane.input.push_str("un");
             pane.foresee();
             assert_eq!(
-                pane.ahead().0.unwrap().cells[2..5]
+                pane.ahead().0.unwrap().rows[0].1[2..5]
                     .iter()
                     .map(|c| c.text.as_str())
                     .collect::<String>(),
                 "run"
             );
-            pane.live.taken = Some(4);
+            pane.live.taken = Some(3);
             pane.real(taken);
             let (row, expires) = pane.ahead();
             assert!(row.is_some() && expires.is_some(), "{taken:?}");

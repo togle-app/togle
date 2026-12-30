@@ -66,7 +66,7 @@ fn frame(rows: Vec<Vec<Cell>>) -> Frame {
 
 #[test]
 fn editing_wrapping_and_erasing_match_a_clean_layout_even_after_rotation() {
-    use crate::ahead::Line;
+    use crate::ahead::Edit;
     let mut original = frame(vec![row("top"), row(""), row("$ "), row(""), row("")]);
     original.cursor = Some((2, 2));
     let mut phone = Scrollback::default();
@@ -96,9 +96,8 @@ fn editing_wrapping_and_erasing_match_a_clean_layout_even_after_rotation() {
                     edited.rows[y][2].text = "e\u{301}".into();
                     edited.rows[y][2].style.flags = togle_session::CellStyle::UNDERLINE;
                 }
-                phone.preview(Some(Line {
-                    row: y,
-                    cells: &edited.rows[y],
+                phone.preview(Some(Edit {
+                    rows: &[(y, edited.rows[y].clone())],
                     cursor: edited.cursor,
                 }));
                 let actual = phone.page.look().0;
@@ -122,8 +121,60 @@ fn editing_wrapping_and_erasing_match_a_clean_layout_even_after_rotation() {
 }
 
 #[test]
+fn a_local_edit_can_change_several_rows() {
+    use crate::ahead::Edit;
+    let source = |rows: [&str; 4], cursor| {
+        let mut frame = frame(rows.map(row).to_vec());
+        frame.cursor = Some(cursor);
+        frame
+    };
+    let real = source(["first", "", "the message", "foot"], (11, 2));
+    let grown = source(["first", "the message", "that goes on", "foot"], (12, 2));
+    let mut phone = Scrollback::default();
+    phone.live(real.clone(), Some(ScreenPlace::default()));
+    for columns in [40, 8] {
+        phone.page.fit(Room {
+            columns,
+            row: 16.,
+            height: 320.,
+        });
+        let shows = |phone: &mut Scrollback, frame: &Frame| {
+            let fitted = Reflow::fit(frame, columns);
+            let shown = phone.page.look().0;
+            assert_eq!(
+                serde_json::to_value(shown).unwrap(),
+                serde_json::to_value(fitted.frame).unwrap()
+            );
+        };
+        let rows = |from: usize, frame: &Frame| {
+            let rows = (from..3).map(|y| (y, frame.rows[y].clone()));
+            rows.collect::<Vec<_>>()
+        };
+        // More rows, then one, then only another cursor, and none.
+        for (from, edited) in [
+            (1, &grown),
+            (2, &source(["first", "", "the", "foot"], (3, 2))),
+        ] {
+            phone.preview(Some(Edit {
+                rows: &rows(from, edited),
+                cursor: edited.cursor,
+            }));
+            shows(&mut phone, edited);
+        }
+        let moved = source(["first", "", "the message", "foot"], (4, 2));
+        phone.preview(Some(Edit {
+            rows: &[],
+            cursor: moved.cursor,
+        }));
+        shows(&mut phone, &moved);
+        phone.preview(None);
+        shows(&mut phone, &real);
+    }
+}
+
+#[test]
 fn a_local_edit_reflows_only_its_own_row_and_never_enters_history() {
-    use crate::ahead::Line;
+    use crate::ahead::Edit;
     let mut phone = Scrollback::default();
     let source = || frame(vec![row("first"), row("$ "), row("foot")]);
     let mut original = source();
@@ -140,9 +191,8 @@ fn a_local_edit_reflows_only_its_own_row_and_never_enters_history() {
     for words in ["$ a", "$ ab", "$ a very long line over two wraps", "$ abc"] {
         let cells = row(words);
         let cursor = Some((words.len() as u16, 1));
-        phone.preview(Some(Line {
-            row: 1,
-            cells: &cells,
+        phone.preview(Some(Edit {
+            rows: &[(1, cells.clone())],
             cursor,
         }));
         let mut expected = source();
@@ -168,9 +218,8 @@ fn a_local_edit_reflows_only_its_own_row_and_never_enters_history() {
     phone.preview(None);
     assert_eq!(phone.page.look().0.rows[1][2].text, " ");
     let cells = row("$ pending");
-    phone.preview(Some(Line {
-        row: 1,
-        cells: &cells,
+    phone.preview(Some(Edit {
+        rows: &[(1, cells)],
         cursor: Some((9, 1)),
     }));
     phone.live(
@@ -933,9 +982,8 @@ fn links_follow_host_wraps_and_phone_reflow_into_scrollback() {
         assert_eq!(at(5, 6), None);
     };
     check(&mut phone);
-    phone.preview(Some(crate::ahead::Line {
-        row: 0,
-        cells: &row("Edit"),
+    phone.preview(Some(crate::ahead::Edit {
+        rows: &[(0, row("Edit"))],
         cursor: Some((4, 0)),
     }));
     phone.page.look();

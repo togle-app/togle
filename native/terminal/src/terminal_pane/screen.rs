@@ -431,15 +431,10 @@ impl Screen {
     }
 
     pub fn show(&mut self, ui: &mut Ui, look: &Look<'_>) -> Touched {
-        self.show_with_preview(ui, look, None)
+        self.show_with_preview(ui, look, &[])
     }
 
-    pub fn show_with_preview(
-        &mut self,
-        ui: &mut Ui,
-        look: &Look<'_>,
-        preview: Option<usize>,
-    ) -> Touched {
+    pub fn show_with_preview(&mut self, ui: &mut Ui, look: &Look<'_>, typed: &[usize]) -> Touched {
         self.dock_height = 0.;
         let pane = ui.available_rect_before_wrap();
         // A sibling can draw later in this frame. Release the previous
@@ -624,7 +619,7 @@ impl Screen {
             room,
             look,
             whole,
-            preview,
+            typed,
             reflowed.as_ref(),
             dock_composited.as_ref().map(|(f, m, _)| (f, m)),
         );
@@ -780,7 +775,7 @@ impl Screen {
         room: Rect,
         look: &Look<'_>,
         whole: bool,
-        preview: Option<usize>,
+        typed: &[usize],
         reflowed: Option<&(canvas::Reflow, TerminalMarks)>,
         composited: Option<(&Frame, &TerminalMarks)>,
     ) -> Touched {
@@ -791,28 +786,22 @@ impl Screen {
         };
         let frame = self.frame.as_ref().unwrap_or(&blank);
         let reflow = reflowed.map(|(reflow, _)| reflow);
-        let (shown, marks, preview): (std::borrow::Cow<'_, Frame>, &TerminalMarks, Option<usize>) =
+        let typed = typed.iter().filter_map(|&row| match reflow {
+            Some(reflow) => reflow.row_of_source(row),
+            None => Some(row),
+        });
+        let typed: Vec<usize> = typed.collect();
+        let (shown, marks): (std::borrow::Cow<'_, Frame>, &TerminalMarks) =
             if let Some((comp_frame, comp_marks)) = composited {
-                (
-                    std::borrow::Cow::Borrowed(comp_frame),
-                    comp_marks,
-                    preview.and_then(|row| match reflow {
-                        Some(reflow) => reflow.row_of_source(row),
-                        None => Some(row),
-                    }),
-                )
+                (std::borrow::Cow::Borrowed(comp_frame), comp_marks)
             } else if let Some((reflow, marks)) = reflowed {
-                (
-                    std::borrow::Cow::Borrowed(&reflow.frame),
-                    marks,
-                    preview.and_then(|row| reflow.row_of_source(row)),
-                )
+                (std::borrow::Cow::Borrowed(&reflow.frame), marks)
             } else {
                 let shown = match &self.find {
                     Some(find) => find.marked(frame, &self.view, look.shown),
                     None => std::borrow::Cow::Borrowed(frame),
                 };
-                (shown, &self.view.marks, preview)
+                (shown, &self.view.marks)
             };
         let grid = Grid {
             frame: &shown,
@@ -849,7 +838,7 @@ impl Screen {
         let (response, link) = if look.fit {
             let local = self.gestures.begin(ui, room, mouse, wheel);
             let (response, link) =
-                draw_interactive_terminal(ui, &grid, selection, &mut menu, local, preview);
+                draw_interactive_terminal(ui, &grid, selection, &mut menu, local, &typed);
             (response, self.gestures.link(link))
         } else {
             let area = egui::ScrollArea::both();
@@ -1776,7 +1765,7 @@ mod tests {
         ime: Option<Rect>,
         opened: Vec<String>,
         copied: Vec<String>,
-        preview: Option<usize>,
+        typed: Vec<usize>,
         /// The pane that it stands in.
         pane: Option<egui::Id>,
         /// The sizes that its program got.
@@ -1795,7 +1784,7 @@ mod tests {
                 ime: None,
                 opened: Vec::new(),
                 copied: Vec::new(),
-                preview: None,
+                typed: Vec::new(),
                 pane: None,
                 told: Vec::new(),
             };
@@ -1823,7 +1812,7 @@ mod tests {
                 let page = egui::CentralPanel::default().frame(egui::Frame::NONE);
                 page.show(ctx, |ui| {
                     self.pane = Some(ui.id());
-                    let shown = self.screen.show_with_preview(ui, look, self.preview);
+                    let shown = self.screen.show_with_preview(ui, look, &self.typed);
                     if shown.rests {
                         let grid = ui.new_child(
                             UiBuilder::new().max_rect(self.screen.program_room(shown.room)),
@@ -2155,12 +2144,12 @@ mod tests {
         for (cell, letter) in row.iter_mut().zip("https://example.test".chars()) {
             cell.text = letter.into();
         }
-        stage.preview = Some(3);
+        stage.typed = vec![2, 3];
         stage.frame(&view, vec![button(at, true), button(at, false)]);
         assert!(stage.opened.is_empty());
         stage.rest();
         stage.rest();
-        stage.preview = Some(2);
+        stage.typed = vec![2];
         stage.frame(&view, vec![button(at, true), button(at, false)]);
         assert_eq!(stage.opened, ["https://example.test/"]);
     }

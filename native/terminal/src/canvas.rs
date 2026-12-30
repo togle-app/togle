@@ -188,8 +188,8 @@ enum Hands<'a> {
         marks: &'a TerminalMarks,
         /// Unmodified clicks belong to this pane. Mouse drags always mark text.
         local: bool,
-        /// The row being edited ahead of confirmation from a remote host.
-        preview: Option<usize>,
+        /// The rows being edited ahead of confirmation from a remote host.
+        typed: &'a [usize],
         /// More choices under Copy selection.
         menu: &'a mut dyn FnMut(&mut egui::Ui),
         link: &'a mut LinkAction,
@@ -262,7 +262,7 @@ pub fn draw_terminal_with_pointer(
     menu: impl FnMut(&mut egui::Ui),
     local: bool,
 ) -> (egui::Response, Option<String>) {
-    let (response, link) = draw_interactive_terminal(ui, grid, selection, menu, local, None);
+    let (response, link) = draw_interactive_terminal(ui, grid, selection, menu, local, &[]);
     (response, link.opened)
 }
 
@@ -274,7 +274,7 @@ pub fn draw_interactive_terminal(
     selection: &mut Selection,
     mut menu: impl FnMut(&mut egui::Ui),
     local: bool,
-    preview: Option<usize>,
+    typed: &[usize],
 ) -> (egui::Response, LinkAction) {
     let mut link = LinkAction::default();
     let drawing = Drawing {
@@ -290,7 +290,7 @@ pub fn draw_interactive_terminal(
         selection,
         marks: grid.marks,
         local,
-        preview,
+        typed,
         menu: &mut menu,
         link: &mut link,
     };
@@ -482,14 +482,10 @@ impl Hands<'_> {
                 selection,
                 marks,
                 local,
-                preview,
+                typed,
                 menu,
                 link,
-            } => (
-                &mut **selection,
-                Some((*marks, menu, link, *preview)),
-                *local,
-            ),
+            } => (&mut **selection, Some((*marks, menu, link, *typed)), *local),
         };
         let wraps = |marks: &TerminalMarks, row: usize| marks.wrapped.contains(&(row as u16));
         let all = |selection: &mut Selection| selection.start(0, frame.rows.len() * cols - 1);
@@ -534,7 +530,7 @@ impl Hands<'_> {
         {
             selection.end_at(index(point).0);
         }
-        let (marks, menu, link, preview) = desk?;
+        let (marks, menu, link, typed) = desk?;
         let copied = response.has_focus() && !selection.is_empty() && take_copy(ui);
         if copied {
             let words = selection.text(frame, |row| wraps(marks, row));
@@ -567,7 +563,7 @@ impl Hands<'_> {
             if shift || !inside {
                 return None;
             }
-            links::at(frame, marks, at, preview)
+            links::at(frame, marks, at, typed)
         };
         if marked || response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);

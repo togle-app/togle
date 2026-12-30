@@ -21,6 +21,9 @@ pub(super) struct Spot {
     /// The same without gray words after the cursor. A shell can suggest the
     /// rest of a command that way, or give an option this color.
     pub bare: Option<Words>,
+    /// The same with the other rows of a line that goes on behind the edge of
+    /// the screen. The cursor can also wait on the last letter of a full row.
+    pub long: Vec<Words>,
     /// The row of the cursor, as it is on the screen.
     pub cells: Vec<Cell>,
     /// In a box, the column after the row above, and how long the first word
@@ -43,8 +46,14 @@ pub(super) struct Place {
     /// The first row of the message, and the one after its last.
     pub top: usize,
     pub bottom: usize,
-    /// The column where the letters start.
+    /// The columns where its letters start and where they end. A line can edge
+    /// the box behind them.
     pub left: usize,
+    pub right: usize,
+    /// The column of the mark in front of its first row.
+    pub mark: usize,
+    /// So many rows above it move along with it, such as the edge.
+    pub head: usize,
     /// Nothing near it says that the program asks something first.
     pub sure: bool,
     /// A sign-in prompt can appear below the ordinary input box.
@@ -148,7 +157,7 @@ pub(super) fn mutes<'a>(mut rows: impl Iterator<Item = &'a Vec<Cell>>) -> bool {
 }
 
 /// The last row that has something in it.
-fn last_row(rows: &[Vec<Cell>]) -> Option<usize> {
+pub(super) fn last_row(rows: &[Vec<Cell>]) -> Option<usize> {
     rows.iter()
         .rposition(|row| row.iter().any(|cell| !blank(cell)))
 }
@@ -163,50 +172,6 @@ fn listed(row: &str) -> bool {
         letters.next().is_some_and(|letter| letter.is_ascii_digit())
             && matches!(letters.next(), Some('.' | ')'))
     })
-}
-
-/// Whether Codex takes a message in a box without lines. That is a bold mark
-/// between blank rows, above the state of the program. The host's cli/prompt
-/// has the same rule.
-///
-/// › words
-///
-///   gpt-5.4 · D:\plan
-pub(super) fn open_box(frame: &Frame) -> bool {
-    const CHOICES: [&str; 4] = ["enter submit", "enter to ", "esc to cancel", "f fork"];
-    let rows = &frame.rows;
-    let (Some((col, row)), Some(last)) = (frame.cursor, last_row(rows)) else {
-        return false;
-    };
-    let (col, row) = (usize::from(col), usize::from(row));
-    let foot = &rows[last.saturating_sub(1)..=last];
-    let asks = |row: &Vec<Cell>| {
-        let row = line(row);
-        CHOICES.iter().any(|choice| row.contains(choice))
-    };
-    let Some(mut bottom) = rows.len().checked_sub(3).filter(|_| !foot.iter().any(asks)) else {
-        return false;
-    };
-    let empty = |y: usize| rows[y].iter().all(blank);
-    let indented = |y: usize| rows[y].iter().take(2).all(blank);
-    let marked = |y: usize| rows[y].first().is_some_and(|cell| cell.text == "›");
-    while bottom > row && bottom + 5 > rows.len() && indented(bottom) && !empty(bottom) {
-        bottom -= 1;
-    }
-    if row >= bottom || col < 2 || !empty(bottom) {
-        return false;
-    }
-    let state = indented(bottom + 1) && line(&rows[bottom + 1]).contains(" · ")
-        || line(&rows[rows.len() - 1]).ends_with("? for shortcuts");
-    let mut above = (0..=row).rev().take_while(|&y| indented(y) || marked(y));
-    let first = above.find(|&y| marked(y));
-    state
-        && first.is_some_and(|first| {
-            first > 0
-                && empty(first - 1)
-                && rows[first][0].style.has(CellStyle::BOLD)
-                && !listed(&line(&rows[first]))
-        })
 }
 
 /// Whether the last rows ask for a choice, a permission or a sign-in. The
@@ -276,10 +241,27 @@ fn hint(cells: &[Cell]) -> bool {
     }
 }
 
+/// These words near a box say that it takes a choice and no message.
+fn chooses(row: &str) -> bool {
+    const WORDS: [&str; 4] = ["enter to ", "enter submit", "esc to cancel", "f fork"];
+    WORDS.iter().any(|words| row.contains(words))
+}
+
 impl Place {
     pub fn find(rows: &[Vec<Cell>], cursor: Option<(usize, usize)>) -> Option<Self> {
         let last = last_row(rows)?;
-        Self::edged(rows, last).or_else(|| Self::hermes(rows, last, cursor))
+        let around = cursor.and_then(|at| {
+            let framed = Self::framed(rows, at);
+            framed.or_else(|| Self::open(rows, last, at))
+        });
+        around
+            .or_else(|| Self::edged(rows, last))
+            .or_else(|| Self::hermes(rows, last, cursor))
+    }
+
+    /// The letters of a row can stand in these cells.
+    pub fn inside<'a>(&self, row: &'a [Cell]) -> &'a [Cell] {
+        &row[..self.right.min(row.len())]
     }
 
     /// The rows of the message.
@@ -290,6 +272,106 @@ impl Place {
     /// Whether a letter in this cell belongs to the message.
     pub fn holds(&self, (x, y): (usize, usize)) -> bool {
         self.rows().contains(&y) && x >= self.left
+    }
+
+    /// ╭──────────╮
+    /// │ ❯ words  │
+    /// ╰── state ─╯
+    fn framed(rows: &[Vec<Cell>], (x, y): (usize, usize)) -> Option<Self> {
+        let is = |x: usize, y: usize, signs: &str| {
+            let cell = rows.get(y).and_then(|row| row.get(x));
+            cell.is_some_and(|cell| !cell.text.is_empty() && signs.contains(&cell.text))
+        };
+        const SIDES: &str = "│┃║";
+        let from = (0..x).rev().find(|&x| is(x, y, SIDES))?;
+        let right = (x..rows.get(y)?.len()).find(|&x| is(x, y, SIDES))?;
+        let edged = |y: &usize| is(from, *y, SIDES) && is(right, *y, SIDES);
+        let top = (0..=y).rev().take_while(edged).last()?;
+        let bottom = (y..rows.len()).take_while(edged).last()? + 1;
+        let above = top.checked_sub(1)?;
+        let closed = is(from, above, "╭┌┏╔") && is(right, above, "╮┐┓╗");
+        if !closed || !is(from, bottom, "╰└┗╚") || !is(right, bottom, "╯┘┛╝") {
+            return None;
+        }
+        let (start, sign) = mark(&rows[top][from + 1..right])?;
+        let mark = from + 1 + start;
+        let left = mark + 2;
+        // A bar shows that some of the rows are out of sight.
+        let bar = (top..bottom).any(|y| is(right - 1, y, "█▐▌▓▒░┃"));
+        let right = right - usize::from(bar);
+        if !matches!(sign, "❯" | "›" | "»" | ">") || x < left {
+            return None;
+        }
+        let near = rows[above..].iter().take(bottom + 1 + FOOT - above);
+        let near: Vec<String> = near.map(|row| line(row)).collect();
+        let foot = &near[bottom - above..];
+        Some(Self {
+            top,
+            bottom,
+            left,
+            right,
+            mark,
+            head: 1,
+            sure: !near.iter().any(|row| chooses(row)) && !listed(&near[1]),
+            private: foot
+                .iter()
+                .chain(&near[..1])
+                .any(|row| credential_prompt(row)),
+            inserts: None,
+            opens: false,
+            shell: false,
+            hint: false,
+            letter: None,
+            cut: bar,
+        })
+    }
+
+    /// A box without lines: a bold mark between blank rows, above the state
+    /// of the program. The host's cli/prompt has the same rule.
+    ///
+    /// › words
+    ///
+    ///   gpt-5.4 · D:\plan
+    fn open(rows: &[Vec<Cell>], last: usize, (x, y): (usize, usize)) -> Option<Self> {
+        let foot = &rows[last.saturating_sub(1)..=last];
+        let mut bottom = rows.len().checked_sub(3)?;
+        let empty = |y: usize| rows[y].iter().all(blank);
+        let indented = |y: usize| rows[y].iter().take(2).all(blank);
+        let marked = |y: usize| rows[y].first().is_some_and(|cell| cell.text == "›");
+        while bottom > y && bottom + 5 > rows.len() && indented(bottom) && !empty(bottom) {
+            bottom -= 1;
+        }
+        if y >= bottom || x < 2 || !empty(bottom) || foot.iter().any(|row| chooses(&line(row))) {
+            return None;
+        }
+        let state = indented(bottom + 1) && line(&rows[bottom + 1]).contains(" · ")
+            || line(&rows[rows.len() - 1]).ends_with("? for shortcuts");
+        let mut above = (0..=y).rev().take_while(|&y| indented(y) || marked(y));
+        let top = above.find(|&y| marked(y)).filter(|_| state)?;
+        let bold = rows[top][0].style.has(CellStyle::BOLD);
+        if top == 0 || !empty(top - 1) || !bold || listed(&line(&rows[top])) {
+            return None;
+        }
+        // Its rows can have a color of their own, with a blank one above.
+        let color = |y: usize| rows[y][0].background;
+        let head = color(top - 1) == color(top) && (top == 1 || color(top - 2) != color(top));
+        let foot = &rows[bottom..=last.max(bottom)];
+        Some(Self {
+            top,
+            bottom,
+            left: 2,
+            right: rows[top].len(),
+            mark: 0,
+            head: usize::from(head),
+            sure: true,
+            private: foot.iter().any(|row| credential_prompt(&line(row))),
+            inserts: None,
+            opens: true,
+            shell: false,
+            hint: hint(&rows[top][2..]),
+            letter: None,
+            cut: false,
+        })
     }
 
     /// ──────────
@@ -328,10 +410,7 @@ impl Place {
             .map(|row| line(row))
             .collect();
         let near = foot.iter().take(FOOT).chain(foot.iter().rev().take(2));
-        let asks = ["enter to ", "enter submit", "esc to cancel", "f fork"];
-        let asks = near
-            .clone()
-            .any(|line| asks.iter().any(|ask| line.contains(ask)));
+        let asks = near.clone().any(|line| chooses(line));
         // Claude Code names its mode under the box. Without a word from it
         // this can be a list or a page of its own.
         let modes = ["⏵", "⏸", "? for ", "! for ", "esc to interrupt", "-- "];
@@ -347,6 +426,9 @@ impl Place {
             top,
             bottom,
             left,
+            right: rows[top].len(),
+            mark: left - 2,
+            head: 1,
             sure: named && !asks,
             private: foot.iter().any(|line| credential_prompt(line)),
             inserts,
@@ -386,6 +468,9 @@ impl Place {
             top: above + 1,
             bottom: last + 1,
             left,
+            right: row.len(),
+            mark: start,
+            head: 1,
             sure: true,
             private: false,
             inserts: None,
@@ -401,7 +486,7 @@ impl Place {
     fn drawn(&self, rows: &[Vec<Cell>]) -> Option<(usize, usize)> {
         let mut found = (self.top..self.bottom).flat_map(|y| {
             let inverse = |cell: &Cell| cell.style.has(CellStyle::INVERSE);
-            let row = rows[y].iter().enumerate().skip(self.left);
+            let row = self.inside(&rows[y]).iter().enumerate().skip(self.left);
             row.filter(move |(_, cell)| inverse(cell))
                 .map(move |(x, _)| (x, y))
         });
@@ -411,7 +496,7 @@ impl Place {
 }
 
 /// The letters in these cells, with a blank for each empty one.
-fn letters(cells: &[Cell]) -> Vec<char> {
+pub(super) fn letters(cells: &[Cell]) -> Vec<char> {
     let mut letters = Vec::with_capacity(cells.len());
     let mut x = 0;
     while let Some(cell) = cells.get(x) {
@@ -444,6 +529,42 @@ fn starts(above: &[Cell], row: &[Cell], left: usize) -> char {
 }
 
 impl Words {
+    /// The same with the rows around it that belong to the same line. A row
+    /// with a letter in its last cell goes on in the next one.
+    fn long(&self, rows: &[Vec<Cell>], y: usize, x: usize) -> Vec<Self> {
+        const MOST: usize = 12;
+        let goes_on = |y: &usize| rows[*y].last().is_some_and(|cell| !cell.text.is_empty());
+        let above = (0..y).rev().take_while(goes_on).take(MOST).count();
+        let below = (y..rows.len() - 1).take_while(goes_on).take(MOST).count();
+        if above + below == 0 {
+            return Vec::new();
+        }
+        let mut words = Self::default();
+        for row in &rows[y - above..y] {
+            words.before.extend(letters(row));
+            words.before.push(FILL);
+        }
+        words.before.extend(&self.before);
+        if below == 0 {
+            words.after.clone_from(&self.after);
+            return vec![words];
+        }
+        let rest = letters(&rows[y][x..]);
+        let mut waits = words.clone();
+        waits.before.extend(&rest);
+        words.after.extend(&rest);
+        for row in &rows[y + 1..=y + below] {
+            words.after.push(FILL);
+            words.after.extend(letters(&row[..end(row)]));
+        }
+        words.after.reverse();
+        let alone = rest.len() == 1 && rows[y + 1].iter().all(blank);
+        [Some(words), alone.then_some(waits)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     /// The same without gray words in the row after the cursor.
     fn bare(&self, rest: &[Cell]) -> Option<Self> {
         let words = rest.iter().filter(|cell| !blank(cell) && !faint(cell));
@@ -484,11 +605,13 @@ impl Spot {
             .or(drawn)
             .or_else(|| (place.hint && place.letter.is_some()).then_some((place.left, place.top)));
         let last = place.bottom - 1;
-        let (x, y) = at.unwrap_or_else(|| (end(&rows[last]).max(place.left), last));
+        let used = |y: usize| end(place.inside(&rows[y])).max(place.left);
+        let (x, y) = at.unwrap_or_else(|| (used(last), last));
         let mut words = Words::default();
         for row in place.top..place.bottom {
-            let cells = &rows[row];
+            let cells = place.inside(&rows[row]);
             let above = rows[..row].last().filter(|_| row > place.top);
+            let above = above.map(|above| place.inside(above));
             let start = above.map(|above| starts(above, cells, place.left));
             let from = place.left;
             let to = if place.hint {
@@ -515,7 +638,7 @@ impl Spot {
         words.shell = place.shell;
         // Nobody types gray words into a box. They say what can come next.
         let words = words
-            .bare(&rows[y][x.min(rows[y].len())..])
+            .bare(&place.inside(&rows[y])[x.min(place.right)..])
             .unwrap_or(words);
         let mut spot = Self {
             size: (rows[0].len(), rows.len()),
@@ -525,6 +648,7 @@ impl Spot {
             area: Area::Box(place),
             words,
             bare: None,
+            long: Vec::new(),
             cells: Vec::new(),
             above: 0,
             below: 0,
@@ -550,6 +674,7 @@ impl Spot {
         };
         words.after.reverse();
         let bare = words.bare(rest);
+        let long = cursor.map_or_else(Vec::new, |x| words.long(rows, y, x));
         Some(Self {
             size: (cells.len(), rows.len()),
             row: y,
@@ -558,6 +683,7 @@ impl Spot {
             area: Area::Row,
             words,
             bare,
+            long,
             cells: cells.clone(),
             above: 0,
             below: 0,
@@ -565,10 +691,46 @@ impl Spot {
         })
     }
 
+    /// The rows of a line of a shell, which breaks at the edge of the screen.
+    pub fn line(&self, rows: &[Vec<Cell>], words: &Words) -> Option<Place> {
+        let starts = |letters: &[char]| letters.iter().filter(|c| starts_row(**c)).count();
+        let top = self.row.checked_sub(starts(&words.before))?;
+        let bottom = self.row + starts(&words.after) + 1;
+        // An editor has something below.
+        let alone = self.place().is_none() && last_row(rows).is_none_or(|last| last < bottom);
+        // A shell can write each word in a color of its own.
+        let letter = self.cells[..self.col?].last();
+        let letter = letter.filter(|cell| words.typed > 0 && !blank(cell));
+        alone.then(|| Place {
+            top,
+            bottom,
+            left: 0,
+            right: self.size.0,
+            mark: 0,
+            head: 0,
+            sure: false,
+            private: false,
+            inserts: None,
+            opens: false,
+            shell: false,
+            hint: false,
+            letter: letter.cloned(),
+            cut: false,
+        })
+    }
+
     pub fn place(&self) -> Option<&Place> {
         match &self.area {
             Area::Box(place) => Some(place),
             Area::Row => None,
+        }
+    }
+
+    /// The cells of this row that belong to the words.
+    fn inside<'a>(&self, row: &'a [Cell]) -> &'a [Cell] {
+        match &self.area {
+            Area::Box(place) => place.inside(row),
+            Area::Row => row,
         }
     }
 
@@ -587,7 +749,7 @@ impl Spot {
         if self.col.is_none() {
             return words.fit_all(&self.words).then(|| words.clone());
         }
-        let mut real = iter::once(&self.words).chain(&self.bare);
+        let mut real = iter::once(&self.words).chain(&self.bare).chain(&self.long);
         real.find(|real| words.fit(real, cut))
             .map(|real| words.seen(real))
     }
@@ -598,6 +760,7 @@ impl Spot {
             col: None,
             words: self.words.clone().whole(),
             bare: None,
+            long: Vec::new(),
             ..self.clone()
         }
     }
@@ -638,9 +801,13 @@ impl Spot {
         self.row = y;
         self.cells = rows[y].clone();
         if let Area::Box(place) = &self.area {
-            self.above = if y > place.top { end(&rows[y - 1]) } else { 0 };
+            self.above = if y > place.top {
+                end(place.inside(&rows[y - 1]))
+            } else {
+                0
+            };
             self.below = if y + 1 < place.bottom {
-                word(&rows[y + 1], place.left)
+                word(place.inside(&rows[y + 1]), place.left)
             } else {
                 0
             };
@@ -659,13 +826,14 @@ impl Spot {
         if let Some(row) = words.new_row() {
             // No letter tells where it is. A full box shows its last rows.
             y = (area.start + row).min(area.end - 1);
-            if words.after.is_empty() && end(&rows[y]) > from {
+            if words.after.is_empty() && end(self.inside(&rows[y])) > from {
                 return false;
             }
             letters = 0;
         }
         while letters > 0 {
-            let Some(row) = rows.get(y).filter(|_| area.contains(&y)) else {
+            let row = rows.get(y).filter(|_| area.contains(&y));
+            let Some(row) = row.map(|row| self.inside(row)) else {
                 return false;
             };
             let Some(cell) = row.get(x) else {
