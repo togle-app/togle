@@ -621,6 +621,8 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     assert_eq!(row["may"], "send");
     assert_eq!(row["can_read_progress"], false);
     assert_eq!(row["mailbox_only"], true);
+    // This fixture connects to MCP but has no private idle signal.
+    assert_eq!(row["automatic_pickup"], false);
     let codex_name = row["id"].clone();
     let words = |text: &str, id: &str| json!({"session": codex_name, "text": text, "id": id});
     let asked = desk.tool(
@@ -631,6 +633,7 @@ fn claude_code_and_codex_can_exchange_assignments_without_sharing_progress() {
     let asked = asked.unwrap();
     assert_eq!(asked["receipt"], "waiting");
     assert!(asked["about"].as_str().unwrap().contains("idle"));
+    assert!(asked["about"].as_str().unwrap().contains("next turn"));
     let asked = asked["message"].as_str().unwrap().to_owned();
     assert_eq!(codex.reminders(), 0);
     let hint = desk.tool(&codex, "list_sessions", json!({})).unwrap();

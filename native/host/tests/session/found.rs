@@ -19,6 +19,7 @@ mod made_up_home;
 mod moves;
 
 const WORDS: &str = "Go on with it";
+const OPTIONAL_PROGRAMS: [Provider; 2] = [Provider::Grok, Provider::Antigravity];
 
 struct Computer {
     dir: tempfile::TempDir,
@@ -32,6 +33,12 @@ impl Computer {
         let agent = test_agent(dir.path());
         // The test itself stands for the editor that has a conversation open.
         let made = made_up_home::build(&dir.path().join("made"), &agent, std::process::id())?;
+        // The host also searches the user's registered program folders on
+        // Windows. Keep optional CLIs inside this fixture on every platform.
+        for provider in OPTIONAL_PROGRAMS {
+            let name = format!("{}{EXE_SUFFIX}", provider.key());
+            fs::copy(&agent, path(&made["bin"]).join(name))?;
+        }
         Ok(Self {
             endpoint: endpoint(dir.path()),
             made,
@@ -50,6 +57,9 @@ impl Computer {
         host.arg(&self.endpoint)
             .arg("serve")
             .env("TOGLE_NATIVE_DEV_DATA", self.dir.path().join("data"))
+            .env_remove("TOGLE_NATIVE_GROK")
+            .env_remove("TOGLE_NATIVE_AGY")
+            .env_remove("GROK_HOME")
             .env_remove("TOGLE_NATIVE_UPDATE_GATE");
         let host = Running(host.spawn().unwrap());
         (host, until(|| Client::connect(&self.endpoint).ok()))
@@ -285,6 +295,7 @@ fn a_host_reads_and_continues_what_the_persons_own_agents_keep() -> anyhow::Resu
             (text("provider"), text("name"))
         })
         .collect();
+    expected.extend(OPTIONAL_PROGRAMS.map(|p| (p.key().to_owned(), "Default".to_owned())));
     accounts.sort();
     expected.sort();
     assert_eq!(accounts, expected);
@@ -372,7 +383,23 @@ fn a_host_reads_and_continues_what_the_persons_own_agents_keep() -> anyhow::Resu
         computer.goes_on(&mut client, made, &agent, &args);
 
         let through_chat = say(&mut client, found.id);
-        until(|| (computer.told(agent.pid)[3..] == [WORDS]).then_some(()));
+        until(|| {
+            let log = computer.told(agent.pid);
+            // terminal-agent records its MCP child before the first input.
+            // Accept a single valid PID there and still check every input.
+            let input = match &log[3..] {
+                [server, rest @ ..]
+                    if matches!(provider, Provider::Claude | Provider::Codex)
+                        && server
+                            .strip_prefix("server ")
+                            .is_some_and(|id| id.parse::<u32>().is_ok_and(|pid| pid > 0)) =>
+                {
+                    rest
+                }
+                rows => rows,
+            };
+            (input == [WORDS]).then_some(())
+        });
         // The test agent cannot write the database of Hermes. Chat still
         // shows what it sent there.
         let mut expected = strings(&made["texts"]);

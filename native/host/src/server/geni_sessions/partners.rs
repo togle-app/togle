@@ -38,8 +38,7 @@ const RECENT: usize = 20;
 const SHOWN: usize = 40;
 const NO_INBOX: &str =
     "This agent has no Togle message tools. Open a supported session with the tools enabled.";
-const QUIET: &str =
-    "Queued for the agent’s check_messages tool. Wait for a receipt before following up.";
+const QUIET: &str = "Queued for check_messages. Without automatic pickup, an idle agent can read this on its next turn. Wait for a receipt before following up.";
 const STOPPED: &str = "That session is not running. The person can open it in Togle. Use the same id when you send the message again.";
 const NOT_SENT: &str = "The person did not send this message.";
 const NO_ANSWER: &str = "That message only confirmed something. It needs no answer.";
