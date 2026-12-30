@@ -1208,7 +1208,7 @@ fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64
             provider: togle_session::Provider::Codex,
             computer: "Studio PC".into(),
         };
-        let letter = Letter {
+        Letter {
             id: "m-0123456789abcdef".into(),
             from: party(Key::here(one), "One"),
             to: party(Key::here(two), "Two"),
@@ -1219,8 +1219,7 @@ fn a_computer_that_may_not_write_takes_its_words_along(pair: &mut Pair, one: u64
             answers: None,
             only_receipt: false,
             receipt: Receipt::Sending,
-        };
-        letter
+        }
     };
     let deliver = |there: &mut Desk, letter: Letter| {
         there.host.serve_partner(
@@ -1694,7 +1693,7 @@ fn a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer() -> R
         let w = offered.work.clone();
         let first = |phase, text| op(&w, phase, text);
         assert_eq!(offered.stage, Stage::Offered);
-        assert_eq!(pair.here.host.paired_task_ids(a)?, [w.clone()]);
+        assert_eq!(pair.here.host.paired_task_ids(a)?, std::slice::from_ref(&w));
         assert_eq!(report(b_call(&mut pair, assign("w", "Review"))), offered);
         assert!(matches!(
             b_call(&mut pair, assign("w", "Changed")),

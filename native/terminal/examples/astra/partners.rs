@@ -33,9 +33,13 @@ pub fn draw(studio: &Studio) {
         pending: false,
     };
     let mut view = View {
+        setup: Default::default(),
         session: 1,
         tools: true,
         no_tools: false,
+        automatic: None,
+        attached: false,
+        mailbox: Default::default(),
         leads: false,
         read_only: false,
         partners: vec![row],
@@ -67,10 +71,8 @@ pub fn draw(studio: &Studio) {
         if lead {
             view.letters[0].receipt = Receipt::Held { why: Hold::Review };
         }
-        let mut selection = Selection {
-            session: edit.then(|| checks.key.clone()),
-            ..Selection::default()
-        };
+        let mut selection = Selection::default();
+        selection.session = edit.then(|| checks.key.clone());
         studio.shot(shot, |ctx| {
             show(
                 ctx,

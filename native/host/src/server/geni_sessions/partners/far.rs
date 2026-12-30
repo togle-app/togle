@@ -41,11 +41,10 @@ const REFUSED: &str = "The other computer did not accept this request. Check tha
 const NO_INPUT: &str =
     "That computer does not allow terminal control. Ordinary agent messages still work.";
 
-/// Both computers show this one, so it names neither of them "this".
-
 const CANNOT_TELL: &str = "Togle cannot check the paired computers now. Send the message again with the same id in a moment.";
 
 /// What another computer said.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Heard {
     Says(FarSays),
     /// It takes no such request from this computer, or its Togle is older.

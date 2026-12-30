@@ -1458,10 +1458,10 @@ impl Host {
         let mut waiting = BTreeMap::new();
         for letter in letters.iter().filter(|row| row.receipt == Receipt::Waiting) {
             let item = self.leading.partners.book.letter(&letter.id)?.cloned();
-            if let Some(kept) = item {
-                if let Some(reason) = sent(&kept, self).note {
-                    waiting.insert(letter.id.clone(), reason);
-                }
+            if let Some(kept) = item
+                && let Some(reason) = sent(&kept, self).note
+            {
+                waiting.insert(letter.id.clone(), reason);
             }
         }
         let cli = self.record(session).and_then(|(row, _)| row.cli);

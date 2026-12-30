@@ -58,10 +58,7 @@ fn call(wire: &mut Wire, id: u64, method: &str, params: Value) -> Result<Value> 
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             _ => bail!("Codex disconnected"),
         }
     }
@@ -271,10 +268,7 @@ impl Ready {
                             if matches!(
                                 e.kind(),
                                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                            ) =>
-                        {
-                            ()
-                        }
+                            ) => {}
                         Err(_) => break,
                         _ => (),
                     }
@@ -332,10 +326,7 @@ fn offline_codex_pickup() -> Result<()> {
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             Err(e) => return Err(e.into()),
             _ => (),
         }
