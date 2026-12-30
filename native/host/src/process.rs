@@ -1292,6 +1292,8 @@ impl Process {
         let (input, queued) = mpsc::sync_channel::<Vec<u8>>(32);
         let watch = Arc::<Watch>::default();
         let live: Arc<Mutex<Option<LiveProcess>>> = Arc::new(Mutex::new(None));
+        #[cfg(windows)]
+        let monitored = monitor.is_some();
         let transcript = Arc::new(Mutex::new(Transcript {
             monitor,
             updated: Some(std::time::SystemTime::now()),
@@ -1376,7 +1378,7 @@ impl Process {
             .as_raw_handle()
             .context("Missing terminal process handle")
             .and_then(|handle| {
-                if monitor.is_some() {
+                if monitored {
                     agents::enter(handle)?;
                 }
                 process_job(handle, profile.map(|(provider, _)| provider))
