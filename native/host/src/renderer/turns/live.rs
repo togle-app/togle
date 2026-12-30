@@ -20,10 +20,10 @@ const WRITES: Duration = Duration::from_millis(5);
 const WRITES_ON: Duration = Duration::from_millis(50);
 /// It rests so many times as long as the last pictures took, and not longer
 /// than `RESTS`.
-const REST: u32 = 4;
-const RESTS: Duration = Duration::from_millis(800);
+const REST: u32 = 2;
+const RESTS: Duration = Duration::from_millis(400);
 /// What it writes so soon after a turn is its answer to that turn.
-const ANSWERS: Duration = Duration::from_millis(300);
+const ANSWERS: Duration = Duration::from_millis(150);
 /// It begins to draw so soon, or it missed the size.
 const BEGINS: Duration = Duration::from_millis(250);
 /// So many sizes in a row it can miss. Then it is one that doesn't answer.
