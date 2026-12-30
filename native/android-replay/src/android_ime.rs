@@ -3,12 +3,14 @@ use jni::{
     JNIEnv,
     objects::{JClass, JString},
 };
-use std::{collections::VecDeque, sync::Mutex};
+use std::{collections::VecDeque, ops::Range, sync::Mutex};
 
 struct Pending {
     context: egui::Context,
     committed: VecDeque<String>,
     composing: bool,
+    /// A terminal has the keyboard.
+    terminal: bool,
 }
 
 static INPUT: Mutex<Option<Pending>> = Mutex::new(None);
@@ -24,19 +26,16 @@ extern "system" fn Java_app_togle_devhost_TogleActivity_updateIme(
     let Ok(value) = env.get_string(&text) else {
         return;
     };
-    let mut text: String = value.into();
-    if composing_start >= 0 && composing_end > composing_start {
-        let start = utf16_byte_offset(&text, composing_start as usize);
-        let end = utf16_byte_offset(&text, composing_end as usize);
-        text.replace_range(start..end, "");
-    }
-    text.truncate(text.floor_char_boundary(16_000));
+    let text: String = value.into();
+    let composing = composing_start >= 0 && composing_end > composing_start;
+    let composing = composing.then_some(composing_start as usize..composing_end as usize);
     let context = {
         let mut pending = INPUT.lock().unwrap();
         let Some(pending) = pending.as_mut() else {
             return;
         };
-        pending.composing = composing_start >= 0 && composing_end > composing_start;
+        pending.composing = composing.is_some();
+        let text = written(text, composing, pending.terminal);
         if pending.committed.back() == Some(&text) {
             return;
         }
@@ -56,6 +55,20 @@ pub(crate) fn busy() -> bool {
             .as_ref()
             .is_some_and(|state| state.composing || !state.committed.is_empty())
     })
+}
+
+/// What a keyboard has written so far. A field waits for the end of a word that
+/// the keyboard can still change. A terminal gets each letter at once, and the
+/// other ones when the word does change. Some keyboards build every word that
+/// way, also where nobody asked for suggestions.
+fn written(mut text: String, composing: Option<Range<usize>>, terminal: bool) -> String {
+    if let Some(word) = composing.filter(|_| !terminal) {
+        let start = utf16_byte_offset(&text, word.start);
+        let end = utf16_byte_offset(&text, word.end);
+        text.replace_range(start..end, "");
+    }
+    text.truncate(text.floor_char_boundary(16_000));
+    text
 }
 
 fn utf16_byte_offset(text: &str, mut units: usize) -> usize {
@@ -124,7 +137,9 @@ impl Keyboard {
                 context: context.clone(),
                 committed: VecDeque::new(),
                 composing: false,
+                terminal,
             });
+            pending.terminal = terminal;
             if focused != self.focused {
                 pending.composing = false;
             }
@@ -473,6 +488,33 @@ mod tests {
         };
         Keyboard::default().apply_updates(&mut input, updates, true);
         capture(&input.events, &mut false, &mut Held::default())
+    }
+
+    /// A keyboard can hold every word back until its end, and change it then.
+    #[test]
+    fn a_terminal_gets_the_letters_of_a_word_before_its_end() {
+        let steps = [
+            ("k", Some(0..1)),
+            ("ki", Some(0..2)),
+            ("kichen", Some(0..6)),
+            ("kitchen ", None),
+            ("kitchen f", Some(8..9)),
+            // The word before is open again.
+            ("kitchen", Some(0..7)),
+            ("kitchens", Some(0..8)),
+        ];
+        let read = |terminal: bool| -> Vec<String> {
+            let steps = steps.iter().cloned();
+            let texts = steps.map(|(text, word)| written(text.into(), word, terminal));
+            texts.collect()
+        };
+        assert_eq!(read(false), ["", "", "", "kitchen ", "kitchen ", "", ""]);
+        let texts = read(true);
+        assert_eq!(texts[..3], ["k", "ki", "kichen"]);
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let bytes = terminal(&texts, Vec::new()).unwrap();
+        let corrected = "kichen\x7f\x7f\x7f\x7ftchen ";
+        assert_eq!(bytes, format!("{corrected}f\x7f\x7fs"));
     }
 
     /// The field missed the last letter. Without a new start the next Backspace
