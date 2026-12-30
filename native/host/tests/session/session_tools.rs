@@ -35,6 +35,12 @@ struct Agent {
 }
 
 impl Agent {
+    fn server_pid(&self) -> Option<std::num::NonZeroU32> {
+        let file = format!("tool-server-{}.pid", self.session.pid);
+        let value = fs::read_to_string(self.home.join(file)).ok()?;
+        value.strip_suffix('\n')?.parse().ok()
+    }
+
     fn reminders(&self) -> usize {
         self.log()
             .lines()
@@ -175,13 +181,7 @@ impl Desk {
                 Reply::SessionPartners(Response::Tools { on: true })
             )
         {
-            until(|| {
-                agent
-                    .log()
-                    .lines()
-                    .any(|line| line.starts_with("server "))
-                    .then_some(())
-            });
+            until(|| agent.server_pid());
         }
         agent
     }
@@ -769,10 +769,8 @@ fn the_tools_leave_nothing_behind(desk: &mut Desk) {
     for (provider, stops) in [(Provider::Claude, true), (Provider::Codex, false)] {
         let agent = desk.agent(provider);
         desk.tool(&agent, "list_sessions", json!({})).unwrap();
-        let log = agent.log();
-        let server = log.lines().find_map(|line| line.strip_prefix("server "));
-        let server = server.unwrap();
-        assert!(runs(server));
+        let server = agent.server_pid().unwrap().to_string();
+        assert!(runs(&server));
         let key = desk.key_of(&agent);
         assert_eq!(desk.stranger(Some(&key)).unwrap_err(), NO_KEY);
         if stops {
@@ -781,7 +779,7 @@ fn the_tools_leave_nothing_behind(desk: &mut Desk) {
         } else {
             desk.types(&agent, "exit");
         }
-        until(|| (!runs(server)).then_some(()));
+        until(|| (!runs(&server)).then_some(()));
         // The tool subprocess can exit while its parent is still shutting
         // down. Check cleanup once the host observes the agent's exit.
         until(|| {

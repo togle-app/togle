@@ -383,23 +383,7 @@ fn a_host_reads_and_continues_what_the_persons_own_agents_keep() -> anyhow::Resu
         computer.goes_on(&mut client, made, &agent, &args);
 
         let through_chat = say(&mut client, found.id);
-        until(|| {
-            let log = computer.told(agent.pid);
-            // terminal-agent records its MCP child before the first input.
-            // Accept a single valid PID there and still check every input.
-            let input = match &log[3..] {
-                [server, rest @ ..]
-                    if matches!(provider, Provider::Claude | Provider::Codex)
-                        && server
-                            .strip_prefix("server ")
-                            .is_some_and(|id| id.parse::<u32>().is_ok_and(|pid| pid > 0)) =>
-                {
-                    rest
-                }
-                rows => rows,
-            };
-            (input == [WORDS]).then_some(())
-        });
+        until(|| (computer.told(agent.pid)[3..] == [WORDS]).then_some(()));
         // The test agent cannot write the database of Hermes. Chat still
         // shows what it sent there.
         let mut expected = strings(&made["texts"]);

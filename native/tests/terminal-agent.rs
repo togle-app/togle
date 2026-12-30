@@ -102,7 +102,10 @@ fn main() -> io::Result<()> {
         && let Some(tools) = &mut tools {
         tools.connect()?;
         if let Some((server, _)) = &tools.running {
-            writeln!(record, "server {}", server.id())?;
+            // After the three launch fields every line in the trace is input
+            // or a fixture reply. MCP startup is neither, even on Continue.
+            let pid = notes.join(format!("tool-server-{id}.pid"));
+            fs::write(pid, format!("{}\n", server.id()))?;
         }
     }
     let marker = match *name {
